@@ -2887,6 +2887,67 @@ export function registryEntryForResumeTarget(
     .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))[0];
 }
 
+/**
+ * #784 — proof that a LIVE act target IS the session being resumed, required
+ * before resume may kill it (the `--replace` path and the confirmed idle
+ * takeover share that kill). A shared NAME is not an identity: a slugless
+ * `--claude <conv> --replace` once resolved to the workspace-derived name
+ * and killed the different live session holding it. Returns a refusal
+ * reason unless ONE active registry identity owns the exact live host+name
+ * AND it is the resumed conversation (same convId, and same cwd/profile
+ * where both sides record them). No row, several different identities, a
+ * missing convId on either side, or a different conversation all refuse —
+ * the caller replaces nothing.
+ */
+export function resumeReplaceRefusal(args: {
+  entries: readonly RegistryEntry[];
+  live: { kind: "local-tmux" | "local-native"; name: string };
+  resumed: {
+    convId?: string | undefined;
+    cwd?: string | undefined;
+    tool?: string | undefined;
+  };
+}): string | undefined {
+  const liveSlug = parseManagedSessionName(args.live.name)?.slug;
+  const candidates = args.entries.filter(
+    (e) =>
+      e.kind === args.live.kind &&
+      e.endedAt === undefined &&
+      (e.tmuxSession === args.live.name ||
+        (liveSlug !== undefined && e.id === liveSlug)),
+  );
+  if (candidates.length === 0) {
+    return `no registry row proves that live ${args.live.kind} session ${args.live.name} is the session being resumed`;
+  }
+  const identities = new Map(
+    candidates.map((e) => [JSON.stringify([e.convId, e.cwd, e.tool]), e]),
+  );
+  if (identities.size > 1) {
+    return `live ${args.live.kind} session ${args.live.name} is claimed by registry rows with different identities (ambiguous)`;
+  }
+  const owner = [...identities.values()][0]!;
+  if (!args.resumed.convId) {
+    return `the resumed conversation is not identified, so live session ${args.live.name} cannot be proven to be that conversation`;
+  }
+  if (!owner.convId) {
+    return `the registry row for live session ${args.live.name} records no conversation, so it cannot be proven to be the resumed one`;
+  }
+  if (owner.convId !== args.resumed.convId) {
+    return `live ${args.live.kind} session ${args.live.name} holds a different conversation (${owner.convId}) than the one being resumed (${args.resumed.convId})`;
+  }
+  if (owner.cwd && args.resumed.cwd && owner.cwd !== args.resumed.cwd) {
+    return `live session ${args.live.name} runs in a different directory (${owner.cwd}) than the resumed session (${args.resumed.cwd})`;
+  }
+  if (
+    owner.tool &&
+    args.resumed.tool &&
+    localCliCommand(owner.tool) !== localCliCommand(args.resumed.tool)
+  ) {
+    return `live session ${args.live.name} runs a different profile (${owner.tool}) than the resumed session (${args.resumed.tool})`;
+  }
+  return undefined;
+}
+
 type ManagedLocalTargetResolution =
   | { kind: "found"; name: string; local?: LocalSession }
   | { kind: "ambiguous"; names: string[] }
@@ -6259,7 +6320,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
-        const target = slug ?? slugify(process.cwd());
+        // #784: with no slug, an explicit --remote-control <name> IS the
+        // requested session target — never the workspace-derived name,
+        // whose live holder --replace once killed. An explicit slug keeps
+        // its own identity (the name then only feeds the RC argv, RC1).
+        const target =
+          slug ??
+          (remoteControlChoice?.on ? remoteControlChoice.name : undefined) ??
+          slugify(process.cwd());
         // PRE-RESOLUTION tmux view — display + registry-lookup input ONLY,
         // never an act target: every act/attach/kill below derives from
         // resolveManagedHost's kind + name (F1). The rename makes any act on
@@ -6640,6 +6708,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           liveActTarget &&
           (liveActTarget.kind === "local-tmux" || opts.replace)
         ) {
+          // #784: this block KILLS liveActTarget. A shared name is not an
+          // identity — refuse unless the registry proves the live session
+          // IS the one being resumed (same conversation). Checked here on
+          // the resume snapshot and again on the fresh recheck below.
+          const replaceRefusal = resumeReplaceRefusal({
+            entries: registryRead.entries,
+            live: liveActTarget,
+            resumed: {
+              convId: entry.convId,
+              cwd: entry.cwd,
+              tool: entry.tool,
+            },
+          });
+          if (replaceRefusal) {
+            process.stderr.write(
+              `[h2a] cannot resume ${displaySlug}: refusing to replace ${liveActTarget.kind} session ${liveActTarget.name}: ${replaceRefusal}; nothing was replaced.\n`,
+            );
+            process.exitCode = 1;
+            return;
+          }
           if (!actIdle && opts.replace) {
             process.stderr.write(
               `[h2a] local session ${displaySlug} does not look idle; --replace will kill ${liveActTarget.kind} session ${liveActTarget.name} before resuming${entry.convId ? ` ${entry.convId}` : ""}.\n`,
@@ -6676,7 +6764,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // FRESH read (never a tmux-only lookup): the identity must still
           // resolve to the SAME host + name and still be live there; any
           // drift (or an unknown) aborts without killing anything.
-          const recheck = resolveManagedHost(hostQuery, loadRegistry());
+          const recheckRead = loadRegistry();
+          const recheck = resolveManagedHost(hostQuery, recheckRead);
           const recheckSameHost =
             (recheck.state === "recorded" || recheck.state === "discovered") &&
             recheck.kind === liveActTarget.kind &&
@@ -6689,6 +6778,28 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (!recheckSameHost || recheckLiveness !== "live") {
             process.stderr.write(
               `[h2a] local session ${displaySlug} changed state before replace; aborting.\n`,
+            );
+            process.exitCode = 1;
+            return;
+          }
+          // #784 — re-prove the identity on the FRESH read immediately
+          // before the kill: the row set may have drifted while any
+          // confirmation above was pending.
+          const recheckRefusal =
+            recheckRead.state === "ok"
+              ? resumeReplaceRefusal({
+                  entries: recheckRead.entries,
+                  live: liveActTarget,
+                  resumed: {
+                    convId: entry.convId,
+                    cwd: entry.cwd,
+                    tool: entry.tool,
+                  },
+                })
+              : `the local registry is unreadable (${recheckRead.reason})`;
+          if (recheckRefusal) {
+            process.stderr.write(
+              `[h2a] cannot resume ${displaySlug}: refusing to replace ${liveActTarget.kind} session ${liveActTarget.name}: ${recheckRefusal}; nothing was replaced.\n`,
             );
             process.exitCode = 1;
             return;
