@@ -31,22 +31,7 @@ export function array(value, path) {
     return value;
 }
 export const strings = (value, path) => array(value, path).map((v, i) => text(v, `${path}[${i}]`));
-/** The decoded markup when the bytes sniff as an `<svg` XML root, else undefined. */
-export function svgText(bytes) {
-    try {
-        const markup = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes).replace(/^\uFEFF/, '');
-        return /^\s*(?:<\?xml[\s\S]*?\?>)?\s*(?:<!--[\s\S]*?-->)?\s*<svg(?=[\s>])/i.test(markup) ? markup : undefined;
-    }
-    catch {
-        return undefined;
-    }
-}
-/** Inert SVG only: no script, foreignObject, inline handler, javascript: or remote http(s) reference. */
-export function isSafeSvg(markup) {
-    // A namespace URI is an inert identifier that is never fetched, so xmlns is dropped before the scan.
-    const scanned = markup.replace(/\bxmlns(?::[\w-]+)?\s*=\s*("[^"]*"|'[^']*')/gi, '');
-    return !/<script\b|<foreignobject\b|javascript:|\son[\w-]+\s*=|https?:|\bhref\s*=\s*["']\s*\/\//i.test(scanned);
-}
+export const MAX_EMBEDDED_BYTES = 65_536;
 export function imageDimensions(bytes, media) {
     const u32 = (n) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(n);
     const ascii = (o, n) => String.fromCharCode(...bytes.slice(o, o + n));
@@ -69,16 +54,6 @@ export function imageDimensions(bytes, media) {
             if (kind === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a)
                 return [(bytes[26] | (bytes[27] << 8)) & 0x3fff, (bytes[28] | (bytes[29] << 8)) & 0x3fff];
         }
-    }
-    else if (media === 'image/svg+xml') {
-        // A vector has no pixel header: its intrinsic size is the root viewBox or width/height, when present.
-        const tag = /<svg\b[^>]*>/i.exec(svgText(bytes) ?? '')?.[0] ?? '';
-        const box = /\bviewBox\s*=\s*["']\s*[-0-9.]+[\s,]+[-0-9.]+[\s,]+([0-9.]+)[\s,]+([0-9.]+)/i.exec(tag);
-        if (box !== null && Number(box[1]) > 0 && Number(box[2]) > 0)
-            return [Number(box[1]), Number(box[2])];
-        const w = /\bwidth\s*=\s*["']\s*([0-9.]+)(?:px)?\s*["']/i.exec(tag), h = /\bheight\s*=\s*["']\s*([0-9.]+)(?:px)?\s*["']/i.exec(tag);
-        if (w !== null && h !== null)
-            return [Number(w[1]), Number(h[1])];
     }
     else if (media === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) {
         let i = 2;

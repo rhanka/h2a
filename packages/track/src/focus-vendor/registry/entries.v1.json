@@ -100,7 +100,7 @@
           "role": "document-schema",
           "path": "schemas/decision-dossier-document.v2.schema.json",
           "mediaType": "application/schema+json",
-          "sha256": "d49795c19062c1f2e9256cea074698f24b04cb4259fe598b24bc095f4c42b9ca"
+          "sha256": "281ee8936cea56cb526a561a46ebb0efd5b96120541df6d98f7ad704d1389460"
         },
         {
           "role": "document-schema",
@@ -162,7 +162,7 @@
             "schemaId": "urn:sentropic:focus:DecisionDossierDocument:2.2.0",
             "version": "2.2.0",
             "assetPath": "schemas/decision-dossier-document.v2.schema.json",
-            "sha256": "d49795c19062c1f2e9256cea074698f24b04cb4259fe598b24bc095f4c42b9ca"
+            "sha256": "281ee8936cea56cb526a561a46ebb0efd5b96120541df6d98f7ad704d1389460"
           },
           {
             "name": "ReportDocument",

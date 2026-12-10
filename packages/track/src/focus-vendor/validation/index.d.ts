@@ -76,14 +76,8 @@ export type ValidationMode = "authoring" | "history";
 export interface ValidationModeOptions {
     readonly mode?: ValidationMode;
 }
-/**
- * An image source qualifies when its media type, its embedded bytes and its provenance all hold.
- * The bytes are decoded and sniffed here, so the predicate already refuses a fake or scripted
- * image on any carrier, before the structural layer has proved digest, size and dimensions.
- */
 export declare function isValidImageSource(source?: EvidenceSource): boolean;
-/** The qualifying illustration carriers, decided once for the gate and for every refusal below. */
-export declare function hasIllustration(doc: FocusDocument): boolean;
+export declare function hasIllustration(doc: FocusDocument, validIds?: ReadonlySet<string>): boolean;
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, options?: ValidationModeOptions) => ValidationIssue[];
 /** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */

@@ -22,7 +22,7 @@ import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
 import { decodeEvidence } from './evidence-bytes.js';
-import { imageDimensions, isSafeSvg, svgText } from './evidence-shape.js';
+import { imageDimensions, MAX_EMBEDDED_BYTES } from './evidence-shape.js';
 import { isEvidenceDossier } from "../model.js";
 import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
@@ -533,27 +533,17 @@ const checkSectionNode = (
       };
     }
     case "image": {
-      const node = checkClosedObject(
-        value, path,
+      const node = checkClosedObject(value, path,
         ["kind", "id", "targetRef", "sourceId", "alt", "caption", "title"],
         ["kind", "id", "sourceId", "alt", "caption"],
-        ["id", "targetRef", "sourceId", "alt", "caption", "title"],
-        issues,
-      );
+        ["id", "targetRef", "sourceId", "alt", "caption", "title"], issues);
       if (node === undefined) return undefined;
       for (const key of ["id", "targetRef", "sourceId", "alt", "caption"]) checkNonBlank(node[key], `${path}.${key}`, issues);
       if (issues.length !== start) return undefined;
-      // The reading anchor is the section id unless the author already named a targetRef:
-      // the authored shape may omit it, the normalized model always carries one.
-      return {
-        kind: "image",
-        id: node["id"] as string,
-        targetRef: (typeof node["targetRef"] === "string" && node["targetRef"].trim() !== "" ? node["targetRef"] : node["id"]) as string,
-        sourceId: node["sourceId"] as string,
-        alt: node["alt"] as string,
-        caption: node["caption"] as string,
-        ...(typeof node["title"] === "string" ? { title: node["title"] } : {}),
-      };
+      // Authored shape may omit targetRef; the normalized model anchors on the section id.
+      const anchor = typeof node["targetRef"] === "string" && node["targetRef"].trim() !== "" ? node["targetRef"] : node["id"];
+      return { kind: "image", id: node["id"] as string, targetRef: anchor as string, sourceId: node["sourceId"] as string,
+        alt: node["alt"] as string, caption: node["caption"] as string, ...(typeof node["title"] === "string" ? { title: node["title"] } : {}) };
     }
   }
 };
@@ -802,100 +792,78 @@ export interface ValidationModeOptions {
 const isHistoryMode = (options?: ValidationModeOptions): boolean => options?.mode === "history";
 
 /**
- * Contract invariant `focus.illustration-presence`: a non-report dossier carries at least one
- * qualifying illustration — a `diagram` section or, under `schemaVersion: 2` only, an `image`
- * section resolving to a valid image source, or a rendered annex block of kind `table`. An
- * unreferenced `image/*` entry sitting in `sources[]` is evidence and never an illustration.
- * v1 has no annex envelope and no source envelope, so there the rule reduces to "at least one
- * diagram". The rule lives here rather than in the build so that `buildFocusReleaseBundle`,
- * `checkFocusArtifact` (`h2a focus check`) and the portable `validateFocusForPresentation`
- * cannot disagree.
+ * Contract invariant `focus.illustration-presence`: at least one diagram, valid v2 image section,
+ * or rendered v2 annex table; unreferenced sources never qualify; v1 reduces to diagrams. One
+ * home here, so build, check and portable validation cannot disagree.
  */
 const checkDecisionDossierIllustrations = (
   doc: DecisionDossierDocument,
   issues: ValidationIssue[],
-  options?: ValidationModeOptions,
+  options?: ValidationModeOptions, validIds?: ReadonlySet<string>,
 ): void => {
-  if (hasIllustration(doc)) return;
-  // A recorded dossier cannot be amended: presentation reads it as written. This suppresses the
-  // absence of an illustration and nothing else — an invalid diagram present in history still
-  // refuses through the gates above.
+  if (hasIllustration(doc, validIds)) return;
+  // History suppresses only the absence itself; a present invalid illustration still refuses.
   if (isHistoryMode(options)) return;
   issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
 };
 
-/** The image media types an illustration may use. A source outside this set is not an illustration. */
-const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"]);
-
-/** Closed `origin` of `$defs.evidenceSource`, both shapes, every field non-empty. */
-const hasProvenance = (source: EvidenceSource): boolean => {
-  const origin = source.origin as Record<string, string> | undefined;
-  if (origin === null || typeof origin !== "object") return false;
+const RASTER_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const hasProvenance = (origin: unknown): boolean => {
+  if (!isRecord(origin)) return false;
   const fields = Object.hasOwn(origin, "uri") ? ["uri"] : ["repo", "revision", "path"];
-  return fields.every((key) => typeof origin[key] === "string" && origin[key].trim() !== "");
+  return fields.every((key) => typeof origin[key] === "string" && (origin[key] as string).trim() !== "");
 };
-
-/** Embedded base64 payload, never a remote URI or an empty `data:` URI standing in for bytes. */
-const hasEmbeddedImageData = (source: EvidenceSource): boolean =>
-  typeof source.data === "string" && source.data !== "" && !/^(?:data:|[a-z][a-z0-9+.-]*:)/i.test(source.data);
-
-/** Decoded bytes must sniff as the declared type (magic header, `<svg` root); an SVG must also be inert. */
-const hasDecodableImageBytes = (source: EvidenceSource): boolean => {
-  try {
-    const bytes = decodeEvidence(source.data);
-    if (source.mediaType === "image/svg+xml") {
-      const markup = svgText(bytes);
-      return markup !== undefined && isSafeSvg(markup);
-    }
-    const dimensions = imageDimensions(bytes, source.mediaType);
-    return dimensions !== undefined && dimensions[0] > 0 && dimensions[1] > 0;
-  } catch {
-    return false;
-  }
+const embeddedBytes = (source: Record<string, unknown>): Uint8Array | undefined => {
+  const data = source.data;
+  if (source.encoding !== "base64" || typeof data !== "string" || data === "" || /^[a-z][a-z0-9+.-]*:/i.test(data)) return undefined;
+  try { return decodeEvidence(data); } catch { return undefined; }
 };
-
-/**
- * An image source qualifies when its media type, its embedded bytes and its provenance all hold.
- * The bytes are decoded and sniffed here, so the predicate already refuses a fake or scripted
- * image on any carrier, before the structural layer has proved digest, size and dimensions.
- */
+/** Contractual codes for one declared image source, in ruling order; empty means valid. */
+const imageSourceCodes = (source: Record<string, unknown>): string[] => {
+  const codes: string[] = [], bytes = embeddedBytes(source), media = source.mediaType;
+  if (!hasProvenance(source.origin)) codes.push("missing_image_provenance");
+  if (bytes === undefined) codes.push("missing_or_remote_image_data");
+  else if (bytes.length > MAX_EMBEDDED_BYTES) codes.push("embedded_image_too_large");
+  if (typeof media !== "string" || !RASTER_TYPES.has(media)) codes.push("unsupported_image_media_type");
+  else if (bytes !== undefined && bytes.length <= MAX_EMBEDDED_BYTES && imageDimensions(bytes, media) === undefined) codes.push("unsupported_image_media_type");
+  return codes;
+};
+const IMAGE_MESSAGES: Record<string, string> = {
+  missing_image_provenance: "carries no origin provenance (uri, or repo + revision + path)", missing_or_remote_image_data: "carries no embedded base64 bytes; a remote URI is not accepted",
+  embedded_image_too_large: "exceeds the 64 KiB embedded image cap", unsupported_image_media_type: "is not a supported raster for its declared media type",
+};
+/** Source pass over guarded raw sources: every `image/*` source, referenced or not. */
+const checkRawImageSources = (value: unknown, issues: ValidationIssue[]): Set<string> => {
+  const valid = new Set<string>();
+  if (!isRecord(value) || !Array.isArray(value.sources)) return valid;
+  value.sources.forEach((raw: unknown, index: number) => {
+    if (!isRecord(raw) || typeof raw.mediaType !== "string" || !raw.mediaType.startsWith("image/")) return;
+    const codes = imageSourceCodes(raw);
+    if (codes.length === 0 && typeof raw.id === "string") valid.add(raw.id);
+    for (const code of codes) issues.push(issue(`$.sources[${index}]`, code, `source "${String(raw.id ?? index)}" ${IMAGE_MESSAGES[code]}`));
+  });
+  return valid;
+};
 export function isValidImageSource(source?: EvidenceSource): boolean {
-  return source !== undefined && IMAGE_TYPES.has(source.mediaType)
-    && hasEmbeddedImageData(source) && hasProvenance(source) && hasDecodableImageBytes(source);
+  return source !== undefined && imageSourceCodes(source as unknown as Record<string, unknown>).length === 0;
+}
+export function hasIllustration(doc: FocusDocument, validIds?: ReadonlySet<string>): boolean {
+  const sources = new Map((isEvidenceDossier(doc) ? doc.sources : []).map((s) => [s.id, s]));
+  const qualifies = (id: string): boolean => validIds !== undefined ? validIds.has(id) : isValidImageSource(sources.get(id));
+  return doc.sections.some((s) => s.kind === "diagram" || (s.kind === "image" && qualifies(s.sourceId)))
+    || (isEvidenceDossier(doc) && doc.annexes.some((a) => a.blocks.some(renderedTable)));
 }
 
-/** The qualifying illustration carriers, decided once for the gate and for every refusal below. */
-export function hasIllustration(doc: FocusDocument): boolean {
-  const sources = new Map((isEvidenceDossier(doc) ? doc.sources : []).map((source) => [source.id, source]));
-  return doc.sections.some((section) => section.kind === "diagram"
-    || (section.kind === "image" && isValidImageSource(sources.get(section.sourceId))))
-    || (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable)));
-}
-
-/** The semantic refusals of an inline `image` section (`schemaVersion: 2`): one code per broken link. */
+/** Section refusals only: `image/*` sources are diagnosed once by the source pass above. */
 const checkImageSections = (doc: FocusDocument, issues: ValidationIssue[]): void => {
   if (!isEvidenceDossier(doc)) return;
-  const sources = new Map(doc.sources.map((source) => [source.id, source]));
-  for (const [index, section] of doc.sections.entries()) {
-    if (section.kind !== "image") continue;
-    const path = `$.sections[${index}].sourceId`;
-    const source = sources.get(section.sourceId);
-    if (source === undefined) {
-      issues.push(issue(path, "unresolved_image_source", `image section sourceId "${section.sourceId}" resolves to no entry in sources[]`));
-      continue;
-    }
-    if (!IMAGE_TYPES.has(source.mediaType)) {
-      issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" has mediaType "${source.mediaType}"; an illustration admits only ${[...IMAGE_TYPES].join(", ")}`));
-    } else if (source.mediaType === "image/svg+xml" && hasEmbeddedImageData(source) && !hasDecodableImageBytes(source)) {
-      issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" is not an inert SVG illustration: its bytes must sniff as an <svg> root with no script, foreignObject, inline handler, javascript: URI or remote http(s) reference`));
-    }
-    if (!hasProvenance(source)) {
-      issues.push(issue(path, "missing_image_provenance", `source "${source.id}" carries no origin provenance (uri, or repo + revision + path)`));
-    }
-    if (!hasEmbeddedImageData(source)) {
-      issues.push(issue(path, "missing_or_remote_image_data", `source "${source.id}" carries no embedded base64 image bytes; a remote http(s):// or file:// URI is not accepted`));
-    }
-  }
+  const sources = new Map(doc.sources.map((s) => [s.id, s]));
+  doc.sections.forEach((section, index) => {
+    if (section.kind !== "image") return;
+    const path = `$.sections[${index}].sourceId`, source = sources.get(section.sourceId);
+    if (source === undefined) issues.push(issue(path, "unresolved_image_source", `image section sourceId "${section.sourceId}" resolves to no entry in sources[]`));
+    else if (!source.mediaType.startsWith("image/")) issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" has mediaType "${source.mediaType}"; an illustration admits only ${[...RASTER_TYPES].join(", ")}`));
+  });
 };
 
 const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
@@ -920,12 +888,13 @@ const checkState1PseudoStates = (sections: readonly FocusNode[], issues: Validat
 const validateDocumentSemantics = (
   doc: DecisionDossierDocument,
   kind: "decision" | "report",
-  options?: ValidationModeOptions,
+  options?: ValidationModeOptions, validIds?: ReadonlySet<string>,
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
+  const valid = validIds ?? checkRawImageSources(doc, issues);
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
   checkImageSections(doc, issues);
-  if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options);
+  if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options, valid);
   checkDiagramIntents(doc.sections, issues);
   checkState1PseudoStates(doc.sections, issues);
   const seen = new Map<string, string>();
@@ -1050,18 +1019,25 @@ export const validateDecisionDossierSemantics = (
   options?: ValidationModeOptions,
 ): ValidationIssue[] => validateDocumentSemantics(doc, "decision", options);
 
-/** Best-effort raw v2 view (sections, sources, annex tables only) for the media-refusal path below. */
-const rawIllustrationDocument = (value: unknown): FocusDocument | undefined => {
-  if (!isRecord(value) || value.schemaVersion !== 2 || !Array.isArray(value.sections) || !Array.isArray(value.sources)) return undefined;
-  const sources = (value.sources as unknown[]).filter(
-    (source: unknown): source is EvidenceSource => isRecord(source) && typeof source.id === "string");
-  const annexes = (Array.isArray(value.annexes) ? value.annexes as unknown[] : []).filter(isRecord).map((annex) => ({
-    ...annex,
-    blocks: (Array.isArray(annex.blocks) ? annex.blocks as unknown[] : []).filter(
-      (block: unknown) => isRecord(block) && (block.kind !== "table" || (Array.isArray(block.columns) && Array.isArray(block.rows)))),
-  }));
-  const sections = (value.sections as unknown[]).filter(isRecord);
-  return { ...value, sections, sources, annexes } as unknown as FocusDocument;
+/** Guarded raw section pass for the structural-refusal path: contractual codes stay first. */
+const checkRawIllustration = (value: unknown, issues: ValidationIssue[], valid: ReadonlySet<string>,
+  kind: "decision" | "report", options?: ValidationModeOptions): void => {
+  if (!isRecord(value) || value.schemaVersion !== 2 || !Array.isArray(value.sections)) return;
+  const media = new Map((Array.isArray(value.sources) ? value.sources : []).filter(isRecord)
+    .filter((s) => typeof s.id === "string").map((s) => [s.id as string, s.mediaType]));
+  let illustrated = false;
+  value.sections.forEach((raw: unknown, index: number) => {
+    if (!isRecord(raw)) return;
+    if (raw.kind === "diagram") illustrated = true;
+    if (raw.kind !== "image" || typeof raw.sourceId !== "string") return;
+    const path = `$.sections[${index}].sourceId`, declared = media.get(raw.sourceId);
+    if (declared === undefined) issues.push(issue(path, "unresolved_image_source", `image section sourceId "${raw.sourceId}" resolves to no entry in sources[]`));
+    else if (typeof declared !== "string" || !declared.startsWith("image/")) issues.push(issue(path, "unsupported_image_media_type", `source "${raw.sourceId}" is not an image source`));
+    else if (valid.has(raw.sourceId)) illustrated = true;
+  });
+  const table = Array.isArray(value.annexes) && value.annexes.some((a: unknown) => isRecord(a) && Array.isArray(a.blocks)
+    && a.blocks.some((b: unknown) => isRecord(b) && b.kind === "table" && Array.isArray(b.columns) && b.columns.length > 0 && Array.isArray(b.rows) && b.rows.length > 0));
+  if (kind === "decision" && !illustrated && !table && !isHistoryMode(options)) issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
 };
 
 const validateDocument = (
@@ -1069,23 +1045,16 @@ const validateDocument = (
   kind: "decision" | "report",
   options?: ValidationModeOptions,
 ): ValidationResult<DecisionDossierDocument> => {
+  const sourceIssues: ValidationIssue[] = [];
+  const valid = checkRawImageSources(value, sourceIssues);
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) {
-    // A structural media refusal must not mask the semantic illustration refusals: an undecodable
-    // or scripted image is no illustration, so they are decided on the raw doc and reported first.
-    const mediaRefusal = structural.issues.some((item) => item.code === "image_metadata" || item.code === "unsupported_media");
-    const raw = mediaRefusal && kind === "decision" ? rawIllustrationDocument(value) : undefined;
-    if (raw !== undefined) {
-      const issues: ValidationIssue[] = [];
-      checkImageSections(raw, issues);
-      checkDecisionDossierIllustrations(raw as DecisionDossierDocument, issues, options);
-      if (issues.length > 0) return { ok: false, issues: [...issues, ...structural.issues] };
-    }
-    return structural;
+    const issues = [...sourceIssues];
+    checkRawIllustration(value, issues, valid, kind, options);
+    return { ok: false, issues: issues.length > 0 ? [...issues, ...structural.issues] : structural.issues };
   }
-  const semantic = validateDocumentSemantics(structural.value, kind, options);
-  if (semantic.length > 0) return { ok: false, issues: semantic };
-  return structural;
+  const all = [...sourceIssues, ...validateDocumentSemantics(structural.value, kind, options, valid)];
+  return all.length > 0 ? { ok: false, issues: all } : structural;
 };
 
 /** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */

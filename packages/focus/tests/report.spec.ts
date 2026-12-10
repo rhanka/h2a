@@ -156,7 +156,7 @@ describe('explicit benchmark reports', () => {
       ['v1.0', '725bc07e7c6b6ad51a1f720cc9fb02649d8f31bc54e71c61c350fd20058c8852'],
       ['v1', 'ce666588e36f1387818f1be6a2dd0f9b1285d6c1f7a18b695228eea8e2df2a16'],
       ['v2.0', '1a8059e5264785cd15c74b7fcfc04cbe42c575203b4232af43819e094846f5a9'],
-      ['v2', 'd49795c19062c1f2e9256cea074698f24b04cb4259fe598b24bc095f4c42b9ca'],
+      ['v2', '281ee8936cea56cb526a561a46ebb0efd5b96120541df6d98f7ad704d1389460'],
     ];
     for (const [version, digest] of frozen) {
       const bytes = readFileSync(new URL(`../schemas/decision-dossier-document.${version}.schema.json`, import.meta.url));
