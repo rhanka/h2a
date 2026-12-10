@@ -9,7 +9,7 @@ import {
 } from "@sentropic/cluster-mesh/llm-mesh/facade";
 import { InMemoryKeyring } from "@sentropic/cluster-mesh/llm-mesh/node";
 
-import { readLlmMeshConfig, writeLlmMeshConfig } from "./config-file.js";
+import { readLlmMeshConfig, validateModelRewrites, writeLlmMeshConfig } from "./config-file.js";
 import {
   acquireLlmMeshSessionEnv,
   gatewayScriptPath,
@@ -74,5 +74,16 @@ describe("modelRewrites persistence guard", () => {
       }],
     }, SCRATCH)).toThrow(/^llm-mesh\.json modelRewrites invalid; fix or remove it.*modelRewrites\[0\].*muse-inconnu-9\.9/);
     expect(existsSync(join(SCRATCH, "llm-mesh.json"))).toBe(false);
+  });
+
+  // Owner 09/12: a configured rewrite may target muse-ember-1.1 at effort
+  // max; the pinned mesh 0.38.4 catalog has no 1.1 profile, so validation
+  // reads capabilities from the same-shape muse-ember-1.0 profile.
+  it("accepts a claude-opus-5-5 high rewrite targeting muse-ember-1.1 max", () => {
+    const rewrites = [{
+      match: { model: "claude-opus-5-5", effort: "high" as const },
+      target: { model: "muse-ember-1.1", effort: "max" as const },
+    }];
+    expect(validateModelRewrites(rewrites)).toEqual(rewrites);
   });
 });
