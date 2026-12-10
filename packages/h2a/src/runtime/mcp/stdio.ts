@@ -200,6 +200,8 @@ export interface RunMcpStdioOptions {
    * with the eager `autoOpen` path (kept for the existing consumers/tests).
    */
   identityRequest?: McpIdentityRequest;
+  /** A1: boot starts neither identity nor the scan; first need activates both. */
+  lazyAutoOpen?: boolean;
   /**
    * L2: how to activate once the worker resolved a valid identity. `buildAutoOpen`
    * turns the resolved identity into the presence-session config (same shape as
@@ -585,6 +587,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     // L2: with a deferred identity, the store must not write on boot so
     // initialize/tools-list/status answer on a read-only or not-yet-created root.
     ...(options.identityRequest ? { storeInitialize: false } : {}),
+    ...(options.lazyAutoOpen ? { lazyAutoOpen: true } : {}),
     // L2: the live signer is read on each call so post-activation availability
     // (or its absence after a failure) is always reflected honestly.
     getSendContext: () => liveSendContext,
@@ -767,11 +770,22 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   };
 
   // DEC-052: start the periodic diff scan so subscribed sessions receive
-  // pushed presence/inbox/negotiation notifications.
-  server.notifications.start();
+  // pushed presence/inbox/negotiation notifications. A1: a LAZY bridge owns
+  // no session yet, so it starts the scan with its registration instead.
+  const lazyAutoOpen = options.lazyAutoOpen === true;
+  let didShutdown = false;
+  let lazyStarted: Promise<unknown> | undefined;
+  const startLazyActivation = (): Promise<unknown> => {
+    lazyStarted ??= (async () => {
+      try { await identityController?.ensureReady(); }
+      finally { if (!didShutdown) server.notifications.start(); }
+    })();
+    void lazyStarted.catch(() => {});
+    return lazyStarted;
+  };
+  if (!lazyAutoOpen) server.notifications.start();
 
   let meshTimer: ReturnType<typeof setInterval> | undefined;
-  let didShutdown = false;
   let shutdownPromise: Promise<void> | undefined;
   function shutdown(reason: "transport_closed" | "signal" = "transport_closed"): void {
     clearInterval(noticeTimer);
@@ -1386,6 +1400,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
             ...(requestId !== undefined ? { requestId } : {})
           });
         }
+        if (lazyAutoOpen && !lazyStarted && request.method === "tools/call") {
+          const name = (request.params as { name?: unknown } | undefined)?.name;
+          const args = (request.params as { arguments?: Record<string, unknown> } | undefined)?.arguments;
+          if (typeof name === "string" && server.needsActivation(name, args)) startLazyActivation();
+        }
         const pending = handleMethod(server, request.method, request.params, connection);
         // Drain asynchronous mesh requests at EOF while detached launches stay
         // independent of the client transport's lifetime.
@@ -1495,6 +1514,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     // start to the first tool call left such a session invisible. The CPU cost
     // of a queued worker is the retry SCHEDULE (see identity/backoff.ts), not
     // the moment it starts.
-    identityController?.start();
+    // A1 exception: a LAZY bridge registers in-band on first need instead.
+    if (!lazyAutoOpen) identityController?.start();
   });
 }

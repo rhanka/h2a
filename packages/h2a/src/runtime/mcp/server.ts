@@ -161,6 +161,8 @@ export interface CreateMcpServerOptions {
    * (the historical explicit mode) and no gating.
    */
   identity?: McpIdentityController;
+  /** A1: register lazily (`CentralMcpAttachment.lazy`); see stdio.ts. */
+  lazyAutoOpen?: boolean;
   /**
    * L2: the LIVE signing identity, read on each `h2a_send` so a signer that only
    * becomes available after asynchronous activation is picked up without
@@ -217,6 +219,7 @@ export interface McpCallContext {
 
 export interface McpServer {
   listTools(): McpToolDescriptor[];
+  needsActivation(name: string, args: Record<string, unknown> | undefined): boolean;
   callTool(
     name: string,
     args: Record<string, unknown> | undefined,
@@ -451,9 +454,24 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     payloadStore
   });
 
+  // A1: what this server serves BEYOND the h2a catalogue — the ui:// render tools.
+  const renderToolNames = new Set((options.uiRender?.tools.listTools() ?? []).map(tool => tool.name));
   /** L2: report the live identity readiness state (memory-only, no disk read). */
   function identityStatus(): McpIdentityStatus {
     return options.identity ? options.identity.status() : { state: "identity_disabled" };
+  }
+
+  function needsActivation(name: string, args: Record<string, unknown> | undefined): boolean {
+    if (TRACK_READ_TOOL_NAMES.has(name) || IDENTITY_INDEPENDENT_TOOLS.has(name)) return false;
+    if (name === "h2a_inbox" && args?.action === "read") return false;
+    return KNOWN_TOOL_NAMES.has(name) || renderToolNames.has(name);
+  }
+
+  function activateLazily(): Promise<unknown> | undefined {
+    if (!options.lazyAutoOpen || !options.identity) return undefined;
+    const status = options.identity.status();
+    return status.state === "identity_pending" || (status.state === "identity_disabled" && !("reason" in status && status.reason === "identity_worker_off"))
+      ? options.identity.ensureReady() : undefined;
   }
 
   /**
@@ -609,6 +627,13 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     args: Record<string, unknown> | undefined,
     context?: McpCallContext
   ): ReturnType<McpServer["callTool"]> {
+    if (needsActivation(name, args)) {
+      const activation = activateLazily();
+      if (activation) return activation.then(() => {
+        const state = options.identity!.status().state;
+        return state === "identity_ready" || state === "identity_failed" ? callToolUnfenced(name, args, context) : guardIdentity(name, args) ?? identityPendingError();
+      });
+    }
     // Status/discovery are often the only calls an unbound client makes.
     // They must drive the same bounded recovery as signed calls. The
     // controller keeps pending/permanent failures and the retry gates inert.
@@ -843,6 +868,13 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
     }
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
+    if (needsActivation(name, args)) {
+      const activation = activateLazily();
+      if (activation) return activation.then(() => {
+        const state = options.identity!.status().state;
+        return state === "identity_ready" || state === "identity_failed" ? callTool(name, args, context) : guardIdentity(name, args) ?? identityPendingError();
+      });
+    }
     const invoke = typeof options.participant.callAsync === "function"
       ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn)
       : (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.call(fn);
@@ -898,6 +930,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       options.uiRender
         ? [...H2A_CLI_MCP_TOOL_DESCRIPTORS, ...options.uiRender.tools.listTools()]
         : H2A_CLI_MCP_TOOL_DESCRIPTORS.slice(),
+    needsActivation,
     callTool,
     listResources: (context?: McpCallContext) =>
       options.uiRender?.resources.listResources(context) ?? { resources: [] },
