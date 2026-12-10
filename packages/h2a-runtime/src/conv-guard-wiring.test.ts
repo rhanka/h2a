@@ -1698,6 +1698,163 @@ describe("h2a resume <slug>", () => {
       "--replace will kill local-tmux session remote-projA",
     );
   });
+
+  // #784 — field scenario (P2/P5 evidence), fictitious sessions only: a
+  // slugless `resume --claude <conv> --gw --replace --remote-control <name>`
+  // used the WORKSPACE-derived name, so --replace killed the different live
+  // session holding that derived name. The requested name must be the
+  // target, and the workspace-derived victim must stay untouched.
+  it("784: slugless --remote-control name is the target; the workspace-derived live session is never replaced", async () => {
+    const cwd = process.cwd();
+    const rawSlug = (cwd.split("/").filter(Boolean).pop() ?? "session")
+      .replace(/[^a-zA-Z0-9_.-]/g, "-")
+      .replace(/^-+|-+$/g, "");
+    const victimSlug = rawSlug.replace(/^h2a-/, "");
+    writeRegistry([
+      registrySession({
+        id: victimSlug,
+        label: victimSlug,
+        cwd,
+        convId: "conv-victim-784",
+        tmuxSession: `remote-${victimSlug}`,
+      }),
+    ]);
+    const victim = {
+      name: `remote-${victimSlug}`,
+      slug: victimSlug,
+      profile: "claude",
+      path: cwd,
+      attached: false,
+    };
+    findLocalSession.mockImplementation((target: string) =>
+      target === rawSlug ||
+      target === victimSlug ||
+      target === victim.name ||
+      target === `h2a-${victimSlug}`
+        ? victim
+        : undefined,
+    );
+    localSessionIdle.mockReturnValue(false);
+    acquireLlmMeshSessionEnv.mockResolvedValue({
+      ANTHROPIC_BASE_URL: "http://localhost:3002",
+      ANTHROPIC_AUTH_TOKEN: "gw-784",
+    });
+    startLocalSession.mockReturnValue({
+      name: "remote-requested-784",
+      slug: "requested-784",
+    });
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "--claude",
+      "conv-requested-784",
+      "--gw",
+      "--replace",
+      "--remote-control",
+      "requested-784",
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).toHaveBeenCalledWith(
+      "claude",
+      "claude",
+      cwd,
+      ["--resume", "conv-requested-784", "--remote-control", "requested-784"],
+      "requested-784",
+      undefined,
+      { attachedTerminal: true, sessionClass: "background" },
+    );
+    expect(stderrText()).toContain("resumed local session requested-784");
+    expect(stderrText()).not.toContain(`replaced local session ${victimSlug}`);
+  });
+
+  it("784: --replace refuses when the live session under the target name holds a different conversation", async () => {
+    writeRegistry([registrySession()]);
+    findLocalSession.mockReturnValue({
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: "/home/u/src/projA",
+      attached: false,
+    });
+    localSessionIdle.mockReturnValue(false);
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "projA",
+      "--claude",
+      "conv-other-784",
+      "--replace",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("refusing to replace");
+    expect(stderrText()).toContain("different conversation");
+    expect(stderrText()).toContain("nothing was replaced");
+  });
+
+  it("784: --replace refuses when no registry row proves the live session is the resumed one", async () => {
+    findLocalSession.mockReturnValue({
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: "/home/u/src/projA",
+      attached: false,
+    });
+    localSessionIdle.mockReturnValue(true);
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "projA",
+      "--claude",
+      "conv-other-784",
+      "--replace",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("refusing to replace");
+    expect(stderrText()).toContain("nothing was replaced");
+  });
+
+  it("784: --replace replaces nothing when two registry rows claim the live name with different conversations", async () => {
+    writeRegistry([
+      registrySession(),
+      registrySession({ id: "projA-twin", convId: "conv-twin-784" }),
+    ]);
+    findLocalSession.mockReturnValue({
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: "/home/u/src/projA",
+      attached: false,
+    });
+    localSessionIdle.mockReturnValue(false);
+
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "projA",
+      "--claude",
+      "conv-dup",
+      "--replace",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+  });
 });
 
 describe("h2a run -r <conv> single-writer guard", () => {
