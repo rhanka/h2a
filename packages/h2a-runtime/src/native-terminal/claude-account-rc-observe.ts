@@ -123,6 +123,19 @@ type AccountGenerationState = Readonly<{
   generation: number;
 }>;
 
+/** Copy and deep-freeze an identity at the tracker boundary, so mutating
+ * the supplied (or a returned) object cannot falsify a generation. */
+function frozenIdentityCopy(identity: ClaudeAccountIdentity): ClaudeAccountIdentity {
+  const freeze = (value: unknown): void => {
+    if (value === null || typeof value !== "object") return;
+    for (const nested of Object.values(value)) freeze(nested);
+    Object.freeze(value);
+  };
+  const copy = structuredClone(identity);
+  freeze(copy);
+  return copy;
+}
+
 /** Maintain an account generation per authentication context.
  *
  * Pure and in-memory: no spawn, no PTY write, no input ever sent. The
@@ -135,7 +148,8 @@ type AccountGenerationState = Readonly<{
  * ignores them) is `unchanged`, never a switch. Fail closed
  * everywhere: an unknown identity (including a known email without an
  * organization), a malformed status, a logged-out status, or a blank
- * context key establishes and moves nothing and never overwrites the
+ * or whitespace-padded context key establishes and moves nothing and
+ * never overwrites the
  * last known identity — an observation with no recorded context is
  * not evidence for any context. State is not persisted: recreating
  * the tracker restarts generations at 1 (persistence and audit are
@@ -148,41 +162,45 @@ export function createClaudeAccountGenerationTracker(): ClaudeAccountGenerationT
     contextKey: string,
     status: ClaudeAuthStatusParse,
   ): ClaudeAccountGenerationObservation => {
-    const key = contextKey.trim();
-    const state = key === "" ? undefined : byContext.get(key);
+    // Exact comparison only: no trimming or other normalization of the
+    // Map key, so distinct identifiers can never fuse. An empty or
+    // edge-whitespace key is ambiguous and is refused as-is.
+    const ambiguous = contextKey === "" || /^\s|\s$/.test(contextKey);
+    const state = ambiguous ? undefined : byContext.get(contextKey);
     const retained = (
       outcome: ClaudeAccountGenerationOutcome,
     ): ClaudeAccountGenerationObservation => ({
-      contextKey: key,
+      contextKey,
       generation: state?.generation ?? null,
       identity: state?.identity ?? null,
       previousIdentity: null,
       outcome,
       switched: false,
     });
-    if (key === "") return retained("unknown");
+    if (ambiguous) return retained("unknown");
     if (!status.ok) return retained("invalid");
     if (!status.loggedIn) return retained("logged-out");
     const identity = status.identity;
     if (!identity || identity.organizationId === null) return retained("unknown");
+    const frozen = frozenIdentityCopy(identity);
     if (!state) {
-      byContext.set(key, { identity, generation: 1 });
+      byContext.set(contextKey, { identity: frozen, generation: 1 });
       return {
-        contextKey: key,
+        contextKey,
         generation: 1,
-        identity,
+        identity: frozen,
         previousIdentity: null,
         outcome: "initial",
         switched: false,
       };
     }
-    if (sameClaudeAccount(state.identity, identity)) return retained("unchanged");
+    if (sameClaudeAccount(state.identity, frozen)) return retained("unchanged");
     const generation = state.generation + 1;
-    byContext.set(key, { identity, generation });
+    byContext.set(contextKey, { identity: frozen, generation });
     return {
-      contextKey: key,
+      contextKey,
       generation,
-      identity,
+      identity: frozen,
       previousIdentity: state.identity,
       outcome: "switched",
       switched: true,
