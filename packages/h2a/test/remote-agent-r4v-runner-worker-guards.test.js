@@ -127,43 +127,117 @@ test("r4v (b3): a refusal the worker named survives the exit that follows it", a
   // then exits 1: what is under test is the parent's reading of the pipe, and
   // `reportRemoteRunnerStartup` is a no-op outside a worker, so it cannot stand
   // in for the child here.
+  //
+  // The whole scene runs in a FRESH PROCESS. The remembered verdict is
+  // module state of the parent, and (b2) above already spawned a worker that
+  // refused in THIS process: asking here whether anything was heard cannot
+  // tell a fresh process from this one, whatever config dir the scene uses.
+  // The child asserts the untouched start itself, then plays the parent.
   const fx = fixture();
-  assert.equal(describeLastWorkerVerdict(), "", "a fresh process has heard nothing");
   const refusal = "remote runner socket path exceeds the unix socket limit (150 > 107 bytes)";
-  const child = join(fx.base, "fake-worker.mjs");
+  const fakeWorker = join(fx.base, "fake-worker.mjs");
   writeFileSync(
-    child,
+    fakeWorker,
     [
       `process.send?.(${JSON.stringify({ kind: "startup", ok: false, reason: "socket-dir-unavailable", message: refusal })});`,
       "setImmediate(() => process.exit(1));"
     ].join("\n")
+  );
+  const moduleUrl = new URL("../dist/runtime/remote-agent/runner-control.js", import.meta.url).href;
+  const freshParent = join(fx.base, "b3-fresh-parent.mjs");
+  writeFileSync(
+    freshParent,
+    [
+      'import assert from "node:assert/strict";',
+      'import { mkdirSync, mkdtempSync, rmSync } from "node:fs";',
+      'import { join } from "node:path";',
+      `import { describeLastWorkerVerdict, spawnRemoteRunnerWorker } from ${JSON.stringify(moduleUrl)};`,
+      'assert.equal(describeLastWorkerVerdict(), "", "a fresh process has heard nothing");',
+      `const refusal = ${JSON.stringify(refusal)};`,
+      'const base = mkdtempSync(join(process.env.TMPDIR, "r4vb3-"));',
+      "try {",
+      '  const root = join(base, "store");',
+      '  const configDir = join(base, "config", "sentropic", "h2a");',
+      "  for (const dir of [root, configDir]) mkdirSync(dir, { recursive: true, mode: 0o700 });",
+      "  const spawned = await spawnRemoteRunnerWorker({",
+      "    root,",
+      "    configDir,",
+      '    env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },',
+      "    entry: process.argv[2],",
+      "    startupTimeoutMs: 15_000",
+      "  });",
+      '  assert.equal(spawned.ok, false, "a refusing worker is not a started runner");',
+      "  if (spawned.reason === \"worker-exited\") {",
+      "    assert.match(",
+      "      spawned.message ?? \"\",",
+      "      /the worker had reported: socket-dir-unavailable/,",
+      "      `the exit message must quote the worker's verdict; got: ${spawned.message}`",
+      "    );",
+      "    assert.ok(",
+      "      (spawned.message ?? \"\").includes(refusal),",
+      "      `the worker's own words must be kept; got: ${spawned.message}`",
+      "    );",
+      "  } else {",
+      '    assert.equal(spawned.reason, "socket-dir-unavailable", `got: ${spawned.reason}`);',
+      '    assert.equal(spawned.message, refusal, "the verdict is carried as the worker sent it");',
+      "  }",
+      "} finally {",
+      "  rmSync(base, { recursive: true, force: true });",
+      "}",
+      'process.stdout.write("r4v-b3-fresh-ok\\n");'
+    ].join("\n")
+  );
+  try {
+    const env = { ...process.env };
+    delete env[REMOTE_RUNNER_WORKER_ENTRY_ENV];
+    const child = spawn(process.execPath, [freshParent, fakeWorker], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const code = await new Promise((done) => child.on("exit", done));
+    assert.equal(code, 0, `the fresh parent must pass its scene; stdout: ${stdout} stderr: ${stderr}`);
+    assert.ok(stdout.includes("r4v-b3-fresh-ok"), `got stdout: ${stdout} stderr: ${stderr}`);
+  } finally {
+    fx.dispose();
+  }
+});
+
+test("r4v (b4): a worker that dies at import is quoted from its stderr", async () => {
+  // No IPC verdict ever leaves this child: it writes one line to stderr and
+  // exits, the shape of a preload refusal or a missing module. The parent
+  // used to discard that stderr and report a bare code 1, which names the
+  // wiring as the suspect when the worker in fact named its cause.
+  const fx = fixture();
+  const dying = join(fx.base, "dying-worker.mjs");
+  writeFileSync(
+    dying,
+    ['process.stderr.write("boom at import\\n");', "setImmediate(() => process.exit(1));"].join("\n")
   );
   try {
     const spawned = await spawnRemoteRunnerWorker({
       root: fx.root,
       configDir: fx.configDir,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
-      entry: child,
+      entry: dying,
       startupTimeoutMs: 15_000
     });
-    assert.equal(spawned.ok, false, "a refusing worker is not a started runner");
-    // Either the verdict won the race (the reason is the worker's own) or the
-    // exit did, and the exit message then REPEATS what the worker had said. In
-    // both shapes the operator reads the worker's reason, never a bare code 1.
-    if (spawned.reason === "worker-exited") {
-      assert.match(
-        spawned.message ?? "",
-        /the worker had reported: socket-dir-unavailable/,
-        `the exit message must quote the worker's verdict; got: ${spawned.message}`
-      );
-      assert.ok(
-        (spawned.message ?? "").includes(refusal),
-        `the worker's own words must be kept; got: ${spawned.message}`
-      );
-    } else {
-      assert.equal(spawned.reason, "socket-dir-unavailable", `got: ${spawned.reason}`);
-      assert.equal(spawned.message, refusal, "the verdict is carried as the worker sent it");
-    }
+    assert.equal(spawned.ok, false, "a dead worker is not a started runner");
+    assert.equal(spawned.reason, "worker-exited", `got: ${spawned.reason}: ${spawned.message}`);
+    assert.match(
+      spawned.message ?? "",
+      /worker stderr: boom at import/,
+      `the exit message must quote the worker's stderr; got: ${spawned.message}`
+    );
   } finally {
     fx.dispose();
   }

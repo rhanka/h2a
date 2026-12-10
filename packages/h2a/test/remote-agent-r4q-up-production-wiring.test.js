@@ -83,25 +83,17 @@ function fixture() {
   for (const dir of [root, configHome, join(base, "home")]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  // A SHORT runtime root, the way production has one: `sun_path` is 108 bytes
-  // including the NUL, and the control socket spends most of that budget on the
-  // base before the product adds its own directory. `$XDG_RUNTIME_DIR` when it
-  // is short enough, `/dev/shm` otherwise -- never `/tmp`, which this repository
-  // forbids in product code (`NO_HOST_TEMP_POLICY`).
-  let runtimeDir;
-  for (const candidate of [process.env.XDG_RUNTIME_DIR, "/dev/shm"]) {
-    if (typeof candidate !== "string" || !candidate.startsWith("/")) continue;
-    if (candidate.length > 30) continue;
-    const dir = join(candidate, `h2a-r4q-${process.pid}-${Date.now().toString(36)}`);
-    try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      runtimeDir = dir;
-      break;
-    } catch {
-      // not writable here: try the next candidate
-    }
-  }
-  assert.ok(runtimeDir !== undefined, "Supply a writable short XDG_RUNTIME_DIR");
+  // The runtime root for the worker's control socket, under this fixture's
+  // own base: inside the attested test root, so the sandbox preload guarding
+  // Node children accepts the worker environment instead of refusing the
+  // worker at import -- a `/dev/shm` base escapes that root and the worker
+  // died before reporting, which is exactly the red this fixture produced.
+  // Length no longer matters on Linux: an over-budget canonical socket path
+  // is addressed through a directory fd (remote-738-socket), never refused
+  // for length. The host temp dir stays forbidden in product code
+  // (`NO_HOST_TEMP_POLICY`).
+  const runtimeDir = join(base, "runtime");
+  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   const out = [];
   const err = [];
   return {
