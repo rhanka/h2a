@@ -1,5 +1,5 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
-import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper } from "./right-panel-webjobs.js";
+import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webjobMappedState } from "./right-panel-webjobs.js";
 import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
   DEFAULT_PANEL_SIDE,
@@ -223,7 +223,14 @@ export type RightPanelDelegatedChild = Readonly<{
   project?: string | undefined;
   workspace?: string | undefined;
   state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "unavailable";
-  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent";
+  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent" | "web-queue" | "llm-mesh";
+  /** Web-job display metadata (QA-4 row 9, r2 §4.1); `nativeBinding` stays undefined. */
+  externalState?: import("../subcontractors/webjobs-schema.js").ExternalJobState | undefined;
+  conductor?: string | undefined;
+  model?: string | undefined;
+  order?: string | undefined;
+  exitCode?: number | undefined;
+  durationMs?: number | undefined;
   transcriptTarget?: import("./unmanaged-transcript.js").TranscriptTarget;
   /** Live terminal session id ONLY when uniquely bound to a verified native row, host & incarnation. */
   sessionId?: string | undefined;
@@ -2082,7 +2089,7 @@ type TreeEntry =
     }>;
 
 function isTreeEntrySelectable(entry: TreeEntry): boolean {
-  return entry.kind !== "portfolio-note";
+  return entry.kind !== "portfolio-note" && !(entry.kind === "subagent" && isWebjobOrigin(entry.child.origin));
 }
 
 function pinStatusAndTags(pin: RightPanelPinnedRow): {
@@ -2765,11 +2772,13 @@ export class RightPanelController {
       this.#focus = opts.focus === true;
       this.#barSelectionActive = this.#focus;
       if (!wasOpen) this.#onOpen?.();
+      this.start();
       return true;
     }
     this.#open = false;
     this.#focus = false;
     this.#barSelectionActive = false;
+    this.stop();
     return true;
   }
 
@@ -3750,6 +3759,7 @@ export class RightPanelController {
     const idx = entries.findIndex((e) => e.nodeKey === nodeKey);
     if (idx < 0) return;
     const entry = entries[idx]!;
+    if (!isTreeEntrySelectable(entry)) return;
     this.#selectedNodeKey = entry.nodeKey;
     // The selection decides which `whenSelected` rows are listed: leaving an
     // agent hides its rows and shifts every entry below. Index the cursor in
@@ -3815,7 +3825,7 @@ export class RightPanelController {
 
     let nextIdx = -1;
     if (this.#selectedNodeKey !== undefined) {
-      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey);
+      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey && isTreeEntrySelectable(e));
     }
     if (nextIdx < 0) {
       // Preserve parent portfolio / nearest selectable row if a leaf closed or vanished.
@@ -4160,7 +4170,7 @@ export class RightPanelController {
     const ids = new Set<string>([child.id]);
     if (child.sessionId) ids.add(child.sessionId);
     const level = strongestLevelForActors(this.#snapshot.decisions, ids);
-    return sessionTreeState(subagentStatusFromState(child.state), level);
+    return sessionTreeState(subagentStatusFromState(child.externalState ? webjobMappedState(child.externalState) : child.state), level);
   }
 
   #agentState(agent: UnifiedAgentNode, inheritChildren: boolean): TreeState {
@@ -4459,6 +4469,16 @@ export class RightPanelController {
             hit: { type: "activate-delegated-child", parentSessionId: entry.parentSessionId, childId: ch.id },
             isSelected,
           });
+          return;
+        }
+        if (isWebjobOrigin(ch.origin)) {
+          /* Non-interactive row: budget is width minus indent, gap and sign reserve; no hit. */
+          const formatted = formatStatusRow({
+            panelStartCol, width, indent,
+            title: formatSubcontractedRow(ch, Math.max(0, width - indent.length - 4)),
+            tags: [], sign: this.#stateSign(this.#childState(ch)), rowSgr, glyphStyle: this.#glyphStyle,
+          });
+          rows.push({ text: formatted.text, isSelected });
           return;
         }
         const childTags = ch.state === "unavailable" ? ["indisponible"]
@@ -5756,6 +5776,7 @@ export class RightPanelController {
     }
     if (cur.kind === "subagent") {
       if (cur.child.fold === true) return this.#toggleChildFold(cur.parentSessionId);
+      if (isWebjobOrigin(cur.child.origin)) return { dirty: false, actions: [] }; /* no PTY to attach */
       return {
         dirty: false,
         actions: [
@@ -6157,6 +6178,7 @@ export class RightPanelController {
           if (entry) {
             this.#selectTreeNode(entry.nodeKey);
             if (entry.kind === "subagent" && entry.child.fold === true) return this.#toggleChildFold(hit.parentSessionId);
+            if (entry.kind === "subagent" && isWebjobOrigin(entry.child.origin)) return { dirty: false, actions: [] };
             this.#ensureSelectedRowVisible();
             return { dirty: true, selectionChanged: true, actions: [hit] };
           }
