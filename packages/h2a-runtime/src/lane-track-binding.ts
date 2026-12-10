@@ -1,4 +1,4 @@
-import { TrackReader, fold, type ItemRole, type ItemState } from "@sentropic/track";
+import { TrackReader, type ItemRole, type ItemState } from "@sentropic/track";
 
 /**
  * Lot 4 (`H-LANE-TRACK-BIND`), increment 2 — pure read and attribution of the
@@ -10,16 +10,17 @@ import { TrackReader, fold, type ItemRole, type ItemState } from "@sentropic/tra
  * resolves and passes the events path, and every refusal below is thrown
  * before anything is returned.
  *
- * A claimable item is an existing leaf (no children) that is not a `stream`,
+ * A claimable item is an existing leaf (no item or decision child) that is not a `stream`,
  * carries a title of at least 12 trimmed characters, is not dropped, and
  * declares non-empty `scope.allowed` globs. "Dropped" is derived from
  * `realization` (`cancelled`/`rejected`) on the item and every ancestor —
  * deliberately NOT from `reader.report(...)`, whose `AWAITED > DROPPED`
  * precedence would let a cancelled item with an open awaited flag pass.
  *
- * The folded log rides on `reportSnapshot(...).events`; the baseline given
- * there is inert for this read (no bucket is computed from it), only the
- * events are consumed, via `fold`.
+ * The state is read directly via `TrackReader.foldedState()` — one `readAll()`
+ * plus `fold`, with no report computation (no buckets, no baseline), so no
+ * report precedence can leak into this verdict. Leaf means no child in either
+ * folded collection: `state.items` or `state.decisions`.
  */
 
 export type LaneTrackBinding = {
@@ -52,13 +53,16 @@ export function resolveLaneTrackBinding(
   }
   const id = claimedItemId.trim();
   const reader = new TrackReader(eventsPath);
-  const events = reader.reportSnapshot({ baselineCommit: "HEAD" }).events;
-  const items = fold(events).items;
+  const state = reader.foldedState();
+  const items = state.items;
 
   const item = items.get(id);
   if (item === undefined) throw refused(`unknown claimedItemId ${id}`);
   if (item.role === "stream") throw refused(`item ${id} is a stream, not a claimable leaf`);
-  if ([...items.values()].some((other) => other.parentId === item.id)) {
+  const hasChild = [...state.items.values(), ...state.decisions.values()].some(
+    (other) => other.parentId === item.id,
+  );
+  if (hasChild) {
     throw refused(`item ${id} is not a leaf (it has children)`);
   }
   if (item.title.trim().length < MIN_TITLE_LENGTH) {
