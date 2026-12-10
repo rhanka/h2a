@@ -2897,7 +2897,12 @@ export function registryEntryForResumeTarget(
  * AND it is the resumed conversation (same convId, and same cwd/profile
  * where both sides record them). No row, several different identities, a
  * missing convId on either side, or a different conversation all refuse —
- * the caller replaces nothing.
+ * the caller replaces nothing. The name match is exact: a row is a
+ * candidate only when its recorded host session name IS the live name, or
+ * when it records none and its id is the live slug — a row whose
+ * `tmuxSession` names another session never matches by id (#786). Row
+ * identities are session ids: two distinct ids claiming the live name are
+ * ambiguous even when they share convId, cwd and tool (#786).
  */
 export function resumeReplaceRefusal(args: {
   entries: readonly RegistryEntry[];
@@ -2914,18 +2919,21 @@ export function resumeReplaceRefusal(args: {
       e.kind === args.live.kind &&
       e.endedAt === undefined &&
       (e.tmuxSession === args.live.name ||
-        (liveSlug !== undefined && e.id === liveSlug)),
+        (e.tmuxSession === undefined &&
+          liveSlug !== undefined &&
+          e.id === liveSlug)),
   );
   if (candidates.length === 0) {
     return `no registry row proves that live ${args.live.kind} session ${args.live.name} is the session being resumed`;
   }
-  const identities = new Map(
-    candidates.map((e) => [JSON.stringify([e.convId, e.cwd, e.tool]), e]),
-  );
-  if (identities.size > 1) {
+  const ownerById = new Map(candidates.map((e) => [e.id, e]));
+  if (ownerById.size > 1) {
+    return `live ${args.live.kind} session ${args.live.name} is claimed by ${ownerById.size} distinct registry session identities (${[...ownerById.keys()].join(", ")}) (ambiguous)`;
+  }
+  if (new Set(candidates.map((e) => e.convId)).size > 1) {
     return `live ${args.live.kind} session ${args.live.name} is claimed by registry rows with different identities (ambiguous)`;
   }
-  const owner = [...identities.values()][0]!;
+  const owner = [...ownerById.values()][0]!;
   if (!args.resumed.convId) {
     return `the resumed conversation is not identified, so live session ${args.live.name} cannot be proven to be that conversation`;
   }
@@ -2946,6 +2954,58 @@ export function resumeReplaceRefusal(args: {
     return `live session ${args.live.name} runs a different profile (${owner.tool}) than the resumed session (${args.resumed.tool})`;
   }
   return undefined;
+}
+
+/**
+ * #786 — the STABLE identity of one live instance, captured before resume
+ * may replace it and captured again immediately before the kill. A name
+ * can be recycled by a recreated session; these tokens cannot: tmux
+ * reports the server socket, the server pid, the session id (`$N`) and
+ * the session creation time, and the native host reports its socket, its
+ * generation, the session incarnation and the leader pid. An unprovable
+ * identity is `undefined`, never a bare name.
+ */
+function resumeLiveInstanceIdentity(live: {
+  kind: "local-tmux" | "local-native";
+  name: string;
+}): string | undefined {
+  try {
+    if (live.kind === "local-native") {
+      const state = nativeSessionState(live.name);
+      if (state.state !== "found" || state.session.status !== "running") {
+        return undefined;
+      }
+      const { generation, incarnation, pid, socketPath } = state.session;
+      if (!generation || !incarnation || !Number.isInteger(pid) || pid <= 0) {
+        return undefined;
+      }
+      return JSON.stringify([
+        "native",
+        socketPath ?? "",
+        generation,
+        incarnation,
+        pid,
+      ]);
+    }
+    const view = listLocalSessionsWithDiagnostics();
+    if (!view.known) return undefined;
+    const matches = view.sessions.filter((s) => s.name === live.name);
+    if (matches.length !== 1) return undefined;
+    const { tmuxId, tmuxCreatedAt, tmuxServerPid, tmuxSocketPath } =
+      matches[0]!;
+    if (!tmuxId || !tmuxCreatedAt || !tmuxServerPid || !tmuxSocketPath) {
+      return undefined;
+    }
+    return JSON.stringify([
+      "tmux",
+      tmuxSocketPath,
+      tmuxServerPid,
+      tmuxId,
+      tmuxCreatedAt,
+    ]);
+  } catch {
+    return undefined;
+  }
 }
 
 type ManagedLocalTargetResolution =
@@ -6701,6 +6761,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        // #786: `--replace` asserts that a specific existing session is to
+        // be replaced. When the requested target is absent — no recorded
+        // or discovered session at all — refuse instead of starting fresh
+        // under a name the operator believed was already held.
+        if (opts.replace && !hostIsExisting) {
+          process.stderr.write(
+            `[h2a] cannot resume ${displaySlug}: refusing to replace: --replace was given but no recorded or live session exists under the requested name ${target}; nothing was replaced.\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         if (entry.convId && !prepareClaudeResumeRestore(entry.tool, entry.convId, [], entry.cwd, true)) {
           return;
         }
@@ -6724,6 +6795,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (replaceRefusal) {
             process.stderr.write(
               `[h2a] cannot resume ${displaySlug}: refusing to replace ${liveActTarget.kind} session ${liveActTarget.name}: ${replaceRefusal}; nothing was replaced.\n`,
+            );
+            process.exitCode = 1;
+            return;
+          }
+          // #786: capture the live instance's stable identity now. The
+          // pre-kill check below must find this SAME instance — never a
+          // session recreated under the same name in the meantime.
+          const expectedLiveIdentity =
+            resumeLiveInstanceIdentity(liveActTarget);
+          if (!expectedLiveIdentity) {
+            process.stderr.write(
+              `[h2a] cannot resume ${displaySlug}: refusing to replace ${liveActTarget.kind} session ${liveActTarget.name}: its stable live-instance identity cannot be proven; nothing was replaced.\n`,
             );
             process.exitCode = 1;
             return;
@@ -6829,6 +6912,22 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               process.exitCode = 1;
               return;
             }
+          }
+          // #786: the second identity check, as the last gate before the
+          // kill — the instance under this name must still carry the SAME
+          // stable identity captured above. A session recreated under the
+          // same name (new instance) aborts the replace untouched.
+          const identityBeforeKill =
+            resumeLiveInstanceIdentity(liveActTarget);
+          if (
+            !identityBeforeKill ||
+            identityBeforeKill !== expectedLiveIdentity
+          ) {
+            process.stderr.write(
+              `[h2a] local session ${displaySlug} changed identity before replace; aborting, nothing was replaced.\n`,
+            );
+            process.exitCode = 1;
+            return;
           }
           // The kill derives from the RESOLVED kind + name only (F1): a
           // homonymous session on the OTHER host must never absorb it.
