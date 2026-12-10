@@ -28,12 +28,13 @@ export function imageVerdict(s) {
     if (typeof media !== 'string' || !RASTER_TYPES.has(media) || (bytes !== undefined && bytes.length <= MAX_EMBEDDED_BYTES && dimensions === undefined))
         codes.push('unsupported_image_media_type');
     const metadata = dimensions !== undefined && Number.isSafeInteger(s.width) && Number.isSafeInteger(s.height) && dimensions[0] > 0 && dimensions[1] > 0 && dimensions[0] === s.width && dimensions[1] === s.height;
-    const valid = codes.length === 0 && metadata && bytes !== undefined && s.size === bytes.length && typeof s.sha256 === 'string' && /^[a-f0-9]{64}$/.test(s.sha256) && sha256(bytes) === s.sha256 && [s.id, s.title, s.alt].every((v) => typeof v === 'string' && v.trim() !== '');
-    return { codes, bytes, dimensions, metadata, valid };
+    const digest = bytes !== undefined && typeof s.sha256 === 'string' && /^[a-f0-9]{64}$/.test(s.sha256) && sha256(bytes) === s.sha256;
+    const valid = codes.length === 0 && metadata && digest && bytes !== undefined && s.size === bytes.length && Object.keys(s).every((k) => ['id', 'title', 'origin', 'mediaType', 'encoding', 'data', 'sha256', 'size', 'width', 'height', 'alt'].includes(k)) && [s.id, s.title, s.alt].every((v) => typeof v === 'string' && v.trim() !== '');
+    return { codes, bytes, dimensions, metadata, digest, valid };
 }
 const MESSAGES = { missing_image_provenance: 'carries no origin provenance (uri, or repo + revision + path)', missing_or_remote_image_data: 'carries no embedded base64 bytes; a remote URI is not accepted',
     embedded_image_too_large: 'exceeds the 64 KiB embedded image cap', unsupported_image_media_type: 'is not a supported raster for its declared media type' };
-/** The single source-validation pass: image sources are identified by media type or by an image-section reference, decoded once, and judged once. */
+/** The single source-validation pass: image sources are identified by media type, by an image-section reference, or by image metadata, decoded once, and judged once. */
 export function checkImageSources(value) {
     const issues = [], valid = new Set(), known = new Set(), imageIndexes = new Set(), byIndex = new Map();
     const root = rec(value) ? value : undefined, sources = root && Array.isArray(root.sources) ? root.sources : [];
@@ -47,7 +48,7 @@ export function checkImageSources(value) {
             return;
         if (typeof raw.id === 'string')
             known.add(raw.id);
-        if (!((typeof raw.mediaType === 'string' && raw.mediaType.startsWith('image/')) || (typeof raw.id === 'string' && referenced.has(raw.id))))
+        if (!((typeof raw.mediaType === 'string' && raw.mediaType.startsWith('image/')) || (typeof raw.id === 'string' && referenced.has(raw.id)) || ['width', 'height', 'alt'].some((k) => Object.hasOwn(raw, k))))
             return;
         imageIndexes.add(i);
         const verdict = imageVerdict(raw);
@@ -77,7 +78,7 @@ export function checkSources(value, register, pre) {
         const media = s.mediaType;
         if (!isTextSource(media) && !RASTER_TYPES.has(media))
             fail(`${path}.mediaType`, 'unsupported_media', `Unsupported media for source ${s.id}`);
-        const verdict = isTextSource(media) ? undefined : pre?.get(i) ?? imageVerdict(s);
+        const verdict = pre?.get(i) ?? (isTextSource(media) ? undefined : imageVerdict(s));
         let bytes;
         try {
             bytes = verdict !== undefined ? verdict.bytes ?? fail(`${path}.data`, 'source_encoding', `Invalid base64 for source ${s.id}`) : decodeEvidence(text(s.data, `${path}.data`, true));
@@ -87,7 +88,7 @@ export function checkSources(value, register, pre) {
         }
         if (!Number.isSafeInteger(s.size) || s.size !== bytes.length)
             fail(`${path}.size`, 'source_size', `Byte size mismatch for source ${s.id}`);
-        if (!/^[a-f0-9]{64}$/.test(s.sha256) || sha256(bytes) !== s.sha256)
+        if (!(verdict !== undefined ? verdict.digest : /^[a-f0-9]{64}$/.test(s.sha256) && sha256(bytes) === s.sha256))
             fail(`${path}.sha256`, 'source_digest', `SHA-256 mismatch for source ${s.id}`);
         if (isTextSource(media)) {
             try {
