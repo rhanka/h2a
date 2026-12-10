@@ -108,9 +108,28 @@ describe('read contract — version + curated surface (snapshot gate)', () => {
     expect(typeof trackObjectiveRef).toBe('function')
     expect(typeof parseTrackObjectiveRef).toBe('function')
     const api = reader as unknown as Record<string, unknown>
-    for (const m of ['report', 'decisionDossiers', 'query', 'validate', 'branchProvenance', 'freshness', 'requireFresh', 'externalDependencies', 'workspaceActivity', 'statusByLevel', 'verificationRuns', 'scopeValidate', 'cursor', 'changesSince', 'graphExport', 'canevas', 'amendmentTrace', 'acceptanceDetail', 'demands', 'lifecycleTrace', 'audit']) {
+    for (const m of ['report', 'decisionDossiers', 'query', 'validate', 'branchProvenance', 'freshness', 'requireFresh', 'externalDependencies', 'workspaceActivity', 'statusByLevel', 'verificationRuns', 'scopeValidate', 'cursor', 'changesSince', 'graphExport', 'canevas', 'amendmentTrace', 'acceptanceDetail', 'demands', 'lifecycleTrace', 'audit', 'foldedState']) {
       expect(typeof api[m]).toBe('function')
     }
+  })
+
+  it('foldedState() returns the folded log directly, with no report computation', () => {
+    const item = track.createItem({ kind: 'feature', title: 'folded target', workspace: 'ws-a' })
+    const decisionId = track.createDecision({
+      decisionKind: 'orientation', title: 'folded decision', workspace: 'ws-a', targets: [item], parentId: item,
+      dossier: {
+        context: 'stored',
+        options: [{ id: 'keep', title: 'Keep it', summary: 'Keep the folded state.' }, { id: 'drop', title: 'Drop it', summary: 'Discard the folded state.' }],
+        recommendation: { optionId: 'keep', rationale: 'The direct read needs the stored decision.' },
+        qa: [],
+      },
+    })
+
+    const state = reader.foldedState()
+    expect(state.items.get(item)?.title).toBe('folded target')
+    expect(state.decisions.get(decisionId)?.parentId).toBe(item)
+    expect([...state.items.keys()]).toEqual([...track.state().items.keys()])
+    expect([...state.decisions.keys()]).toEqual([...track.state().decisions.keys()])
   })
 
   it('keeps the globally unique dossier available across a canevas workspace mismatch (v1 compatibility)', () => {
