@@ -103,27 +103,55 @@ export function observeAccountSwitchDialog(screen: string, version: string): Cla
   };
 }
 
-// --- Capability 3: Remote Control screen observation (no title readback). ---
+// --- Capability 3 / Lot 7: Remote Control screen observation (no title readback). ---
 
+/** Retained for the observation shape below. No screen lines are
+ * currently eligible as a current status (see the observer), so this
+ * value bounds nothing until a reserved-zone capture establishes one. */
 export const RC_OBSERVE_BOTTOM_ZONE_LINES = 12;
-const RC_DISCONNECTED_RE = /remote control disconnected/i;
+
+export type RemoteControlObservedState =
+  | "connected-visible"
+  | "disconnected-visible"
+  | "reconnecting-visible"
+  | "unknown";
 
 export type RemoteControlScreenObservation = Readonly<{
-  state: "disconnected-visible" | "unknown";
+  state: RemoteControlObservedState;
   bottomZoneLines: number;
   title: null;
   nameOutcome: "unverified";
   provenance: "screen-text-only";
 }>;
 
-/** Only the bottom zone counts as current; scrollback mentions are
- * history. The title is always null/unverified: no authoritative RC
- * readback channel is evidenced, and screen text is not one. */
-export function observeRemoteControlScreen(screen: string): RemoteControlScreenObservation {
-  const nonempty = screen.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
-  const bottom = nonempty.slice(-RC_OBSERVE_BOTTOM_ZONE_LINES);
+/** Lot 7 current-state rule (reviews q-776 / q-776b): only a status
+ * rendered in a reserved UI zone that the transcript cannot write to —
+ * a status line below the input box — could count as current. Anything
+ * above the input box is scrollable transcript text, including a
+ * historical notification that is the last transcript line immediately
+ * above the prompt: proximity to the prompt is not proof, so it yields
+ * `unknown` (RULING: historical disconnect text ignored; ambiguity is
+ * unknown).
+ *
+ * No such reserved RC status zone is identified by the Lot 0 fixtures:
+ * every fixture places RC statuses above the `❯` input line, and the
+ * only below-input content evidenced is the `· ? for shortcuts` hint —
+ * no RC status form below the input box is captured anywhere. This
+ * observer also receives a flat screen string with no row or layout
+ * provenance, and printed text can reproduce a prompt line followed by
+ * a status line (Lot 0 spoofing lesson), so a below-prompt position in
+ * the string cannot be promoted to a reserved-zone claim by guesswork.
+ *
+ * The capability is therefore not established: every screen returns
+ * `unknown`. The `*-visible` states stay in the type for a future
+ * channel, but they are unreachable from screen text until a real
+ * capture establishes the reserved zone and the status form rendered
+ * there. The title is always null/unverified (no authoritative RC
+ * readback is evidenced) and provenance stays `screen-text-only`, so
+ * this observation never authorizes an action by itself. */
+export function observeRemoteControlScreen(_screen: string): RemoteControlScreenObservation {
   return {
-    state: bottom.some((line) => RC_DISCONNECTED_RE.test(line)) ? "disconnected-visible" : "unknown",
+    state: "unknown",
     bottomZoneLines: RC_OBSERVE_BOTTOM_ZONE_LINES,
     title: null,
     nameOutcome: "unverified",

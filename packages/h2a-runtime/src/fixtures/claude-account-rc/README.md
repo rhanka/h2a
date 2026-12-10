@@ -13,3 +13,18 @@ All account names, organizations and paths are fictitious (`example.test`,
 - `rc-screen-*-synthetic.txt` — SYNTHETIC screen states (no real capture was
   available without sending input to a session, which Lot 0 forbids). The
   account-boundary dialog captures live in `../account-switch/` (AS-01).
+  `rc-screen-disconnected-then-connected-synthetic.txt` (Lot 7) pins the
+  rule that both notifications, the disconnect notice and the later
+  connected line, are transcript text above the prompt, so neither
+  establishes a current state and the screen reads `unknown`.
+  `rc-screen-isolated-historical-synthetic.txt` (Lot 7 review fix) pins the
+  structural current-zone rule: an isolated historical disconnect notice
+  inside the last 12 lines, separated from the prompt chrome by later
+  conversation lines, is not a current status.
+  `rc-screen-historical-just-above-prompt-synthetic.txt` (review q-776b)
+  pins the exact remaining case: an exact historical disconnect notice as
+  the last transcript line immediately above the prompt is still not a
+  current status. No fixture in this directory places an RC status below
+  the `❯` input line; the only below-input content evidenced is the
+  `· ? for shortcuts` hint, so no reserved below-input RC status zone is
+  established by these fixtures.
