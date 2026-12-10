@@ -2089,7 +2089,7 @@ type TreeEntry =
     }>;
 
 function isTreeEntrySelectable(entry: TreeEntry): boolean {
-  return entry.kind !== "portfolio-note";
+  return entry.kind !== "portfolio-note" && !(entry.kind === "subagent" && isWebjobOrigin(entry.child.origin));
 }
 
 function pinStatusAndTags(pin: RightPanelPinnedRow): {
@@ -2772,11 +2772,13 @@ export class RightPanelController {
       this.#focus = opts.focus === true;
       this.#barSelectionActive = this.#focus;
       if (!wasOpen) this.#onOpen?.();
+      this.start();
       return true;
     }
     this.#open = false;
     this.#focus = false;
     this.#barSelectionActive = false;
+    this.stop();
     return true;
   }
 
@@ -3757,6 +3759,7 @@ export class RightPanelController {
     const idx = entries.findIndex((e) => e.nodeKey === nodeKey);
     if (idx < 0) return;
     const entry = entries[idx]!;
+    if (!isTreeEntrySelectable(entry)) return;
     this.#selectedNodeKey = entry.nodeKey;
     // The selection decides which `whenSelected` rows are listed: leaving an
     // agent hides its rows and shifts every entry below. Index the cursor in
@@ -3822,7 +3825,7 @@ export class RightPanelController {
 
     let nextIdx = -1;
     if (this.#selectedNodeKey !== undefined) {
-      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey);
+      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey && isTreeEntrySelectable(e));
     }
     if (nextIdx < 0) {
       // Preserve parent portfolio / nearest selectable row if a leaf closed or vanished.
