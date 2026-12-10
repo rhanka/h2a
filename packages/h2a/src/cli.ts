@@ -2431,7 +2431,6 @@ export async function runMcpServe(
     reclaimOnly?: boolean;
     expectedInstance?: string;
     centralAttachment?: boolean;
-    /** A1: defer identity/presence to the first identity-requiring tool call. */
     lazyAutoOpen?: boolean;
     /** The agent's own pid, resolved by the central attachment (shim identity). */
     agentPid?: number;
@@ -2666,7 +2665,6 @@ export async function runMcpServe(
       ...(io.sharedStore ? { store: io.sharedStore } : {}),
       ...(io.participant ? { participant: io.participant } : {}),
       ...(io.centralAttachment ? { centralAttachment: true } : {}),
-      // A1: an ephemeral host run registers on its first identity-requiring call.
       ...(io.lazyAutoOpen ? { lazyAutoOpen: true } : {}),
       ...(io.agentPid !== undefined ? { agentPid: io.agentPid } : {}),
       ...(io.agentStartTime !== undefined ? { agentStartTime: io.agentStartTime } : {}),
