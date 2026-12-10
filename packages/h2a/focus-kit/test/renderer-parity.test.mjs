@@ -85,6 +85,31 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
   } finally { await browser.close(); }
 });
 
+// #761: the owner-request heading is a label, not a constant. The same text is the visible
+// heading and the text assistive technology reads, so renaming it needs no themeCss override.
+test('the request heading is one configurable label, « Ta demande » by default', async () => {
+  const output = new URL('../../../../.tmp/renderer-parity-results/', import.meta.url);
+  mkdirSync(output, { recursive: true });
+  const doc = JSON.parse(readFileSync(new URL('decision.input.json', fixtureRoot), 'utf8'));
+  const browser = await chromium.launch({ headless: true });
+  const file = new URL('decision-labels.html', output);
+  try {
+    const page = await browser.newPage();
+    const requestHeading = async (html) => {
+      writeFileSync(file, html);
+      await page.goto(file.href);
+      return page.locator('main h2').first().innerText();
+    };
+    assert.equal(await requestHeading(buildFocusDossier(doc)), 'Ta demande');
+    assert.equal(
+      await requestHeading(buildFocusDossier(doc, { labels: { requestHeading: 'Ta commande' } })),
+      'Ta commande'
+    );
+    assert.equal(await page.locator('h2', { hasText: 'Votre demande' }).count(), 0);
+    assert.equal(await page.getByRole('heading', { level: 2, name: 'Ta commande' }).count(), 1);
+  } finally { await browser.close(); }
+});
+
 // The distributed page and its portable validator are rebuilt assets: opening a dossier
 // whose first diagram sits after the questions must be refused by the shipped validator,
 // not only by the source tree. Both are rebuilt by scripts/build-focus-dossier.mjs.
