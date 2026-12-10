@@ -70,7 +70,7 @@ describe("Lot 0 capability 1 — auth status identity (fail closed)", () => {
       identity: { email: "alice@example.test", organizationId: "org-fixture-0001" },
     });
     if (!parsed.ok || !parsed.identity) throw new Error("expected an identity");
-    expect(accountIdentityKey(parsed.identity)).toBe("alice@example.test|org-fixture-0001");
+    expect(accountIdentityKey(parsed.identity)).toBe(JSON.stringify(["alice@example.test", "org-fixture-0001"]));
   });
 
   it("extracts the identity from the verified logged-in key shape (q-781 blocker)", () => {
@@ -1049,5 +1049,97 @@ describe("Lot 1 — owner policy schema and validation (RULING R2)", () => {
     expect(isClaudeSessionInOwnerPolicyScope(all, { ...SESSION_A, incarnation: "inc-fixture-other" })).toBe(true);
     const none = expectPolicy({ ...validInput(), sessionScope: { mode: "none" } });
     expect(isClaudeSessionInOwnerPolicyScope(none, SESSION_A)).toBe(false);
+  });
+
+  it("accounts differing only by a '|' placement are distinct accounts (q-791 blocker)", () => {
+    const pipeA = { email: "alice@example.test|org-fixture-0001", organizationId: "org-fixture-0002" };
+    const pipeB = { email: "alice@example.test", organizationId: "org-fixture-0001|org-fixture-0002" };
+    // The old key concatenated with '|', so both identities yielded
+    // "alice@example.test|org-fixture-0001|org-fixture-0002" and were
+    // fused into one account. The serialized tuple keeps them apart,
+    // and a missing organization never reads as an empty one.
+    expect(accountIdentityKey(pipeA)).toBe(JSON.stringify([pipeA.email, pipeA.organizationId]));
+    expect(accountIdentityKey(pipeA)).not.toBe(accountIdentityKey(pipeB));
+    expect(sameClaudeAccount(pipeA, pipeB)).toBe(false);
+    expect(accountIdentityKey({ email: "alice@example.test", organizationId: null }))
+      .not.toBe(accountIdentityKey({ email: "alice@example.test", organizationId: "" }));
+    // A distinct identity is refused despite the old collision: a
+    // policy declaring only pipeA neither allowlists pipeB nor admits
+    // a transition to it, while declaring both is no duplicate.
+    const onlyA = expectPolicy({
+      ...validInput(),
+      accounts: [{ ...pipeA }],
+      allowedTransitions: [],
+    });
+    expect(isClaudeAccountInOwnerPolicy(onlyA, pipeA)).toBe(true);
+    expect(isClaudeAccountInOwnerPolicy(onlyA, pipeB)).toBe(false);
+    expectRefusal({
+      ...validInput(),
+      accounts: [{ ...pipeA }],
+      allowedTransitions: [{ from: { ...pipeA }, to: { ...pipeB } }],
+    }, "unknown-account");
+    const both = expectPolicy({
+      ...validInput(),
+      accounts: [{ ...pipeA }, { ...pipeB }],
+      allowedTransitions: [{ from: { ...pipeA }, to: { ...pipeB } }],
+    });
+    expect(isClaudeAccountTransitionInOwnerPolicy(both, pipeA, pipeB)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(both, pipeB, pipeA)).toBe(false);
+  });
+
+  it("transitions colliding under NUL concatenation are distinct pairs (q-791 major)", () => {
+    const fromA = { email: "alice@example.test", organizationId: "org-fixture-1" };
+    const toB = { email: "bob@example.test", organizationId: "org-fixture-2\u0000dave@example.test|org-fixture-4" };
+    const fromC = { email: "alice@example.test", organizationId: "org-fixture-1\u0000bob@example.test|org-fixture-2" };
+    const toD = { email: "dave@example.test", organizationId: "org-fixture-4" };
+    // The old pair key joined the two account keys with a NUL byte, so
+    // FROM_A->TO_B and FROM_C->TO_D produced the same string and the
+    // second pair was refused as a duplicate. Both pairs are distinct;
+    // an exact repeat is still a duplicate.
+    const input = {
+      ...validInput(),
+      accounts: [{ ...fromA }, { ...toB }, { ...fromC }, { ...toD }],
+      allowedTransitions: [
+        { from: { ...fromA }, to: { ...toB } },
+        { from: { ...fromC }, to: { ...toD } },
+      ],
+    };
+    const policy = expectPolicy(input);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, fromA, toB)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, fromC, toD)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, fromA, toD)).toBe(false);
+    expectRefusal({
+      ...input,
+      allowedTransitions: [
+        { from: { ...fromA }, to: { ...toB } },
+        { from: { ...fromA }, to: { ...toB } },
+      ],
+    }, "duplicate-transition");
+  });
+
+  it("session references colliding under NUL concatenation are distinct (q-791 major)", () => {
+    const sessions = [
+      { sessionId: "fixture-session\u0000fixture-gen", hostGeneration: "fixture-inc", incarnation: "fixture-1" },
+      { sessionId: "fixture-session", hostGeneration: "fixture-gen\u0000fixture-inc", incarnation: "fixture-1" },
+      { sessionId: "fixture-session", hostGeneration: "fixture-gen", incarnation: "fixture-inc\u0000fixture-1" },
+    ];
+    // The old key joined the three fields with NUL bytes, so all three
+    // distinct references produced the same string and were fused.
+    const policy = expectPolicy({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: sessions.map((s) => ({ ...s })) },
+    });
+    for (const session of sessions) {
+      expect(isClaudeSessionInOwnerPolicyScope(policy, session)).toBe(true);
+    }
+    expect(isClaudeSessionInOwnerPolicyScope(policy, {
+      sessionId: "fixture-session",
+      hostGeneration: "fixture-gen",
+      incarnation: "fixture-1",
+    })).toBe(false);
+    expectRefusal({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: [{ ...sessions[0]! }, { ...sessions[0]! }] },
+    }, "duplicate-session");
   });
 });
