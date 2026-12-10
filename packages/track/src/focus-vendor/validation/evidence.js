@@ -1,7 +1,7 @@
 import { array, EvidenceError, fail, record, strings, text } from './evidence-shape.js';
 import { checkSources } from './evidence-sources.js';
 /** Dispatch before the legacy closed validator, keeping its shape and identity intact. */
-export function checkEvidence(value, legacy) {
+export function checkEvidence(value, legacy, pre) {
     try {
         const { schemaVersion: _version, sources: rawSources, citations: rawCitations, evidenceGroups: rawGroups, annexes: rawAnnexes, ...base } = value;
         const citationLinks = new Map();
@@ -37,7 +37,7 @@ export function checkEvidence(value, legacy) {
             if (s.kind === 'optionSet')
                 s.options.forEach(o => { register(o.id, '$.sections.options'); targets.add(o.id); targets.add(o.targetRef); });
         });
-        const { sources, lineCounts } = checkSources(rawSources, register);
+        const { sources, lineCounts } = checkSources(rawSources, register, pre);
         const sourceMap = new Map(sources.map(s => [s.id, s]));
         const citations = array(rawCitations, '$.citations').map((raw, i) => {
             const p = `$.citations[${i}]`, c = record(raw, p, ['id', 'sourceId', 'label', 'locator']);

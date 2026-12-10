@@ -82,8 +82,7 @@ const renderNode = (node, hooks) => {
             return renderAmendmentTrace(node.steps);
         case "diagram":
             return renderDiagram(node);
-        case "image": // Later increment renders bytes; here the reading contract only.
-            return [`_${collapseLines(node.caption)}_`, "", `Illustration: ${collapseLines(node.alt)}`].join("\n");
+        case "image": return [`_${collapseLines(node.caption)}_`, "", `Illustration: ${collapseLines(node.alt)}`].join("\n");
     }
 };
 const renderAffordances = (affordances) => {

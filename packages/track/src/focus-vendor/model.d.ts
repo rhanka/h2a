@@ -148,16 +148,12 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 }
 /** A diagram: inline (syntax + source) or by reference (sourceRef + renderComponent). */
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
-/** Inline image section referencing an embedded v2 source by id; bytes stay in `sources[]`. */
-export interface ImageSectionNode {
+export interface ImageSectionNode extends FocusNodeBase {
     readonly kind: "image";
-    readonly id: string;
-    readonly targetRef: TargetRef;
     readonly sourceId: string;
     readonly alt: string;
     readonly caption: string;
     readonly title?: string;
-    readonly citationRefs?: readonly string[];
 }
 /** The node families needed to render a decision-dossier. */
 export type FocusNode = ProseNode | QuestionNode | OptionSetNode | OutcomeNode | AmendmentTraceNode | DiagramNode | ImageSectionNode;
