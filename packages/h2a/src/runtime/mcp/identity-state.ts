@@ -874,6 +874,9 @@ export function createIdentityController<P = unknown>(
     resolving = false;
     preparation = new AbortController();
     attemptId = randomAttemptId();
+    // Re-arm the readiness waiters: `settle()` resolved the PREVIOUS attempt's
+    // waiter for good, so a retry would otherwise leave this one unwaitable.
+    settled = false; readyWaiters = undefined; settleWaiters = undefined;
     const thisAttempt = attemptId;
     startedNs = nowNs();
     state = { state: "identity_pending", attemptId, elapsedMs: 0, timeoutMs: 20000, ...(lastFailure ? {lastFailure} : {}) };
@@ -1014,10 +1017,13 @@ export function createIdentityController<P = unknown>(
       beginAttempt();
     },
     ensureReady(): Promise<McpIdentityStatus> {
-      if (settled || workerOff) return Promise.resolve(this.status());
-      readyWaiters ??= new Promise(resolve => { settleWaiters = resolve; });
-      this.start();
-      return readyWaiters;
+      if (workerOff || cancelled) return Promise.resolve(this.status());
+      this.start(); // start() may arm this attempt, so the waiter is created after it
+      if (settleWaiters === undefined) {
+        if (state.state !== "identity_pending") return Promise.resolve(this.status());
+        readyWaiters = new Promise(resolve => { settleWaiters = resolve; });
+      }
+      return readyWaiters!;
     },
     retry(): boolean {
       if (cancelled || workerOff) return false;
