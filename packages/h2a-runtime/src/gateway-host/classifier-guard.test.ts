@@ -1,4 +1,5 @@
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import {
   MuseAdapter,
 } from "@sentropic/cluster-mesh/llm-mesh";
 
-import { createLocalGatewayApp } from "./host.js";
+import { createLocalGatewayApp, startServer } from "./host.js";
 import { resetSessions } from "./sessions.js";
 import { resetSessionLedger } from "./ledger.js";
 import { classifyGatewayRequest } from "./classifier-guard.js";
@@ -43,7 +44,7 @@ afterEach(() => {
 });
 
 interface Seen { modelId?: string; effort?: string }
-function fakePlanner(seen: Seen[]) {
+function fakePlanner(seen: Seen[], attempts: string[] = []) {
   const runtime = createLlmMesh({
     registry: createProviderRegistry([
       new MuseAdapter({
@@ -74,12 +75,13 @@ function fakePlanner(seen: Seen[]) {
           accountRef: "synthetic-muse", diagnosticAccountRef: "acct_muse",
           ownerScopeRef: "cli:test-owner", targetProviderId: "muse",
           transportProviderId: "muse",
-          supportedModelIds: ["muse-ember-1.1", "muse-ember-1.0", "muse-wonder-1.0"],
+          supportedModelIds: ["muse-ember-1.1", "muse-ember-1.0", "muse-wonder-1.0", "muse-spark-1.3-contributor"],
           enrollmentCompletedAt: "2026-11-15T00:00:00.000Z",
           readiness: "ready" as const, revision: "r1",
         }];
       },
       async prepareAttempt({ target }: { target: { providerId: string; modelId: string; effort?: string } }) {
+        attempts.push(target.modelId);
         const auth = {
           material: { type: "account-transport" as const, provider: "muse" as const, accessToken: "synthetic" },
           descriptor: { sourceType: "account-transport" as const, accountProviderId: "muse" as const },
@@ -216,12 +218,15 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
 
   it("T5: ordinary Opus/high inference -> Ember/max, unchanged", async () => {
     const seen: Seen[] = [];
-    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const attempts: string[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
     const token = await mint(app, "claude");
     const res = await post(app, token, claudeBody());
     expect(res.status).toBe(200);
     expect(res.headers.get("x-h2a-model-rewrite")).toBe("claude-opus-5-5 -> muse-ember-1.1");
     expect(seen).toEqual([{ modelId: "muse-ember-1.1", effort: "max" }]);
+    // Anti-vacuity for T7: the attempt counter really counts planner attempts.
+    expect(attempts).toEqual(["muse-ember-1.1"]);
   });
 
   it("T6: missing effort cannot be normalized into an admitted route", async () => {
@@ -246,9 +251,30 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     expect(verdict.refuse).toBe(true);
   });
 
+  it("B3: D2 admission is positive - only model/effort pairs in the authorized mapping pass", async () => {
+    const seen: Seen[] = [];
+    const attempts: string[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    // Unrecognised pairs, each carrying an explicit effort: refused, never passed through.
+    for (const model of ["muse-ember-1.0", "claude-opus-4-8", "totally-unknown-1"]) {
+      const res = await post(app, token, { ...claudeBody(), model });
+      expect(res.status, model).toBe(403);
+      expect(await res.json()).toMatchObject({ type: "error", error: { type: "permission_error" } });
+    }
+    expect(seen).toEqual([]);
+    expect(attempts).toEqual([]);
+    // A pair inside the mapping (Sonnet-5.5/high -> Spark/xhigh) is admitted and routed.
+    const ok = await post(app, token, { ...claudeBody(), model: "claude-sonnet-5-5" });
+    expect(ok.status).toBe(200);
+    expect(seen).toEqual([{ modelId: "muse-spark-1.3-contributor", effort: "xhigh" }]);
+    expect(attempts).toEqual(["muse-spark-1.3-contributor"]);
+  });
+
   it("T7: refusal triggers no retry, base-slot selection or provider fallback", async () => {
     const seen: Seen[] = [];
-    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const attempts: string[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
     const token = await mint(app, "claude");
     const res = await post(app, token, claudeBody({
       metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
@@ -259,42 +285,86 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     expect(res.headers.get("x-h2a-model-rewrite")).toBeNull();
     expect(res.headers.get("x-sentropic-served")).toBeNull();
     expect(seen).toEqual([]);
+    // Counted planner attempts: a refusal never reaches routing at all.
+    expect(attempts).toEqual([]);
   });
 
-  it("T9: non-D2 clients retain existing routing behaviour", async () => {
+  it("T9: non-D2 clients retain existing routing behaviour (exact status and target)", async () => {
     const seen: Seen[] = [];
-    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    const attempts: string[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
     const token = await mint(app);
     const direct = await post(app, token, {
       model: "muse-ember-1.0", max_tokens: 64,
       messages: [{ role: "user", content: "ping" }],
     });
     expect(direct.status).toBe(200);
-    expect(seen).toEqual([{ modelId: "muse-ember-1.0", effort: undefined }]);
-    // Claude/no-effort from a non-D2 bearer is NOT a policy refusal (global slot retained).
+    // Claude/no-effort from a non-D2 bearer keeps the exact previous route:
+    // mesh base slot, HTTP 200 served by muse-wonder-1.0 at effort high.
     const noEffort = claudeBody(); delete noEffort.output_config;
     const legacy = await post(app, token, noEffort);
-    expect(legacy.status).not.toBe(403);
-    const text = await legacy.text();
-    expect(text).not.toContain("auto_mode_gateway_check_retired");
-    expect(text).not.toContain("permission_error");
-  });
-
-  it("T10: exact retirement status/body survives every gateway layer", async () => {
-    const seen: Seen[] = [];
-    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
-    const token = await mint(app, "claude");
-    const res = await post(app, token, claudeBody({
+    expect(legacy.status).toBe(200);
+    expect(legacy.headers.get("x-h2a-model-rewrite")).toBeNull();
+    // M1: the new refusals are D2-only - even a marked request keeps the
+    // previous non-D2 behaviour (routed as ordinary Opus/high inference).
+    const marked = await post(app, token, claudeBody({
       metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
     }));
-    expect(res.status).toBe(400);
-    expect(res.headers.get("content-type")).toContain("application/json");
-    expect(await res.text()).toBe(JSON.stringify(RETIRED));
+    expect(marked.status).toBe(200);
+    expect(seen).toEqual([
+      { modelId: "muse-ember-1.0", effort: undefined },
+      { modelId: "muse-wonder-1.0", effort: "high" },
+      { modelId: "muse-ember-1.1", effort: "max" },
+    ]);
+    // Unit: every new refusal signal is inert outside the D2 scope.
+    const beta = new Headers({ "anthropic-beta": "dangerous-tool-use-2026-09-03" });
+    expect(classifyGatewayRequest(beta, JSON.stringify(claudeBody({ safeguards: {} })), { d2: false }).refuse).toBe(false);
+    expect(classifyGatewayRequest(new Headers(), "{broken", { d2: false }).refuse).toBe(false);
+  });
+
+  it("T10: exact retirement status/body survives every gateway layer (real HTTP transport)", async () => {
+    const seen: Seen[] = [];
+    const attempts: string[] = [];
+    const port = await new Promise<number>((resolve, reject) => {
+      const probe = createServer();
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", () => {
+        const address = probe.address();
+        probe.close(() => resolve(typeof address === "object" && address ? address.port : 0));
+      });
+    });
+    expect(port).not.toBe(3002);
+    vi.stubEnv("PORT", String(port));
+    const server = await startServer({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const mintRes = await fetch(`${base}/v1/session`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: "t10-real-wire", clientSessionId: "claude-session", profile: "claude" }),
+      });
+      expect(mintRes.status).toBe(201);
+      const token = ((await mintRes.json()) as { gatewayToken: string }).gatewayToken;
+      const res = await fetch(`${base}/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": token },
+        body: JSON.stringify(claudeBody({
+          metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
+        })),
+      });
+      expect(res.status).toBe(400);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      expect(await res.text()).toBe(JSON.stringify(RETIRED));
+    } finally {
+      await new Promise<void>((resolve) => {
+        (server as { close: (cb?: () => void) => void }).close(() => resolve());
+      });
+    }
     const unit = classifyGatewayRequest(new Headers(), JSON.stringify(claudeBody({
       metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
     })), { d2: true });
     expect(unit).toMatchObject({ refuse: true, status: 400, body: RETIRED });
     expect(seen).toEqual([]);
+    expect(attempts).toEqual([]);
   });
 
   it("dedicated classifier aliases and classifier-named models get the retirement 400", async () => {
