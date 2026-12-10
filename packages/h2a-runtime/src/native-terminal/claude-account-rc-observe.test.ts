@@ -240,6 +240,67 @@ describe("Lot 7 — current RC state observation (historical text ignored)", () 
     const screen = ["Status: Connected", "❯ Try a prompt"].join("\n");
     expect(observeRemoteControlScreen(screen).state).toBe("unknown");
   });
+
+  it("an isolated historical notification within the last 12 lines is not current", () => {
+    // Blocker fix: the notice sits inside the last 12 nonempty lines, but
+    // later conversation lines separate it from the prompt chrome — it is
+    // transcript history, not a current status zone. Only a structurally
+    // identified current zone counts; otherwise fail closed to unknown.
+    const observed = observeRemoteControlScreen(
+      fixture("rc-screen-isolated-historical-synthetic.txt"),
+    );
+    expect(observed.state).toBe("unknown");
+    expect(observed.title).toBeNull();
+    expect(observed.nameOutcome).toBe("unverified");
+    expect(observed.provenance).toBe("screen-text-only");
+  });
+
+  it("a status line with no prompt chrome anchoring the screen end is not current", () => {
+    // Without the trailing prompt chrome there is no structural current
+    // zone: a trailing transcript line ending in status words is
+    // indistinguishable from printed conversation text. Fail closed.
+    const screen = ["Alice (fictitious): hello", "Remote Control connected"].join("\n");
+    expect(observeRemoteControlScreen(screen).state).toBe("unknown");
+  });
+
+  it("status phrases must fill the whole line, with only authorized suffixes", () => {
+    const rejected = [
+      "Remote Control connected yesterday",
+      "Remote Control disconnected eventually",
+      "Remote Control reconnecting soon",
+    ];
+    for (const line of rejected) {
+      const screen = [line, "❯ Try a prompt"].join("\n");
+      expect(observeRemoteControlScreen(screen).state).toBe("unknown");
+    }
+    // Authorized suffix: a single final period on an otherwise exact line.
+    const allowed = ["Remote Control connected.", "❯ Try a prompt"].join("\n");
+    expect(observeRemoteControlScreen(allowed).state).toBe("connected-visible");
+  });
+
+  it("an unrecognized current status returns unknown instead of an older recognized status", () => {
+    const screens = [
+      // Unrecognized standalone Remote Control line above the prompt chrome.
+      ["Remote Control connected", "Remote Control upgrading…", "❯ Try a prompt"].join("\n"),
+      // Unrecognized panel Status value above the prompt chrome.
+      [
+        "Remote Control connected",
+        "Remote Control",
+        "Session: demo-session",
+        "Status: Upgrading",
+        "❯ Try a prompt",
+      ].join("\n"),
+      // A prefix-only (non-full-line) status above the prompt chrome.
+      [
+        "Remote Control disconnected. Reconnecting…",
+        "Remote Control connected yesterday",
+        "❯ Try a prompt",
+      ].join("\n"),
+    ];
+    for (const screen of screens) {
+      expect(observeRemoteControlScreen(screen).state).toBe("unknown");
+    }
+  });
 });
 
 describe("Lot 0 — capability verdicts are pinned, not upgraded by accident", () => {

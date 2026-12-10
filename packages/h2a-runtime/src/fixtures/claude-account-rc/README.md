@@ -16,3 +16,7 @@ All account names, organizations and paths are fictitious (`example.test`,
   `rc-screen-disconnected-then-connected-synthetic.txt` (Lot 7) pins the
   latest-status-wins rule: a disconnect notice superseded by a later
   connected line is historical text.
+  `rc-screen-isolated-historical-synthetic.txt` (Lot 7 review fix) pins the
+  structural current-zone rule: an isolated historical disconnect notice
+  inside the last 12 lines, separated from the prompt chrome by later
+  conversation lines, is not a current status.
