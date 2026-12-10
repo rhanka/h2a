@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
-  mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -305,11 +306,24 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
       const other = join(base, "other");
       mkdirSync(ws, { recursive: true });
       mkdirSync(other, { recursive: true });
+      // The fixture must not be created under an inherited Git location
+      // variable: `git init` then initializes THAT repository, exits 0 and
+      // leaves the workspace with no `.git` at all, which the launcher guard
+      // rightly refuses before this test can reach its own property.
+      const inherited = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"]
+        .filter(key => process.env[key] !== undefined);
+      if (inherited.length > 0) {
+        console.warn(`[muse-outer.test] inherited ${inherited.join(", ")}: cleared for the repository fixture`);
+      }
+      for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"]) delete process.env[key];
       for (const repo of [ws, other]) {
         const init = spawnSync("git", ["init", "-q", "--initial-branch=main", repo], {
           encoding: "utf8", timeout: 10_000,
         });
         expect(init.status).toBe(0);
+      }
+      for (const repo of [ws, other]) {
+        expect(lstatSync(join(repo, ".git"), { throwIfNoEntry: false })?.isDirectory()).toBe(true);
       }
       const runDir = join(ws, ".h2a", "runs", "r");
       mkdirSync(runDir, { recursive: true });
