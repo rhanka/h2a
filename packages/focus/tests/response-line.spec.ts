@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decisionCodes, responseLine, optionCode } from '../../focus-interactive/src/response-line.js';
+import { decisionCodes, decisionsYaml, localIsoTimestamp, responseLine, optionCode } from '../../focus-interactive/src/response-line.js';
 
 describe('portable decision response', () => {
   const questions = [{ id: 'one' }, { id: 'two' }, { id: 'three' }];
@@ -48,6 +48,30 @@ describe('portable decision response', () => {
     expect(responseLine([{ id: 'one' }], [{ questionId: 'one', options: [{ id: 'one-a' }] }],
       new Map([['one', 'one-a']]), new Map([['one', 'ligne 1\r\nligne 2\nligne 3\tligne 4']])))
       .toBe('D1 A (commentaire : ligne 1 ligne 2 ligne 3 ligne 4)');
+  });
+  it('should render every decision as YAML with answered, unanswered and noted entries', () => {
+    const yaml = decisionsYaml('decision:dossier-format', '2026-12-09T19:00:00+01:00',
+      [{ id: 'format' }, { id: 'page' }, { id: 'true' }],
+      new Map([['format', 'portable'], ['true', 'oui']]),
+      new Map([['format', 'ligne 1\nligne 2 : avis #1 "confirmé" — 100% (beta) · relue'], ['true', 'simple']]));
+    expect(yaml).toBe([
+      'dossier: decision:dossier-format',
+      'answeredAt: 2026-12-09T19:00:00+01:00',
+      'decisions:',
+      '  - id: format',
+      '    choice: portable',
+      '    note: "ligne 1\\nligne 2 : avis #1 \\"confirmé\\" — 100% (beta) · relue"',
+      '  - id: page',
+      '    choice: sans-reponse',
+      '    note: ""',
+      '  - id: "true"',
+      '    choice: oui',
+      '    note: simple',
+    ].join('\n'));
+  });
+  it('should format a local ISO timestamp with its offset', () => {
+    const stamp = localIsoTimestamp(new Date(2026, 11, 9, 19, 0, 0));
+    expect(stamp).toMatch(/^2026-12-09T19:00:00[+-]\d{2}:\d{2}$/);
   });
   it('should preserve authored decision numbers without colliding with generated codes', () => {
     const numbered = [{ id: 'D2' }, { id: 'D11' }];
