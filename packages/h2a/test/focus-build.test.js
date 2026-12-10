@@ -656,16 +656,13 @@ test('theme CSS: omitted option preserves byte-identical portable HTML and CSP a
     const docPayload = htmlDoc.match(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/)?.[0]
     const artPayload = htmlArt.match(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/)?.[0]
     assert.ok(docPayload && artPayload)
-    const { buildDecisionNotesBlock } = await import('../dist/focus-build.js')
-    const notesBlock = buildDecisionNotesBlock(JSON.parse(docPayload.match(/>([\s\S]*?)<\/script>/)[1]).document)
-    const withNotesBlock = (html) => html.replace('</body>', () => `${notesBlock}</body>`)
-    const expectedDoc = withNotesBlock(rendererHtml
+    const expectedDoc = rendererHtml
       .replace('<!--FOCUS_TITLE-->', () => escapeHtml(doc.title))
-      .replace('<!--FOCUS_PAYLOAD-->', () => docPayload))
+      .replace('<!--FOCUS_PAYLOAD-->', () => docPayload)
     const expectedArt = originalArtifactSlice(
-      withNotesBlock(rendererHtml
+      rendererHtml
         .replace('<!--FOCUS_TITLE-->', () => escapeHtml(doc.title))
-        .replace('<!--FOCUS_PAYLOAD-->', () => artPayload)),
+        .replace('<!--FOCUS_PAYLOAD-->', () => artPayload),
     )
     assert.equal(htmlDoc, expectedDoc)
     assert.equal(htmlArt, expectedArt)
@@ -1276,52 +1273,4 @@ test('R7 strict rule: container without kicker and subtitle is refused and shipp
     () => buildFocusDossier(missingZoneText),
     /R7 container occurrence:e\.poste requires non-empty kicker and subtitle text/,
   )
-})
-
-test('decisions YAML: answered, unanswered and notes with special characters round-trip', async () => {
-  const { buildDecisionsYaml } = await import('../dist/focus-build.js')
-  const { parse } = await import('yaml')
-  const note = 'ligne 1\nligne 2 : avis #1 "confirmé" — 100% (beta) · relue'
-  const yaml = buildDecisionsYaml('decision:dossier-format', '2026-12-09T19:00:00+01:00', [
-    { id: 'format', choice: 'portable', note },
-    { id: 'page', choice: 'sans-reponse', note: '' },
-    { id: 'true', choice: 'oui', note: 'simple' },
-  ])
-  assert.match(yaml, /^dossier: decision:dossier-format$/m)
-  assert.match(yaml, /^answeredAt: 2026-12-09T19:00:00\+01:00$/m)
-  assert.match(yaml, /^ {2}- id: format$/m)
-  assert.match(yaml, /^ {4}choice: portable$/m)
-  const parsed = parse(yaml)
-  assert.equal(parsed.dossier, 'decision:dossier-format')
-  assert.ok(new Date(parsed.answeredAt).toISOString().startsWith('2026-12-09'), 'answeredAt stays a timestamp scalar')
-  assert.deepEqual(parsed.decisions, [
-    { id: 'format', choice: 'portable', note },
-    { id: 'page', choice: 'sans-reponse', note: '' },
-    { id: 'true', choice: 'oui', note: 'simple' },
-  ])
-})
-
-test('rendered decision dossier carries a note per question, the global YAML block and its copy fallback', async () => {
-  const { buildFocusDossier } = await import('../dist/focus-build.js')
-  const { parse } = await import('yaml')
-  const unescapeHtml = (text) => text.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-  const doc = fixture()
-  for (const opts of [{}, { target: 'artifact' }, { renderer: 'vue' }]) {
-    const html = buildFocusDossier(doc, opts)
-    assert.match(html, /<textarea[^>]*data-focus-decisions-yaml[^>]*readonly/, 'global read-only YAML textarea')
-    assert.match(html, /<button[^>]*data-focus-yaml-copy[^>]*>Copier le YAML<\/button>/, 'YAML copy button')
-    assert.match(html, /data-focus-note/, 'per-question note wiring')
-    assert.match(html, /navigator\.clipboard\.writeText/, 'clipboard copy')
-    assert.match(html, /\.select\(\)/, 'copy fallback selects the YAML textarea')
-    assert.match(html, /Votre réponse/, 'the existing copied answer line stays')
-    const initial = html.match(/<textarea[^>]*data-focus-decisions-yaml[^>]*>([^<]*)<\/textarea>/)?.[1]
-    assert.ok(initial, 'initial YAML content')
-    assert.deepEqual(parse(unescapeHtml(initial)), {
-      dossier: 'decision:dossier-format',
-      answeredAt: '',
-      decisions: [{ id: 'format', choice: 'sans-reponse', note: '' }],
-    })
-  }
-  const report = buildFocusDossier(doc, { renderer: 'vue', mode: 'report' })
-  assert.doesNotMatch(report, /data-focus-decisions-yaml/, 'report presentation stays read-only')
 })

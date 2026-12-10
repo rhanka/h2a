@@ -18,7 +18,7 @@
   "sources": {
     "vue/package.json": "a652e88e0c9b1dc5a772342789a25d64475ebc8f26c73120a29f921480894794",
     "vue/package-lock.json": "d58aa50685f1996329e738b2bc7052125c2cc68176d451222fdbddd9154b009d",
-    "vue/App.vue": "7c71bd9718946d5c44f5f765b363c3864685e56e23ed191172001162127b30c8",
+    "vue/App.vue": "1f6f14658e54499b40d7fba488b21d4f998200c646f0dacba70a3f9d40caaf8e",
     "vue/Canvas.vue": "54c8f1eb2d76c8ea4a182d9c23975b07e8b4d38f75d65e45c09bf8c8010c088f",
     "vue/Citation.vue": "02393524fe0ac9950707c2fafc1e69a0ccbc907ffe2f3fd816de66314de12395",
     "vue/Evidence.vue": "7d9ac0570b1594c4cd5b865adf34cd0e60648259c623c2f8c320453c57af0668",
@@ -38,12 +38,12 @@
     "../../focus/src/validation/index.ts": "52eafb9a9fc3e0a62d1c75341e6baaeb969e7f64c921665b17e45dc9436c5912",
     "../../focus/src/validation/diagram-intent.ts": "2299d9c63fc0163086e48000d3feebe95bd56038aa3e09a68da3b752d03b1ec9",
     "../../focus/src/render/presentation.ts": "05e9aefd8c912de7f485472da9ee99d44a961ff240a98efacb345b5ee792afa1",
-    "../../focus-interactive/src/response-line.ts": "b52ea8a73680096346bab723b13f404cc40dcc733bfcf55420bb62169a97c20d",
+    "../../focus-interactive/src/response-line.ts": "6faeb6d70ab385ab86898f05b7ec7caeebfcd4331effcf66f5188b22ab9b18f8",
     "../../focus/src/render/evidence.ts": "a1dc9dab018773645cd3cbe5adc1622fcb670b4931352b1878f92e7b1411bfe0",
     "../../focus/src/validation/evidence-bytes.ts": "eb3ce3007c91f5b5f0e9d1b9c9dae9d3d3fc68a3b5ec9f1b95448cd76a441f3b",
     "../../../scripts/build-focus-vue.mjs": "923a1167b506d20259d935681e43d21426f7e86bc5945e9f719c79ac9b644fbc"
   },
-  "html": "73341ba486a90ae92b4a81800576ee9538052a2407c0d9049d165cff7f99abd2",
+  "html": "8f9031f0b5f5c2bf0b994ebf5a7c53bdd776369ab701aa63025c73c0277e8a0f",
   "validator": "b36436c3dc1e198f18e9a3b0b82baa9ed4dfc5b0b969bf549f542d9c7c07fbbe",
   "modules": [
     "App.vue",
