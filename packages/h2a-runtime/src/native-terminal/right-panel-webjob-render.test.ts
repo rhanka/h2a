@@ -188,7 +188,8 @@ function expand(out: FakeOut, panel: RightPanelController): void {
   const mark = out.chunks.length;
   panel.handleInput(click(panel.geometry().panelStartCol + 1 + 2, rowOf(out, "alpha")), INPUT);
   panel.paint();
-  expect([...paintedRows(out, mark).values()].join("\n")).toContain("SUBCONTRACTED");
+  /* `#order` survives at every width; the marker is the first token dropped when narrow. */
+  expect([...paintedRows(out, mark).values()].join("\n")).toContain("#11.87");
 }
 
 describe("the rendered web-job row", () => {
