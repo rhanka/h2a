@@ -95,20 +95,27 @@ export function formatWebjobDuration(durationMs: number | undefined): string {
   const seconds = Math.max(0, Math.floor((Number.isFinite(durationMs) ? durationMs! : 0) / 1_000));
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}m${String(seconds % 60).padStart(2, "0")}s`;
 }
-/* Ruling order, fitted in display columns to `budgetCols`: model/conductor/duration/marker drop first, the label truncates, then order drops before the badge; badge and order are never sliced, and a badge wider than the budget drops whole instead of emptying the row. */
+/* Ruling order, fitted in display columns to `budgetCols`: model/conductor/duration/marker drop first, the label truncates, then order drops before the badge. Each incompressible token (order, badge) wider than the budget drops whole before the label budget is computed. Total fallback, so the row is never empty for budget >= 1: label alone truncated, then order alone ellipsized, then badge alone ellipsized, then the glyph "…"; the ellipsis marks the only slicing of an incompressible token. Budget 0 stays "". */
 function truncateDisplayCols(text: string, cols: number): string {
   let out = "", used = 0;
   for (const ch of text) { const w = panelDisplayColumns(ch); if (used + w > cols) break; if (w === 0 && out === "") continue; out += ch; used += w; }
   return cols > 0 ? out : "";
 }
+function ellipsizeDisplayCols(text: string, cols: number): string {
+  if (panelDisplayColumns(text) <= cols) return text;
+  const head = cols > 1 ? truncateDisplayCols(text, cols - 1) : "";
+  return head === "" ? truncateDisplayCols(text, cols) : `${head}\u2026`;
+}
 export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number): string {
   if (!(budgetCols > 0)) return "";
   const rawBadge = child.externalState === undefined ? undefined : webjobStatusBadge(child.externalState, child.exitCode);
+  const rawOrder = child.order === undefined ? undefined : `#${child.order}`;
   const badge = rawBadge !== undefined && panelDisplayColumns(rawBadge) > budgetCols ? undefined : rawBadge;
+  const order = rawOrder !== undefined && panelDisplayColumns(rawOrder) > budgetCols ? undefined : rawOrder;
   const kept: Array<{ text: string; drop: number }> = [
     { text: "SUBCONTRACTED", drop: 4 },
-    ...(child.order === undefined ? [] : [{ text: `#${child.order}`, drop: 6 }]),
-    { text: truncateDisplayCols(child.label, budgetCols - (child.order === undefined ? 0 : panelDisplayColumns(`#${child.order}`) + 1) - (badge === undefined ? 0 : panelDisplayColumns(badge) + 1)), drop: 5 },
+    ...(order === undefined ? [] : [{ text: order, drop: 6 }]),
+    { text: truncateDisplayCols(child.label, budgetCols - (order === undefined ? 0 : panelDisplayColumns(order) + 1) - (badge === undefined ? 0 : panelDisplayColumns(badge) + 1)), drop: 5 },
     ...(child.conductor === undefined ? [] : [{ text: `from:${child.conductor}`, drop: 2 }]),
     ...(child.model === undefined ? [] : [{ text: child.model, drop: 1 }]),
     ...(badge === undefined ? [] : [{ text: badge, drop: 7 }]),
@@ -117,5 +124,8 @@ export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number
   const width = (): number => kept.reduce((sum, token) => sum + panelDisplayColumns(token.text), 0) + Math.max(0, kept.length - 1);
   while (kept.length > 1 && width() > budgetCols) kept.splice(kept.reduce((worst, token, i) => token.drop < kept[worst]!.drop ? i : worst, 0), 1);
   const text = kept.map((token) => token.text).join(" ");
-  return panelDisplayColumns(text) <= budgetCols ? text : kept[0]!.drop === 5 ? truncateDisplayCols(text, budgetCols) : "";
+  const fitted = panelDisplayColumns(text) <= budgetCols ? text : kept[0]!.drop === 5 ? truncateDisplayCols(text, budgetCols) : "";
+  if (fitted.trim() !== "") return fitted;
+  for (const candidate of [truncateDisplayCols(child.label, budgetCols), ...(rawOrder === undefined ? [] : [ellipsizeDisplayCols(rawOrder, budgetCols)]), ...(rawBadge === undefined ? [] : [ellipsizeDisplayCols(rawBadge, budgetCols)])]) if (candidate.trim() !== "") return candidate;
+  return truncateDisplayCols("\u2026", budgetCols);
 }
