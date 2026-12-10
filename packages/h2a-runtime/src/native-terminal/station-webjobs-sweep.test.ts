@@ -45,7 +45,8 @@ function plantQueued(): void {
   const written = commitWebjob(root, { kind: "enqueue", key: KEY, reporterUuid: CONDUCTOR,
     reporterKeyId: "fixture-key", authScope: "webjob.report", conductorUuid: CONDUCTOR, source: "web-queue",
     queue: "gemini-carbon", model: "gemini-carbon", label: "carbon-review", order: "0.07", proc: PROC },
-  { nowMs: T0, clockMs: T0, bootId: BOOT });
+  { nowMs: T0, clockMs: T0, bootId: BOOT,
+    keyOwner: agentUuid => (agentUuid === CONDUCTOR ? "fixture-key" : undefined) });
   if (written.code !== 0) throw new Error(`fixture enqueue refused with ${written.code}`);
 }
 
