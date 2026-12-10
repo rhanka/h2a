@@ -1,5 +1,5 @@
 <script setup vapor>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { ThemeProvider, Button, Badge, Card, Container } from '@sentropic/design-system-vue/vapor';
 import Prose from './Prose.vue';
 import InlineProse from './InlineProse.vue';
@@ -8,8 +8,9 @@ import Canvas from './Canvas.vue';
 import Evidence from './Evidence.vue';
 import Citation from './Citation.vue';
 import { preparePresentation } from '../../../focus/src/render/presentation.ts';
-import { decisionCodes, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
-const props = defineProps({ proseLimits: Object, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagrams: { type: Object, default: () => ({}) } });
+import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
+const props = defineProps({ proseLimits: Object, labels: { type: Object, default: () => ({}) }, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagrams: { type: Object, default: () => ({}) } });
+const requestHeading = computed(() => props.labels?.requestHeading ?? 'Ta demande');
 const dossier = computed(() => props.document);
 const dark = ref(matchMedia('(prefers-color-scheme: dark)').matches);
 const selections = reactive(new Map());
@@ -26,9 +27,19 @@ const questionHeading = section => { const code = codes.value[questions.value.fi
 const optionIndex = (set, option) => optionSets.value.filter(s => s.questionId === set.questionId).flatMap(s => s.options).findIndex(o => o.id === option.id);
 const response = computed(() => responseLine(questions.value, optionSets.value, selections, comments));
 const commentCode = section => codes.value[questions.value.findIndex(q => q.id === section.questionId)];
+const questionCode = section => codes.value[questions.value.findIndex(q => q.id === section.id)];
 const lastOptionSet = section => optionSets.value.findLast(s => s.questionId === section.questionId)?.id === section.id;
 const pendingComment = section => Boolean(comments.get(section.questionId)?.trim()) && !selections.get(section.questionId);
 const responseText = ref(null), copyStatus = ref('');
+const yamlAnsweredAt = ref(''), yamlStatus = ref(''), yamlTextEl = ref(null);
+const decisionsText = computed(() => decisionsYaml(dossier.value.ref, yamlAnsweredAt.value, questions.value, selections, comments));
+watch(response, () => { yamlAnsweredAt.value = localIsoTimestamp(); }, { immediate: true });
+async function copyYaml() {
+  yamlAnsweredAt.value = localIsoTimestamp();
+  const text = decisionsYaml(dossier.value.ref, yamlAnsweredAt.value, questions.value, selections, comments);
+  try { await navigator.clipboard.writeText(text); yamlStatus.value = 'YAML copié.'; }
+  catch { yamlTextEl.value?.focus(); yamlTextEl.value?.select(); yamlStatus.value = 'Texte sélectionné. Appuyez sur Ctrl+C ou ⌘C pour copier.'; }
+}
 async function copyResponse() {
   try { await navigator.clipboard.writeText(response.value); copyStatus.value = 'Copié.'; }
   catch {
@@ -56,7 +67,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
       </header>
       <Container size="lg"><main>
         <div class="reading-meta"><Badge tone="info">Focus</Badge> {{ questions.length }} question(s) · {{ dossier.readability.readingBudgetMinutes }} minutes</div>
-        <Card><h2>Votre demande</h2><blockquote>{{ dossier.readability.ownerRequestQuote }}</blockquote><Prose :markdown="dossier.readability.stakes" /></Card>
+        <Card><h2>{{ requestHeading }}</h2><blockquote>{{ dossier.readability.ownerRequestQuote }}</blockquote><Prose :markdown="dossier.readability.stakes" /></Card>
         <aside v-if="dossier.readability.glossary?.length" aria-label="Glossaire"><details ref="glossary" class="focus-glossary">
           <summary>Glossaire ({{ dossier.readability.glossary.length }} {{ dossier.readability.glossary.length === 1 ? 'terme' : 'termes' }})</summary>
           <dl><template v-for="entry in dossier.readability.glossary" :key="entry.term"><dt :id="`glossary-${encodeURIComponent(entry.term)}`">{{ entry.term }}</dt><dd>{{ entry.definition }}</dd></template></dl>
@@ -68,6 +79,13 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
             <p class="recommendation"><Badge tone="success">Recommandation</Badge> <InlineProse :text="section.recommendedAnswer" /></p>
             <p class="muted">{{ section.readingTimeMinutes }} minute(s) · {{ section.state === 'open' ? 'Question ouverte' : section.state === 'answered' ? 'Réponse reçue' : 'Décision validée' }}</p>
             <p v-if="section.answer">Réponse enregistrée : <InlineProse :text="section.answer" /></p>
+            <template v-if="mode !== 'report' && !optionSets.some(s => s.questionId === section.id)">
+              <label class="response-comment">Note pour {{ questionCode(section) }} (facultatif)
+                <textarea :id="`comment-${section.id}`" :data-focus-note="section.id" rows="2" maxlength="600"
+                  :value="comments.get(section.id) ?? ''"
+                  @input="comments.set(section.id, $event.currentTarget.value)"></textarea>
+              </label>
+            </template>
           </template>
           <template v-else-if="section.kind === 'optionSet'">
             <h3 v-if="section.title">{{ section.title }}</h3>
@@ -84,7 +102,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
             <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.' }}</p>
             <template v-if="mode !== 'report' && lastOptionSet(section)">
               <label class="response-comment">Commentaire pour {{ commentCode(section) }} (facultatif)
-                <textarea :id="`comment-${section.questionId}`" rows="2" maxlength="600" :value="comments.get(section.questionId) ?? ''"
+                <textarea :id="`comment-${section.questionId}`" :data-focus-note="section.questionId" rows="2" maxlength="600" :value="comments.get(section.questionId) ?? ''"
                   :aria-describedby="pendingComment(section) ? `comment-${section.questionId}-pending` : undefined"
                   placeholder="Précisez votre réponse en une phrase."
                   @input="comments.set(section.questionId, $event.currentTarget.value)"></textarea>
@@ -107,6 +125,12 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
           <output ref="responseText" class="response-line" tabindex="-1" aria-label="Ligne de réponse">{{ response }}</output>
           <Button variant="secondary" size="sm" @click="copyResponse">Copier</Button>
           <p role="status">{{ copyStatus }}</p>
+          <template v-if="mode !== 'report'">
+            <p><strong>Décisions — copie globale (YAML)</strong></p>
+            <textarea ref="yamlTextEl" data-focus-decisions-yaml readonly rows="6" style="width:100%;font-family:monospace" aria-label="Décisions au format YAML" :value="decisionsText"></textarea>
+            <button type="button" data-focus-yaml-copy @click="copyYaml">Copier le YAML</button>
+            <p data-focus-yaml-status aria-live="polite">{{ yamlStatus }}</p>
+          </template>
         </section>
         <footer><p v-if="mode !== 'report'">Vos sélections restent dans cette page jusqu’à sa fermeture. Elles ne valent pas décision enregistrée.</p>
           <p v-else>Rapport en lecture seule.</p>
