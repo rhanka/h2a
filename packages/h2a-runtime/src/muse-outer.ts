@@ -2,7 +2,7 @@ import { assertWorkPath, scopedLaunchEnv, scopedMkdtemp } from "./scoped-temp.mj
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync,
+  accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync,
   realpathSync, rmSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -138,6 +138,45 @@ export function maskedDirectories(home: string, env: NodeJS.ProcessEnv): string[
     !sorted.some(parent => parent !== path && contains(parent, path)));
 }
 
+/** Sockets where system D-Bus and systemd's SYSTEM manager listen. */
+const SYSTEM_BUS_PATHS = ["/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket", "/run/systemd/private"];
+
+const MUSE_SYSTEM_BUS_ADDRESS = "unix:path=/dev/null";
+
+/** bwrap argv that leaves the system bus unreachable by address, whatever the socket state. */
+export function systemBusArgs(): string[] {
+  return ["--setenv", "DBUS_SYSTEM_BUS_ADDRESS", MUSE_SYSTEM_BUS_ADDRESS];
+}
+
+function systemdBusSockets(): string[] {
+  return existsSync("/run/systemd")
+    ? readdirSync("/run/systemd").filter(name => name.startsWith("io.systemd."))
+      .map(name => join("/run/systemd", name))
+    : [];
+}
+
+/**
+ * System-bus and system-manager sockets that exist on this host, realpath'd so
+ * that `/var/run` (a symlink to `/run`) yields one mount point, never two. The
+ * lane binds /dev/null over each: `systemd-run` without `--user`, `systemctl`
+ * or `pkexec` then fails at connect time and never reaches polkit. The user bus
+ * ($XDG_RUNTIME_DIR/bus) is never masked, so `systemd-run --user` keeps working.
+ */
+export function systemBusMasks(
+  env: NodeJS.ProcessEnv,
+  candidates: readonly string[] = [...SYSTEM_BUS_PATHS, ...systemdBusSockets()],
+): string[] {
+  const uid = process.getuid?.();
+  const userBus = [env.XDG_RUNTIME_DIR, uid === undefined ? undefined : `/run/user/${uid}`]
+    .flatMap(dir => (dir && isAbsolute(dir) ? [join(dir, "bus")] : []))
+    .flatMap(path => (lstatSync(path, { throwIfNoEntry: false }) ? [realpathSync(path)] : []));
+  const sockets = candidates.filter(path => {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    return !!stat && !stat.isDirectory();
+  }).map(path => realpathSync(path));
+  return [...new Set(sockets)].filter(path => !userBus.includes(path)).sort();
+}
+
 /**
  * Package root of the h2a install that is running this module (realpath of the
  * nearest directory holding a package.json, e.g. the nested
@@ -165,6 +204,7 @@ export function ownInstallRoots(moduleFile: string = fileURLToPath(import.meta.u
 export function museOuterMounts(options: {
   workspace: string; runDir: string; privateState: string; masks: readonly string[];
   installRoots: readonly string[]; dockerSocket: boolean; scopedHome?: string;
+  systemBusPaths?: readonly string[];
 }): { isolationBinds: Bind[]; mounts: string[] } {
   const { workspace, runDir, privateState, masks, scopedHome } = options;
   const exposed = (mask: string) => options.installRoots.filter(root => root !== mask && contains(mask, root));
@@ -183,6 +223,9 @@ export function museOuterMounts(options: {
     ]),
   ];
   if (options.dockerSocket) isolationBinds.push({ source: "/dev/null", target: "/run/docker.sock", mode: "ro" });
+  for (const target of options.systemBusPaths ?? []) {
+    isolationBinds.push({ source: "/dev/null", target, mode: "ro" });
+  }
   const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--remount-ro", "/tmp",
     "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
     "--bind", privateState, privateState,
@@ -212,6 +255,7 @@ export function prepareMuseOuter(
   }
   const env = { ...process.env, ...launch, MUSE_NO_AUTO_UPDATE: "1" };
   const masks = maskedDirectories(home, env);
+  const systemBusPaths = systemBusMasks(env);
   const self = realpathSync(fileURLToPath(import.meta.url));
   const installRoots = ownInstallRoots(self);
   if (masks.some(path => (overlaps(path, workspace) && !(scopedHome && contains(scopedHome, path))) || contains(path, home))) {
@@ -233,6 +277,7 @@ export function prepareMuseOuter(
     const { isolationBinds, mounts } = museOuterMounts({
       workspace, runDir, privateState, masks, installRoots, ...(scopedHome ? { scopedHome } : {}),
       dockerSocket: lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket() ?? false,
+      systemBusPaths,
     });
     const bwrapArgs = [
       "--unshare-pid", "--new-session", "--die-with-parent", ...mounts,
@@ -242,6 +287,7 @@ export function prepareMuseOuter(
       "--setenv", "XDG_DATA_HOME", data, "--setenv", "XDG_STATE_HOME", state,
       "--setenv", "XDG_CACHE_HOME", cache, "--setenv", "XDG_RUNTIME_DIR", runtime,
       "--setenv", "npm_config_cache", join(cache, "npm"),
+      ...systemBusArgs(),
       "--unsetenv", "NODE_COMPILE_CACHE", "--unsetenv", "NODE_OPTIONS",
       "--unsetenv", "SSH_AUTH_SOCK", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS",
       "--", process.execPath, self, parentPidNamespace,
