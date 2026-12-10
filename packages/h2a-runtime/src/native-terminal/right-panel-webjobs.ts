@@ -104,7 +104,7 @@ function truncateDisplayCols(text: string, cols: number): string {
 function ellipsizeDisplayCols(text: string, cols: number): string {
   if (panelDisplayColumns(text) <= cols) return text;
   const head = cols > 1 ? truncateDisplayCols(text, cols - 1) : "";
-  return head === "" ? truncateDisplayCols(text, cols) : `${head}\u2026`;
+  return head === "" ? "\u2026" : `${head}\u2026`;
 }
 export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number): string {
   if (!(budgetCols > 0)) return "";
@@ -112,17 +112,27 @@ export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number
   const rawOrder = child.order === undefined ? undefined : `#${child.order}`;
   const badge = rawBadge !== undefined && panelDisplayColumns(rawBadge) > budgetCols ? undefined : rawBadge;
   const order = rawOrder !== undefined && panelDisplayColumns(rawOrder) > budgetCols ? undefined : rawOrder;
+  const labelToken = { text: truncateDisplayCols(child.label, budgetCols - (order === undefined ? 0 : panelDisplayColumns(order) + 1) - (badge === undefined ? 0 : panelDisplayColumns(badge) + 1)), drop: 5 };
+  const orderToken = order === undefined ? undefined : { text: order, drop: 6 };
   const kept: Array<{ text: string; drop: number }> = [
     { text: "SUBCONTRACTED", drop: 4 },
-    ...(order === undefined ? [] : [{ text: order, drop: 6 }]),
-    { text: truncateDisplayCols(child.label, budgetCols - (order === undefined ? 0 : panelDisplayColumns(order) + 1) - (badge === undefined ? 0 : panelDisplayColumns(badge) + 1)), drop: 5 },
+    ...(orderToken === undefined ? [] : [orderToken]),
+    labelToken,
     ...(child.conductor === undefined ? [] : [{ text: `from:${child.conductor}`, drop: 2 }]),
     ...(child.model === undefined ? [] : [{ text: child.model, drop: 1 }]),
     ...(badge === undefined ? [] : [{ text: badge, drop: 7 }]),
     ...(child.durationMs === undefined ? [] : [{ text: formatWebjobDuration(child.durationMs), drop: 3 }]),
   ];
   const width = (): number => kept.reduce((sum, token) => sum + panelDisplayColumns(token.text), 0) + Math.max(0, kept.length - 1);
-  while (kept.length > 1 && width() > budgetCols) kept.splice(kept.reduce((worst, token, i) => token.drop < kept[worst]!.drop ? i : worst, 0), 1);
+  while (kept.length > 1 && width() > budgetCols) {
+    const worst = kept.reduce((min, token, i) => token.drop < kept[min]!.drop ? i : min, 0);
+    const [dropped] = kept.splice(worst, 1);
+    if (dropped === orderToken && !kept.includes(labelToken)) {
+      /* The dropped order frees its columns: recompute the label into the space left, in its ruling place. */
+      const labelText = truncateDisplayCols(child.label, budgetCols - kept.reduce((sum, token) => sum + panelDisplayColumns(token.text), 0) - kept.length);
+      if (labelText.trim() !== "") kept.splice(worst, 0, { text: labelText, drop: 5 });
+    }
+  }
   const text = kept.map((token) => token.text).join(" ");
   const fitted = panelDisplayColumns(text) <= budgetCols ? text : kept[0]!.drop === 5 ? truncateDisplayCols(text, budgetCols) : "";
   if (fitted.trim() !== "") return fitted;
