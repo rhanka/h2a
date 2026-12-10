@@ -77,7 +77,9 @@ export function sameClaudeAccount(
   a: ClaudeAccountIdentity | null,
   b: ClaudeAccountIdentity | null,
 ): boolean {
-  return a !== null && b !== null && accountIdentityKey(a) === accountIdentityKey(b);
+  return a !== null && b !== null
+    && a.organizationId !== null && b.organizationId !== null
+    && accountIdentityKey(a) === accountIdentityKey(b);
 }
 
 // --- Capability 2: account-boundary dialog observation (detection only). ---
