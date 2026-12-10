@@ -544,7 +544,10 @@ const H2A_RUNTIME_VERSION = (
 
 import {
   CLI_PROFILES,
+  assertManualArgv,
+  D2_MANUAL_ARGS,
   gatewayModeForProfile,
+  isD2ProxiedClaude,
   profileUsesLlmMeshGateway,
   resolveResumedGatewayMode,
   type CliProfile,
@@ -1080,8 +1083,10 @@ async function runProfile(
     const restoreEnv = replaceAnthropicGatewayEnvironment(process.env, captureAnthropicGatewayEnvironment());
     let result: Awaited<ReturnType<typeof run>>;
     try {
-      await injectLlmMeshGatewayEnv(gatewayMode, false);
-      result = await run({ ...runOptions, gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
+      const proxied = gatewayMode === "gateway" && profileUsesLlmMeshGateway(profileName);
+      if (proxied) assertManualArgv(commandArgs);
+      await injectLlmMeshGatewayEnv(gatewayMode, false, undefined, profileName);
+      result = await run({ ...runOptions, ...(proxied ? { startupArgs: [...commandArgs, ...D2_MANUAL_ARGS] } : {}), gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
     } finally {
       restoreEnv();
     }
@@ -2392,10 +2397,10 @@ function localCliCommand(profile: string): string {
 const REMOTE_CONTROL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 /** CLI args to resume a specific conversation, per profile. */
-function localResumeArgs(
+export function localResumeArgs(
   profile: string,
   convId?: string,
-  opts: { bare?: boolean; last?: boolean; remoteControlName?: string } = {},
+  opts: { bare?: boolean; last?: boolean; remoteControlName?: string; manual?: boolean } = {},
 ): string[] {
   switch (profile) {
     case "claude":
@@ -2404,12 +2409,15 @@ function localResumeArgs(
       if (rcName !== undefined && !REMOTE_CONTROL_NAME_RE.test(rcName)) {
         throw new Error(`unusable --remote-control name "${rcName}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-')`);
       }
-      return [
+      const args = [
         ...(opts.bare ? ["--bare"] : []),
         "--resume",
         ...(convId ? [convId] : []),
         ...(rcName !== undefined ? ["--remote-control", rcName] : []),
+        ...(opts.manual ? D2_MANUAL_ARGS : []),
       ];
+      if (opts.manual) assertManualArgv(args, true);
+      return args;
     }
     case "codex":
     case "muse":
@@ -2432,14 +2440,17 @@ function localResumeArgs(
   }
 }
 
-function localStartArgs(
+export function localStartArgs(
   profile: string,
-  opts: { bare?: boolean } = {},
+  opts: { bare?: boolean; manual?: boolean } = {},
 ): string[] {
   switch (profile) {
     case "claude":
-    case "claude-code":
-      return opts.bare ? ["--bare"] : [];
+    case "claude-code": {
+      const args = [...(opts.bare ? ["--bare"] : []), ...(opts.manual ? D2_MANUAL_ARGS : [])];
+      if (opts.manual) assertManualArgv(args, true);
+      return args;
+    }
     default:
       return [];
   }
@@ -2544,6 +2555,7 @@ export async function injectLlmMeshGatewayEnv(
   mode: "auto" | "gateway" | "direct" = "auto",
   allowDirectFallback = true,
   clientSessionId?: string,
+  profile?: string,
 ): Promise<string | undefined> {
   if (mode !== "gateway") {
     // Gateway off unless explicitly asked: auto resolves to direct BEFORE any
@@ -2557,11 +2569,11 @@ export async function injectLlmMeshGatewayEnv(
   // A new local CLI session needs its own gateway token so account affinity is
   // keyed by that session's stable identity. The cached token remains useful
   // for callers that do not have a session identity (for example restore).
-  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId);
+  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId, profile);
   if (!meshEnv) {
     const config = readLlmMeshConfig() ?? {};
     try {
-      const result = await startGateway(config, { clientSessionId });
+      const result = await startGateway(config, { clientSessionId, ...(profile ? { profile } : {}) });
       meshEnv = {
         ANTHROPIC_BASE_URL: `http://localhost:${result.port}`,
         ANTHROPIC_AUTH_TOKEN: result.gatewayToken,
@@ -2647,11 +2659,8 @@ export async function prepareNativeRestart(
   const restore = replaceAnthropicGatewayEnvironment(process.env, original);
   try {
     const effectiveMode = gatewayModeForProfile(session.profile, mode);
-    await injectLlmMeshGatewayEnv(
-      effectiveMode,
-      effectiveMode !== "gateway",
-      session.name,
-    );
+    await injectLlmMeshGatewayEnv(effectiveMode, effectiveMode !== "gateway", session.name, session.profile);
+    const manual = isD2ProxiedClaude(session.profile, effectiveMode);
     const useBare = resolveClaudeBare(session.profile, session.bare);
     // J1 — replay what the launch carried: a verified pin wins over the
     // session name, a verified opt-out emits no flag, and a never-captured row
@@ -2687,10 +2696,10 @@ export async function prepareNativeRestart(
       command: localCliCommand(session.profile),
       args: session.convId
         ? localResumeArgs(session.profile, session.convId, {
-            bare: useBare,
+            bare: useBare, manual,
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           })
-        : localStartArgs(session.profile, { bare: useBare }),
+        : localStartArgs(session.profile, { bare: useBare, manual }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
     };
   } finally {
@@ -6505,7 +6514,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         let args: string[];
         try {
           args = localResumeArgs(profile, entry.convId, {
-            bare: useBare,
+            bare: useBare, manual: isD2ProxiedClaude(profile, effectiveGatewayMode),
             last: Boolean(opts.last),
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           });
@@ -6594,11 +6603,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               currentTmuxSessionIs(liveActTarget.name)
             ) {
               try {
-                gateway = await injectLlmMeshGatewayEnv(
-                  effectiveGatewayMode,
-                  true,
-                  liveActTarget.name,
-                );
+                gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, liveActTarget.name, profile);
               } catch (error) {
                 process.stderr.write(`[h2a] ${(error as Error).message}\n`);
                 process.exitCode = 1;
@@ -6753,11 +6758,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           }
         }
         try {
-          gateway = await injectLlmMeshGatewayEnv(
-            effectiveGatewayMode,
-            true,
-            localSessionName(resumeSlug),
-          );
+          gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, localSessionName(resumeSlug), profile);
         } catch (error) {
           process.stderr.write(`[h2a] ${(error as Error).message}\n`);
           process.exitCode = 1;
@@ -7553,18 +7554,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               activeGateway = await prepareStructuredGateway(
                 launchGatewayMode,
                 (selectedMode) =>
-                  injectLlmMeshGatewayEnv(
-                    selectedMode,
-                    selectedMode !== "gateway",
-                    clientSessionId,
-                  ),
+                  injectLlmMeshGatewayEnv(selectedMode, selectedMode !== "gateway", clientSessionId, profile),
               );
             } else {
-              activeGateway = await injectLlmMeshGatewayEnv(
-                launchGatewayMode,
-                true,
-                clientSessionId,
-              );
+              activeGateway = await injectLlmMeshGatewayEnv(launchGatewayMode, true, clientSessionId, profile);
             }
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
@@ -7604,10 +7597,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                       : {}),
                     ...(opts.headless ? { headless: true } : {}),
                     ...(useBare ? { bare: true } : {}),
+                    ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true } : {}),
                   })
                 : opts.resume
-                  ? localResumeArgs(profile, opts.resume, { bare: useBare })
-                  : localStartArgs(profile, { bare: useBare });
+                  ? localResumeArgs(profile, opts.resume, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode) })
+                  : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode) });
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
             process.exitCode = 2;
@@ -10363,7 +10357,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const relaunchMode = resolveResumedGatewayMode(
             nativeEntry.tool, "auto", nativeEntry.gatewayMode, nativeEntry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName);
+          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName, nativeEntry.tool);
           if (!killNativeSessionTree(actName)) {
             process.stderr.write(
               `[h2a] native session ${slug} could not be killed; nothing was relaunched.\n`,
@@ -10375,8 +10369,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const command = localCliCommand(profile);
           const useBare = resolveClaudeBare(profile, nativeEntry.bare);
           const args = nativeEntry.convId
-            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare })
-            : localStartArgs(profile, { bare: useBare });
+            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode) })
+            : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode) });
           const relaunched = startNativeSession(
             profile,
             command,
@@ -10586,8 +10580,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               captureAnthropicGatewayEnvironment(),
             );
             try {
-              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug));
-              const prepared = prepareGatewayRetypeCommand(action.cmd, {
+              const retypeD2 = isD2ProxiedClaude(action.profile, retypeMode);
+              if (retypeD2) assertManualArgv(action.cmd.split(/\s+/));
+              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug), action.profile);
+              const retypeSource = retypeD2 && !action.cmd.includes("disableAutoMode") ? `${action.cmd} --permission-mode default --settings '${D2_MANUAL_ARGS[3]}'` : action.cmd;
+              const prepared = prepareGatewayRetypeCommand(retypeSource, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
               }, retypeEntry?.cwd);
@@ -10785,13 +10782,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const gatewayMode = resolveResumedGatewayMode(
             action.profile, "auto", entry.gatewayMode, entry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug));
+          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug), action.profile);
           const { name, agentPane } = startLocalSession(
             action.profile,
             action.command,
             entry.cwd,
             localResumeArgs(action.profile, action.convId, {
               bare: resolveClaudeBare(action.profile, entry.bare),
+              manual: isD2ProxiedClaude(action.profile, gatewayMode),
             }),
             action.slug,
             undefined,

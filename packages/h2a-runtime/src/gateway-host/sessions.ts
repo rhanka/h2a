@@ -110,6 +110,11 @@ export async function acquireSession(
   if (existingToken) {
     const existing = sessionsByToken.get(existingToken);
     if (existing) {
+      const profile = options.profile?.trim();
+      if (profile && profile !== existing.profile) {
+        sessionsByToken.set(existingToken, { ...existing, profile });
+        persistStore();
+      }
       return {
         gatewayToken: existing.gatewayToken,
         sessionId: existing.sessionId,
