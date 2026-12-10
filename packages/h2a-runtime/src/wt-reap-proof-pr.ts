@@ -74,6 +74,7 @@ function git(cwd: string, args: readonly string[]) {
 
 /** Resolve a revision to a commit id, or undefined when git cannot. */
 function resolveCommit(cwd: string, revision: string): string | undefined {
+  if (revision.includes("\0")) return undefined;
   const run = git(cwd, ["rev-parse", "--verify", "--quiet", revision]);
   const oid = run.stdout.trim();
   return run.status === 0 && OID.test(oid) ? oid : undefined;
