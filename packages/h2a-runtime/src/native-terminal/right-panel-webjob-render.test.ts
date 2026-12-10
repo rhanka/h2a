@@ -125,7 +125,7 @@ describe("the SUBCONTRACTED row formatter", () => {
       expect(row, `budget ${budget}`).toContain("#11.87");
       expect(row, `budget ${budget}`).not.toMatch(/#11(?!\.87)/);
     }
-    expect(formatSubcontractedRow(quota, 20)).toBe("#11.87 c quota (75)");
+    expect(formatSubcontractedRow(quota, 20)).toBe("#11.87 ca quota (75)");
     expect(formatSubcontractedRow(quota, 32)).toBe("#11.87 carbon-review quota (75)");
     expect(formatSubcontractedRow(quota, 32)).not.toContain("SUBCONTRACTED");
   });
