@@ -135,12 +135,25 @@ describe("unmanaged transcript sources", () => {
     const rows = localClaudeChildren("claude", cwd, "parent-a", undefined, { home }, started);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ label: "sub · Map the orchard · Explore", state: "registered", transcriptTarget: { conversationId: "zz-live" } });
-    // Both closed children are past thirty minutes: one counter stands for them, none is listed.
-    expect(rows[1]).toMatchObject({ id: "claude-subagent-fold:parent-a", label: "▸ 2 closed · latest 45 min", fold: true });
+    // Both closed children are past thirty minutes: one plain counter stands for them, none is listed or foldable.
+    expect(rows[1]).toMatchObject({ id: "claude-subagent-fold:parent-a", label: "2 closed", fold: false });
     expect(rows.some((row) => row.folded === true)).toBe(false);
     expect(rows.some((row) => row.label.includes("linked"))).toBe(false);
     // Seven hours later every child is past six hours: the projection holds nothing of them.
     expect(localClaudeChildren("claude", cwd, "parent-a", undefined, { home }, started + 7 * 3_600_000)).toEqual([]);
+  });
+
+  it("keeps a foldable counter while a recently closed Claude child is still listed", () => {
+    const { cwd, home, slug } = fixture("claude");
+    const dir = join(home, ".claude/projects", slug, "parent-b/subagents");
+    write(join(dir, "agent-young.jsonl"), "");
+    utimesSync(join(dir, "agent-young.jsonl"), new Date(started - 15 * 60_000), new Date(started - 15 * 60_000));
+    write(join(dir, "agent-young.meta.json"), JSON.stringify({ description: "Young task", agentType: "Explore" }));
+    const rows = localClaudeChildren("claude", cwd, "parent-b", undefined, { home }, started);
+    expect(rows).toHaveLength(2);
+    // Idle-closed five minutes ago (last write fifteen minutes ago): still listed behind a foldable counter.
+    expect(rows[0]).toMatchObject({ id: "claude-subagent-fold:parent-b", label: "▸ 1 closed · latest 5 min", fold: true });
+    expect(rows[1]).toMatchObject({ label: "sub · Young task · Explore", state: "done", folded: true });
   });
 
   it("stops showing a legacy Antigravity log when another conversation begins in the same file", () => {
