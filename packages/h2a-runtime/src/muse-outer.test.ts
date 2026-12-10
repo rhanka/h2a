@@ -408,6 +408,8 @@ describe("muse outer isolation removes the system bus and systemd's system manag
       const systemManager = join(systemdDir, "private");
       const lateSocket = join(systemdDir, "io.systemd.Late");
       const resolveDir = join(systemdDir, "resolve");
+      const resolveSocket = join(resolveDir, "io.systemd.Resolve");
+      const resolveMonitor = join(resolveDir, "io.systemd.Resolve.Monitor");
       const workspace = join(base, "ws");
       const ready = join(base, "servers-ready");
       const signal = join(workspace, "probe-started");
@@ -418,6 +420,7 @@ describe("muse outer isolation removes the system bus and systemd's system manag
       mkdirSync(workspace, { recursive: true });
       writeFileSync(join(runtime, "secret"), "runtime secret");
       writeFileSync(join(resolveDir, "stub-resolv.conf"), "nameserver 127.0.0.53\n");
+      writeFileSync(join(resolveDir, "resolv.conf"), "nameserver 127.0.0.53\n");
       const serverScript = join(base, "servers.mjs");
       writeFileSync(serverScript, `
 import fs from "node:fs";
@@ -430,6 +433,7 @@ const timer = setInterval(() => { if (fs.existsSync(signalPath)) { clearInterval
 `);
       server = spawn(process.execPath, [serverScript, ready, signal, lateReady, lateSocket, JSON.stringify([
         ["user-bus", userBus], ["user-manager", userManager], ["system-bus", systemBus], ["system-manager", systemManager],
+        ["resolve-socket", resolveSocket], ["resolve-monitor", resolveMonitor],
       ])], { stdio: "inherit" });
       await waitForFile(ready);
       const env = { XDG_RUNTIME_DIR: runtime, DBUS_SESSION_BUS_ADDRESS: `unix:path=${userBus},guid=user-bus-test` };
@@ -469,6 +473,9 @@ const before = {
   xdgWrite: write(process.env.XDG_RUNTIME_DIR + "/probe-file"),
   runtimeSecret: read(${JSON.stringify(join(runtime, "secret"))}),
   resolve: content(${JSON.stringify(join(resolveDir, "stub-resolv.conf"))}),
+  resolveSocket: await connect(${JSON.stringify(resolveSocket)}),
+  resolveMonitor: await connect(${JSON.stringify(resolveMonitor)}),
+  resolvConf: content(${JSON.stringify(join(resolveDir, "resolv.conf"))}),
   systemBus: await connect(${JSON.stringify(systemBus)}),
   systemManager: await connect(${JSON.stringify(systemManager)}),
 };
@@ -498,6 +505,9 @@ console.log("PROBE " + JSON.stringify({ ...before, lateCreated: fs.existsSync(${
         xdgWrite: "written",
         runtimeSecret: "ENOENT",
         resolve: "nameserver 127.0.0.53\n",
+        resolveSocket: "resolve-socket",
+        resolveMonitor: "ENOENT",
+        resolvConf: "nameserver 127.0.0.53\n",
         systemBus: "ECONNREFUSED",
         systemManager: "ECONNREFUSED",
         lateCreated: true,
