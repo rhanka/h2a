@@ -1494,7 +1494,7 @@ var checkSectionNode = (value, path, issues) => {
     return void 0;
   }
   const kind = value["kind"];
-  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram" && kind !== "image") {
     const redirect = typeof kind === "string" && kind.trim().toLowerCase() === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
       issue(
@@ -1724,6 +1724,28 @@ var checkSectionNode = (value, path, issues) => {
         alt: node["alt"]
       };
     }
+    case "image": {
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "sourceId", "alt", "caption", "title"],
+        ["kind", "id", "sourceId", "alt", "caption"],
+        ["id", "sourceId", "alt", "caption", "title"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      for (const key of ["id", "sourceId", "alt", "caption"]) checkNonBlank(node[key], `${path}.${key}`, issues);
+      if (issues.length !== start) return void 0;
+      return {
+        kind: "image",
+        id: node["id"],
+        targetRef: node["id"],
+        sourceId: node["sourceId"],
+        alt: node["alt"],
+        caption: node["caption"],
+        ...typeof node["title"] === "string" ? { title: node["title"] } : {}
+      };
+    }
   }
 };
 var checkInteraction = (value, path, issues) => {
@@ -1915,15 +1937,49 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
     ));
   }
 };
-var MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+var MISSING_ILLUSTRATION_MESSAGE = "A Focus decision dossier needs at least one illustration; add a 'diagram' section, or in schemaVersion 2 an 'image' section referencing a valid sources[] entry or an annex 'table' block under annexes[].blocks[].";
 var isHistoryMode = (options) => options?.mode === "history";
-var checkDecisionDossierFigures = (doc, issues, options) => {
-  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-  if (diagramIndex !== -1) return;
-  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+var checkDecisionDossierIllustrations = (doc, issues, options) => {
+  if (hasIllustration(doc)) return;
   if (isHistoryMode(options)) return;
-  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+  issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
+};
+var IMAGE_TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg"]);
+var hasProvenance = (source) => {
+  const origin = source.origin;
+  if (origin === null || typeof origin !== "object") return false;
+  const fields = Object.hasOwn(origin, "uri") ? ["uri"] : ["repo", "revision", "path"];
+  return fields.every((key) => typeof origin[key] === "string" && origin[key].trim() !== "");
+};
+var hasEmbeddedImageData = (source) => typeof source.data === "string" && source.data !== "" && !/^(?:data:|[a-z][a-z0-9+.-]*:)/i.test(source.data);
+function isValidImageSource(source) {
+  return source !== void 0 && IMAGE_TYPES.has(source.mediaType) && hasEmbeddedImageData(source) && hasProvenance(source);
+}
+function hasIllustration(doc) {
+  const sources = new Map((isEvidenceDossier(doc) ? doc.sources : []).map((source) => [source.id, source]));
+  return doc.sections.some((section) => section.kind === "diagram" || section.kind === "image" && isValidImageSource(sources.get(section.sourceId)));
+}
+var checkImageSections = (doc, issues) => {
+  if (!isEvidenceDossier(doc)) return;
+  const sources = new Map(doc.sources.map((source) => [source.id, source]));
+  for (const [index, section] of doc.sections.entries()) {
+    if (section.kind !== "image") continue;
+    const path = `$.sections[${index}].sourceId`;
+    const source = sources.get(section.sourceId);
+    if (source === void 0) {
+      issues.push(issue(path, "unresolved_image_source", `image section sourceId "${section.sourceId}" resolves to no entry in sources[]`));
+      continue;
+    }
+    if (!IMAGE_TYPES.has(source.mediaType)) {
+      issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" has mediaType "${source.mediaType}"; an illustration admits only ${[...IMAGE_TYPES].join(", ")}`));
+    }
+    if (!hasProvenance(source)) {
+      issues.push(issue(path, "missing_image_provenance", `source "${source.id}" carries no origin provenance (uri, or repo + revision + path)`));
+    }
+    if (!hasEmbeddedImageData(source)) {
+      issues.push(issue(path, "missing_or_remote_image_data", `source "${source.id}" carries no embedded base64 image bytes; a remote http(s):// or file:// URI is not accepted`));
+    }
+  }
 };
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
@@ -1941,7 +1997,8 @@ var checkState1PseudoStates = (sections, issues) => {
 var validateDocumentSemantics = (doc, kind, options) => {
   const issues = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
-  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
+  checkImageSections(doc, issues);
+  if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
   checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
@@ -2542,7 +2599,7 @@ export {
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
   FOCUS_STATE1_NAMED_PSEUDO_STATE,
-  MISSING_FIGURE_SECTION_MESSAGE,
+  MISSING_ILLUSTRATION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,
@@ -2556,6 +2613,8 @@ export {
   checkFocusArtifact,
   fnv1a64Hex,
   hasArchi2Records,
+  hasIllustration,
+  isValidImageSource,
   validateDecisionDossierDocument,
   validateDecisionDossierForPresentation,
   validateDecisionDossierReadability,

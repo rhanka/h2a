@@ -205,14 +205,14 @@ export function buildFocusReleaseBundle(
       canonicalDocumentDigest = artifactChecked.documentDigest;
     }
   } catch (error) {
-    // The shared validator owns `focus.figure-presence` and raises DecisionDossierValidationError,
+    // The shared validator owns `focus.illustration-presence` and raises DecisionDossierValidationError,
     // whose message wraps every issue. A caller of the build branches on the blocking rule as
-    // `code` + `message`, so a figure refusal is re-raised as that single rule, unwrapped.
+    // `code` + `message`, so an illustration refusal is re-raised as that single rule, unwrapped.
     const issues = (error as { issues?: readonly { code: string; message: string }[] }).issues;
-    const figure = issues?.find(issue => issue.code === 'missing_figure_section');
-    if (figure !== undefined) {
-      const err = new Error(figure.message);
-      (err as unknown as { code: string }).code = figure.code;
+    const illustration = issues?.find(issue => issue.code === 'missing_illustration');
+    if (illustration !== undefined) {
+      const err = new Error(illustration.message);
+      (err as unknown as { code: string }).code = illustration.code;
       (err as unknown as { issues: unknown }).issues = issues;
       throw err;
     }
@@ -221,7 +221,7 @@ export function buildFocusReleaseBundle(
   }
 
   const diagramSections = inputDocument.sections.filter(section => section.kind === 'diagram');
-  // Contract invariant `focus.figure-presence` is enforced by the shared semantic validator
+  // Contract invariant `focus.illustration-presence` is enforced by the shared semantic validator
   // (`packages/focus`), not here: the build, `h2a focus check` and the portable validator must
   // agree on the same dossier, so the rule has exactly one home.
   const warnings: string[] = [];

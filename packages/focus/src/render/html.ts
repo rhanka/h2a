@@ -130,6 +130,9 @@ const renderNode = (node: FocusNode, hooks: HtmlRenderHooks): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
+    case "image":
+      // Rendering is a later increment: the section renders its reading contract, never bytes.
+      return `<figure class="focus-image" data-source-id="${escapeHtml(node.sourceId)}"><figcaption>${escapeHtml(node.caption)}</figcaption><p>${escapeHtml(node.alt)}</p></figure>`;
   }
 };
 

@@ -73,9 +73,9 @@ const baseArgs = (format: string): string[] => [
   format,
 ];
 
-// The frozen log is a RECORDED, figureless dossier: it predates both the figure rule and the
+// The frozen log is a RECORDED, illustration-less dossier: it predates both the illustration rule and the
 // presentation metadata. `.track` is append-only, so the CLI presents it in `history` mode, where
-// the figure absence is exempt and the readability gate is what refuses. The authoring side of the
+// the illustration absence is exempt and the readability gate is what refuses. The authoring side of the
 // rule is pinned in packages/track/src/cli/focus.test.ts.
 describe("focus CLI — blocks legacy decision presentation without inventing missing information", () => {
   it.each(["terminal", "md", "html", "json"])("refuses %s with an actionable diagnostic and no stdout", async (format) => {
