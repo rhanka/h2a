@@ -1,6 +1,6 @@
 /**
  * h2a embedded gateway model catalog — H0 mirror of the published #662
- * surface (llm-mesh 0.38.4 / llm-gateway 0.23.2).
+ * surface (llm-mesh 0.38.15 / llm-gateway 0.23.2).
  *
  * Canonical routing knowledge stays in llm-mesh; this module only names the
  * model ids `h2a run --model` accepts and normalizes readable aliases to
@@ -69,13 +69,12 @@ export type ModelLaunchAvailability =
   | { readonly gatewayRoute: false; readonly directProfile: "muse"; readonly reason: string };
 
 /**
- * Declarative launch-availability flags (no runtime consumer): the mesh
- * decides the actual route. Admission here does not create a gateway route
- * in the published mesh — e.g. `muse-ember-1.0` has no
- * `DEFAULT_TARGET_MAPPINGS` entry and routes via the catalog profile
+ * Declarative launch-availability flags: the mesh decides the actual
+ * route. Admission here does not create a gateway route in the published
+ * mesh — e.g. `muse-ember-1.0` and `muse-ember-1.1` have no
+ * `DEFAULT_TARGET_MAPPINGS` entry and route via the catalog profile
  * fallback (`resolveRequestedTargets`) when a `muse` account is enrolled.
- * `muse-ember-1.1` (owner 09/12) is mirrored the same way ahead of the
- * pinned mesh catalog; upstream llm-mesh >= 0.38.15 carries its profile.
+ * The pinned llm-mesh 0.38.15 catalog carries both profiles.
  */
 export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLaunchAvailability>> = {
   [GEMINI_4_ARGON_LOW]: { gatewayRoute: true },
@@ -437,6 +436,63 @@ export function claudeGatewaySlot(
   const key = Object.hasOwn(CLAUDE_LAUNCH_ALIAS_TO_FAMILY, rawKey)
     ? CLAUDE_LAUNCH_ALIAS_TO_FAMILY[rawKey]!
     : rawKey;
+  return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
+    ? CLAUDE_GATEWAY_MODEL_MAP[key]
+    : undefined;
+}
+
+const CLAUDE_SLOT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const CLAUDE_SLOT_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
+
+/**
+ * Resolve a slot from a requested model id plus the effort carried
+ * separately from the id (Claude Code sends the bare id and the effort in
+ * `output_config.effort`). An explicit valid effort rung wins over an
+ * effort suffix on the id; with neither, the family `base` slot applies.
+ * The `${family}/${effort}` key is built from the same alias table as
+ * {@link claudeGatewaySlot}, so `claude-opus-5-5` + `high`,
+ * `claude-opus-5-5-high` and `opus-5.5/high` all resolve alike.
+ */
+export function claudeGatewaySlotFor(
+  model: string,
+  effort?: string,
+): ClaudeGatewaySlot | undefined {
+  const raw = model.trim().toLowerCase();
+  if (!raw) return undefined;
+  const explicit = effort?.trim().toLowerCase();
+  const explicitEffort = explicit
+    && (CLAUDE_SLOT_EFFORTS as readonly string[]).includes(explicit)
+    ? explicit
+    : undefined;
+  const slash = raw.indexOf("/");
+  if (slash > 0) {
+    const familyBase = raw.slice(0, slash);
+    if (Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, `${familyBase}/base`)) {
+      const familyEffort = raw.slice(slash + 1);
+      const rung = explicitEffort
+        ?? ((CLAUDE_SLOT_EFFORTS as readonly string[]).includes(familyEffort)
+          || familyEffort === "base"
+          ? familyEffort
+          : undefined);
+      const key = rung ? `${familyBase}/${rung}` : raw;
+      return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
+        ? CLAUDE_GATEWAY_MODEL_MAP[key]
+        : undefined;
+    }
+  }
+  const suffix = CLAUDE_SLOT_EFFORT_SUFFIX.exec(raw);
+  const baseId = suffix ? raw.slice(0, raw.length - suffix[0].length) : raw;
+  const aliased = Object.hasOwn(CLAUDE_LAUNCH_ALIAS_TO_FAMILY, baseId)
+    ? CLAUDE_LAUNCH_ALIAS_TO_FAMILY[baseId]!
+    : undefined;
+  const familyBase = aliased
+    ? aliased.slice(0, aliased.lastIndexOf("/"))
+    : Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, `${baseId}/base`)
+      ? baseId
+      : undefined;
+  if (!familyBase) return undefined;
+  const rung = explicitEffort ?? suffix?.[1];
+  const key = rung ? `${familyBase}/${rung}` : `${familyBase}/base`;
   return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
     ? CLAUDE_GATEWAY_MODEL_MAP[key]
     : undefined;
