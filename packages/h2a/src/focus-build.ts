@@ -9,7 +9,7 @@ import {
   validateThemeId,
 } from '@sentropic/focus';
 import type { ProseLengthOptions } from '@sentropic/focus/validate';
-import type { DiagramNode, FocusDocument } from '@sentropic/focus';
+import type { DiagramNode, FocusDocument, OptionSetNode, QuestionNode } from '@sentropic/focus';
 import {
   buildDerivedFileEntry,
   buildFocusArtifactManifest,
@@ -60,6 +60,141 @@ export function readFocusTemplateJson(kind: 'dossier' | 'evidence'): unknown {
 const digest = (text: string): string => createHash('sha256').update(text).digest('hex');
 const jsonForHtml = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** YAML plain scalar when safe, otherwise a double-quoted scalar (JSON string syntax is valid YAML). */
+export function yamlScalar(value: string): string {
+  const plain = /^[A-Za-z0-9_][A-Za-z0-9 ._\/:+\\-]*$/.test(value)
+    && !/\s$/.test(value) && !/:\s/.test(value) && !/:$/.test(value)
+    && !/^(?:true|false|null|~|yes|no|on|off)$/i.test(value) && !/^-?\d+(?:\.\d+)?$/.test(value);
+  return value === '' ? '""' : plain ? value : JSON.stringify(value);
+}
+
+export interface FocusDecisionYamlEntry { readonly id: string; readonly choice: string; readonly note: string }
+
+/** The owner decisions block copied from a rendered dossier: one entry per question, in document order. */
+export function buildDecisionsYaml(dossierId: string, answeredAt: string, entries: readonly FocusDecisionYamlEntry[]): string {
+  return [
+    `dossier: ${yamlScalar(dossierId)}`,
+    `answeredAt: ${yamlScalar(answeredAt)}`,
+    'decisions:',
+    ...entries.flatMap(entry => [`  - id: ${yamlScalar(entry.id)}`, `    choice: ${yamlScalar(entry.choice)}`, `    note: ${yamlScalar(entry.note)}`]),
+  ].join('\n');
+}
+
+interface FocusDecisionQuestion {
+  readonly id: string;
+  readonly sets: readonly string[];
+  readonly options: readonly string[];
+}
+
+function decisionQuestions(document: FocusDocument): FocusDecisionQuestion[] {
+  const sets = document.sections.filter((s): s is OptionSetNode => s.kind === 'optionSet');
+  return document.sections.filter((s): s is QuestionNode => s.kind === 'question').map(question => ({
+    id: question.id,
+    sets: sets.filter(s => s.questionId === question.id).map(s => s.id),
+    options: sets.filter(s => s.questionId === question.id).flatMap(s => s.options.map(o => o.id)),
+  }));
+}
+
+/**
+ * Per-question owner notes and the global YAML copy block, appended to every decision-mode
+ * rendering (document and artifact, Svelte and Vue). The bundle's own comment field stays the
+ * shared state when present; the inline script marks it instead of duplicating it, and only
+ * creates a field where the bundle rendered none. No external resource: the script runs in a
+ * frame whose CSP allows inline scripts.
+ */
+export function buildDecisionNotesBlock(document: FocusDocument): string {
+  const questions = decisionQuestions(document);
+  if (questions.length === 0) return '';
+  const initial = buildDecisionsYaml(document.ref, '', questions.map(q => ({ id: q.id, choice: 'sans-reponse', note: '' })));
+  const config = jsonForHtml({ dossier: document.ref, questions });
+  const script = `(function () {
+  var cfg = ${config};
+  var yaml = document.querySelector('[data-focus-decisions-yaml]');
+  if (!yaml) return;
+  var status = document.querySelector('[data-focus-yaml-status]');
+  var notes = new Map(), choices = new Map(), optionQuestion = new Map();
+  cfg.questions.forEach(function (q) { q.options.forEach(function (o) { optionQuestion.set(o, q.id); }); });
+  function scalar(v) {
+    if (v === '') return '""';
+    var plain = /^[A-Za-z0-9_][A-Za-z0-9 ._\\/:+\\-]*$/.test(v) && !/\\s$/.test(v) && !/:\\s/.test(v) && !/:$/.test(v)
+      && !/^(?:true|false|null|~|yes|no|on|off)$/i.test(v) && !/^-?\\d+(?:\\.\\d+)?$/.test(v);
+    return plain ? v : JSON.stringify(v);
+  }
+  function localIso() {
+    var d = new Date(), p = function (n) { return String(n).padStart(2, '0'); };
+    var off = -d.getTimezoneOffset(), sign = off >= 0 ? '+' : '-'; off = Math.abs(off);
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + sign + p(Math.floor(off / 60)) + ':' + p(off % 60);
+  }
+  function renderYaml() {
+    var lines = ['dossier: ' + scalar(cfg.dossier), 'answeredAt: ' + scalar(localIso()), 'decisions:'];
+    cfg.questions.forEach(function (q) {
+      lines.push('  - id: ' + scalar(q.id), '    choice: ' + scalar(choices.get(q.id) || 'sans-reponse'), '    note: ' + scalar(notes.get(q.id) || ''));
+    });
+    yaml.value = lines.join('\\n');
+  }
+  function noteFields() { return Array.prototype.slice.call(document.querySelectorAll('[data-focus-note]')); }
+  function ensureNotes() {
+    cfg.questions.forEach(function (q) {
+      var host = null, i;
+      for (i = q.sets.length - 1; i >= 0 && !host; i--) host = document.getElementById(q.sets[i]);
+      if (!host) host = document.getElementById(q.id);
+      if (!host) return;
+      if (noteFields().some(function (el) { return el.getAttribute('data-focus-note') === q.id; })) return;
+      var existing = host.querySelector('textarea[id="comment-' + q.id + '"]');
+      if (existing) { existing.setAttribute('data-focus-note', q.id); if (existing.value) notes.set(q.id, existing.value); return; }
+      var label = document.createElement('label');
+      label.className = 'focus-decision-note'; label.textContent = 'Note pour ' + q.id + ' (facultatif) ';
+      var ta = document.createElement('textarea');
+      ta.rows = 2; ta.maxLength = 600;
+      ta.placeholder = 'Précisez votre réponse en une phrase.';
+      ta.setAttribute('data-focus-note', q.id);
+      if (notes.has(q.id)) ta.value = notes.get(q.id);
+      label.appendChild(ta);
+      host.appendChild(label);
+    });
+  }
+  function scanChoices() {
+    var changed = false;
+    document.querySelectorAll('.option-card[aria-pressed="true"]').forEach(function (b) {
+      var qid = optionQuestion.get(b.id);
+      if (qid && choices.get(qid) !== b.id) { choices.set(qid, b.id); changed = true; }
+    });
+    return changed;
+  }
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (!(t instanceof HTMLTextAreaElement)) return;
+    var qid = t.getAttribute('data-focus-note');
+    if (!qid) { var m = /^comment-(.+)$/.exec(t.id || ''); if (m) qid = m[1]; else return; }
+    notes.set(qid, t.value);
+    noteFields().forEach(function (other) {
+      if (other !== t && other.getAttribute('data-focus-note') === qid && other.value !== t.value) {
+        other.value = t.value;
+        if (other.id.indexOf('comment-') === 0) other.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+    renderYaml();
+  });
+  new MutationObserver(function () { ensureNotes(); if (scanChoices()) renderYaml(); })
+    .observe(document.body, { attributes: true, attributeFilter: ['aria-pressed', 'class'], childList: true, subtree: true });
+  var copyBtn = document.querySelector('[data-focus-yaml-copy]');
+  if (copyBtn) copyBtn.addEventListener('click', async function () {
+    renderYaml();
+    try { await navigator.clipboard.writeText(yaml.value); if (status) status.textContent = 'YAML copié.'; }
+    catch (err) { yaml.focus(); yaml.select(); if (status) status.textContent = 'Texte sélectionné. Appuyez sur Ctrl+C ou ⌘C pour copier.'; }
+  });
+  ensureNotes();
+  scanChoices();
+  renderYaml();
+})();`;
+  return `<section class="focus-decisions-yaml" aria-label="Décisions au format YAML" style="border-top:1px solid #999;padding-block:1rem">`
+    + `<p><strong>Décisions — copie globale (YAML)</strong></p>`
+    + `<textarea data-focus-decisions-yaml readonly rows="${Math.min(3 + 3 * questions.length, 18)}" style="width:100%;font-family:monospace" aria-label="Décisions au format YAML">${escapeHtml(initial)}</textarea>`
+    + `<button type="button" data-focus-yaml-copy>Copier le YAML</button>`
+    + `<p data-focus-yaml-status aria-live="polite"></p></section>`
+    + `<script>${script}</script>`;
+}
 
 export interface FocusBuildOptions {
   /** Host settings for the main text and explanatory annexes. */
@@ -286,6 +421,14 @@ export function buildFocusReleaseBundle(
         ? `<style data-focus-theme-bridge>${bridgeSelector}{${rootProps.map(prop => `${prop}:inherit`).join(';')}}</style>`
         : '';
       themeStyleBlocks = `${bridgeStyle}<style data-focus-theme>${themeCss}</style>`;
+    }
+    const reportPresentation = options.mode === 'report' || (document as { readonly kind?: string }).kind === 'report';
+    if (!reportPresentation) {
+      const notesBlock = buildDecisionNotesBlock(document);
+      if (notesBlock !== '') {
+        if (!html.includes('</body>')) throw new Error('Invalid Focus renderer asset: missing </body>');
+        html = html.replace('</body>', () => `${notesBlock}</body>`);
+      }
     }
     if (target === 'artifact') {
       finalHtml = toArtifactFragment(html, themeId, themeStyleBlocks, payload);
