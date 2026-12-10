@@ -25,10 +25,12 @@ import { describe, expect, it } from "vitest";
 import {
   LOT0_CAPABILITIES,
   accountIdentityKey,
+  createClaudeAccountGenerationTracker,
   observeAccountSwitchDialog,
   observeRemoteControlScreen,
   parseClaudeAuthStatus,
   sameClaudeAccount,
+  type ClaudeAuthStatusParse,
 } from "./claude-account-rc-observe.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -360,6 +362,253 @@ describe("Lot 7 — current RC state observation (historical text ignored)", () 
     for (const screen of screens) {
       expect(observeRemoteControlScreen(screen).state).toBe("unknown");
     }
+  });
+});
+
+describe("Lot 3 — account observation and generation per authentication context", () => {
+  // RULING R1: the tracker consumes only a parsed `claude auth status`
+  // result produced in the caller-recorded authentication context. It
+  // observes the authenticated account for that context; it says nothing
+  // about the account a running session loaded at start, and nothing
+  // about Remote Control state (independent states). A credential
+  // refresh (expiry fields move, identity unchanged) is not a switch.
+  const CTX_A = "fixture-context-a";
+  const CTX_B = "fixture-context-b";
+  const ALICE = { email: "alice@example.test", organizationId: "org-fixture-0001" } as const;
+  const BOB = { email: "bob@example.test", organizationId: "org-fixture-0001" } as const;
+
+  function parseFixture(name: string): ClaudeAuthStatusParse {
+    return parseClaudeAuthStatus(fixture(name));
+  }
+  function loggedIn(email: string, organizationId: string): ClaudeAuthStatusParse {
+    return parseClaudeAuthStatus(JSON.stringify({ loggedIn: true, email, orgId: organizationId }));
+  }
+
+  it("Credential refresh is not a switch", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-logged-in-synthetic-shape.json"))).toEqual({
+      contextKey: CTX_A,
+      generation: 1,
+      identity: ALICE,
+      previousIdentity: null,
+      outcome: "initial",
+      switched: false,
+    });
+    // Expiry fields moved (refresh fixture); identity did not.
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-refresh-synthetic-shape.json"))).toEqual({
+      contextKey: CTX_A,
+      generation: 1,
+      identity: ALICE,
+      previousIdentity: null,
+      outcome: "unchanged",
+      switched: false,
+    });
+    const refreshedAgain = parseClaudeAuthStatus(JSON.stringify({
+      loggedIn: true,
+      email: "alice@example.test",
+      orgId: "org-fixture-0001",
+      expiresAt: 2000007200000,
+      loginExpiresAt: 2000007200000,
+    }));
+    expect(tracker.observe(CTX_A, refreshedAgain)).toMatchObject({
+      generation: 1,
+      outcome: "unchanged",
+      switched: false,
+    });
+  });
+
+  it("a verified identity change increments the generation exactly once", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"));
+    expect(tracker.observe(CTX_A, loggedIn("bob@example.test", "org-fixture-0001"))).toEqual({
+      contextKey: CTX_A,
+      generation: 2,
+      identity: BOB,
+      previousIdentity: ALICE,
+      outcome: "switched",
+      switched: true,
+    });
+    // Re-observing the new identity does not switch or bump again.
+    expect(tracker.observe(CTX_A, loggedIn("bob@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 2,
+      outcome: "unchanged",
+      switched: false,
+    });
+    // Switching back is a new switch, exactly one more increment.
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 3,
+      previousIdentity: BOB,
+      outcome: "switched",
+      switched: true,
+    });
+  });
+
+  it("an organization change alone is a switch", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"));
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0002"))).toMatchObject({
+      generation: 2,
+      identity: { email: "alice@example.test", organizationId: "org-fixture-0002" },
+      previousIdentity: ALICE,
+      outcome: "switched",
+      switched: true,
+    });
+  });
+
+  it("generations are independent per authentication context", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 1,
+      outcome: "initial",
+    });
+    expect(tracker.observe(CTX_B, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 1,
+      outcome: "initial",
+    });
+    tracker.observe(CTX_A, loggedIn("bob@example.test", "org-fixture-0001"));
+    expect(tracker.observe(CTX_B, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 1,
+      outcome: "unchanged",
+      switched: false,
+    });
+    expect(tracker.observe(CTX_B, loggedIn("carol@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 2,
+      outcome: "switched",
+      switched: true,
+    });
+  });
+
+  it("an unknown identity never establishes nor moves a generation", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-identity-missing-synthetic-shape.json"))).toEqual({
+      contextKey: CTX_A,
+      generation: null,
+      identity: null,
+      previousIdentity: null,
+      outcome: "unknown",
+      switched: false,
+    });
+    tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"));
+    // Known email without an organization: never "same", never a switch,
+    // and the last known identity is retained.
+    const noOrg: ClaudeAuthStatusParse = {
+      ok: true,
+      loggedIn: true,
+      identity: { email: "alice@example.test", organizationId: null },
+    };
+    expect(tracker.observe(CTX_A, noOrg)).toEqual({
+      contextKey: CTX_A,
+      generation: 1,
+      identity: ALICE,
+      previousIdentity: null,
+      outcome: "unknown",
+      switched: false,
+    });
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 1,
+      outcome: "unchanged",
+      switched: false,
+    });
+  });
+
+  it("a malformed auth status is invalid and moves nothing", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-plain-text.txt"))).toEqual({
+      contextKey: CTX_A,
+      generation: null,
+      identity: null,
+      previousIdentity: null,
+      outcome: "invalid",
+      switched: false,
+    });
+    tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"));
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-plain-text.txt"))).toMatchObject({
+      generation: 1,
+      identity: ALICE,
+      outcome: "invalid",
+      switched: false,
+    });
+  });
+
+  it("logged out is not a switch and does not move the generation", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-logged-out.json"))).toMatchObject({
+      generation: null,
+      identity: null,
+      outcome: "logged-out",
+      switched: false,
+    });
+    tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"));
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-logged-out.json"))).toEqual({
+      contextKey: CTX_A,
+      generation: 1,
+      identity: ALICE,
+      previousIdentity: null,
+      outcome: "logged-out",
+      switched: false,
+    });
+    // Logging back in as the same account is not a switch; logging in
+    // as a different account after a logout still is one.
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 1,
+      outcome: "unchanged",
+      switched: false,
+    });
+    expect(tracker.observe(CTX_A, loggedIn("bob@example.test", "org-fixture-0001"))).toMatchObject({
+      generation: 2,
+      outcome: "switched",
+      switched: true,
+    });
+  });
+
+  it("Remote Control state does not move the account generation", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"));
+    // A Remote Control disconnect observation is a separate state (R1);
+    // interleaving it between identical auth observations changes nothing.
+    expect(observeRemoteControlScreen(fixture("rc-screen-disconnected-bottom-synthetic.txt"))).toMatchObject({
+      state: "unknown",
+      nameOutcome: "unverified",
+    });
+    expect(tracker.observe(CTX_A, parseFixture("auth-status-refresh-synthetic-shape.json"))).toMatchObject({
+      generation: 1,
+      outcome: "unchanged",
+      switched: false,
+    });
+  });
+
+  it("an observation without an authentication context establishes nothing", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    for (const blank of ["", "   "]) {
+      expect(tracker.observe(blank, loggedIn("alice@example.test", "org-fixture-0001"))).toEqual({
+        contextKey: "",
+        generation: null,
+        identity: null,
+        previousIdentity: null,
+        outcome: "unknown",
+        switched: false,
+      });
+    }
+    // The refused observations stored nothing: a keyed observation is initial.
+    expect(tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"))).toMatchObject({
+      contextKey: CTX_A,
+      generation: 1,
+      outcome: "initial",
+    });
+  });
+
+  it("parser-normalized identity spellings are unchanged, not switches", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    tracker.observe(CTX_A, loggedIn("alice@example.test", "org-fixture-0001"));
+    const respelled = parseClaudeAuthStatus(
+      JSON.stringify({ loggedIn: true, email: "  Alice@Example.TEST ", organizationId: "org-fixture-0001" }),
+    );
+    expect(tracker.observe(CTX_A, respelled)).toMatchObject({
+      generation: 1,
+      identity: ALICE,
+      outcome: "unchanged",
+      switched: false,
+    });
   });
 });
 
