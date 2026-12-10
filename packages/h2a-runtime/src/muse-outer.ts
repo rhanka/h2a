@@ -235,8 +235,13 @@ export function museOuterMounts(options: {
       ...exposed(path).flatMap(root => ["--ro-bind", root, root]),
       "--remount-ro", path,
     ]),
+    // bwrap mounts a plain bind of a device with MS_NODEV, so opening the
+    // masked path fails EACCES instead of reading as /dev/null. Stack a
+    // read-only dev-bind on top: reads return end-of-file, and connecting to
+    // the path still fails because a character device is not a socket.
     ...isolationBinds.filter(bind => bind.source === "/dev/null")
-      .flatMap(bind => ["--ro-bind", bind.source!, bind.target])];
+      .flatMap(bind => ["--ro-bind", bind.source!, bind.target,
+        "--dev-bind", bind.source!, bind.target, "--remount-ro", bind.target])];
   return { isolationBinds, mounts };
 }
 
