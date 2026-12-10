@@ -22,6 +22,7 @@ import type {
   SectionInput,
 } from "../model.js";
 import type { HtmlRenderHooks } from "./hooks.js";
+import type { FocusDossierLabels } from "./presentation.js";
 
 /** Optional configuration for {@link renderHtml}. */
 export interface HtmlRenderOptions {
@@ -32,6 +33,8 @@ export interface HtmlRenderOptions {
   readonly themeCss?: string;
   /** Optional theme identifier set as `data-theme="<id>"` on the root `<article>`. */
   readonly themeId?: string;
+  /** Optional labels replacing the renderer's owner-request heading default. */
+  readonly labels?: FocusDossierLabels;
 }
 
 const renderInputsAndCriterion = (
@@ -152,7 +155,7 @@ export const renderHtml = (
   const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
   doc = preparePresentation(doc, options.proseLimits, { mode: options.mode });
   const r = doc.readability!;
-  const readability = `<section class="focus-readability"><h2>Owner request</h2><blockquote>${escapeHtml(r.ownerRequestQuote!)}</blockquote>` +
+  const readability = `<section class="focus-readability"><h2>${escapeHtml(options.labels?.requestHeading ?? "Owner request")}</h2><blockquote>${escapeHtml(r.ownerRequestQuote!)}</blockquote>` +
     `<h2>Stakes</h2>${renderProse(r.stakes!)}<p>Reading budget: ${r.readingBudgetMinutes} min (${escapeHtml(r.stakesLevel!)} stakes)</p>` +
     (r.glossary?.length ?
       `<style>@media print { .focus-glossary { color: #000; background: #fff; } .focus-glossary::details-content { display: block; content-visibility: visible; } }</style>` +
