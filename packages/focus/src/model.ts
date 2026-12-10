@@ -167,23 +167,11 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 /** A diagram: inline (syntax + source) or by reference (sourceRef + renderComponent). */
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
 
-/**
- * Inline illustration: an image section referencing one embedded source by id. The bytes live in
- * `sources[]` (`schemaVersion: 2` only); the section carries the reading contract — alt text,
- * caption, optional title — and never the payload itself.
- */
+/** Inline image section referencing an embedded v2 source by id; bytes stay in `sources[]`. */
 export interface ImageSectionNode {
-  readonly kind: "image";
-  readonly id: string;
-  readonly targetRef: TargetRef;
-  readonly sourceId: string;
-  readonly alt: string;
-  readonly caption: string;
-  readonly title?: string;
-  /** v2 only; the legacy closed validator refuses this field. */
-  readonly citationRefs?: readonly string[];
+  readonly kind: "image"; readonly id: string; readonly targetRef: TargetRef; readonly sourceId: string;
+  readonly alt: string; readonly caption: string; readonly title?: string; readonly citationRefs?: readonly string[];
 }
-
 /** The node families needed to render a decision-dossier. */
 export type FocusNode =
   | ProseNode

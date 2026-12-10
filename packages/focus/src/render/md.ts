@@ -117,8 +117,7 @@ const renderNode = (node: FocusNode, hooks: MdRenderHooks): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
-    case "image":
-      // Rendering is a later increment: the reading contract only, never bytes.
+    case "image": // Later increment renders bytes; here the reading contract only.
       return [`_${collapseLines(node.caption)}_`, "", `Illustration: ${collapseLines(node.alt)}`].join("\n");
   }
 };
