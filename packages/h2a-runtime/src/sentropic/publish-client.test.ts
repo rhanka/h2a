@@ -45,21 +45,27 @@ import { openMcpSession } from "./mcp-client.js";
 import { discoverAuthorizationServer, startLoopbackReceiver } from "./oauth-pkce.js";
 import {
   SENTROPIC_ENVIRONMENTS,
+  SENTROPIC_PREPROD_REDIRECT_URI,
   assertDeclaredResourceServer,
   parseSentropicUserConfig,
+  requireClientId,
   resolvePublishConfig,
+  type SentropicPublishConfig,
 } from "./publish-config.js";
 import { SentropicWorkspaceAccessError, publicErrorMessage } from "./publish-errors.js";
 import { bindingFilePath, bindingsDir, readBinding, writeBinding } from "./workspace-binding.js";
 
 const SENTINEL = "zzSENTINELzz";
 const CLIENT_ID = "h2a-cli";
-/** H2A_CLI_PRESET OAUTH_CLIENT_SCOPES: what the AS lets this client ask for. */
+/** H2A_CLI_PRESET OAUTH_CLIENT_SCOPES plus the preprod h2a-cli registration: what the AS lets this client ask for. */
 const CLIENT_ALLOWED_SCOPES = [
-  "mcp:discover", "mcp:resources:read", "mcp:tools:invoke", "immo:artifacts:read", "immo:artifacts:write", "offline_access",
+  "openid", "mcp:discover", "mcp:resources:read", "mcp:tools:invoke", "immo:artifacts:read", "immo:artifacts:write", "offline_access",
 ];
 /** One token, one audience: the sentropic MCP server checks the mcp:* scopes only. */
 const PUBLISH_SCOPES = ["mcp:discover", "mcp:resources:read", "mcp:tools:invoke"];
+/** Built-in preprod defaults: the fixed-loopback public client registered on the preprod IdP. */
+const PREPROD_SCOPES = ["openid", "mcp:discover", "mcp:tools:invoke"];
+const PREPROD_REDIRECT_URI = "http://127.0.0.1:38117/callback";
 const SUBJECT = "user-0b9c8f1e";
 const TENANT = "tenant-acme";
 const LOCAL_WS = `ws:${"c".repeat(64)}`;
@@ -643,11 +649,12 @@ describe("h2a sentropic login", () => {
     expect(redirect.protocol).toBe("http:");
     expect(redirect.hostname).toBe("127.0.0.1");
     expect(redirect.pathname).toBe("/callback");
-    expect(Number(redirect.port)).toBeGreaterThan(0);
+    expect(Number(redirect.port)).toBe(38117);
+    expect(authz.get("redirect_uri")).toBe(PREPROD_REDIRECT_URI);
     expect(authz.get("response_type")).toBe("code");
     expect(authz.get("client_id")).toBe(CLIENT_ID);
     expect(authz.get("resource")).toBe(f.mcpUrl);
-    expect((authz.get("scope") ?? "").split(" ").sort()).toEqual([...PUBLISH_SCOPES].sort());
+    expect((authz.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES].sort());
     const tok = f.tokenRequests[0]!;
     expect(tok.get("grant_type")).toBe("authorization_code");
     expect(tok.get("redirect_uri")).toBe(authz.get("redirect_uri"));
@@ -669,17 +676,17 @@ describe("h2a sentropic login", () => {
     await expect(fetch(browser.callbacks[0]!)).rejects.toThrow();
   });
 
-  it("asks only for the MCP scopes the h2a-cli client is registered for: no openid, email nor immo scope", async () => {
+  it("asks only for the scopes the built-in preprod h2a-cli client is registered for: openid, discover, invoke; no resources:read, email nor immo scope", async () => {
     const f = await fake();
     const { run } = await login(f, freshDir());
     expect(run.code, run.err).toBe(0);
     const scopes = (f.authorizeRequests[0]!.get("scope") ?? "").split(" ");
-    expect([...scopes].sort()).toEqual([...PUBLISH_SCOPES].sort());
+    expect([...scopes].sort()).toEqual([...PREPROD_SCOPES].sort());
     for (const scope of scopes) expect(CLIENT_ALLOWED_SCOPES).toContain(scope);
-    expect(scopes.filter((s) => s === "openid" || s === "email" || s.startsWith("immo:"))).toEqual([]);
+    expect(scopes.filter((s) => s === "mcp:resources:read" || s === "email" || s.startsWith("immo:"))).toEqual([]);
   });
 
-  it("signs in without openid: no id_token is needed, the account comes from the access token", async () => {
+  it("signs in with openid on built-in preprod: the id_token is checked and the account comes from the access token", async () => {
     const f = await fake();
     const dir = freshDir();
     const { run } = await login(f, dir);
@@ -727,6 +734,54 @@ describe("h2a sentropic login", () => {
     expect(run.code, run.err).toBe(0);
     expect(opened).toBe(true);
     expect(storedToken(f, dir)?.subject).toBe(SUBJECT);
+  });
+
+  it("uses the exact fixed preprod redirect URI with --no-browser and no env client or port override", async () => {
+    expect(SENTROPIC_PREPROD_REDIRECT_URI).toBe(PREPROD_REDIRECT_URI);
+    const f = await fake();
+    const dir = freshDir();
+    const browser = simulatedBrowser();
+    let printed: URL | undefined;
+    const run = await runCli(["login", "--no-browser"], {
+      env: f.env(dir, { H2A_SENTROPIC_CLIENT_ID: undefined, H2A_SENTROPIC_REDIRECT_PORT: undefined }),
+      openBrowser: () => {
+        throw new Error("the browser must not be launched with --no-browser");
+      },
+      err: (s) => {
+        const raw = /(http:\/\/127\.0\.0\.1:\d+\/api\/v1\/auth\/oauth\/authorize\?\S+)/.exec(s)?.[1];
+        if (raw && printed === undefined) {
+          printed = new URL(raw);
+          void browser.open(raw);
+        }
+      },
+    });
+    expect(run.code, run.err).toBe(0);
+    expect(printed!.searchParams.get("redirect_uri")).toBe(PREPROD_REDIRECT_URI);
+    expect(printed!.searchParams.get("client_id")).toBe("h2a-cli");
+    expect((printed!.searchParams.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES].sort());
+    expect(f.authorizeRequests[0]!.get("redirect_uri")).toBe(PREPROD_REDIRECT_URI);
+    expect(f.authorizeRequests[0]!.get("client_id")).toBe("h2a-cli");
+  });
+
+  it("refuses the fixed preprod port when it is busy instead of falling back to an ephemeral port", async () => {
+    const f = await fake();
+    const dir = freshDir();
+    const blocker = createServer((_req, res) => res.end("busy"));
+    await new Promise<void>((resolve) => blocker.listen(38117, "127.0.0.1", resolve));
+    try {
+      const run = await runCli(["login"], {
+        env: f.env(dir, { H2A_SENTROPIC_CLIENT_ID: undefined }),
+        openBrowser: () => {
+          throw new Error("the browser must not be launched when the redirect port is busy");
+        },
+      });
+      expect(run.code).toBe(1);
+      expect(run.err).toContain("38117");
+      expect(run.err).toMatch(/already in use/);
+      expect(f.authorizeRequests).toHaveLength(0);
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    }
   });
 
   it("refuses a callback whose state does not match: nothing exchanged, nothing stored", async () => {
@@ -880,19 +935,25 @@ describe("h2a sentropic login", () => {
   });
 
   it("warns when the server grants fewer scopes than publishing needs", async () => {
-    const f = await fake({ grantedScope: "mcp:discover mcp:resources:read" });
+    const f = await fake({ grantedScope: "openid mcp:discover" });
     const { run } = await login(f, freshDir());
     expect(run.code, run.err).toBe(0);
     expect(run.err).toMatch(/mcp:tools:invoke was not granted/);
   });
 
-  it("refuses to start without a configured client id, before any network call", async () => {
+  it("uses the built-in preprod client id when none is configured, and requireClientId still refuses a client-less config", async () => {
     const f = await fake();
     const dir = freshDir();
-    const run = await runCli(["login"], { env: f.env(dir, { H2A_SENTROPIC_CLIENT_ID: undefined }) });
-    expect(run.code).toBe(1);
-    expect(run.err).toContain("H2A_SENTROPIC_CLIENT_ID");
-    expect(f.authorizeRequests).toHaveLength(0);
+    const run = await runCli(["login"], {
+      env: f.env(dir, { H2A_SENTROPIC_CLIENT_ID: undefined }),
+      openBrowser: simulatedBrowser().open,
+    });
+    expect(run.code, run.err).toBe(0);
+    expect(f.discoveryRequests.map((q) => q.get("client_id"))).toContain("h2a-cli");
+    expect(f.authorizeRequests[0]!.get("client_id")).toBe("h2a-cli");
+    expect(() =>
+      requireClientId({ federation: "custom", clientId: undefined } as unknown as SentropicPublishConfig),
+    ).toThrow(/no OAuth client is configured/);
   });
 
   it("refuses an issuer that is neither https nor loopback http", async () => {
@@ -914,7 +975,7 @@ describe("h2a sentropic login", () => {
     expect(run.code, run.err).toBe(0);
     // The AS advertises refresh per client: the discovery read names ours.
     expect(refreshing.discoveryRequests.map((q) => q.get("client_id"))).toEqual([CLIENT_ID]);
-    expect((refreshing.authorizeRequests[0]!.get("scope") ?? "").split(" ").sort()).toEqual([...PUBLISH_SCOPES, "offline_access"].sort());
+    expect((refreshing.authorizeRequests[0]!.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES, "offline_access"].sort());
     expect(storedToken(refreshing, dir)?.refreshToken).toContain("rt-");
   });
 
@@ -1671,8 +1732,9 @@ describe("configurable OAuth/MCP federations", () => {
         issuer: SENTROPIC_ENVIRONMENTS.preprod.issuer,
         mcpUrl: SENTROPIC_ENVIRONMENTS.preprod.mcpUrl,
         server: serverKey(SENTROPIC_ENVIRONMENTS.preprod.mcpUrl),
-        clientId: undefined,
-        redirectPort: 0,
+        clientId: "h2a-cli",
+        redirectPort: 38117,
+        scopes: [...PREPROD_SCOPES],
         label: undefined,
         builtIn: true,
       },
@@ -1876,6 +1938,60 @@ describe("configurable OAuth/MCP federations", () => {
     expect(fromFlag.clientId).toBe("gamma-cli");
     expect(fromFlag.redirectPort).toBe(18444);
     expect(fromFlag.label).toBe("Gamma");
+  });
+
+  it("applies h2a-cli, port 38117 and the preprod scopes only to built-in preprod; env and an explicit federation entry override them", () => {
+    const home = freshDir();
+    const defaults = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home);
+    expect(defaults.federation).toBe("preprod");
+    expect(defaults.builtIn).toBe(true);
+    expect(defaults.clientId).toBe("h2a-cli");
+    expect(defaults.redirectPort).toBe(38117);
+    expect(defaults.scopes).toEqual(PREPROD_SCOPES);
+
+    const envOverride = resolvePublishConfig(
+      {
+        H2A_SENTROPIC_HOME: home,
+        H2A_SENTROPIC_CLIENT_ID: "override-cli",
+        H2A_SENTROPIC_REDIRECT_PORT: "18999",
+      },
+      home,
+    );
+    expect(envOverride.clientId).toBe("override-cli");
+    expect(envOverride.redirectPort).toBe(18999);
+
+    writeUserConfig(home, {
+      sentropic: {
+        defaultFederation: "alpha",
+        federations: [
+          {
+            name: "alpha",
+            issuer: "https://auth.alpha.example.test",
+            mcpUrl: "https://mcp.alpha.example.test/api/v1/mcp",
+            clientId: "alpha-cli",
+          },
+          {
+            name: "preprod",
+            issuer: "https://preprod.auth.sent-tech.ca",
+            mcpUrl: "https://preprod.sentropic.sent-tech.ca/api/v1/mcp",
+            clientId: "custom-cli",
+            redirectPort: 18444,
+          },
+        ],
+      },
+    });
+    const alpha = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home);
+    expect(alpha.federation).toBe("alpha");
+    expect(alpha.clientId).toBe("alpha-cli");
+    expect(alpha.redirectPort).toBe(0);
+    expect(alpha.scopes).toBeUndefined();
+
+    const explicitPreprod = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home, { federation: "preprod" });
+    expect(explicitPreprod.federation).toBe("preprod");
+    expect(explicitPreprod.builtIn).toBe(false);
+    expect(explicitPreprod.clientId).toBe("custom-cli");
+    expect(explicitPreprod.redirectPort).toBe(18444);
+    expect(explicitPreprod.scopes).toBeUndefined();
   });
 
   it("signs in to multiple federations at once, records federation in workspace bindings, and lists all federations in status", async () => {
@@ -2246,8 +2362,9 @@ describe("configurable OAuth/MCP federations", () => {
       expect(resolved.federation).toBe("preprod");
       expect(resolved.issuer).toBe(SENTROPIC_ENVIRONMENTS.preprod.issuer);
       expect(resolved.mcpUrl).toBe(SENTROPIC_ENVIRONMENTS.preprod.mcpUrl);
-      expect(resolved.clientId).toBeUndefined();
-      expect(resolved.redirectPort).toBe(0);
+      expect(resolved.clientId).toBe("h2a-cli");
+      expect(resolved.redirectPort).toBe(38117);
+      expect(resolved.scopes).toEqual(PREPROD_SCOPES);
     }
 
     // `logout --federation preprod` under those env vars must NOT revoke or delete `beta`'s token.
