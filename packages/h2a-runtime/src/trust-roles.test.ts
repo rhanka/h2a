@@ -16,7 +16,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  EMPTY_TRUST_ROLE_MEMBERSHIP,
   TRUST_POWERS,
+  TRUST_ROLE_TEMPLATES,
+  getTrustRoleTemplate,
   isTrustPower,
   validateTrustRoleDefinition,
 } from "./trust-roles.js";
@@ -218,5 +221,92 @@ describe("trust role schema", () => {
     const sparse: unknown[] = [];
     sparse.length = 1;
     rejects({ powers: sparse }, "power-not-string");
+  });
+});
+
+/**
+ * R11-02 — default templates, empty initial membership.
+ *
+ * Templates are installation-independent policy defaults that each owner
+ * configures: they name no session, workspace, domain or local path, and
+ * they are not assignments. Existence of a template must confer nothing.
+ */
+describe("trust role templates", () => {
+  it("templates-confer-no-authority", () => {
+    expect(TRUST_ROLE_TEMPLATES.map((template) => template.id)).toEqual(["conductor", "fleet"]);
+    expect(EMPTY_TRUST_ROLE_MEMBERSHIP).toEqual([]);
+    expect(Object.isFrozen(EMPTY_TRUST_ROLE_MEMBERSHIP)).toBe(true);
+    const assignmentFields = [
+      "assignmentId", "sessionIdentity", "authorityWorkspace", "scope",
+      "issuedAtMs", "expiresAtMs", "ownerAuthorization", "revokedAtMs",
+    ];
+    for (const template of TRUST_ROLE_TEMPLATES) {
+      expect(template.initialMembership).toBe(EMPTY_TRUST_ROLE_MEMBERSHIP);
+      expect(template.initialMembership).toHaveLength(0);
+      expect(template.redelegation).toBe(false);
+      expect(Object.keys(template).sort()).toEqual([
+        "approvalTarget", "definition", "id", "initialMembership",
+        "missingScopeEvidence", "redelegation", "scopeKind",
+      ]);
+      for (const field of assignmentFields) {
+        expect(Object.prototype.hasOwnProperty.call(template, field), field).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(template.definition, field), field).toBe(false);
+      }
+      // Neither template may enlarge itself: powers stay within the generic set.
+      for (const power of template.definition.powers) expect(isTrustPower(power)).toBe(true);
+    }
+  });
+
+  it("templates-match-owner-policy-defaults", () => {
+    const conductor = getTrustRoleTemplate("conductor");
+    const fleet = getTrustRoleTemplate("fleet");
+    expect(conductor?.definition).toMatchObject({
+      id: "conductor", revision: 1, powers: ["approve-assigned-leaf-worktree"],
+      approvalLifetime: "durable",
+    });
+    expect(conductor).toMatchObject({
+      scopeKind: "harness-repositories",
+      approvalTarget: "registered-leaf-worktree",
+      missingScopeEvidence: "refuse",
+    });
+    expect(fleet?.definition).toMatchObject({
+      id: "fleet", revision: 1,
+      powers: ["approve-request-linked-project", "request-owner-decision"],
+      approvalLifetime: "durable",
+    });
+    expect(fleet).toMatchObject({
+      scopeKind: "request-domain",
+      approvalTarget: "request-linked-project-root",
+      missingScopeEvidence: "refer-to-owner",
+    });
+    for (const template of TRUST_ROLE_TEMPLATES) {
+      expect(template.definition.lease).toEqual({
+        defaultSeconds: 2_592_000, minSeconds: 60, maxSeconds: 7_776_000, revocable: true,
+      });
+      const validated = validateTrustRoleDefinition(template.definition);
+      expect(validated.ok).toBe(true);
+      expect(validated.ok ? validated.value : null).toEqual(template.definition);
+    }
+  });
+
+  it("templates-are-frozen-with-no-local-binding", () => {
+    expect(Object.isFrozen(TRUST_ROLE_TEMPLATES)).toBe(true);
+    for (const template of TRUST_ROLE_TEMPLATES) {
+      expect(Object.isFrozen(template)).toBe(true);
+      expect(Object.isFrozen(template.definition)).toBe(true);
+      expect(Object.isFrozen(template.definition.powers)).toBe(true);
+      expect(Object.isFrozen(template.definition.lease)).toBe(true);
+    }
+    expect(getTrustRoleTemplate("conductor")).toBe(TRUST_ROLE_TEMPLATES[0]);
+    expect(getTrustRoleTemplate("fleet")).toBe(TRUST_ROLE_TEMPLATES[1]);
+    expect(getTrustRoleTemplate("swarm")).toBeUndefined();
+    expect(getTrustRoleTemplate("Conductor")).toBeUndefined();
+    expect(getTrustRoleTemplate("conductor ")).toBeUndefined();
+    expect(getTrustRoleTemplate("")).toBeUndefined();
+    const serialized = JSON.stringify(TRUST_ROLE_TEMPLATES);
+    expect(serialized).not.toContain("swarm");
+    expect(serialized).not.toContain("tmp/worktrees");
+    expect(serialized).not.toContain("/home/");
+    expect(serialized).not.toContain("sessionId");
   });
 });
