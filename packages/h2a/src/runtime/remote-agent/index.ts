@@ -163,6 +163,19 @@ export {
   type KeyCreateResult
 } from "./keyring.js";
 export {
+  REMOTE_ENROLMENT_SCHEMA,
+  REMOTE_ENROLMENT_USAGES,
+  REMOTE_ENROLMENT_LOCAL_STATES,
+  parseRemoteEnrolmentRecord,
+  type RemoteEnrolmentUsage,
+  type RemoteEnrolmentLocalState,
+  type RemoteEnrolmentRecord,
+  type RemoteEnrolmentWorkspaceScope,
+  type RemoteEnrolmentRecordRefusal,
+  type RemoteEnrolmentRecordParseResult,
+  type RemoteEnrolmentRecordParseOptions
+} from "./enrolment-record.js";
+export {
   REMOTE_CONTROL_VERBS,
   REMOTE_CONTROL_GATED_VERBS,
   REMOTE_CONTROL_GROUP,
