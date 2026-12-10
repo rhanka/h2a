@@ -736,8 +736,9 @@ export interface RemoteRunnerWorkerStartup {
  * is measured, not assumed -- an `Atomics.wait` loop over `child.channel` never
  * observes a message a plain `child.on("message")` receives immediately.
  *
- * The worker is `detached`, with its stdout/stderr ignored, so the CLI's IPC
- * channel is the only thing that ties the two processes together. That channel
+ * The worker is `detached`, its stdout ignored and its stderr captured
+ * (bounded) for the exit report, so the CLI's IPC channel is the only thing
+ * that ties the two processes together. That channel
  * is KEPT: `reportRemoteRunnerStartup` sends one verdict and the pipe stays
  * open, because it is the worker's liveness link to `up` (see
  * `installRunnerWorkerParentDeathHandler`). The CLI exits while the runner keeps
@@ -791,7 +792,7 @@ export function spawnRemoteRunnerWorker(
         ],
         {
           detached: true,
-          stdio: ["ignore", "ignore", "ignore", "ipc"],
+          stdio: ["ignore", "ignore", "pipe", "ipc"],
           env: {
             ...options.env,
             [REMOTE_RUNNER_WORKER_ENTRY_ENV]: REMOTE_RUNNER_WORKER_MARKER
@@ -820,7 +821,7 @@ export function spawnRemoteRunnerWorker(
       // Detach the CLI's end of the pipe: the worker must not be kept alive by,
       // nor wait on, a parent that is about to exit.
       child.removeAllListeners("message");
-      child.removeAllListeners("exit");
+      child.removeAllListeners("close");
       child.removeAllListeners("error");
       try {
         child.unref();
@@ -830,6 +831,16 @@ export function spawnRemoteRunnerWorker(
       }
       resolve(result);
     };
+
+    // The worker's stderr is captured, bounded, so a death at import -- before
+    // any verdict could travel the IPC pipe -- still names its cause in the
+    // exit report below. Past the cap the stream keeps draining and is
+    // discarded, so a serving worker is never blocked on a full pipe.
+    let workerStderr = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      if (workerStderr.length < 8192) workerStderr = (workerStderr + chunk).slice(0, 8192);
+    });
 
     const bound = options.startupTimeoutMs ?? REMOTE_RUNNER_STARTUP_TIMEOUT_MS;
     const timer = setTimeout(() => {
@@ -844,13 +855,16 @@ export function spawnRemoteRunnerWorker(
     child.on("error", (err) => {
       settle({ ok: false, reason: "worker-spawn-failed", message: err.message });
     });
-    child.on("exit", (code, signal) => {
+    // `close`, not `exit`: piped stderr may still be in flight when `exit`
+    // fires, and the first line is exactly what a death at import leaves.
+    child.on("close", (code, signal) => {
       settle({
         ok: false,
         reason: "worker-exited",
         message:
           `the detached runner exited before reporting (code ${String(code)}, signal ${String(signal)})` +
-          describeLastWorkerVerdict()
+          describeLastWorkerVerdict() +
+          describeWorkerStderr(workerStderr)
       });
     });
 
@@ -994,6 +1008,22 @@ function rememberWorkerVerdict(message: unknown): void {
     reason,
     ...(typeof msg["message"] === "string" ? { message: msg["message"] } : {})
   };
+}
+
+/**
+ * The first line the worker wrote to stderr, as a message suffix. A worker
+ * that dies at import -- a preload refusal, a missing module -- never reaches
+ * the IPC verdict, so this is the only cause its parent can quote. Bounded
+ * and single-line: diagnostics, never a log channel.
+ */
+function describeWorkerStderr(buffered: string): string {
+  const line = buffered
+    .split("\n")
+    .map((part) => part.trim())
+    .find((part) => part.length > 0);
+  if (line === undefined) return "";
+  const shown = line.length > 200 ? `${line.slice(0, 200)}...` : line;
+  return `; worker stderr: ${shown}`;
 }
 
 /** What the parent saw the worker say before it left, as a message suffix. */
