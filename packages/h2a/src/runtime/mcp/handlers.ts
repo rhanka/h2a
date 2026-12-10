@@ -66,6 +66,12 @@ import type { McpTransportResult } from "./server.js";
 import { MutationLockUnavailableError } from "../handover/mutation.js";
 import { LockTimeoutError } from "../local-files/locks.js";
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent/service.js";
+import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
+import {
+  reachDetachedRunnerOff,
+  reachDetachedRunnerStatus,
+  reachDetachedRunnerStop
+} from "../remote-agent/runner-verbs.js";
 import {
   createObjectiveLoop,
   declareObjectiveLoopDone,
@@ -100,10 +106,14 @@ function safeError(reason: unknown): McpErrorResult {
     reason instanceof MutationLockUnavailableError ||
     (reason as { code?: string } | undefined)?.code === "mutation_lock_unavailable"
   ) {
+    const lock = reason as { holder?: unknown; holderAgeMs?: unknown; source?: unknown };
     return {
       error: reason instanceof Error ? reason.message : String(reason),
       code: "mutation_lock_unavailable",
-      retryable: true
+      retryable: true,
+      ...(lock.holder != null ? { holder: lock.holder } : {}),
+      ...(lock.holderAgeMs != null ? { holderAgeMs: lock.holderAgeMs } : {}),
+      ...(lock.source != null ? { source: lock.source } : {})
     };
   }
   if (reason instanceof Error) return { error: reason.message };
@@ -1761,14 +1771,31 @@ export function handleLoopStatus(
 // calls the same LH-02 service as the matching CLI verb, against the same
 // store root. The gated verbs enrol, up, on (and revoke) have no tool here
 // by construction: they stay terminal-only for the human at the terminal.
+//
+// RULING H2A-RA §2.3/§6 (revue delta D2): "`down` and `kill` (CLI and local MCP
+// tools)", "`off {sid}` (CLI and MCP)". The durable half is the service below;
+// the LIVE half -- the control socket -- is `runner-verbs.ts`, shared with the
+// CLI so the two surfaces cannot drift apart again.
+//
+// The address is resolved ONCE, from the environment this process was given:
+// letting the keyring fall back to `homedir()` while the CLI resolved
+// `XDG_CONFIG_HOME` had the two surfaces acting on two different opt-in stores.
+function remoteToolAddress(root: string): { root: string; configDir: string; env: NodeJS.ProcessEnv } {
+  const env = process.env;
+  return { root, configDir: resolveNodeKeyDir({ env }), env };
+}
+
 function handleRemoteServiceAction(
   tool: string,
   root: string,
   extra: { readonly session?: string } = {}
 ): McpToolResult | McpErrorResult {
   try {
+    const address = remoteToolAddress(root);
     const result = runRemoteControlVerb(tool, {
       root,
+      configDir: address.configDir,
+      env: address.env,
       isInteractive: false,
       ...(extra.session !== undefined ? { session: extra.session } : {})
     });
@@ -1776,6 +1803,33 @@ function handleRemoteServiceAction(
       return { error: result.message };
     }
     return { ...result };
+  } catch (err) {
+    return safeError(err);
+  }
+}
+
+/**
+ * `h2a_remote_status`: the durable store PLUS what the live runner answers.
+ *
+ * A runner that does not answer is `{ response: null }`, never an error: this is
+ * the tool an operator calls when something has gone wrong.
+ */
+export async function handleRemoteStatusAsync(
+  root: string
+): Promise<McpToolResult | McpErrorResult> {
+  try {
+    const address = remoteToolAddress(root);
+    const result = await runRemoteControlVerbAsync("status", {
+      root,
+      configDir: address.configDir,
+      env: address.env,
+      isInteractive: false
+    });
+    if (!result.ok) {
+      return { error: result.message };
+    }
+    const runner = await reachDetachedRunnerStatus(address);
+    return { ...result, runner };
   } catch (err) {
     return safeError(err);
   }
@@ -1795,21 +1849,64 @@ export function handleRemoteOff(
   return handleRemoteServiceAction("off", root, { session });
 }
 
+/**
+ * `h2a_remote_off {sid}`: the durable removal, then the runner.
+ *
+ * The store entry is retired by the service; the runner is told through the
+ * control socket so it stops publishing a session that is already closed
+ * (§2.3, §6). An unacknowledged revoke fails closed inside
+ * `revokeSessionOnRunner`, and `runnerRevoke` reports it.
+ */
 export async function handleRemoteOffAsync(
   root: string,
   args: { session?: unknown } | undefined
 ): Promise<McpToolResult | McpErrorResult> {
   const session = typeof args?.session === "string" ? args.session : undefined;
   try {
+    const address = remoteToolAddress(root);
     const result = await runRemoteControlVerbAsync("off", {
       root,
+      configDir: address.configDir,
+      env: address.env,
       isInteractive: false,
       ...(session !== undefined ? { session } : {})
     });
     if (!result.ok) {
       return { error: result.message };
     }
-    return { ...result };
+    const sid = typeof result.sessionId === "string" ? result.sessionId : session;
+    if (sid === undefined || sid.length === 0) return { ...result };
+    const reached = await reachDetachedRunnerOff({ ...address, sid });
+    return { ...result, runnerRevoke: reached.runnerRevoke };
+  } catch (err) {
+    return safeError(err);
+  }
+}
+
+/**
+ * `h2a_remote_kill`: the latch FIRST, then the detached runner.
+ *
+ * The latch alone stopped the next effect but left the trunk link and the socket
+ * alive until `REMOTE_RUNNER_MAX_LIFETIME_MS` (two hours). `runner.via` says how
+ * the runner was actually reached -- `socket`, the bounded `signal` fallback, or
+ * `none`.
+ */
+export async function handleRemoteKillAsync(
+  root: string
+): Promise<McpToolResult | McpErrorResult> {
+  try {
+    const address = remoteToolAddress(root);
+    const result = runRemoteControlVerb("kill", {
+      root,
+      configDir: address.configDir,
+      env: address.env,
+      isInteractive: false
+    });
+    if (!result.ok) {
+      return { error: result.message };
+    }
+    const runner = await reachDetachedRunnerStop("kill", address);
+    return { ...result, runner };
   } catch (err) {
     return safeError(err);
   }

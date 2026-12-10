@@ -46,6 +46,54 @@ export const hasArchi2Records = (section: DiagramNode): boolean =>
   ((Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2")) ||
     recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
 
+/** Diagnostic code of the `state@1` named-pseudo-state refusal (ruling named-pseudo-state). */
+export const FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUDO_STATE";
+
+/** The two lifecycle pseudo-states the DS draws as unlabeled dots. */
+const PSEUDO_STATE_KINDS = ["initial", "final"] as const;
+
+/** A diagram-core text/enum attribute as authored, or undefined when it carries no text. */
+const attributeText = (attribute: unknown): string | undefined => {
+  if (!isObj(attribute)) return undefined;
+  const value = attribute.value;
+  return typeof value === "string" ? value : undefined;
+};
+
+/**
+ * `state@1` contract trap (architect ruling named-pseudo-state, verdict (a)): `initial` and `final`
+ * are lifecycle pseudo-states rendered as unlabeled dots. An entity of such a kind carrying a
+ * non-empty (trimmed) `name` or `label` therefore renders without its authored domain state — the
+ * decision dossier silently loses a business state. Refuse it here, at the shared schema boundary,
+ * so the h2a dossier build fails closed upstream and direct scene producers stay guarded, keeping
+ * DS a pure renderer. `{label}` echoes the trimmed authored text, `{kind}` the pseudo-state kind.
+ */
+export const validateState1NamedPseudoStates = (section: DiagramNode, path: string): readonly ValidationIssue[] => {
+  if (!isObj(section.scene) || !isObj(section.scene.entities)) return [];
+  const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
+  const entityProfiles = isObj(section.scene.entities)
+    ? Object.values(section.scene.entities).map((entity) => (isObj(entity) ? entity.profile : undefined))
+    : [];
+  if (!refs.includes("state@1") && !entityProfiles.includes("state@1")) return [];
+  const issues: ValidationIssue[] = [];
+  for (const [entityId, entity] of Object.entries(section.scene.entities)) {
+    if (!isObj(entity) || entity.profile !== "state@1") continue;
+    const attributes = isObj(entity.attributes) ? entity.attributes : {};
+    const kind = attributeText(attributes.kind);
+    if (kind === undefined || !(PSEUDO_STATE_KINDS as readonly string[]).includes(kind)) continue;
+    const id = typeof entity.id === "string" ? entity.id : entityId;
+    for (const field of ["name", "label"] as const) {
+      const authored = attributeText(attributes[field])?.trim();
+      if (authored === undefined || authored.length === 0) continue;
+      issues.push({
+        path,
+        code: FOCUS_STATE1_NAMED_PSEUDO_STATE,
+        message: `state@1 entity "${id}" of kind "${kind}" cannot carry name/label "${authored}": initial and final pseudo-states render as unlabeled dots. Model "${authored}" as a regular state connected to an unlabeled "${kind}" pseudo-state.`,
+      });
+    }
+  }
+  return issues;
+};
+
 export const validateDiagramIntent = (section: DiagramNode, path: string, options: { requireIntent?: boolean } = {}): DiagramIntentResult => {
   const req = options.requireIntent ?? true;
   let raw: string | null = null;

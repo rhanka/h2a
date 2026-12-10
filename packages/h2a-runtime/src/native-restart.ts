@@ -34,6 +34,11 @@ export type NativeRestartCandidate = Readonly<{
   gatewayProvenance?: "explicit";
   /** Pinned Claude `--bare` choice, carried from the registry row so a restart reproduces it. */
   bare?: boolean;
+  /** J1 — the row's captured launch configuration (`launch-config-capture.ts`). */
+  remoteControlName?: string | null;
+  memoryMaxBytes?: number | null;
+  /** The capture stamp: its presence is what makes the fields a verdict. */
+  launchConfigCapturedAt?: string;
 }>;
 
 export type NativeRestartSnapshot =

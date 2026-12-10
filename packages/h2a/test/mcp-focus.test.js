@@ -185,6 +185,47 @@ test("h2a_focus_build returns all builder refusal messages verbatim and preserve
   });
 });
 
+test("h2a_focus_build fails closed on a named state@1 initial or final pseudo-state", async () => {
+  await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
+    const server = createMcpServer({ root: storeRoot, workspaceRoot });
+
+    // Ruling named-pseudo-state: initial/final render as unlabeled dots, so a business name
+    // there silently erases an authored domain state. The portable kit refuses verbatim.
+    const named = readFixture("dossier.template.json");
+    const diagram = named.sections.find((s) => s.kind === "diagram");
+    diagram.source = "The embedded scene is authoritative.";
+    diagram.scene = {
+      documentId: "document:state-lifecycle",
+      schemaVersion: { major: 1, minor: 1 },
+      revision: 0,
+      profileRefs: ["state@1"],
+      typeDefinitions: {},
+      ports: {},
+      resources: {},
+      extensions: [],
+      entities: {
+        "entity:pinned": { id: "entity:pinned", profile: "state@1", type: "state", attributes: { name: { kind: "text", value: "Épinglée" }, kind: { kind: "enum", value: "initial" } } },
+        "entity:open": { id: "entity:open", profile: "state@1", type: "state", attributes: { name: { kind: "text", value: "Ouvert" }, kind: { kind: "enum", value: "normal" } } },
+        "entity:delivered": { id: "entity:delivered", profile: "state@1", type: "state", attributes: { label: { kind: "text", value: "Livrable" }, kind: { kind: "enum", value: "final" } } },
+      },
+      relations: {},
+    };
+
+    const input = join(workspace, "named-pseudo.json");
+    const output = join(workspace, "never-created.html");
+    writeFileSync(input, JSON.stringify(named), "utf8");
+
+    const result = await server.callTool("h2a_focus_build", { input, output });
+    assert.equal(result.ok, false);
+    assert.equal(typeof result.error, "string");
+    assert.match(result.error, /FOCUS_STATE1_NAMED_PSEUDO_STATE/);
+    assert.match(result.error, /state@1 entity "entity:pinned" of kind "initial" cannot carry name\/label "Épinglée"/);
+    assert.ok(Array.isArray(result.refusals));
+    assert.ok(result.refusals.some((r) => r.code === "FOCUS_STATE1_NAMED_PSEUDO_STATE"));
+    assert.equal(existsSync(output), false);
+  });
+});
+
 test("h2a_focus_build path policy enforces workspace containment, refuses /tmp, symlinks out, and non-.html targets", async () => {
   await withWorkspaceAsync(async ({ workspaceRoot, workspace, outsideDir }) => {
     const validInput = join(workspace, "dossier.json");

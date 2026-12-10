@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
 test("CI selects existing runtime tests after the gateway module moves", () => {
@@ -22,4 +22,32 @@ test("runtime builds clean their distribution before emitting renamed modules", 
   for (const filename of [["llm", "mesh.js"].join("-"), ["llm", "routing", "config.js"].join("-"), ["llm", "gateway", "runtime"].join("-")]) {
     assert.ok(!existsSync(new URL(`../../h2a-runtime/dist/${filename}`, import.meta.url)), filename);
   }
+});
+
+test("runtime sources refuse vendored engram-live imports except the exact core contract import", () => {
+  // L7a-V1-fix exception: exactly this quoted vendored contracts specifier,
+  // only in live-registration.test.ts, whose core contract surface test
+  // compares by identity the vendored instance re-exported by the core
+  // module. L7a-V2 removes this exception when the core contract surface
+  // switches to the installed package. No other vendored import is allowed.
+  const allowed = `"../../../h2a/src/vendor/engram-live/contracts.js"`;
+  const isOffender = (name, source) => {
+    const scanned = name === "live-registration.test.ts" ? source.split(allowed).join("") : source;
+    return /["'][^"']*vendor\/engram-live/.test(scanned) || /from\s+["'][^"']*engram\/engram-live/.test(scanned);
+  };
+  assert.equal(isOffender("live-registration.test.ts", allowed), false);
+  assert.equal(isOffender("live-registration.test.ts", `import { x } from "../vendor/engram-live/retention.js";`), true);
+  assert.equal(isOffender("live-registration.test.ts", `import { x } from "../vendor/engram-live/contracts.js";`), true);
+  assert.equal(isOffender("other.ts", allowed), true);
+  assert.equal(isOffender("live-registration.test.ts", `import { x } from "../engram/engram-live/contracts.js";`), true);
+  const offenders = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const child = new URL(entry.name + (entry.isDirectory() ? "/" : ""), dir);
+      if (entry.isDirectory()) walk(child);
+      else if (/\.(ts|js)$/.test(entry.name) && isOffender(entry.name, readFileSync(child, "utf8"))) offenders.push(entry.name);
+    }
+  };
+  walk(new URL("../../h2a-runtime/src/", import.meta.url));
+  assert.deepEqual(offenders, []);
 });

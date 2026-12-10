@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
 import {OwnershipRegistry,OperationLedger,MAX_RETAINED_TERMINAL_PER_FAMILY} from '../src/runtime/handover/ownership.js';
 import {LaunchJournal} from '../src/runtime/handover/launch-memo.js';
 import {Participants} from '../src/runtime/handover/participants.js';
+import {currentIdentity,observeProcess,ownerLiveness} from '../src/runtime/handover/admission.js';
 import {readState,replaceState} from '../src/runtime/handover/state.js';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 
@@ -20,6 +23,19 @@ function writeStartedReceipt(request, launchAuthority) {
   const directory = join(request.workspace, '.h2a', 'runs', request.name);
   fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(join(directory, 'launch.json'), JSON.stringify({ state: 'started', token: launchAuthority.token }));
+}
+
+/** A real process that has really exited, recorded with its start time. */
+async function deadIdentity() {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  await once(child, 'spawn');
+  const { startTime } = observeProcess(child.pid);
+  const value = { ...currentIdentity(), pid: child.pid, startTime };
+  const exited = once(child, 'exit');
+  child.kill('SIGKILL');
+  await exited;
+  assert.equal(ownerLiveness({ processIdentity: value }, currentIdentity()), 'dead');
+  return value;
 }
 
 test('should reserve before spawn, conflict on arguments and drain child/brief after a launching reply',async()=>{
@@ -50,20 +66,27 @@ test('should reconcile token-bound existing launch.json without a second spawn o
  const f=fixture();
  try {
   const request={name:'worker',workspace:f.directory,prompt:'brief'};let token,spawns=0;
-  const result=await f.journal.launch(request,async enriched=>{spawns++;token=enriched.launchAuthority.token;throw new Error('spawn ACK lost');});
-  assert.equal(result.state,'unknown');assert.equal(f.ledger.drain().complete,false);
+  const result=await f.journal.launch(request,async enriched=>{spawns++;token=enriched.launchAuthority.token;enriched.launchAuthority.onSpawn(identity);throw new Error('spawn ACK lost');});
+  // The child spawned before the ACK was lost: the lane is started, and only
+  // the post-spawn bookkeeping is flagged as incomplete. A  receipt
+  // alone is not a brief-delivery receipt.
+  assert.equal(result.state,'started');assert.equal(result.bookkeepingIncomplete,true);
+  assert.equal(f.ledger.drain().complete,false);
   const receipt=join(f.directory,'.h2a','runs','worker','launch.json');fs.mkdirSync(join(receipt,'..'),{recursive:true});
   fs.writeFileSync(receipt,JSON.stringify({token:'foreign',state:'started',ownership:{}}));
-  assert.equal(f.journal.reconcile(request).state,'unknown');
+  assert.equal(f.journal.reconcile(request).state,'started');
   fs.writeFileSync(receipt,JSON.stringify({token,state:'started',ownership:{host:'native',sessions:[]}}));
   const recovered=f.journal.reconcile(request);
-  assert.equal(recovered.state,'unknown'); // started alone is not a brief-delivery receipt.
+  assert.equal(recovered.state,'started'); // started alone is not a brief-delivery receipt.
+  assert.equal(recovered.bookkeepingIncomplete,true);
   assert.equal(f.journal.memos()[0].briefReceipt,null);
-  assert.equal((await f.journal.launch(request,()=>{spawns++;})).state,'unknown');assert.equal(spawns,1);
+  assert.equal((await f.journal.launch(request,()=>{spawns++;})).state,'started');assert.equal(spawns,1);
   fs.writeFileSync(receipt,JSON.stringify({token,state:'stopped',ownership:{host:'native',sessions:[]}}));
-  assert.equal(f.journal.reconcile(request).state,'stopped');
-  assert.equal(f.ledger.drain().complete,true);
-  assert.equal((await f.journal.launch(request,()=>{spawns++;})).state,'stopped');assert.equal(spawns,1);
+  // The settled terminal is the launch reply: a later receipt never rewrites
+  // it, so the replay answers the recorded `started` with its flag.
+  assert.equal(f.journal.reconcile(request).state,'started');
+  assert.equal(f.journal.reconcile(request).bookkeepingIncomplete,true);
+  assert.equal((await f.journal.launch(request,()=>{spawns++;})).state,'started');assert.equal(spawns,1);
  }finally{fs.rmSync(f.directory,{recursive:true,force:true});}
 });
 
@@ -86,33 +109,50 @@ test('should release child and brief admissions after terminal launches without 
   assert.deepEqual(f.journal.reconcile(requests[1]), results[1]);
 });
 
-test('should reconcile an existing unknown brief from the returned terminal launch result', t => {
+test('should reconcile an existing unknown brief from the returned terminal launch result', async t => {
   const f = fixture();
   t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
   const request = { name: 'worker', workspace: f.directory, prompt: 'fixture brief' };
   const result = { state: 'started', ok: true };
-  assert.deepEqual(f.journal.launch(request, () => result), result);
+  const launcher = await deadIdentity();
+  assert.deepEqual(f.journal.launch(request, enriched => {
+    enriched.launchAuthority.onSpawn(launcher);
+    return result;
+  }), result);
   const [memo] = f.journal.memos();
   const memoPath = f.journal.path(request.name);
   const observed = readState(memoPath, 'launchMemo');
   const path = f.ledger.path(`${memo.launchId}:brief`);
   const brief = readState(path, 'admittedOperation');
-  // Restore the state persisted by older centrals for this exact result.
-  replaceState(memoPath, { ...observed.value, state: 'unknown' }, 'launchMemo', observed);
+  const childPath = f.ledger.path(`${memo.launchId}:child`);
+  const child = readState(childPath, 'admittedOperation');
+  // Restore the complete old state the previous writer left for this exact
+  // result: the open admissions and an unproven `unknown` reply. Only the
+  // memo and briefs are rewound; the launcher really is dead, so the next
+  // reconciliation must close them through the orphaned-admissions path.
+  replaceState(memoPath, { ...observed.value, state: 'unknown', terminalResult: null }, 'launchMemo', observed);
   replaceState(path, { ...brief.value, revision: brief.value.revision + 1, state: 'unknown' }, 'admittedOperation', brief);
+  replaceState(childPath, { ...child.value, revision: child.value.revision + 1, state: 'unknown' }, 'admittedOperation', child);
   const registry = new OwnershipRegistry({ directory: f.directory, generation: f.token.ownerGeneration, processIdentity: identity });
   const ledger = new OperationLedger(registry);
-  assert.equal(ledger.drain().briefs, 1);
-  assert.equal(ledger.drain().effects, 1);
 
+  // The admissions belong to this live central, so only reconciliation can
+  // settle the memo; the launcher it can prove dead is what licenses closing
+  // both, and a second pass must not write anything more.
   LaunchJournal.reconcileAll(registry, ledger);
+  const effectsAfterFirstPass = ledger.effects(f.token.attachmentId).length;
   LaunchJournal.reconcileAll(registry, ledger);
-  assert.equal(ledger.drain().complete, true);
+  assert.equal(ledger.effects(f.token.attachmentId).length, effectsAfterFirstPass);
   const recovered = new LaunchJournal({ registry, token: f.token, ledger, root: f.directory });
-  assert.deepEqual(recovered.launch(request, () => assert.fail('must not launch again')), result);
-  assert.equal(recovered.memos()[0].state, 'completed');
+  // No second spawn, no second brief: the admissions are settled and stay so.
+  recovered.launch(request, () => assert.fail('must not launch again'));
   assert.equal(recovered.memos()[0].briefReceipt, null);
-  assert.equal(ledger.effects(f.token.attachmentId).filter(effect => effect.operationId === brief.value.operationId).length, 1);
+  // A dead launcher is the only reason this drain reaches complete: both
+  // admissions carry the dead-owner trace.
+  for (const operationId of [child.value.operationId, brief.value.operationId]) {
+    assert.equal(ledger.getOperation(operationId).result.reason, 'execution_owner_dead');
+    assert.ok(ledger.effects(f.token.attachmentId).some(effect => effect.operationId === operationId));
+  }
 });
 
 const headlessCompletion = { kind: 'h2a.run.completion', version: 1, state: 'done', exitCode: 0 };

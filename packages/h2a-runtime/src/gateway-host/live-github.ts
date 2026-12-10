@@ -21,8 +21,8 @@ import {
   type PrSyncErrorKind,
   type PullRequestFactDto,
   type QualifiedOid,
-} from "../vendor/engram-live/contracts.js";
-import type { GithubPrTransportPort, PrPageRequest, PrTransportResult } from "../vendor/engram-live/pr-sync.js";
+} from "@sentropic/engram-live/contracts";
+import type { GithubPrTransportPort, PrPageRequest, PrTransportResult } from "@sentropic/engram-live";
 
 export interface LiveGithubOptions {
   readonly ghPath: string;

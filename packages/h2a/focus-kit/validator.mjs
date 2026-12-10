@@ -1262,6 +1262,37 @@ var hasDisallowedSceneProfile = (scene, allowed) => {
   return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
 };
 var hasArchi2Records = (section) => isObj(section.scene) && (Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2") || recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+var FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUDO_STATE";
+var PSEUDO_STATE_KINDS = ["initial", "final"];
+var attributeText = (attribute) => {
+  if (!isObj(attribute)) return void 0;
+  const value = attribute.value;
+  return typeof value === "string" ? value : void 0;
+};
+var validateState1NamedPseudoStates = (section, path) => {
+  if (!isObj(section.scene) || !isObj(section.scene.entities)) return [];
+  const refs = Array.isArray(section.scene.profileRefs) ? section.scene.profileRefs : [];
+  const entityProfiles = isObj(section.scene.entities) ? Object.values(section.scene.entities).map((entity) => isObj(entity) ? entity.profile : void 0) : [];
+  if (!refs.includes("state@1") && !entityProfiles.includes("state@1")) return [];
+  const issues = [];
+  for (const [entityId, entity] of Object.entries(section.scene.entities)) {
+    if (!isObj(entity) || entity.profile !== "state@1") continue;
+    const attributes = isObj(entity.attributes) ? entity.attributes : {};
+    const kind = attributeText(attributes.kind);
+    if (kind === void 0 || !PSEUDO_STATE_KINDS.includes(kind)) continue;
+    const id = typeof entity.id === "string" ? entity.id : entityId;
+    for (const field of ["name", "label"]) {
+      const authored = attributeText(attributes[field])?.trim();
+      if (authored === void 0 || authored.length === 0) continue;
+      issues.push({
+        path,
+        code: FOCUS_STATE1_NAMED_PSEUDO_STATE,
+        message: `state@1 entity "${id}" of kind "${kind}" cannot carry name/label "${authored}": initial and final pseudo-states render as unlabeled dots. Model "${authored}" as a regular state connected to an unlabeled "${kind}" pseudo-state.`
+      });
+    }
+  }
+  return issues;
+};
 var validateDiagramIntent = (section, path, options = {}) => {
   const req = options.requireIntent ?? true;
   let raw = null;
@@ -1463,7 +1494,7 @@ var checkSectionNode = (value, path, issues) => {
     return void 0;
   }
   const kind = value["kind"];
-  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
+  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram" && kind !== "image") {
     const redirect = typeof kind === "string" && kind.trim().toLowerCase() === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
       issue(
@@ -1693,6 +1724,28 @@ var checkSectionNode = (value, path, issues) => {
         alt: node["alt"]
       };
     }
+    case "image": {
+      const node = checkClosedObject(
+        value,
+        path,
+        ["kind", "id", "sourceId", "alt", "caption", "title"],
+        ["kind", "id", "sourceId", "alt", "caption"],
+        ["id", "sourceId", "alt", "caption", "title"],
+        issues
+      );
+      if (node === void 0) return void 0;
+      for (const key of ["id", "sourceId", "alt", "caption"]) checkNonBlank(node[key], `${path}.${key}`, issues);
+      if (issues.length !== start) return void 0;
+      return {
+        kind: "image",
+        id: node["id"],
+        targetRef: node["id"],
+        sourceId: node["sourceId"],
+        alt: node["alt"],
+        caption: node["caption"],
+        ...typeof node["title"] === "string" ? { title: node["title"] } : {}
+      };
+    }
   }
 };
 var checkInteraction = (value, path, issues) => {
@@ -1884,15 +1937,49 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
     ));
   }
 };
-var MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
+var MISSING_ILLUSTRATION_MESSAGE = "A Focus decision dossier needs at least one illustration; add a 'diagram' section, or in schemaVersion 2 an 'image' section referencing a valid sources[] entry or an annex 'table' block under annexes[].blocks[].";
 var isHistoryMode = (options) => options?.mode === "history";
-var checkDecisionDossierFigures = (doc, issues, options) => {
-  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-  if (diagramIndex !== -1) return;
-  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
+var checkDecisionDossierIllustrations = (doc, issues, options) => {
+  if (hasIllustration(doc)) return;
   if (isHistoryMode(options)) return;
-  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
+  issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
+};
+var IMAGE_TYPES = /* @__PURE__ */ new Set(["image/png", "image/jpeg"]);
+var hasProvenance = (source) => {
+  const origin = source.origin;
+  if (origin === null || typeof origin !== "object") return false;
+  const fields = Object.hasOwn(origin, "uri") ? ["uri"] : ["repo", "revision", "path"];
+  return fields.every((key) => typeof origin[key] === "string" && origin[key].trim() !== "");
+};
+var hasEmbeddedImageData = (source) => typeof source.data === "string" && source.data !== "" && !/^(?:data:|[a-z][a-z0-9+.-]*:)/i.test(source.data);
+function isValidImageSource(source) {
+  return source !== void 0 && IMAGE_TYPES.has(source.mediaType) && hasEmbeddedImageData(source) && hasProvenance(source);
+}
+function hasIllustration(doc) {
+  const sources = new Map((isEvidenceDossier(doc) ? doc.sources : []).map((source) => [source.id, source]));
+  return doc.sections.some((section) => section.kind === "diagram" || section.kind === "image" && isValidImageSource(sources.get(section.sourceId)));
+}
+var checkImageSections = (doc, issues) => {
+  if (!isEvidenceDossier(doc)) return;
+  const sources = new Map(doc.sources.map((source) => [source.id, source]));
+  for (const [index, section] of doc.sections.entries()) {
+    if (section.kind !== "image") continue;
+    const path = `$.sections[${index}].sourceId`;
+    const source = sources.get(section.sourceId);
+    if (source === void 0) {
+      issues.push(issue(path, "unresolved_image_source", `image section sourceId "${section.sourceId}" resolves to no entry in sources[]`));
+      continue;
+    }
+    if (!IMAGE_TYPES.has(source.mediaType)) {
+      issues.push(issue(path, "unsupported_image_media_type", `source "${source.id}" has mediaType "${source.mediaType}"; an illustration admits only ${[...IMAGE_TYPES].join(", ")}`));
+    }
+    if (!hasProvenance(source)) {
+      issues.push(issue(path, "missing_image_provenance", `source "${source.id}" carries no origin provenance (uri, or repo + revision + path)`));
+    }
+    if (!hasEmbeddedImageData(source)) {
+      issues.push(issue(path, "missing_or_remote_image_data", `source "${source.id}" carries no embedded base64 image bytes; a remote http(s):// or file:// URI is not accepted`));
+    }
+  }
 };
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
@@ -1901,11 +1988,19 @@ var checkDiagramIntents = (sections, issues) => {
     if (!intent.ok) issues.push(...intent.issues);
   });
 };
+var checkState1PseudoStates = (sections, issues) => {
+  sections.forEach((section, index) => {
+    if (section.kind !== "diagram") return;
+    issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
+  });
+};
 var validateDocumentSemantics = (doc, kind, options) => {
   const issues = [];
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
-  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
+  checkImageSections(doc, issues);
+  if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
+  checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
   const registerId = (id, path) => {
     const first = seen.get(id);
@@ -2503,7 +2598,8 @@ export {
   DOSSIER_V2_2_SCHEMA_ID,
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
-  MISSING_FIGURE_SECTION_MESSAGE,
+  FOCUS_STATE1_NAMED_PSEUDO_STATE,
+  MISSING_ILLUSTRATION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,
@@ -2517,6 +2613,8 @@ export {
   checkFocusArtifact,
   fnv1a64Hex,
   hasArchi2Records,
+  hasIllustration,
+  isValidImageSource,
   validateDecisionDossierDocument,
   validateDecisionDossierForPresentation,
   validateDecisionDossierReadability,
@@ -2524,7 +2622,8 @@ export {
   validateDecisionDossierStructure,
   validateDiagramIntent,
   validateFocusDocument,
-  validateFocusForPresentation
+  validateFocusForPresentation,
+  validateState1NamedPseudoStates
 };
 /*! Bundled license information:
 
