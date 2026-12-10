@@ -23,6 +23,19 @@ function scratch(prefix: string): string {
   return realpathSync(mkdtempSync(join(tmpdir(), `${prefix}-`)));
 }
 
+// Fixtures exercised against the protected-root guard must live outside
+// every protected root: the admitted TMPDIR is the per-worker root under
+// /run/h2a-test/r in the confined sandbox (and under /tmp on a plain
+// host), so a Git dir or Playwright cache built there is rightly refused
+// before the property under test. Build those fixtures under the
+// repo-local .tmp view instead, like the Git-env fixture below; the
+// assertions that consume them are unchanged.
+function repoScratch(prefix: string): string {
+  const root = join(REPO_ROOT, ".tmp", "muse-outer-guards");
+  mkdirSync(root, { recursive: true });
+  return realpathSync(mkdtempSync(join(root, `${prefix}-`)));
+}
+
 /**
  * Lay out h2a like `npm install --global @sentropic/h2a` does under a
  * throwaway HOME whose npm prefix is ~/.npm-global: the runtime is the nested
@@ -202,7 +215,7 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
   });
 
   it("resolves Git dirs from the workspace, dedupes them, and refuses / and HOME", () => {
-    const base = scratch(".tmp-muse-git-resolve");
+    const base = repoScratch(".tmp-muse-git-resolve");
     try {
       const home = join(base, "home");
       const ws = join(base, "ws");
@@ -232,7 +245,7 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
   });
 
   it("refuses a Git dir that cannot be canonicalized and keeps significant spaces", () => {
-    const base = scratch(".tmp-muse-git-canon");
+    const base = repoScratch(".tmp-muse-git-canon");
     try {
       const home = join(base, "home");
       const ws = join(base, "ws");
@@ -372,7 +385,7 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
   });
 
   it("binds the real Playwright cache read-only and sets its env only when unset by the caller", () => {
-    const base = scratch(".tmp-muse-playwright");
+    const base = repoScratch(".tmp-muse-playwright");
     try {
       const home = join(base, "home");
       const browsers = join(home, ".cache", "ms-playwright");
