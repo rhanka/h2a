@@ -107,12 +107,27 @@ describe("the SUBCONTRACTED row formatter", () => {
     const narrow = formatSubcontractedRow(runningWebjob, RIGHT_PANEL_DEFAULT_WIDTH - 8);
     expect(panelDisplayColumns(narrow)).toBeLessThanOrEqual(RIGHT_PANEL_DEFAULT_WIDTH - 8);
     expect(narrow).toContain("#11.87");
-    expect(narrow).toContain("carbon-review");
+    expect(narrow).toContain("running");
+    expect(narrow).toContain("carbon-re");
     for (let budget = 0; budget <= 90; budget += 1) {
       const row = formatSubcontractedRow(runningWebjob, budget);
       expect(panelDisplayColumns(row), `budget ${budget}`).toBeLessThanOrEqual(budget);
     }
     expect(formatSubcontractedRow(runningWebjob, 0)).toBe("");
+  });
+
+  it("should keep terminal badges whole at widths 20 and 32, truncating only the label", () => {
+    const quota: WebjobRowChild = { ...runningWebjob, externalState: "quota", exitCode: 75 };
+    for (const budget of [20, 32]) {
+      const row = formatSubcontractedRow(quota, budget);
+      expect(panelDisplayColumns(row), `budget ${budget}`).toBeLessThanOrEqual(budget);
+      expect(row, `budget ${budget}`).toContain("quota (75)");
+      expect(row, `budget ${budget}`).toContain("#11.87");
+      expect(row, `budget ${budget}`).not.toMatch(/#11(?!\.87)/);
+    }
+    expect(formatSubcontractedRow(quota, 20)).toBe("#11.87 c quota (75)");
+    expect(formatSubcontractedRow(quota, 32)).toBe("#11.87 carbon-review quota (75)");
+    expect(formatSubcontractedRow(quota, 32)).not.toContain("SUBCONTRACTED");
   });
 });
 
@@ -160,7 +175,11 @@ const webChild: RightPanelDelegatedChild = {
   durationMs: 74_000,
 };
 
-function panelWith(width: number, children: readonly RightPanelDelegatedChild[]): { out: FakeOut; panel: RightPanelController } {
+function panelWith(
+  width: number,
+  children: readonly RightPanelDelegatedChild[],
+  opts: { onSweep?: () => void } = {},
+): { out: FakeOut; panel: RightPanelController } {
   const out = new FakeOut();
   const snapshot: RightPanelSnapshot = buildRightPanelSnapshot({
     currentSessionId: "s-1",
@@ -178,6 +197,11 @@ function panelWith(width: number, children: readonly RightPanelDelegatedChild[])
   const panel = new RightPanelController({
     stdout: out as never, snapshot, width, side: "right",
     clickActivates: true, isStatusBarActive: () => false,
+    ...(opts.onSweep === undefined ? {} : {
+      webjobsRoot: "nowhere-fixture",
+      sweepWebjobs: () => ({ code: 0, stale: 0 }),
+      onWebjobSweep: opts.onSweep,
+    }),
   });
   panel.setOpen(true, { focus: true });
   panel.paint();
@@ -218,13 +242,66 @@ describe("the rendered web-job row", () => {
     panel.dispose();
   });
 
-  it("should emit no activation on Enter for a web-queue row", () => {
-    const { out, panel } = panelWith(120, [webChild]);
+  it("should keep the quota badge whole at panel width 32", () => {
+    const quotaChild: RightPanelDelegatedChild = { ...webChild, externalState: "quota", exitCode: 75 };
+    const { out, panel } = panelWith(RIGHT_PANEL_DEFAULT_WIDTH, [quotaChild]);
     expand(out, panel);
-    panel.handleInput("\x1b[B", INPUT); // walk onto the web-job row
-    const enter = panel.handleInput("\r", INPUT);
-    expect(enter.actions).toEqual([]);
+    const joined = [...paintedRows(out).values()].join("\n");
+    expect(joined).toContain("quota (75)");
+    expect(joined).toContain("#11.87");
+    for (const line of paintedRows(out).values()) {
+      expect(panelDisplayColumns(line.trimEnd()), line).toBeLessThanOrEqual(RIGHT_PANEL_DEFAULT_WIDTH);
+    }
     panel.dispose();
+  });
+
+  it("should keep the quota badge whole at panel width 20 without slicing the order", () => {
+    const quotaChild: RightPanelDelegatedChild = { ...webChild, externalState: "quota", exitCode: 75 };
+    const { out, panel } = panelWith(20, [quotaChild]);
+    /* Expand without the helper: at width 20 the order token drops whole. */
+    panel.handleInput(click(panel.geometry().panelStartCol + 1 + 2, rowOf(out, "alpha")), INPUT);
+    panel.paint();
+    const joined = [...paintedRows(out).values()].join("\n");
+    expect(joined).toContain("quota (75)");
+    expect(joined).not.toMatch(/#11(?!\.87)/);
+    for (const line of paintedRows(out).values()) {
+      expect(panelDisplayColumns(line.trimEnd()), line).toBeLessThanOrEqual(20);
+    }
+    panel.dispose();
+  });
+
+  it("should skip external rows on keyboard navigation for both origins, with no action for them", () => {
+    for (const origin of ["web-queue", "llm-mesh"] as const) {
+      const ordinary: RightPanelDelegatedChild = {
+        id: "job-1", label: "worker-1", tool: "claude", state: "running",
+        origin: "cli:h2a-delegate", sessionId: "h2a-worker-1",
+      };
+      const { out, panel } = panelWith(120, [{ ...webChild, origin }, ordinary]);
+      expand(out, panel);
+      const actions = [
+        ...panel.handleInput("\x1b[B", INPUT).actions,
+        ...panel.handleInput("\x1b[B", INPUT).actions,
+        ...panel.handleInput("\x1b[B", INPUT).actions,
+      ];
+      /* Down must skip the external row and land on the ordinary child:
+         a select for job-1 proves the skip, and no action may name the
+         external child or its forged session. */
+      expect(actions.filter((a) => a.type === "select-delegated-child"), origin).toEqual([
+        expect.objectContaining({ childId: "job-1" }),
+      ]);
+      expect(actions.some((a) => "childId" in a && a.childId === webChild.id), origin).toBe(false);
+      expect(actions.some((a) => "sessionId" in a && a.sessionId === "forged-session"), origin).toBe(false);
+      panel.dispose();
+
+      const solo = panelWith(120, [{ ...webChild, origin }]);
+      expand(solo.out, solo.panel);
+      const soloActions = [
+        ...solo.panel.handleInput("\x1b[B", INPUT).actions,
+        ...solo.panel.handleInput("\x1b[B", INPUT).actions,
+      ];
+      expect(soloActions, origin).toEqual([]);
+      solo.panel.dispose();
+    }
   });
 
   it("should emit no activation on click for a web-queue row", () => {
@@ -261,6 +338,40 @@ describe("QA-5 §2 sweep teardown binding", () => {
       sweeper.dispose();
       expect(vi.getTimerCount()).toBe(0);
       expect(() => sweeper.dispose()).not.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("should stop the sweep on setOpen(false) and restart it on setOpen(true) after close()", async () => {
+    vi.useFakeTimers();
+    try {
+      const swept: number[] = [];
+      const { panel } = panelWith(120, [webChild], { onSweep: () => swept.push(1) });
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      panel.setOpen(false);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(swept).toEqual([]);
+
+      panel.setOpen(true);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(swept).toHaveLength(1);
+
+      panel.close();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(swept).toHaveLength(1);
+
+      panel.setOpen(true);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(swept).toHaveLength(2);
+
+      panel.dispose();
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
