@@ -129,6 +129,25 @@ describe("the SUBCONTRACTED row formatter", () => {
     expect(formatSubcontractedRow(quota, 32)).toBe("#11.87 carbon-review quota (75)");
     expect(formatSubcontractedRow(quota, 32)).not.toContain("SUBCONTRACTED");
   });
+
+  it("should fit an ideographic label to 32 display columns, keeping order and badge whole", () => {
+    const wide: WebjobRowChild = { ...runningWebjob, label: "中文中文中文中文中文中文中文中文中文中文", externalState: "quota", exitCode: 75 };
+    const row = formatSubcontractedRow(wide, 32);
+    expect(panelDisplayColumns(row)).toBeLessThanOrEqual(32);
+    expect(row).toBe("#11.87 中文中文中文中 quota (75)");
+    const accented = formatSubcontractedRow({ ...wide, label: "a\u0301".repeat(20) }, 32);
+    expect(panelDisplayColumns(accented)).toBeLessThanOrEqual(32);
+    expect(accented).toBe(`#11.87 ${"a\u0301".repeat(14)} quota (75)`);
+  });
+
+  it("should drop a badge wider than the whole budget whole, keeping the other tokens", () => {
+    const noBrowser: WebjobRowChild = { ...runningWebjob, externalState: "no-browser", exitCode: 69 };
+    const row = formatSubcontractedRow(noBrowser, 14);
+    expect(row).not.toBe("");
+    expect(panelDisplayColumns(row)).toBeLessThanOrEqual(14);
+    expect(row).not.toContain("no-browser");
+    expect(row).toBe("#11.87 carbon-");
+  });
 });
 
 class FakeOut {
