@@ -330,6 +330,20 @@ test('A21: dossier.template.json and dossier.evidence.template.json pass validat
   assert.equal(res2.ok, true, JSON.stringify(res2))
 })
 
+test('#761: the request heading label rides in the build payload and keeps the renderer default', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const doc = fixture()
+  const labelsOf = html => JSON.parse(html.match(/data-focus-document>([\s\S]*?)<\/script>/)[1]).labels
+  assert.equal(labelsOf(buildFocusDossier(doc)), undefined, 'no label means the renderer French default')
+  assert.deepEqual(labelsOf(buildFocusDossier(doc, { labels: { requestHeading: ' Ta commande ' } })),
+    { requestHeading: 'Ta commande' })
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: '   ' } }), /requestHeading/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 'x'.repeat(121) } }), /requestHeading/)
+  assert.throws(() => buildFocusDossier(doc, { labels: [] }), /Invalid Focus dossier labels/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 123 } }), /requestHeading must be a non-empty string/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: null } }), /requestHeading must be a non-empty string/)
+})
+
 test('A22: buildFocusDossier refuses a reference diagram (sourceRef) with a clear error naming diagramResolver and preserves previous output', () => isolated((root) => {
   const doc = fixture()
   const idx = doc.sections.findIndex(s => s.kind === 'diagram')

@@ -196,6 +196,8 @@ export function identityBlockerGone(root: string, status: McpIdentityStatus, obs
 export interface McpIdentityController {
   status(): McpIdentityStatus;
   start(): void;
+  /** A1: start on demand; concurrent calls join the one pending attempt. */
+  ensureReady(): Promise<McpIdentityStatus>;
   /**
    * On-demand bounded retry from a TRANSIENT identity_failed. Returns true iff it kicked
    * a fresh attempt (state → identity_pending with a new attemptId). Returns false and
@@ -665,6 +667,10 @@ export function createIdentityController<P = unknown>(
   let preparation = new AbortController();
   // Monotonic timestamp of the last transient failure, for the retry min-interval gate.
   let failedAtNs = 0n;
+  let settleWaiters: ((status: McpIdentityStatus) => void) | undefined;
+  let settled = false;
+  const settle = (): void => { settled = true; settleWaiters?.(state); settleWaiters = undefined; };
+  let readyWaiters: Promise<McpIdentityStatus> | undefined;
   const gate = options.workerGate ?? createIdentityWorkerGate();
   // Fallback gate-slot ownership for legacy test doubles that do not implement
   // `onClosed`. Real workers (and close-aware doubles) NEVER use this: their
@@ -737,6 +743,7 @@ export function createIdentityController<P = unknown>(
     // registry / lock spans now run in the child, off this event loop).
     getActiveMcpTrace()?.phase("identity_failed", { code: cause });
     options.log?.(`identity failed (${cause}): ${message}`);
+    settle();
     try {
       worker?.cancel("failed");
     } catch {
@@ -831,6 +838,7 @@ export function createIdentityController<P = unknown>(
       getActiveMcpTrace()?.phase("identity_ready", {
         code: liveSigner ? "signing" : "presence_only"
       });
+      settle();
       options.log?.(
         `identity ready: ${identity.instance} (signing ${liveSigner ? "available" : "unavailable"})`
       );
@@ -866,6 +874,9 @@ export function createIdentityController<P = unknown>(
     resolving = false;
     preparation = new AbortController();
     attemptId = randomAttemptId();
+    // Re-arm the readiness waiters: `settle()` resolved the PREVIOUS attempt's
+    // waiter for good, so a retry would otherwise leave this one unwaitable.
+    settled = false; readyWaiters = undefined; settleWaiters = undefined;
     const thisAttempt = attemptId;
     startedNs = nowNs();
     state = { state: "identity_pending", attemptId, elapsedMs: 0, timeoutMs: 20000, ...(lastFailure ? {lastFailure} : {}) };
@@ -1005,6 +1016,15 @@ export function createIdentityController<P = unknown>(
       }
       beginAttempt();
     },
+    ensureReady(): Promise<McpIdentityStatus> {
+      if (workerOff || cancelled) return Promise.resolve(this.status());
+      this.start(); // start() may arm this attempt, so the waiter is created after it
+      if (settleWaiters === undefined) {
+        if (state.state !== "identity_pending") return Promise.resolve(this.status());
+        readyWaiters = new Promise(resolve => { settleWaiters = resolve; });
+      }
+      return readyWaiters!;
+    },
     retry(): boolean {
       if (cancelled || workerOff) return false;
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
@@ -1063,6 +1083,7 @@ export function createIdentityController<P = unknown>(
       // Transport is gone: no activation may follow. Keep the last observable
       // state for any in-flight status read, but disarm the signer.
       liveSigner = undefined;
+      settle();
     },
     signer(): H2ASendSigner | undefined {
       return liveSigner;

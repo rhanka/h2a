@@ -133,11 +133,30 @@ interface KeyringPaths {
   readonly writeLock: string;
 }
 
+/**
+ * The ONE config-dir resolution every subsystem shares: the keyring, the runner
+ * record and the control socket all address the SAME directory, or a verb typed
+ * in another terminal reads a store the worker never wrote.
+ *
+ * A caller that hands over an `env` gets its answer FROM THAT ENV, and this is
+ * the only function that may read `process.env` for it. What it will not do is
+ * prefer the host environment over the one it was handed: that substitution is
+ * how the CLI and the worker computed two different sockets on one machine.
+ *
+ * The env is used as given, faithfully. A partial env (`{ HOME }` alone) is a
+ * caller asking for the home-relative answer, and answering `undefined` from it
+ * is the caller's own declaration, not a second resolution.
+ */
 export function resolveNodeKeyDir(options: NodeKeyOptions = {}): string {
   if (options.configDir !== undefined && options.configDir !== "") return options.configDir;
   const env = options.env ?? process.env;
   const xdg = env["XDG_CONFIG_HOME"]?.trim();
-  const base = xdg !== undefined && xdg !== "" ? xdg : join(homedir(), ".config");
+  const base =
+    xdg !== undefined && xdg !== ""
+      ? xdg
+      : options.env === undefined
+        ? join(homedir(), ".config")
+        : join(env["HOME"] ?? "", ".config");
   return join(base, "sentropic", "h2a");
 }
 
