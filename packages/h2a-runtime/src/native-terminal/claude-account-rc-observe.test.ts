@@ -190,6 +190,58 @@ describe("Lot 0 capability 3 — no authoritative RC title readback", () => {
   });
 });
 
+describe("Lot 7 — current RC state observation (historical text ignored)", () => {
+  it("Historical disconnect text ignored", () => {
+    // Short screen: the disconnect notice sits within the last 12 lines,
+    // but a later connected status supersedes it — it is history, not state.
+    const observed = observeRemoteControlScreen(
+      fixture("rc-screen-disconnected-then-connected-synthetic.txt"),
+    );
+    expect(observed.state).toBe("connected-visible");
+    expect(observed.title).toBeNull();
+    expect(observed.nameOutcome).toBe("unverified");
+    expect(observed.provenance).toBe("screen-text-only");
+  });
+
+  it("the latest current status wins in the other direction", () => {
+    const screen = [
+      "Remote Control connected",
+      "Remote Control disconnected. Reconnecting…",
+      "❯ Try a prompt",
+    ].join("\n");
+    expect(observeRemoteControlScreen(screen).state).toBe("disconnected-visible");
+  });
+
+  it("a disconnect quoted in conversation prose is not a current status", () => {
+    const screen = [
+      "Alice wrote: Remote Control disconnected. Reconnecting… was the old log line.",
+      "❯ Try a prompt",
+      "· ? for shortcuts",
+    ].join("\n");
+    expect(observeRemoteControlScreen(screen).state).toBe("unknown");
+  });
+
+  it("reports a standalone reconnecting status without claiming disconnected", () => {
+    const screen = ["Remote Control reconnecting…", "❯ Try a prompt"].join("\n");
+    const observed = observeRemoteControlScreen(screen);
+    expect(observed.state).toBe("reconnecting-visible");
+    expect(observed.title).toBeNull();
+    expect(observed.nameOutcome).toBe("unverified");
+  });
+
+  it("a current connected status is visible, yet the title stays unverified", () => {
+    const observed = observeRemoteControlScreen(fixture("rc-screen-title-visible-synthetic.txt"));
+    expect(observed.state).toBe("connected-visible");
+    expect(observed.title).toBeNull();
+    expect(observed.nameOutcome).toBe("unverified");
+  });
+
+  it("a bare Status: Connected without a Remote Control header stays unknown", () => {
+    const screen = ["Status: Connected", "❯ Try a prompt"].join("\n");
+    expect(observeRemoteControlScreen(screen).state).toBe("unknown");
+  });
+});
+
 describe("Lot 0 — capability verdicts are pinned, not upgraded by accident", () => {
   it("records partial / not-established / not-established (RULING §6)", () => {
     expect(LOT0_CAPABILITIES).toEqual({
