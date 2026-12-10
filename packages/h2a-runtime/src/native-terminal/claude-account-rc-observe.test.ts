@@ -28,6 +28,7 @@ import {
   observeAccountSwitchDialog,
   observeRemoteControlScreen,
   parseClaudeAuthStatus,
+  resolveCanonicalRcName,
   sameClaudeAccount,
 } from "./claude-account-rc-observe.js";
 
@@ -360,6 +361,114 @@ describe("Lot 7 — current RC state observation (historical text ignored)", () 
     for (const screen of screens) {
       expect(observeRemoteControlScreen(screen).state).toBe("unknown");
     }
+  });
+});
+
+describe("Lot 9 — canonical name resolution (conflicting metadata rejected)", () => {
+  // RULING R9: the existing h2a session metadata name is authoritative;
+  // the pane and wallet values are projections of that same value, and
+  // there is no RC-specific persistent name. Any present projection that
+  // disagrees is conflicting metadata: rejected before any reconnect,
+  // never settled by majority, metadata priority, or a caller-supplied
+  // replacement (R10: no lossy fix-up of an unrepresentable name).
+  it("Conflicting metadata rejected", () => {
+    expect(resolveCanonicalRcName({
+      metadataName: "alpha-fixture",
+      paneName: "beta-fixture",
+      walletName: "alpha-fixture",
+    })).toEqual({ ok: false, reason: "name_conflict" });
+    expect(resolveCanonicalRcName({
+      metadataName: "alpha-fixture",
+      paneName: "alpha-fixture",
+      walletName: "beta-fixture",
+    })).toEqual({ ok: false, reason: "name_conflict" });
+    // Two agreeing projections do not outvote the authoritative metadata,
+    // and a stale projection does not silently lose to it either.
+    expect(resolveCanonicalRcName({
+      metadataName: "alpha-fixture",
+      paneName: "beta-fixture",
+      walletName: "beta-fixture",
+    })).toEqual({ ok: false, reason: "name_conflict" });
+  });
+
+  it("agreeing metadata, pane and wallet resolve to the metadata name", () => {
+    expect(resolveCanonicalRcName({
+      metadataName: "alpha-fixture",
+      paneName: "alpha-fixture",
+      walletName: "alpha-fixture",
+    })).toEqual({ ok: true, canonicalName: "alpha-fixture", source: "session-metadata" });
+  });
+
+  it("an absent projection is not a conflict, but a present one must match exactly", () => {
+    expect(resolveCanonicalRcName({ metadataName: "alpha-fixture" })).toEqual({
+      ok: true, canonicalName: "alpha-fixture", source: "session-metadata",
+    });
+    expect(resolveCanonicalRcName({
+      metadataName: "alpha-fixture", paneName: null, walletName: "alpha-fixture",
+    })).toEqual({ ok: true, canonicalName: "alpha-fixture", source: "session-metadata" });
+    expect(resolveCanonicalRcName({
+      metadataName: "alpha-fixture", paneName: "Alpha-fixture",
+    })).toEqual({ ok: false, reason: "name_conflict" });
+  });
+
+  it("missing authoritative metadata is rejected even when projections agree", () => {
+    expect(resolveCanonicalRcName({
+      paneName: "alpha-fixture", walletName: "alpha-fixture",
+    })).toEqual({ ok: false, reason: "missing-canonical-name" });
+    expect(resolveCanonicalRcName({
+      metadataName: null, paneName: "alpha-fixture", walletName: "alpha-fixture",
+    })).toEqual({ ok: false, reason: "missing-canonical-name" });
+  });
+
+  it("an unrepresentable canonical name is rejected, never trimmed or truncated into one", () => {
+    const unrepresentable = [
+      "",
+      " alpha-fixture",
+      "alpha-fixture ",
+      "alpha fixture",
+      "-alpha-fixture",
+      "alpha\nbeta-fixture",
+      "a".repeat(129),
+    ];
+    for (const name of unrepresentable) {
+      expect(resolveCanonicalRcName({
+        metadataName: name, paneName: name, walletName: name,
+      })).toEqual({ ok: false, reason: "unrepresentable-name" });
+    }
+    expect(resolveCanonicalRcName({
+      metadataName: "a".repeat(128), paneName: "a".repeat(128),
+    })).toEqual({ ok: true, canonicalName: "a".repeat(128), source: "session-metadata" });
+    expect(resolveCanonicalRcName({
+      metadataName: "a.b_c:d/e-f",
+    })).toEqual({ ok: true, canonicalName: "a.b_c:d/e-f", source: "session-metadata" });
+  });
+
+  it("no caller-supplied replacement name can override or settle a conflict", () => {
+    const withCallerName = {
+      metadataName: "alpha-fixture",
+      paneName: "alpha-fixture",
+      walletName: "alpha-fixture",
+      callerName: "beta-fixture",
+    } as unknown as Parameters<typeof resolveCanonicalRcName>[0];
+    expect(resolveCanonicalRcName(withCallerName)).toEqual({
+      ok: true, canonicalName: "alpha-fixture", source: "session-metadata",
+    });
+    const settlingAttempt = {
+      metadataName: "alpha-fixture",
+      paneName: "beta-fixture",
+      walletName: "alpha-fixture",
+      callerName: "alpha-fixture",
+    } as unknown as Parameters<typeof resolveCanonicalRcName>[0];
+    expect(resolveCanonicalRcName(settlingAttempt)).toEqual({ ok: false, reason: "name_conflict" });
+  });
+
+  it("non-string runtime values fail closed", () => {
+    expect(resolveCanonicalRcName({
+      metadataName: 42 as unknown as string, paneName: "alpha-fixture",
+    })).toEqual({ ok: false, reason: "unrepresentable-name" });
+    expect(resolveCanonicalRcName({
+      metadataName: "alpha-fixture", paneName: 42 as unknown as string,
+    })).toEqual({ ok: false, reason: "name_conflict" });
   });
 });
 
