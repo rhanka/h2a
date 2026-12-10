@@ -34,7 +34,7 @@ describe('versioned evidence contract', () => {
     ['range overflow', d => { d.citations[0].locator.end = 14; }, 'citation_range'],
     ['range backwards', d => { d.citations[0].locator.start = 13; d.citations[0].locator.end = 12; }, 'citation_range'],
     ['image lines', d => { d.citations[1].locator = { kind: 'lines', start: 1, end: 1 }; }, 'citation_media'],
-    ['fake image', d => { d.sources[1].data = d.sources[0].data; d.sources[1].size = d.sources[0].size; d.sources[1].sha256 = d.sources[0].sha256; }, 'image_metadata'],
+    ['fake image', d => { d.sources[1].data = d.sources[0].data; d.sources[1].size = d.sources[0].size; d.sources[1].sha256 = d.sources[0].sha256; }, 'unsupported_image_media_type'],
     ['image dimensions', d => { d.sources[1].width = 2; }, 'image_metadata'],
     ['executable annex', d => { d.annexes[0].blocks.push({ kind: 'html', text: '<script>bad()</script>' }); }, 'invalid_evidence'],
     ['hidden question', d => { d.annexes[0].blocks.push({ kind: 'question', question: 'Hidden?' }); }, 'invalid_evidence'],

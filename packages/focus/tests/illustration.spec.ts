@@ -27,6 +27,20 @@ const PNG_BYTES = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPioAAAAASUVORK5CYII=",
   "base64",
 );
+/** Minimal 1x1 headers for the other ruled rasters: only the sniffed signature matters here. */
+const JPEG_BYTES = Buffer.from([255, 216, 255, 192, 0, 11, 8, 0, 1, 0, 1, 1, 1, 17, 0]);
+const GIF_BYTES = Buffer.concat([Buffer.from("GIF89a", "ascii"), Buffer.from([1, 0, 1, 0])]);
+const WEBP_BYTES = ((): Buffer => {
+  const bytes = Buffer.alloc(30);
+  bytes.write("RIFF", 0, "ascii"); bytes.write("WEBP", 8, "ascii"); bytes.write("VP8X", 12, "ascii");
+  return bytes;
+})();
+const RASTER_SEEDS = [
+  { id: "raster-png", mediaType: "image/png", bytes: PNG_BYTES },
+  { id: "raster-jpeg", mediaType: "image/jpeg", bytes: JPEG_BYTES },
+  { id: "raster-webp", mediaType: "image/webp", bytes: WEBP_BYTES },
+  { id: "raster-gif", mediaType: "image/gif", bytes: GIF_BYTES },
+] as const;
 
 interface SourceSeed {
   readonly id: string;
@@ -205,6 +219,13 @@ describe("the image section shape", () => {
     );
     expect(codes(result)).toContain("invalid_type");
   });
+
+  it("refuses a blank alt", () => {
+    const result = validateDecisionDossierDocument(
+      withImageSection(unreferencedImages(), { alt: "   " }),
+    );
+    expect(codes(result)).toContain("invalid_type");
+  });
 });
 
 /** Appends one source, so a refusal can be aimed at a source the fixture does not yet carry. */
@@ -235,17 +256,25 @@ describe("the image section semantic refusals", () => {
     ]);
   });
 
-  it("refuses an illustration whose bytes are not decodable as the declared image", () => {
-    // An admitted media type over text bytes: the source shape refuses before the semantic layer.
-    const doc = withSource(unreferencedImages(), {
-      id: "not-a-png",
-      mediaType: "image/png",
-      bytes: TEXT_BYTES,
-    });
-    const issues = refusalOf(withImageSection(doc, { sourceId: "not-a-png" }));
-    expect(issues).not.toContain("unsupported_image_media_type");
-    expect(issues).toContain("image_metadata");
-    expect(issues).toContain("missing_illustration");
+  it("accepts each valid embedded raster once referenced", () => {
+    for (const seed of RASTER_SEEDS) {
+      const doc = withSource(unreferencedImages(), seed);
+      expect(codes(validateDecisionDossierDocument(withImageSection(doc, { sourceId: seed.id }))), seed.mediaType).toEqual([]);
+    }
+  });
+
+  it("refuses a signature mismatch for each raster format as unsupported_image_media_type", () => {
+    // Every declared raster over foreign bytes: the magic header decides, never image_metadata.
+    for (const seed of RASTER_SEEDS) {
+      const doc = withSource(unreferencedImages(), { id: `fake-${seed.id}`, mediaType: seed.mediaType, bytes: TEXT_BYTES });
+      const issues = refusalOf(withImageSection(doc, { sourceId: `fake-${seed.id}` }));
+      expect(issues, seed.mediaType).toContain("unsupported_image_media_type");
+      expect(issues, seed.mediaType).not.toContain("image_metadata");
+      expect(issues, seed.mediaType).toContain("missing_illustration");
+    }
+    // Cross-labelled rasters mismatch too: PNG bytes declared as JPEG, and conversely.
+    const crossed = withSource(unreferencedImages(), { id: "crossed", mediaType: "image/jpeg", bytes: PNG_BYTES });
+    expect(refusalOf(withImageSection(crossed, { sourceId: "crossed" }))).toContain("unsupported_image_media_type");
   });
 
   it("refuses an SVG illustration that embeds a script", () => {
@@ -281,21 +310,37 @@ describe("the image section semantic refusals", () => {
     );
   });
 
-  it("marks a scripted SVG as not an illustration at the predicate level", () => {
-    // checkSources refuses an SVG source structurally today, so this pins the predicate that the
-    // day a carrier admits SVG, the illustration rule must already say no.
+  it("refuses an SVG illustration embedding a foreignObject or a javascript URI", () => {
+    for (const [id, markup] of [
+      ["svg-foreign", '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><p>factice</p></foreignObject></svg>'],
+      ["svg-js", '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><rect width="1" height="1"/></a></svg>'],
+    ] as const) {
+      const doc = withSource(unreferencedImages(), { id, mediaType: "image/svg+xml", bytes: svgBytes(markup) });
+      expect(refusalOf(withImageSection(doc, { sourceId: id })), id).toContain("unsupported_image_media_type");
+    }
+  });
+
+  it("refuses every SVG source in this increment, inert, referenced or not", () => {
+    // Transitional rule: no SVG validator yet, so no SVG source is admitted at all.
+    const inert = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>';
+    const referenced = withSource(unreferencedImages(), { id: "svg-clean", mediaType: "image/svg+xml", bytes: svgBytes(inert) });
+    expect(refusalOf(withImageSection(referenced, { sourceId: "svg-clean" }))).toContain("unsupported_image_media_type");
+    expect(isValidImageSource(source({ id: "svg-clean", mediaType: "image/svg+xml", bytes: svgBytes(inert) }) as never)).toBe(false);
+    // An unreferenced SVG refuses even when a diagram already qualifies the dossier.
+    const qualified = {
+      ...unreferencedImages(),
+      sections: [{
+        kind: "diagram", id: "flow", targetRef: "flow", syntax: "plantuml",
+        source: "@startuml\nA -> B\n@enduml", alt: "Un flux factice de A vers B.",
+      }, QUESTION],
+    } as unknown as DecisionDossierDocument;
+    const stray = withSource(qualified, { id: "svg-stray", mediaType: "image/svg+xml", bytes: svgBytes(inert) });
+    expect(refusalOf(stray)).toContain("unsupported_image_media_type");
     const scripted = source({
-      id: "svg-script",
-      mediaType: "image/svg+xml",
+      id: "svg-script", mediaType: "image/svg+xml",
       bytes: svgBytes('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'),
     });
     expect(isValidImageSource(scripted as never)).toBe(false);
-    const inert = source({
-      id: "svg-clean",
-      mediaType: "image/svg+xml",
-      bytes: svgBytes('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'),
-    });
-    expect(isValidImageSource(inert as never)).toBe(true);
   });
 });
 
@@ -333,5 +378,61 @@ describe("the illustration provenance and payload guards", () => {
 
   it("refuses an absent source", () => {
     expect(isValidImageSource(undefined)).toBe(false);
+  });
+});
+
+describe("source-level image validation and diagnostic precedence", () => {
+  const rawDoc = (mutate: (doc: Record<string, unknown>) => void): DecisionDossierDocument => {
+    const doc = JSON.parse(JSON.stringify(withImageSection(unreferencedImages()))) as Record<string, unknown>;
+    mutate(doc);
+    return doc as DecisionDossierDocument;
+  };
+  const firstSource = (doc: Record<string, unknown>): Record<string, unknown> =>
+    (doc.sources as Record<string, unknown>[])[0]!;
+
+  it("emits missing_image_provenance through the full validator, never masked", () => {
+    for (const mutate of [
+      (doc: Record<string, unknown>) => { delete firstSource(doc).origin; },
+      (doc: Record<string, unknown>) => { firstSource(doc).origin = { uri: "   " }; },
+    ]) {
+      expect(codes(validateDecisionDossierDocument(rawDoc(mutate)))).toContain("missing_image_provenance");
+    }
+  });
+
+  it("emits missing_or_remote_image_data for absent, remote and malformed carriers", () => {
+    for (const mutate of [
+      (doc: Record<string, unknown>) => { delete firstSource(doc).data; },
+      (doc: Record<string, unknown>) => { firstSource(doc).data = ""; },
+      (doc: Record<string, unknown>) => { firstSource(doc).data = "https://example.invalid/a.png"; },
+      (doc: Record<string, unknown>) => { firstSource(doc).data = "file:///home/a.png"; },
+      (doc: Record<string, unknown>) => { firstSource(doc).data = "!!!not-base64!!!"; },
+      (doc: Record<string, unknown>) => { firstSource(doc).encoding = "utf8"; },
+    ]) {
+      expect(codes(validateDecisionDossierDocument(rawDoc(mutate)))).toContain("missing_or_remote_image_data");
+    }
+  });
+
+  it("emits both contractual diagnostics when provenance and carrier are both absent", () => {
+    const doc = rawDoc((value) => { delete firstSource(value).origin; delete firstSource(value).data; });
+    const found = codes(validateDecisionDossierDocument(doc));
+    expect(found).toContain("missing_image_provenance");
+    expect(found).toContain("missing_or_remote_image_data");
+  });
+
+  it("refuses an embedded image larger than 64 KiB, referenced or not", () => {
+    const large = Buffer.concat([PNG_BYTES, Buffer.alloc(65_537 - PNG_BYTES.length)]);
+    const referenced = withSource(unreferencedImages(), { id: "large", mediaType: "image/png", bytes: large });
+    expect(codes(validateDecisionDossierDocument(withImageSection(referenced, { sourceId: "large" })))).toContain("embedded_image_too_large");
+    // Unreferenced counts too: a qualifying diagram does not excuse an invalid image source.
+    const qualified = {
+      ...unreferencedImages(),
+      sections: [{
+        kind: "diagram", id: "flow", targetRef: "flow", syntax: "plantuml",
+        source: "@startuml\nA -> B\n@enduml", alt: "Un flux factice de A vers B.",
+      }, QUESTION],
+    } as unknown as DecisionDossierDocument;
+    const stray = withSource(qualified, { id: "large-stray", mediaType: "image/png", bytes: large });
+    expect(codes(validateDecisionDossierDocument(stray))).toContain("embedded_image_too_large");
+    expect(isValidImageSource(source({ id: "large", mediaType: "image/png", bytes: large }) as never)).toBe(false);
   });
 });
