@@ -10,10 +10,11 @@
   import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
   import { preparePresentation } from '../../../focus/src/render/presentation.ts';
   import InlineProse from './InlineProse.svelte';
-  let { document: dossier, diagrams = {}, target = 'document', proseLimits } = $props();
+  let { document: dossier, diagrams = {}, target = 'document', proseLimits, labels = {} } = $props();
   let dark = $state(matchMedia('(prefers-color-scheme: dark)').matches);
   const selections = new SvelteMap();
   let report = $derived(dossier.kind === 'report');
+  let requestHeading = $derived(labels?.requestHeading ?? 'Ta demande');
   const comments = new SvelteMap();
   let response = $derived(responseLine(questions, optionSets, selections, comments));
   let responseText = $state(null), copyStatus = $state('');
@@ -78,7 +79,7 @@
     <Container size="lg">
       <main>
         <div class="reading-meta"><Badge tone="info">Focus</Badge> {#if report}Rapport{:else}{questions.length} question(s){/if} · {dossier.readability.readingBudgetMinutes} minutes</div>
-        <Card><h2>Votre demande</h2><blockquote>{dossier.readability.ownerRequestQuote}</blockquote><ReportProse markdown={dossier.readability.stakes} /></Card>
+        <Card><h2>{requestHeading}</h2><blockquote>{dossier.readability.ownerRequestQuote}</blockquote><ReportProse markdown={dossier.readability.stakes} /></Card>
         {#if dossier.readability.glossary?.length}
           <aside aria-label="Glossaire"><details class="focus-glossary" bind:this={glossary}>
             <summary>Glossaire ({dossier.readability.glossary.length} {dossier.readability.glossary.length === 1 ? 'terme' : 'termes'})</summary>
