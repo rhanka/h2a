@@ -1,10 +1,10 @@
 import type { DecisionDossierDocumentV1, DecisionDossierDocumentV2, EvidenceAnnex, EvidenceCitation, EvidenceGroup } from '../model.js';
 import type { ValidationResult } from './index.js';
 import { array, EvidenceError, fail, record, strings, text } from './evidence-shape.js';
-import { checkSources } from './evidence-sources.js';
+import { checkSources, type ImageVerdict } from './evidence-sources.js';
 
 /** Dispatch before the legacy closed validator, keeping its shape and identity intact. */
-export function checkEvidence(value: Record<string, unknown>, legacy: (v: unknown) => ValidationResult<DecisionDossierDocumentV1>): ValidationResult<DecisionDossierDocumentV2> {
+export function checkEvidence(value: Record<string, unknown>, legacy: (v: unknown) => ValidationResult<DecisionDossierDocumentV1>, pre?: ReadonlyMap<number, ImageVerdict>): ValidationResult<DecisionDossierDocumentV2> {
   try {
     const { schemaVersion: _version, sources: rawSources, citations: rawCitations, evidenceGroups: rawGroups, annexes: rawAnnexes, ...base } = value;
     const citationLinks = new Map<string, readonly string[]>();
@@ -31,7 +31,7 @@ export function checkEvidence(value: Record<string, unknown>, legacy: (v: unknow
       register(s.id, '$.sections'); targets.add(s.id); targets.add(s.targetRef);
       if (s.kind === 'optionSet') s.options.forEach(o => { register(o.id, '$.sections.options'); targets.add(o.id); targets.add(o.targetRef); });
     });
-    const { sources, lineCounts } = checkSources(rawSources, register);
+    const { sources, lineCounts } = checkSources(rawSources, register, pre);
     const sourceMap = new Map(sources.map(s => [s.id, s]));
     const citations = array(rawCitations, '$.citations').map((raw, i) => {
       const p = `$.citations[${i}]`, c = record(raw, p, ['id','sourceId','label','locator']);

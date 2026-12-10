@@ -18,6 +18,7 @@
  * Every recorded issue is a refusal — the schema is closed.
  */
 import type { ReadabilityOptions } from "./readability.js";
+import { type ImageVerdict } from './evidence-sources.js';
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
@@ -61,7 +62,7 @@ export declare class DecisionDossierValidationError extends Error {
     constructor(issues: readonly ValidationIssue[]);
 }
 /** Absence means historical v1; unknown explicit versions always refuse. */
-export declare const validateDecisionDossierStructure: (value: unknown) => ValidationResult<DecisionDossierDocument>;
+export declare const validateDecisionDossierStructure: (value: unknown, pre?: ReadonlyMap<number, ImageVerdict>) => ValidationResult<DecisionDossierDocument>;
 /** The contract invariant's single message, shared by every surface (builder, gate, portable). */
 export declare const MISSING_ILLUSTRATION_MESSAGE = "A Focus decision dossier needs at least one illustration; add a 'diagram' section, or in schemaVersion 2 an 'image' section referencing a valid sources[] entry or an annex 'table' block under annexes[].blocks[].";
 /**

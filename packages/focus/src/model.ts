@@ -167,10 +167,8 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 /** A diagram: inline (syntax + source) or by reference (sourceRef + renderComponent). */
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
 
-/** Inline image section referencing an embedded v2 source by id; bytes stay in `sources[]`. */
-export interface ImageSectionNode {
-  readonly kind: "image"; readonly id: string; readonly targetRef: TargetRef; readonly sourceId: string;
-  readonly alt: string; readonly caption: string; readonly title?: string; readonly citationRefs?: readonly string[];
+export interface ImageSectionNode extends FocusNodeBase {
+  readonly kind: "image"; readonly sourceId: string; readonly alt: string; readonly caption: string; readonly title?: string;
 }
 /** The node families needed to render a decision-dossier. */
 export type FocusNode =
@@ -179,8 +177,7 @@ export type FocusNode =
   | OptionSetNode
   | OutcomeNode
   | AmendmentTraceNode
-  | DiagramNode
-  | ImageSectionNode;
+  | DiagramNode | ImageSectionNode;
 
 /**
  * An affordance = a potential interaction surfaced on the snapshot. At L1 these are DISABLED
