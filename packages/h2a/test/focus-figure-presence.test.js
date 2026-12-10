@@ -84,15 +84,17 @@ const refusal = (doc) => {
   catch (error) { return error }
 }
 
-test('figure-presence case 1: a v2 decision dossier illustrated only by an annex table needs an image section', () => {
+test('figure-presence case 1: a v2 decision dossier illustrated only by an annex table needs no image section', () => {
   const doc = tableOnly()
-  // 0 diagrams, 1 annex table block, and the v2 envelope that carries it. An annex table is a
-  // figure but not an illustration, so a table-only dossier is refused and one image rescues it.
+  // 0 diagrams, 1 annex table block, and the v2 envelope that carries it. A rendered annex
+  // table is itself an illustration, so a table-only dossier builds without any image section;
+  // the image section below is then admitted on the same dossier as a second carrier.
   assert.equal(doc.schemaVersion, 2, 'the annex carrier requires schemaVersion 2')
   assert.equal(doc.sections.filter(section => section.kind === 'diagram').length, 0, 'zero diagrams')
   assert.equal(doc.annexes.flatMap(annex => annex.blocks).filter(block => block.kind === 'table').length, 1, 'one annex table')
   assert.notEqual(doc.kind, 'report', 'the exemption does not apply: this is a decision dossier')
-  assert.equal(refusal(doc).code, 'missing_illustration', 'a table alone is not an illustration')
+  assert.equal(portableValidator.validateFocusForPresentation(doc).ok, true, 'a table alone is an illustration')
+  assert.equal(refusal(doc), undefined, 'a table alone builds: no missing_illustration refusal')
   const illustrated = { ...doc, sections: [...doc.sections, IMAGE_SECTION], sources: [IMAGE_SOURCE] }
   assert.equal(portableValidator.validateFocusForPresentation(illustrated).ok, true, 'the image section rescues it')
   const outcome = buildFocusReleaseBundle(illustrated, { includeArtifact: true })

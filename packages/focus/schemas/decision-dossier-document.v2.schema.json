@@ -630,6 +630,10 @@
           "type": "string",
           "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
         },
+        "targetRef": {
+          "type": "string",
+          "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
+        },
         "sourceId": {
           "type": "string",
           "pattern": "^[\\s\\S]*\\S[\\s\\S]*$"
