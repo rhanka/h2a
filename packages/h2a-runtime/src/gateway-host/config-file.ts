@@ -10,6 +10,8 @@ import {
 import {
   isKnownGatewayModel,
   MODEL_LAUNCH_AVAILABILITY,
+  MUSE_EMBER_1_0,
+  MUSE_EMBER_1_1,
   type GatewayModelId,
 } from "../gateway-model-catalog/model-catalog.js";
 import { validateLlmMeshRoutingConfig, type LlmMeshRoutingConfig } from "../routing-preferences.js";
@@ -100,8 +102,15 @@ function effortSuffixOf(model: string): ModelRewriteEffort | undefined {
 }
 
 function meshProfileForModel(model: string): ModelProfile | undefined {
-  return MESH_MODEL_PROFILES.find((profile) => profile.modelId === model)
+  const direct = MESH_MODEL_PROFILES.find((profile) => profile.modelId === model)
     ?? MESH_MODEL_PROFILES.find((profile) => profile.modelId === baseModelId(model));
+  if (direct) return direct;
+  // Pinned mesh 0.38.4 has no muse-ember-1.1 profile yet (upstream
+  // >= 0.38.15 carries the same-shape profile); read its capabilities
+  // from muse-ember-1.0 so validation accepts the owner 09/12 target.
+  return model === MUSE_EMBER_1_1
+    ? MESH_MODEL_PROFILES.find((profile) => profile.modelId === MUSE_EMBER_1_0)
+    : undefined;
 }
 
 function describeRewriteEntry(entry: GatewayModelRewrite): string {

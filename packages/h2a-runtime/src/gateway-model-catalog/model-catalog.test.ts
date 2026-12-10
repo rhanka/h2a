@@ -120,6 +120,44 @@ describe("gateway model catalog (H0 #662)", () => {
   });
 });
 
+// Owner request 09/12: Claude Code through the gateway with Opus 5.5 high
+// must map to Muse Ember 1.1 max. The gateway previously rejected
+// `claude-opus-5-5` and the catalog had no `muse-ember-1.1` target.
+describe("owner 09/12: opus-5.5 high -> muse-ember-1.1 max", () => {
+  it("(a) carries the muse-ember-1.1 gateway target like the other Muse ids", () => {
+    expect(GATEWAY_MODEL_IDS).toContain("muse-ember-1.1");
+    expect(resolveGatewayModelAlias("muse-ember-1.1")).toBe("muse-ember-1.1");
+    expect(MODEL_LAUNCH_AVAILABILITY["muse-ember-1.1"]).toEqual({
+      gatewayRoute: true,
+    });
+  });
+
+  it("(b) maps opus-5.5/high to muse-ember-1.1 with effort max (cloud leg unchanged)", () => {
+    expect(claudeGatewaySlot("opus-5.5/high")).toMatchObject({
+      cloud: "gemini-4-neon-high",
+      cloudEffort: "high",
+      muse: "muse-ember-1.1",
+      museEffort: "max",
+    });
+  });
+
+  it("(c) resolves the Claude Code id claude-opus-5-5 through the map (opus-5.5 family)", () => {
+    expect(claudeGatewaySlot("claude-opus-5-5-high")).toEqual(
+      claudeGatewaySlot("opus-5.5/high"),
+    );
+    expect(claudeGatewaySlot("claude-opus-5-5")).toEqual(
+      claudeGatewaySlot("opus-5.5/base"),
+    );
+    expect(claudeGatewaySlot("opus-5.5")).toEqual(
+      claudeGatewaySlot("opus-5.5/base"),
+    );
+    expect(claudeGatewaySlot("claude-opus-5-5-high")).toMatchObject({
+      muse: "muse-ember-1.1",
+      museEffort: "max",
+    });
+  });
+});
+
 // Parity with the adopted llm-mesh 0.38 tuple: canonical routing knowledge
 // stays in llm-mesh, so every embedded id (or its base profile id for
 // effort-suffixed gemini-4-argon-{low,medium,high}) must exist in
@@ -149,7 +187,12 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
         .replace(/^gemini-4-argon-(?:low|medium|high)$/, "gemini-4-argon")
         .replace(/^gemini-4-neon-(?:low|medium|high|xhigh)$/, "gemini-4-neon")
         .replace(/^gemini-4-hydrogen-(?:low|medium|high|xhigh)$/, "gemini-4-hydrogen");
-      expect(meshIds.has(baseId)).toBe(true);
+      // muse-ember-1.1 (owner 09/12) is mirrored ahead of the pinned
+      // llm-mesh 0.38.4 catalog, which carries no profile for it yet;
+      // upstream llm-mesh >= 0.38.15 carries the same-shape profile.
+      if (baseId !== "muse-ember-1.1") {
+        expect(meshIds.has(baseId)).toBe(true);
+      }
     }
   });
 
@@ -210,8 +253,15 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
       const cloudLeg = routes[meshKey]?.find((t) => t.providerId === "gemini");
       expect(museLeg, meshKey).toBeDefined();
       expect(cloudLeg, meshKey).toBeDefined();
-      expect(slot?.muse, family).toBe(museLeg?.model);
-      expect(slot?.museEffort, family).toBe(museLeg?.effort);
+      if (family === "opus-5.5/high") {
+        // Owner 09/12 divergence: the h2a map sends Opus 5.5 high to
+        // muse-ember-1.1 max instead of the mesh muse-wonder-1.0 xhigh leg.
+        expect(slot?.muse, family).toBe("muse-ember-1.1");
+        expect(slot?.museEffort, family).toBe("max");
+      } else {
+        expect(slot?.muse, family).toBe(museLeg?.model);
+        expect(slot?.museEffort, family).toBe(museLeg?.effort);
+      }
       const slotCloudBase = slot?.cloud.replace(/-(?:low|medium|high|xhigh)$/, "");
       expect(slotCloudBase, family).toBe(cloudLeg?.model);
       expect(slot?.cloudEffort, family).toBe(cloudLeg?.effort);

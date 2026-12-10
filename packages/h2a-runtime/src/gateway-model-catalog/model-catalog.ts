@@ -33,6 +33,7 @@ export const MUSE_SPARK_1_3 = "muse-spark-1.3";
 export const MUSE_SPARK_1_3_CONTRIBUTOR = "muse-spark-1.3-contributor";
 export const MUSE_WONDER_1_0 = "muse-wonder-1.0";
 export const MUSE_EMBER_1_0 = "muse-ember-1.0";
+export const MUSE_EMBER_1_1 = "muse-ember-1.1";
 export const MUSE_WONDER_FULL_1_0 = "muse-wonder-full-1.0";
 
 export const GATEWAY_MODEL_IDS = [
@@ -57,6 +58,7 @@ export const GATEWAY_MODEL_IDS = [
   MUSE_SPARK_1_3_CONTRIBUTOR,
   MUSE_WONDER_1_0,
   MUSE_EMBER_1_0,
+  MUSE_EMBER_1_1,
   MUSE_WONDER_FULL_1_0,
 ] as const;
 
@@ -72,6 +74,8 @@ export type ModelLaunchAvailability =
  * in the published mesh — e.g. `muse-ember-1.0` has no
  * `DEFAULT_TARGET_MAPPINGS` entry and routes via the catalog profile
  * fallback (`resolveRequestedTargets`) when a `muse` account is enrolled.
+ * `muse-ember-1.1` (owner 09/12) is mirrored the same way ahead of the
+ * pinned mesh catalog; upstream llm-mesh >= 0.38.15 carries its profile.
  */
 export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLaunchAvailability>> = {
   [GEMINI_4_ARGON_LOW]: { gatewayRoute: true },
@@ -95,6 +99,7 @@ export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLau
   [MUSE_SPARK_1_3_CONTRIBUTOR]: { gatewayRoute: true },
   [MUSE_WONDER_1_0]: { gatewayRoute: true },
   [MUSE_EMBER_1_0]: { gatewayRoute: true },
+  [MUSE_EMBER_1_1]: { gatewayRoute: true },
   [MUSE_WONDER_FULL_1_0]: { gatewayRoute: true },
 };
 
@@ -179,6 +184,7 @@ export const GATEWAY_MODEL_ALIASES: Readonly<Record<string, GatewayModelId>> =
     "muse-wonder-1.0": MUSE_WONDER_1_0,
     "muse-wonder": MUSE_WONDER_1_0,
     "muse-ember-1.0": MUSE_EMBER_1_0,
+    "muse-ember-1.1": MUSE_EMBER_1_1,
     "muse-ember": MUSE_EMBER_1_0,
     wonder: MUSE_WONDER_1_0,
     "muse-wonder-full-1.0": MUSE_WONDER_FULL_1_0,
@@ -228,11 +234,13 @@ export const CLAUDE_GATEWAY_MODEL_MAP: Readonly<
     muse: MUSE_WONDER_1_0,
     museEffort: "high",
   },
+  // Owner 09/12: Claude Code Opus 5.5 high maps to Muse Ember 1.1 max
+  // on the muse leg (cloud/codex legs keep the mesh canonical routes).
   "opus-5.5/high": {
     cloud: GEMINI_4_NEON_HIGH,
     cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "xhigh",
+    muse: MUSE_EMBER_1_1,
+    museEffort: "max",
   },
   "opus-5.5/xhigh": {
     cloud: GEMINI_4_NEON_XHIGH,
@@ -399,6 +407,15 @@ export const CLAUDE_GATEWAY_MODEL_MAP: Readonly<
 };
 
 const CLAUDE_LAUNCH_ALIAS_TO_FAMILY: Readonly<Record<string, string>> = {
+  // Claude Code model ids normalize onto the opus-5.5 map family, with
+  // and without the effort suffix (owner 09/12).
+  "opus-5.5": "opus-5.5/base",
+  "claude-opus-5-5": "opus-5.5/base",
+  "claude-opus-5-5-low": "opus-5.5/low",
+  "claude-opus-5-5-medium": "opus-5.5/medium",
+  "claude-opus-5-5-high": "opus-5.5/high",
+  "claude-opus-5-5-xhigh": "opus-5.5/xhigh",
+  "claude-opus-5-5-max": "opus-5.5/max",
   "claude-fable-5-1": "fable-5.1/base",
   "claude-fable-5-1-medium": "fable-5.1/medium",
   "claude-fable-5-1-high": "fable-5.1/high",
