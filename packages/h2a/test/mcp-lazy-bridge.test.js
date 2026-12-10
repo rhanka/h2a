@@ -118,7 +118,7 @@ test("A1/1: a non-interactive agy bridge doing initialize + tools/list + a read-
       assert.ok((await channel.call("initialize", initialize)).result, "initialize answers locally");
       const list = await channel.call("tools/list");
       assert.ok(list.result.tools.some(tool => tool.name === "track_status"), "the embedded catalogue answers tools/list");
-      const status = await channel.call("tools/call", { name: "track_status", arguments: { level: "lot", baselineCommit: "HEAD" } });
+      const status = await channel.call("tools/call", { name: "track_status", arguments: { level: "task", baselineCommit: "HEAD" } });
       assert.equal(status.error, undefined, JSON.stringify(status.error));
       assert.match(JSON.stringify(status.result), /lazy only/);
     });
