@@ -1,0 +1,15 @@
+# Claude account / Remote Control Lot 0 fixtures
+
+All account names, organizations and paths are fictitious (`example.test`,
+`org-fixture-0001`, `/fixture/...`). This repository is public.
+
+- `auth-status-logged-out.json` — shape observed by running
+  `claude auth status --json` against an empty fictitious `CLAUDE_CONFIG_DIR`
+  (exit 1, `loggedIn: false`); directory values replaced with `/fixture/...`.
+- `auth-status-*-synthetic-shape.json` — SYNTHETIC logged-in shapes. The
+  logged-in field names are NOT verified against a real account in Lot 0; the
+  observer must fail closed (`identity: null`) when they are absent.
+- `auth-status-plain-text.txt` — the `--text` form; the observer must refuse.
+- `rc-screen-*-synthetic.txt` — SYNTHETIC screen states (no real capture was
+  available without sending input to a session, which Lot 0 forbids). The
+  account-boundary dialog captures live in `../account-switch/` (AS-01).
