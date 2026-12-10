@@ -159,9 +159,12 @@ describe("the station hands the pane its h2a root", () => {
     const finished = runStation(runtime(), options(() => { closed = true; }));
     /* One cadence of the ruling, then the station is told to leave. */
     await new Promise<void>(resolve => setTimeout(resolve, PANE_WEBJOB_SWEEP_INTERVAL_MS + 1_500));
-    expect(closed, "the station never reached its idle pause").toBe(true);
-    leave?.();
-    await finished;
+    try {
+      expect(closed, "the station never reached its idle pause").toBe(true);
+    } finally {
+      leave?.();
+      await finished;
+    }
 
     const stale = staleEvents();
     expect(stale, "the pane hosted no sweep at all: webjobsRoot was never wired").toHaveLength(1);
