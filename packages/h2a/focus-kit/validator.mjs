@@ -742,8 +742,9 @@ function imageVerdict(s) {
   const dimensions = bytes !== void 0 && typeof media === "string" && RASTER_TYPES.has(media) ? imageDimensions(bytes, media) : void 0;
   if (typeof media !== "string" || !RASTER_TYPES.has(media) || bytes !== void 0 && bytes.length <= MAX_EMBEDDED_BYTES && dimensions === void 0) codes.push("unsupported_image_media_type");
   const metadata = dimensions !== void 0 && Number.isSafeInteger(s.width) && Number.isSafeInteger(s.height) && dimensions[0] > 0 && dimensions[1] > 0 && dimensions[0] === s.width && dimensions[1] === s.height;
-  const valid = codes.length === 0 && metadata && bytes !== void 0 && s.size === bytes.length && typeof s.sha256 === "string" && /^[a-f0-9]{64}$/.test(s.sha256) && sha256(bytes) === s.sha256 && [s.id, s.title, s.alt].every((v) => typeof v === "string" && v.trim() !== "");
-  return { codes, bytes, dimensions, metadata, valid };
+  const digest = bytes !== void 0 && typeof s.sha256 === "string" && /^[a-f0-9]{64}$/.test(s.sha256) && sha256(bytes) === s.sha256;
+  const valid = codes.length === 0 && metadata && digest && bytes !== void 0 && s.size === bytes.length && Object.keys(s).every((k) => ["id", "title", "origin", "mediaType", "encoding", "data", "sha256", "size", "width", "height", "alt"].includes(k)) && [s.id, s.title, s.alt].every((v) => typeof v === "string" && v.trim() !== "");
+  return { codes, bytes, dimensions, metadata, digest, valid };
 }
 var MESSAGES = {
   missing_image_provenance: "carries no origin provenance (uri, or repo + revision + path)",
@@ -761,7 +762,7 @@ function checkImageSources(value) {
   sources.forEach((raw, i) => {
     if (!rec(raw)) return;
     if (typeof raw.id === "string") known.add(raw.id);
-    if (!(typeof raw.mediaType === "string" && raw.mediaType.startsWith("image/") || typeof raw.id === "string" && referenced.has(raw.id))) return;
+    if (!(typeof raw.mediaType === "string" && raw.mediaType.startsWith("image/") || typeof raw.id === "string" && referenced.has(raw.id) || ["width", "height", "alt"].some((k) => Object.hasOwn(raw, k)))) return;
     imageIndexes.add(i);
     const verdict = imageVerdict(raw);
     byIndex.set(i, verdict);
@@ -784,7 +785,7 @@ function checkSources(value, register, pre) {
     if (s.encoding !== "base64") fail(`${path}.encoding`, "source_encoding", "Only original base64 bytes are accepted");
     const media = s.mediaType;
     if (!isTextSource(media) && !RASTER_TYPES.has(media)) fail(`${path}.mediaType`, "unsupported_media", `Unsupported media for source ${s.id}`);
-    const verdict = isTextSource(media) ? void 0 : pre?.get(i) ?? imageVerdict(s);
+    const verdict = pre?.get(i) ?? (isTextSource(media) ? void 0 : imageVerdict(s));
     let bytes;
     try {
       bytes = verdict !== void 0 ? verdict.bytes ?? fail(`${path}.data`, "source_encoding", `Invalid base64 for source ${s.id}`) : decodeEvidence(text(s.data, `${path}.data`, true));
@@ -792,7 +793,7 @@ function checkSources(value, register, pre) {
       return fail(`${path}.data`, "source_encoding", `Invalid base64 for source ${s.id}`);
     }
     if (!Number.isSafeInteger(s.size) || s.size !== bytes.length) fail(`${path}.size`, "source_size", `Byte size mismatch for source ${s.id}`);
-    if (!/^[a-f0-9]{64}$/.test(s.sha256) || sha256(bytes) !== s.sha256) fail(`${path}.sha256`, "source_digest", `SHA-256 mismatch for source ${s.id}`);
+    if (!(verdict !== void 0 ? verdict.digest : /^[a-f0-9]{64}$/.test(s.sha256) && sha256(bytes) === s.sha256)) fail(`${path}.sha256`, "source_digest", `SHA-256 mismatch for source ${s.id}`);
     if (isTextSource(media)) {
       try {
         lineCounts.set(s.id, evidenceLines(evidenceText(bytes)).length);
@@ -1543,13 +1544,13 @@ var checkSectionInputs = (value, path, issues) => {
   });
   return inputs;
 };
-var checkSectionNode = (value, path, issues) => {
+var checkSectionNode = (value, path, issues, allowImage = true) => {
   if (!isRecord(value)) {
     issues.push(issue(path, "invalid_type", "expected an object"));
     return void 0;
   }
   const kind = value["kind"];
-  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram" && kind !== "image") {
+  if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram" && kind !== "image" || kind === "image" && !allowImage) {
     const redirect = typeof kind === "string" && kind.trim().toLowerCase() === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
       issue(
@@ -1875,7 +1876,7 @@ var checkReadability = (value, path, issues) => {
     ...glossary !== void 0 ? { glossary } : {}
   };
 };
-var validateLegacyStructure = (value) => {
+var validateLegacyStructure = (value, allowImage = false) => {
   const issues = [];
   const doc = checkClosedObject(value, "$", [...TOP_ALLOWED], [...TOP_REQUIRED], [...TOP_STRINGS], issues);
   if (doc === void 0) return { ok: false, issues };
@@ -1884,7 +1885,7 @@ var validateLegacyStructure = (value) => {
     issues.push(issue("$.sections", "invalid_type", "expected an array"));
   } else {
     doc["sections"].forEach((section, index) => {
-      const checked = checkSectionNode(section, `$.sections[${index}]`, issues);
+      const checked = checkSectionNode(section, `$.sections[${index}]`, issues, allowImage);
       if (checked !== void 0) sections.push(checked);
     });
   }
@@ -1970,7 +1971,7 @@ var validateLegacyStructure = (value) => {
 var validateDecisionDossierStructure = (value, pre) => {
   if (isRecord(value) && Object.hasOwn(value, "schemaVersion")) {
     if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Supported explicit version: 2; omit schemaVersion for legacy v1")] };
-    return checkEvidence(value, validateLegacyStructure, pre);
+    return checkEvidence(value, (v) => validateLegacyStructure(v, true), pre);
   }
   return validateLegacyStructure(value);
 };
@@ -1986,7 +1987,6 @@ var checkDecisionDossierDiagrams = (sections, issues) => {
   }
 };
 var MISSING_ILLUSTRATION_MESSAGE = "A Focus decision dossier needs at least one illustration; add a 'diagram' section, or in schemaVersion 2 an 'image' section referencing a valid sources[] entry or an annex 'table' block under annexes[].blocks[].";
-var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
 var isHistoryMode = (options) => options?.mode === "history";
 var checkDecisionDossierIllustrations = (doc, issues, options, validIds) => {
   if (hasIllustration(doc, validIds)) return;
@@ -1996,23 +1996,29 @@ var checkDecisionDossierIllustrations = (doc, issues, options, validIds) => {
 function isValidImageSource(source) {
   return source !== void 0 && imageVerdict(source).valid;
 }
-var nonBlank = (value) => typeof value === "string" && value.trim() !== "";
 var scanIllustration = (value, pass, issues) => {
   let illustrated = false;
   if (!isRecord(value) || !Array.isArray(value.sections)) return false;
+  const allowImage = value.schemaVersion === 2;
   value.sections.forEach((raw, index) => {
-    if (!isRecord(raw)) return;
-    if (raw.kind === "diagram") illustrated = true;
-    if (raw.kind !== "image" || typeof raw.sourceId !== "string") return;
-    if (!pass.known.has(raw.sourceId)) issues.push(issue(`$.sections[${index}].sourceId`, "unresolved_image_source", `image section sourceId "${raw.sourceId}" resolves to no entry in sources[]`));
-    else if (pass.valid.has(raw.sourceId) && nonBlank(raw.alt) && nonBlank(raw.caption)) illustrated = true;
+    if (!isRecord(raw) || raw.kind !== "diagram" && raw.kind !== "image") return;
+    const { citationRefs: _refs, ...node } = raw;
+    const checked = checkSectionNode(node, `$.sections[${index}]`, [], allowImage);
+    if (checked === void 0) return;
+    if (checked.kind === "diagram") {
+      illustrated = true;
+      return;
+    }
+    if (checked.kind !== "image") return;
+    if (!pass.known.has(checked.sourceId)) issues.push(issue(`$.sections[${index}].sourceId`, "unresolved_image_source", `image section sourceId "${checked.sourceId}" resolves to no entry in sources[]`));
+    else if (pass.valid.has(checked.sourceId)) illustrated = true;
   });
   return illustrated;
 };
-var rawTable = (value) => isRecord(value) && Array.isArray(value.annexes) && value.annexes.some((a) => isRecord(a) && Array.isArray(a.blocks) && a.blocks.some((b) => isRecord(b) && b.kind === "table" && Array.isArray(b.columns) && b.columns.length > 0 && Array.isArray(b.rows) && b.rows.length > 0));
+var rawTable = (value) => isRecord(value) && Array.isArray(value.annexes) && value.annexes.some((a) => isRecord(a) && Array.isArray(a.blocks) && a.blocks.some((b) => isRecord(b) && b.kind === "table" && Object.keys(b).every((k) => ["kind", "columns", "rows"].includes(k)) && Array.isArray(b.columns) && b.columns.length > 0 && b.columns.every((c) => typeof c === "string" && c.trim() !== "") && Array.isArray(b.rows) && b.rows.length > 0 && b.rows.every((r) => Array.isArray(r) && r.length === b.columns.length && r.every((c) => typeof c === "string"))));
 function hasIllustration(doc, validIds) {
-  const valid = validIds ?? checkImageSources(doc).valid;
-  return doc.sections.some((s) => s.kind === "diagram" || s.kind === "image" && valid.has(s.sourceId) && nonBlank(s.alt) && nonBlank(s.caption)) || isEvidenceDossier(doc) && doc.annexes.some((a) => a.blocks.some(renderedTable));
+  const pass = validIds !== void 0 ? { valid: validIds, known: validIds } : checkImageSources(doc);
+  return scanIllustration(doc, pass, []) || isEvidenceDossier(doc) && rawTable(doc);
 }
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
@@ -2033,7 +2039,6 @@ var validateDocumentSemantics = (doc, kind, options, pre) => {
   if (pre === void 0) issues.push(...pass.issues);
   if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
   if (isEvidenceDossier(doc)) scanIllustration(doc, pass, issues);
-  if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options, pass.valid);
   checkDiagramIntents(doc.sections, issues);
   checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
@@ -2131,6 +2136,7 @@ var validateDocumentSemantics = (doc, kind, options, pre) => {
       )
     );
   }
+  if (kind === "decision") checkDecisionDossierIllustrations(doc, issues, options, pass.valid);
   return issues;
 };
 var validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
@@ -2141,11 +2147,11 @@ var validateDocument = (value, kind, options) => {
     const v2 = isRecord(value) && value.schemaVersion === 2, sectionIssues = [];
     const illustrated = v2 && (scanIllustration(value, pass, sectionIssues) || rawTable(value));
     const sections = isRecord(value) && Array.isArray(value.sections) ? value.sections : [];
-    const targetsImage = (path) => {
+    const targetsIllustration = (path) => {
       const hit = /^\$\.(sources|sections)\[(\d+)\]/.exec(path);
-      return hit !== null && (hit[1] === "sources" ? pass.imageIndexes.has(Number(hit[2])) : isRecord(sections[Number(hit[2])]) && sections[Number(hit[2])].kind === "image");
+      return hit !== null && (hit[1] === "sources" ? pass.imageIndexes.has(Number(hit[2])) : isRecord(sections[Number(hit[2])]) && ["image", "diagram"].includes(sections[Number(hit[2])].kind));
     };
-    const missing = kind === "decision" && v2 && !illustrated && !isHistoryMode(options) && structural.issues.every((entry) => targetsImage(entry.path));
+    const missing = kind === "decision" && v2 && !illustrated && !isHistoryMode(options) && structural.issues.every((entry) => targetsIllustration(entry.path));
     return { ok: false, issues: [...pass.issues, ...structural.issues, ...sectionIssues, ...missing ? [issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE)] : []] };
   }
   const all = [...pass.issues, ...validateDocumentSemantics(structural.value, kind, options, pass)];

@@ -7,6 +7,7 @@ export interface ImageVerdict {
     readonly bytes: Uint8Array | undefined;
     readonly dimensions: readonly [number, number] | undefined;
     readonly metadata: boolean;
+    readonly digest: boolean;
     readonly valid: boolean;
 }
 export declare function imageVerdict(s: Record<string, unknown>): ImageVerdict;
@@ -17,7 +18,7 @@ export interface ImageSourcePass {
     readonly imageIndexes: ReadonlySet<number>;
     readonly byIndex: ReadonlyMap<number, ImageVerdict>;
 }
-/** The single source-validation pass: image sources are identified by media type or by an image-section reference, decoded once, and judged once. */
+/** The single source-validation pass: image sources are identified by media type, by an image-section reference, or by image metadata, decoded once, and judged once. */
 export declare function checkImageSources(value: unknown): ImageSourcePass;
 export declare function checkSources(value: unknown, register: (id: string, path: string) => void, pre?: ReadonlyMap<number, ImageVerdict>): {
     sources: EvidenceSource[];
