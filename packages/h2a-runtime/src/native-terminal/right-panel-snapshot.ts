@@ -3269,7 +3269,7 @@ export function localClaudeChildren(
   };
   const rows = fold.shown.map((child) => row(child, false));
   if (fold.latestClosedAt === undefined) return rows;
-  // One counter stands for every closed child; they stay listed behind it.
+  // One counter stands for every closed child: only the young ones stay listed behind it.
   return [...rows, {
     id: `claude-subagent-fold:${evidence[0]?.target.parentConversationId}`,
     label: foldCounterLabel(fold.closed, fold.latestClosedAt, nowMs),
