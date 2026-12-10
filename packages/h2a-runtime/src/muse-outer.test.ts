@@ -1,25 +1,41 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
+  rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
-  maskedDirectories, MUSE_OUTER_CONTROL, museOuterMounts, ownInstallRoots, runtimeSocketDir, systemBusArgs,
+  maskedDirectories, MUSE_OUTER_CONTROL, museOuterMounts, ownInstallRoots,
+  playwrightBrowsersDir, prepareMuseOuter, resolveGitBindDirs, runtimeSocketDir, systemBusArgs,
   systemBusDirectories, systemBusMasks, userBusArgs, userBusPaths,
 } from "./muse-outer.js";
 
 const BWRAP = "/usr/bin/bwrap";
 const SOURCE = fileURLToPath(new URL("./muse-outer.ts", import.meta.url));
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 // Admitted-TMPDIR scratch, like every other runtime suite.
 function scratch(prefix: string): string {
   return realpathSync(mkdtempSync(join(tmpdir(), `${prefix}-`)));
+}
+
+// Fixtures exercised against the protected-root guard must live outside
+// every protected root: the admitted TMPDIR is the per-worker root under
+// /run/h2a-test/r in the confined sandbox (and under /tmp on a plain
+// host), so a Git dir or Playwright cache built there is rightly refused
+// before the property under test. Build those fixtures under the
+// repo-local .tmp view instead, like the Git-env fixture below; the
+// assertions that consume them are unchanged.
+function repoScratch(prefix: string): string {
+  const root = join(REPO_ROOT, ".tmp", "muse-outer-guards");
+  mkdirSync(root, { recursive: true });
+  return realpathSync(mkdtempSync(join(root, `${prefix}-`)));
 }
 
 /**
@@ -517,6 +533,281 @@ console.log("PROBE " + JSON.stringify({ ...before, lateCreated: fs.existsSync(${
       expect(existsSync(join(plan.runtimeDir, "probe-file"))).toBe(true);
     } finally {
       server?.kill("SIGKILL");
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Muse outer isolation parity with the other hosts (owner 09/12)", () => {
+  const workspace = "/w/ws";
+  const runDir = "/w/ws/.h2a/runs/r";
+  const privateState = "/w/state";
+  const at = (mounts: string[], ...tokens: string[]) => mounts.findIndex((_, index) =>
+    tokens.every((token, offset) => mounts[index + offset] === token));
+
+  it("keeps /run/docker.sock reachable instead of masking it with /dev/null", () => {
+    const { mounts, isolationBinds } = museOuterMounts({
+      workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: true,
+    });
+    expect(isolationBinds).toContainEqual({
+      source: "/run/docker.sock", target: "/run/docker.sock", mode: "ro",
+    });
+    expect(isolationBinds.some(bind => bind.source === "/dev/null")).toBe(false);
+    expect(mounts).not.toContain("/dev/null");
+    expect(at(mounts, "--ro-bind", "/run/docker.sock", "/run/docker.sock")).toBeGreaterThanOrEqual(0);
+    const without = museOuterMounts({
+      workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+    });
+    expect(without.isolationBinds.some(bind => bind.target === "/run/docker.sock")).toBe(false);
+  });
+
+  it("binds the Git dir and common dir read-write, after the masks", () => {
+    const gitDir = "/main/.git/worktrees/ws";
+    const commonDir = "/main/.git";
+    const mask = "/w/mask";
+    const { mounts, isolationBinds } = museOuterMounts({
+      workspace, runDir, privateState, masks: [mask], installRoots: [], dockerSocket: false,
+      gitDirs: [gitDir, commonDir],
+    });
+    expect(isolationBinds).toEqual(expect.arrayContaining([
+      { source: gitDir, target: gitDir, mode: "rw" },
+      { source: commonDir, target: commonDir, mode: "rw" },
+    ]));
+    const maskAt = at(mounts, "--tmpfs", mask);
+    expect(at(mounts, "--bind", gitDir, gitDir)).toBeGreaterThan(maskAt);
+    expect(at(mounts, "--bind", commonDir, commonDir)).toBeGreaterThan(maskAt);
+  });
+
+  it("resolves Git dirs from the workspace, dedupes them, and refuses / and HOME", () => {
+    const base = repoScratch(".tmp-muse-git-resolve");
+    try {
+      const home = join(base, "home");
+      const ws = join(base, "ws");
+      const mainGit = join(base, "main", ".git");
+      const worktreeGit = join(mainGit, "worktrees", "ws");
+      const homeWs = join(home, "ws");
+      mkdirSync(join(ws, ".git"), { recursive: true });
+      mkdirSync(worktreeGit, { recursive: true });
+      mkdirSync(join(homeWs, ".git"), { recursive: true });
+      expect(resolveGitBindDirs(ws, home, ".git", ".git")).toEqual([realpathSync(join(ws, ".git"))]);
+      expect(resolveGitBindDirs(ws, home, `${worktreeGit}\n`, mainGit)).toEqual([
+        realpathSync(worktreeGit), realpathSync(mainGit),
+      ]);
+      expect(resolveGitBindDirs(ws, home, undefined, undefined)).toEqual([]);
+      // A recognized repository requires both rev-parse results.
+      expect(resolveGitBindDirs(ws, home, ".git", undefined)).toEqual([]);
+      expect(resolveGitBindDirs(ws, home, undefined, ".git")).toEqual([]);
+      expect(resolveGitBindDirs(ws, home, ".git", "")).toEqual([]);
+      expect(() => resolveGitBindDirs(ws, home, mainGit, "/")).toThrow(/Git bind/);
+      expect(() => resolveGitBindDirs(ws, home, mainGit, home)).toThrow(/Git bind/);
+      expect(() => resolveGitBindDirs(homeWs, home, ".git", "..")).toThrow(/Git bind/);
+      expect(() => resolveGitBindDirs(ws, home, mainGit, "/tmp")).toThrow(/Git bind/);
+      expect(() => resolveGitBindDirs(ws, home, mainGit, "/proc")).toThrow(/Git bind/);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a Git dir that cannot be canonicalized and keeps significant spaces", () => {
+    const base = repoScratch(".tmp-muse-git-canon");
+    try {
+      const home = join(base, "home");
+      const ws = join(base, "ws");
+      const mainGit = join(base, "main", ".git");
+      mkdirSync(mainGit, { recursive: true });
+      mkdirSync(ws, { recursive: true });
+      expect(() => resolveGitBindDirs(ws, home, join(base, "missing", ".git"), mainGit)).toThrow(/Git bind/);
+      const spacedGit = join(base, "git dir ");
+      mkdirSync(spacedGit, { recursive: true });
+      expect(resolveGitBindDirs(ws, home, `${spacedGit}\n`, mainGit)).toEqual([
+        realpathSync(spacedGit), realpathSync(mainGit),
+      ]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses Git and Playwright binds covering protected roots or mask mounts", () => {
+    const base = { workspace, runDir, privateState, installRoots: [], dockerSocket: false };
+    expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/tmp"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/proc"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/etc"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: ["/w/mask/sub"], gitDirs: ["/w/mask"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: ["/w/mask"], gitDirs: ["/w/mask"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: [], playwrightBrowsers: "/tmp" })).toThrow(/Playwright bind/);
+    expect(() => museOuterMounts({ ...base, masks: [], playwrightBrowsers: "/" })).toThrow(/Playwright bind/);
+    expect(() => museOuterMounts({
+      ...base, masks: ["/w/mask/sub"], playwrightBrowsers: "/w/mask",
+    })).toThrow(/Playwright bind/);
+    expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/tmp/repo/.git"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: ["/w/mask"], gitDirs: ["/w/mask/repo/.git"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, masks: ["/w/mask"], playwrightBrowsers: "/w/mask/cache" })).toThrow(/Playwright bind/);
+  });
+
+  it("refuses parity binds overlapping system-bus masks and keeps disjoint parity and system-bus binds", () => {
+    const base = { workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false };
+    // The parity binds land after every mask, so overlapping a system-bus
+    // directory or socket would re-expose it behind the cut.
+    expect(() => museOuterMounts({ ...base, systemBusDirs: ["/w/sys"], gitDirs: ["/w/sys/repo/.git"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, systemBusPaths: ["/w/sys/private"], gitDirs: ["/w"] })).toThrow(/Git bind/);
+    expect(() => museOuterMounts({ ...base, systemBusDirs: ["/w/sys"], playwrightBrowsers: "/w/sys/cache" })).toThrow(/Playwright bind/);
+    // Disjoint, the two behaviours compose: the system socket is masked
+    // inside its directory before the read-only remount, while the Git dir,
+    // Playwright cache and Docker socket stay bound after the masks.
+    const plan = museOuterMounts({
+      ...base, dockerSocket: true,
+      systemBusDirs: ["/w/sys"], systemBusPaths: ["/w/sys/private"],
+      gitDirs: ["/main/.git"], playwrightBrowsers: "/home/u/.cache/ms-playwright", env: {},
+    });
+    expect(plan.isolationBinds).toEqual(expect.arrayContaining([
+      { target: "/w/sys", mode: "tmpfs" },
+      { source: "/dev/null", target: "/w/sys/private", mode: "ro" },
+      { source: "/main/.git", target: "/main/.git", mode: "rw" },
+      { source: "/home/u/.cache/ms-playwright", target: "/home/u/.cache/ms-playwright", mode: "ro" },
+      { source: "/run/docker.sock", target: "/run/docker.sock", mode: "ro" },
+    ]));
+    expect(at(plan.mounts, "--ro-bind", "/dev/null", "/w/sys/private")).toBeLessThan(at(plan.mounts, "--remount-ro", "/w/sys"));
+    expect(at(plan.mounts, "--bind", "/main/.git", "/main/.git")).toBeGreaterThan(at(plan.mounts, "--remount-ro", "/w/sys"));
+    expect(at(plan.mounts, "--ro-bind", "/home/u/.cache/ms-playwright", "/home/u/.cache/ms-playwright"))
+      .toBeGreaterThan(at(plan.mounts, "--remount-ro", "/w/sys"));
+    expect(plan.mounts.filter((token, index) =>
+      token === "--ro-bind" && plan.mounts[index + 1] === "/dev/null" && plan.mounts[index + 2] === "/w/sys/private"))
+      .toHaveLength(1);
+    expect(plan.setEnv).toEqual({ PLAYWRIGHT_BROWSERS_PATH: "/home/u/.cache/ms-playwright" });
+  });
+
+  it("rejects a Playwright cache symlink escaping the authorized cache directory", () => {
+    const base = scratch(".tmp-muse-playwright-link");
+    try {
+      const home = join(base, "home");
+      const candidate = join(home, ".cache", "ms-playwright");
+      mkdirSync(join(home, ".cache"), { recursive: true });
+      const outside = join(base, "outside");
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, candidate, "dir");
+      expect(playwrightBrowsersDir(home)).toBeUndefined();
+      rmSync(candidate, { force: true });
+      const file = join(base, "browsers-file");
+      writeFileSync(file, "not a directory");
+      symlinkSync(file, candidate, "file");
+      expect(playwrightBrowsersDir(home)).toBeUndefined();
+      rmSync(candidate, { force: true });
+      symlinkSync(join(base, "missing-target"), candidate, "dir");
+      expect(playwrightBrowsersDir(home)).toBeUndefined();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores inherited Git location variables when resolving the workspace repository", () => {
+    // prepareMuseOuter refuses a workspace overlapping a protected root
+    // (/tmp, /proc, /dev, /sys, /run, /etc, /usr). The admitted TMPDIR of
+    // the confined test sandbox is the per-worker root under
+    // /run/h2a-test/r, so a TMPDIR scratch workspace is refused there for
+    // that reason alone, before any Git resolution. Build this fixture
+    // under the repo-local .tmp view instead (writable in the sandbox,
+    // like the archive suites), and skip only when even that location
+    // overlaps a protected or system-temp root.
+    const fixtureRoot = join(REPO_ROOT, ".tmp", "muse-git-env-unit");
+    mkdirSync(fixtureRoot, { recursive: true });
+    const base = realpathSync(mkdtempSync(join(fixtureRoot, "case-")));
+    const refusedRoots = [
+      "/tmp", "/proc", "/dev", "/sys", "/run", "/etc", "/usr",
+      "/var/tmp", "/private/tmp", "/private/var/tmp",
+    ];
+    if (refusedRoots.some(root => base === root || base.startsWith(`${root}/`) || root.startsWith(`${base}/`))) {
+      console.warn("[muse-outer.test] repo scratch overlaps a protected root: Git env leg not exercised");
+      rmSync(base, { recursive: true, force: true });
+      return;
+    }
+    const saved = {
+      GIT_DIR: process.env.GIT_DIR, GIT_COMMON_DIR: process.env.GIT_COMMON_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+    };
+    let launch: ReturnType<typeof prepareMuseOuter> | undefined;
+    try {
+      const ws = join(base, "ws");
+      const other = join(base, "other");
+      mkdirSync(ws, { recursive: true });
+      mkdirSync(other, { recursive: true });
+      // The fixture must not be created under an inherited Git location
+      // variable: `git init` then initializes THAT repository, exits 0 and
+      // leaves the workspace with no `.git` at all, which the launcher guard
+      // rightly refuses before this test can reach its own property.
+      const inherited = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"]
+        .filter(key => process.env[key] !== undefined);
+      if (inherited.length > 0) {
+        console.warn(`[muse-outer.test] inherited ${inherited.join(", ")}: cleared for the repository fixture`);
+      }
+      for (const key of ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"]) delete process.env[key];
+      // Clear every Git location or discovery variable for the init child
+      // itself, not only via process.env, so no inherited setting can
+      // redirect the fixture repository creation.
+      const initEnv: NodeJS.ProcessEnv = { ...process.env };
+      for (const key of [
+        "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+      ]) delete initEnv[key];
+      for (const repo of [ws, other]) {
+        const init = spawnSync("git", ["init", "-q", "--initial-branch=main", repo], {
+          encoding: "utf8", timeout: 10_000, env: initEnv,
+        });
+        expect(init.status).toBe(0);
+      }
+      for (const repo of [ws, other]) {
+        expect(lstatSync(join(repo, ".git"), { throwIfNoEntry: false })?.isDirectory()).toBe(true);
+      }
+      const runDir = join(ws, ".h2a", "runs", "r");
+      mkdirSync(runDir, { recursive: true });
+      process.env.GIT_DIR = join(other, ".git");
+      process.env.GIT_COMMON_DIR = join(other, ".git");
+      process.env.GIT_WORK_TREE = other;
+      launch = prepareMuseOuter("muse", ["exec"], ws, runDir, "test");
+      const binds = launch.trace.isolationBinds;
+      expect(binds).toContainEqual({
+        source: realpathSync(join(ws, ".git")), target: realpathSync(join(ws, ".git")), mode: "rw",
+      });
+      expect(binds.some(bind => bind.source?.startsWith(realpathSync(other)))).toBe(false);
+    } finally {
+      launch?.dispose();
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("binds the real Playwright cache read-only and sets its env only when unset by the caller", () => {
+    const base = repoScratch(".tmp-muse-playwright");
+    try {
+      const home = join(base, "home");
+      const browsers = join(home, ".cache", "ms-playwright");
+      mkdirSync(browsers, { recursive: true });
+      expect(playwrightBrowsersDir(home)).toEqual(realpathSync(browsers));
+      expect(playwrightBrowsersDir(join(base, "no-such-home"))).toBeUndefined();
+      const mask = "/w/mask";
+      const plan = museOuterMounts({
+        workspace, runDir, privateState, masks: [mask], installRoots: [], dockerSocket: false,
+        playwrightBrowsers: browsers, env: {},
+      });
+      expect(plan.isolationBinds).toContainEqual({ source: browsers, target: browsers, mode: "ro" });
+      expect(at(plan.mounts, "--ro-bind", browsers, browsers)).toBeGreaterThan(at(plan.mounts, "--tmpfs", mask));
+      expect(plan.setEnv).toEqual({ PLAYWRIGHT_BROWSERS_PATH: browsers });
+      const preset = museOuterMounts({
+        workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+        playwrightBrowsers: browsers, env: { PLAYWRIGHT_BROWSERS_PATH: "/preset/browsers" },
+      });
+      expect(preset.setEnv).toEqual({});
+      expect(preset.isolationBinds).toContainEqual({ source: browsers, target: browsers, mode: "ro" });
+      const emptyPreset = museOuterMounts({
+        workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+        playwrightBrowsers: browsers, env: { PLAYWRIGHT_BROWSERS_PATH: "" },
+      });
+      expect(emptyPreset.setEnv).toEqual({});
+    } finally {
       rmSync(base, { recursive: true, force: true });
     }
   });

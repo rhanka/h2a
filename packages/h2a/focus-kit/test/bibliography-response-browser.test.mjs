@@ -98,6 +98,7 @@ test('bibliography anchors and decision response work through CDP, clipboard and
           `exactly one comment field is named for ${code}`);
       }
       assert.equal(await page.locator('.response-comment').count(), 3, 'one comment field per question');
+      assert.equal(await page.locator('[data-focus-note]').count(), 3, 'one note state per question');
       assert.equal(await page.getByLabel('Commentaire sur cette réponse (facultatif)', { exact: true }).count(), 0,
         'the generic comment label is gone');
       // Independent comments on two questions, with a real line break and raw HTML in the first.
@@ -177,6 +178,22 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     assert.equal(await line.innerText(), commented);
     await page.getByRole("button", { name: "Copier", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), commented);
+    // The global YAML block follows the same choices and notes, with a local ISO answeredAt.
+    const yamlBox = page.locator('[data-focus-decisions-yaml]');
+    await page.waitForFunction(() => document.querySelector('[data-focus-decisions-yaml]')?.value.includes('- id: D2'));
+    const yamlText = await yamlBox.inputValue();
+    assert.match(yamlText, /^dossier: /m);
+    assert.match(yamlText, /^answeredAt: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/m);
+    assert.ok(yamlText.includes('choice: hosted'), yamlText);
+    assert.ok(yamlText.includes('note: "version (beta) · relue"'), yamlText);
+    // Clipboard unavailable: the YAML copy button selects the textarea for manual copy.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true,
+      value: { writeText: async () => { throw new Error('denied'); } } }));
+    await page.getByRole('button', { name: 'Copier le YAML', exact: true }).click();
+    assert.equal(await yamlBox.evaluate(el => el.selectionStart === 0 && el.selectionEnd === el.value.length && el.value.length > 0), true,
+      'the YAML fallback selects the whole block');
+    assert.match(await page.locator('[data-focus-yaml-status]').innerText(), /Ctrl\+C/);
+    await page.evaluate(() => delete navigator.clipboard);
     await comment.fill("   ");
     assert.equal(await line.innerText(), "D2 B — Page hébergée");
     assert.deepEqual(errors, []);
