@@ -103,7 +103,7 @@ afterEach(() => {
 
 describe('read contract — version + curated surface (snapshot gate)', () => {
   it('exposes a stable semver and the documented read methods', () => {
-    expect(READ_CONTRACT_VERSION).toBe('1.25.0') // B1 readers: report stages grow review/published (additive; writers gated until Lot L5)
+    expect(READ_CONTRACT_VERSION).toBe('1.26.0') // foldedState() direct folded read, no report computation (additive)
     expect(reader.contractVersion).toBe(READ_CONTRACT_VERSION)
     expect(typeof trackObjectiveRef).toBe('function')
     expect(typeof parseTrackObjectiveRef).toBe('function')
