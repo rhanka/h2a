@@ -92,6 +92,12 @@ describe("Lot 0 capability 1 — auth status identity (fail closed)", () => {
     expect(sameClaudeAccount(null, alice.identity)).toBe(false);
   });
 
+  it("an unknown organization is never 'same'", () => {
+    const noOrg = { email: "alice@example.test", organizationId: null } as const;
+    expect(sameClaudeAccount(noOrg, noOrg)).toBe(false);
+    expect(sameClaudeAccount(noOrg, { email: "alice@example.test", organizationId: "org-fixture-0001" })).toBe(false);
+  });
+
   it("logged in without identity fields fails closed to unknown", () => {
     expect(parseClaudeAuthStatus(fixture("auth-status-identity-missing-synthetic-shape.json"))).toEqual({
       ok: true,
