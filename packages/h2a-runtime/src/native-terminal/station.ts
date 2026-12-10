@@ -877,6 +877,11 @@ class Station {
   #sentinelCarry: Buffer = Buffer.alloc(0);
   #sentinelSatisfied = false;
   #postSentinelInput: Buffer[] = [];
+  /** Keystrokes received while an activation request froze the gate: kept
+   * (bounded) and replayed only if the switch is refused and the station is
+   * back on the session they were typed for; dropped by name otherwise. */
+  readonly #frozenInput: Buffer[] = [];
+  #frozenInputBytes = 0;
   /**
    * inc5-5 (gap 6): B is painted and the input is about to open. Keystrokes
    * typed in this window are kept for B (terminal replies are filtered out)
@@ -3161,6 +3166,26 @@ class Station {
     }
   }
 
+  /** Replay the keystrokes kept during a request freeze, in order, only
+   * when the switch was refused (the displayed session is the one they were
+   * typed for); otherwise drop them by name. Stops cleanly if a replayed
+   * chunk starts a new request: the rest waits for that switch epilogue. */
+  #flushFrozenInput(refused: boolean): void {
+    if (this.#frozenInput.length === 0) return;
+    if (!refused || this.#ended) {
+      const bytes = this.#frozenInputBytes;
+      this.#frozenInput.length = 0;
+      this.#frozenInputBytes = 0;
+      if (bytes > 0) this.#emit({ type: "input-dropped", bytes, reason: "transition" });
+      return;
+    }
+    while (this.#frozenInput.length > 0 && this.#gate === "open" && !this.#ended) {
+      const chunk = this.#frozenInput.shift()!;
+      this.#frozenInputBytes -= chunk.length;
+      this.#dispatch(chunk);
+    }
+  }
+
   #onInput = (value: Buffer | string): void => {
     let chunk: Buffer = Buffer.isBuffer(value) ? Buffer.from(value) : Buffer.from(value);
     // The detach byte closes the station from any state, transitions included.
@@ -3190,8 +3215,25 @@ class Station {
         this.#postSentinelInput.push(chunk);
         return;
       }
+      if (this.#request) {
+        // An activation request is in flight: the keystrokes may belong to
+        // the panel or to the session still shown (a refused switch returns
+        // to it unchanged). Keep them, bounded, instead of losing them; the
+        // switch epilogue replays them only when that session is still the
+        // displayed one, and drops them by name otherwise.
+        const room = Math.max(0, ATTACH_PENDING_INPUT_MAX_BYTES - this.#frozenInputBytes);
+        const keptBytes = Math.min(room, chunk.length);
+        if (keptBytes > 0) {
+          this.#frozenInput.push(Buffer.from(chunk.subarray(0, keptBytes)));
+          this.#frozenInputBytes += keptBytes;
+        }
+        if (keptBytes < chunk.length) {
+          this.#emit({ type: "input-dropped", bytes: chunk.length - keptBytes, reason: "transition" });
+        }
+        return;
+      }
       // inc5-5 (gap 6): B is already painted, keep what is typed for it.
-      const kept = this.#request ? 0 : this.#keepTyped(chunk);
+      const kept = this.#keepTyped(chunk);
       if (kept < chunk.length) {
         this.#emit({ type: "input-dropped", bytes: chunk.length - kept, reason: "transition" });
       }
@@ -5298,6 +5340,7 @@ class Station {
     sessionId: string,
     options: { initial?: boolean; takeover?: boolean } = {},
   ): Promise<"displayed" | "refused" | "same"> {
+    const displayedAtEntry = this.#displayed?.id;
     const from = this.#view;
     const fromLive = this.#liveView();
     const fromLease = fromLive?.active;
@@ -5319,6 +5362,8 @@ class Station {
       ) {
         this.#panel.focusCli();
         this.#emit({ type: "same-session", sessionId });
+        this.#gate = "open";
+        this.#flushFrozenInput(true);
         return "same";
       }
     }
@@ -5436,6 +5481,7 @@ class Station {
       // Refused: the station is back on A, unchanged. Displayed: B is open.
       this.#gate = "open";
       this.#flushPostSentinelInput();
+      this.#flushFrozenInput(this.#displayed?.id === displayedAtEntry);
     }
   }
 
