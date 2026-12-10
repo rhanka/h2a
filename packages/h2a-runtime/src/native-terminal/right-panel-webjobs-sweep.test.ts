@@ -54,7 +54,8 @@ function plantQueued(offset = 0): string {
   const written = commitWebjob(root, { kind: "enqueue", key: keyValue, reporterUuid: CONDUCTOR,
     reporterKeyId: "fixture-key", authScope: "webjob.report", conductorUuid: CONDUCTOR, source: "web-queue",
     queue: "gemini-carbon", model: "gemini-carbon", label: "carbon-review", order: "0.07", proc: PROC },
-  { nowMs: T0 + offset, clockMs: T0 + offset, bootId: BOOT });
+  { nowMs: T0 + offset, clockMs: T0 + offset, bootId: BOOT,
+    keyOwner: agentUuid => (agentUuid === CONDUCTOR ? "fixture-key" : undefined) });
   if (written.code !== 0) throw new Error(`fixture enqueue refused with ${written.code}`);
   return jobId;
 }
@@ -90,7 +91,7 @@ function panel(opts: {
   return new RightPanelController({
     stdout: new FakeOut(),
     snapshot: emptySnapshot(),
-    bootId: opts.bootId === undefined ? BOOT : opts.bootId(),
+    bootId: opts.bootId ?? BOOT,
     ...(opts.webjobs === false ? {} : { webjobsRoot: root }),
     ...(opts.onSweep === undefined ? {} : { onWebjobSweep: opts.onSweep }),
     ...(opts.sweep === undefined ? {} : { sweepWebjobs: opts.sweep as never }),
@@ -261,7 +262,10 @@ describe("the pane hosts the 5,000 ms expiry sweep", () => {
     controller.close();
     expect(vi.getTimerCount()).toBe(0);
 
+    /* Re-start really sweeps again, then `dispose` stops it for good. */
     controller.start();
+    await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS);
+    expect(swept).toHaveLength(1);
     controller.dispose();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(PANE_WEBJOB_SWEEP_INTERVAL_MS * 2);
