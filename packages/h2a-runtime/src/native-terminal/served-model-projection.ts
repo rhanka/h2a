@@ -109,13 +109,16 @@ export function projectServedModel(
     return done(base.route, "stale-observation");
   }
   const rawHeader = observation.servedHeader;
-  const headerPresent = rawHeader !== null && rawHeader !== undefined
-    && !(typeof rawHeader === "string" && rawHeader.trim() === "");
+  const headerPresent = rawHeader !== null && rawHeader !== undefined;
   const header = headerPresent ? parseServedHeader(rawHeader) : null;
   const obsRoute = routeOf(observation.route);
   if (headerPresent && !header) return done(obsRoute === "unknown" ? base.route : obsRoute, "invalid-observation");
   const route: ServedRoute = header ? "gateway" : (obsRoute === "unknown" ? base.route : obsRoute);
+  if (header && obsRoute === "direct") return done(route, "invalid-observation");
   const servedField = cleanModel(observation.servedModel);
+  if (observation.servedModel !== null && observation.servedModel !== undefined && !servedField) {
+    return done(route, "invalid-observation");
+  }
   if (header && servedField && servedField !== header.model) return done(route, "invalid-observation");
   const candidate = header?.model ?? servedField;
   if (!candidate || candidate.toLowerCase() === "unknown") return done(route, "unknown-target");
