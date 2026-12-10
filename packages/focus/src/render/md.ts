@@ -140,7 +140,7 @@ export const renderMd = (
     `> subject: ${doc.subject}  ·  ref: \`${doc.ref}\`  ·  cursor: \`${doc.cursor}\``,
   ];
 
-  blocks.push(`### Owner request\n\n${r.ownerRequestQuote!.split("\n").map((line) => `> ${line}`).join("\n")}`);
+  blocks.push(`### ${hooks.labels?.requestHeading ?? "Owner request"}\n\n${r.ownerRequestQuote!.split("\n").map((line) => `> ${line}`).join("\n")}`);
   blocks.push(`### Stakes\n\n${r.stakes}\n\nReading budget: ${r.readingBudgetMinutes} min (${r.stakesLevel} stakes)`);
   if (r.glossary?.length) blocks.push("### Glossary\n\n" + r.glossary.map((entry) => `- **${entry.term}**: ${entry.definition}`).join("\n"));
 

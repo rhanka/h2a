@@ -7,17 +7,20 @@
   import Evidence from './Evidence.svelte';
   import ReportProse from './ReportProse.svelte';
   import Citation from './Citation.svelte';
-  import { decisionCodes, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
+  import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
   import { preparePresentation } from '../../../focus/src/render/presentation.ts';
   import InlineProse from './InlineProse.svelte';
-  let { document: dossier, diagrams = {}, target = 'document', proseLimits } = $props();
+  let { document: dossier, diagrams = {}, target = 'document', proseLimits, labels = {} } = $props();
   let dark = $state(matchMedia('(prefers-color-scheme: dark)').matches);
   const selections = new SvelteMap();
   let report = $derived(dossier.kind === 'report');
+  let requestHeading = $derived(labels?.requestHeading ?? 'Ta demande');
   const comments = new SvelteMap();
   let response = $derived(responseLine(questions, optionSets, selections, comments));
   let responseText = $state(null), copyStatus = $state('');
-  $effect(() => { response; copyStatus = ''; });
+  let yamlAnsweredAt = $state(''), yamlStatus = $state(''), yamlTextEl = $state(null);
+  let decisionsText = $derived(decisionsYaml(dossier.ref, yamlAnsweredAt, questions, selections, comments));
+  $effect(() => { response; copyStatus = ''; yamlAnsweredAt = localIsoTimestamp(); });
   async function copyResponse() {
     try {
       await navigator.clipboard.writeText(response);
@@ -29,6 +32,18 @@
       selection.removeAllRanges(); selection.addRange(range);
       responseText.focus();
       copyStatus = 'Texte sélectionné. Appuyez sur Ctrl+C ou ⌘C pour copier.';
+    }
+  }
+  async function copyYaml() {
+    yamlAnsweredAt = localIsoTimestamp();
+    const text = decisionsYaml(dossier.ref, yamlAnsweredAt, questions, selections, comments);
+    try {
+      await navigator.clipboard.writeText(text);
+      yamlStatus = 'YAML copié.';
+    } catch {
+      yamlTextEl?.focus();
+      yamlTextEl?.select();
+      yamlStatus = 'Texte sélectionné. Appuyez sur Ctrl+C ou ⌘C pour copier.';
     }
   }
   let questions = $derived(dossier.sections.filter(s => s.kind === 'question'));
@@ -64,7 +79,7 @@
     <Container size="lg">
       <main>
         <div class="reading-meta"><Badge tone="info">Focus</Badge> {#if report}Rapport{:else}{questions.length} question(s){/if} · {dossier.readability.readingBudgetMinutes} minutes</div>
-        <Card><h2>Votre demande</h2><blockquote>{dossier.readability.ownerRequestQuote}</blockquote><ReportProse markdown={dossier.readability.stakes} /></Card>
+        <Card><h2>{requestHeading}</h2><blockquote>{dossier.readability.ownerRequestQuote}</blockquote><ReportProse markdown={dossier.readability.stakes} /></Card>
         {#if dossier.readability.glossary?.length}
           <aside aria-label="Glossaire"><details class="focus-glossary" bind:this={glossary}>
             <summary>Glossaire ({dossier.readability.glossary.length} {dossier.readability.glossary.length === 1 ? 'terme' : 'termes'})</summary>
@@ -81,6 +96,13 @@
               <p class="recommendation"><Badge tone="success">Recommandation</Badge> <InlineProse text={section.recommendedAnswer} /></p>
               <p class="muted">{section.readingTimeMinutes} minute(s) · {section.state === 'open' ? 'Question ouverte' : section.state === 'answered' ? 'Réponse reçue' : 'Décision validée'}</p>
               {#if section.answer}<p>Réponse enregistrée : <InlineProse text={section.answer} /></p>{/if}
+              {#if !optionSets.some(s => s.questionId === section.id)}
+                <label class="response-comment">Note pour {code} (facultatif)
+                  <textarea id={`comment-${section.id}`} data-focus-note={section.id} rows="2" maxlength="600"
+                    value={comments.get(section.id) ?? ''}
+                    oninput={event => comments.set(section.id, event.currentTarget.value)}></textarea>
+                </label>
+              {/if}
             {:else if section.kind === 'optionSet'}
               {#if section.title}<h3>{section.title}</h3>{/if}
               <div class="options" role="group" aria-label={section.title ?? 'Options'}>
@@ -100,7 +122,7 @@
               {#if optionSets.findLast(s => s.questionId === section.questionId)?.id === section.id}
                 {@const pendingComment = comments.get(section.questionId)?.trim() && !selections.get(section.questionId)}
                 <label class="response-comment">Commentaire pour {codes[questions.findIndex(q => q.id === section.questionId)]} (facultatif)
-                  <textarea id={`comment-${section.questionId}`} rows="2" maxlength="600" value={comments.get(section.questionId) ?? ''}
+                  <textarea id={`comment-${section.questionId}`} data-focus-note={section.questionId} rows="2" maxlength="600" value={comments.get(section.questionId) ?? ''}
                     aria-describedby={pendingComment ? `comment-${section.questionId}-pending` : undefined}
                     placeholder="Précisez votre réponse en une phrase."
                     oninput={event => comments.set(section.questionId, event.currentTarget.value)}></textarea>
@@ -129,6 +151,12 @@
             <output class="response-line" tabindex="-1" bind:this={responseText} aria-label="Ligne de réponse">{response}</output>
             <Button variant="secondary" size="sm" onclick={copyResponse}>Copier</Button>
             <p role="status">{copyStatus}</p>
+            {#if !report}
+              <p><strong>Décisions — copie globale (YAML)</strong></p>
+              <textarea data-focus-decisions-yaml readonly rows="6" style="width:100%;font-family:monospace" aria-label="Décisions au format YAML" bind:this={yamlTextEl} value={decisionsText}></textarea>
+              <button type="button" data-focus-yaml-copy onclick={copyYaml}>Copier le YAML</button>
+              <p data-focus-yaml-status aria-live="polite">{yamlStatus}</p>
+            {/if}
           </section>
         {/if}
         <footer>{#if !report}<p>Vos sélections restent dans cette page jusqu’à sa fermeture. Elles ne valent pas décision enregistrée.</p>{/if}
