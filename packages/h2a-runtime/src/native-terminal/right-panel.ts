@@ -1,4 +1,6 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
+import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper } from "./right-panel-webjobs.js";
+import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
   DEFAULT_PANEL_SIDE,
   formatPortfolioDisplayTitle,
@@ -20,6 +22,9 @@ import {
   type PanelGeometry,
   type PanelGeometryInput,
 } from "./panel-geometry.js";
+
+export { PANE_WEBJOB_SWEEP_INTERVAL_MS };
+export type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 
 export {
   PANEL_MIN_CHILD_COLS,
@@ -2445,6 +2450,9 @@ export class RightPanelController {
   readonly #glyphWidthOracle: RightPanelGlyphWidthOracle | undefined;
   /** Level pill and row icons: colored emoji, or ANSI dot / ASCII fallback (inc5-6). */
   readonly #glyphStyle: RightPanelGlyphStyle;
+  /** QA-5 inc 8: the recurring expiry sweep, present only while the pane runs. */
+  readonly #webjobSweep: { root: string; options: Omit<ConstructorParameters<typeof PaneWebjobSweeper>[0], "root"> };
+  #webjobSweeper: PaneWebjobSweeper | undefined;
   #snapshot: RightPanelSnapshot;
   #open = false;
   #focus = false;
@@ -2548,6 +2556,14 @@ export class RightPanelController {
     glyphWidthOracle?: RightPanelGlyphWidthOracle;
     /** Colored emoji for the level pill and icons (default: `resolvePanelEmoji`). */
     emoji?: boolean;
+    /** QA-5 inc 8: the h2a root the pane sweeps. Absent means no sweep. */
+    webjobsRoot?: string | undefined;
+    /** A boot id or a reader of it; a reader is re-asked on every sweep tick. */
+    bootId?: string | (() => string | undefined) | undefined;
+    nowMs?: (() => number) | undefined;
+    sweepWebjobs?: PaneWebjobSweep | undefined;
+    refreshWebjobs?: PaneWebjobRefresher | undefined;
+    onWebjobSweep?: ((root: string) => void) | undefined;
   }) {
     this.#stdout = opts.stdout;
     this.#side = opts.side === "right" ? "right" : DEFAULT_PANEL_SIDE;
@@ -2582,8 +2598,28 @@ export class RightPanelController {
       trueColor: /^(?:truecolor|24bit)$/i.test(effectiveEnv.COLORTERM ?? "") ||
         /direct|truecolor/i.test(effectiveEnv.TERM ?? ""),
     };
+    const bootId = opts.bootId; /* a reader is re-asked on every tick */
+    this.#webjobSweep = {
+      root: opts.webjobsRoot ?? "",
+      options: {
+        nowMs: opts.nowMs ?? (() => Date.now()),
+        ...(bootId === undefined ? {} : { bootId: typeof bootId === "function" ? bootId : () => bootId }),
+        sweep: opts.sweepWebjobs,
+        refresh: opts.refreshWebjobs,
+        onSweep: opts.onWebjobSweep,
+      },
+    };
     this.#initDefaultNodeSelection();
+    this.start();
   }
+
+  /** Run the pane; the sweep ticks until `stop`/`close`/`dispose`. */
+  start(): void {
+    if (this.#webjobSweeper !== undefined || this.#webjobSweep.root === "") return;
+    this.#webjobSweeper = new PaneWebjobSweeper({ root: this.#webjobSweep.root, ...this.#webjobSweep.options });
+  }
+
+  stop(): void { this.#webjobSweeper?.dispose(); this.#webjobSweeper = undefined; }
 
   side(): PanelSide {
     return this.#side;
@@ -3835,14 +3871,21 @@ export class RightPanelController {
       this.#focus = true;
       this.#barSelectionActive = true;
       this.#onOpen?.();
+      this.start(); /* `close()` released the sweep: one toggle must not kill it. */
     } else {
-      this.#open = false;
-      this.#focus = false;
-      this.#barSelectionActive = false;
-      if (this.#overlay?.detach) this.setOverlay(undefined);
+      this.close();
     }
     this.paint();
     this.#onSelectionChange?.();
+  }
+
+  /** Collapse the pane and release its sweep. */
+  close(): void {
+    this.#open = false;
+    this.#focus = false;
+    this.#barSelectionActive = false;
+    this.stop();
+    if (this.#overlay?.detach) this.setOverlay(undefined);
   }
 
   onResize(): void {
@@ -3866,6 +3909,7 @@ export class RightPanelController {
   }
 
   dispose(): void {
+    this.stop();
     this.#overlay?.detach?.();
     this.#open = false;
     this.#focus = false;
