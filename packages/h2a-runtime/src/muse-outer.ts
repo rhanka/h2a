@@ -116,6 +116,13 @@ function overlaps(a: string, b: string): boolean {
   return contains(a, b) || contains(b, a);
 }
 
+const PROTECTED_ROOTS = ["/tmp", "/proc", "/dev", "/sys", "/run", "/etc", "/usr"];
+
+/** True when `dir` is, or is an ancestor of, a root the isolation mounts protected. */
+function coversAnyProtected(dir: string, extra: readonly string[] = []): boolean {
+  return [...PROTECTED_ROOTS, ...extra].some(root => contains(dir, root));
+}
+
 export function maskedDirectories(home: string, env: NodeJS.ProcessEnv): string[] {
   const config = isAbsolute(env.XDG_CONFIG_HOME ?? "") ? env.XDG_CONFIG_HOME! : join(home, ".config");
   const state = isAbsolute(env.XDG_STATE_HOME ?? "") ? env.XDG_STATE_HOME! : join(home, ".local/state");
@@ -160,19 +167,25 @@ export function ownInstallRoots(moduleFile: string = fileURLToPath(import.meta.u
  * Absolute Git directories to bind read-write inside the outer isolation:
  * the workspace `--git-dir` and `--git-common-dir` (a linked worktree keeps
  * both in the main checkout, outside the workspace read-write bind, under
- * the read-only root). Relative answers resolve from the workspace. A bind
- * over `/` or over HOME itself would reopen the whole filesystem or the
- * home directory writable, so it is refused.
+ * the read-only root). Relative answers resolve from the workspace. Only
+ * the Git output terminator is stripped, so significant spaces survive,
+ * and a directory that cannot be canonicalized is refused. A bind covering
+ * a protected root or the home directory would reopen masked or private
+ * state writable, so it is refused; a repository needs both results.
  */
 export function resolveGitBindDirs(
   workspace: string, home: string, gitDir: string | undefined, gitCommonDir: string | undefined,
 ): string[] {
+  if (gitDir === undefined || gitCommonDir === undefined) return [];
+  const stripTerminator = (raw: string) =>
+    raw.endsWith("\r\n") ? raw.slice(0, -2) : raw.endsWith("\n") ? raw.slice(0, -1) : raw;
+  const raws = [stripTerminator(gitDir), stripTerminator(gitCommonDir)];
+  if (raws.some(raw => raw === "")) return [];
   const absolute = (raw: string) => {
-    const candidate = resolve(workspace, raw.trim());
     try {
-      return realpathSync(candidate);
+      return realpathSync(resolve(workspace, raw));
     } catch {
-      return candidate;
+      throw new Error("Muse outer isolation refuses a Git bind that cannot be canonicalized");
     }
   };
   let homeDir: string;
@@ -182,27 +195,34 @@ export function resolveGitBindDirs(
     homeDir = resolve(home);
   }
   const dirs: string[] = [];
-  for (const raw of [gitDir, gitCommonDir]) {
-    if (raw === undefined || !raw.trim()) continue;
+  for (const raw of raws) {
     const dir = absolute(raw);
-    if (dir === resolve("/") || dir === homeDir) {
-      throw new Error("Muse outer isolation refuses a Git bind over / or the home directory");
+    if (contains(dir, homeDir) || coversAnyProtected(dir)) {
+      throw new Error("Muse outer isolation refuses a Git bind over a protected root or the home directory");
     }
     if (!dirs.includes(dir)) dirs.push(dir);
   }
   return dirs;
 }
 
-/** Real host Playwright cache (`~/.cache/ms-playwright`), when it exists. */
+/**
+ * Real host Playwright cache (`~/.cache/ms-playwright`), when it exists and
+ * canonicalizes to that authorized cache directory. A symlink to a file or
+ * to a directory outside the authorized cache is refused.
+ */
 export function playwrightBrowsersDir(home: string): string | undefined {
   const candidate = join(home, ".cache", "ms-playwright");
-  const stat = lstatSync(candidate, { throwIfNoEntry: false });
-  if (!stat?.isDirectory() && !stat?.isSymbolicLink()) return undefined;
+  if (!lstatSync(candidate, { throwIfNoEntry: false })) return undefined;
+  let target: string;
+  let homeDir: string;
   try {
-    return realpathSync(candidate);
+    target = realpathSync(candidate);
+    homeDir = realpathSync(home);
   } catch {
     return undefined;
   }
+  if (!lstatSync(target, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+  return target === join(homeDir, ".cache", "ms-playwright") ? target : undefined;
 }
 
 /**
@@ -219,8 +239,13 @@ export function museOuterMounts(options: {
   const { workspace, runDir, privateState, masks, scopedHome } = options;
   const playwrightBrowsers = options.playwrightBrowsers;
   const gitDirs = [...new Set(options.gitDirs ?? [])];
-  if (gitDirs.includes(resolve("/"))) {
-    throw new Error("Muse outer isolation refuses a Git bind over / or the home directory");
+  for (const dir of gitDirs) {
+    if (coversAnyProtected(dir, masks)) {
+      throw new Error("Muse outer isolation refuses a Git bind over a protected root or a mask mount");
+    }
+  }
+  if (playwrightBrowsers && coversAnyProtected(playwrightBrowsers, masks)) {
+    throw new Error("Muse outer isolation refuses a Playwright bind over a protected root or a mask mount");
   }
   const exposed = (mask: string) => options.installRoots.filter(root => root !== mask && contains(mask, root));
   const isolationBinds: Bind[] = [
@@ -255,7 +280,7 @@ export function museOuterMounts(options: {
     ...gitDirs.flatMap(dir => ["--bind", dir, dir]),
     ...(playwrightBrowsers ? ["--ro-bind", playwrightBrowsers, playwrightBrowsers] : []),
     ...(options.dockerSocket ? ["--ro-bind", "/run/docker.sock", "/run/docker.sock"] : [])];
-  const setEnv: Record<string, string> = playwrightBrowsers && !options.env?.PLAYWRIGHT_BROWSERS_PATH
+  const setEnv: Record<string, string> = playwrightBrowsers && options.env?.PLAYWRIGHT_BROWSERS_PATH === undefined
     ? { PLAYWRIGHT_BROWSERS_PATH: playwrightBrowsers }
     : {};
   return { isolationBinds, mounts, setEnv };
@@ -274,14 +299,22 @@ export function prepareMuseOuter(
       ["/tmp", "/proc", "/dev", "/sys", "/run", "/etc", "/usr"].some(path => overlaps(path, workspace))) {
     throw new Error("Muse outer isolation requires a dedicated Git worktree");
   }
+  const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  delete gitEnv.GIT_DIR;
+  delete gitEnv.GIT_COMMON_DIR;
+  delete gitEnv.GIT_WORK_TREE;
   const gitRevParse = (flag: string) => {
     const result = spawnSync("git", ["rev-parse", flag], {
       cwd: workspace, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      timeout: 5_000, env: gitEnv,
     });
     return result.status === 0 ? result.stdout : undefined;
   };
-  const gitDirs = resolveGitBindDirs(workspace, home, gitRevParse("--git-dir"), gitRevParse("--git-common-dir"));
+  const gitDirOutput = gitRevParse("--git-dir");
+  const gitCommonDirOutput = gitRevParse("--git-common-dir");
+  const gitDirs = gitDirOutput !== undefined && gitCommonDirOutput !== undefined
+    ? resolveGitBindDirs(workspace, home, gitDirOutput, gitCommonDirOutput)
+    : [];
   const playwrightBrowsers = playwrightBrowsersDir(isAbsolute(process.env.HOME ?? "") ? process.env.HOME! : home);
   const env = { ...process.env, ...launch, MUSE_NO_AUTO_UPDATE: "1" };
   const masks = maskedDirectories(home, env);
