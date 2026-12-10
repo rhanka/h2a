@@ -33,9 +33,11 @@ import {
   handleLoopStatus,
   handleLoopStop,
   handleRemoteKill,
+  handleRemoteKillAsync,
   handleRemoteOff,
   handleRemoteOffAsync,
   handleRemoteStatus,
+  handleRemoteStatusAsync,
   handleEscalate,
   handleInbox,
   handleSend,
@@ -302,6 +304,20 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   "h2a_central_handover",
   "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
+
+/**
+ * Await a remote verb and turn a rejection into its reason.
+ *
+ * A rejection is swallowed nowhere and reported everywhere: the caller gets a
+ * result it can read, and the reason is still in the message.
+ */
+async function revealRemoteVerb<T>(pending: Promise<T>): Promise<T | McpErrorResult> {
+  try {
+    return await pending;
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 /** A bounded typed error emitted for a guarded tool while identity is pending. */
 function identityPendingError(lastFailure?: unknown, attemptId?: string): McpTransportResult {
@@ -812,6 +828,20 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   function callTool(name: string, args: Record<string, unknown> | undefined, context?: McpCallContext): ReturnType<McpServer['callTool']> {
+    // RULING H2A-RA §2.3/§6: the three remote tools reach the LIVE runner over
+    // its control socket, so they are async AWAITED whatever the participant is.
+    // Dispatched here rather than inside `invoke` so both branches -- participant
+    // and none -- go through the same handler.
+    //
+    // Each one is wrapped so the transport ALWAYS receives a result: these are
+    // the verbs an operator runs when something has gone wrong, and a rejected
+    // promise would answer `status` with the transport's own error instead of
+    // the state of the workstation.
+    if (name === "h2a_remote_kill") return revealRemoteVerb(handleRemoteKillAsync(store.paths.root));
+    if (name === "h2a_remote_status") return revealRemoteVerb(handleRemoteStatusAsync(store.paths.root));
+    if (name === "h2a_remote_off") {
+      return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
+    }
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
     const invoke = typeof options.participant.callAsync === "function"
       ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn)
@@ -832,9 +862,6 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       }
       if (name === "h2a_session_close") {
         return withoutLockOwnership(() => handleSessionCloseAsync(sessions, args as never));
-      }
-      if (name === "h2a_remote_off") {
-        return handleRemoteOffAsync(store.paths.root, args as never);
       }
       if (name === "h2a_conductor_launch_check") {
         return handleConductorLaunchCheckAsync(store.paths.root, args as never);
