@@ -670,13 +670,6 @@ export {
 } from "./runtime/local-files/index.js";
 
 export {
-  captureCentralAttachment,
-  isEphemeralAutoOpen,
-  parseCentralAttachment,
-  type CentralMcpAttachment
-} from "./runtime/mcp-central-context.js";
-
-export {
   H2A_CLI_MCP_TOOL_DESCRIPTORS,
   H2A_RUN_API_VERSION,
   FOCUS_TEMPLATE_KINDS,

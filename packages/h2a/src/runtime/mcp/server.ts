@@ -159,12 +159,7 @@ export interface CreateMcpServerOptions {
    * (the historical explicit mode) and no gating.
    */
   identity?: McpIdentityController;
-  /**
-   * A1: this attachment registers LAZILY (`CentralMcpAttachment.lazy`). The boot
-   * `start()`/`notifications.start()` are skipped and the first tool call that
-   * needs identity or presence activates them before it runs; the read surface
-   * (Track reads, uiRender, identity-independent reads) never activates.
-   */
+  /** A1: register lazily (`CentralMcpAttachment.lazy`); see stdio.ts. */
   lazyAutoOpen?: boolean;
   /**
    * L2: the LIVE signing identity, read on each `h2a_send` so a signer that only
@@ -222,10 +217,6 @@ export interface McpCallContext {
 
 export interface McpServer {
   listTools(): McpToolDescriptor[];
-  /**
-   * A1: would this call need a LAZY bridge to register first? The transport
-   * asks before it lets the call wait on activation.
-   */
   needsActivation(name: string, args: Record<string, unknown> | undefined): boolean;
   callTool(
     name: string,
@@ -452,22 +443,17 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     return options.identity ? options.identity.status() : { state: "identity_disabled" };
   }
 
-  /**
-   * A1: does THIS call need the lazy bridge to register first? A read-only
-   * resource never does — that is what keeps an ephemeral run lock-free. Every
-   * other KNOWN tool may open presence or attribute a session, so it activates
-   * before running instead of being refused for an identity it never got to
-   * request.
-   */
   function needsActivation(name: string, args: Record<string, unknown> | undefined): boolean {
     if (TRACK_READ_TOOL_NAMES.has(name) || IDENTITY_INDEPENDENT_TOOLS.has(name)) return false;
     if (name === "h2a_inbox" && args?.action === "read") return false;
     return KNOWN_TOOL_NAMES.has(name) || !name.startsWith("h2a_");
   }
 
-  /** A1: register on demand — exactly one attempt, joined by concurrent calls. */
   function activateLazily(): Promise<unknown> | undefined {
-    return options.lazyAutoOpen && options.identity ? options.identity.ensureReady() : undefined;
+    if (!options.lazyAutoOpen || !options.identity) return undefined;
+    const status = options.identity.status();
+    return status.state === "identity_pending" || (status.state === "identity_disabled" && !("reason" in status && status.reason === "identity_worker_off"))
+      ? options.identity.ensureReady() : undefined;
   }
 
   /**
@@ -623,11 +609,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     args: Record<string, unknown> | undefined,
     context?: McpCallContext
   ): ReturnType<McpServer["callTool"]> {
-    // A1: a lazy bridge registers in-band on the first call that needs it, then
-    // runs exactly as an eagerly-registered one would.
     if (needsActivation(name, args)) {
       const activation = activateLazily();
-      if (activation) return activation.then(() => callToolUnfenced(name, args, _context));
+      if (activation) return activation.then(() => {
+        const state = options.identity!.status().state;
+        return state === "identity_ready" || state === "identity_failed" ? callToolUnfenced(name, args, context) : guardIdentity(name, args) ?? identityPendingError();
+      });
     }
     // Status/discovery are often the only calls an unbound client makes.
     // They must drive the same bounded recovery as signed calls. The
@@ -849,11 +836,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
 
   function callTool(name: string, args: Record<string, unknown> | undefined, context?: McpCallContext): ReturnType<McpServer['callTool']> {
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
-    // A1: register lazily BEFORE taking the participant fence — an unregistered
-    // attachment holds no fence to enter, and the activated one is a plain call.
     if (needsActivation(name, args)) {
       const activation = activateLazily();
-      if (activation) return activation.then(() => callTool(name, args, context));
+      if (activation) return activation.then(() => {
+        const state = options.identity!.status().state;
+        return state === "identity_ready" || state === "identity_failed" ? callTool(name, args, context) : guardIdentity(name, args) ?? identityPendingError();
+      });
     }
     const invoke = typeof options.participant.callAsync === "function"
       ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn)

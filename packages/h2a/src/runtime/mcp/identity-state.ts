@@ -196,13 +196,7 @@ export function identityBlockerGone(root: string, status: McpIdentityStatus, obs
 export interface McpIdentityController {
   status(): McpIdentityStatus;
   start(): void;
-  /**
-   * A1: on-demand boot for a LAZY bridge — start the (still inert) controller
-   * and resolve once the first attempt settled in `identity_ready` or
-   * `identity_failed`. Resolves immediately when identity is already ready, or
-   * when the transport was cancelled. A pending attempt is joined, never
-   * duplicated, so concurrent tool calls activate exactly once.
-   */
+  /** A1: start on demand; concurrent calls join the one pending attempt. */
   ensureReady(): Promise<McpIdentityStatus>;
   /**
    * On-demand bounded retry from a TRANSIENT identity_failed. Returns true iff it kicked
@@ -673,16 +667,9 @@ export function createIdentityController<P = unknown>(
   let preparation = new AbortController();
   // Monotonic timestamp of the last transient failure, for the retry min-interval gate.
   let failedAtNs = 0n;
-  // A1: `ensureReady()` waiters — settled by the FIRST outcome (ready, failed or
-  // cancelled); a later retry never re-resolves them (a bounded retry answers a
-  // refusal, it does not hold a queued tool call open).
   let settleWaiters: ((status: McpIdentityStatus) => void) | undefined;
   let settled = false;
-  const settle = (): void => {
-    settled = true;
-    settleWaiters?.(state);
-    settleWaiters = undefined;
-  };
+  const settle = (): void => { settled = true; settleWaiters?.(state); settleWaiters = undefined; };
   let readyWaiters: Promise<McpIdentityStatus> | undefined;
   const gate = options.workerGate ?? createIdentityWorkerGate();
   // Fallback gate-slot ownership for legacy test doubles that do not implement
@@ -1027,7 +1014,7 @@ export function createIdentityController<P = unknown>(
       beginAttempt();
     },
     ensureReady(): Promise<McpIdentityStatus> {
-      if (settled) return Promise.resolve(this.status());
+      if (settled || workerOff) return Promise.resolve(this.status());
       readyWaiters ??= new Promise(resolve => { settleWaiters = resolve; });
       this.start();
       return readyWaiters;

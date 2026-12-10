@@ -111,12 +111,14 @@ test("A1/1: a non-interactive agy bridge doing initialize + tools/list + a read-
   let server, channel;
   try {
     server = await startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: await endpoint() } });
-    channel = connect(f, server.endpoint, {});
+    // The fixture bridge is in-process, so no print-mode ancestor or batch
+    // cgroup signals "ephemeral" here: opt in explicitly, as a print run does.
+    channel = connect(f, server.endpoint, { H2A_MCP_LAZY: "1" });
     await underWriterLock(f, async () => {
       assert.ok((await channel.call("initialize", initialize)).result, "initialize answers locally");
       const list = await channel.call("tools/list");
       assert.ok(list.result.tools.some(tool => tool.name === "track_status"), "the embedded catalogue answers tools/list");
-      const status = await channel.call("tools/call", { name: "track_status", arguments: {} });
+      const status = await channel.call("tools/call", { name: "track_status", arguments: { level: "lot", baselineCommit: "HEAD" } });
       assert.equal(status.error, undefined, JSON.stringify(status.error));
       assert.match(JSON.stringify(status.result), /lazy only/);
     });
@@ -136,16 +138,20 @@ test("A1/2: the first identity-requiring call registers exactly once, then reuse
   try {
     server = await startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: await endpoint() },
       runExecutor: request => ({ workspace: request.workspace }) });
-    channel = connect(f, server.endpoint, {});
+    channel = connect(f, server.endpoint, { H2A_MCP_LAZY: "1" });
     assert.ok((await channel.call("initialize", initialize)).result);
     assert.deepEqual(presenceFiles(f.root), [], "still unregistered after initialize");
-    const first = await channel.call("tools/call", { name: "h2a_conductor", arguments: {} }, 30_000);
+    // `h2a_send` signs and attributes a session, so it is exactly the kind of
+    // call a lazy bridge must register for before it runs. (`h2a_conductor`
+    // cannot probe this: the server classifies it identity-independent.)
+    // Its own refusal (no live recipient) is expected and irrelevant here.
+    const first = await channel.call("tools/call", { name: "h2a_send", arguments: { to: "nobody", message: "hi" } }, 40_000);
     assert.equal(first.error, undefined, JSON.stringify(first.error));
     const opened = presenceFiles(f.root);
     assert.equal(opened.length, 1, "the first identity-requiring call opens exactly one presence session");
     const status = JSON.parse((await channel.call("tools/call", { name: "h2a_identity_status", arguments: {} })).result.content[0].text);
     assert.equal(status.state, "identity_ready");
-    const second = await channel.call("tools/call", { name: "h2a_conductor", arguments: {} }, 30_000);
+    const second = await channel.call("tools/call", { name: "h2a_send", arguments: { to: "nobody", message: "again" } }, 40_000);
     assert.equal(second.error, undefined);
     assert.deepEqual(presenceFiles(f.root), opened, "a second call reuses the registration");
   } finally {
@@ -179,7 +185,7 @@ test("A1/4: a lazy bridge that exits without any call leaves no presence behind"
   let server, channel;
   try {
     server = await startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: await endpoint() } });
-    channel = connect(f, server.endpoint, {});
+    channel = connect(f, server.endpoint, { H2A_MCP_LAZY: "1" });
     assert.ok((await channel.call("initialize", initialize)).result);
     assert.ok((await channel.call("tools/list")).result);
     await channel.close();

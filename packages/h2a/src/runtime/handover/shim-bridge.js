@@ -117,10 +117,6 @@ export async function bridgeCentralMcpStdio(options) {
   const controller = new AbortController(), work = new Set();
   let current, pendingOwner, connecting, initialized, answered = false, stopped = false, writer = Promise.resolve(), queued = 0;
   let viewOrigin = { generation: null, buildId: buildInfo.buildId, profileId: `linux-${process.arch}-node${process.versions.node.split('.')[0]}` };
-  // A1: an ephemeral (print/headless) host run starts LAZY — initialize and
-  // tools/list answer from the local catalogue with zero central traffic, and
-  // the first dispatch is what attaches. Memory registry tools must be admitted
-  // before they are advertised, so they stay eager.
   const lazy = Boolean(options.attachment?.lazy) && !options.registryTools;
   let transportState = lazy ? 'LAZY' : 'CONNECTING', buffer = '', discarding = false, eventOwner;
   let leasing = false, nextRecovery = 0, failures = 0, recoveryStarted, healthySince, unavailableReason = 'central_unavailable';
@@ -564,7 +560,6 @@ export async function bridgeCentralMcpStdio(options) {
   const available = async () => {
     if (connecting) return connecting;
     if (current && transportState === 'READY') return current;
-    // LAZY is not a degraded transport: demand (not supervision) opens it.
     if (transportState !== 'LAZY' && Date.now() < nextRecovery) throw new Error(unavailableReason);
     return connect();
   };
@@ -581,10 +576,35 @@ export async function bridgeCentralMcpStdio(options) {
     if (entry.terminalState !== null || stopped) return;
     return dispatch(message, entry);
   };
+  // A1: answer Track reads locally (pure `.track` projections); dynamic load.
+  let trackReadModule, trackReadNames;
+  const localRead = (message, entry) => {
+    if (message.method !== 'tools/call' || !lazy || transportState !== 'LAZY') return false;
+    const name = message.params?.name, args = message.params?.arguments ?? {};
+    if (name === 'h2a_identity_status') {
+      const refused = { content: [{ type: 'text', text: JSON.stringify({ state: 'identity_disabled', lazy: true, root: options.attachment.root, workspaceRoot: options.workspaceRoot ?? process.cwd(), reason: 'a lazy bridge registers on its first identity-requiring call' }) }] };
+      if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: refused });
+      return true;
+    }
+    if (typeof name !== 'string' || !name.startsWith('track_') || (trackReadNames && !trackReadNames.has(name))) return false;
+    trackReadModule ??= import('@sentropic/track/mcp');
+    void trackReadModule.then(({ TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool }) => {
+      trackReadNames ??= new Set(TRACK_READ_TOOL_DESCRIPTORS.map(tool => tool.name));
+      if (!trackReadNames.has(name)) { track(dispatch(message, entry)); return; }
+      try {
+        const result = callTrackReadTool({ cwd: options.workspaceRoot ?? process.cwd() }, name, args);
+        if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: { content: [{ type: 'text', text: result.text }, ...(result.hint !== undefined ? [{ type: 'text', text: result.hint }] : [])] } });
+      } catch (failure) {
+        if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: { content: [{ type: 'text', text: failure instanceof Error ? failure.message : String(failure) }], isError: true } });
+      }
+    }, () => { trackReadNames ??= new Set(); track(dispatch(message, entry)); });
+    return true;
+  };
   const dispatch = async (message, entry) => {
+    if (localRead(message, entry)) return;
     try {
       const owner = await Promise.race([available(), new Promise((_, reject) => {
-        const timer = setTimeout(() => reject(new Error(Date.now() >= entry.originalDeadline ? 'deadline_exceeded' : 'central_unavailable')), Math.min(2000, Math.max(0, entry.originalDeadline - Date.now())));
+        const timer = setTimeout(() => reject(new Error(Date.now() >= entry.originalDeadline ? 'deadline_exceeded' : 'central_unavailable')), Math.min(transportState === 'LAZY' ? 10_000 : 2000, Math.max(0, entry.originalDeadline - Date.now())));
         timer.unref(); entry.waitTimer = timer;
         const cancelled = () => reject(new Error('cancelled'));
         entry.controller.signal.addEventListener('abort', cancelled, { once: true });
@@ -667,7 +687,6 @@ export async function bridgeCentralMcpStdio(options) {
       if (!options.registryTools) {
         answered = true;
         reply();
-        // A1: a LAZY bridge attaches on first dispatch, not at initialize.
         if (!lazy) track(connect().catch(() => {}));
         return;
       }

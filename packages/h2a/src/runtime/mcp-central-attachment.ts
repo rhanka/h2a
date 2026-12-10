@@ -147,8 +147,6 @@ export function openCentralAttachment(
     sharedStore: store,
     ...(participant ? { participant } : {}),
     centralAttachment: true,
-    // A1: an ephemeral (print/headless) host run holds no session anyone can
-    // address, so it opens one only when a tool call actually needs it.
     ...(context.lazy ? { lazyAutoOpen: true } : {}),
     // The agent's own process identity (pid + start-time, conv-guard epoch),
     // captured in the shim: this serve loop runs in the CENTRAL process, so a
