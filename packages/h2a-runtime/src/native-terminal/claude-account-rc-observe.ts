@@ -285,3 +285,56 @@ export function observeRemoteControlScreen(_screen: string): RemoteControlScreen
     provenance: "screen-text-only",
   };
 }
+
+// --- Lot 9: canonical Remote Control name resolution (RULING R9/R10). ---
+
+/** The three reads of the one session name. `metadataName` is the existing
+ * h2a session metadata name, the authoritative source; `paneName` and
+ * `walletName` are its pane and wallet projections. There is deliberately
+ * no caller/replacement field and no RC-specific field: a launch pin is
+ * spawn-time intent and a screen title is unverified (Lot 0/7), so neither
+ * is an input here and neither can supply or veto the canonical name. */
+export type CanonicalRcNameInput = Readonly<{
+  metadataName?: string | null;
+  paneName?: string | null;
+  walletName?: string | null;
+}>;
+
+export type CanonicalRcNameResolution =
+  | Readonly<{ ok: true; canonicalName: string; source: "session-metadata" }>
+  | Readonly<{ ok: false; reason: "name_conflict" | "missing-canonical-name" | "unrepresentable-name" }>;
+
+/** Same representability rule the existing `--remote-control <name>` argv
+ * enforces (1-128 chars, no leading '-'): a name passing it also survives
+ * losslessly as the single argument of `/remote-control <name>`. */
+const CANONICAL_RC_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+
+/** Resolve the canonical name before any reconnect (Lot 10 supplies it).
+ * Fail closed, in this order:
+ * - no authoritative metadata name: `missing-canonical-name` (agreeing
+ *   projections are only projections, never a source);
+ * - a metadata name that is not a representable RC name:
+ *   `unrepresentable-name` — rejected as-is, never trimmed, truncated or
+ *   sanitized into a different name (R10 losslessness);
+ * - any present projection that differs from the metadata name, by any
+ *   amount: `name_conflict` (R8 reason) — conflicting metadata is not
+ *   settled by majority or by metadata priority, it must be resolved
+ *   upstream first. An absent projection simply was not read, so it is
+ *   not a conflict. Extra runtime fields are ignored: no caller-supplied
+ *   replacement name exists in this contract. */
+export function resolveCanonicalRcName(input: CanonicalRcNameInput): CanonicalRcNameResolution {
+  const metadata = input?.metadataName;
+  if (metadata === undefined || metadata === null) {
+    return { ok: false, reason: "missing-canonical-name" };
+  }
+  if (typeof metadata !== "string" || !CANONICAL_RC_NAME_RE.test(metadata)) {
+    return { ok: false, reason: "unrepresentable-name" };
+  }
+  for (const projection of [input.paneName, input.walletName]) {
+    if (projection === undefined || projection === null) continue;
+    if (typeof projection !== "string" || projection !== metadata) {
+      return { ok: false, reason: "name_conflict" };
+    }
+  }
+  return { ok: true, canonicalName: metadata, source: "session-metadata" };
+}
