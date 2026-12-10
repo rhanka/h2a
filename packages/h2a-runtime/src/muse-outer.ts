@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync,
-  realpathSync, rmSync,
+  realpathSync, rmSync, writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,6 +226,14 @@ export function museOuterMounts(options: {
   for (const target of options.systemBusPaths ?? []) {
     isolationBinds.push({ source: "/dev/null", target, mode: "ro" });
   }
+  const systemBusMaskFile = options.systemBusPaths?.length ? join(privateState, "system-bus-mask") : undefined;
+  if (systemBusMaskFile) {
+    mkdirSync(privateState, { recursive: true });
+    writeFileSync(systemBusMaskFile, "");
+    for (const target of options.systemBusPaths!) {
+      isolationBinds.push({ source: systemBusMaskFile, target, mode: "ro" });
+    }
+  }
   const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--remount-ro", "/tmp",
     "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
     "--bind", privateState, privateState,
@@ -235,13 +243,14 @@ export function museOuterMounts(options: {
       ...exposed(path).flatMap(root => ["--ro-bind", root, root]),
       "--remount-ro", path,
     ]),
-    // bwrap mounts a plain bind of a device with MS_NODEV, so opening the
-    // masked path fails EACCES instead of reading as /dev/null. Stack a
-    // read-only dev-bind on top: reads return end-of-file, and connecting to
-    // the path still fails because a character device is not a socket.
     ...isolationBinds.filter(bind => bind.source === "/dev/null")
-      .flatMap(bind => ["--ro-bind", bind.source!, bind.target,
-        "--dev-bind", bind.source!, bind.target, "--remount-ro", bind.target])];
+      .flatMap(bind => ["--ro-bind", bind.source!, bind.target]),
+    // Cover each system-bus mask with the empty regular file above: opening
+    // the bound /dev/null device fails EACCES in nested jails, while a tool
+    // probing the masked path should read empty. Connect still fails because
+    // the visible file is not a socket.
+    ...(systemBusMaskFile ? (options.systemBusPaths ?? []).flatMap(target =>
+      ["--ro-bind", systemBusMaskFile, target]) : [])];
   return { isolationBinds, mounts };
 }
 
