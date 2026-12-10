@@ -6,7 +6,8 @@
  * A role id names an owner-configured policy object and confers nothing by
  * itself: powers are generic capabilities, so no definition can express
  * name-based authority, and no session name appears on an authority path here.
- * Lease bounds are structural; the policy floor and ceiling belong to issuance.
+ * Lease bounds are structural, including the one-minute floor; the ceiling
+ * belongs to issuance.
  */
 
 /** Approval powers a role definition may carry. */
@@ -83,12 +84,16 @@ export type TrustRoleSchemaResult<T> =
 const ID = /^[a-z0-9]+(?:[-:._][a-z0-9]+)*$/;
 const DEFINITION_KEYS = ["id", "revision", "powers", "lease", "approvalLifetime"];
 const LEASE_KEYS = ["defaultSeconds", "minSeconds", "maxSeconds", "revocable"];
+const MIN_LEASE_SECONDS = 60;
 
 function bag(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
+function own(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
 function readKeys(record: Record<string, unknown>, allowed: readonly string[], issues: TrustRoleSchemaIssue[]): void {
-  if (Object.keys(record).some((key) => !allowed.includes(key))) issues.push("unknown-field");
+  if (Reflect.ownKeys(record).some((key) => typeof key !== "string" || !allowed.includes(key))) issues.push("unknown-field");
 }
 function boundedId(value: unknown): string | null {
   return typeof value === "string" && value.length <= 128 && ID.test(value) ? value : null;
@@ -102,7 +107,8 @@ function readPowers(value: unknown, issues: TrustRoleSchemaIssue[]): TrustPower[
   if (listed === null) issues.push("powers-not-list");
   else if (listed.length === 0) issues.push("powers-empty");
   const accepted: TrustPower[] = [];
-  for (const power of listed ?? []) {
+  for (let index = 0; index < (listed?.length ?? 0); index += 1) {
+    const power = listed !== null && Object.prototype.hasOwnProperty.call(listed, String(index)) ? listed[index] : undefined;
     if (typeof power !== "string") issues.push("power-not-string");
     else if (!isTrustPower(power)) issues.push("power-unknown");
     else if (accepted.includes(power)) issues.push("power-duplicated");
@@ -118,15 +124,16 @@ function readLease(value: unknown, issues: TrustRoleSchemaIssue[]): TrustRoleLea
     return null;
   }
   readKeys(record, LEASE_KEYS, issues);
-  const min = positiveInteger(record["minSeconds"]);
-  const byDefault = positiveInteger(record["defaultSeconds"]);
-  const max = positiveInteger(record["maxSeconds"]);
+  const min = positiveInteger(own(record, "minSeconds"));
+  const byDefault = positiveInteger(own(record, "defaultSeconds"));
+  const max = positiveInteger(own(record, "maxSeconds"));
   if (min === null || byDefault === null || max === null) {
     issues.push("lease-invalid");
     return null;
   }
+  if (min < MIN_LEASE_SECONDS) issues.push("lease-invalid");
   if (min > byDefault || byDefault > max) issues.push("lease-bounds-unordered");
-  if (record["revocable"] !== true) issues.push("lease-not-revocable");
+  if (own(record, "revocable") !== true) issues.push("lease-not-revocable");
   return { defaultSeconds: byDefault, minSeconds: min, maxSeconds: max, revocable: true };
 }
 
@@ -135,13 +142,13 @@ export function validateTrustRoleDefinition(input: unknown): TrustRoleSchemaResu
   if (record === null) return { ok: false, issues: ["not-an-object"] };
   const issues: TrustRoleSchemaIssue[] = [];
   readKeys(record, DEFINITION_KEYS, issues);
-  const id = boundedId(record["id"]);
+  const id = boundedId(own(record, "id"));
   if (id === null) issues.push("role-id-invalid");
-  const revision = positiveInteger(record["revision"]);
+  const revision = positiveInteger(own(record, "revision"));
   if (revision === null) issues.push("role-revision-invalid");
-  const powers = readPowers(record["powers"], issues);
-  const lease = readLease(record["lease"], issues);
-  if (record["approvalLifetime"] !== "durable") issues.push("approval-lifetime-invalid");
+  const powers = readPowers(own(record, "powers"), issues);
+  const lease = readLease(own(record, "lease"), issues);
+  if (own(record, "approvalLifetime") !== "durable") issues.push("approval-lifetime-invalid");
   if (issues.length > 0) return { ok: false, issues };
   return { ok: true, value: { id: id!, revision: revision!, powers, lease: lease!, approvalLifetime: "durable" } };
 }
