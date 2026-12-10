@@ -95,18 +95,32 @@ test('the request heading is one configurable label, « Ta demande » by default
   const file = new URL('decision-labels.html', output);
   try {
     const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
     const requestHeading = async (html) => {
       writeFileSync(file, html);
       await page.goto(file.href);
       return page.locator('main h2').first().innerText();
     };
-    assert.equal(await requestHeading(buildFocusDossier(doc)), 'Ta demande');
-    assert.equal(
-      await requestHeading(buildFocusDossier(doc, { labels: { requestHeading: 'Ta commande' } })),
-      'Ta commande'
-    );
-    assert.equal(await page.locator('h2', { hasText: 'Votre demande' }).count(), 0);
-    assert.equal(await page.getByRole('heading', { level: 2, name: 'Ta commande' }).count(), 1);
+    const withNullLabels = (html) => {
+      const match = html.match(/data-focus-document>([\s\S]*?)<\/script>/);
+      const payload = JSON.parse(match[1]);
+      payload.labels = null;
+      return html.slice(0, match.index)
+        + `data-focus-document>${JSON.stringify(payload).replace(/</g, '\\u003c')}</script>`
+        + html.slice(match.index + match[0].length);
+    };
+    for (const renderer of ['svelte', 'vue']) {
+      assert.equal(await requestHeading(buildFocusDossier(doc, { renderer })), 'Ta demande');
+      assert.equal(
+        await requestHeading(buildFocusDossier(doc, { renderer, labels: { requestHeading: 'Ta commande' } })),
+        'Ta commande'
+      );
+      assert.equal(await page.locator('h2', { hasText: 'Votre demande' }).count(), 0);
+      assert.equal(await page.getByRole('heading', { level: 2, name: 'Ta commande' }).count(), 1);
+      assert.equal(await requestHeading(withNullLabels(buildFocusDossier(doc, { renderer }))), 'Ta demande');
+      assert.deepEqual(errors, []);
+    }
   } finally { await browser.close(); }
 });
 

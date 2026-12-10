@@ -23,6 +23,8 @@ import type {
 import type { ProseLengthOptions } from "../validation/index.js";
 
 export interface TerminalRenderOptions {
+  /** Optional labels replacing the renderer's owner-request heading default. */
+  readonly labels?: import("./presentation.js").FocusDossierLabels;
   readonly proseLimits?: ProseLengthOptions;
   /** Which side of the seal the document is read from; defaults to `authoring`. */
   readonly mode?: import("../validation/index.js").ValidationMode;
@@ -144,7 +146,7 @@ export const renderTerminal = (
     rule(width),
   ];
 
-  blocks.push(`Owner request: “${r.ownerRequestQuote}”`);
+  blocks.push(`${opts.labels?.requestHeading ?? "Owner request"}: “${r.ownerRequestQuote}”`);
   blocks.push(`Stakes: ${r.stakes}\nReading budget: ${r.readingBudgetMinutes} min (${r.stakesLevel} stakes)`);
   if (r.glossary?.length) blocks.push("Glossary:\n" + r.glossary.map((entry) => `  ${entry.term}: ${entry.definition}`).join("\n"));
 

@@ -96,7 +96,7 @@ export const renderHtml = (doc, hooks = { renderMarkdown: renderProse, sanitizeH
     const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
     doc = preparePresentation(doc, options.proseLimits, { mode: options.mode });
     const r = doc.readability;
-    const readability = `<section class="focus-readability"><h2>Owner request</h2><blockquote>${escapeHtml(r.ownerRequestQuote)}</blockquote>` +
+    const readability = `<section class="focus-readability"><h2>${escapeHtml(options.labels?.requestHeading ?? "Owner request")}</h2><blockquote>${escapeHtml(r.ownerRequestQuote)}</blockquote>` +
         `<h2>Stakes</h2>${renderProse(r.stakes)}<p>Reading budget: ${r.readingBudgetMinutes} min (${escapeHtml(r.stakesLevel)} stakes)</p>` +
         (r.glossary?.length ?
             `<style>@media print { .focus-glossary { color: #000; background: #fff; } .focus-glossary::details-content { display: block; content-visibility: visible; } }</style>` +

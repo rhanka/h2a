@@ -60,6 +60,7 @@ export type {
  */
 export type { ValidationMode, ValidationModeOptions } from "./validation/index.js";
 
+export type { FocusDossierLabels } from "./render/presentation.js";
 export { renderTerminal } from "./render/terminal.js";
 export type { TerminalRenderOptions } from "./render/terminal.js";
 export { renderMd } from "./render/md.js";

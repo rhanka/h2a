@@ -14,7 +14,7 @@
   let dark = $state(matchMedia('(prefers-color-scheme: dark)').matches);
   const selections = new SvelteMap();
   let report = $derived(dossier.kind === 'report');
-  let requestHeading = $derived(labels.requestHeading ?? 'Ta demande');
+  let requestHeading = $derived(labels?.requestHeading ?? 'Ta demande');
   const comments = new SvelteMap();
   let response = $derived(responseLine(questions, optionSets, selections, comments));
   let responseText = $state(null), copyStatus = $state('');
