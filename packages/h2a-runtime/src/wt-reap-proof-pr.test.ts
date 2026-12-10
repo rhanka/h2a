@@ -123,7 +123,7 @@ describe("proveIntegrationPrBound (PR binding over the 2a proof)", () => {
 
     // Resolution itself is part of the binding: a reference the repository
     // cannot resolve to a commit binds nothing, in every recorded form.
-    for (const ref of ["refs/pull/999/head", "#999", "999", "no-such-ref-anywhere", "-leading-dash"]) {
+    for (const ref of ["refs/pull/999/head", "#999", "999", "no-such-ref-anywhere", "-leading-dash", "bad\0ref"]) {
       expect(resolvePrReference(repo, ref)).toBeUndefined();
       expect(proveIntegrationPrBound(repo, lane, base, { prReference: ref })).toEqual({
         verdict: "manual_review_required",
