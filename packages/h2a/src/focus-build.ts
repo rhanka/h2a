@@ -61,9 +61,35 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
 const jsonForHtml = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
+/** Longest label the renderer accepts: a heading read aloud, not a paragraph. */
+const FOCUS_LABEL_MAX_CHARS = 120;
+
+/** Host-owned dossier labels, replacing the renderer's French defaults. */
+export interface FocusDossierLabels {
+  /**
+   * Heading of the owner-request block, in French by default. The same text is the visible
+   * heading and what assistive technology reads, so no CSS override is needed to rename it.
+   */
+  readonly requestHeading?: string;
+}
+
+/** Keep a supplied label bounded and non-empty; the heading is spoken, not decorated. */
+function normalizeFocusLabels(labels: FocusDossierLabels): FocusDossierLabels {
+  if (typeof labels !== 'object' || labels === null) throw new Error('Invalid Focus dossier labels');
+  const heading = labels.requestHeading?.trim();
+  if (heading === undefined) return {};
+  if (heading.length === 0) throw new Error('Focus dossier label requestHeading must be a non-empty string');
+  if (heading.length > FOCUS_LABEL_MAX_CHARS) {
+    throw new Error(`Focus dossier label requestHeading exceeds ${FOCUS_LABEL_MAX_CHARS} characters`);
+  }
+  return { requestHeading: heading };
+}
+
 export interface FocusBuildOptions {
   /** Host settings for the main text and explanatory annexes. */
   readonly proseLimits?: ProseLengthOptions;
+  /** Optional labels replacing the renderer's French defaults. */
+  readonly labels?: FocusDossierLabels;
   /** Host-owned opt-in. Dossier fields cannot select executable code. */
   readonly renderer?: 'svelte' | 'vue';
   /** Report is a read-only presentation of the same validated dossier. */
@@ -171,6 +197,7 @@ export function buildFocusReleaseBundle(
   if (!['document', 'artifact'].includes(target)) throw new Error('Unknown Focus build target');
   const themeId = options.themeId !== undefined ? validateThemeId(options.themeId) : undefined;
   const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
+  const labels = options.labels !== undefined ? normalizeFocusLabels(options.labels) : undefined;
 
   let inputDocument: FocusDocument;
   let canonicalDocumentDigest: string;
@@ -272,6 +299,7 @@ export function buildFocusReleaseBundle(
     };
     const payload = `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagrams, build, target,
         ...(options.proseLimits ? { proseLimits: options.proseLimits } : {}),
+        ...(labels !== undefined ? { labels } : {}),
         ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`;
     let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
       .replace('<!--FOCUS_PAYLOAD-->', () => payload);
