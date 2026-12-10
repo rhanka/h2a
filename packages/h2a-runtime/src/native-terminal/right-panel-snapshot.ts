@@ -3269,11 +3269,13 @@ export function localClaudeChildren(
   };
   const rows = fold.shown.map((child) => row(child, false));
   if (fold.latestClosedAt === undefined) return rows;
-  // One counter stands for every closed child: only the young ones stay listed behind it.
+  // One counter stands for every closed child: only the young ones stay listed behind it,
+  // and a counter with nothing behind it is a plain line, not a fold.
+  const hasFoldedRows = fold.folded.length > 0;
   return [...rows, {
     id: `claude-subagent-fold:${evidence[0]?.target.parentConversationId}`,
-    label: foldCounterLabel(fold.closed, fold.latestClosedAt, nowMs),
-    tool: "claude", state: "done", origin: "claude-subagent", fold: true,
+    label: hasFoldedRows ? foldCounterLabel(fold.closed, fold.latestClosedAt, nowMs) : `${fold.closed} closed`,
+    tool: "claude", state: "done", origin: "claude-subagent", fold: hasFoldedRows,
   }, ...fold.folded.map((child) => row(child, true))];
 }
 

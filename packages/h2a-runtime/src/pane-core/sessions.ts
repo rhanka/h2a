@@ -20,15 +20,20 @@ export type SubagentEvidence = Readonly<{
 export type PaneLifecycle = Readonly<{ lifecycle: "live" } | { lifecycle: "closed"; closedAt: number }>;
 
 export function subagentLifecycle(evidence: SubagentEvidence, nowMs: number): PaneLifecycle {
-  return evidence.resultSeen === true || nowMs - evidence.lastProgressAt >= SUBAGENT_IDLE_CLOSE_MS
-    ? { lifecycle: "closed", closedAt: evidence.lastProgressAt }
+  if (evidence.resultSeen === true) return { lifecycle: "closed", closedAt: evidence.lastProgressAt };
+  return nowMs - evidence.lastProgressAt >= SUBAGENT_IDLE_CLOSE_MS
+    ? { lifecycle: "closed", closedAt: evidence.lastProgressAt + SUBAGENT_IDLE_CLOSE_MS }
     : { lifecycle: "live" };
 }
 
-/** Live rows first, then by recency; the cap never drops a live row for an older closed one. */
+/** Live rows first, then by recency — closure time for closed rows; the cap never drops a live row for an older closed one. */
 export function orderChildren<T extends SubagentEvidence>(rows: readonly T[], nowMs: number, cap = PANE_CHILD_CAP): T[] {
   const live = (row: T): number => (subagentLifecycle(row, nowMs).lifecycle === "live" ? 1 : 0);
-  return [...rows].sort((a, b) => live(b) - live(a) || b.lastProgressAt - a.lastProgressAt).slice(0, cap);
+  const recency = (row: T): number => {
+    const lifecycle = subagentLifecycle(row, nowMs);
+    return lifecycle.lifecycle === "closed" ? lifecycle.closedAt : row.lastProgressAt;
+  };
+  return [...rows].sort((a, b) => live(b) - live(a) || recency(b) - recency(a)).slice(0, cap);
 }
 
 /** From this age on the counter states its latest closure in days. */
@@ -54,27 +59,32 @@ export type ChildFold<T> = Readonly<{
  * purged from the projection altogether — a parent never grows rows for hours.
  */
 export function foldAndAge<T extends SubagentEvidence>(rows: readonly T[], nowMs: number, cap = PANE_CHILD_CAP): ChildFold<T> {
+  const closedAtOf = (row: T): number | undefined => {
+    const lifecycle = subagentLifecycle(row, nowMs);
+    return lifecycle.lifecycle === "closed" ? lifecycle.closedAt : undefined;
+  };
   /** Closed age in ms, `undefined` while live: a live row is never hidden, purged, nor counted closed. */
   const closedAge = (row: T): number | undefined => {
-    const lifecycle = subagentLifecycle(row, nowMs);
-    return lifecycle.lifecycle === "closed" ? nowMs - lifecycle.closedAt : undefined;
+    const closedAt = closedAtOf(row);
+    return closedAt === undefined ? undefined : nowMs - closedAt;
   };
   const projected = rows.filter((row) => {
     const age = closedAge(row);
     return age === undefined || age < SUBAGENT_PURGE_AFTER_MS;
   });
   const sorted = orderChildren(projected, nowMs, projected.length);
-  const kept = sorted.slice(0, cap);
+  const liveRows = sorted.filter((row) => closedAge(row) === undefined);
+  const kept = sorted.slice(0, Math.max(cap, liveRows.length));
   const listed = kept.filter((row) => {
     const age = closedAge(row);
     return age !== undefined && age < SUBAGENT_HIDE_AFTER_MS;
   });
-  const closedRows = sorted.filter((row) => closedAge(row) !== undefined);
+  const closedRows = sorted.filter((row) => closedAtOf(row) !== undefined);
   return {
-    shown: kept.filter((row) => closedAge(row) === undefined),
+    shown: liveRows,
     folded: listed,
     closed: closedRows.length,
-    latestClosedAt: closedRows[0]?.lastProgressAt,
+    latestClosedAt: closedRows.length === 0 ? undefined : Math.max(...closedRows.map((row) => closedAtOf(row)!)),
   };
 }
 
