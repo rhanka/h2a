@@ -41,7 +41,14 @@ export interface InputLogEntry {
   readonly reason?: string;
 }
 
-export type EpochEndReason = "taken-back" | "idle-released" | "lost-link" | "released";
+export type EpochEndReason =
+  | "taken-back"
+  | "idle-released"
+  | "lost-link"
+  | "released"
+  // RA-3b: the per-lease deadline passed, or the clocks jumped.
+  | "lease-expired"
+  | "clock-jump";
 
 export type EpochStatus =
   | {

@@ -43,6 +43,7 @@ export {
   type TrunkHelloRecord,
   type TrunkAuthRecord,
   type TrunkReadyRecord,
+  type AuthorityRenewRecord,
   type StateBeginRecord,
   type StatePartRecord,
   type StateEndRecord,
@@ -171,10 +172,18 @@ export {
   remoteControlKillFlagFile,
   setRemoteControlKillFlag,
   readRemoteControlKillFlag,
+  clearRemoteControlKillFlag,
+  remoteControlDurableKill,
+  RemoteControlKillNotDurable,
   runRemoteControlVerb,
+  runRemoteControlVerbAsync,
+  resolveNativeShareIdentity,
   type RemoteControlVerb,
   type RemoteControlResult,
-  type RemoteControlRunOptions
+  type RemoteControlRunOptions,
+  type RemoteShareEnforcement,
+  type RemoteControlDurableKillResult,
+  type RemoteControlKillBye
 } from "./service.js";
 export {
   resolveFleetValve,
@@ -321,3 +330,239 @@ export {
   type TerminalInputChannelAttachment,
   type TerminalInputModule
 } from "./terminal-input.js";
+export {
+  SHARE_MODE_OPT_IN,
+  SHARE_ALLOWLIST_FILENAME,
+  resolveShareMode,
+  resolveShareAllowlistFilePath,
+  readShareAllowlist,
+  readShareOptIn,
+  withShareGateDecision,
+  mintShareRevision,
+  isShareOptedIn,
+  isShareEntryOptedIn,
+  validateAgainstAllowlist,
+  setShareOptIn,
+  clearShareOptIn,
+  revokeAllShareOptIns,
+  type StoredShareOptInEntry,
+  type StoredShareAllowlistFile,
+  type ShareTriple,
+  type ShareAllowlistOptions,
+  type ShareAllowlistReadResult,
+  type ShareOptInResult,
+  type ShareOptOutResult,
+  type ShareRevokeAllResult,
+  type ShareGateResult,
+  type ShareGateDecision,
+  type ShareGateFailureReason
+} from "./share-allowlist.js";
+export {
+  denyAllRunnerAuthority,
+  askRunnerAuthority,
+  type RunnerAuthorityCheck,
+  type RunnerAuthorityDecision,
+  type RunnerAuthorityRefusal,
+  type RunnerAuthorityRequest
+} from "./runner-authority.js";
+export {
+  SERVING_STATE_FILENAME,
+  resolveShareServingStatePath,
+  readRemoteControlServingState,
+  disableRemoteControlServing,
+  enableRemoteControlServing,
+  type ServingDisabledReason,
+  type ServingStateRead,
+  type StoredServingState
+} from "./serving-state.js";
+export {
+  SHARE_REVOCATION_ACK_TIMEOUT_MS,
+  SHARE_REVOCATION_POLL_INTERVAL_MS,
+  SHARE_REVOCATION_WATCH_INTERVAL_MS,
+  resolveShareRevocationSignalPath,
+  resolveShareRevocationAckPath,
+  typeShareRevocationSignal,
+  createShareRevocationController,
+  revokeSessionShare,
+  type ShareRevocationSignal,
+  type ShareRevocationAck,
+  type ShareRevocationResult,
+  type ShareRevocationController,
+  type ShareRevocationControllerOptions,
+  type RevokeSessionShareOptions
+} from "./share-revocation.js";
+export {
+  REMOTE_UP_ENROLMENT_ENV,
+  resolveRemoteUpPaths,
+  validateRemoteUpEndpoints,
+  productionEnvironmentVariableNames,
+  OWNER_ACCESS_WARNING,
+  ownerAccessWarningLines,
+  createEmptyCatalogueSource,
+  createRemoteUpRunner,
+  type RemoteUpEnrolment,
+  type RemoteUpEndpointCheck,
+  type RemoteUpEndpointRefusal,
+  type RemoteUpPathsResult,
+  type RemoteUpPathsOptions,
+  type RemoteUpRunnerOptions,
+  type RemoteUpRunnerStatus,
+  type RemoteUpRunner
+} from "./up-runner.js";
+export {
+  createRemoteUpNativeEffects,
+  type RemoteUpCatalogue,
+  type RemoteUpNativeEffects,
+  type RemoteUpNativeEffectsOptions
+} from "./up-native-effects.js";
+export {
+  createWebSocketTrunkConnector,
+  type WebSocketLike,
+  type WebSocketFactory,
+  type WebSocketTrunkConnectorOptions
+} from "./trunk-websocket.js";
+export {
+  STATIC_CONTRACT_CATALOGUE_RECORD_MAX_BYTES,
+  STATIC_CONTRACT_SIGNALLING_RECORD_MAX_BYTES,
+  createStaticTrunkContractProvider,
+  type StaticTrunkContractProviderOptions
+} from "./trunk-contract.js";
+export {
+  CLOCK_CONTINUITY_TICK_MS,
+  readProcUptime,
+  defaultMonoNow,
+  defaultBootNow,
+  createLeaseDeadlineClock,
+  type ClockSource,
+  type LeaseDeadlineClockOptions,
+  type LeaseDeadlineClock,
+  type ClockContinuityResult,
+  type AuthorityRenewalRefusal,
+  type AuthorityRenewalResult
+} from "./lease-deadline.js";
+export {
+  REMOTE_QUALIFIED_CLOCK_FILENAME,
+  resolveQualifiedClockPath,
+  publishQualifiedClockAnchor,
+  readPublishedQualifiedClock,
+  clearQualifiedClockAnchor,
+  type QualifiedClockAnchorOptions,
+  type PublishQualifiedClockAnchorOptions,
+  type PublishQualifiedClockAnchorResult,
+  type PublishedQualifiedClockRead
+} from "./qualified-clock-anchor.js";
+export {
+  CHRONY_TRACKING_FILENAMES,
+  readSystemClockErrorBoundMs,
+  qualifiedNativeClockSources,
+  readQualifiedNativeClock,
+  type QualifiedNativeClockOptions
+} from "./qualified-native-clock.js";
+export {
+  MAX_UTC_ERROR_MS,
+  CLOCK_RATE_GUARD,
+  CLOCK_READ_GUARD_MS,
+  readQualifiedClockSample,
+  localBootDeadline,
+  checkQualifiedClock,
+  type QualifiedClockSample,
+  type QualifiedClockRefusal,
+  type QualifiedClockSampleResult,
+  type QualifiedClockSources,
+  type QualifiedClockCheck
+} from "./qualified-clock.js";
+export {
+  AUTHORITY_IDS_VERSION,
+  isCanonicalDecimalString,
+  isShareRevision,
+  isAbsoluteDeadlineMs,
+  serializeAuthorityIds,
+  parseAuthorityIds,
+  type RemoteAuthorityIds,
+  type RemoteRunnerAuthorityIds,
+  type AuthorityIdsParseResult,
+  type TrunkReadyAuthority,
+  type AuthorityDeadlines
+} from "./authority-ids.js";
+export {
+  parseTrunkReadyAuthority,
+  readTrunkReadyAuthority,
+  serializeTrunkReadyAuthority,
+  type TrunkReadyAuthorityParseResult,
+  type TrunkReadyRecordResult
+} from "./ready-authority.js";
+export {
+  RUNNER_LOCK_FILENAME,
+  RUNNER_LOCK_WAIT_MS,
+  RUNNER_LOCK_POLL_MS,
+  resolveRunnerLockPath,
+  readRunnerLockOwner,
+  acquireRunnerLock,
+  type RunnerLockOwner,
+  type RunnerLockHandle,
+  type RunnerLockResult,
+  type AcquireRunnerLockOptions
+} from "./runner-lock.js";
+export {
+  REMOTE_RUNNER_RECORD_FILENAME,
+  REMOTE_RUNNER_SOCKET_DIRNAME,
+  REMOTE_RUNNER_SOCKET_FILENAME,
+  REMOTE_RUNNER_SOCKET_MAX_PATH_BYTES,
+  REMOTE_RUNNER_SOCKET_UNAVAILABLE,
+  REMOTE_RUNNER_STARTUP_TIMEOUT_MS,
+  remoteRunnerSocketPath,
+  remoteRunnerRecordPath,
+  readRemoteRunnerRecord,
+  writeRemoteRunnerRecord,
+  clearRemoteRunnerRecord,
+  prepareRemoteRunnerSocketDir,
+  sendRemoteRunnerControl,
+  spawnRemoteRunnerWorker,
+  reportRemoteRunnerStartup,
+  describeLastWorkerVerdict,
+  remoteRunnerHost,
+  isRemoteRunnerSlotLive,
+  cooperateRemoteRunnerSlot,
+  type RemoteRunnerRecord,
+  type RemoteRunnerWorkerSpawnOptions,
+  type RemoteRunnerWorkerStartup
+} from "./runner-control.js";
+export {
+  RUNNER_AUTHORITY_FILENAME,
+  resolveRunnerAuthorityPath,
+  publishRunnerAuthority,
+  readRunnerAuthority,
+  isRunnerAuthorityCurrent,
+  invalidateRunnerAuthority,
+  runnerAuthorityHost,
+  type RunnerAuthorityRecord,
+  type RunnerAuthorityState,
+  type RunnerAuthorityQuery,
+  type RunnerAuthorityStoreOptions
+} from "./runner-authority-store.js";
+export {
+  createNativeEffectGate,
+  createRunnerEffectGate,
+  type NativeEffectGateOptions,
+  type NativeEffectGateRefusal
+} from "./native-effect-gate.js";
+export {
+  parseReadyGenerationAuthority,
+  createDeadlineFloor,
+  checkAuthorityRenewal,
+  buildAuthorityRenewRecord,
+  type GenerationAuthority,
+  type HardDeadline,
+  type GenerationAuthorityRefusal,
+  type GenerationAuthorityParse,
+  type DeadlineFloor,
+  type RenewalCheck
+} from "./generation-authority.js";
+export {
+  readRemoteControlStatus,
+  remoteControlStatusLine,
+  type RemoteControlStatus,
+  type RemoteControlStatusOptions,
+  type RemoteStatusRunner,
+  type RemoteStatusShare
+} from "./status.js";
