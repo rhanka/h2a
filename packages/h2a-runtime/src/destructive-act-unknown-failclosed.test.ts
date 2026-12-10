@@ -176,7 +176,7 @@ beforeEach(() => {
     try {
       const live = nativeSessionLiveness();
       if (live === "unknown") return { state: "unknown", reason: "test: unprovable native host" };
-      return live ? { state: "found", session: { status: "running" } } : { state: "absent" };
+      return live ? { state: "found", session: { status: "running", generation: "gen-786", incarnation: "inc-786", pid: 4242, socketPath: "/fake/native-786.sock" } } : { state: "absent" };
     } catch (error) {
       return { state: "unknown", reason: String(error) };
     }
