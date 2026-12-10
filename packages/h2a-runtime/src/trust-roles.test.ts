@@ -5,9 +5,12 @@
  * It pins the properties the ruling makes load-bearing:
  *   - a role definition carries only the three generic powers, each at most once;
  *   - a role name is not a power, so the schema cannot express name-based authority;
- *   - an assignment binds one immutable role revision to an authenticated session
- *     instance under one governing workspace, and a session name cannot stand in
- *     for that identity.
+ *   - a definition cannot smuggle undeclared fields past the validator.
+ *
+ * Assignment issuance and binding predicates are a later lot (R11-04, red test
+ * `assignment-rejects-unbound-session`): this lot ships the role and assignment
+ * TYPES plus the strict role-schema validator, so it builds no authority path,
+ * no persistence and no session-name comparison.
  */
 
 import { describe, expect, it } from "vitest";
@@ -15,7 +18,6 @@ import { describe, expect, it } from "vitest";
 import {
   TRUST_POWERS,
   isTrustPower,
-  validateTrustRoleAssignment,
   validateTrustRoleDefinition,
 } from "./trust-roles.js";
 
@@ -34,37 +36,12 @@ function definition(overrides: Bag = {}): unknown {
   };
 }
 
-function assignment(overrides: Bag = {}): unknown {
-  return {
-    assignmentId: "8f14e45f-ceea-467a-9b0e-2a1c1f0e5d11",
-    roleId: "leaf-approver",
-    roleRevision: 1,
-    sessionIdentity: { sessionId: "sess-abc", instanceId: "inst-001" },
-    authorityWorkspace: "ws:5f2b9c3a-1d4e-5f60-8a71-9b2c3d4e5f60",
-    scope: {
-      kind: "harness-repositories",
-      workspaceIds: ["ws:5f2b9c3a-1d4e-5f60-8a71-9b2c3d4e5f60"],
-    },
-    issuedAtMs: 1_700_000_000_000,
-    expiresAtMs: 1_702_592_000_000,
-    ownerAuthorization: { authorizationId: "auth-7f3a", authorizedAtMs: 1_699_999_000_000 },
-    revokedAtMs: null,
-    ...overrides,
-  };
-}
-
 function codes(result: { readonly ok: boolean; readonly issues?: readonly string[] }): readonly string[] {
   return result.issues ?? [];
 }
 
 function rejects(overrides: Bag, code: string): void {
   const result = validateTrustRoleDefinition(definition(overrides));
-  expect(result.ok, `${JSON.stringify(overrides)} must be rejected`).toBe(false);
-  expect(codes(result), `${JSON.stringify(overrides)} must report ${code}`).toContain(code);
-}
-
-function rejectsAssignment(overrides: Bag, code: string): void {
-  const result = validateTrustRoleAssignment(assignment(overrides));
   expect(result.ok, `${JSON.stringify(overrides)} must be rejected`).toBe(false);
   expect(codes(result), `${JSON.stringify(overrides)} must report ${code}`).toContain(code);
 }
@@ -101,6 +78,7 @@ describe("trust role schema", () => {
       expect(isTrustPower(power)).toBe(true);
       expect(validateTrustRoleDefinition(definition({ powers: [power] })).ok).toBe(true);
     }
+    expect(Object.isFrozen(TRUST_POWERS)).toBe(true);
     const all = validateTrustRoleDefinition(definition({ powers: [...TRUST_POWERS] }));
     expect(all.ok).toBe(true);
     expect(all.ok ? all.value.powers : []).toEqual([...TRUST_POWERS]);
@@ -145,59 +123,5 @@ describe("trust role schema", () => {
   it("role-schema-rejects-undeclared-fields", () => {
     rejects({ roleName: "swarm" }, "unknown-field");
     rejects({ lease: { ...LEASE, defaultDays: 30 } }, "unknown-field");
-  });
-
-  it("assignment-schema-rejects-unbound-or-assembled-fields", () => {
-    rejectsAssignment({ sessionIdentity: null }, "session-identity-invalid");
-    rejectsAssignment({ sessionIdentity: "swarm" }, "session-identity-invalid");
-    rejectsAssignment({ sessionIdentity: { sessionId: "sess-abc" } }, "session-identity-invalid");
-    rejectsAssignment({ sessionIdentity: { sessionId: "", instanceId: "inst-001" } }, "session-identity-invalid");
-    rejectsAssignment({ sessionIdentity: { sessionId: "sess-abc", instanceId: 7 } }, "session-identity-invalid");
-    rejectsAssignment({ roleId: "" }, "role-id-invalid");
-    rejectsAssignment({ roleRevision: 0 }, "role-revision-invalid");
-    rejectsAssignment({ assignmentId: "" }, "assignment-id-invalid");
-    rejectsAssignment({ authorityWorkspace: "" }, "authority-workspace-invalid");
-    rejectsAssignment({ authorityWorkspace: undefined }, "authority-workspace-invalid");
-    rejectsAssignment({ scope: null }, "scope-values-invalid");
-    rejectsAssignment({ scope: { kind: "swarm", workspaceIds: ["ws:1a2b"] } }, "scope-kind-unknown");
-    rejectsAssignment({ scope: { kind: "harness-repositories", workspaceIds: [] } }, "scope-values-invalid");
-    rejectsAssignment({ scope: { kind: "harness-repositories", workspaceIds: ["ws:1a2b", "ws:1a2b"] } }, "scope-values-invalid");
-    rejectsAssignment({ scope: { kind: "request-domain" } }, "scope-values-invalid");
-    rejectsAssignment({ expiresAtMs: 1_700_000_000_000 }, "issue-and-expiry-invalid");
-    rejectsAssignment({ expiresAtMs: 1_699_999_999_999 }, "issue-and-expiry-invalid");
-    rejectsAssignment({ issuedAtMs: "1700000000000" }, "issue-and-expiry-invalid");
-    rejectsAssignment({ ownerAuthorization: null }, "owner-authorization-invalid");
-    rejectsAssignment({ ownerAuthorization: { authorizationId: "", authorizedAtMs: 1_699_999_000_000 } }, "owner-authorization-invalid");
-    rejectsAssignment({ ownerAuthorization: { authorizationId: "auth-7f3a", authorizedAtMs: 1_700_000_000_001 } }, "owner-authorization-invalid");
-    rejectsAssignment({ revokedAtMs: undefined }, "revocation-invalid");
-    rejectsAssignment({ revokedAtMs: 1_699_999_999_999 }, "revocation-invalid");
-    rejectsAssignment({ revokedAtMs: 0 }, "revocation-invalid");
-  });
-
-  it("assignment-schema-rejects-a-session-name-as-identity", () => {
-    const named = validateTrustRoleAssignment(assignment({ sessionIdentity: "swarm" }));
-    expect(named.ok).toBe(false);
-    expect(codes(named)).toContain("session-identity-invalid");
-    const labeled = validateTrustRoleAssignment(
-      assignment({ sessionIdentity: { sessionId: "sess-abc", instanceId: "inst-001", name: "swarm" } }),
-    );
-    expect(labeled.ok).toBe(false);
-    expect(codes(labeled)).toContain("unknown-field");
-  });
-
-  it("assignment-schema-accepts-a-bound-assignment", () => {
-    const active = validateTrustRoleAssignment(assignment());
-    expect(active.ok).toBe(true);
-    expect(active.ok ? active.value.scope.kind : "").toBe("harness-repositories");
-    expect(active.ok ? active.value.revokedAtMs : 1).toBe(null);
-    const revoked = validateTrustRoleAssignment(assignment({ revokedAtMs: 1_700_100_000_000 }));
-    expect(revoked.ok).toBe(true);
-    expect(revoked.ok ? revoked.value.revokedAtMs : null).toBe(1_700_100_000_000);
-    const domain = validateTrustRoleAssignment(
-      assignment({ scope: { kind: "request-domain", domainIds: ["req-domain-01"] } }),
-    );
-    expect(domain.ok).toBe(true);
-    expect(domain.ok ? domain.value.scope.kind : "").toBe("request-domain");
-    expect(validateTrustRoleAssignment(null).ok).toBe(false);
   });
 });
