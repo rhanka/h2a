@@ -793,8 +793,8 @@ const validateDocumentSemantics = (doc, kind, options, validIds) => {
 };
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export const validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
-/** Guarded raw section pass for the structural-refusal path: contractual codes stay first. */
-const checkRawIllustration = (value, issues, valid, kind, options) => {
+/** Guarded raw section pass for the structural-refusal path: contractual codes stay first; the raw `missing_illustration` is added only when every structural refusal targets an image node, so a refused non-image node keeps its own diagnostic. */
+const checkRawIllustration = (value, issues, valid, kind, structural, options) => {
     if (!isRecord(value) || value.schemaVersion !== 2 || !Array.isArray(value.sections))
         return;
     const media = new Map((Array.isArray(value.sources) ? value.sources : []).filter(isRecord)
@@ -817,7 +817,12 @@ const checkRawIllustration = (value, issues, valid, kind, options) => {
     });
     const table = Array.isArray(value.annexes) && value.annexes.some((a) => isRecord(a) && Array.isArray(a.blocks)
         && a.blocks.some((b) => isRecord(b) && b.kind === "table" && Array.isArray(b.columns) && b.columns.length > 0 && Array.isArray(b.rows) && b.rows.length > 0));
-    if (kind === "decision" && !illustrated && !table && !isHistoryMode(options))
+    const targetsImage = (path) => {
+        const hit = /^\$\.(sources|sections)\[(\d+)\]/.exec(path), raw = hit === null ? undefined
+            : (hit[1] === "sources" ? (Array.isArray(value.sources) ? value.sources : []) : value.sections)[Number(hit[2])];
+        return hit !== null && isRecord(raw) && (hit[1] === "sources" ? typeof raw.mediaType === "string" && raw.mediaType.startsWith("image/") : raw.kind === "image");
+    };
+    if (kind === "decision" && !illustrated && !table && !isHistoryMode(options) && structural.every((entry) => targetsImage(entry.path)))
         issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
 };
 const validateDocument = (value, kind, options) => {
@@ -826,7 +831,7 @@ const validateDocument = (value, kind, options) => {
     const structural = validateDecisionDossierStructure(value);
     if (!structural.ok) {
         const issues = [...sourceIssues];
-        checkRawIllustration(value, issues, valid, kind, options);
+        checkRawIllustration(value, issues, valid, kind, structural.issues, options);
         return { ok: false, issues: issues.length > 0 ? [...issues, ...structural.issues] : structural.issues };
     }
     const all = [...sourceIssues, ...validateDocumentSemantics(structural.value, kind, options, valid)];

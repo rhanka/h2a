@@ -2136,7 +2136,7 @@ var validateDocumentSemantics = (doc, kind, options, validIds) => {
   return issues;
 };
 var validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
-var checkRawIllustration = (value, issues, valid, kind, options) => {
+var checkRawIllustration = (value, issues, valid, kind, structural, options) => {
   if (!isRecord(value) || value.schemaVersion !== 2 || !Array.isArray(value.sections)) return;
   const media = new Map((Array.isArray(value.sources) ? value.sources : []).filter(isRecord).filter((s) => typeof s.id === "string").map((s) => [s.id, s.mediaType]));
   let illustrated = false;
@@ -2150,7 +2150,11 @@ var checkRawIllustration = (value, issues, valid, kind, options) => {
     else if (valid.has(raw.sourceId)) illustrated = true;
   });
   const table = Array.isArray(value.annexes) && value.annexes.some((a) => isRecord(a) && Array.isArray(a.blocks) && a.blocks.some((b) => isRecord(b) && b.kind === "table" && Array.isArray(b.columns) && b.columns.length > 0 && Array.isArray(b.rows) && b.rows.length > 0));
-  if (kind === "decision" && !illustrated && !table && !isHistoryMode(options)) issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
+  const targetsImage = (path) => {
+    const hit = /^\$\.(sources|sections)\[(\d+)\]/.exec(path), raw = hit === null ? void 0 : (hit[1] === "sources" ? Array.isArray(value.sources) ? value.sources : [] : value.sections)[Number(hit[2])];
+    return hit !== null && isRecord(raw) && (hit[1] === "sources" ? typeof raw.mediaType === "string" && raw.mediaType.startsWith("image/") : raw.kind === "image");
+  };
+  if (kind === "decision" && !illustrated && !table && !isHistoryMode(options) && structural.every((entry) => targetsImage(entry.path))) issues.push(issue("$.sections", "missing_illustration", MISSING_ILLUSTRATION_MESSAGE));
 };
 var validateDocument = (value, kind, options) => {
   const sourceIssues = [];
@@ -2158,7 +2162,7 @@ var validateDocument = (value, kind, options) => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) {
     const issues = [...sourceIssues];
-    checkRawIllustration(value, issues, valid, kind, options);
+    checkRawIllustration(value, issues, valid, kind, structural.issues, options);
     return { ok: false, issues: issues.length > 0 ? [...issues, ...structural.issues] : structural.issues };
   }
   const all = [...sourceIssues, ...validateDocumentSemantics(structural.value, kind, options, valid)];
