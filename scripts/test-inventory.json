@@ -1303,5 +1303,6 @@
   "packages/h2a-runtime/src/wt-reap-core.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-types.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-proof.test.ts": [],
+  "packages/h2a-runtime/src/wt-reap-proof-pr.test.ts": [],
   "packages/h2a-runtime/src/wt-reap.test.ts": []
 }
