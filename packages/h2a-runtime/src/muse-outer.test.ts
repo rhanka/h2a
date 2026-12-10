@@ -49,21 +49,24 @@ function installGlobally(base: string) {
 }
 
 function planFor(base: string, home: string, guard: string, options: {
-  systemBusPaths?: string[]; systemBusDirs?: string[]; exposedPaths?: string[];
+  systemBusPaths?: string[]; systemBusDirs?: string[]; exposedPaths?: string[]; userBusPaths?: string[];
   env?: NodeJS.ProcessEnv;
 } = {}) {
   const workspace = join(base, "ws");
   const runDir = join(workspace, ".h2a/runs/muse-own-install");
   const privateState = join(runDir, "muse-outer-state");
-  mkdirSync(privateState, { recursive: true });
+  const runtimeDir = join(privateState, "runtime");
+  mkdirSync(join(runtimeDir, "systemd"), { recursive: true });
   const masks = maskedDirectories(home, options.env ?? {});
   const plan = museOuterMounts({
     workspace, runDir, privateState, masks, installRoots: ownInstallRoots(guard), dockerSocket: false,
     systemBusPaths: options.systemBusPaths ?? [],
     systemBusDirs: options.systemBusDirs ?? [],
     exposedPaths: options.exposedPaths ?? [],
+    userBusPaths: options.userBusPaths ?? [],
+    runtimeDir,
   });
-  return { workspace, masks, ...plan };
+  return { workspace, runtimeDir, masks, ...plan };
 }
 
 function nestedBwrapAvailable(): boolean {
@@ -287,6 +290,7 @@ describe("muse outer isolation removes the system bus and systemd's system manag
         .toEqual([realpathSync(dbusDir), realpathSync(systemdDir)]);
       expect(systemBusDirectories(["/run/user"])).toEqual([]);
       expect(readFileSync(SOURCE, "utf8")).toContain("systemBusDirs: systemBusDirectories(),");
+      expect(readFileSync(SOURCE, "utf8")).toContain("userBusPaths: userBus, runtimeDir: runtime,");
 
       const runtime = join(base, "ru");
       const userBus = join(runtime, "bus");
@@ -297,10 +301,11 @@ describe("muse outer isolation removes the system bus and systemd's system manag
       const workspace = join(base, "ws");
       const runDir = join(workspace, ".h2a/runs/muse-bus-plan");
       const privateState = join(runDir, "muse-outer-state");
-      mkdirSync(privateState, { recursive: true });
+      const runtimeDir = join(privateState, "runtime");
+      mkdirSync(join(runtimeDir, "systemd"), { recursive: true });
       const plan = museOuterMounts({
         workspace, runDir, privateState, masks: [runtime], installRoots: [], dockerSocket: false,
-        systemBusPaths: [systemSocket], systemBusDirs: [systemdDir], exposedPaths: [userBus, userManager],
+        systemBusPaths: [systemSocket], systemBusDirs: [systemdDir], userBusPaths: [userBus, userManager], runtimeDir,
       });
       const at = (...tokens: string[]) => plan.mounts.findIndex((_, index) =>
         tokens.every((token, offset) => plan.mounts[index + offset] === token));
@@ -319,7 +324,11 @@ describe("muse outer isolation removes the system bus and systemd's system manag
         { target: systemdDir, mode: "tmpfs" },
         { source: userBus, target: userBus, mode: "ro" },
         { source: userManager, target: userManager, mode: "ro" },
+        { source: userBus, target: join(runtimeDir, "bus"), mode: "ro" },
+        { source: userManager, target: join(runtimeDir, "systemd/private"), mode: "ro" },
       ]));
+      expect(at("--ro-bind", userBus, join(runtimeDir, "bus"))).toBeGreaterThan(plan.mounts.indexOf(privateState));
+      expect(at("--ro-bind", userManager, join(runtimeDir, "systemd/private"))).toBeGreaterThan(plan.mounts.indexOf(privateState));
       expect(readFileSync(SOURCE, "utf8")).not.toContain("system-bus-mask");
     } finally {
       rmSync(base, { recursive: true, force: true });
@@ -373,7 +382,8 @@ const timer = setInterval(() => { if (fs.existsSync(signalPath)) { clearInterval
         env,
         systemBusPaths: [systemBus, systemManager],
         systemBusDirs: systemBusDirectories([dbusDir, systemdDir]),
-        exposedPaths: [...userBusPaths(env), resolveDir],
+        exposedPaths: [resolveDir],
+        userBusPaths: userBusPaths(env),
       });
       const fakeMuse = join(plan.workspace, "fake-muse-bus.mjs");
       writeFileSync(fakeMuse, `
@@ -390,6 +400,8 @@ const before = {
   systemAddress: process.env.DBUS_SYSTEM_BUS_ADDRESS ?? "",
   userBus: await connect(sessionPath),
   userManager: await connect(${JSON.stringify(userManager)}),
+  xdgBus: await connect(process.env.XDG_RUNTIME_DIR + "/bus"),
+  xdgManager: await connect(process.env.XDG_RUNTIME_DIR + "/systemd/private"),
   runtimeSecret: read(${JSON.stringify(join(runtime, "secret"))}),
   resolve: content(${JSON.stringify(join(resolveDir, "stub-resolv.conf"))}),
   systemBus: await connect(${JSON.stringify(systemBus)}),
@@ -401,7 +413,7 @@ console.log("PROBE " + JSON.stringify({ ...before, lateCreated: fs.existsSync(${
 `);
       const run = spawnSync(BWRAP, [
         "--unshare-pid", "--new-session", "--die-with-parent", ...plan.mounts, "--chdir", plan.workspace,
-        ...systemBusArgs(), ...userBusArgs(env),
+        "--setenv", "XDG_RUNTIME_DIR", plan.runtimeDir, ...systemBusArgs(), ...userBusArgs(env),
         "--", process.execPath, guard, readlinkSync("/proc/self/ns/pid"), home,
         JSON.stringify(plan.isolationBinds), process.execPath, fakeMuse,
       ], { cwd: plan.workspace, env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8", timeout: 20_000 });
@@ -414,6 +426,8 @@ console.log("PROBE " + JSON.stringify({ ...before, lateCreated: fs.existsSync(${
         systemAddress: "unix:path=/dev/null",
         userBus: "user-bus",
         userManager: "user-manager",
+        xdgBus: "user-bus",
+        xdgManager: "user-manager",
         runtimeSecret: "ENOENT",
         resolve: "nameserver 127.0.0.53\n",
         systemBus: "ECONNREFUSED",
