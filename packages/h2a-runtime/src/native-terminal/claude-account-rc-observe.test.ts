@@ -158,9 +158,12 @@ describe("Lot 0 capability 2 — dialog provenance is never authentic", () => {
 });
 
 describe("Lot 0 capability 3 — no authoritative RC title readback", () => {
-  it("reports a bottom-zone disconnect, but never a verified title", () => {
+  it("a disconnect just above the prompt yields no current state and no verified title", () => {
+    // Review q-776b: this fixture puts the notice directly above the
+    // prompt chrome, in the scrollable transcript area. Proximity to the
+    // prompt is not proof of a current status, so it reads `unknown`.
     const observed = observeRemoteControlScreen(fixture("rc-screen-disconnected-bottom-synthetic.txt"));
-    expect(observed.state).toBe("disconnected-visible");
+    expect(observed.state).toBe("unknown");
     expect(observed.title).toBeNull();
     expect(observed.nameOutcome).toBe("unverified");
     expect(observed.provenance).toBe("screen-text-only");
@@ -191,25 +194,53 @@ describe("Lot 0 capability 3 — no authoritative RC title readback", () => {
 });
 
 describe("Lot 7 — current RC state observation (historical text ignored)", () => {
+  // Rule after review q-776b: only a status rendered in a reserved UI zone
+  // the transcript cannot write to (a status line below the input box)
+  // could count as current. No Lot 0/Lot 7 fixture establishes such a zone:
+  // every fixture places RC statuses above the `❯` input line (scrollable
+  // transcript area) and only the `· ? for shortcuts` hint below it. The
+  // capability is therefore not established and every screen reads
+  // `unknown`; anything above the input box, including the line right
+  // above the prompt, is transcript text, never current state.
   it("Historical disconnect text ignored", () => {
     // Short screen: the disconnect notice sits within the last 12 lines,
-    // but a later connected status supersedes it — it is history, not state.
+    // above the prompt and superseded by a later connected line there.
+    // Both lines are above the input box, so neither is a current status.
     const observed = observeRemoteControlScreen(
       fixture("rc-screen-disconnected-then-connected-synthetic.txt"),
     );
-    expect(observed.state).toBe("connected-visible");
+    expect(observed.state).toBe("unknown");
     expect(observed.title).toBeNull();
     expect(observed.nameOutcome).toBe("unverified");
     expect(observed.provenance).toBe("screen-text-only");
   });
 
-  it("the latest current status wins in the other direction", () => {
+  it("a historical notification immediately followed by the prompt is unknown, not a current state", () => {
+    // Exact case named by review q-776b (BLOCKER + MAJOR): an exact
+    // historical notification is the last transcript line, immediately
+    // followed by the prompt. Proximity to the prompt is not a structural
+    // separation from conversation text, so the result is `unknown`.
+    const observed = observeRemoteControlScreen(
+      fixture("rc-screen-historical-just-above-prompt-synthetic.txt"),
+    );
+    expect(observed.state).toBe("unknown");
+    expect(observed.title).toBeNull();
+    expect(observed.nameOutcome).toBe("unverified");
+    expect(observed.provenance).toBe("screen-text-only");
+    const minimal = [
+      "Remote Control disconnected. Reconnecting…",
+      "❯ Try a prompt",
+    ].join("\n");
+    expect(observeRemoteControlScreen(minimal).state).toBe("unknown");
+  });
+
+  it("status ordering above the prompt never yields a current state", () => {
     const screen = [
       "Remote Control connected",
       "Remote Control disconnected. Reconnecting…",
       "❯ Try a prompt",
     ].join("\n");
-    expect(observeRemoteControlScreen(screen).state).toBe("disconnected-visible");
+    expect(observeRemoteControlScreen(screen).state).toBe("unknown");
   });
 
   it("a disconnect quoted in conversation prose is not a current status", () => {
@@ -221,19 +252,47 @@ describe("Lot 7 — current RC state observation (historical text ignored)", () 
     expect(observeRemoteControlScreen(screen).state).toBe("unknown");
   });
 
-  it("reports a standalone reconnecting status without claiming disconnected", () => {
+  it("a standalone reconnecting line above the prompt is not a current state", () => {
     const screen = ["Remote Control reconnecting…", "❯ Try a prompt"].join("\n");
     const observed = observeRemoteControlScreen(screen);
-    expect(observed.state).toBe("reconnecting-visible");
+    expect(observed.state).toBe("unknown");
     expect(observed.title).toBeNull();
     expect(observed.nameOutcome).toBe("unverified");
   });
 
-  it("a current connected status is visible, yet the title stays unverified", () => {
+  it("a panel status above the prompt is not current, and the title stays unverified", () => {
+    // The Lot 0 title fixture renders its panel above the input line, in
+    // the transcript area; per q-776b it cannot count as current state.
     const observed = observeRemoteControlScreen(fixture("rc-screen-title-visible-synthetic.txt"));
-    expect(observed.state).toBe("connected-visible");
+    expect(observed.state).toBe("unknown");
     expect(observed.title).toBeNull();
     expect(observed.nameOutcome).toBe("unverified");
+  });
+
+  it("no established reserved zone: even a status below the prompt line reads unknown", () => {
+    // The fixtures place no RC status below the `❯` input line, and this
+    // observer receives a flat screen string with no row/layout
+    // provenance, so a below-prompt status shape cannot be raised to a
+    // reserved-zone claim by guesswork (printed text can reproduce a
+    // prompt line followed by a status line). Until a real capture
+    // establishes that zone and its status form, every screen is unknown.
+    const screens = [
+      ["❯ Try a prompt", "Remote Control disconnected. Reconnecting…"].join("\n"),
+      [
+        "❯ Try a prompt",
+        "Remote Control connected",
+        "· ? for shortcuts",
+      ].join("\n"),
+      [
+        "Alice (fictitious): transcript above",
+        "❯ Try a prompt",
+        "Remote Control reconnecting…",
+        "· ? for shortcuts",
+      ].join("\n"),
+    ];
+    for (const screen of screens) {
+      expect(observeRemoteControlScreen(screen).state).toBe("unknown");
+    }
   });
 
   it("a bare Status: Connected without a Remote Control header stays unknown", () => {
@@ -263,19 +322,20 @@ describe("Lot 7 — current RC state observation (historical text ignored)", () 
     expect(observeRemoteControlScreen(screen).state).toBe("unknown");
   });
 
-  it("status phrases must fill the whole line, with only authorized suffixes", () => {
-    const rejected = [
+  it("no status wording above the prompt counts, exact or with extra words", () => {
+    const lines = [
       "Remote Control connected yesterday",
       "Remote Control disconnected eventually",
       "Remote Control reconnecting soon",
+      // An otherwise exact full-line status is still transcript text here.
+      "Remote Control connected.",
+      "Remote Control connected",
+      "Remote Control disconnected",
     ];
-    for (const line of rejected) {
+    for (const line of lines) {
       const screen = [line, "❯ Try a prompt"].join("\n");
       expect(observeRemoteControlScreen(screen).state).toBe("unknown");
     }
-    // Authorized suffix: a single final period on an otherwise exact line.
-    const allowed = ["Remote Control connected.", "❯ Try a prompt"].join("\n");
-    expect(observeRemoteControlScreen(allowed).state).toBe("connected-visible");
   });
 
   it("an unrecognized current status returns unknown instead of an older recognized status", () => {
