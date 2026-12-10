@@ -1,0 +1,7 @@
+{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "apiProvider": "firstParty",
+  "expiresAt": 2000000000000,
+  "loginExpiresAt": 2000000000000
+}

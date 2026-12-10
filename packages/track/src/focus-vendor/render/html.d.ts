@@ -10,6 +10,7 @@
 import type { ProseLengthOptions } from "../validation/index.js";
 import type { FocusDocument } from "../model.js";
 import type { HtmlRenderHooks } from "./hooks.js";
+import type { FocusDossierLabels } from "./presentation.js";
 /** Optional configuration for {@link renderHtml}. */
 export interface HtmlRenderOptions {
     readonly proseLimits?: ProseLengthOptions;
@@ -19,6 +20,8 @@ export interface HtmlRenderOptions {
     readonly themeCss?: string;
     /** Optional theme identifier set as `data-theme="<id>"` on the root `<article>`. */
     readonly themeId?: string;
+    /** Optional labels replacing the renderer's owner-request heading default. */
+    readonly labels?: FocusDossierLabels;
 }
 /** Render a decision-dossier document to a sanitized HTML string. */
 export declare const renderHtml: (doc: FocusDocument, hooks?: HtmlRenderHooks, options?: HtmlRenderOptions) => string;

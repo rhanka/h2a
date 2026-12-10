@@ -28,10 +28,10 @@ import {
   isSidExcluded,
   linkExclusionAlias,
   readExclusions,
-  withExclusionShareAllowed,
   writeCatalogueIdsIndex,
   type ShareAllowedResult
 } from "./exclusions.js";
+import { readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -126,7 +126,11 @@ export interface CatalogueProjector {
   applyRevokedInstances(ids: Iterable<string>): void;
   setInstanceStatus(instanceId: string, status: CatalogueInstanceStatus): void;
   resolveOpen(sid: string): Promise<ResolveOpenResult>;
-  withShareAllowed(sid: string, enqueue: () => void): ShareAllowedResult;
+  withShareAllowed(
+    sid: string,
+    enqueue: () => void,
+    frame?: { readonly shareRevision?: string }
+  ): ShareAllowedResult;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
   getProjection(): CatalogueProjection | null;
 }
@@ -513,6 +517,9 @@ export function createCatalogueProjector(
       const excluded = exclRes.ok
         ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
         : false;
+      // Only a currently authorized entry is published, and the row carries
+      // the revision the share lives under (BRIEF r4 §5).
+      const share = readShareOptIn({ sid: nSid, configDir, env });
       const rawInstanceId = winner?.session.instance;
       const instanceWireId = rawInstanceId ? wireInstanceId(rawInstanceId) : undefined;
       const instanceStatus: CatalogueInstanceStatus | undefined =
@@ -571,7 +578,10 @@ export function createCatalogueProjector(
             presence: winner?.session,
             presenceFresh: winner?.fresh ?? false,
             instanceStatus,
-            socketPath: cur.socketPath
+            socketPath: cur.socketPath,
+            generation: cur.generation,
+            incarnation: cur.incarnation,
+            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
           })
         );
       } else if (matches.length === 0 && liveRec) {
@@ -595,7 +605,10 @@ export function createCatalogueProjector(
             presence: winner?.session,
             presenceFresh: winner?.fresh ?? false,
             instanceStatus,
-            socketPath: liveRec.socketPath
+            socketPath: liveRec.socketPath,
+            generation: liveRec.generation,
+            incarnation: liveRec.incarnation,
+            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
           })
         );
       } else if (matches.length === 0 && !liveRec && winner && winner.fresh) {
@@ -864,9 +877,38 @@ export function createCatalogueProjector(
     };
   }
 
-  function withShareAllowed(sid: string, enqueue: () => void): ShareAllowedResult {
+  /**
+   * The share gate the native host and the bridges call: the opt-in store is
+   * the authorization, exclusions stay an additional deny, and the caller's
+   * effect runs inside the same critical section as a revocation.
+   */
+  function withShareAllowed(
+    sid: string,
+    enqueue: () => void,
+    frame: { readonly shareRevision?: string } = {}
+  ): ShareAllowedResult {
     const aliases = sidAliases.get(sid) ?? [];
-    return withExclusionShareAllowed({ sid, aliases, configDir, env }, enqueue);
+    const identity = privateIndex.get(sid);
+    const entry = readShareOptIn({ sid, configDir, env });
+    // An entry that exists but names another generation or incarnation is
+    // stale; no entry at all is simply not shared.
+    if (entry !== undefined && identity !== undefined && identity.generation && identity.incarnation) {
+      if (entry.hostGeneration !== identity.generation || entry.incarnation !== identity.incarnation) {
+        return { allowed: false, reason: "stale-incarnation" };
+      }
+    }
+    return withShareGateDecision(
+      {
+        sid,
+        hostGeneration: entry?.hostGeneration ?? "",
+        incarnation: entry?.incarnation ?? "",
+        aliases,
+        ...(frame.shareRevision !== undefined ? { shareRevision: frame.shareRevision } : {}),
+        configDir,
+        env
+      },
+      enqueue
+    );
   }
 
   function onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void {

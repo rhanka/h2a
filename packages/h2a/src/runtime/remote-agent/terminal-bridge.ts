@@ -18,6 +18,7 @@ import {
   TerminalOutputAssembler
 } from "./terminal-output.js";
 import type { TerminalChannelCloseReason, TerminalInputModule } from "./terminal-input.js";
+import type { ShareRevocationController } from "./share-revocation.js";
 import type {
   TrunkChannelContext,
   TrunkLinkTerminationCause,
@@ -106,11 +107,36 @@ export interface TerminalBridgeOptions {
   readonly coalesceMs?: number;
   readonly onAudit?: (event: TerminalBridgeAuditEvent) => void;
   readonly input?: TerminalInputModule;
+  /**
+   * The agent's own closure, asked before a channel opens and told about every
+   * one that does.
+   *
+   * The opt-in store is the authorization, but an `off` typed in another
+   * terminal removes that entry and then waits for THIS agent to acknowledge the
+   * local cleanup. Until `createShareRevocationController` ran inside the
+   * running agent, no production path ever answered, so every `off` against a
+   * live worker ended `committed-cleanup-unconfirmed` and latched the
+   * workstation closed -- the refusal the lh* suites read as "the session is
+   * gone". The bridge is the one place that knows both the `sid` of a channel
+   * and whether it is open, so it is where the closure lands.
+   */
+  readonly shareRevocation?: Pick<ShareRevocationController, "gateTerm" | "revokeLocal">;
 }
 
 export interface TerminalBridge extends TrunkTerminalConsumer {
   readonly rangeIndex: CoalescedRangeIndex;
   activeChannelCount(): number;
+  /**
+   * Apply this agent's own closure for `sid`: abort its channels the way an
+   * exclusion does (`err(excluded)` plus `term.close` when one was opened) and
+   * answer the channels it closed. `createShareRevocationController` is the
+   * caller; nothing else may close channels behind the bridge's back.
+   */
+  revokeLocal(sid: string): readonly number[];
+  /** The channels currently open for `sid`, for the closure record. */
+  openChannels(sid: string): readonly number[];
+  /** The `sid`s this agent serves: those with at least one open channel. */
+  servedSids(): readonly string[];
   dispose(): void;
 }
 
@@ -218,6 +244,17 @@ interface ChannelState {
   lastShareCheckAtMs: number;
 }
 
+/**
+ * REVUE PR #691 P1-2: the frame the channel was opened under, as the
+ * `withShareAllowed` gate wants it. The channel's own revision is what makes
+ * an `off`/`on` invalidate it: a revision minted after the open no longer
+ * matches, and `withShareGateDecision` answers `stale-share-revision` without
+ * waiting for the poll tick.
+ */
+function shareFrame(open: TermOpen): { readonly shareRevision?: string } {
+  return open.shareRevision !== undefined ? { shareRevision: open.shareRevision } : {};
+}
+
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
   const catalogue = options.catalogue;
   const clock = options.clock ?? DEFAULT_CLOCK;
@@ -228,6 +265,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   const coalesceMs = options.coalesceMs ?? TERMINAL_OUTPUT_COALESCE_MS;
   const onAudit = options.onAudit;
   const input = options.input;
+  const shareRevocation = options.shareRevocation;
 
   const channels = new Map<number, ChannelState>();
   let disposed = false;
@@ -312,6 +350,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       socketPath: chState.socketPath,
       generation: chState.generation,
       incarnation: chState.incarnation,
+      ...(chState.open.shareRevision !== undefined
+        ? { shareRevision: chState.open.shareRevision }
+        : {}),
       ctx: chState.ctx
     });
   }
@@ -352,11 +393,15 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       ...(exit && typeof exit.exitCode === "number" ? { exitCode: exit.exitCode } : {}),
       ...(exit && typeof exit.signal === "number" ? { signal: exit.signal } : {})
     };
-    const shareRes = catalogue.withShareAllowed(sid, () => {
-      if (!chState.closed) {
-        chState.ctx.sendControl(exitRecord);
-      }
-    });
+    const shareRes = catalogue.withShareAllowed(
+      sid,
+      () => {
+        if (!chState.closed) {
+          chState.ctx.sendControl(exitRecord);
+        }
+      },
+      shareFrame(chState.open)
+    );
     if (!shareRes.allowed) {
       abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
       return;
@@ -466,7 +511,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           proposal.record as unknown as Record<string, unknown>,
           proposal.rawBytes
         );
-      });
+      }, shareFrame(chState.open));
 
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
@@ -530,7 +575,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     const nowMs = clock.now();
     if (chState.openedSent && nowMs - chState.lastShareCheckAtMs >= TERMINAL_BRIDGE_SHARE_CHECK_INTERVAL_MS) {
       chState.lastShareCheckAtMs = nowMs;
-      const shareRes = catalogue.withShareAllowed(chState.sid, () => {});
+      const shareRes = catalogue.withShareAllowed(chState.sid, () => {}, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
         return;
@@ -619,7 +664,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           t: "term.opened",
           ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
         });
-      });
+      }, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, false);
         return;
@@ -643,7 +688,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           t: "term.opened",
           ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
         });
-      });
+      }, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, true);
         return;
@@ -780,7 +825,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           t: "term.opened",
           ...buildTermOpened(chState, validState, null)
         });
-      });
+      }, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, false);
         return;
@@ -807,12 +852,51 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return channels.size;
     },
 
+    /**
+     * The agent's own closure (`h2a remote off` from another terminal): release
+     * nothing native here -- the store is already revoked -- but stop the
+     * channels so output ends where the acknowledgement says it does.
+     */
+    revokeLocal(sid: string): readonly number[] {
+      const closed: number[] = [];
+      for (const chState of [...channels.values()]) {
+        if (chState.closed || chState.sid !== sid) continue;
+        abortChannelWithErr(chState, "excluded", false, chState.openedSent);
+        closed.push(chState.ch);
+      }
+      return closed;
+    },
+
+    openChannels(sid: string): readonly number[] {
+      const open: number[] = [];
+      for (const chState of channels.values()) {
+        if (chState.closed || chState.sid !== sid) continue;
+        open.push(chState.ch);
+      }
+      return open;
+    },
+
+    servedSids(): readonly string[] {
+      const served = new Set<string>();
+      for (const chState of channels.values()) {
+        if (!chState.closed) served.add(chState.sid);
+      }
+      return [...served];
+    },
+
     onOpen(open: TermOpen, ctx: TrunkChannelContext) {
       if (disposed) {
         return { ok: false, code: "host-unavailable", retryable: false };
       }
       if (open.mode !== "observe" && open.mode !== "control") {
         return { ok: false, code: "invalid-open", retryable: false };
+      }
+      // A share this agent already closed refuses every later channel, even one
+      // the peer opens after the `off`: the store removal alone would let a
+      // frame in flight reopen what the operator just stopped sharing.
+      const gate = shareRevocation?.gateTerm(open.sid, "term.open");
+      if (gate !== undefined && !gate.allowed) {
+        return { ok: false, code: gate.reason, retryable: false };
       }
       if (open.afterSeq !== null && !isSafeNonNegInt(open.afterSeq)) {
         return { ok: false, code: "invalid-open", retryable: false };

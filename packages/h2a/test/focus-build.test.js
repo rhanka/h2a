@@ -330,6 +330,20 @@ test('A21: dossier.template.json and dossier.evidence.template.json pass validat
   assert.equal(res2.ok, true, JSON.stringify(res2))
 })
 
+test('#761: the request heading label rides in the build payload and keeps the renderer default', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const doc = fixture()
+  const labelsOf = html => JSON.parse(html.match(/data-focus-document>([\s\S]*?)<\/script>/)[1]).labels
+  assert.equal(labelsOf(buildFocusDossier(doc)), undefined, 'no label means the renderer French default')
+  assert.deepEqual(labelsOf(buildFocusDossier(doc, { labels: { requestHeading: ' Ta commande ' } })),
+    { requestHeading: 'Ta commande' })
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: '   ' } }), /requestHeading/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 'x'.repeat(121) } }), /requestHeading/)
+  assert.throws(() => buildFocusDossier(doc, { labels: [] }), /Invalid Focus dossier labels/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 123 } }), /requestHeading must be a non-empty string/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: null } }), /requestHeading must be a non-empty string/)
+})
+
 test('A22: buildFocusDossier refuses a reference diagram (sourceRef) with a clear error naming diagramResolver and preserves previous output', () => isolated((root) => {
   const doc = fixture()
   const idx = doc.sections.findIndex(s => s.kind === 'diagram')
@@ -1273,4 +1287,13 @@ test('R7 strict rule: container without kicker and subtitle is refused and shipp
     () => buildFocusDossier(missingZoneText),
     /R7 container occurrence:e\.poste requires non-empty kicker and subtitle text/,
   )
+})
+
+test('every question keeps a note field of its own whatever option set the render presents', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  for (const options of [{}, { target: 'artifact' }, { renderer: 'vue' }]) {
+    const html = buildFocusDossier(fixture(), options)
+    assert.match(html, /data-focus-note/, 'the renderer wires one note state per question')
+    assert.match(html, /Note pour /, 'a question whose option set is not presented still renders its note field')
+  }
 })
