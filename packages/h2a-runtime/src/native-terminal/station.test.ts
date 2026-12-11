@@ -1733,6 +1733,332 @@ describe("S1.2 lease: hold B before leaving A, one active lease, A→A is a no-o
 });
 
 // ---------------------------------------------------------------------------
+// #793 (R8) — activation input isolation: DROP during activation, never replay
+// ---------------------------------------------------------------------------
+
+describe("#793 activation gate: input during a switch is dropped, never replayed", () => {
+  const readyEvents = (h: Harness) =>
+    h.events.filter((event) => (event as { type: string }).type === "input-ready") as unknown as Array<{
+      type: "input-ready";
+      epoch: number;
+    }>;
+  const droppedBytes = (h: Harness) =>
+    h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
+  const discardedNotices = (h: Harness) =>
+    h.of("notice").filter((event) => event.key === "station.notice.inputDiscarded");
+
+  it("successful switch: transition input reaches neither session, fresh input reaches only the destination", async () => {
+    const h = new Harness();
+    const host = h.fleet.host("/fake/host-1.sock");
+    const api = h.fleet.session("h2a-api");
+    const tracker = h.fleet.session("h2a-tracker");
+    let releaseAcquire: (() => void) | undefined;
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-tracker") return undefined;
+      // After #request clearance, while the switch is in flight.
+      h.stdin.type("transition-token");
+      setTimeout(() => releaseAcquire?.(), 0);
+      return new Promise<void>((resolve) => {
+        releaseAcquire = resolve;
+      });
+    };
+    h.step(
+      (x) => {
+        x.activate("h2a-tracker");
+        // Before #request clearance: the activation is published but not consumed.
+        x.stdin.type("before-clearance");
+      },
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
+        expect(api.writes).toEqual([]);
+        expect(tracker.writes).toEqual([]);
+        expect(droppedBytes(x)).toBe("before-clearance".length + "transition-token".length);
+        expect(readyEvents(x).map((event) => event.epoch)).toEqual([1, 2]);
+        expect(discardedNotices(x)).toHaveLength(1);
+        expect(plain(x.stdout.text())).toContain("Input discarded during session");
+        x.stdin.type("fresh-b");
+      },
+      tick,
+    );
+    await h.run();
+    expect(tracker.writes).toEqual(["fresh-b"]);
+    expect(api.writes).toEqual([]);
+  });
+
+  it("async refusal: input before and after #request clearance is dropped and never replayed to the retained session", async () => {
+    const h = new Harness();
+    const host = h.fleet.host("/fake/host-1.sock");
+    const api = h.fleet.session("h2a-api");
+    const tracker = h.fleet.session("h2a-tracker");
+    let releaseAcquire: (() => void) | undefined;
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-tracker") return undefined;
+      h.stdin.type("after-clearance");
+      setTimeout(() => releaseAcquire?.(), 0);
+      return new Promise<void>((resolve) => {
+        releaseAcquire = resolve;
+      });
+    };
+    h.step(
+      (x) => {
+        tracker.controlElsewhere({ pid: 4321, tty: "/dev/pts/7" });
+        x.activate("h2a-tracker");
+        x.stdin.type("before-clearance");
+      },
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api"]);
+        expect(x.of("switch-refused").map((event) => event.reason)).toEqual(["controlled-elsewhere"]);
+        expect(api.writes).toEqual([]);
+        expect(tracker.writes).toEqual([]);
+        expect(droppedBytes(x)).toBe("before-clearance".length + "after-clearance".length);
+        expect(readyEvents(x).map((event) => event.epoch)).toEqual([1, 2]);
+        x.stdin.type("fresh-a");
+      },
+      tick,
+      tick,
+    );
+    await h.run();
+    expect(api.writes).toEqual(["fresh-a"]);
+    expect(tracker.writes).toEqual([]);
+  });
+
+  it("buffer saturation: input beyond the existing capacity is entirely dropped during activation, zero retained", async () => {
+    const h = new Harness({ tty: true });
+    const api = h.fleet.session("h2a-api");
+    const tracker = h.fleet.session("h2a-tracker");
+    const flood = "f".repeat(40 * 1024);
+    let sentinels = 0;
+    let waiting: { release(): void; waiting(): number } | undefined;
+    h.stdout.onWrite = (chunk) => {
+      if (!chunk.includes("\x1b[5n")) return;
+      sentinels += 1;
+      if (sentinels === 1) {
+        h.stdin.type("\x1b[0n");
+      } else if (sentinels === 2) {
+        waiting = h.holdDelays((ms) => ms === 150);
+        setTimeout(() => {
+          h.stdin.type(flood);
+          h.stdin.type(flood);
+          waiting?.release();
+        }, 0);
+      }
+    };
+    h.step(
+      (x) => x.activate("h2a-tracker"),
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
+        expect(api.writes).toEqual([]);
+        expect(tracker.writes).toEqual([]);
+        expect(droppedBytes(x)).toBeGreaterThanOrEqual(2 * flood.length);
+        x.stdin.type("after-flood");
+      },
+      tick,
+    );
+    await h.run();
+    expect(tracker.writes).toEqual(["after-flood"]);
+  });
+
+  it("late confirmation card: Enter received before the card, and a trailing Enter in the same chunk, cannot confirm it", async () => {
+    const h = new Harness();
+    const host = h.fleet.host("/fake/host-1.sock");
+    const tracker = h.fleet.session("h2a-tracker");
+    let other: NativeTerminalControllerLease | undefined;
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-tracker") return undefined;
+      // One chunk received during activation, with a trailing Enter.
+      h.stdin.type("early\r");
+      return undefined;
+    };
+    h.step(
+      (x) => {
+        other = tracker.controlElsewhere({ pid: 4321, tty: "/dev/pts/7" });
+        x.activate("h2a-tracker");
+      },
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api"]);
+        expect(plain(x.stdout.text())).toContain("Enter: take control");
+        // The early Enter did not confirm the takeover card.
+        expect(tracker.controllerId).toBe(other?.controllerId);
+        expect(tracker.acquireRequests).toBe(1);
+        expect(x.fleet.session("h2a-api").writes).toEqual([]);
+        // A fresh Enter after presentation confirms it.
+        x.stdin.type("\r");
+      },
+      tick,
+      tick,
+    );
+    await h.run();
+    expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
+    expect(h.fleet.host("/fake/host-1.sock").log).toContain("acquire:h2a-tracker:takeover");
+  });
+
+  it("late terminal-response sentinel: a fragmented reply stays filtered across an activation boundary", async () => {
+    const h = new Harness({ tty: true });
+    const host = h.fleet.host("/fake/host-1.sock");
+    const api = h.fleet.session("h2a-api");
+    const tracker = h.fleet.session("h2a-tracker");
+    let releaseAcquire: (() => void) | undefined;
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-tracker") return undefined;
+      // The late reply to the first sentinel, split across the activation.
+      h.stdin.type("\x1b[0");
+      h.stdin.type("n");
+      h.stdin.type("user-token");
+      setTimeout(() => releaseAcquire?.(), 0);
+      return new Promise<void>((resolve) => {
+        releaseAcquire = resolve;
+      });
+    };
+    h.step(
+      (x) => x.activate("h2a-tracker"),
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
+        expect(x.of("sentinel").map((event) => event.outcome)).toEqual([
+          "timeout",
+          "late-swallowed",
+          "timeout",
+        ]);
+        expect(api.writes).toEqual([]);
+        expect(tracker.writes).toEqual([]);
+        expect(droppedBytes(x)).toBe("user-token".length);
+        x.stdin.type("fresh-b");
+      },
+      tick,
+    );
+    await h.run();
+    expect(tracker.writes).toEqual(["fresh-b"]);
+  });
+
+  it("activation exception: no readiness before the refusal settles, and no stale-binding replay afterwards", async () => {
+    const h = new Harness();
+    const host = h.fleet.host("/fake/host-1.sock");
+    const api = h.fleet.session("h2a-api");
+    const tracker = h.fleet.session("h2a-tracker");
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-tracker") return undefined;
+      h.stdin.type("exception-token");
+      throw remoteError("boom-acquire");
+    };
+    h.step(
+      (x) => x.activate("h2a-tracker"),
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-api"]);
+        expect(x.of("switch-refused").map((event) => event.reason)).toEqual(["ended"]);
+        const cardAt = x.events.findIndex((event) => event.type === "card");
+        const readyAt = x.events.findIndex(
+          (event) => (event as { type: string }).type === "input-ready" && (event as { epoch: number }).epoch === 2,
+        );
+        expect(cardAt).toBeGreaterThanOrEqual(0);
+        expect(readyAt).toBeGreaterThan(cardAt);
+        expect(api.writes).toEqual([]);
+        expect(tracker.writes).toEqual([]);
+        x.stdin.type("fresh-a");
+      },
+      tick,
+      tick,
+    );
+    await h.run();
+    expect(api.writes).toEqual(["fresh-a"]);
+  });
+
+  it("detach during activation: detach stays effective and settlement cannot reopen the station", async () => {
+    const h = new Harness();
+    const host = h.fleet.host("/fake/host-1.sock");
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-tracker") return undefined;
+      h.stdin.type("detach-token");
+      h.stdin.type(DETACH);
+      return new Promise<void>((resolve) => setTimeout(resolve, 0));
+    };
+    h.step((x) => x.activate("h2a-tracker"));
+    const code = await h.run();
+    expect(code).toBe(0);
+    expect(h.of("closed")).toEqual([{ type: "closed", reason: "detach" }]);
+    expect(h.displayed()).toEqual(["h2a-api"]);
+    // Only the initial readiness; the killed activation never reopens input.
+    expect(readyEvents(h).map((event) => event.epoch)).toEqual([1]);
+    expect(h.fleet.all().flatMap((session) => session.writes)).toEqual([]);
+    expect(h.heldByStation()).toEqual([]);
+  });
+
+  it("overlapping activation: an older epilogue cannot reopen a newer activation gate", async () => {
+    const h = new Harness({
+      station: { lazy: true },
+      layoutConfig: LAZY_LISTING_CONFIG,
+      sessions: [
+        { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
+        { id: "h2a-tracker", project: "h2a", label: "tracker", host: "/fake/host-1.sock", mtime: 1_700_000_050_000 },
+      ],
+      deadSessions: [
+        { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C1 },
+      ],
+    });
+    const host = h.fleet.host("/fake/host-1.sock");
+    let releaseExec: (() => void) | undefined;
+    let releaseTracker: (() => void) | undefined;
+    h.execGate = async () => {
+      // The relaunched session appears while its issue is held.
+      host.add("h2a-k1").emit("k1 ready\r\n");
+      await new Promise<void>((resolve) => {
+        releaseExec = resolve;
+      });
+    };
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-tracker") return undefined;
+      h.stdin.type("overlap-early");
+      releaseExec?.();
+      setTimeout(() => releaseExec?.(), 0);
+      return new Promise<void>((resolve) => {
+        releaseTracker = resolve;
+      });
+    };
+    let switching = 0;
+    h.listeners.push((event) => {
+      if (event.type === "notice" && event.key === "station.notice.switchingInputPaused") {
+        switching += 1;
+        if (switching === 3) {
+          // A newer activation (the pending display) began while the tracker
+          // switch is still held: only now may the older switch settle.
+          setTimeout(() => {
+            h.stdin.type("overlap-late");
+            releaseTracker?.();
+          }, 0);
+        }
+      }
+    });
+    h.step(
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-live"]);
+        walkToRestorableRow(x, "other", "registry:h2a-k1");
+      },
+      (x) => {
+        expect(squashed(x.stdout.text())).toContain("Relaunch k1?");
+        x.stdin.type("\r");
+      },
+      tick,
+      (x) => x.activate("h2a-tracker"),
+      h.waitUntil((x) => x.displayed().includes("h2a-k1"), "the pending display to settle"),
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-live", "h2a-tracker", "h2a-k1"]);
+        // Epoch 2 (tracker) was superseded by epoch 3 (k1) before settling:
+        // it emits no readiness and reopens nothing.
+        expect(readyEvents(x).map((event) => event.epoch)).toEqual([1, 3]);
+        expect(discardedNotices(x)).toHaveLength(1);
+        expect(droppedBytes(x)).toBe("overlap-early".length + "overlap-late".length);
+        expect(x.fleet.session("h2a-live").writes).toEqual([]);
+        expect(x.fleet.session("h2a-tracker").writes).toEqual([]);
+        expect(x.fleet.session("h2a-k1").writes).toEqual([]);
+        x.stdin.type("fresh-k1");
+      },
+      tick,
+    );
+    h.afterStation = waitForExecCalls(h, 1);
+    await h.run();
+    expect(h.fleet.session("h2a-k1").writes).toEqual(["fresh-k1"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Step 4 — S1.3 input, S1.5 replay and sentinel, S1.6 size
 // ---------------------------------------------------------------------------
 
@@ -1984,21 +2310,23 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     const h = new Harness({ tty: true });
     const tracker = h.fleet.session("h2a-tracker");
     h.stdout.onWrite = (chunk) => {
-      // inc5-5 (gap 6, owner demo): bytes typed once the session is painted,
-      // before the reply, are kept for it; only the reply itself is dropped.
+      // #793: bytes typed once the session is painted, before the reply,
+      // arrive during activation and are dropped, never replayed.
       if (chunk.includes(`${ESC}[5n`)) h.stdin.type(`junk${ESC}[0n`);
     };
     h.step((x) => x.activate("h2a-tracker"), (x) => x.stdin.type("after"), tick);
     await h.run();
     expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered", "answered"]);
     expect(h.delays).toContain(150);
-    expect(tracker.writes.join("")).toBe("junkafter");
-    // Same rule at the first display: api keeps what was typed for it, and
-    // no byte typed for one session ever reaches the other (I4).
-    expect(h.fleet.session("h2a-api").writes).toEqual(["junk"]);
+    expect(tracker.writes.join("")).toBe("after");
+    // Same rule at the first display: junk typed for api during its
+    // activation reaches no session (I4); only fresh input after does.
+    expect(h.fleet.session("h2a-api").writes).toEqual([]);
+    const dropped = h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
+    expect(dropped).toBe((`junk${ESC}[0n`.length) * 2);
   });
 
-  it("should preserve input coalesced behind or split across the sentinel reply", async () => {
+  it("should drop input coalesced behind the sentinel reply during activation", async () => {
     const h = new Harness({ tty: true });
     const api = h.fleet.session("h2a-api");
     const tracker = h.fleet.session("h2a-tracker");
@@ -2007,27 +2335,23 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
       if (!chunk.includes(`${ESC}[5n`)) return;
       sentinels += 1;
       if (sentinels === 1) {
-        // Coalesced in one read: garbage + ESC[0n + panel click + digit to switch.
+        // Coalesced in one read: garbage + ESC[0n + panel click + digit.
+        // #793: the whole chunk arrives during activation, so the click and
+        // the digit behind the reply are dropped, never dispatched later.
         h.stdin.type(`junk${ESC}[0n${PANEL_FOCUS_CLICK}3`);
-      } else {
-        // Split ESC[0n across two chunks, with keystrokes right after `n`.
-        h.stdin.type(`early${ESC}[0`);
-        h.stdin.type("nafter-split");
       }
     };
     h.step(tick, tick);
     await h.run();
-    expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered", "answered"]);
-    expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
-    // inc5-5 (gap 6): keystrokes typed once the session is painted, before
-    // the reply, are kept for it; only the reply itself is dropped.
-    expect(api.writes.join("")).toBe("junk");
-    expect(tracker.writes.join("")).toBe("earlyafter-split");
+    expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered"]);
+    expect(h.displayed()).toEqual(["h2a-api"]);
+    expect(api.writes.join("")).toBe("");
+    expect(tracker.writes.join("")).toBe("");
     const dropped = h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
-    expect(dropped).toBe(`${ESC}[0n`.length * 2);
+    expect(dropped).toBe(`junk${ESC}[0n`.length + `${PANEL_FOCUS_CLICK}3`.length);
   });
 
-  it("should preserve input arriving after the sentinel reply while focus-in is in flight", async () => {
+  it("should drop input arriving after the sentinel reply while focus-in is in flight", async () => {
     const h = new Harness({ tty: true });
     const tracker = h.fleet.session("h2a-tracker");
     tracker.emit(`${ESC}[?1004h`);
@@ -2056,7 +2380,9 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     };
     h.step((x) => x.activate("h2a-tracker"), tick, tick);
     await h.run();
-    expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker", "h2a-api"]);
+    // #793: the click and digit typed while focus-in was in flight arrived
+    // during activation and are dropped: no switch back to api is requested.
+    expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
     expect(tracker.writes.join("")).toBe(`${ESC}[I${ESC}[O`);
   });
 
@@ -2101,9 +2427,10 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
       "late-swallowed",
       "late-swallowed",
     ]);
-    // inc5-5 (gap 6, owner demo): what is typed once B is painted reaches B,
-    // even while the sentinel waits; the late replies never do.
-    expect(tracker.writes.join("")).toBe(`typed-too-earlyabcdxy${ESC}[0n`);
+    // #793: what was typed while the sentinel waited was dropped during
+    // activation; the late replies never reach B either. Fresh input after
+    // settlement (abcdxy and the plain ESC[0n) does.
+    expect(tracker.writes.join("")).toBe(`abcdxy${ESC}[0n`);
   });
 
   it("should deliver a lone Esc typed while a late reply is still owed", async () => {
@@ -3984,6 +4311,56 @@ describe("S2 D1: in-place relaunch of the process in place", () => {
     expect(ops.incarnation).toBe("inc-2");
     expect(h.displayed()).toEqual(["h2a-ops", "h2a-ops"]);
     expect(ops.acquireRequests).toBe(2);
+  });
+
+  it("#793 same displayed id, new incarnation: transition input reaches neither incarnation", async () => {
+    const { h, ops } = opsHarness("unknown", { convId: S2C1 });
+    h.execDefaultOutcome = { ok: true, stdout: restartJson("hard", "h2a-ops") };
+    h.execGate = async (request) => {
+      // The hard relaunch replaces the incarnation before the station
+      // re-reads; the displayed id is preserved (see the test above).
+      if (request.args.includes("--allow-hard")) {
+        ops.incarnation = "inc-2";
+        ops.releaseElsewhere();
+      }
+    };
+    let releaseAcquire: (() => void) | undefined;
+    ops.host.hooks.beforeAcquire = (session) => {
+      if (session.id !== "h2a-ops" || session.acquireRequests !== 2) return undefined;
+      h.stdin.type("incarnation-token");
+      setTimeout(() => releaseAcquire?.(), 0);
+      return new Promise<void>((resolve) => {
+        releaseAcquire = resolve;
+      });
+    };
+    h.step(
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-ops"]);
+        x.gesture("h2a-ops", "respawn-in-place");
+      },
+      (x) => x.stdin.type("\r"),
+      tick,
+      tick,
+      (x) => x.stdin.type("\r"),
+      tick,
+      (x) => x.gesture("h2a-ops", "respawn-in-place"),
+      (x) => x.stdin.type("\r"),
+      tick, tick, tick, tick, tick, tick,
+      (x) => {
+        expect(ops.incarnation).toBe("inc-2");
+        expect(x.displayed()).toEqual(["h2a-ops", "h2a-ops"]);
+        expect(ops.writes.join("")).not.toContain("incarnation-token");
+        expect(x.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0)).toBe(
+          "incarnation-token".length,
+        );
+        x.stdin.type("fresh-inc2");
+      },
+      tick,
+    );
+    h.afterStation = waitForExecCalls(h, 1);
+    await h.run();
+    expect(ops.writes.join("")).toContain("fresh-inc2");
+    expect(ops.writes.join("")).not.toContain("incarnation-token");
   });
 
   it("should run nothing when the hard relaunch confirmation is cancelled", async () => {
@@ -6122,7 +6499,7 @@ describe("inc5-5 — clean screen at close, first keystroke kept (functional dem
     expect(withPrompt.lines[1]!.trimEnd()).toBe("shell$");
   });
 
-  it("gap 6: a keystroke typed once the session is painted, before the sentinel reply, reaches it", async () => {
+  it("#793: keystrokes typed once the session is painted, before the sentinel reply, are dropped during activation", async () => {
     const h = new Harness({ tty: true });
     const api = h.fleet.session("h2a-api");
     let sentinels = 0;
@@ -6142,14 +6519,20 @@ describe("inc5-5 — clean screen at close, first keystroke kept (functional dem
     expect(await h.run()).toBe(0);
     expect(h.displayed()).toEqual(["h2a-api"]);
     expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered"]);
-    // Every keystroke reached the session, in order; no terminal reply did.
-    expect(api.writes.join("")).toBe("bonjour\r");
-    // Only the terminal replies and the sentinel reply were dropped.
+    // #793: every byte received during activation was dropped; nothing was
+    // replayed to the session once the gate opened.
+    expect(api.writes.join("")).toBe("");
     const dropped = h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
-    expect(dropped).toBe(`${E}[?62;22c${E}]11;rgb:0000/0000/0000${E}\\${E}[0n`.length);
+    expect(dropped).toBe(
+      "b".length +
+        `${E}[?6`.length +
+        `2;22c${E}]11;rgb:0000/0000/0000${E}\\o`.length +
+        `n${E}[0n`.length +
+        "jour\r".length,
+    );
   });
 
-  it("gap 6: keystrokes typed when the sentinel goes unanswered still reach the session", async () => {
+  it("#793: keystrokes typed when the sentinel goes unanswered are dropped during activation", async () => {
     const h = new Harness({ tty: true });
     const api = h.fleet.session("h2a-api");
     let sentinels = 0;
@@ -6161,7 +6544,7 @@ describe("inc5-5 — clean screen at close, first keystroke kept (functional dem
     h.step(tick, tick);
     expect(await h.run()).toBe(0);
     expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["timeout"]);
-    expect(api.writes.join("")).toBe("salut");
+    expect(api.writes.join("")).toBe("");
   });
 });
 
