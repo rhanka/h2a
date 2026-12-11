@@ -1,0 +1,48 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
+import { buildFocusDossier } from '../../dist/focus-build.js';
+import { source } from './evidence-fixtures.mjs';
+
+// RULING focus-report-thumbs T1: paired raster evidence renders side by side under the strict report CSP.
+const png = (w, h) => {
+  const b = Buffer.alloc(33); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(b);
+  b.writeUInt32BE(13, 8); b.write('IHDR', 12); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b;
+};
+function report() {
+  const doc = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
+  doc.sources.push({ ...source('ds', png(800, 600), 'image/png'), alt: 'Rendu <b>DS</b>' }, { ...source('sparx', png(800, 600), 'image/png'), alt: 'Rendu Sparx' });
+  doc.citations.push({ id: 'cds', sourceId: 'ds', label: 'DS', locator: { kind: 'image', caption: 'DS' } },
+    { id: 'csp', sourceId: 'sparx', label: 'Sparx', locator: { kind: 'image', caption: 'Sparx' } });
+  doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire DS / Sparx.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
+  return doc;
+}
+
+test('report mode shows each pair of raster evidence side by side at 412 and 1440 px', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'focus-thumbs-'));
+  let browser;
+  try {
+    const output = join(root, 'report.html');
+    writeFileSync(output, buildFocusDossier(report(), { renderer: 'vue', mode: 'report' }));
+    browser = await chromium.launch({ headless: true });
+    for (const width of [412, 1440]) {
+      const page = await (await browser.newContext({ offline: true, viewport: { width, height: 900 } })).newPage(), errors = [];
+      page.on('pageerror', e => errors.push(e.message)); page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+      await page.goto(pathToFileURL(output).href);
+      const images = page.locator('.evidence-thumbs img[alt^="Rendu"]');
+      await images.first().waitFor();
+      assert.equal(await images.count(), 2, 'one thumbnail per source, none per repeated citation');
+      assert.deepEqual(await images.evaluateAll(list => list.map(i => i.alt)), ['Rendu <b>DS</b>', 'Rendu Sparx']);
+      assert.equal(await page.locator('.evidence-thumbs b').count(), 0);
+      assert.ok(await images.evaluateAll(list => list.every(i => i.complete && i.naturalWidth === 800)), 'data: images load under the CSP');
+      const [a, b] = await images.evaluateAll(list => list.map(i => i.getBoundingClientRect().toJSON()));
+      assert.ok(Math.abs(a.y - b.y) < 2 && a.right <= b.left + 1, `side by side at ${width}px`);
+      assert.ok(a.width <= 360 && a.height <= 240 && a.width >= 100, `readable size ${a.width}x${a.height}`);
+      assert.deepEqual(errors, []);
+    }
+  } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
+});
