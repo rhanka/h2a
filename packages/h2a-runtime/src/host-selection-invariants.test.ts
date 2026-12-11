@@ -68,6 +68,15 @@ vi.mock("./native-host.js", async (importOriginal) => {
   };
 });
 
+// --gw on an ordinary resume must never start a real gateway: the daemon
+// boundary is stubbed and its calls are counted.
+const acquireLlmMeshSessionEnv = vi.hoisted(() => vi.fn());
+const startGateway = vi.hoisted(() => vi.fn());
+vi.mock("./gateway-host/daemon.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./gateway-host/daemon.js")>();
+  return { ...actual, acquireLlmMeshSessionEnv, startGateway };
+});
+
 // registry-internal probeTmuxSession shells out to `tmux has-session`; stub
 // exactly that call so the probe is DETERMINISTIC (no session) on machines
 // with or without tmux, while unexpected native operations are blocked and counted.
@@ -178,6 +187,11 @@ beforeEach(() => {
   resolveLocalSession.mockReset().mockReturnValue({ kind: "missing" });
   currentTmuxSessionIs.mockReset().mockReturnValue(false);
 
+  acquireLlmMeshSessionEnv.mockReset().mockResolvedValue({
+    ANTHROPIC_BASE_URL: "http://localhost:3002",
+    ANTHROPIC_AUTH_TOKEN: "gw-test",
+  });
+  startGateway.mockReset().mockRejectedValue(new Error("test: no real gateway"));
   nativeSessionLiveness.mockReset().mockReturnValue(false);
   nativeSessionState.mockReset().mockImplementation(() => {
     try {
@@ -652,11 +666,30 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
   });
 
   it("EXPLICIT_NAME_HONOURED_ON_THE_SAME_COMMAND_WITHOUT_REPLACE", async () => {
+    // The exact #784 command minus --replace: same --claude conv, same --gw,
+    // same --remote-control, same attested workspace-derived row (dead host).
     const workspaceName = slugify(process.cwd());
     const requestedName = "wanted-name";
-    writeRegistry([]);
+    writeRegistry([
+      nativeRow(workspaceName, {
+        cwd: process.cwd(),
+        launchConfigCapturedAt: iso,
+        remoteControlName: workspaceName,
+      }),
+    ]);
+    const before = loadEntries().find((e) => e.id === workspaceName);
+    // Full identity correspondence registry <-> command: incarnation (row id /
+    // host name), conversation, name, workspace.
+    expect(before?.id).toBe(workspaceName);
+    expect(before?.tmuxSession).toBe(`h2a-${workspaceName}`);
+    expect(before?.kind).toBe("local-native");
+    expect(before?.tool).toBe("claude");
+    expect(before?.convId).toBe(CONV_ID);
+    expect(before?.cwd).toBe(process.cwd());
+    expect(before?.remoteControlName).toBe(workspaceName);
+    expect(requestedName).not.toBe(workspaceName);
 
-    const code = await main(["node", "h2a", "resume", "--claude", CONV_ID, "--remote-control", requestedName]);
+    const code = await main(["node", "h2a", "resume", "--claude", CONV_ID, "--gw", "--remote-control", requestedName]);
 
     expect(code).toBe(0);
     expect(startNativeSession).toHaveBeenCalledTimes(1);
@@ -665,6 +698,8 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
     expect(argv).not.toContain(workspaceName);
     expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(killLocalSession).not.toHaveBeenCalled();
+    expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(1);
+    expect(startGateway).not.toHaveBeenCalled();
   });
 
   it("REPLACE_REFUSES_EVEN_WITH_AN_APPARENTLY_VALID_ATTESTED_ASSOCIATION", async () => {
@@ -747,7 +782,15 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
     expect(startLocalSession).toHaveBeenCalledTimes(0);
     expect(attachNativeSession).toHaveBeenCalledTimes(0);
     expect(attachLocalSession).toHaveBeenCalledTimes(0);
-    expect(nativeSessionLiveness.mock.calls.length).toBeLessThanOrEqual(2);
+    // Exact counters, derived from the single ordinary path: ONE registry-
+    // resolved host (recorded row => no discovery probe), ONE liveness probe
+    // (resolved host, dead => start), no recheck (nothing live to act on),
+    // no admission/attestation read of live state.
+    expect(nativeSessionLiveness).toHaveBeenCalledTimes(1);
+    expect(nativeSessionLiveness).toHaveBeenCalledWith(`h2a-${slug}`);
+    expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(0);
+    expect(startGateway).toHaveBeenCalledTimes(0);
+    expect(loadEntries().filter((e) => e.id === slug)).toHaveLength(1);
     expect(unexpectedNativeSpawns).toHaveBeenCalledTimes(0);
   });
 });
