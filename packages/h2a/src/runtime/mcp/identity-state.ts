@@ -519,8 +519,7 @@ export function forkIdentityWorker(
         enteredResolution = true;
         sawResult = true;
         const result = m as { identity: ResolvedIdentityMessage; finishedNs?: string }; resolvedCb?.(result.identity, typeof result.finishedNs === "string" && /^[0-9]{1,30}$/.test(result.finishedNs) ? BigInt(result.finishedNs) : undefined);
-      } else if (m.kind === "identity_started") {
-        enteredResolution = true;
+      } else if (m.kind === "identity_admitted") { enteredResolution = true; } else if (m.kind === "identity_started") { /* ack before admission: enteredResolution stays false, so a startup relaunch remains allowed */
       } else if (m.kind === 'identity_phase') {
         const phase = (m as { phase?: unknown }).phase;
         if (phase === 'registry_lock_wait' || phase === 'fence_wait' || phase === 'worker') phaseCb?.(phase);
@@ -665,9 +664,7 @@ export function createIdentityController<P = unknown>(
   let state: McpIdentityStatus = workerOff ? IDENTITY_WORKER_OFF_STATE : { state: "identity_disabled" };
   let attemptId = "";
   let startedNs = 0n;
-  let deadlineNs = 0n; let retryDeadlineNs = 0n;
-  let retiringWorker = false; let workerOpen = false;
-  const timeoutNs = BigInt(Math.round(timeoutMs * 1_000_000)); const messageForTimeout = `identity did not become ready within ${timeoutMs}ms`;
+  let deadlineNs = 0n; let retryDeadlineNs = 0n; let retiringWorker = false; let workerOpen = false; const timeoutNs = BigInt(Math.round(timeoutMs * 1_000_000)); const messageForTimeout = `identity did not become ready within ${timeoutMs}ms`;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   let worker: IdentityWorkerHandle | undefined;
   let liveSigner: H2ASendSigner | undefined;
@@ -1014,7 +1011,9 @@ export function createIdentityController<P = unknown>(
     });
     spawned.onError((cause, message, diagnostic) => {
       slotOutcome = "failed";
-      if (attemptId !== thisAttempt || terminal || cancelled || retiringWorker) return;
+      if (attemptId !== thisAttempt || terminal || cancelled) return;
+      if (retiringWorker && transientFailure(cause, message)) return;
+      if (cause === "identity_timeout" && !resolving && phase === "worker" && !lastObservation && typeof spawned.onClosed === "function" && spawned.canRetryStartup?.() && nowNs() < retryDeadlineNs) { retireWorker(thisAttempt, spawned); return; }
       fail(cause, message, diagnostic);
     });
     spawned.onExitWithoutResult(() => {
