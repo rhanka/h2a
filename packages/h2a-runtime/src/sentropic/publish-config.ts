@@ -3,15 +3,11 @@
  * federations in the runtime's user config (`~/.config/sentropic/h2a/config.json`, read-only for
  * agents), plus environment variable overrides and the `--federation <name>` CLI flag.
  *
- * `preprod` remains a built-in default entry so behaviour without a user configuration file is
- * unchanged — with one deliberate exception: the built-in entry carries the public PKCE client
- * registered for h2a on the PREPROD authorization server (`h2a-cli`, token auth `none`), its
- * exact fixed loopback redirect (`http://127.0.0.1:38117/callback`, compared byte for byte by
- * the IdP, no dynamic registration) and its scopes. Those defaults belong to the built-in
- * preprod entry only: never to production, and never to a federation the user declares.
- * `H2A_SENTROPIC_CLIENT_ID` / `H2A_SENTROPIC_REDIRECT_PORT` and an explicit federation entry
- * still override them. Every declared entry is validated with {@link assertSafeEndpoint} (https, or plain
- * http on loopback only; no credentials, query or fragment) before any network call, and
+ * The built-in `preprod` entry uses the registered public PKCE client `h2a-cli` and an
+ * ephemeral loopback port (RFC 8252 §7.3). An explicit federation entry can supply its own
+ * client id, and `H2A_SENTROPIC_CLIENT_ID` overrides the selected entry when applicable.
+ * Every declared entry is validated with {@link assertSafeEndpoint} (https, or plain http
+ * on loopback only; no credentials, query or fragment) before any network call, and
  * authorization-server discovery checks exact issuer matching, endpoints on the issuer origin,
  * and PKCE S256 advertisement.
  *
@@ -42,17 +38,7 @@ export const SENTROPIC_ENVIRONMENTS = {
 
 export type SentropicEnvironmentName = keyof typeof SENTROPIC_ENVIRONMENTS;
 
-/**
- * Built-in preprod defaults (pre-production ONLY): the PUBLIC client (`h2a-cli`, token auth
- * `none` — a public client id is not a secret and no secret is shipped) registered by the
- * preprod site owner for this CLI. The IdP compares redirect URIs byte for byte and does no
- * dynamic registration, so the loopback port is FIXED: an ephemeral port would be refused.
- * A busy fixed port is an error, never a fallback to an ephemeral one (see oauth-pkce.ts).
- */
-export const SENTROPIC_PREPROD_CLIENT_ID = "h2a-cli";
-export const SENTROPIC_PREPROD_REDIRECT_PORT = 38117;
-export const SENTROPIC_PREPROD_REDIRECT_URI = `http://127.0.0.1:${SENTROPIC_PREPROD_REDIRECT_PORT}/callback`;
-export const SENTROPIC_PREPROD_SCOPES: readonly string[] = Object.freeze(["openid", "mcp:discover", "mcp:tools:invoke"]);
+const SENTROPIC_PREPROD_SCOPES: readonly string[] = Object.freeze(["mcp:discover", "mcp:tools:invoke"]);
 
 /** Every environment variable the client reads. */
 export const SENTROPIC_ENV_VARS = {
@@ -61,7 +47,6 @@ export const SENTROPIC_ENV_VARS = {
   issuer: "H2A_SENTROPIC_ISSUER",
   mcpUrl: "H2A_SENTROPIC_MCP_URL",
   clientId: "H2A_SENTROPIC_CLIENT_ID",
-  redirectPort: "H2A_SENTROPIC_REDIRECT_PORT",
   home: "H2A_SENTROPIC_HOME",
   config: "H2A_SENTROPIC_CONFIG",
 } as const;
@@ -232,8 +217,8 @@ const BUILTIN_PREPROD_ENTRY: SentropicFederationEntry = Object.freeze({
   issuer: SENTROPIC_ENVIRONMENTS.preprod.issuer,
   mcpUrl: SENTROPIC_ENVIRONMENTS.preprod.mcpUrl,
   server: serverKey(SENTROPIC_ENVIRONMENTS.preprod.mcpUrl),
-  clientId: SENTROPIC_PREPROD_CLIENT_ID,
-  redirectPort: SENTROPIC_PREPROD_REDIRECT_PORT,
+  clientId: "h2a-cli",
+  redirectPort: 0,
   scopes: SENTROPIC_PREPROD_SCOPES,
   label: undefined,
   builtIn: true,
@@ -390,15 +375,6 @@ export function readSentropicUserConfig(env: Env, home?: string): SentropicFeder
   return parseSentropicUserConfig(parsed);
 }
 
-function parseRedirectPortEnv(rawPort: string | undefined): number | undefined {
-  if (rawPort === undefined) return undefined;
-  const port = /^\d{1,5}$/u.test(rawPort) ? Number(rawPort) : Number.NaN;
-  if (!(port >= 1024 && port <= 65535)) {
-    throw configError(`${SENTROPIC_ENV_VARS.redirectPort} must be a port between 1024 and 65535`);
-  }
-  return port;
-}
-
 function buildConfigForEntry(
   entry: SentropicFederationEntry,
   catalog: readonly SentropicFederationEntry[],
@@ -416,9 +392,6 @@ function buildConfigForEntry(
     throw configError(`${SENTROPIC_ENV_VARS.clientId} is not a plain OAuth client id`);
   }
   const clientId = envClientId ?? entry.clientId;
-
-  const envPort = applyEnvOverrides ? parseRedirectPortEnv(nonEmpty(env[SENTROPIC_ENV_VARS.redirectPort])) : undefined;
-  const redirectPort = envPort ?? entry.redirectPort;
 
   const normalizedIssuer = trimTrailingSlashes(issuerUrl.toString());
   const mcp = trimTrailingSlashes(mcpUrl.toString());
@@ -451,7 +424,7 @@ function buildConfigForEntry(
     otherDeclaredIssuers,
     otherSameOriginMcpUrls,
     clientId,
-    redirectPort,
+    redirectPort: entry.redirectPort,
     ...(entry.scopes !== undefined ? { scopes: entry.scopes } : {}),
     stateDir,
   };

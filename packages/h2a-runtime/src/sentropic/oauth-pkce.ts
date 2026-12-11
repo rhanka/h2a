@@ -9,8 +9,7 @@
  *   the configured issuer exactly (mix-up), and every endpoint that receives a code, a verifier
  *   or a token must be https (plain http only on loopback) on the issuer's origin; S256 must be
  *   advertised.
- * - the loopback receiver binds 127.0.0.1 only, on an ephemeral port unless one is configured
- *   (a configured FIXED port that is busy refuses the login — never an ephemeral fallback),
+ * - the loopback receiver binds 127.0.0.1 only, on an ephemeral port unless one is configured,
  *   serves exactly ONE callback on `/callback` for the exact `Host: 127.0.0.1:<port>` (another
  *   path, a rebound Host or an unparsable request target is a 404 that consumes nothing), then
  *   closes. A request is the callback of THIS login only once its `state` matches in constant
@@ -20,14 +19,10 @@
  *   description.
  * - the code is exchanged at once (the sentropic code lives 60 s) with the same redirect_uri,
  *   the verifier, and the RFC 8707 resource (sealed at authorize time server-side).
- * - `openid` is requested only when the federation's own scopes say so (the built-in preprod
- *   `h2a-cli` registration allows it; other registrations may not). The login rests on PKCE
- *   S256, `state` and the RFC 9207 `iss` (RFC 9700 §2.1.1, §4.5.3); the access token's own
- *   claims are then checked for consistency — iss, client_id, aud = the resource, a subject —
- *   never trusted for authorization (the resource server verifies the token). An id_token the
- *   server sends must be this login's: iss, aud, azp, exp, sub and the NONCE are checked. No
- *   signature is verified: OIDC Core §3.1.3.7 lets a code-flow client rely on the TLS
- *   connection to the token endpoint instead.
+ * - Login uses OAuth with PKCE S256, `state` and the RFC 9207 `iss` (RFC 9700 §2.1.1,
+ *   §4.5.3). The account comes from the access token's subject. The client checks its claims
+ *   for consistency with the issuer, client and resource. The resource server verifies the token.
+ *   If a server returns an unsolicited id_token, the client checks its claims against this login.
  *
  * Nothing here ever logs or puts into an error a code, a verifier, a token, a response body or
  * an error_description (see publish-errors.ts).
@@ -47,9 +42,8 @@ export type FetchLike = typeof fetch;
  * the sentropic MCP resource server checks the mcp:* scopes only, and one token serves one
  * audience (the RFC 8707 resource). An immo:artifacts:* scope means nothing to it; a future
  * publish to the immo resource server needs a separate token minted for the immo audience.
- * A federation entry may carry its own scopes instead — the built-in preprod entry does
- * (`openid mcp:discover mcp:tools:invoke`, the exact scopes of its public registration; no
- * email either way: publishing needs no identity claim beyond the access token's subject).
+ * The built-in preprod entry requests discovery and tool invocation. Publishing uses the
+ * subject of the access token.
  */
 export const PUBLISH_SCOPES: readonly string[] = Object.freeze([
   "mcp:discover",
@@ -325,16 +319,8 @@ export async function startLoopbackReceiver(opts: LoopbackOptions): Promise<Loop
     })());
 
   await new Promise<void>((resolve, reject) => {
-    server.once("error", (error: NodeJS.ErrnoException) =>
-      reject(
-        new SentropicPublishError(
-          "callback",
-          error.code === "EADDRINUSE" && opts.port !== 0
-            ? `the fixed sign-in redirect port 127.0.0.1:${opts.port} is already in use; ` +
-                "stop the process using it and retry — a fixed redirect port never falls back to an ephemeral port"
-            : `cannot listen on 127.0.0.1:${opts.port} for the sign-in redirect`,
-        ),
-      ),
+    server.once("error", () =>
+      reject(new SentropicPublishError("callback", `cannot listen on 127.0.0.1:${opts.port} for the sign-in redirect`)),
     );
     server.listen(opts.port, "127.0.0.1", () => resolve());
   });

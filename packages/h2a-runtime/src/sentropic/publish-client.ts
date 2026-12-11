@@ -218,9 +218,7 @@ export async function login(rt: PublishRuntime, opts: LoginOptions): Promise<Log
   }
 
   const state = randomState();
-  // Sent with every login: when openid is among the federation scopes (built-in preprod) the
-  // returned id_token is checked against this nonce; otherwise it binds an id_token the
-  // server sends anyway.
+  // Bind any unsolicited id_token to this login.
   const nonce = randomState();
   let foreignStateReported = false;
   const receiver = await startLoopbackReceiver({
@@ -270,9 +268,8 @@ export async function login(rt: PublishRuntime, opts: LoginOptions): Promise<Log
       verifier: request.verifier,
       resource: rt.config.mcpUrl,
     });
-    // The account is the access token's subject, its claims checked for consistency (issuer,
-    // client, audience). An id_token (requested when openid is a scope, or sent anyway) must
-    // be this login's.
+    // The account comes from the access token's subject. Check consistency with the issuer,
+    // client and resource, and check any unsolicited id_token against this login.
     // The tenant is the access token's: it is the one the resource server reads.
     const access = validateAccessTokenClaims(tokens.accessToken, { issuer: meta.issuer, clientId, resource: rt.config.mcpUrl });
     let email: string | undefined;
