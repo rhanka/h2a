@@ -112,15 +112,18 @@ const laneIdText = (value: number): string => value.toString(36).padStart(6, "0"
 
 export const paneLaneIdentifier = (id: string): string => laneIdText(laneIdNumber(id));
 
-/** Short, display-only identifiers. Resolve hash collisions in stable identity order. */
-export function paneLaneIdentifiers(ids: Iterable<string>): Map<string, string> {
-  const identifiers = new Map<string, string>();
-  const used = new Set<number>();
+/** Short, display-only identifiers. An id in `allocated` keeps its value across refreshes; new ids take the next free one. */
+export function paneLaneIdentifiers(ids: Iterable<string>, allocated = new Map<string, string>()): Map<string, string> {
+  const used = new Set([...allocated.values()]);
+  const result = new Map<string, string>();
   for (const id of [...new Set(ids)].sort()) {
-    let value = laneIdNumber(id);
-    while (used.has(value)) value = (value + 1) % 36 ** 6;
-    used.add(value);
-    identifiers.set(id, laneIdText(value));
+    if (!allocated.has(id)) {
+      let value = laneIdNumber(id);
+      while (used.has(laneIdText(value))) value = (value + 1) % 36 ** 6;
+      allocated.set(id, laneIdText(value));
+      used.add(laneIdText(value));
+    }
+    result.set(id, allocated.get(id)!);
   }
-  return identifiers;
+  return result;
 }

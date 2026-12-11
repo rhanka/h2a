@@ -2509,6 +2509,7 @@ export class RightPanelController {
   /** Stable identity of selected tree node so async hydration never shifts/overwrites selection (`ARCH.md §3`). */
   #selectedNodeKey: string | undefined;
   #treeCursor = 0;
+  readonly #laneIdentifiers = new Map<string, string>();
   /** Last painted geometry, used to clear freed columns on shrink/collapse/hide. */
   #lastPaintedGeometry: PanelGeometry | undefined;
   #resizeHitSpans: ResizeHitSpan[] = [];
@@ -4260,7 +4261,7 @@ export class RightPanelController {
     }
     const narrow = width <= 34;
     const agents = entries.filter((entry) => entry.kind === "agent");
-    const identifiers = paneLaneIdentifiers(agents.map((entry) => entry.agent.sessionId ?? entry.nodeKey));
+    const identifiers = paneLaneIdentifiers(agents.map((entry) => entry.agent.sessionId ?? entry.nodeKey), this.#laneIdentifiers);
     const reserved = new Set(identifiers.values());
     const titleOf = ({ agent, repo }: (typeof agents)[number]) => repo && agent.label !== repo.name ? `${repo.name} · ${agent.label}` : agent.label;
     const labelCounts = new Map<string, number>();
