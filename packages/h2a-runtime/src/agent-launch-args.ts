@@ -1,6 +1,7 @@
 import { normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "./agy-claude.js";
 import { spawnSync } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { assertManualLaunch, D2_MANUAL_ARGS } from "./d2-manual-permissions.js";
 
 export const AGENT_LAUNCH_PROFILES = ["claude", "codex", "agy", "muse", "vibe"] as const;
@@ -195,27 +196,45 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
   ];
 }
 
-/**
- * Resolve the lane's git common dir (the main repository's .git, shared by
- * linked worktrees) so the codex sandbox can write there (#816). Only that
- * one path is returned: relative answers, failures, "/" and the home dir (or
- * any ancestor of it) are refused so the sandbox is never widened beyond the
- * repository. `run` is injectable for tests.
- */
-export function resolveCodexGitCommonDir(
-  cwd: string,
-  home: string,
-  run: (args: string[]) => string | undefined = (args) => {
-    const r = spawnSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return r.status === 0 ? r.stdout : undefined;
-  },
-): string | undefined {
-  const out = run(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  if (out === undefined) return undefined;
-  const raw = out.replace(/\r?\n$/, "");
-  if (raw === "" || !isAbsolute(raw)) return undefined;
-  const dir = resolve(raw);
-  const homeDir = resolve(home);
-  if (dir === "/" || dir === homeDir || homeDir.startsWith(`${dir}/`)) return undefined;
-  return dir;
+/** Resolve the sandbox root only when Git agrees with the lane's checkout registration. */
+export function resolveCodexGitCommonDir(cwd: string, home: string): string | undefined {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = "/dev/null";
+  try {
+    const workCwd = realpathSync(cwd);
+    const homeDir = realpathSync(home);
+    const git = spawnSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], {
+      cwd: workCwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (git.status !== 0) return undefined;
+    const paths = git.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+    if (paths.length !== 3 || !paths.every(isAbsolute)) return undefined;
+    const [top, gitDir, candidate] = paths.map(path => realpathSync(path)) as [string, string, string];
+    if (workCwd !== top && !workCwd.startsWith(`${top}${sep}`)) return undefined;
+
+    const marker = join(top, ".git");
+    const markerType = lstatSync(marker);
+    let allowed: string;
+    if (markerType.isDirectory()) {
+      allowed = realpathSync(marker);
+      if (gitDir !== allowed) return undefined;
+    } else {
+      // A linked checkout must have a reciprocal entry in <repo>/.git/worktrees.
+      // Derive its authorized root from that entry independently of `commondir`.
+      const worktrees = dirname(gitDir);
+      const repoGitDir = dirname(worktrees);
+      if (!markerType.isFile() || basename(worktrees) !== "worktrees" || basename(repoGitDir) !== ".git") return undefined;
+      const backlink = readFileSync(join(gitDir, "gitdir"), "utf8").replace(/\r?\n$/, "");
+      if (!backlink || realpathSync(resolve(gitDir, backlink)) !== marker) return undefined;
+      allowed = realpathSync(repoGitDir);
+    }
+
+    if (candidate !== allowed || candidate === parse(candidate).root || candidate === homeDir || homeDir.startsWith(`${candidate}${sep}`)) {
+      return undefined;
+    }
+    return candidate;
+  } catch {
+    return undefined;
+  }
 }
