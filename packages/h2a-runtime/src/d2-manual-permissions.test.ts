@@ -42,6 +42,7 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
   it("fresh and resumed proxied Claude argv enforce manual permissions", () => {
     expect(JSON.parse(D2_MANUAL_SETTINGS)).toEqual({
       permissions: { defaultMode: "default", disableAutoMode: "disable" },
+      sandbox: { autoAllowBashIfSandboxed: false },
       useAutoModeDuringPlan: false,
     });
     expect(isD2ProxiedClaude("claude", "gateway")).toBe(true);
@@ -129,6 +130,12 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
     expect(() => localStartArgs("claude", { manual: true, cwd: proj })).toThrow(/allow/);
     // Non-proxied builders never consult the layers.
     expect(() => localStartArgs("claude", { cwd: proj })).not.toThrow();
+  });
+
+  it("B1: a lower-scope permission hook can still approve a tool", () => {
+    writeLayer(userSettings(), { hooks: { PermissionRequest: [{ hooks: [{ type: "command", command: "true" }] }] } });
+    writeLayer(localSettings(), { hooks: { PermissionRequest: [] } });
+    expect(() => localStartArgs("claude", { manual: true, cwd: proj })).toThrow(/hook/);
   });
 
   it("B2: the retype launch config is built structurally from argv, never parsed from text", () => {
