@@ -46,6 +46,73 @@ test("should accept the typed pre-create refusal through the synchronous CLI bri
   })), capabilityFailure);
 });
 
+test("should preserve a pane sidecar failure and the rollback outcome after spawning the launcher", async () => {
+  for (const stopped of [true, false]) {
+    const failure = { kind: "h2a.run.failure", version: 1, launchId: request.name,
+      code: "launch-sidecar-unready", state: stopped ? "stopped" : "unknown", stopped,
+      error: "required h2a sidecar did not become ready", retrySafe: false, prompt: { delivered: false } };
+    let spawned;
+    const result = await executeH2aRunWithAsyncSpawn({ ...request, profile: "muse",
+      launchAuthority: { token: "fixture-token", onSpawn: identity => { spawned = identity; } },
+    }, () => {
+      const child = Object.assign(new EventEmitter(), { pid: process.pid,
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+      setImmediate(() => {
+        child.stdout.end(JSON.stringify(failure));
+        child.stderr.end("fixture central timed out; required sidecar did not become ready");
+        child.emit("close", 1);
+      });
+      return child;
+    });
+    assert.equal(spawned?.pid, process.pid);
+    assert.deepEqual(result, failure);
+  }
+});
+
+test("should carry a spontaneous agent death and an unverified pid as their own codes", async () => {
+  for (const [code, delivered, extra] of [
+    ["launch-agent-exited", false, { step: "agent-exited" }],
+    ["launch-pid-unverified", false, {}],
+    ["launch-pid-unverified", true, {}],
+  ]) {
+    for (const stopped of [true, false]) {
+      const failure = { kind: "h2a.run.failure", version: 1, launchId: request.name, code,
+        state: stopped ? "stopped" : "unknown", stopped, ...extra,
+        error: "fixture rollback", retrySafe: false, prompt: { delivered } };
+      let spawned;
+      const result = await executeH2aRunWithAsyncSpawn({ ...request, profile: "muse",
+        launchAuthority: { token: "fixture-token", onSpawn: identity => { spawned = identity; } },
+      }, () => {
+        const child = Object.assign(new EventEmitter(), { pid: process.pid,
+          stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+        setImmediate(() => {
+          child.stdout.end(JSON.stringify(failure));
+          child.stderr.end("fixture rollback");
+          child.emit("close", 1);
+        });
+        return child;
+      });
+      // The MCP caller sees the agent's death as its own typed outcome, never as
+      // a generic bookkeeping warning over a killed agent.
+      assert.equal(spawned?.pid, process.pid);
+      assert.deepEqual(result, failure);
+    }
+  }
+});
+
+test("should preserve the distinction between an agent exit and a failed started receipt", () => {
+  for (const failure of [
+    { state: "exited", prompt: { delivered: false }, exit: { captured: false, output: "" } },
+    { state: "stopped", code: "launch-receipt-failed", prompt: { delivered: true } },
+  ]) {
+    const payload = { kind: "h2a.run.failure", version: 1, launchId: request.name,
+      stopped: true, error: "fixture failure", retrySafe: false, ...failure };
+    assert.deepEqual(executeH2aRunWithSpawn(request, () => ({ status: 1, stdout: JSON.stringify(payload) })), payload);
+    assert.throws(() => executeH2aRunWithSpawn(request, () => ({ status: 1,
+      stdout: JSON.stringify({ ...payload, launchId: "different-launch" }) })), /h2a run failed/);
+  }
+});
+
 test("should preserve certified fleet admission refusals and reject any post-create certificate", () => {
   for (const diagnostic of [
     { code: "native-name-collision", id: "h2a-worker.h2a", socketPath: "/private/native-terminal.sock" },
