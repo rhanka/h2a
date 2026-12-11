@@ -724,4 +724,56 @@ describe("pane lane identifier stability", () => {
     expect(paneLaneIdentifiers([second], allocated).get(second)).toBe(alone);
     expect(paneLaneIdentifiers([first, second], allocated).get(first)).toBe(both.get(first));
   });
+
+  it("keeps the displayed identifier across three refreshes of one controller", async () => {
+    const nowMs = Date.parse("2026-01-01T00:00:00Z");
+    const home = makeHome("lane-stability");
+    mkdirSync(join(home, "src", "ws-alpha"), { recursive: true });
+    const cwd = join(home, "scratch");
+    mkdirSync(cwd, { recursive: true });
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }));
+    // Two live CLIs outside every configured project: nothing names them, so each
+    // row falls back to the hash of its id — and these two ids hash alike.
+    const [names, survivor] = [1_319_316, 466_099];
+    const load = (pids: readonly number[]) =>
+      buildLiveRightPanelSnapshot({
+        home,
+        env: {},
+        registryPath,
+        config: { layout: { groups: [{ title: "Fresh portfolio", open: true, projects: ["ws-alpha"] }] } },
+        currentSessionId: "",
+        consultationMode: true,
+        nowMs,
+        h2aRoot: join(home, "h2a-root"),
+        trackSources: [],
+        listTmux: async () => ({ known: true, sessions: [] }),
+        listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+        activeWriterProbes: {
+          listClaudeSessions: () => [],
+          listProcProcesses: () => [],
+          listTmuxPanes: async () => ({ known: true, panes: [] }),
+        },
+        unmanagedProbe: procTable(pids.map((pid) => ({ pid, ppid: 1, cwd, argv: ["codex"] }))),
+        collectNative: async () => inventory([]),
+      });
+    const chunks: string[] = [];
+    const out = { isTTY: true, columns: 120, rows: 40, write: (chunk: string) => chunks.push(chunk) };
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream, snapshot: await load([names, survivor]),
+      consultationMode: true, width: 60, side: "left", emoji: false, env: {}, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    const paint = async (pids: readonly number[]): Promise<string[]> => {
+      panel.setSnapshot(await load(pids));
+      chunks.length = 0;
+      panel.paint();
+      const shown = chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+        .match(/(?<![0-9a-z])(?:6y0o3p|6y0o3q)(?: · [a-z0-9]{6})*/gu) ?? [];
+      return [...new Set(shown)].sort();
+    };
+    expect(await paint([names, survivor])).toEqual(["6y0o3p", "6y0o3q"]);
+    expect(await paint([survivor])).toEqual(["6y0o3q"]);
+    expect(await paint([names, survivor])).toEqual(["6y0o3p", "6y0o3q"]);
+  });
 });
