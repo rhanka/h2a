@@ -533,7 +533,7 @@ test("R8.2: @sentropic/track publishes the VERIFIED tarball bytes — pinned COM
     "fi",
     "fi",
     'if [[ "$v" == *-rc.* ]]; then',
-    'tagArgs="--tag rc-staging"',
+    'tagArgs="--tag next"',
     'fi',
     "(cd dist-tarballs && sha256sum --check --strict sha256sums.txt)",
     'if ! npm publish "./dist-tarballs/sentropic-track-${v}.tgz" --access public $tagArgs; then',

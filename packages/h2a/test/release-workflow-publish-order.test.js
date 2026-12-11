@@ -18,11 +18,13 @@ const publishStep = (packageName) => {
 };
 
 test("release publishes lockstep packages in installable dependency order", () => {
+  const focus = workflow.indexOf("- name: Publish @sentropic/focus");
   const track = workflow.indexOf("- name: Publish @sentropic/track");
   const runtime = workflow.indexOf("- name: Publish @sentropic/h2a-runtime");
   const h2a = workflow.indexOf("- name: Publish @sentropic/h2a (");
   const cli = workflow.indexOf("- name: Publish @sentropic/h2a-cli");
 
+  assert.ok(focus < track, "focus must be available before track and its dependents (#821)");
   assert.ok(track < runtime, "Track must be available before @sentropic/h2a");
   assert.ok(runtime < h2a, "runtime must be available before its @sentropic/h2a peer consumer");
   assert.ok(h2a < cli, "@sentropic/h2a must be available before @sentropic/h2a-cli");
