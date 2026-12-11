@@ -272,6 +272,98 @@ function procTable(rows: Array<{ pid: number; ppid: number; argv: string[]; cwd?
 
 const EMPTY_PROCS = procTable([]);
 
+describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => {
+  const nowMs = Date.parse("2026-01-01T00:00:00Z");
+
+  async function fixture(labels: readonly (string | null)[], { unregistered = false, stalePresence = false } = {}) {
+    const entries = labels.map((label, index) => {
+      const entry = freshRunEntry("<HOME>", `fixture-lane-${index}`, "ws-alpha", {
+        enrolledAt: new Date(nowMs).toISOString(), lastSeenAt: new Date(nowMs).toISOString(),
+      });
+      if (label === null) delete entry.label;
+      else entry.label = label;
+      return entry;
+    });
+    const { home, registryPath, config } = setup(entries);
+    const cwd = join(home, "src", "ws-alpha");
+    const h2aRoot = join(home, "h2a-root");
+    mkdirSync(join(cwd, ".git"));
+    writeFileSync(join(cwd, ".git", "HEAD"), "ref: refs/heads/root-branch-sentinel\n");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    for (const entry of stalePresence ? entries : []) {
+      writeFileSync(join(h2aRoot, "presence", `${entry.id}.json`), JSON.stringify({
+        instance: entry.id, name: "Stale presence title", heartbeatAt: new Date(nowMs).toISOString(),
+        launchContext: { nativePty: { session: entry.tmuxSession } },
+      }));
+    }
+    return buildLiveRightPanelSnapshot({
+      home, env: {}, registryPath, h2aRoot, config, nowMs, consultationMode,
+      trackSources: [],
+      listTmux: async () => ({ known: true, sessions: [] }),
+      listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+      activeWriterProbes: {
+        listClaudeSessions: () => [], listProcProcesses: () => [],
+        listTmuxPanes: async () => ({ known: true, panes: [] }),
+      },
+      unmanagedProbe: unregistered
+        ? procTable([{ pid: 81_100, ppid: 1, cwd, argv: ["codex"] }]) : EMPTY_PROCS,
+      collectNative: async () => inventory(entries.map((entry, index) =>
+        nativeState(entry.tmuxSession!, { pid: 51_000 + index }))),
+    });
+  }
+
+  function paint(snapshot: Awaited<ReturnType<typeof fixture>>, width = 60) {
+    const chunks: string[] = [];
+    const out = { isTTY: true, columns: 120, rows: 30, write: (chunk: string) => chunks.push(chunk) };
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream, snapshot, consultationMode,
+      width, side: "left", emoji: false, env: {}, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    return chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+  }
+
+  it("renders six registry labels from the same repository root even when presence disagrees", async () => {
+    const names = ["Orchard", "Garden", "Greenhouse", "Nursery", "Terrace", "Meadow"];
+    const snapshot = await fixture(names, { stalePresence: true });
+    const sessions = snapshot.workspaces.flatMap((workspace) => workspace.sessions);
+    expect(new Set(sessions.map((session) => session.id)).size).toBe(6);
+    const output = paint(snapshot);
+    for (const name of names) expect(output).toContain(name);
+    expect(output).not.toContain("Stale presence title");
+  });
+
+  it("uses scope when the registry label is absent and never uses the root branch", async () => {
+    const snapshot = await fixture([null]);
+    expect(snapshot.workspaces.flatMap((workspace) => workspace.sessions)).toEqual([
+      expect.objectContaining({ id: "h2a-fixture-lane-0", mission: "ws-alpha" }),
+    ]);
+    expect(paint(snapshot)).not.toContain("root-branch-sentinel");
+  });
+
+  it("uses the associated scope for a process with no registry entry", async () => {
+    const snapshot = await fixture([], { unregistered: true });
+    expect(snapshot.workspaces.flatMap((workspace) => workspace.sessions)).toEqual([
+      expect.objectContaining({ id: "unmanaged:81100", label: "ws-alpha" }),
+    ]);
+  });
+
+  it("appends distinct identifiers to duplicate short labels", async () => {
+    const output = paint(await fixture(["Shared task", "Shared task"]));
+    const labels = output.match(/Shared task · [\w-]+/gu) ?? [];
+    expect(labels).toHaveLength(2);
+    expect(new Set(labels).size).toBe(2);
+  });
+
+  it("preserves distinct identifiers when long duplicate labels are clipped", async () => {
+    const output = paint(await fixture(Array<string>(2).fill("Shared task ".repeat(12))), 24);
+    const labels = output.match(/… · [\w-]+/gu) ?? [];
+    expect(labels).toHaveLength(2);
+    expect(new Set(labels).size).toBe(2);
+  });
+});
+
 it("lists only standalone CLI processes with the station's UID", async () => {
   const home = makeHome("uid-filter");
   const registryPath = join(home, "registry.json");
