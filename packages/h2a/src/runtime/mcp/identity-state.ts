@@ -894,6 +894,7 @@ export function createIdentityController<P = unknown>(
     terminal = false;
     resolving = false;
     retiringWorker = false;
+    workerOpen = false;
     worker = undefined;
     preparation = new AbortController();
     attemptId = randomAttemptId();
