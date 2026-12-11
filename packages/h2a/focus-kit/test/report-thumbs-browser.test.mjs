@@ -27,7 +27,6 @@ function report() {
   doc.citations.push({ id: 'cds', sourceId: 'ds', label: 'Gauche', locator: { kind: 'image', caption: 'Gauche' } },
     { id: 'csp', sourceId: 'sparx', label: 'Sparx', locator: { kind: 'image', caption: 'Sparx' } });
   doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire gauche et droite.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
-  // Lazy images below the fold have no box until scrolled: keep the pair first.
   for (let i = 0; i < 13; i++) {
     const kinds = [['image/png', png(300 + i, 200)], ['image/jpeg', jpeg(300 + i, 200)]];
     kinds.forEach(([type, bytes], k) => {
@@ -51,6 +50,7 @@ test('report mode shows each pair of raster evidence side by side at 412 and 144
       page.on('pageerror', e => errors.push(e.message)); page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
       await page.goto(pathToFileURL(output).href);
       const images = page.locator('.evidence-thumbs img[alt^="Rendu"]');
+      await images.first().evaluate(e => e.scrollIntoView()); // lazy: no box until near the viewport
       await images.first().waitFor();
       assert.equal(await images.count(), 2, 'one thumbnail per source, none per repeated citation');
       assert.deepEqual(await images.evaluateAll(list => list.map(i => i.alt)), ['Rendu <b>gauche</b>', 'Rendu Sparx']);
