@@ -137,7 +137,7 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
         requests.push(request.url!);
         if (!answers) return;
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ generation }));
+        response.end(JSON.stringify(request.url === "/mcp" ? { sessionId: "fixture-presence" } : { generation }));
       });
       servers.push(server);
       await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -164,11 +164,11 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
           const nonce = argv.find(arg => arg.startsWith("H2A_MCP_READY_NONCE="))!.split("=")[1]!;
           // This configured fake sidecar opens presence via the fixture central.
           // The response supplies the session ID that its readiness ACK requires.
-          boot = fetch(endpoint, { signal: AbortSignal.timeout(250) })
+          boot = fetch(endpoint, { signal: AbortSignal.timeout(750) })
             .then(async response => {
-              const session = await response.json() as { generation: string };
+              const session = await response.json() as { sessionId: string };
               writeFileSync(readyFile, JSON.stringify({
-                kind: "h2a.mcp.ready", version: 1, nonce, pid: process.pid, sessionId: session.generation,
+                kind: "h2a.mcp.ready", version: 1, nonce, pid: process.pid, sessionId: session.sessionId,
               }), { mode: 0o600, flag: "wx" });
               ackPublished = true;
             }, (error: Error) => {
