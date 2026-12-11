@@ -638,6 +638,10 @@ function blockerFromRead(
 
 /** R7 common literal; absent values render as "unknown". */
 export function diagnosticMessage(d: IdentityLockDiagnostic): string {
+  if (d.blockerType === "unknown" && d.reasonCode === d.phase && d.retryAfterMs !== undefined) {
+    return `Identity timeout after ${d.elapsedMs} ms (budget ${d.budgetMs} ms, phase ${d.phase}); `
+      + `no blocker observed. Retry is safe after ${d.retryAfterMs} ms.`;
+  }
   const unknown = "unknown";
   let text =
     `Identity unavailable after ${d.elapsedMs} ms; budget ${d.budgetMs} ms. `

@@ -295,7 +295,9 @@ export interface CreateIdentityControllerOptions<P = unknown> {
 export interface IdentityWorkerHandle {
   onPhase?(cb: (phase: IdentityPhase) => void): void;
   onObservation?(cb: (observation: IdentityContentionObservation) => void): void;
-  onResolved(cb: (identity: ResolvedIdentityMessage) => void): void;
+  onResolved(cb: (identity: ResolvedIdentityMessage, finishedNs?: bigint) => void): void;
+  /** A true result only proves safe replay after close has drained IPC. */
+  canRetryStartup?(): boolean;
   onError(cb: (cause: IdentityFailureCode, message: string, diagnostic?: IdentityLockDiagnostic) => void): void;
   /** Fires when the child exits WITHOUT having produced a result. */
   onExitWithoutResult(cb: () => void): void;
@@ -450,13 +452,14 @@ export function forkIdentityWorker(
   const cancelGraceMs = options?.cancelGraceMs ?? WORKER_CANCEL_GRACE_MS;
   const workerModuleUrl = options?.workerModuleUrl ?? new URL("../identity/worker.js", import.meta.url);
   let child: ChildProcess | undefined;
-  let resolvedCb: ((identity: ResolvedIdentityMessage) => void) | undefined;
+  let resolvedCb: Parameters<IdentityWorkerHandle["onResolved"]>[0] | undefined;
   let errorCb: ((cause: IdentityFailureCode, message: string, diagnostic?: IdentityLockDiagnostic) => void) | undefined;
   let observationCb: ((observation: IdentityContentionObservation) => void) | undefined;
   let phaseCb: ((phase: IdentityPhase) => void) | undefined;
   let exitCb: (() => void) | undefined;
   let closedCb: (() => void) | undefined;
   let sawResult = false;
+  let enteredResolution = false;
   let started = false;
   let closed = false;
   let closedNotified = false;
@@ -513,8 +516,13 @@ export function forkIdentityWorker(
       const m = msg as { kind?: string } | undefined;
       if (!m || typeof m !== "object") return;
       if (m.kind === "identity_resolved") {
+        enteredResolution = true;
         sawResult = true;
-        resolvedCb?.((m as { identity: ResolvedIdentityMessage }).identity);
+        const result = m as { identity: ResolvedIdentityMessage; finishedNs?: string };
+        const stamp = result.finishedNs;
+        resolvedCb?.(result.identity, typeof stamp === "string" && /^[0-9]{1,30}$/.test(stamp) ? BigInt(stamp) : undefined);
+      } else if (m.kind === "identity_started") {
+        enteredResolution = true;
       } else if (m.kind === 'identity_phase') {
         const phase = (m as { phase?: unknown }).phase;
         if (phase === 'registry_lock_wait' || phase === 'fence_wait' || phase === 'worker') phaseCb?.(phase);
@@ -566,6 +574,7 @@ export function forkIdentityWorker(
   };
 
   return {
+    ...(options?.workerModuleUrl === undefined ? { canRetryStartup: () => !enteredResolution } : {}),
     onPhase(cb) { phaseCb = cb; },
     onObservation(cb) { observationCb = cb; },
     onResolved(cb) {
@@ -658,6 +667,12 @@ export function createIdentityController<P = unknown>(
   let state: McpIdentityStatus = workerOff ? IDENTITY_WORKER_OFF_STATE : { state: "identity_disabled" };
   let attemptId = "";
   let startedNs = 0n;
+  let deadlineNs = 0n;
+  let retryDeadlineNs = 0n;
+  let retiringWorker = false;
+  let workerOpen = false;
+  const timeoutNs = BigInt(Math.round(timeoutMs * 1_000_000));
+  const messageForTimeout = `identity did not become ready within ${timeoutMs}ms`;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   let worker: IdentityWorkerHandle | undefined;
   let liveSigner: H2ASendSigner | undefined;
@@ -712,9 +727,9 @@ export function createIdentityController<P = unknown>(
       diagnostic = diagnostic ? { ...diagnostic, phase } : {
         phase, reasonCode: phase,
         reason: `identity deadline expired during ${phase}`,
-        elapsedMs: elapsedMs(), budgetMs: timeoutMs,
+        elapsedMs: elapsedMs(), budgetMs: Number(deadlineNs - startedNs) / 1_000_000,
         lock: phase === 'registry_lock_wait' ? 'registry/.lock' : phase === 'fence_wait' ? 'identity/.lock' : 'worker',
-        stable: false, retryCondition: 'interval', blockerType: 'unknown', pid: 'unknown',
+        stable: false, retryCondition: 'interval', retryAfterMs: retryMinIntervalMs, blockerType: 'unknown', pid: 'unknown',
         machineClass: 'unknown', bootClass: 'unknown', ns: 'unknown', start: 'unknown', generation: 'unknown', target: 'unknown'
       };
     }
@@ -751,13 +766,14 @@ export function createIdentityController<P = unknown>(
     }
   };
 
-  const onResolved = (identity: ResolvedIdentityMessage): void => {
+  const onResolved = (identity: ResolvedIdentityMessage, finishedNs?: bigint): void => {
     if (terminal || cancelled || resolving) return;
     resolving = true;
-    // Deadline re-check at the activation boundary: a late worker result never
-    // reactivates the connection.
-    if (elapsedMs() >= timeoutMs) {
-      fail("identity_timeout", `identity did not become ready within ${timeoutMs}ms`);
+    const now = nowNs();
+    const finishLimit = phase === "worker" && !lastObservation ? retryDeadlineNs : deadlineNs;
+    const finishedOnTime = finishedNs !== undefined && finishedNs >= startedNs && finishedNs < finishLimit && finishedNs <= now;
+    if ((now >= deadlineNs || now >= startedNs + timeoutNs) && (!finishedOnTime || now >= retryDeadlineNs)) {
+      fail("identity_timeout", messageForTimeout);
       return;
     }
     // Validate the returned key paths against the canonical layout for this
@@ -777,6 +793,11 @@ export function createIdentityController<P = unknown>(
         return;
       }
     }
+    if (now >= deadlineNs) {
+      clearTimer();
+      deadlineNs = retryDeadlineNs;
+      armDeadline(attemptId);
+    }
     if (!options.prepare) {
       commit(identity);
       return;
@@ -787,8 +808,8 @@ export function createIdentityController<P = unknown>(
     const settled = (prepared: P | undefined, error?: unknown): void => {
       if (attemptId !== thisAttempt) return;
       if (terminal || cancelled) return;
-      if (elapsedMs() >= timeoutMs) {
-        fail("identity_timeout", `identity did not become ready within ${timeoutMs}ms`);
+      if (nowNs() >= deadlineNs) {
+        fail("identity_timeout", messageForTimeout);
         return;
       }
       if (error !== undefined) {
@@ -866,37 +887,68 @@ export function createIdentityController<P = unknown>(
   // Launch ONE identity attempt: fresh attemptId, pending state, deadline timer, worker.
   // Every callback and the deadline are gated on the attemptId captured here, so a late
   // callback from a superseded attempt (after a retry) can never act on the current one.
-  const beginAttempt = (): void => {
+  const beginAttempt = (startupRetry = false): void => {
     phase = 'worker';
     lastObservation=undefined;observationStable=true;observationCount=0;
     failedBlockerBytes=undefined;blockerChanged=false;
     terminal = false;
     resolving = false;
+    retiringWorker = false;
+    worker = undefined;
     preparation = new AbortController();
     attemptId = randomAttemptId();
     // Re-arm the readiness waiters: `settle()` resolved the PREVIOUS attempt's
     // waiter for good, so a retry would otherwise leave this one unwaitable.
-    settled = false; readyWaiters = undefined; settleWaiters = undefined;
+    if (!startupRetry) { settled = false; readyWaiters = undefined; settleWaiters = undefined; }
     const thisAttempt = attemptId;
     startedNs = nowNs();
+    if (!startupRetry) retryDeadlineNs = startedNs + 2n * timeoutNs;
+    deadlineNs = startupRetry ? retryDeadlineNs : startedNs + timeoutNs;
     state = { state: "identity_pending", attemptId, elapsedMs: 0, timeoutMs: 20000, ...(lastFailure ? {lastFailure} : {}) };
     getActiveMcpTrace()?.phase("identity_pending");
+    armDeadline(thisAttempt);
+    launchWorker(thisAttempt);
+  };
+
+  function armDeadline(thisAttempt: string): void {
     const onDeadline = (): void => {
       if (attemptId !== thisAttempt || terminal || cancelled) return;
       // Timers can wake before their requested duration (millisecond clock
       // quantization). Only the monotonic deadline authorizes expiry.
-      const remaining = timeoutMs - Number(nowNs() - startedNs) / 1_000_000;
+      const remaining = Number(deadlineNs - nowNs()) / 1_000_000;
       if (remaining > 0) {
         deadlineTimer = setTimeout(onDeadline, Math.ceil(remaining));
         deadlineTimer.unref?.();
         return;
       }
-      fail("identity_timeout", `identity did not become ready within ${timeoutMs}ms`);
+      if (!resolving && phase === "worker" && !lastObservation && nowNs() < retryDeadlineNs) {
+        if (!worker) {
+          beginAttempt(true);
+          return;
+        }
+        if (worker.canRetryStartup) {
+          if (worker.onClosed && worker.canRetryStartup()) retireWorker(thisAttempt, worker);
+          else {
+            // Resolution may already be writing. Give it the remaining budget in place.
+            deadlineNs = retryDeadlineNs;
+            armDeadline(thisAttempt);
+          }
+          return;
+        }
+      }
+      fail("identity_timeout", messageForTimeout);
     };
-    deadlineTimer = setTimeout(onDeadline, timeoutMs);
+    deadlineTimer = setTimeout(onDeadline, Math.max(0, Math.ceil(Number(deadlineNs - nowNs()) / 1_000_000)));
     deadlineTimer.unref?.();
-    launchWorker(thisAttempt);
-  };
+  }
+
+  function retireWorker(thisAttempt: string, stalled: IdentityWorkerHandle): void {
+    retiringWorker = true;
+    clearTimer();
+    deadlineNs = retryDeadlineNs;
+    armDeadline(thisAttempt);
+    try { stalled.cancel("failed"); } catch { /* close or the outer deadline settles */ }
+  }
 
   /**
    * Take a slot from the per-central gate, then fork. The fork happens in the
@@ -929,13 +981,13 @@ export function createIdentityController<P = unknown>(
   }
 
   function forkAttempt(thisAttempt: string, run: IdentityWorkerRun): void {
-    if (cancelled || terminal || attemptId !== thisAttempt) {
+    if (cancelled || terminal || attemptId !== thisAttempt || nowNs() >= deadlineNs) {
       run.release("abandoned");
       return;
     }
     let spawned: IdentityWorkerHandle;
     try {
-      spawned = spawnWorker(options.request, Math.max(0,timeoutMs-elapsedMs()), {attemptId: thisAttempt,diagnosticKey,deadlineNs:(startedNs+BigInt(Math.floor(timeoutMs))*1_000_000n).toString()});
+      spawned = spawnWorker(options.request, Math.max(0, Number(deadlineNs - nowNs()) / 1_000_000), { attemptId: thisAttempt, diagnosticKey, deadlineNs: deadlineNs.toString() });
     } catch (err) {
       run.release("failed");
       if (attemptId === thisAttempt) {
@@ -947,9 +999,18 @@ export function createIdentityController<P = unknown>(
     let slotOutcome: "resolved" | "failed" | "cancelled" | "abandoned" = "resolved";
     const releaseSlot = (): void => run.release(slotOutcome);
     if (typeof spawned.onClosed === "function") {
+      workerOpen = true;
       // Bound the slot to THIS worker's actual exit (`close`), wired BEFORE
       // `onResolved` starts the fork so no close event can ever be missed.
-      spawned.onClosed(releaseSlot);
+      spawned.onClosed(() => {
+        releaseSlot();
+        if (attemptId !== thisAttempt) return;
+        workerOpen = false;
+        if (terminal || cancelled || resolving || !retiringWorker) return;
+        clearTimer();
+        if (spawned.canRetryStartup?.() && nowNs() < retryDeadlineNs) beginAttempt(true);
+        else fail("identity_timeout", messageForTimeout);
+      });
     } else {
       // Legacy test double without `onClosed`: release when the attempt settles.
       heldFallback?.release();
@@ -984,16 +1045,20 @@ export function createIdentityController<P = unknown>(
     });
     spawned.onError((cause, message, diagnostic) => {
       slotOutcome = "failed";
-      if (attemptId === thisAttempt) fail(cause, message, diagnostic);
+      if (attemptId !== thisAttempt || terminal || cancelled || retiringWorker) return;
+      if (cause === "identity_timeout" && !diagnostic && phase === "worker" && !lastObservation
+        && deadlineNs < retryDeadlineNs && nowNs() < retryDeadlineNs && spawned.onClosed && spawned.canRetryStartup?.()) {
+        retireWorker(thisAttempt, spawned);
+      } else fail(cause, message, diagnostic);
     });
     spawned.onExitWithoutResult(() => {
       slotOutcome = "failed";
-      if (attemptId === thisAttempt) {
+      if (attemptId === thisAttempt && !retiringWorker) {
         fail("identity_worker_failed", "identity worker exited without a result");
       }
     });
-    spawned.onResolved((identity) => {
-      if (attemptId === thisAttempt) onResolved(identity);
+    spawned.onResolved((identity, finishedNs) => {
+      if (attemptId === thisAttempt) onResolved(identity, finishedNs);
     });
   };
 
@@ -1029,7 +1094,7 @@ export function createIdentityController<P = unknown>(
       if (cancelled || workerOff) return false;
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
       // never re-attempt here.
-      if (state.state !== "identity_failed") return false;
+      if (state.state !== "identity_failed" || workerOpen) return false;
       // A storage failure stays memoized until identity/commits/ changes; then
       // exactly one fresh attempt re-evaluates it (a new failure re-arms the
       // fingerprint), so an operator quarantine heals this open connection.

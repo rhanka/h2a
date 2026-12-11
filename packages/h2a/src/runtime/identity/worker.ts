@@ -81,17 +81,18 @@ function classify(err: unknown): { cause: IdentityFailureCode; message: string }
 // IPC delivery is asynchronous: exiting right after process.send() can drop
 // the final result under load ("identity worker exited without a result").
 // Track the last send so the worker exits only once it has been flushed.
-let lastSend: Promise<void> = Promise.resolve();
-function send(message: unknown): void {
-  lastSend = new Promise<void>((resolveSend) => {
+let lastSend = Promise.resolve(true);
+function send(message: unknown): Promise<boolean> {
+  lastSend = new Promise<boolean>((resolveSend) => {
     try {
-      if (!process.send) { resolveSend(); return; }
-      process.send(message, undefined, {}, () => resolveSend());
+      if (!process.send) { resolveSend(false); return; }
+      process.send(message, undefined, {}, (error) => resolveSend(!error));
     } catch {
       /* the parent may have closed the channel; nothing more we can do */
-      resolveSend();
+      resolveSend(false);
     }
   });
+  return lastSend;
 }
 
 const abort = new AbortController();
@@ -184,7 +185,7 @@ process.on("message", (raw: unknown) => {
         throw lastContention ?? new LockTimeoutError("identity", undefined, budgetMs);
       }
       try {
-        const identity=await resolveLiveIdentityAsync(input, {
+        return await resolveLiveIdentityAsync(input, {
           signal: abort.signal,
           deadlineMs: budget,
           // Fail a contended registration fast so the identity lock is not held
@@ -196,8 +197,6 @@ process.on("message", (raw: unknown) => {
           ,...(req.diagnosticKey && /^[0-9a-f]{64}$/.test(req.diagnosticKey) ? {diagnosticKey:Buffer.from(req.diagnosticKey,'hex')} : {}),
           onBlocker: (diagnostic,stabilityKey) => send({kind:'identity_observation',v:1,attemptId:req.attemptId ?? req.traceAttemptId ?? 'legacy-parent',sequence:++sequence,diagnostic,stabilityKey})
         });
-        if(remainingMs()<=0)throw lastContention ?? new LockTimeoutError('identity/.lock',undefined,budgetMs);
-        return identity;
       } catch (err) {
         if (abort.signal.aborted) throw err;
         const contention = err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable");
@@ -228,12 +227,19 @@ process.on("message", (raw: unknown) => {
     if (next === phase) return;
     phase = next;
     send({ kind: 'identity_phase', v: 1, phase });
-  }, resolveWithRetry);
+  }, async () => {
+    // Flush before resolution so the parent can rule out writes after close.
+    if (remainingMs() <= 0 || !await send({ kind: "identity_started", v: 1 })) {
+      throw new LockTimeoutError("identity", undefined, budgetMs);
+    }
+    return resolveWithRetry();
+  });
   void resolution
     .then((identity) => {
       send({
         kind: "identity_resolved",
         v: 1,
+        finishedNs: process.hrtime.bigint().toString(),
         identity: {
           instance: identity.instance,
           host: identity.host,
