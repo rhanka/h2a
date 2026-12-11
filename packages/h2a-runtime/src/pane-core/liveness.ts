@@ -112,7 +112,10 @@ export function reconcileLanes<T extends LaneClaim>(
     else if (key === undefined) unverified("no-incarnation");
     else if (!isName(lane.sessionId) && !isName(lane.worktree)) unverified("no-association");
     else if (same.length > 0) unverified("unassociated");
-    else if (samePid.some((row) => incarnation(row) === undefined)) unverified("unproven-death");
+    else if (samePid.some((row) => incarnation(row) === undefined && (isName(row.agent) || !isTicks(row.startTimeTicks)))) {
+      // A non-agent row (shell, supervisor) that carries its start ticks is a settled fact: the pid is no agent CLI.
+      unverified("unproven-death");
+    }
     else if (inventory === undefined || !inventory.complete) unverified("incomplete-inventory");
     else reconciled.closed.push({ ...lane, closedAt: nowMs });
   }
