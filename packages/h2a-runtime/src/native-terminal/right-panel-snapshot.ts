@@ -124,7 +124,7 @@ import {
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
 import { claudeSubagentEvidence, claudeSubagentMeta, type ClaudeSubagentEvidence, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
-import { foldAndAge, foldCounterLabel, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
+import { foldAndAge, foldCounterLabel, paneLaneIdentifier, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -3221,20 +3221,23 @@ export function resolveUnmanagedRows(args: {
     const profile = convId ? args.profileByConvId?.get(convId) : undefined;
     const mission = missionText(customTitle) || missionText(title);
     const age = sessionAge(s.startedAt, args.nowMs);
+    const lane = laneName(s.id, undefined, project);
     rows.push({
       project,
       ...(convId !== undefined ? { convId } : {}),
       row: {
         id: s.id,
         ...(convId !== undefined ? { convId } : {}),
-        label: mission || worktree || s.model || (age ? `Session · ${age}` : "Mission inconnue"),
+        label: lane.text,
+        ...(lane.fallback ? { laneFallback: lane.text } : {}),
         status: "idle",
         project,
         workspace: formatWorkspaceRepoName(project),
         ...(role !== undefined ? { role } : {}),
         ...(profile !== undefined ? { profile } : {}),
         tool: s.tool,
-        identityDetails: identityDetails(s.tool, s.model, age, mission ? worktree : undefined),
+        identityDetails: [...identityDetails(s.tool, s.model, age, mission ? worktree : undefined),
+          ...(mission ? [{ id: "mission", text: mission, whenSelected: true }] : [])],
         unmanaged: true,
         unmanagedProcess: s,
         displayedHere: false,
@@ -3284,6 +3287,18 @@ const inDefaultView = (child: RightPanelDelegatedChild): boolean => child.fold !
 
 function missionText(value: string | undefined): string | undefined {
   return value?.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, 160) || undefined;
+}
+
+type LaneName = Readonly<{ text: string; fallback: boolean }>;
+
+/**
+ * A lane name and whether it is the raw-hash FALLBACK. Nothing named the lane, so
+ * the hash stands in — and the same hash can name another lane, so the snapshot
+ * marks it and the renderer substitutes the identifier it allocated.
+ */
+function laneName(id: string, entry?: RegistryEntry, project?: string): LaneName {
+  const named = missionText(entry?.label) || missionText(formatWorkspaceRepoName(project ?? ""));
+  return named ? { text: named, fallback: false } : { text: paneLaneIdentifier(id), fallback: true };
 }
 
 /** Read HEAD from the checkout itself, including the private gitdir of a linked worktree. */
@@ -3488,12 +3503,6 @@ export async function buildLiveRightPanelSnapshot(
           groups: layoutCfg.groups,
         });
         const consultPresenceBySession = consultRoles.instancesBySessionId;
-        const consultTitles = new Map<string, string>();
-        for (const rec of consultPresence.records) {
-          const id = rec.nativeSession ?? rec.tmuxSession;
-          const title = missionText(rec.name);
-          if (title && id) consultTitles.set(id, title);
-        }
         const consultCandidates: AttributableActorCandidate[] = [];
         const liveByConvId = new Map<string, RightPanelSession>();
         for (const entry of registryEntries) {
@@ -3511,10 +3520,12 @@ export async function buildLiveRightPanelSnapshot(
             consultRoles.roleByConvId.get(entry.convId) ??
             consultRoles.roleBySessionId.get(managedName) ??
             normalizeDisplayRole(entry.role);
+          const lane = laneName(managedName, entry, proj);
           const sess: RightPanelSession = {
             id: managedName,
             label: entry.label ?? managedName,
-            ...(consultTitles.get(managedName) ? { mission: consultTitles.get(managedName)! } : {}),
+            mission: lane.text,
+            ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status: "running",
             ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
             ...(role !== undefined ? { role } : {}),
@@ -3553,10 +3564,12 @@ export async function buildLiveRightPanelSnapshot(
             consultRoles.roleByConvId.get(convId) ??
             consultRoles.roleBySessionId.get(nativeSessionId);
           const entry = registryEntries.find((e) => e.convId === convId);
+          const lane = laneName(nativeSessionId, entry, entry && projectForCwd(srcRootConsult, entry.cwd));
           liveByConvId.set(convId, {
             id: nativeSessionId,
             label: nativeSessionId,
-            ...(consultTitles.get(nativeSessionId) ? { mission: consultTitles.get(nativeSessionId)! } : {}),
+            mission: lane.text,
+            ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status: "running",
             ...(role !== undefined ? { role } : {}),
             ...sessionProfile(consultRoles, nativeSessionId, convId),
@@ -3664,6 +3677,7 @@ export async function buildLiveRightPanelSnapshot(
                   : consultPresence.degraded
                     ? "unknown"
                     : "idle";
+          const lane = laneName(live.id, entry, live.project);
           unpinnedLive.push({
             project: live.project,
             registryId: entry.id,
@@ -3672,7 +3686,8 @@ export async function buildLiveRightPanelSnapshot(
             id: live.id,
             ...(entry.convId ? { convId: entry.convId } : {}),
             label: entry.label ?? live.id,
-            mission: consultTitles.get(live.id) ?? missionText(entry.label) ?? worktreeLabel(entry.cwd, srcRootConsult) ?? "Mission inconnue",
+            mission: lane.text,
+            ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status,
             project: live.project,
             workspace: formatWorkspaceRepoName(live.project),
@@ -4252,6 +4267,7 @@ export async function buildLiveRightPanelSnapshot(
       id: string;
       convId?: string | undefined;
       label: string;
+      laneFallback?: string | undefined;
       mission?: string | undefined;
       project: string;
       cwd: string;
@@ -4313,13 +4329,15 @@ export async function buildLiveRightPanelSnapshot(
         (registryConvId ? roleMaps.roleByConvId.get(registryConvId) : undefined) ??
         roleMaps.roleBySessionId.get(id) ??
         normalizeDisplayRole(registryEntry?.role);
+      const project = projectForCwdInLayout(srcRoot, session.cwd, stationConfiguredProjects) ?? session.project;
+      const lane = laneName(id, registryEntry, project);
       liveCandidates.push({
         id,
         convId: registryConvId,
         label: session.label ?? session.project,
-        mission: recs.map((r) => missionText(r.name)).find(Boolean) ?? missionText(session.label) ??
-          worktreeLabel(session.cwd, srcRoot) ?? "Mission inconnue",
-        project: projectForCwdInLayout(srcRoot, session.cwd, stationConfiguredProjects) ?? session.project,
+        mission: lane.text,
+        ...(lane.fallback ? { laneFallback: lane.text } : {}),
+        project,
         cwd: session.cwd,
         tool: session.tool,
         ...(session.hostKind === "local-tmux" ? { readOnlyConversation: registeredConversation(registryEntry) } : {}),
@@ -4393,12 +4411,13 @@ export async function buildLiveRightPanelSnapshot(
         roleMaps.roleBySessionId.get(live.id) ??
         normalizeDisplayRole(entry.role);
       const seen = Date.parse(entry.lastSeenAt);
+      const lane = laneName(live.id, entry, live.project);
       liveCandidates.push({
         id: live.id,
         ...(entry.convId ? { convId: entry.convId } : {}),
         label: entry.label ?? live.id,
-        mission: recs.map((r) => missionText(r.name)).find(Boolean) ?? missionText(entry.label) ??
-          worktreeLabel(entry.cwd, srcRoot) ?? "Mission inconnue",
+        mission: lane.text,
+        ...(lane.fallback ? { laneFallback: lane.text } : {}),
         project: live.project,
         cwd: entry.cwd,
         tool: entry.tool,
@@ -4441,6 +4460,7 @@ export async function buildLiveRightPanelSnapshot(
         id: u.row.id,
         ...(u.convId !== undefined ? { convId: u.convId } : {}),
         label: u.row.label,
+        ...(u.row.laneFallback !== undefined ? { laneFallback: u.row.laneFallback } : {}),
         project: u.project,
         cwd: u.row.unmanagedProcess?.cwd ?? join(srcRoot, u.project),
         tool: u.row.tool ?? "unknown",
@@ -4704,6 +4724,7 @@ export async function buildLiveRightPanelSnapshot(
           id: c.id,
           ...(c.convId !== undefined ? { convId: c.convId } : {}),
           label: c.label,
+          ...(c.laneFallback !== undefined ? { laneFallback: c.laneFallback } : {}),
           ...(c.mission ? { mission: c.mission } : {}),
           project: c.project,
           ...(c.unmanaged === true ? { unmanaged: true } : {}),
