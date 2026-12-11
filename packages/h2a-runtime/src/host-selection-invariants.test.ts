@@ -432,7 +432,7 @@ function nativeIdentity(slug: string) {
   return { id, generation, incarnation };
 }
 
-function recordClaudeStart(slug: string, token = "launch-token", hookToken = token): void {
+function recordClaudeStart(slug: string, token = "launch-token", hookToken = token, hookOwner = process.ppid): void {
   const running = shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" });
   persistNativeTerminalPgid(running.session.id, running.session.pid, undefined,
     { pid: 4444, socketPath: running.session.socketPath }, 123, token);
@@ -443,15 +443,17 @@ function recordClaudeStart(slug: string, token = "launch-token", hookToken = tok
     H2A_SESSION_CLASS: "human",
     H2A_NATIVE_PTY_SESSION: running.session.id,
     H2A_SESSION_TOKEN: hookToken,
+    H2A_NATIVE_FOREGROUND_ROLE: `cli:${hookOwner}`,
   } }).ok).toBe(true);
 }
 
 describe("resume replacement identity #786", () => {
-  it.each(["heuristic only", "hook from previous PTY"])("refuses replacement with %s", async (source) => {
+  it.each(["heuristic only", "hook from previous PTY", "hook outside the launch process"])("refuses replacement with %s", async (source) => {
     const slug = "unattested-786";
     // This is the durable shape after restore matched the title and directory.
     writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
     if (source === "hook from previous PTY") recordClaudeStart(slug, "launch-token", "previous-token");
+    if (source === "hook outside the launch process") recordClaudeStart(slug, undefined, undefined, 2_000_000_000);
     hostWith(shellOnly(slug));
 
     expect(await main(["node", "h2a", "resume", slug, "--replace"])).toBe(1);
