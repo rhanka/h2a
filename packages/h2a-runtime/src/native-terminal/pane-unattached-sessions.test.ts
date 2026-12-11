@@ -17,8 +17,9 @@ import type { NativeTerminalClient } from "./client.js";
 import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { RightPanelController, buildRightPanelSnapshot } from "./right-panel.js";
-import { RightPanelSnapshotRefresher, buildLiveRightPanelSnapshot } from "./right-panel-snapshot.js";
+import { RightPanelSnapshotRefresher, buildLiveRightPanelSnapshot, resolveUnmanagedRows } from "./right-panel-snapshot.js";
 import { agentCliOfArgv, isUnmanagedSessionId, type UnmanagedSessionProbe } from "./unmanaged-sessions.js";
+import { paneLaneIdentifiers } from "../pane-core/sessions.js";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -313,12 +314,12 @@ describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => 
     });
   }
 
-  function paint(snapshot: Awaited<ReturnType<typeof fixture>>, width = 60) {
+  function paint(snapshot: Awaited<ReturnType<typeof fixture>>, width = 60, emoji = false) {
     const chunks: string[] = [];
     const out = { isTTY: true, columns: 120, rows: 30, write: (chunk: string) => chunks.push(chunk) };
     const panel = new RightPanelController({
       stdout: out as unknown as NodeJS.WriteStream, snapshot, consultationMode,
-      width, side: "left", emoji: false, env: {}, isStatusBarActive: () => false,
+      width, side: "left", emoji, env: {}, isStatusBarActive: () => false,
     });
     panel.setOpen(true, { focus: true });
     panel.paint();
@@ -357,6 +358,34 @@ describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => 
     expect(new Set(labels).size).toBe(2);
   });
 
+  it("disambiguates a literal label that matches a formatted duplicate", async () => {
+    const names = ["Shared", "Shared", `Shared · ${paneLaneIdentifiers(["h2a-fixture-lane-0"]).get("h2a-fixture-lane-0")}`];
+    const ids = paneLaneIdentifiers(names.map((_, index) => `h2a-fixture-lane-${index}`));
+    const output = paint(await fixture(names));
+    for (const id of ids.values()) expect(output).toMatch(new RegExp(`${id}\\s`, "u"));
+    const labels = output.match(new RegExp(`(?:Shared · )*(?:${[...ids.values()].join("|")})(?=\\s)`, "gu")) ?? [];
+    expect(labels).toHaveLength(3);
+    expect(new Set(labels).size).toBe(3);
+  });
+
+  it("keeps complete distinct identifiers in a nested tree at the minimum width", async () => {
+    const snapshot = await fixture(["Shared", "Shared"]);
+    const leaf = snapshot.workspaces.find((workspace) => workspace.title === "Fresh portfolio")!;
+    const ids = paneLaneIdentifiers(leaf.sessions.map((session) => session.id));
+    const parents = Array.from({ length: 5 }, (_, index) => ({
+      title: `Ancestor ${index}`, groupKey: `id:parent-${index}`, groupId: `parent-${index}`,
+      ...(index > 0 ? { parentGroupId: `parent-${index - 1}` } : {}),
+      open: true, sessions: [],
+    }));
+    const output = paint({ ...snapshot, workspaces: [...parents, {
+      ...leaf, parentGroupId: "parent-4",
+      sessions: leaf.sessions.map((session) => ({ ...session, extraBadges: ["ailleurs", "shell (CLI exited)"] })),
+    }] }, 20, true);
+    expect(output).toContain("Ancestor…");
+    expect(ids.size).toBe(2);
+    for (const id of ids.values()) expect(output).toContain(id);
+  });
+
   it.each(["same ending", "different ending"])("preserves identifiers after clipping (%s)", async (ending) => {
     const prefix = "Shared task ".repeat(10);
     const output = paint(await fixture([prefix + "same ending", prefix + ending]), 24);
@@ -364,6 +393,23 @@ describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => 
     expect(labels).toHaveLength(2);
     expect(new Set(labels).size).toBe(2);
   });
+});
+
+it("uses the scope as the unmanaged label and exposes a named presence in the details", () => {
+  const probe = procTable([{ pid: 81_100, ppid: 1, cwd: "/fixture/src/ws-alpha", argv: ["codex"] }]);
+  const rows = resolveUnmanagedRows({
+    srcRoot: "/fixture/src", configuredProjects: new Set(["ws-alpha"]),
+    registryEntries: [], nativeInventory: inventory([]), nowMs: 3000,
+    presence: [{ instance: "fixture", name: "Presence title", pid: 81_100, startedAt: 2000 }],
+    probe: {
+      ...probe, bootTimeMs: () => 1000,
+      listProcesses: () => probe.listProcesses()?.map((proc) => ({ ...proc, startTimeTicks: 100 })),
+    },
+  });
+  expect(rows.map(({ row }) => row.label)).toEqual(["ws-alpha"]);
+  expect(rows[0]?.row.identityDetails).toContainEqual(expect.objectContaining({
+    text: "Presence title", whenSelected: true,
+  }));
 });
 
 it("lists only standalone CLI processes with the station's UID", async () => {
