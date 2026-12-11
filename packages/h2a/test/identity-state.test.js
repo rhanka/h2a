@@ -623,9 +623,10 @@ test("#808: the real worker distinguishes an in-flight registry append from stab
   assert.equal((await once(writer, "message"))[0], "partial2");
   assert.equal(readFileSync(lock, "utf8"), owner, "the live writer still holds the same lock");
 
-  // The second torn tail is `{"name":"x"`: its parse error is neither an
-  // unterminated string nor an unexpected end of input, so classifying it
-  // permanent would lose a transient concurrent-read interruption.
+  // The second torn tail ends after a complete property value: its parse
+  // error is neither an unterminated string nor an unexpected end of input,
+  // so classifying it permanent would lose a transient concurrent-read
+  // interruption.
   assert.equal(controller.retry(), true);
   const transientAgain = await controller.ensureReady();
   assert.equal(transientAgain.cause, "identity_registry_read_interrupted", JSON.stringify(transientAgain));
@@ -635,7 +636,8 @@ test("#808: the real worker distinguishes an in-flight registry append from stab
   writeFileSync(join(root, "registry", "finish-append-2"), "");
   assert.deepEqual(await closed, [0, null]);
   assert.equal(controller.retry(), true);
-  assert.equal((await controller.ensureReady()).state, "identity_ready");
+  const readyStatus = await controller.ensureReady();
+  assert.equal(readyStatus.state, "identity_ready", JSON.stringify(readyStatus));
 
   appendFileSync(join(root, "registry", "instances.jsonl"), '{"id":"permanent');
   const corrupt = createIdentityController({

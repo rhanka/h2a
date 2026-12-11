@@ -15,9 +15,10 @@ if (process.argv[2]) {
     // Keep the writer process alive and its registry lock held until explicit release.
     while (!fs.existsSync(join(registry, "finish-append"))) sleep(10);
     fs.appendFileSync(file, row.slice(169));
-    // A second in-flight append whose torn tail (`{"name":"x"`) fails JSON
-    // parsing with a message other than an unterminated string.
-    fs.appendFileSync(file, '{"name":"x"');
+    // A second in-flight append whose torn tail fails JSON parsing with a
+    // message other than an unterminated string. The completed row keeps the
+    // registration shape (an `id`) a real concurrent writer appends.
+    fs.appendFileSync(file, '{"id":"claude:second","name":"x"');
     process.send("partial2");
     while (!fs.existsSync(join(registry, "finish-append-2"))) sleep(10);
     fs.appendFileSync(file, 'y"}\n');
