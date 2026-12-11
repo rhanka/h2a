@@ -15,7 +15,7 @@ const png = (w, h) => {
 };
 function report() {
   const doc = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
-  doc.sources.push({ ...source('ds', png(800, 600), 'image/png'), alt: 'Rendu <b>DS</b>' }, { ...source('sparx', png(800, 600), 'image/png'), alt: 'Rendu Sparx' });
+  doc.sources.push({ ...source('ds', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu <b>DS</b>' }, { ...source('sparx', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu Sparx' });
   doc.citations.push({ id: 'cds', sourceId: 'ds', label: 'DS', locator: { kind: 'image', caption: 'DS' } },
     { id: 'csp', sourceId: 'sparx', label: 'Sparx', locator: { kind: 'image', caption: 'Sparx' } });
   doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire DS / Sparx.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
