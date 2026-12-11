@@ -157,7 +157,7 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     // A comment typed before any option is kept and shown as pending, never dropped in silence.
     const comment = page.getByLabel("Commentaire pour D2 (facultatif)", { exact: true });
     assert.equal(await comment.count(), 1);
-    const pending = "Sélectionnez une option pour inclure ce commentaire dans la ligne copiée.";
+    const pending = "Sélectionne une option pour inclure ce commentaire dans la ligne copiée.";
     assert.equal(await comment.getAttribute("aria-describedby"), null);
     await comment.fill("à inclure après choix");
     assert.equal(await page.locator("#comment-D2-pending").innerText(), pending);
