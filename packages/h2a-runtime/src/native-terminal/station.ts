@@ -126,6 +126,7 @@ import {
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
   safePinnedRunSlug,
+  sameSnapshotData,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
 import {
@@ -262,6 +263,19 @@ const FOCUS_OUT = `${ESC}[O`;
 const SENTINEL_REPLY_BYTES = Buffer.from(STATION_SENTINEL_REPLY, "latin1");
 const LATE_TAIL_FLUSH_MS = 25;
 const PANEL_ESCAPE_FLUSH_MS = 25;
+/**
+ * #796: one keystroke restarts the follow cadence here, so the echoed bytes
+ * are painted on the next read instead of after an idle pause. The existing
+ * doubling brings it back to `IDLE_POLL_MIN_MS` then `IDLE_POLL_MAX_MS` as soon
+ * as the echo is painted.
+ */
+const ECHO_POLL_MS = 10;
+/**
+ * #796: the panel marks (draft refusals, guards) refresh on this cadence even
+ * when the snapshot rebuild has backed off, so a deposit refused by a host
+ * still reaches the row within one second.
+ */
+const PANEL_MARKS_REFRESH_MS = 1_000;
 const IDLE_POLL_MIN_MS = 100;
 const IDLE_POLL_MAX_MS = 500;
 const ACTIVE_POLL_MS = 100;
@@ -852,6 +866,10 @@ class Station {
   readonly #chats = new Map<string | undefined, SessionChatPane>();
   #refresher!: RightPanelSnapshotRefresher;
   #rawSnapshot: RightPanelSnapshot | undefined;
+  /** Last snapshot handed to the panel: a repeat of it is not repainted (#796). */
+  #publishedSnapshot: RightPanelSnapshot | undefined;
+  #marksRefreshAt = 0;
+  #marksInFlight = false;
   #inventory: InventoryView | undefined;
   #view: NativeSessionView | undefined;
   #bar: StationStatusBar | undefined;
@@ -1813,6 +1831,27 @@ class Station {
     return snapshot;
   }
 
+  /**
+   * #796: refresh the panel marks on their own cadence. The snapshot rebuild
+   * backs off while nothing changes, but a draft refusal or a guard line is a
+   * mark the station keeps outside the snapshot, so waiting for the next
+   * rebuild would delay it by up to `maxIntervalMs`.
+   */
+  #refreshMarksOnTick(): void {
+    const raw = this.#rawSnapshot;
+    if (raw === undefined || this.#ended || this.#marksInFlight) return;
+    const now = this.#runtime.now();
+    if (now - this.#marksRefreshAt < PANEL_MARKS_REFRESH_MS) return;
+    this.#marksRefreshAt = now;
+    this.#marksInFlight = true;
+    void this.#refreshDraftStatus(raw)
+      .catch(() => {})
+      .finally(() => {
+        this.#marksInFlight = false;
+        if (!this.#ended) this.#publishDecorated();
+      });
+  }
+
   /** Ask every host that offers the INJ port for the lines it knows about. */
   async #refreshDraftStatus(snapshot: RightPanelSnapshot): Promise<void> {
     const bySocket = new Map<string, string[]>();
@@ -2171,10 +2210,7 @@ class Station {
 
   #applySnapshot(snapshot: RightPanelSnapshot): void {
     this.#rawSnapshot = snapshot;
-    const decorated = this.#decorate(snapshot);
-    this.#panel.setSnapshot(decorated);
-    this.#bar?.paint(false);
-    this.#emit({ type: "snapshot", snapshot: decorated });
+    this.#publishDecorated();
     // Detect portfolios closed or opened externally (CLI / another station)
     // or newly hydrated lazily, keyed by canonical groupKey (`ARCH.md §1 L1.1 & L1.3`).
     let cancelledAny = false;
@@ -2233,13 +2269,28 @@ class Station {
         }
       }
     }
-    if (cancelledAny && !this.#ended) {
-      const updated = this.#decorate(snapshot);
-      this.#panel.setSnapshot(updated);
-      this.#bar?.paint(false);
-    }
+    if (cancelledAny && !this.#ended) this.#publishDecorated();
     // S2: a watched relaunch target switches at its first running observation.
     void this.#maybePendingDisplay();
+  }
+
+  /**
+   * Push the decorated snapshot to the panel, the status bar and the
+   * subscribers, unless it is identical to the one already published (#796):
+   * idle refreshes usually re-read the same fleet, and a repaint of 27 KB of
+   * rows per tick costs most of the pane station CPU for nothing.
+   */
+  #publishDecorated(): void {
+    const raw = this.#rawSnapshot;
+    if (!raw) return;
+    const decorated = this.#decorate(raw);
+    if (this.#publishedSnapshot && sameSnapshotData(decorated, this.#publishedSnapshot)) {
+      return;
+    }
+    this.#publishedSnapshot = decorated;
+    this.#panel.setSnapshot(decorated);
+    this.#bar?.paint(false);
+    this.#emit({ type: "snapshot", snapshot: decorated });
   }
 
   /** Re-derive the station marks (displayed, guards, drafts) without a reload. */
@@ -3466,7 +3517,16 @@ class Station {
       this.#emit({ type: "input-dropped", bytes: bytes.length, reason: "closed" });
       return;
     }
-    if (view.enqueueInput(bytes, ATTACH_PENDING_INPUT_MAX_BYTES)) return;
+    if (view.enqueueInput(bytes, ATTACH_PENDING_INPUT_MAX_BYTES)) {
+      // #796: the echo of a keystroke is read as soon as it lands. Without this
+      // wake the station waited out the idle backoff (up to IDLE_POLL_MAX_MS)
+      // before its next host read, which the owner feels as sluggish echo.
+      if (!isOnlyFocusReports(bytes)) {
+        this.#idlePollMs = ECHO_POLL_MS;
+        this.#wakeLoop();
+      }
+      return;
+    }
     // Queue saturated during a reconnection: purge with a notice; the input
     // reopens once the session is reacquired (never a silent detach).
     const dropped = view.purgePendingInput() + bytes.length;
@@ -6926,6 +6986,7 @@ class Station {
           pauseMs = IDLE_POLL_MAX_MS;
         }
         this.#refreshOnConfigChange();
+        this.#refreshMarksOnTick();
         if (this.#ended || this.#request !== undefined) continue;
         this.#tickRelaunchProgress();
         this.#emit({ type: "idle" });
