@@ -21,7 +21,7 @@ if (process.argv[2]) {
     fs.appendFileSync(file, '{"id":"claude:second","name":"x"');
     process.send("partial2");
     while (!fs.existsSync(join(registry, "finish-append-2"))) sleep(10);
-    fs.appendFileSync(file, 'y"}\n');
+    fs.appendFileSync(file, "}\n");
   });
   process.disconnect();
 } else {
