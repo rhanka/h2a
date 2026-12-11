@@ -255,12 +255,15 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     const seen: Seen[] = [];
     const attempts: string[] = [];
     const app = await createLocalGatewayApp({
-      modelRewrites: [{ match: { model: "claude-custom-1", effort: "high" }, target: { model: "muse-ember-1.0", effort: "max" } }],
+      modelRewrites: [
+        { match: { model: "claude-custom-1", effort: "high" }, target: { model: "muse-ember-1.0", effort: "max" } },
+        { match: { model: "claude-wildcard-1" }, target: { model: "muse-ember-1.0", effort: "max" } },
+      ],
       routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner",
     });
     const token = await mint(app, "claude");
     // Unrecognised pairs, each carrying an explicit effort: refused, never passed through.
-    for (const model of ["muse-ember-1.0", "claude-opus-4-8", "totally-unknown-1"]) {
+    for (const model of ["muse-ember-1.0", "claude-opus-4-8", "totally-unknown-1", "claude-wildcard-1"]) {
       const res = await post(app, token, { ...claudeBody(), model });
       expect(res.status, model).toBe(403);
       expect(await res.json()).toMatchObject({ type: "error", error: { type: "permission_error" } });
@@ -268,6 +271,8 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     // Same configured model at an unmapped effort: still outside the mapping.
     const wrongEffort = await post(app, token, { ...claudeBody({ output_config: { effort: "medium" } }), model: "claude-custom-1" });
     expect(wrongEffort.status).toBe(403);
+    const invalidEffort = await post(app, token, { ...claudeBody({ output_config: { effort: "unknown" } }), model: "claude-opus-5-5-high" });
+    expect(invalidEffort.status).toBe(403);
     expect(seen).toEqual([]);
     expect(attempts).toEqual([]);
     // The one configured pair is admitted and routed to its authorized target.
