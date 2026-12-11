@@ -130,14 +130,19 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
   });
 
   if (host === "tmux") {
-    it.each([true, false])("uses the central-dependent sidecar ACK in the real readiness gate (central answers: %s)", async answers => {
+    // A readiness challenge pins the sidecar to its own stdio path
+    // (`mcp-central-policy`: shouldUseCentralMcp refuses central routing while
+    // H2A_MCP_READY_FILE is set), so the ACK it publishes comes from the presence
+    // session IT opens, never from the central. The central fixture below is
+    // therefore only ever contacted by the launcher, whatever it answers.
+    async function fixtureCentral(answers: boolean) {
       const generation = "fixture-central";
       const requests: string[] = [];
       const server = createServer((request, response) => {
         requests.push(request.url!);
         if (!answers) return;
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify(request.url === "/mcp" ? { sessionId: "fixture-presence" } : { generation }));
+        response.end(JSON.stringify({ generation }));
       });
       servers.push(server);
       await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -151,9 +156,12 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
       vi.stubEnv(central.H2A_MCP_CENTRAL_ENV, undefined);
       vi.stubEnv(central.H2A_MCP_CENTRAL_ENDPOINT_ENV, undefined);
       fake.central.mockImplementation(options => central.prepareCentralMcpForLaunch({ ...options, paths: { runtimeBase } }));
+      return { requests };
+    }
 
-      let boot: Promise<void>;
-      let ackPublished = false;
+    // The sidecar pane acknowledges its own auto-open, or never acknowledges at
+    // all: the readiness ACK has no other producer on the stdio path.
+    function sidecarPane(opensSession: boolean) {
       fake.hostCommand.mockImplementation((command: string, argv: string[]) => {
         if (command === "bash") return { status: 0 };
         if (command !== "tmux") throw new Error(`unexpected process: ${command}`);
@@ -162,44 +170,40 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
           expect(argv.at(-2)).toBe("fixture-sidecar");
           const readyFile = argv.find(arg => arg.startsWith("H2A_MCP_READY_FILE="))!.split("=")[1]!;
           const nonce = argv.find(arg => arg.startsWith("H2A_MCP_READY_NONCE="))!.split("=")[1]!;
-          // This configured fake sidecar opens presence via the fixture central.
-          // The response supplies the session ID that its readiness ACK requires.
-          boot = fetch(endpoint, { signal: AbortSignal.timeout(750) })
-            .then(async response => {
-              const session = await response.json() as { sessionId: string };
-              writeFileSync(readyFile, JSON.stringify({
-                kind: "h2a.mcp.ready", version: 1, nonce, pid: process.pid, sessionId: session.sessionId,
-              }), { mode: 0o600, flag: "wx" });
-              ackPublished = true;
-            }, (error: Error) => {
-              if (error.name !== "TimeoutError") throw error;
-            });
+          if (opensSession) writeFileSync(readyFile, JSON.stringify({
+            kind: "h2a.mcp.ready", version: 1, nonce, pid: process.pid, sessionId: "sess:fixture-local",
+          }), { mode: 0o600, flag: "wx" });
           return { status: 0, stdout: "%2\n" };
         }
         return { status: 0, stdout: "" };
       });
       fake.sidecar.mockImplementation((name, cwd, command, pane, output, options) =>
-        readiness.startH2aWindowVerified(name, cwd, command, pane, output, {
-          ...options, attempts: 2, delay: async () => boot,
-        }));
+        readiness.startH2aWindowVerified(name, cwd, command, pane, output, { ...options, attempts: 2 }));
+    }
 
+    it.each([true, false])("accepts the sidecar ACK that never asks the central (central answers: %s)", async answers => {
+      const { requests } = await fixtureCentral(answers);
+      sidecarPane(true);
       const result = await launchMuse();
-      expect(requests).toEqual(["/_h2a-central/ping", "/mcp"]);
-      expect(ackPublished).toBe(answers);
+      expect(requests).toEqual(["/_h2a-central/ping"]);
       expect(await fake.central.mock.results[0]!.value).toMatchObject({
         status: answers ? "central" : "degraded",
       });
-      if (answers) {
-        expect(result.state).toBe("started");
-        expect(fake.stop).not.toHaveBeenCalled();
-      } else {
-        expect(result).toMatchObject({ kind: "h2a.run.failure", launchId: "muse-fixture",
-          state: "stopped", code: "launch-sidecar-unready", step: "ack-timeout",
-          stopped: true, retrySafe: false, prompt: { delivered: false } });
-        expect(result.error).toContain("waiting for correlated readiness ACK");
-        expect(fake.stop).toHaveBeenCalledTimes(1);
-        expect(fake.delivery).not.toHaveBeenCalled();
-      }
+      expect(result.state).toBe("started");
+      expect(fake.stop).not.toHaveBeenCalled();
+    });
+
+    it("reports a sidecar that never acknowledges as an ACK timeout, not a central cause", async () => {
+      const { requests } = await fixtureCentral(false);
+      sidecarPane(false);
+      const result = await launchMuse();
+      expect(requests).toEqual(["/_h2a-central/ping"]);
+      expect(result).toMatchObject({ kind: "h2a.run.failure", launchId: "muse-fixture",
+        state: "stopped", code: "launch-sidecar-unready", step: "ack-timeout",
+        stopped: true, retrySafe: false, prompt: { delivered: false } });
+      expect(result.error).toContain("waiting for correlated readiness ACK");
+      expect(fake.stop).toHaveBeenCalledTimes(1);
+      expect(fake.delivery).not.toHaveBeenCalled();
     });
   }
 
