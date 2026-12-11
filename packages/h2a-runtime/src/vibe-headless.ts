@@ -63,6 +63,8 @@ type VibeRun = {
   h2aSidecar: boolean;
   delegation?: { delegatorInstance: string };
   delegationEnv?: Readonly<NodeJS.ProcessEnv>;
+  /** Workstation .env that supplies MISTRAL_API_KEY (only that variable) when the launch env has none. */
+  envFile?: string;
   /** Live-session probe used by the exclusive reservation; defaults to no occupant. */
   liveSessions?: (lane: string) => readonly string[];
 };
@@ -134,6 +136,35 @@ function buildEnvironment(lane: string, temp: string, depth: number): NodeJS.Pro
   }
   return { ...env, PWD: lane, TMPDIR: temp, TMP: temp, TEMP: temp,
     H2A_SESSION_CLASS: "background", [DEPTH_ENV]: childDepthEnvValue(depth), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" };
+}
+
+export const VIBE_ENV_FILE_ENV = "H2A_VIBE_ENV_FILE";
+const VIBE_KEY_VAR = "MISTRAL_API_KEY";
+
+/**
+ * Vibe routes DeepSeek through the mistral provider and exits silently when
+ * MISTRAL_API_KEY is empty and no keyring is reachable. Resolve that one
+ * variable, by name, from the configured workstation .env; refuse the launch
+ * when none is found. The value is never logged, put in argv or in an error.
+ */
+export function resolveVibeApiKey(launchEnv: Readonly<NodeJS.ProcessEnv>, configEnv: Readonly<NodeJS.ProcessEnv>,
+  envFile?: string): string {
+  const present = launchEnv[VIBE_KEY_VAR]?.trim();
+  if (present) return present;
+  const path = envFile ?? configEnv[VIBE_ENV_FILE_ENV];
+  if (!path || !path.trim()) {
+    throw new Error(`${VIBE_KEY_VAR} is empty and no workstation .env is configured (set ${VIBE_ENV_FILE_ENV})`);
+  }
+  let text: string;
+  try { text = readFileSync(path, "utf8"); }
+  catch { throw new Error(`${VIBE_KEY_VAR} is empty and the configured workstation .env cannot be read`); }
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*(?:export\s+)?MISTRAL_API_KEY\s*=\s*(.*?)\s*$/.exec(line);
+    if (!match) continue;
+    const value = match[1]!.replace(/^(["'])(.*)\1$/, "$2").trim();
+    if (value) return value;
+  }
+  throw new Error(`${VIBE_KEY_VAR} is empty and the configured workstation .env does not define it`);
 }
 
 const MCP_REFUSAL = "Vibe headless cannot auto-approve while a Vibe config layer still enables MCP servers";
@@ -280,6 +311,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const gate = configured === undefined ? undefined : readyVibeGate(configured);
     if (gate?.reason) throw new Error(gate.reason);
     const gatePath = gate?.path;
+    const apiKey = resolveVibeApiKey(process.env, run.delegationEnv ?? process.env, run.envFile);
     const temp = localDirectory(lane, ".tmp");
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
@@ -294,7 +326,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
       String(maxDurationMs), JSON.stringify(reservation), ...args], {
       cwd: lane, detached: true, stdio: "ignore",
-      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
+      env: { ...buildEnvironment(lane, temp, depth), [VIBE_KEY_VAR]: apiKey, H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
         ...(gatePath === undefined ? {} : { [VIBE_GATE_ENV]: gatePath }) },
     });
     const pid = await new Promise<number>((resolvePid, reject) => {

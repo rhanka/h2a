@@ -102,6 +102,7 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     vibeHome = join(root, "vibe-home");
     mkdirSync(vibeHome);
     vi.stubEnv("VIBE_HOME", vibeHome);
+    vi.stubEnv("MISTRAL_API_KEY", "fictitious-launch-key");
     mkdirSync(checkout);
     git("init", "-q");
     git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
@@ -385,5 +386,40 @@ exec "$@"
       ...fixture(lane, "gate-missing"), delegationEnv: { VIBE_GATE: join(root, "absent-gate.sh") },
     }, authorize)).toMatchObject({ state: "not-started", error: expect.stringMatching(/Vibe gate/) });
     expect(existsSync(join(lane, ".h2a"))).toBe(false);
+  });
+
+  describe("MISTRAL_API_KEY resolution", () => {
+    const secret = "fictitious-fixture-secret-0001";
+
+    it("loads only MISTRAL_API_KEY from the configured .env when the variable is empty", async () => {
+      const envFile = join(root, "fixture.env");
+      writeFileSync(envFile, `OTHER_SECRET=must-not-leak\nMISTRAL_API_KEY="${secret}"\n`, { mode: 0o600 });
+      vi.stubEnv("MISTRAL_API_KEY", "");
+      fakeVibe("process.stdout.write(JSON.stringify({ has: process.env.MISTRAL_API_KEY === '" + secret + "', other: process.env.OTHER_SECRET ?? null, argv: process.argv.slice(2) }));");
+      const launch = await launchVibeHeadless({ ...fixture(lane, "keyed"), envFile }, authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+      const out = JSON.parse(readFileSync(launch.logs.path, "utf8"));
+      expect(out.has).toBe(true);
+      expect(out.other).toBeNull();
+      const everything = JSON.stringify([out.argv, launch, readFileSync(launch.logs.path, "utf8"),
+        readFileSync(launch.result.path, "utf8"), readFileSync(launch.logs.stderr, "utf8")]);
+      expect(everything).not.toContain(secret);
+    });
+
+    it("fails loudly, without leaking, when no key can be resolved", async () => {
+      vi.stubEnv("MISTRAL_API_KEY", "");
+      fakeVibe("console.log('must not run');");
+      const missing = await launchVibeHeadless(fixture(lane, "nokey"), authorize);
+      expect(missing).toMatchObject({ state: "not-started", code: "vibe-headless-refused" });
+      expect(missing.error).toMatch(/MISTRAL_API_KEY is empty/);
+      const envFile = join(root, "empty.env");
+      writeFileSync(envFile, `OTHER=${secret}\nMISTRAL_API_KEY=\n`);
+      const empty = await launchVibeHeadless({ ...fixture(lane, "nokey2"), envFile }, authorize);
+      expect(empty).toMatchObject({ state: "not-started" });
+      expect(empty.error).toMatch(/does not define it/);
+      expect(JSON.stringify([missing, empty])).not.toContain(secret);
+      expect(existsSync(join(lane, ".h2a", "runs", "nokey"))).toBe(false);
+    });
   });
 });
