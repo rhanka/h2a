@@ -251,13 +251,15 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     expect(verdict.refuse).toBe(true);
   });
 
-  it("B3: D2 admission is positive - only model/effort pairs in the authorized mapping pass", async () => {
+  it("B3: D2 admission is positive - only pairs whose effective target belongs to the authorized mapping pass", async () => {
     const seen: Seen[] = [];
     const attempts: string[] = [];
     const app = await createLocalGatewayApp({
       modelRewrites: [
         { match: { model: "claude-custom-1", effort: "high" }, target: { model: "muse-ember-1.0", effort: "max" } },
         { match: { model: "claude-wildcard-1" }, target: { model: "muse-ember-1.0", effort: "max" } },
+        { match: { model: "claude-opus-5-5", effort: "high" }, target: { model: "gpt-6.2-astra", effort: "high" } },
+        { match: { model: "claude-sonnet-5-5", effort: "high" }, target: { model: "muse-spark-1.3-contributor", effort: "xhigh" } },
       ],
       routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner",
     });
@@ -273,18 +275,53 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     expect(wrongEffort.status).toBe(403);
     const invalidEffort = await post(app, token, { ...claudeBody({ output_config: { effort: "unknown" } }), model: "claude-opus-5-5-high" });
     expect(invalidEffort.status).toBe(403);
+    // Configured rewrites whose effective target is outside the authorized
+    // D2 mapping for the requested pair are refused before routing, even
+    // though the rewrite itself matches: claude-custom-1 has no canonical
+    // mapping, and gpt-6.2-astra is not a canonical target of opus/high.
+    const custom = await post(app, token, { ...claudeBody(), model: "claude-custom-1" });
+    expect(custom.status).toBe(403);
+    expect(await custom.json()).toMatchObject({ type: "error", error: { type: "permission_error" } });
+    const astra = await post(app, token, claudeBody());
+    expect(astra.status).toBe(403);
+    expect(await astra.json()).toMatchObject({ type: "error", error: { type: "permission_error" } });
     expect(seen).toEqual([]);
     expect(attempts).toEqual([]);
-    // The one configured pair is admitted and routed to its authorized target.
-    const ok = await post(app, token, { ...claudeBody(), model: "claude-custom-1" });
-    expect(ok.status).toBe(200);
-    expect(seen).toEqual([{ modelId: "muse-ember-1.0", effort: "max" }]);
-    expect(attempts).toEqual(["muse-ember-1.0"]);
-    // Mesh launch-alias pairs (Sonnet-5.5/high) are admitted by the guard too;
-    // this fixture's planner cannot route bare Claude ids, so admission is
-    // asserted at the guard unit that every admitted request must pass.
-    const sonnet = classifyGatewayRequest(new Headers(), JSON.stringify({ ...claudeBody(), model: "claude-sonnet-5-5" }), { d2: true, modelRewrites: [] });
-    expect(sonnet.refuse).toBe(false);
+    // The canonical Sonnet pair is admitted AND routed to its authorized
+    // target: the launch-alias mapping muse leg for sonnet-5-5/high is
+    // muse-spark-1.3-contributor at xhigh, and the configured rewrite
+    // selects exactly that effective target.
+    const sonnet = await post(app, token, { ...claudeBody(), model: "claude-sonnet-5-5" });
+    expect(sonnet.status).toBe(200);
+    expect(sonnet.headers.get("x-h2a-model-rewrite")).toBe("claude-sonnet-5-5 -> muse-spark-1.3-contributor");
+    expect(seen).toEqual([{ modelId: "muse-spark-1.3-contributor", effort: "xhigh" }]);
+    expect(attempts).toEqual(["muse-spark-1.3-contributor"]);
+    // Unit: the same Sonnet pair without any configured rewrite is admitted
+    // by the guard, its effective target staying within the mapping legs.
+    const unit = classifyGatewayRequest(new Headers(), JSON.stringify({ ...claudeBody(), model: "claude-sonnet-5-5" }), { d2: true, modelRewrites: [] });
+    expect(unit.refuse).toBe(false);
+  });
+
+  it("B4: contradictory profile re-acquisition over HTTP is refused 409 and mints nothing", async () => {
+    const seen: Seen[] = [];
+    const attempts: string[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
+    const token = await mint(app, "claude");
+    const conflict = await app.request("/v1/session", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "d2-claude", clientSessionId: "claude-session", profile: "codex" }),
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ error: expect.stringMatching(/profile/) });
+    // The established bearer is unchanged: still D2, still refused for a
+    // marked classifier request, with zero upstream calls.
+    const marked = await post(app, token, claudeBody({
+      metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
+    }));
+    expect(marked.status).toBe(400);
+    expect(await marked.json()).toEqual(RETIRED);
+    expect(seen).toEqual([]);
+    expect(attempts).toEqual([]);
   });
 
   it("T7: refusal triggers no retry, base-slot selection or provider fallback", async () => {

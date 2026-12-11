@@ -15,23 +15,27 @@ describe("local gateway bearers", () => {
     expect(first.gatewayToken).not.toContain("session-a");
   });
 
-  it("B4: the profile is immutable per bearer - a conflicting re-acquisition mints a new token", async () => {
+  it("B4: the established profile is immutable per session - a contradictory re-acquisition is refused and mints nothing", async () => {
     const first = await acquireSession("session-b4", { profile: "claude" });
     const same = await acquireSession("session-b4", { profile: "claude" });
     expect(same.gatewayToken).toBe(first.gatewayToken);
-    const other = await acquireSession("session-b4", { profile: "codex" });
-    expect(other.gatewayToken).not.toBe(first.gatewayToken);
-    // The old bearer keeps the policy it was minted with.
+    // A re-acquisition naming another profile is refused, never a new token:
+    // the profile established server-side at first mint is the only source.
+    await expect(acquireSession("session-b4", { profile: "codex" })).rejects.toThrow(/profile/);
+    await expect(acquireSession("session-b4", { profile: "codex" })).rejects.toThrow(/profile/);
+    expect(sessionCount()).toBe(1);
     expect((await lookupToken(first.gatewayToken))?.profile).toBe("claude");
-    expect((await lookupToken(other.gatewayToken))?.profile).toBe("codex");
-    const again = await acquireSession("session-b4", { profile: "codex" });
-    expect(again.gatewayToken).toBe(other.gatewayToken);
-    // A legacy profile-less bearer is never upgraded in place either.
+    // A re-acquisition with no profile claim keeps the established bearer.
+    const unclaimed = await acquireSession("session-b4", {});
+    expect(unclaimed.gatewayToken).toBe(first.gatewayToken);
+    expect((await lookupToken(first.gatewayToken))?.profile).toBe("claude");
+    // A legacy profile-less session is established too: claiming a profile
+    // afterwards is contradictory and refused, never an in-place upgrade
+    // and never a replacement token.
     const legacy = await acquireSession("session-b4-legacy", {});
-    const upgraded = await acquireSession("session-b4-legacy", { profile: "claude" });
-    expect(upgraded.gatewayToken).not.toBe(legacy.gatewayToken);
+    await expect(acquireSession("session-b4-legacy", { profile: "claude" })).rejects.toThrow(/profile/);
+    expect(sessionCount()).toBe(2);
     expect((await lookupToken(legacy.gatewayToken))?.profile).toBeUndefined();
-    expect((await lookupToken(upgraded.gatewayToken))?.profile).toBe("claude");
   });
 
   it("does not accept a fabricated bearer", async () => {
