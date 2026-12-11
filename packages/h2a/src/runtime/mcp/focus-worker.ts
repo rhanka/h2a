@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   buildFocusReleaseBundle,
   extractFocusRefusals,
+  resolveFocusPublicationTarget,
   writeFocusArtifactFile
 } from "../../focus-build.js";
 import {
@@ -69,10 +70,15 @@ async function runWorker(): Promise<void> {
   try {
     const wantHtml = payload.output !== undefined;
     const wantArtifact = payload.publish !== undefined;
+    // The validated publication path is the only selector of the pages target: no caller flag
+    // decides it, and the local dossier keeps its own CSP meta because the build renders it
+    // standalone whatever the publication destination is.
+    const publication = resolveFocusPublicationTarget({ publish: wantArtifact });
     const bundle = buildFocusReleaseBundle(document, {
       ...payload.options,
       includeHtml: wantHtml,
       includeArtifact: wantArtifact,
+      publication,
       ...(previousManifest !== undefined ? { previousManifest } : {})
     });
 
@@ -91,9 +97,13 @@ async function runWorker(): Promise<void> {
       if (!bundle.artifact) {
         throw new Error("Focus artifact release bundle missing after compilation");
       }
+      if (bundle.publicationHtml === undefined) {
+        throw new Error("Focus Pages publication document missing after compilation");
+      }
       artifactBytes =
         Buffer.byteLength(bundle.artifact.documentJson, "utf8") +
         Buffer.byteLength(bundle.artifact.manifestJson, "utf8") +
+        Buffer.byteLength(bundle.publicationHtml, "utf8") +
         (bundle.artifact.viewsJson !== undefined ? Buffer.byteLength(bundle.artifact.viewsJson, "utf8") : 0);
 
       // Lazily load @sentropic/h2a-runtime ONLY when publishing so @sentropic/h2a stays a strict leaf package.
@@ -120,6 +130,7 @@ async function runWorker(): Promise<void> {
         bindingName: bundle.artifact.bindingName,
         documentJson: bundle.artifact.documentJson,
         manifestJson: bundle.artifact.manifestJson,
+        publicationHtml: bundle.publicationHtml,
         ...(bundle.artifact.viewsJson !== undefined ? { viewsJson: bundle.artifact.viewsJson } : {}),
         idempotencyKey: payload.publish!.idempotencyKey ?? `focus:${payload.jobId}`,
         ...(payload.publish!.federation !== undefined ? { federation: payload.publish!.federation } : {}),
