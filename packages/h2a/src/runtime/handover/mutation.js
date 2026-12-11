@@ -7,6 +7,22 @@ import { privateDirectory, readState, publishState, replaceState } from './state
 const lockOwnership = new AsyncLocalStorage();
 const execution = new AsyncLocalStorage();
 const localQueues = new Map();
+// #826 A1: passive progress view of the local FIFO. Memory only, never a lock
+// attempt, so a reader outside a wedged critical section still gets an answer.
+const localQueueProgress = new Map();
+
+function queueProgressFor(directory, lockFile) {
+  const key = resolve(directory, lockFile);
+  let entry = localQueueProgress.get(key);
+  if (!entry) localQueueProgress.set(key, (entry = { depth: 0, holderSeq: 0, holderLabel: null }));
+  return entry;
+}
+
+/** Lock-free read of one lock file's queue; never creates, stats or opens it. */
+export function readLockQueueSnapshot(directory, lockFile = '.mutation.lock') {
+  const entry = localQueueProgress.get(resolve(directory, lockFile));
+  return { depth: entry?.depth ?? 0, holderSeq: entry?.holderSeq ?? 0, holderLabel: entry?.holderLabel ?? null };
+}
 
 export class MutationLockUnavailableError extends Error {
   /** @param {{ status?: number | null, signal?: NodeJS.Signals | null, error?: unknown, holder?: string | null, holderAgeMs?: number | null, source?: string | null }} [result] */
@@ -151,6 +167,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     throw unavailable();
   }
 
+  const progress = queueProgressFor(directory, lockFile);
   let releaseTurn;
   const turn = new Promise(resolveTurn => { releaseTurn = resolveTurn; });
   // The ticket is the predecessor's ARRIVAL, not its departure: a waiter must
@@ -160,6 +177,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
   // whose critical section is still running (that would break exclusion).
   const entry = { tail: queueTail, label: entryLabel, startedAt: performance.now() };
   localQueues.set(path, entry);
+  progress.depth += 1;
   // Remove the entry only once the entire chain up to queueTail (including prev)
   // has settled, so a timed-out waiter never clears an active predecessor's slot
   // and lets a subsequent nonBlocking caller bypass the FIFO queue.
@@ -167,9 +185,14 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     if (localQueues.get(path) === entry) localQueues.delete(path);
   });
   let turnReleased = false;
+  let granted = false;
   const cleanupQueue = () => {
     if (turnReleased) return;
     turnReleased = true;
+    progress.depth = Math.max(0, progress.depth - 1);
+    // Only the turn that was granted owns the label: a waiter that times out
+    // must never clear a live holder.
+    if (granted) progress.holderLabel = null;
     // Departing: drop the slot BEFORE signalling, so a caller that arrives on
     // the same tick as the release never reads a departing turn as an active
     // predecessor (it would wait out its whole budget behind a dead holder).
@@ -261,6 +284,9 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
         holder: entryLabel, holderAgeMs: Math.max(0, Math.round(performance.now() - entry.startedAt)) });
     }
     onLockAttempt?.(lockKind, 'taken');
+    progress.holderSeq += 1;
+    progress.holderLabel = entryLabel;
+    granted = true;
     const acquiredFd = fd;
     fd = undefined;
     let closed = false;
