@@ -112,6 +112,10 @@ export type ThrottleInfo = {
 
 type NativeSessionIdentity = Pick<NativeSessionState, "id" | "generation" | "incarnation">;
 
+function sameNativeIdentity(a: NativeSessionIdentity | undefined, b: NativeSessionIdentity | undefined): boolean {
+  return a?.id === b?.id && a?.generation === b?.generation && a?.incarnation === b?.incarnation;
+}
+
 export type RegistryEntry = {
   /** Stable key: claude session uuid / codex rollout id / remoteId / tmux slug. */
   id: string;
@@ -127,6 +131,8 @@ export type RegistryEntry = {
   tmuxSession?: string;
   /** Native host identity captured on launch, before the name can be reused. */
   nativeIdentity?: NativeSessionIdentity;
+  /** Set only by a runtime SessionStart tied to this native identity. */
+  nativeConversation?: { convId: string; incarnation: string; applicationIncarnation: string };
   /** Local process id (kind "local"); liveness = process.kill(pid, 0). On a
    * kind "local-native" row this is the AGENT's pid — the pty host's pid says
    * nothing about whether anything is still writing the conversation (a host
@@ -1575,20 +1581,47 @@ export function removeRegistryRowsById(
  */
 export function persistReconciledConvIds(
   updates: ReadonlyMap<string, string>,
-  path: string = resolveRegistryPath(),
+  path: string,
+  snapshot: readonly RegistryEntry[],
 ): number {
   if (updates.size === 0) return 0;
-  return withRegistryLock(path, (entries) => {
+  const expected = new Map(snapshot.map((entry) => [entry.id, entry]));
+  return withStrictRegistryLock(path, (entries) => {
     let changed = 0;
     for (const [id, convId] of updates) {
       const entry = entries.find((e) => e.id === id);
-      if (!entry || entry.convId === convId) continue;
+      const prior = expected.get(id);
+      if (!entry || !prior || entry.convId === convId || entry.convId !== prior.convId ||
+          entry.kind !== prior.kind || entry.source !== "run" || entry.lastSeenAt !== prior.lastSeenAt ||
+          entry.nativeConversation || !sameNativeIdentity(entry.nativeIdentity, prior.nativeIdentity)) continue;
       entry.convId = convId;
       changed += 1;
     }
     return changed === 0
       ? { entries, result: 0, save: false }
       : { entries, result: changed };
+  });
+}
+
+/** Bind Claude's SessionStart payload to the host-owned PTY that emitted it. */
+export function attestNativeClaudeConversation(
+  live: NativeSessionState, token: string, convId: string, cwd: string, path: string,
+): void {
+  const applicationIncarnation = live.applicationIncarnation;
+  if (!token || live.status !== "running" || !live.socketPath || !live.generation || !live.incarnation ||
+      live.applicationFacet !== "cli" || !applicationIncarnation || !looksLikeConversationUuid(convId)) return;
+  withStrictRegistryLock(path, (entries) => {
+    const pty = entries.find((e) => e.id === nativeTerminalPgidEntryId(live.id));
+    const owners = entries.filter((e) => e.kind === "local-native" && e.endedAt === undefined &&
+      sameNativeIdentity(e.nativeIdentity, live));
+    const owner = owners.length === 1 ? owners[0] : undefined;
+    if (!owner || owner.tool !== "claude" || owner.cwd !== cwd ||
+        pty?.pgid !== live.pid || pty.ownerHostSocketPath !== live.socketPath || pty.pgidGroupToken !== token) {
+      return { entries, result: undefined, save: false };
+    }
+    owner.convId = convId;
+    owner.nativeConversation = { convId, incarnation: live.incarnation, applicationIncarnation };
+    return { entries, result: undefined };
   });
 }
 
@@ -2283,6 +2316,9 @@ function applyEnroll(
   // Only a launcher with host proof may attach an identity to an enrollment.
   if (input.kind === "local-native" && input.nativeIdentity !== undefined) {
     entry.nativeIdentity = input.nativeIdentity;
+    if (prev?.nativeConversation && sameNativeIdentity(prev.nativeIdentity, input.nativeIdentity)) {
+      entry.nativeConversation = prev.nativeConversation;
+    }
   }
   const pid = input.pid ?? prev?.pid;
   if (pid !== undefined) {

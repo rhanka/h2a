@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   advanceJob,
+  attestNativeClaudeConversation,
   coerceRegistryTool,
   enroll,
   loadRegistry,
@@ -29,6 +30,7 @@ import {
   type RegistryEntry,
 } from "./registry.js";
 import { emitJobDone, type EmitJobDoneResult } from "./h2a-jobs.js";
+import { nativeSessionState } from "./native-host.js";
 import {
   SESSION_CLASS_ENV,
   sessionClassFromEnv,
@@ -40,6 +42,7 @@ import {
 
 /** Subset of the JSON Claude Code pipes to SessionStart/SessionEnd hooks. */
 export type ClaudeHookPayload = {
+  hook_event_name?: string;
   session_id?: string;
   cwd?: string;
   transcript_path?: string;
@@ -157,6 +160,14 @@ export function handleClaudeHook(
     // of falling through to an ordinary human hook enrollment.
     const sessionClass = envJobId ? "background" : parsedSessionClass!;
     if (hook === "claude-start") {
+      const nativeName = env.H2A_NATIVE_PTY_SESSION;
+      const token = env.H2A_SESSION_TOKEN;
+      if (!envJobId && payload.hook_event_name === "SessionStart" && nativeName && token) {
+        const probe = nativeSessionState(nativeName);
+        if (probe.state === "found" && probe.session.id === nativeName) {
+          attestNativeClaudeConversation(probe.session, token, id, cwd, registryPath);
+        }
+      }
       // H1 — if this claude session IS a delegated job (REMOTE_JOB_ID stamped on
       // its tmux env by startJob), LINK its conversation uuid onto the job entry
       // (convId) so SessionEnd can resolve the job even if the env is later

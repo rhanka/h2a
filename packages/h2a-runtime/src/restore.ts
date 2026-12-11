@@ -70,6 +70,7 @@ import { encodeCwd } from "./convsync.js";
 import {
   loadRegistry,
   persistReconciledConvIds,
+  resolveRegistryPath,
   type RawRow,
   type RegistryEntry,
 } from "./registry.js";
@@ -670,7 +671,7 @@ export function restore(opts: RestoreOptions = {}): RestoreResult {
   // --dry-run so a preview stays side-effect-free.
   if (!opts.dryRun) {
     try {
-      persistReconciledConvIds(plan.reconciledConvIdUpdates);
+      persistReconciledConvIds(plan.reconciledConvIdUpdates, resolveRegistryPath(), registryRead.entries);
     } catch {
       // best-effort: a persistence hiccup must never break restore
     }

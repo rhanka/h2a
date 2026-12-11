@@ -24,14 +24,14 @@ const admissionInventory = vi.hoisted(() => vi.fn());
 vi.mock("./native-terminal/client.js", async (original) => ({
   ...await original<object>(),
   NativeTerminalClient: { connect: async () => ({
-    ping: async () => ({ protocolVersion: NATIVE_TERMINAL_PROTOCOL_VERSION, generation: "gen-1", hostPid: 4444 }),
+    ping: async () => ({ protocolVersion: NATIVE_TERMINAL_PROTOCOL_VERSION, generation: "gen-1", hostPid: 4444, launchFence: true }),
     list: admissionInventory,
     close: () => {},
   }) },
 }));
 vi.mock("./native-terminal/socket-path.js", async (original) => ({
   ...await original<object>(),
-  knownNativeTerminalSocketPaths: () => ["/fake/host.sock"],
+  knownNativeTerminalSocketPaths: () => [process.env.H2A_NATIVE_SOCKET!],
   inspectPrivateNativeTerminalSocket: async () => ({ dev: 1, ino: 1 }),
   sameNativeTerminalSocket: () => true,
 }));
@@ -414,7 +414,7 @@ const shellOnly = (slug: string, foreground: Record<string, unknown> = {}) => ({
     pid: 4242,
     status: "running",
     exit: null,
-    socketPath: "/run/user/1000/h2a-native/host.sock",
+    socketPath: process.env.H2A_NATIVE_SOCKET!,
     applicationFacet: "shell",
     ...foreground,
   },
@@ -629,6 +629,7 @@ describe("RC1 — remote-control argv on resume", () => {
   // launch did; the name defaults to the session name.
   const withShellHost = (slug: string, over: Row = {}): void => {
     writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug), ...over })]);
+    if (over.tool !== "codex") recordClaudeStart(slug);
     hostWith(shellOnly(slug));
   };
   const spawnedArgs = (): readonly string[] =>

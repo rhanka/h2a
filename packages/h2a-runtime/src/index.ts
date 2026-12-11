@@ -214,6 +214,8 @@ import {
   nativeSessionPid,
   nativeSessionState,
   nativeSessionStateAsync,
+  nativeSidecarName,
+  type NativeSessionState,
   nativeTreeCpuMs,
   nativeWorkerPid,
   preflightNativeLaunch,
@@ -2893,10 +2895,32 @@ function registryNativeIdentity({ name, generation, incarnation }: NativeLaunchO
   return { id: name, generation, incarnation };
 }
 
+/** Check creation admission for names that the stop will leave in place. */
+async function checkNativeReplacementAdmission(name: string, live: NativeSessionState): Promise<void> {
+  const { runNativeTerminalOp, closeAllNativeTerminalOpClients } = await import("./native-terminal/op.js");
+  try {
+    let selected: { socketPath?: string; launchFence?: boolean } | undefined;
+    await runNativeTerminalOp(["node", "op", "ensure-host", "--fenced", "true"],
+      (payload) => { selected = payload as typeof selected; });
+    if (!selected?.launchFence || !selected.socketPath || (name === live.id && selected.socketPath !== live.socketPath)) {
+      throw new Error("replacement launch socket cannot reuse the native session name");
+    }
+    let verdict: { admitted?: boolean; code?: string; id?: string } | undefined;
+    await runNativeTerminalOp(["node", "op", "admit", "--id", nativeSidecarName(name),
+      "--launch-socket", selected.socketPath, ...(name !== live.id ? ["--sidecar", name] : [])],
+      (payload) => { verdict = payload as typeof verdict; });
+    if (verdict?.admitted !== true) {
+      throw new Error([verdict?.code ?? "native-inventory-unknown", verdict?.id].filter(Boolean).join(" "));
+    }
+  } finally {
+    closeAllNativeTerminalOpClients();
+  }
+}
+
 /** Prove the live native incarnation belongs to the resumed conversation. */
 export function resumeReplaceRefusal(args: {
   entries: readonly RegistryEntry[];
-  live: NonNullable<RegistryEntry["nativeIdentity"]>;
+  live: NonNullable<RegistryEntry["nativeIdentity"]> & Partial<NativeSessionState>;
   resumed: {
     convId?: string | undefined;
     cwd?: string | undefined;
@@ -2930,6 +2954,12 @@ export function resumeReplaceRefusal(args: {
   }
   if (owner.convId !== args.resumed.convId) {
     return `live native session ${args.live.id} holds a different conversation (${owner.convId}) than the one being resumed (${args.resumed.convId})`;
+  }
+  const attestation = owner.nativeConversation;
+  if (attestation?.convId !== args.resumed.convId || attestation.incarnation !== args.live.incarnation ||
+      (args.live.status !== undefined && args.live.applicationFacet !== "shell" &&
+        (args.live.applicationFacet !== "cli" || attestation.applicationIncarnation !== args.live.applicationIncarnation))) {
+    return `live native session ${args.live.id} has no runtime attestation for the resumed conversation`;
   }
   if (owner.cwd && args.resumed.cwd && owner.cwd !== args.resumed.cwd) {
     return `live session ${args.live.id} runs in a different directory (${owner.cwd}) than the resumed session (${args.resumed.cwd})`;
@@ -6680,12 +6710,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           return;
         }
         // #786: `--replace` asserts that a specific existing session is to
-        // be replaced. When the requested target is absent — no recorded
-        // or discovered session at all — refuse instead of starting fresh
-        // under a name the operator believed was already held.
-        if (opts.replace && !hostIsExisting) {
+        // be replaced. A registry row alone cannot prove a current incarnation.
+        if (opts.replace && !liveActTarget) {
           process.stderr.write(
-            `[h2a] cannot resume ${displaySlug}: refusing to replace: --replace was given but no recorded or live session exists under the requested name ${target}; nothing was replaced.\n`,
+            `[h2a] cannot resume ${displaySlug}: refusing to replace: --replace was given but no live session exists under the requested name ${target}; nothing was replaced.\n`,
           );
           process.exitCode = 1;
           return;
@@ -6729,7 +6757,37 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 1;
             return;
           }
+          if (entry.convId) {
+            const ok = await guardConvWriters({
+              convId: entry.convId,
+              cwd: entry.cwd,
+              excludeId: entry.id,
+              fetchRemoteSessions: async () => {
+                const url = getConfiguredRemoteOptional();
+                return url ? await listRemoteSessions(url) : [];
+              },
+            });
+            if (!ok) {
+              process.exitCode = 1;
+              return;
+            }
+          }
+          try {
+            await checkNativeReplacementAdmission(localSessionName(slugify(resumeSlug)), identity);
+          } catch (error) {
+            process.stderr.write(`[h2a] cannot resume ${displaySlug}: ${String(error)}; nothing was replaced.\n`);
+            process.exitCode = 1;
+            return;
+          }
           // Recheck routing and registry ownership before requesting the fenced stop.
+          const latest = nativeSessionState(identity.id);
+          if (latest.state !== "found" || latest.session.status !== "running" ||
+              latest.session.id !== identity.id || latest.session.generation !== identity.generation ||
+              latest.session.incarnation !== identity.incarnation || latest.session.socketPath !== identity.socketPath) {
+            process.stderr.write(`[h2a] local session ${displaySlug} changed state before replace; aborting.\n`);
+            process.exitCode = 1;
+            return;
+          }
           const recheckRead = loadRegistry();
           const recheck = resolveManagedHost(hostQuery, recheckRead);
           const recheckSameHost =
@@ -6747,7 +6805,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             recheckRead.state === "ok"
               ? resumeReplaceRefusal({
                   entries: recheckRead.entries,
-                  live: identity,
+                  live: latest.session,
                   resumed: entry,
                 })
               : `the local registry is unreadable (${recheckRead.reason})`;
@@ -6757,21 +6815,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             );
             process.exitCode = 1;
             return;
-          }
-          if (entry.convId) {
-            const ok = await guardConvWriters({
-              convId: entry.convId,
-              cwd: entry.cwd,
-              excludeId: entry.id,
-              fetchRemoteSessions: async () => {
-                const url = getConfiguredRemoteOptional();
-                return url ? await listRemoteSessions(url) : [];
-              },
-            });
-            if (!ok) {
-              process.exitCode = 1;
-              return;
-            }
           }
           const killed = killNativeSessionIfIncarnation(
             identity.id,
