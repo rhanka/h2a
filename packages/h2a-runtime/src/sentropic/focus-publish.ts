@@ -18,6 +18,12 @@ export interface FocusPublishRequest {
   readonly bindingName: string;
   readonly documentJson: string;
   readonly manifestJson: string;
+  /**
+   * The Pages publication document (`index.html`). It carries no document-level CSP meta: the
+   * Pages host owns the effective policy through its HTTP response header, and browser policies
+   * combine by intersection, so a second policy could only narrow it.
+   */
+  readonly publicationHtml: string;
   readonly viewsJson?: string;
   readonly idempotencyKey: string;
   readonly federation?: string;
@@ -64,6 +70,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A document-level policy the published page would carry: the Pages host must own the policy. */
+const DOCUMENT_CSP_META = /<meta[^>]+http-equiv=["']?content-security-policy/i;
+
 /** Supports both v1 flat payloads and v2 `{ ok, output }` receipts from Sentropic artifacts MCP. */
 function unwrapArtifactOutput(payload: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!payload) return undefined;
@@ -94,6 +103,13 @@ function optionalStringField(obj: Record<string, unknown> | undefined, key: stri
  * Never alters visibility to public; artifacts stay `restricted`.
  */
 export async function publishFocusRelease(request: FocusPublishRequest): Promise<FocusPublishOutcome> {
+  // Fail closed before any network call: an unsupported publication destination ships nothing.
+  if (request.publicationHtml.trim().length === 0) {
+    throw new SentropicPublishError("usage", "the Pages publication document is empty");
+  }
+  if (DOCUMENT_CSP_META.test(request.publicationHtml)) {
+    throw new SentropicPublishError("usage", "the Pages publication document carries a document-level CSP meta");
+  }
   const env = request.env ?? process.env;
   const home = (request.homeDir ?? homedir)();
   const config = resolvePublishConfig(env, home, request.federation !== undefined ? { federation: request.federation } : {});
@@ -137,13 +153,15 @@ export async function publishFocusRelease(request: FocusPublishRequest): Promise
     artifactId = ensuredOutput.artifactId;
   }
 
-  const files: Array<{ path: string; mimeType: "application/json"; text: string }> = [
+  const files: Array<{ path: string; mimeType: "application/json" | "text/html"; text: string }> = [
     { path: "dossier.json", mimeType: "application/json", text: request.documentJson },
     { path: "focus.manifest.json", mimeType: "application/json", text: request.manifestJson },
   ];
   if (request.viewsJson !== undefined) {
     files.push({ path: "views.json", mimeType: "application/json", text: request.viewsJson });
   }
+  // The Pages entry point of the release: the same dossier rendered for the host that serves it.
+  files.push({ path: "index.html", mimeType: "text/html", text: request.publicationHtml });
 
   const publishArgs: Record<string, unknown> = {
     artifactId,

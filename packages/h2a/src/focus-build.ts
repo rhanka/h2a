@@ -61,6 +61,42 @@ const digest = (text: string): string => createHash('sha256').update(text).diges
 const jsonForHtml = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
+/** Closed domain of publication destinations: a local/offline dossier, or a Pages publication. */
+export const FOCUS_PUBLICATION_TARGETS = ['standalone', 'pages'] as const;
+export type FocusPublicationTarget = (typeof FOCUS_PUBLICATION_TARGETS)[number];
+
+/** The offline dossier's own policy, written once into the kit renderer's `<head>`. */
+const OFFLINE_CSP_META = /<meta http-equiv="Content-Security-Policy" content="[^"]*">/;
+
+/**
+ * The Pages publication template: the shipped renderer without its document-level CSP meta.
+ *
+ * The target is resolved before rendering, so the Pages document is composed from a template that
+ * never carried the element; a built page is never stripped. The document-level policy stays the
+ * Pages host's own HTTP response header, and browser policies combine by intersection, so a second
+ * one could only narrow it — or advertise a policy nothing enforces.
+ */
+function pagesTemplate(renderer: string): string {
+  const metas = renderer.match(new RegExp(OFFLINE_CSP_META, 'g')) ?? [];
+  if (metas.length !== 1) {
+    throw new Error(`Invalid Focus renderer asset: expected exactly one CSP meta, found ${metas.length}; rebuild the kit`);
+  }
+  const template = renderer.replace(OFFLINE_CSP_META, '');
+  if (/<meta[^>]+http-equiv=["']?Content-Security-Policy/i.test(template)) {
+    throw new Error('Invalid Focus Pages template: a document-level CSP meta survives; rebuild the kit');
+  }
+  return template;
+}
+
+/**
+ * The publication target of a build, resolved from the validated build/publish path before any
+ * rendering. Only that path selects `pages`: a caller cannot ask for it, and no build removes a
+ * CSP on request.
+ */
+export function resolveFocusPublicationTarget(path: { readonly publish: boolean }): FocusPublicationTarget {
+  return path.publish ? 'pages' : 'standalone';
+}
+
 /** Longest label the renderer accepts: a heading read aloud, not a paragraph. */
 const FOCUS_LABEL_MAX_CHARS = 120;
 
@@ -102,6 +138,16 @@ export interface FocusBuildOptions {
    * is ignored. The artifact host owns the CSP; see docs/focus/portable-dossiers.md.
    */
   readonly target?: 'document' | 'artifact';
+  /**
+   * Publication destination this build renders for.
+   *
+   * `standalone` (default) produces the offline dossier only. `pages` produces the Pages
+   * publication document (`publicationHtml`): the same validated dossier without the
+   * document-level CSP meta, which the Pages host replaces with its own HTTP response header. A
+   * local dossier emitted by the same build keeps its CSP meta whatever the destination, so
+   * publication never weakens what the owner opens offline.
+   */
+  readonly publication?: FocusPublicationTarget;
   /** Validated theme CSS text inlined into `<style data-focus-theme>` after base styles. */
   readonly themeCss?: string;
   /** Optional theme identifier set as `data-theme="<id>"` on the document root. */
@@ -166,6 +212,8 @@ export interface FocusReleaseArtifactBundle {
 
 export interface FocusReleaseBundleOutcome {
   readonly html?: string;
+  /** Pages publication document: the same validated dossier, without the document-level CSP meta. */
+  readonly publicationHtml?: string;
   readonly warnings: readonly string[];
   readonly artifact?: FocusReleaseArtifactBundle;
 }
@@ -194,6 +242,8 @@ export function buildFocusReleaseBundle(
   if (backend !== 'vue' && options.mode === 'report') throw new Error('Report presentation requires the opt-in Vue renderer');
   const target = options.target ?? 'document';
   if (!['document', 'artifact'].includes(target)) throw new Error('Unknown Focus build target');
+  const publication = options.publication ?? 'standalone';
+  if (!FOCUS_PUBLICATION_TARGETS.includes(publication)) throw new Error('Unknown Focus publication target');
   const themeId = options.themeId !== undefined ? validateThemeId(options.themeId) : undefined;
   const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
   const labels = options.labels !== undefined ? normalizeFocusLabels(options.labels) : undefined;
@@ -277,13 +327,14 @@ export function buildFocusReleaseBundle(
     if (manifest.backend !== 'vue' || manifest.html !== digest(renderer) || manifest.validator !== digest(validatorText)) {
       throw new Error('Vue renderer integrity mismatch');
     }
-  } else if (includeHtml || includeArtifact) {
+  } else if (includeHtml || includeArtifact || publication === 'pages') {
     manifest = JSON.parse(readAsset('renderer-manifest.json'));
-    if (includeHtml) renderer = readAsset('renderer.html');
+    if (includeHtml || publication === 'pages') renderer = readAsset('renderer.html');
   }
 
   let finalHtml: string | undefined;
-  if (includeHtml) {
+  let publicationHtml: string | undefined;
+  if (includeHtml || publication === 'pages') {
     if (!renderer.includes('<!--FOCUS_PAYLOAD-->') || !renderer.includes('<!--FOCUS_TITLE-->')) throw new Error('Invalid Focus renderer asset; rebuild the kit');
     const build = {
       increment: manifest.increment,
@@ -300,11 +351,8 @@ export function buildFocusReleaseBundle(
         ...(options.proseLimits ? { proseLimits: options.proseLimits } : {}),
         ...(labels !== undefined ? { labels } : {}),
         ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`;
-    let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
+    const splice = (template: string): string => template.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
       .replace('<!--FOCUS_PAYLOAD-->', () => payload);
-    if (themeId !== undefined && !html.includes('<html lang="fr">')) {
-      throw new Error('Invalid Focus renderer asset: missing root <html> element');
-    }
     let themeStyleBlocks = '';
     if (themeCss !== undefined) {
       const rootProps = extractRootThemeCustomProperties(themeCss, themeId);
@@ -314,12 +362,15 @@ export function buildFocusReleaseBundle(
         : '';
       themeStyleBlocks = `${bridgeStyle}<style data-focus-theme>${themeCss}</style>`;
     }
-    if (target === 'artifact') {
-      finalHtml = toArtifactFragment(html, themeId, themeStyleBlocks, payload);
-    } else {
-      if (themeId !== undefined) {
-        html = html.replace('<html lang="fr">', () => `<html lang="fr" data-theme="${escapeHtml(themeId)}">`);
+    // Both destinations splice the same payload into the same template; only the head differs, and
+    // only because the template differs: nothing is removed from a rendered page.
+    const documentPage = (page: string): string => {
+      if (themeId !== undefined && !page.includes('<html lang="fr">')) {
+        throw new Error('Invalid Focus renderer asset: missing root <html> element');
       }
+      let html = themeId !== undefined
+        ? page.replace('<html lang="fr">', () => `<html lang="fr" data-theme="${escapeHtml(themeId)}">`)
+        : page;
       if (themeStyleBlocks !== '') {
         const headCloseIndex = html.indexOf('</head>');
         if (headCloseIndex < 0) {
@@ -327,8 +378,13 @@ export function buildFocusReleaseBundle(
         }
         html = `${html.slice(0, headCloseIndex)}${themeStyleBlocks}${html.slice(headCloseIndex)}`;
       }
-      finalHtml = html;
+      return html;
+    };
+    if (includeHtml) {
+      const page = splice(renderer);
+      finalHtml = target === 'artifact' ? toArtifactFragment(page, themeId, themeStyleBlocks, payload) : documentPage(page);
     }
+    if (publication === 'pages') publicationHtml = documentPage(splice(pagesTemplate(renderer)));
   }
 
   let artifact: FocusReleaseArtifactBundle | undefined;
@@ -410,6 +466,7 @@ export function buildFocusReleaseBundle(
 
   return {
     ...(finalHtml !== undefined ? { html: finalHtml } : {}),
+    ...(publicationHtml !== undefined ? { publicationHtml } : {}),
     warnings,
     ...(artifact !== undefined ? { artifact } : {}),
   };

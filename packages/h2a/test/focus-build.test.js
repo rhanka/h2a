@@ -1304,7 +1304,7 @@ test('every question keeps a note field of its own whatever option set the rende
 // strips a page that already carried the CSP. Every standalone/offline dossier keeps the exact
 // meta the shipped renderer declares.
 const documentCspMeta = (html) => html.match(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/)?.[0]
-const documentPayload = (html) => JSON.parse(html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
+const documentPayloadOf = (html) => JSON.parse(html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
 
 test('publication target: default and standalone keep the exact offline CSP, the Pages document carries none', async () => {
   const { buildFocusDossier, buildFocusReleaseBundle, resolveFocusPublicationTarget } = await import('../dist/focus-build.js')
@@ -1329,7 +1329,7 @@ test('publication target: default and standalone keep the exact offline CSP, the
   assert.equal(typeof pages, 'string', 'the pages target emits its publication document')
   assert.doesNotMatch(pages, /Content-Security-Policy/i, 'the Pages document carries no document-level policy')
   assert.match(pages, /^<!doctype html><html lang="fr"><head><meta charset="utf-8">/, 'the Pages document is the kit head without the CSP meta')
-  const pagesPayload = documentPayload(pages), localPayload = documentPayload(published.html)
+  const pagesPayload = documentPayloadOf(pages), localPayload = documentPayloadOf(published.html)
   assert.equal(pagesPayload.build.documentDigest, localPayload.build.documentDigest, 'both artifacts carry one validated dossier')
   assert.equal(pagesPayload.build.rendererSha256, localPayload.build.rendererSha256, 'both artifacts are drawn by the same kit renderer')
   assert.equal(pagesPayload.target, 'document')
