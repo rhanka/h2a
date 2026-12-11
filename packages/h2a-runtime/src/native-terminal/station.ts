@@ -262,6 +262,13 @@ const FOCUS_OUT = `${ESC}[O`;
 const SENTINEL_REPLY_BYTES = Buffer.from(STATION_SENTINEL_REPLY, "latin1");
 const LATE_TAIL_FLUSH_MS = 25;
 const PANEL_ESCAPE_FLUSH_MS = 25;
+/**
+ * #796: one keystroke restarts the follow cadence here, so the echoed bytes
+ * are painted on the next read instead of after an idle pause. The existing
+ * doubling brings it back to `IDLE_POLL_MIN_MS` then `IDLE_POLL_MAX_MS` as soon
+ * as the echo is painted.
+ */
+const ECHO_POLL_MS = 10;
 const IDLE_POLL_MIN_MS = 100;
 const IDLE_POLL_MAX_MS = 500;
 const ACTIVE_POLL_MS = 100;
@@ -3466,7 +3473,16 @@ class Station {
       this.#emit({ type: "input-dropped", bytes: bytes.length, reason: "closed" });
       return;
     }
-    if (view.enqueueInput(bytes, ATTACH_PENDING_INPUT_MAX_BYTES)) return;
+    if (view.enqueueInput(bytes, ATTACH_PENDING_INPUT_MAX_BYTES)) {
+      // #796: the echo of a keystroke is read as soon as it lands. Without this
+      // wake the station waited out the idle backoff (up to IDLE_POLL_MAX_MS)
+      // before its next host read, which the owner feels as sluggish echo.
+      if (!isOnlyFocusReports(bytes)) {
+        this.#idlePollMs = ECHO_POLL_MS;
+        this.#wakeLoop();
+      }
+      return;
+    }
     // Queue saturated during a reconnection: purge with a notice; the input
     // reopens once the session is reacquired (never a silent detach).
     const dropped = view.purgePendingInput() + bytes.length;

@@ -5213,18 +5213,47 @@ export async function buildLiveRightPanelSnapshot(
 }
 
 /**
- * Non-blocking ≤ 1 Hz snapshot refresher for `runAttach`:
+ * Deep equality of two panel snapshots, over the plain data they carry.
+ *
+ * The refresher compares a fresh load with the snapshot it already shows: an
+ * identical fleet is not a change, and re-emitting it repaints the panel, the
+ * status bar and every consumer for nothing (#796).
+ */
+function sameSnapshotData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => sameSnapshotData(item, b[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every(
+    (key) => Object.hasOwn(right, key) && sameSnapshotData(left[key], right[key]),
+  );
+}
+
+/**
+ * Non-blocking rarely-when-idle snapshot refresher for `runAttach`:
  * - Rendering and keyboard input NEVER await subprocesses.
  * - Tracks in-memory seen pending decisions when the owner opens the panel.
  * - Serializes/coalesces concurrent refresh calls and discards completions
  *   after `dispose()`.
+ * - Change-driven (#796): a load equal to the snapshot on screen is dropped
+ *   (no update, no repaint) and stretches the cadence up to `maxIntervalMs`;
+ *   any change, and any forced read, restores the base interval.
  */
 export class RightPanelSnapshotRefresher {
   readonly #currentSessionId: string | (() => string | undefined) | undefined;
   readonly #load: (seenDecisionKeys: ReadonlySet<string>) => Promise<RightPanelSnapshot>;
   readonly #now: () => number;
   readonly #minIntervalMs: number;
+  readonly #maxIntervalMs: number;
   readonly #maxInFlightMs: number;
+  /** Consecutive loads that found no change; drives the idle backoff. */
+  #unchangedStreak = 0;
   #inFlightSince: number | undefined;
   readonly #onUpdate: ((snapshot: RightPanelSnapshot) => void) | undefined;
   readonly #seenDecisionKeys = new Set<string>();
@@ -5244,6 +5273,12 @@ export class RightPanelSnapshotRefresher {
     now: () => number;
     minIntervalMs?: number;
     /**
+     * Ceiling of the idle backoff reached while every load is a no-op
+     * (default: eight base intervals, at most 10 s). A change or a forced
+     * refresh brings the cadence back to `minIntervalMs` at once.
+     */
+    maxIntervalMs?: number;
+    /**
      * A load still pending after this bound no longer holds back the next
      * refresh (its late result is dropped): a stuck read can never freeze the
      * pane on an old layout or an old session list.
@@ -5256,8 +5291,17 @@ export class RightPanelSnapshotRefresher {
     this.#snapshot = opts.initialSnapshot;
     this.#now = opts.now;
     this.#minIntervalMs = opts.minIntervalMs ?? 1_000;
+    this.#maxIntervalMs =
+      opts.maxIntervalMs ?? Math.min(10_000, this.#minIntervalMs * 8);
     this.#maxInFlightMs = opts.maxInFlightMs ?? 15_000;
     this.#onUpdate = opts.onUpdate;
+  }
+
+  /** Current cadence: the base interval, stretched while reads keep matching. */
+  #intervalMs(): number {
+    if (this.#unchangedStreak === 0) return this.#minIntervalMs;
+    const factor = 2 ** Math.min(this.#unchangedStreak, 8);
+    return Math.min(this.#maxIntervalMs, this.#minIntervalMs * factor);
   }
 
   getSnapshot(): RightPanelSnapshot {
@@ -5309,7 +5353,7 @@ export class RightPanelSnapshotRefresher {
     if (
       !force &&
       this.#lastRefreshAt !== undefined &&
-      nowMs - this.#lastRefreshAt < this.#minIntervalMs
+      nowMs - this.#lastRefreshAt < this.#intervalMs()
     ) {
       return undefined;
     }
@@ -5339,6 +5383,13 @@ export class RightPanelSnapshotRefresher {
     const work = this.#load(new Set(this.#seenDecisionKeys))
       .then((next) => {
         if (this.#disposed || gen !== this.#generation) return this.#snapshot;
+        if (sameSnapshotData(next, this.#snapshot)) {
+          // Unchanged fleet: no update (so no repaint, no status-bar paint and
+          // no consumer call) and a longer wait before the next read.
+          this.#unchangedStreak += 1;
+          return this.#snapshot;
+        }
+        this.#unchangedStreak = 0;
         this.#snapshot = next;
         this.#onUpdate?.(next);
         return next;
