@@ -126,6 +126,7 @@ import {
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
   safePinnedRunSlug,
+  sameSnapshotData,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
 import {
@@ -859,6 +860,8 @@ class Station {
   readonly #chats = new Map<string | undefined, SessionChatPane>();
   #refresher!: RightPanelSnapshotRefresher;
   #rawSnapshot: RightPanelSnapshot | undefined;
+  /** Last snapshot handed to the panel: a repeat of it is not repainted (#796). */
+  #publishedSnapshot: RightPanelSnapshot | undefined;
   #inventory: InventoryView | undefined;
   #view: NativeSessionView | undefined;
   #bar: StationStatusBar | undefined;
@@ -2178,10 +2181,7 @@ class Station {
 
   #applySnapshot(snapshot: RightPanelSnapshot): void {
     this.#rawSnapshot = snapshot;
-    const decorated = this.#decorate(snapshot);
-    this.#panel.setSnapshot(decorated);
-    this.#bar?.paint(false);
-    this.#emit({ type: "snapshot", snapshot: decorated });
+    this.#publishDecorated();
     // Detect portfolios closed or opened externally (CLI / another station)
     // or newly hydrated lazily, keyed by canonical groupKey (`ARCH.md §1 L1.1 & L1.3`).
     let cancelledAny = false;
@@ -2240,13 +2240,28 @@ class Station {
         }
       }
     }
-    if (cancelledAny && !this.#ended) {
-      const updated = this.#decorate(snapshot);
-      this.#panel.setSnapshot(updated);
-      this.#bar?.paint(false);
-    }
+    if (cancelledAny && !this.#ended) this.#publishDecorated();
     // S2: a watched relaunch target switches at its first running observation.
     void this.#maybePendingDisplay();
+  }
+
+  /**
+   * Push the decorated snapshot to the panel, the status bar and the
+   * subscribers, unless it is identical to the one already published (#796):
+   * idle refreshes usually re-read the same fleet, and a repaint of 27 KB of
+   * rows per tick costs most of the pane station CPU for nothing.
+   */
+  #publishDecorated(): void {
+    const raw = this.#rawSnapshot;
+    if (!raw) return;
+    const decorated = this.#decorate(raw);
+    if (this.#publishedSnapshot && sameSnapshotData(decorated, this.#publishedSnapshot)) {
+      return;
+    }
+    this.#publishedSnapshot = decorated;
+    this.#panel.setSnapshot(decorated);
+    this.#bar?.paint(false);
+    this.#emit({ type: "snapshot", snapshot: decorated });
   }
 
   /** Re-derive the station marks (displayed, guards, drafts) without a reload. */

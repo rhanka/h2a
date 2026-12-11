@@ -5217,9 +5217,10 @@ export async function buildLiveRightPanelSnapshot(
  *
  * The refresher compares a fresh load with the snapshot it already shows: an
  * identical fleet is not a change, and re-emitting it repaints the panel, the
- * status bar and every consumer for nothing (#796).
+ * status bar and every consumer for nothing (#796). The station compares its
+ * decorated snapshot with the one it already published, for the same reason.
  */
-function sameSnapshotData(a: unknown, b: unknown): boolean {
+export function sameSnapshotData(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a) || Array.isArray(b)) {
@@ -5241,9 +5242,13 @@ function sameSnapshotData(a: unknown, b: unknown): boolean {
  * - Tracks in-memory seen pending decisions when the owner opens the panel.
  * - Serializes/coalesces concurrent refresh calls and discards completions
  *   after `dispose()`.
- * - Change-driven (#796): a load equal to the snapshot on screen is dropped
- *   (no update, no repaint) and stretches the cadence up to `maxIntervalMs`;
- *   any change, and any forced read, restores the base interval.
+ * - Change-driven (#796): a load equal to the previous snapshot stretches the
+ *   wait before the next read, from the base interval up to `maxIntervalMs`
+ *   (4 s at the station's 1 s base); any change, and any forced read, restores
+ *   the base interval. The refresher still publishes every load: the station's
+ *   own marks (drafts, guards, inventory) are refreshed by the load itself, and
+ *   it is the station that skips a repaint when its decorated snapshot is
+ *   unchanged.
  */
 export class RightPanelSnapshotRefresher {
   readonly #currentSessionId: string | (() => string | undefined) | undefined;
@@ -5291,8 +5296,10 @@ export class RightPanelSnapshotRefresher {
     this.#snapshot = opts.initialSnapshot;
     this.#now = opts.now;
     this.#minIntervalMs = opts.minIntervalMs ?? 1_000;
+    // The cap bounds how stale an externally changed fleet can look, so it
+    // stays at 4 s for the station's 1 s base and never exceeds 8x the base.
     this.#maxIntervalMs =
-      opts.maxIntervalMs ?? Math.min(10_000, this.#minIntervalMs * 8);
+      opts.maxIntervalMs ?? Math.min(4_000, this.#minIntervalMs * 8);
     this.#maxInFlightMs = opts.maxInFlightMs ?? 15_000;
     this.#onUpdate = opts.onUpdate;
   }
@@ -5383,13 +5390,11 @@ export class RightPanelSnapshotRefresher {
     const work = this.#load(new Set(this.#seenDecisionKeys))
       .then((next) => {
         if (this.#disposed || gen !== this.#generation) return this.#snapshot;
-        if (sameSnapshotData(next, this.#snapshot)) {
-          // Unchanged fleet: no update (so no repaint, no status-bar paint and
-          // no consumer call) and a longer wait before the next read.
-          this.#unchangedStreak += 1;
-          return this.#snapshot;
-        }
-        this.#unchangedStreak = 0;
+        // Unchanged fleet: stretch the wait before the next read. The load
+        // still publishes, because it also refreshed the station marks.
+        this.#unchangedStreak = sameSnapshotData(next, this.#snapshot)
+          ? this.#unchangedStreak + 1
+          : 0;
         this.#snapshot = next;
         this.#onUpdate?.(next);
         return next;
