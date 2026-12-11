@@ -68,7 +68,7 @@ describe("pane-core liveness", () => {
     const first = reconcileLanes([recycled], inventory(agent(4242, 900, { worktree: "/w/lane" })), now);
     expect(first.active).toEqual([]);
     expect(first.closed).toEqual([{ ...recycled, closedAt: now }]);
-    const closedRow = { ...recycled, closedAt: first.closed[0]!.closedAt };
+    const closedRow = first.closed[0]!;
     const later = reconcileLanes([closedRow], inventory(agent(4242, 900, { worktree: "/w/lane" })), now + 3_600_000);
     expect(later.active).toEqual([]);
     expect(later.closed.map((row) => row.closedAt)).toEqual([now]);
@@ -131,16 +131,27 @@ describe("pane-core liveness", () => {
   });
 
   it("lets a verified live process win over a pre-existing closedAt", () => {
-    const l = lane("a", 1000, 500, { closedAt: now - 60_000 });
+    const l = lane("a", 1000, 500, { closedAt: now - 60_000, closedIncarnation: "boot-1:1000:500" });
     const revived = reconcileLanes([l], inventory(agent(1000, 500)), now).active;
     expect(ids(revived)).toEqual(["a"]);
     // Readmission clears the stale closedAt.
-    expect(revived.map((r) => "closedAt" in r)).toEqual([false]);
+    expect(revived.map((r) => ["closedAt" in r, "closedIncarnation" in r])).toEqual([[false, false]]);
     // Death after readmission gets a fresh timestamp, not the old one.
     const later = now + 5_000;
     expect(reconcileLanes(revived, inventory(), later).closed.map((r) => r.closedAt)).toEqual([later]);
     // A kept closedAt still needs a proof of death on this incarnation.
     expect(reconcileLanes([l], inventory(), now).closed.map((r) => r.closedAt)).toEqual([now - 60_000]);
+  });
+
+  it("never reuses a closedAt recorded for another incarnation, even without readmission", () => {
+    const stale = { closedAt: now - 60_000, closedIncarnation: "boot-0:1000:500" };
+    for (const changed of [lane("pid", 1001, 500, stale), lane("boot", 1000, 500, stale), lane("ticks", 1000, 501, stale)]) {
+      expect(reconcileLanes([changed], inventory(), now).closed.map((r) => [r.closedAt, r.closedIncarnation])).toEqual([
+        [now, `boot-1:${changed.pid}:${changed.startTimeTicks}`],
+      ]);
+    }
+    const unbound = reconcileLanes([lane("u", 1000, 500, { closedAt: now - 60_000 })], inventory(), now);
+    expect(unbound.closed.map((r) => r.closedAt)).toEqual([now]);
   });
 
   it("does not let a bare closedAt bypass the proof of death", () => {
