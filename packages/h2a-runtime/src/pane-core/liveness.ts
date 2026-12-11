@@ -58,7 +58,7 @@ export type ReconciledLanes<T> = Readonly<{
   /** Verified live: the row's own process, same incarnation, positively associated, still in the inventory. */
   active: Omit<T, "closedAt" | "closedIncarnation">[];
   /** Confirmed dead; `closedAt` is set once per incarnation and never refreshed. */
-  closed: (T & { closedAt: number; closedIncarnation: string })[];
+  closed: (Omit<T, "closedAt" | "closedIncarnation"> & { closedAt: number; closedIncarnation: string })[];
   /** Attribution unavailable: excluded from the active list, never counted dead. */
   unverified: (T & { reason: LaneUnverifiedReason })[];
 }>;
