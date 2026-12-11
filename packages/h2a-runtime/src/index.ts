@@ -7820,9 +7820,28 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slug), launchOwnership);
             }
           }
+          const rollbackBookkeepingFailure = (code: string, detail: string): void => {
+            cleanupHeadlessPromptFile(promptFile);
+            let stopped = false;
+            try {
+              // Use the ownership captured by this launch, without re-resolving the name.
+              stopped = launchGuard ? stopOwnedLaunch(launchGuard) : sessionHost === "native"
+                ? killNativeSessionTree(name) : killLocalSession(name);
+            } catch (error) {
+              detail += `; rollback failed: ${error instanceof Error ? error.message : String(error)}`;
+            }
+            const error = `${detail} for ${slug}; ${stopped ? "the partial session was stopped" : "could not confirm the partial session stopped"}`;
+            process.stderr.write(`[h2a] ${error}\n`);
+            if (opts.json) process.stdout.write(`${JSON.stringify({
+              kind: "h2a.run.failure", version: 1, launchId: slug, code, error,
+              state: stopped ? "stopped" : "unknown", stopped, retrySafe: false,
+              prompt: { delivered: promptDelivery?.state === "working" },
+            })}\n`);
+            process.exitCode = 1;
+          };
           let h2aSidecarStarted = false;
-          if (h2aSidecar && sessionHost === "native") {
-            h2aSidecarStarted = startNativeH2aSidecar(name, cwd, h2a.command, {
+          if (h2aSidecar) {
+            const startNativeSidecar = () => startNativeH2aSidecar(name, cwd, h2a.command, {
               onCreateAttempt,
               ...(structuredLaunch ? { verified: true } : {}),
               ...(launchGuard && launchOwnership?.host === "native" ? { beforeCreate: (owned: NativeLaunchOwnership) => {
@@ -7832,59 +7851,25 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 }
               } } : {}),
             });
-            if (!h2aSidecarStarted && structuredLaunch) {
-              cleanupHeadlessPromptFile(promptFile);
-              // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-              // this kills the session THIS command just created on the host
-              // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) stopOwnedLaunch(launchGuard); else killNativeSessionTree(name);
-              process.stderr.write(
-                `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
-              );
-              process.exitCode = 1;
-              return;
-            }
-            if (h2aSidecarStarted) {
-              process.stderr.write(
-                `[h2a] h2a sidecar session started for ${slug} (${h2a.command})\n`,
-              );
-            }
-          } else if (h2aSidecar) {
             if (structuredLaunch) {
+              let detail = "required h2a sidecar did not become ready";
               try {
-                h2aSidecarStarted = Boolean(
-                  await startH2aWindowVerified(
-                    name,
-                    cwd,
-                    h2a.command,
-                    agentPane!,
-                  ),
-                );
+                h2aSidecarStarted = sessionHost === "native" ? startNativeSidecar()
+                  : Boolean(await startH2aWindowVerified(name, cwd, h2a.command, agentPane!));
               } catch (error) {
-                process.stderr.write(
-                  `[h2a] required h2a sidecar verification failed: ${(error as Error).message}\n`,
-                );
-                h2aSidecarStarted = false;
+                detail += `: ${error instanceof Error ? error.message : String(error)}`;
+              }
+              if (!h2aSidecarStarted) {
+                rollbackBookkeepingFailure("launch-sidecar-unready", detail);
+                return;
               }
             } else {
-              h2aSidecarStarted = startH2aWindow(name, cwd, h2a.command);
-            }
-            if (!h2aSidecarStarted && structuredLaunch) {
-              cleanupHeadlessPromptFile(promptFile);
-              // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-              // this kills the session THIS command just created on the host
-              // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) stopOwnedLaunch(launchGuard); else killLocalSession(name);
-              process.stderr.write(
-                `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
-              );
-              process.exitCode = 1;
-              return;
+              h2aSidecarStarted = sessionHost === "native" ? startNativeSidecar() : startH2aWindow(name, cwd, h2a.command);
             }
             if (h2aSidecarStarted) {
-              process.stderr.write(
-                `[h2a] h2a window started in ${slug} (${h2a.command})\n`,
-              );
+              process.stderr.write(sessionHost === "native"
+                ? `[h2a] h2a sidecar session started for ${slug} (${h2a.command})\n`
+                : `[h2a] h2a window started in ${slug} (${h2a.command})\n`);
             }
           }
           if (!opts.headless && initialPrompt !== undefined) {
@@ -8038,6 +8023,13 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 1;
             return;
           }
+          try {
+            launchGuard?.complete();
+          } catch (error) {
+            rollbackBookkeepingFailure("launch-receipt-failed",
+              `could not publish the started receipt: ${error instanceof Error ? error.message : String(error)}`);
+            return;
+          }
           // Auto-enroll in the live-session registry (feeds `h2a ls`/`restore`).
           // A CLI choice or a proven pin for this exact convId/cwd/tool
           // survives enrollment under a new name. Legacy/auto stays unpinned.
@@ -8070,7 +8062,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(resultJson !== undefined ? { resultJson } : {}),
             ...(promptDelivery !== undefined ? { promptDelivery } : {}),
           });
-          launchGuard?.complete();
           // The writer is now durable in the registry. End the short critical
           // section before a foreground attach can keep this command alive.
           resumeClaim?.release();

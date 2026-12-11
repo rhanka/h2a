@@ -8,6 +8,7 @@ import { MutationLockUnavailableError } from './mutation.js';
 
 function isTerminalResult(result) {
   return ['started', 'stopped', 'not-started'].includes(result?.state) ||
+    (result?.kind === 'h2a.run.failure' && result.version === 1 && result.state === 'exited' && result.stopped === true) ||
     (result?.kind === 'h2a.run.completion' && result.state === 'done' && result.exitCode === 0) ||
     (result?.kind === 'h2a.run.failure' && result.version === 1 && result.state === 'failed' &&
       Number.isInteger(result.exitCode) && result.exitCode >= 0);
