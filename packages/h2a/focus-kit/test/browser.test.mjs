@@ -189,7 +189,7 @@ test('presents all option sets with their question and resolves labels across se
         for (const id of ['formats', 'other-formats']) {
           assert.match(await page.locator(`#${id} .selection`).innerText(), new RegExp(`Sélection locale : ${label}\\.`));
         }
-        assert.match(await page.locator('#timing-options .selection').innerText(), /Sélectionnez une option/);
+        assert.match(await page.locator('#timing-options .selection').innerText(), /Sélectionne une option/);
       }
     });
     await t.test('linked sets follow their question once regardless of input order', async () => {
@@ -445,4 +445,66 @@ test('artifact target with <body> and <script> comments in theme CSS keeps scrip
     assert.equal(observed.bg, 'rgb(18, 24, 38)');
     assert.deepEqual(errors, []);
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a Mermaid workflow uses the desktop column with centred 16:9 cards', async () => {
+  const { buildFocusDossier } = await import('../../dist/focus-build.js');
+  const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+  const section = doc.sections.find(s => s.kind === 'diagram');
+  section.source = 'flowchart LR\na["Préparer"]\nb["Vérifier"]\nc["Corriger"]\nd["Publier"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d';
+  const html = buildFocusDossier(doc);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, offline: true });
+    await page.setContent(html);
+    const svg = page.locator('#ecosystem .focus-diagram-expanded > .focus-diagram-view:visible > svg');
+    await svg.waitFor();
+    const metrics = await svg.evaluate(el => ({
+      width: el.getBoundingClientRect().width,
+      column: el.closest('figure').clientWidth,
+      scale: el.getScreenCTM().a,
+      cards: [...el.querySelectorAll('.st-diagramProcessBox')].map(card => {
+        const face = card.querySelector('rect').getBoundingClientRect();
+        const title = card.querySelector('text:not([data-process-step-badge])').getBoundingClientRect();
+        return { x: face.x, y: face.y, ratio: face.width / face.height,
+          centre: Math.abs(title.x + title.width / 2 - face.x - face.width / 2),
+          icons: card.querySelectorAll('[data-diagram-icon]').length };
+      }),
+    }));
+    assert.equal(metrics.cards.length, 4);
+    assert.ok(metrics.width >= metrics.column * 0.9, JSON.stringify(metrics));
+    assert.ok(metrics.scale >= 0.8 && metrics.scale <= 1.25, JSON.stringify(metrics));
+    for (const [i, card] of metrics.cards.entries()) {
+      if (i) assert.ok(card.x > metrics.cards[i - 1].x, JSON.stringify(metrics));
+      assert.ok(Math.abs(card.y - metrics.cards[0].y) < 1, JSON.stringify(metrics));
+      assert.ok(Math.abs(card.ratio - 16 / 9) < 0.02, JSON.stringify(card));
+      assert.ok(card.centre < 1, JSON.stringify(card));
+      assert.equal(card.icons, 0);
+    }
+  } finally { await browser.close(); }
+});
+
+test('the comment field uses informal French and lines up with its label in the body font', async () => {
+  const { buildFocusDossier } = await import('../../dist/focus-build.js');
+  const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, offline: true });
+    await page.setContent(buildFocusDossier(doc));
+    const field = page.getByRole('textbox', { name: /Commentaire pour/ }).first();
+    assert.equal(await field.getAttribute('placeholder'), 'Précise ta réponse en une phrase.');
+    await field.fill('Une précision');
+    assert.match(await page.locator('.comment-pending').innerText(), /^Sélectionne une option/);
+    const { labelLeft, fieldLeft, labelBottom, fieldTop, font, bodyFont } = await field.evaluate(el => {
+      const range = document.createRange();
+      range.selectNode(el.labels[0].firstChild);
+      const label = range.getBoundingClientRect();
+      const field = el.getBoundingClientRect();
+      return { labelLeft: label.left, fieldLeft: field.left, labelBottom: label.bottom, fieldTop: field.top,
+        font: getComputedStyle(el, '::placeholder').fontFamily, bodyFont: getComputedStyle(document.body).fontFamily };
+    });
+    assert.ok(Math.abs(labelLeft - fieldLeft) < 1);
+    assert.ok(fieldTop >= labelBottom);
+    assert.equal(font, bodyFont);
+  } finally { await browser.close(); }
 });

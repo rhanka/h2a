@@ -1297,3 +1297,22 @@ test('every question keeps a note field of its own whatever option set the rende
     assert.match(html, /Note pour /, 'a question whose option set is not presented still renders its note field')
   }
 })
+
+test('maps an undeclared Mermaid workflow to a left-to-right process view and still refuses ambiguous diagrams', async () => {
+  const { resolveDiagramScene, drawDiagram } = await import('../focus-kit/diagram-views.mjs')
+  const section = { id: 'workflow', alt: 'Étapes de traitement', syntax: 'mermaid',
+    source: 'flowchart LR\na["Préparer"]\nb["Vérifier"]\nc["Corriger"]\nd["Publier"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d' }
+  const scene = resolveDiagramScene(section)
+  assert.deepEqual(scene.profileRefs, ['process@1'])
+  const { entry } = drawDiagram({ ...section, scene })
+  assert.equal(entry.views.expanded.viewId, 'view:process')
+  assert.equal(scene.extensions.find(ext => ext.namespace === 'sentropic:process-flow')?.source, '{"direction":"LR"}')
+  assert.throws(() => resolveDiagramScene({ ...section, source: 'sequenceDiagram\na->>b: Message' }), /Unsupported diagram/)
+  assert.throws(() => resolveDiagramScene({ ...section, source: 'flowchart LR\na["Application web"]\nb["Base de données"]\na -->|lit| b' }), /use an architecture scene/)
+  const source = '{"palette":{"background":"#4e79a7"}}'
+  const palette = { namespace: 'sentropic:diagram-presentation', schemaVersion: '2', scope: { kind: 'document' },
+    validation: 'validated', contentHash: portableValidator.fnv1a64Hex(source), source }
+  const tinted = resolveDiagramScene({ ...section, scene: { ...scene, extensions: [...scene.extensions, palette] } })
+  const { drawing } = drawDiagram({ ...section, scene: tinted })
+  assert.match(drawing.wide.expandedSvg, /background-color:color-mix\(in srgb, #4e79a7 12%, transparent\)/)
+})

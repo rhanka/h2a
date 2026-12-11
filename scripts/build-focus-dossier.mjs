@@ -20,6 +20,33 @@ const inputs = ['package.json', 'package-lock.json', 'dossier.template.json', 'e
   '../../focus/LICENSE',
   ...readdirSync(join(kit, 'src')).sort().map(n => `src/${n}`)];
 const sources = () => Object.fromEntries(inputs.map(n => [n, digest(readFileSync(join(kit, n)))]));
+// Canvas 0.31 hardcodes process dimensions. Adapt only the bundled process
+// cards, with the same dimensions in routing and painting. Dataflow keeps its geometry.
+const workflowCards = {
+  name: 'focus-workflow-cards',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]process\.js$/ }, ({ path }) => {
+      if (!path.replaceAll('\\', '/').includes('/diagram-canvas/dist/')) return;
+      const replacements = path.replaceAll('\\', '/').endsWith('/layout/process.js') ? [
+        ['numbered, measureLines) {', 'numbered, measureLines, workflow = false) {'],
+        ['Math.max(b.minWidth, Math.min', 'Math.max(workflow ? 200 : b.minWidth, Math.min'],
+        ['return { width, height, titleLines, subtitleLines };',
+          'return { width, height: workflow ? (width - 2) * 9 / 16 + 2 : height, titleLines, subtitleLines };'],
+        ['numbered, options.measureLines));', 'numbered, options.measureLines, !isDataflow));'],
+      ] : [
+        ['stepNumber !== undefined, options.measureLines);',
+          'stepNumber !== undefined, options.measureLines, entity?.profile === PROCESS_PROFILE_ID);'],
+        ['const textX = badgeClearX', 'const textX = ["task", "start", "end", "decision", "subprocess"].includes(box.variant) ? w / 2 : badgeClearX'],
+      ];
+      let contents = readFileSync(path, 'utf8');
+      for (const [from, to] of replacements) {
+        if (contents.split(from).length !== 2) throw new Error(`Canvas workflow adaptation no longer matches ${path}: ${from}`);
+        contents = contents.replace(from, to);
+      }
+      return { contents };
+    });
+  },
+};
 /** Third-party notices of the bundled modules that come from the kit's node_modules, by package. */
 const noticesOf = (moduleIds) => {
   const notices = new Map();
@@ -93,6 +120,7 @@ if (process.argv.includes('--check')) {
     const engine = pageModules.find(id => /node_modules\/@sentropic\/(?:design-system-elements|diagram-canvas|diagram-core)\//.test(id));
     if (engine !== undefined) throw new Error(`The page must not bundle a diagram engine: ${engine}`);
     const views = await bundleWithEsbuild({ entryPoints: [join(kit, 'src/diagram-views.js')], bundle: true,
+      plugins: [workflowCards],
       minify: true, define: { __DS_ELEMENTS_VERSION__: JSON.stringify(diagramRenderer.version) },
       // Preserve `\n` escapes in string constants (e.g. PINNED_ADAPTER_BYTES) so static import scans do not match string contents.
       supported: { 'template-literal': false },

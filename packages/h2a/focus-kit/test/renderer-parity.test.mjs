@@ -48,7 +48,7 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
         const documentSections = items => items.filter(s => !diagramIds.has(s.id)).map(s => ({ ...s,
           // A report is read-only: it shows neither the prompt nor the owner's comment field, and the
           // hidden field label leaves a double space in the rendered text of both engines.
-          text: s.text.replace(/Sélectionnez une option pour préparer votre réponse\./g, '')
+          text: s.text.replace(report ? /Sélectionne une option pour préparer ta réponse\./g : /(?!)/g, '')
             .replace(report ? /Commentaire pour D\d+ \(facultatif\)/g : /(?!)/g, '').replace(/\s+/g, ' ').trim() }));
         assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections));
         for (const section of payload.document.sections.filter(s => s.kind === 'diagram')) {
