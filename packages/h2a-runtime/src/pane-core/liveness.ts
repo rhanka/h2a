@@ -106,9 +106,12 @@ export function reconcileLanes<T extends LaneClaim>(
     const same = samePid.filter((row) => isName(row.agent) && incarnation(row) === key);
     if (key !== undefined && same.some((row) => associated(lane, row))) {
       if ((contended.get(key) ?? 0) > 1) unverified("ambiguous-claim");
-      else reconciled.active.push(lane);
-    } else if (isCount(lane.closedAt)) reconciled.closed.push({ ...lane, closedAt: lane.closedAt });
-    else if (!isPid(lane.pid)) unverified("no-claim");
+      else {
+        // Readmission: a stale closedAt must not outlive the proof of life.
+        const { closedAt: _stale, ...live } = lane;
+        reconciled.active.push(live as unknown as T);
+      }
+    } else if (!isPid(lane.pid)) unverified("no-claim");
     else if (key === undefined) unverified("no-incarnation");
     else if (!isName(lane.sessionId) && !isName(lane.worktree)) unverified("no-association");
     else if (same.length > 0) unverified("unassociated");
@@ -117,7 +120,7 @@ export function reconcileLanes<T extends LaneClaim>(
       unverified("unproven-death");
     }
     else if (inventory === undefined || !inventory.complete) unverified("incomplete-inventory");
-    else reconciled.closed.push({ ...lane, closedAt: nowMs });
+    else reconciled.closed.push({ ...lane, closedAt: isCount(lane.closedAt) ? lane.closedAt : nowMs });
   }
   return reconciled;
 }
