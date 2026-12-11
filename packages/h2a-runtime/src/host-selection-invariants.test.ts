@@ -477,14 +477,26 @@ describe("RC1 — remote-control argv on resume", () => {
   const spawnedArgs = (): readonly string[] =>
     startNativeSession.mock.calls[0]?.[3] ?? [];
 
-  it("RC1_RESUME_REPLACE_EMITS_REMOTE_CONTROL_WITH_THE_SESSION_NAME_BY_DEFAULT", async () => {
+  it("RC1_ORDINARY_RESUME_EMITS_REMOTE_CONTROL_WITH_THE_SESSION_NAME_BY_DEFAULT", async () => {
     const slug = `rc1-default-${process.pid}`;
+    withShellHost(slug);
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(0);
+    expect(spawnedArgs()).toEqual(["--resume", CONV_ID, "--remote-control", slug]);
+  });
+
+  it("RC1_RESUME_REPLACE_IS_REFUSED_BEFORE_ANYTHING_ZERO_DESTRUCTIVE_CALL", async () => {
+    const slug = `rc1-replace-${process.pid}`;
     withShellHost(slug);
 
     const code = await main(["node", "h2a", "resume", slug, "--replace"]);
 
-    expect(code).toBe(0);
-    expect(spawnedArgs()).toEqual(["--resume", CONV_ID, "--remote-control", slug]);
+    expect(code).toBe(1);
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(stderrLines.join("")).toContain("Resume replacement is disabled for safety.");
   });
 
   it("RC1_EXPLICIT_REMOTE_CONTROL_NAME_WINS_OVER_THE_SESSION_NAME", async () => {
