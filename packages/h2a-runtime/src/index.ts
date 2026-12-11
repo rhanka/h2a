@@ -1087,7 +1087,7 @@ async function runProfile(
       const proxied = gatewayMode === "gateway" && profileUsesLlmMeshGateway(profileName);
       const startupArgs = proxied ? [...commandArgs, ...D2_MANUAL_ARGS] : undefined;
       if (startupArgs) assertManualLaunch(startupArgs);
-      await injectLlmMeshGatewayEnv(gatewayMode, false);
+      await injectLlmMeshGatewayEnv(gatewayMode, false, undefined, profileName);
       result = await run({ ...runOptions, ...(startupArgs ? { startupArgs } : {}), gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
     } finally {
       restoreEnv();
@@ -2560,6 +2560,7 @@ export async function injectLlmMeshGatewayEnv(
   mode: "auto" | "gateway" | "direct" = "auto",
   allowDirectFallback = true,
   clientSessionId?: string,
+  profile?: string,
 ): Promise<string | undefined> {
   if (mode !== "gateway") {
     // Gateway off unless explicitly asked: auto resolves to direct BEFORE any
@@ -2573,11 +2574,11 @@ export async function injectLlmMeshGatewayEnv(
   // A new local CLI session needs its own gateway token so account affinity is
   // keyed by that session's stable identity. The cached token remains useful
   // for callers that do not have a session identity (for example restore).
-  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId);
+  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId, profile);
   if (!meshEnv) {
     const config = readLlmMeshConfig() ?? {};
     try {
-      const result = await startGateway(config, { clientSessionId });
+      const result = await startGateway(config, { clientSessionId, ...(profile ? { profile } : {}) });
       meshEnv = {
         ANTHROPIC_BASE_URL: `http://localhost:${result.port}`,
         ANTHROPIC_AUTH_TOKEN: result.gatewayToken,
@@ -2667,6 +2668,7 @@ export async function prepareNativeRestart(
       effectiveMode,
       effectiveMode !== "gateway",
       session.name,
+      session.profile,
     );
     const manual = isD2ProxiedClaude(session.profile, effectiveMode);
     const useBare = resolveClaudeBare(session.profile, session.bare);
@@ -6631,11 +6633,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               currentTmuxSessionIs(liveActTarget.name)
             ) {
               try {
-                gateway = await injectLlmMeshGatewayEnv(
-                  effectiveGatewayMode,
-                  true,
-                  liveActTarget.name,
-                );
+                gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, liveActTarget.name, profile);
               } catch (error) {
                 process.stderr.write(`[h2a] ${(error as Error).message}\n`);
                 process.exitCode = 1;
@@ -6790,11 +6788,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           }
         }
         try {
-          gateway = await injectLlmMeshGatewayEnv(
-            effectiveGatewayMode,
-            true,
-            localSessionName(resumeSlug),
-          );
+          gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, localSessionName(resumeSlug), profile);
         } catch (error) {
           process.stderr.write(`[h2a] ${(error as Error).message}\n`);
           process.exitCode = 1;
@@ -7590,18 +7584,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               activeGateway = await prepareStructuredGateway(
                 launchGatewayMode,
                 (selectedMode) =>
-                  injectLlmMeshGatewayEnv(
-                    selectedMode,
-                    selectedMode !== "gateway",
-                    clientSessionId,
-                  ),
+                  injectLlmMeshGatewayEnv(selectedMode, selectedMode !== "gateway", clientSessionId, profile),
               );
             } else {
-              activeGateway = await injectLlmMeshGatewayEnv(
-                launchGatewayMode,
-                true,
-                clientSessionId,
-              );
+              activeGateway = await injectLlmMeshGatewayEnv(launchGatewayMode, true, clientSessionId, profile);
             }
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
@@ -10399,7 +10385,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const relaunchMode = resolveResumedGatewayMode(
             nativeEntry.tool, "auto", nativeEntry.gatewayMode, nativeEntry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName);
+          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName, nativeEntry.tool);
           if (!killNativeSessionTree(actName)) {
             process.stderr.write(
               `[h2a] native session ${slug} could not be killed; nothing was relaunched.\n`,
@@ -10627,7 +10613,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               const retypeD2 = isD2ProxiedClaude(action.profile, retypeMode);
               const retypeArgv = retypeD2 ? [action.command, ...action.args, ...D2_MANUAL_ARGS] : undefined;
               if (retypeArgv) assertManualLaunch(retypeArgv.slice(1), retypeEntry?.cwd);
-              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug));
+              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug), action.profile);
               const prepared = prepareGatewayRetypeCommand(retypeArgv ? quoteArgvForShell(retypeArgv) : action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
@@ -10826,7 +10812,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const gatewayMode = resolveResumedGatewayMode(
             action.profile, "auto", entry.gatewayMode, entry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug));
+          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug), action.profile);
           const { name, agentPane } = startLocalSession(
             action.profile,
             action.command,
