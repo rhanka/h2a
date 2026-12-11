@@ -7,7 +7,7 @@ import { profileUsesLlmMeshGateway } from "./protocol-local.js";
  * force manual approval in argv, and fail every proxied launch/resume whose
  * EFFECTIVE configuration (user/project/local layers under the command-line
  * payload) or final structured argv auto-authorizes anything. */
-export const D2_MANUAL_SETTINGS = '{"permissions":{"defaultMode":"default","disableAutoMode":"disable"},"useAutoModeDuringPlan":false}';
+export const D2_MANUAL_SETTINGS = '{"permissions":{"defaultMode":"default","disableAutoMode":"disable"},"useAutoModeDuringPlan":false,"sandbox":{"autoAllowBashIfSandboxed":false}}';
 export const D2_MANUAL_ARGS: readonly string[] = ["--permission-mode", "default", "--settings", D2_MANUAL_SETTINGS];
 export function isD2ProxiedClaude(profile: string, mode: "gateway" | "direct"): boolean {
   return profileUsesLlmMeshGateway(profile) && mode === "gateway";
@@ -17,7 +17,15 @@ const rec = (v: unknown): Rec | undefined => v && typeof v === "object" && !Arra
 const fail = (m: string): never => { throw new Error(`D2 manual permissions: ${m}`); };
 const badAllow = (v: unknown): boolean => !Array.isArray(v) || v.some((e) => typeof e !== "string");
 
+function assertPermissionHooks(settings: Rec): void {
+  const hooks = rec(settings.hooks);
+  for (const event of ["PreToolUse", "PermissionRequest"]) {
+    const entries = hooks?.[event];
+    if (entries !== undefined && (!Array.isArray(entries) || entries.length > 0)) fail(`unverifiable ${event} permission hook`);
+  }
+}
 function assertSettingsObject(s: Rec): void {
+  assertPermissionHooks(s);
   const p = rec(s.permissions);
   if (s.permissions !== undefined && !p) fail("unverifiable permissions settings");
   if (p?.defaultMode !== undefined && p.defaultMode !== "default") fail("conflicting permissions.defaultMode");
@@ -66,6 +74,7 @@ function readSettingsLayer(path: string): Rec | undefined {
   try { parsed = JSON.parse(text) as unknown; } catch { return fail(`unverifiable settings file ${path}`); }
   const s = rec(parsed);
   if (!s) return fail(`unverifiable settings file ${path} (JSON object required)`);
+  assertPermissionHooks(s);
   const p = rec(s.permissions);
   if (s.permissions !== undefined && !p) return fail(`unverifiable permissions settings in ${path}`);
   if (p?.allow !== undefined && badAllow(p.allow)) return fail(`unverifiable permissions.allow in ${path}`);
