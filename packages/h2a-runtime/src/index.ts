@@ -552,6 +552,7 @@ import {
   resolveResumedGatewayMode,
   type CliProfile,
 } from "./protocol-local.js";
+import { assertManualLaunch, D2_MANUAL_ARGS, isD2ProxiedClaude, quoteArgvForShell } from "./d2-manual-permissions.js";
 import {
   readLlmMeshConfig,
   updateLlmMeshRoutingConfig,
@@ -1083,8 +1084,11 @@ async function runProfile(
     const restoreEnv = replaceAnthropicGatewayEnvironment(process.env, captureAnthropicGatewayEnvironment());
     let result: Awaited<ReturnType<typeof run>>;
     try {
+      const proxied = gatewayMode === "gateway" && profileUsesLlmMeshGateway(profileName);
+      const startupArgs = proxied ? [...commandArgs, ...D2_MANUAL_ARGS] : undefined;
+      if (startupArgs) assertManualLaunch(startupArgs);
       await injectLlmMeshGatewayEnv(gatewayMode, false);
-      result = await run({ ...runOptions, gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
+      result = await run({ ...runOptions, ...(startupArgs ? { startupArgs } : {}), gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
     } finally {
       restoreEnv();
     }
@@ -2395,10 +2399,10 @@ function localCliCommand(profile: string): string {
 const REMOTE_CONTROL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 /** CLI args to resume a specific conversation, per profile. */
-function localResumeArgs(
+export function localResumeArgs(
   profile: string,
   convId?: string,
-  opts: { bare?: boolean; last?: boolean; remoteControlName?: string } = {},
+  opts: { bare?: boolean; last?: boolean; remoteControlName?: string; manual?: boolean; cwd?: string } = {},
 ): string[] {
   switch (profile) {
     case "claude":
@@ -2407,12 +2411,15 @@ function localResumeArgs(
       if (rcName !== undefined && !REMOTE_CONTROL_NAME_RE.test(rcName)) {
         throw new Error(`unusable --remote-control name "${rcName}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-')`);
       }
-      return [
+      const args = [
         ...(opts.bare ? ["--bare"] : []),
         "--resume",
         ...(convId ? [convId] : []),
         ...(rcName !== undefined ? ["--remote-control", rcName] : []),
+        ...(opts.manual ? D2_MANUAL_ARGS : []),
       ];
+      if (opts.manual) assertManualLaunch(args, opts.cwd);
+      return args;
     }
     case "codex":
     case "muse":
@@ -2435,14 +2442,17 @@ function localResumeArgs(
   }
 }
 
-function localStartArgs(
+export function localStartArgs(
   profile: string,
-  opts: { bare?: boolean } = {},
+  opts: { bare?: boolean; manual?: boolean; cwd?: string } = {},
 ): string[] {
   switch (profile) {
     case "claude":
-    case "claude-code":
-      return opts.bare ? ["--bare"] : [];
+    case "claude-code": {
+      const args = [...(opts.bare ? ["--bare"] : []), ...(opts.manual ? D2_MANUAL_ARGS : [])];
+      if (opts.manual) assertManualLaunch(args, opts.cwd);
+      return args;
+    }
     default:
       return [];
   }
@@ -2523,6 +2533,9 @@ export function bareChoiceFromOptions(opts: {
 
 /** Explicit `--remote-control [name]` / `--no-remote-control` choice, mirroring `bareChoiceFromOptions` (commander's --no-X negation sets remoteControl=false): value = that name; absent or bare flag = the session name; off = the flag is never emitted. */
 export type RemoteControlChoice = { on: true; name?: string } | { on: false };
+
+export const RESUME_REPLACE_DISABLED_MESSAGE =
+  "Resume replacement is disabled for safety. Stop the intended session explicitly, then resume.";
 
 export function remoteControlChoiceFromOptions(opts: {
   remoteControl?: string | boolean;
@@ -2655,6 +2668,7 @@ export async function prepareNativeRestart(
       effectiveMode !== "gateway",
       session.name,
     );
+    const manual = isD2ProxiedClaude(session.profile, effectiveMode);
     const useBare = resolveClaudeBare(session.profile, session.bare);
     // J1 — replay what the launch carried: a verified pin wins over the
     // session name, a verified opt-out emits no flag, and a never-captured row
@@ -2690,10 +2704,10 @@ export async function prepareNativeRestart(
       command: localCliCommand(session.profile),
       args: session.convId
         ? localResumeArgs(session.profile, session.convId, {
-            bare: useBare,
+            bare: useBare, manual, cwd: session.cwd,
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           })
-        : localStartArgs(session.profile, { bare: useBare }),
+        : localStartArgs(session.profile, { bare: useBare, manual, cwd: session.cwd }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
     };
   } finally {
@@ -6163,7 +6177,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option(
       "--replace",
-      "replace an existing idle local tmux session without interactive confirmation",
+      "DISABLED (#784): always fails before any act; stop the intended session explicitly, then resume",
     )
     .option(
       "--llm-gateway",
@@ -6208,6 +6222,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noRemoteControl?: boolean;
         },
       ) => {
+        // #784: destructive replacement is disabled (fail-closed, RULING
+        // resume-replace R1). Refuse BEFORE any registry read, probe, kill
+        // or session creation; no name/PID/incarnation heuristic can lift it.
+        if (opts.replace) {
+          process.stderr.write(`[h2a] ${RESUME_REPLACE_DISABLED_MESSAGE}\n`);
+          process.exitCode = 1;
+          return;
+        }
+        // An explicit name is honoured verbatim or rejected, never trimmed,
+        // blanked or replaced by a workspace-derived name.
+        if (
+          typeof opts.remoteControl === "string" &&
+          !isRemoteControlName(opts.remoteControl)
+        ) {
+          process.stderr.write(
+            `[h2a] unusable --remote-control name "${opts.remoteControl}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-').\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         // NOTE: tmux availability is checked AFTER host resolution below — a
         // `--tmux` flag must not block acting on an existing session whose
         // recorded host does not need tmux at all.
@@ -6508,7 +6542,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         let args: string[];
         try {
           args = localResumeArgs(profile, entry.convId, {
-            bare: useBare,
+            bare: useBare, manual: isD2ProxiedClaude(profile, effectiveGatewayMode), cwd: entry.cwd,
             last: Boolean(opts.last),
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           });
@@ -7607,10 +7641,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                       : {}),
                     ...(opts.headless ? { headless: true } : {}),
                     ...(useBare ? { bare: true } : {}),
+                    ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true, cwd } : {}),
                   })
                 : opts.resume
-                  ? localResumeArgs(profile, opts.resume, { bare: useBare })
-                  : localStartArgs(profile, { bare: useBare });
+                  ? localResumeArgs(profile, opts.resume, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd })
+                  : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd });
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
             process.exitCode = 2;
@@ -10376,8 +10411,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const command = localCliCommand(profile);
           const useBare = resolveClaudeBare(profile, nativeEntry.bare);
           const args = nativeEntry.convId
-            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare })
-            : localStartArgs(profile, { bare: useBare });
+            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode), cwd: nativeEntry.cwd })
+            : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode), cwd: nativeEntry.cwd });
           const relaunched = startNativeSession(
             profile,
             command,
@@ -10587,8 +10622,13 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               captureAnthropicGatewayEnvironment(),
             );
             try {
+              // B2: build the retyped launch config from the structured
+              // command/args, never by parsing the display string.
+              const retypeD2 = isD2ProxiedClaude(action.profile, retypeMode);
+              const retypeArgv = retypeD2 ? [action.command, ...action.args, ...D2_MANUAL_ARGS] : undefined;
+              if (retypeArgv) assertManualLaunch(retypeArgv.slice(1), retypeEntry?.cwd);
               await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug));
-              const prepared = prepareGatewayRetypeCommand(action.cmd, {
+              const prepared = prepareGatewayRetypeCommand(retypeArgv ? quoteArgvForShell(retypeArgv) : action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
               }, retypeEntry?.cwd);
@@ -10793,6 +10833,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             entry.cwd,
             localResumeArgs(action.profile, action.convId, {
               bare: resolveClaudeBare(action.profile, entry.bare),
+              manual: isD2ProxiedClaude(action.profile, gatewayMode), cwd: entry.cwd,
             }),
             action.slug,
             undefined,

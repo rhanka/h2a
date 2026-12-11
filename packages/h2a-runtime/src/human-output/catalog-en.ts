@@ -32,6 +32,8 @@ export const strings: Record<string, string> = {
   "station.notice.narrow": "terminal too narrow for the side panel ({cols} columns): session displayed, switching unavailable until lot S1b.",
   "station.notice.closed": "station closed (sessions keep running)",
   "station.notice.inputPurged": "input queue full during reconnection: pending keystrokes dropped, input reopens after reconnection",
+  "station.notice.switchingInputPaused": "Switching session — input paused.",
+  "station.notice.inputDiscarded": "Input discarded during session switch. Please retype.",
   "station.title": "h2a · {group} · {session}",
   "station.restorable.header": "{count} restorable",
   "station.restorable.archivedSuffix": "+ {archived} scans",

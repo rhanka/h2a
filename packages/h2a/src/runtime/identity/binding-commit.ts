@@ -190,7 +190,7 @@ function hasCurrentSlotProof(root: string, slot: BindingCommitSlot, preparation:
 }
 
 export function commitBinding(dir: string, row: { host: string; providerSessionId: string; instance: string; agentUuid: string; workspaceId: string; at: string },
-  fenceEpoch: string, proof: PossessionReceipt, held: () => boolean, beginMutation: () => void, endMutation: () => void): void {
+  fenceEpoch: string, proof: PossessionReceipt, held: () => boolean, beginMutation: () => void, endMutation: () => void, markDurableCommit: () => void): void {
   const kh = bindingKeyHash(row.host, row.providerSessionId);
   const pred = latest(dir, row.host, row.providerSessionId);
   const line = JSON.stringify(row) + '\n';
@@ -218,6 +218,7 @@ export function commitBinding(dir: string, row: { host: string; providerSessionI
     syncDirectory(commits);
     requireHeld(held); unlinkSync(tmp); syncDirectory(commits);
     requireHeld(held); appendDurable(journal(dir), line, held);
+    markDurableCommit(); // explicit proof: the binding line is now durable (appendDurable fsynced file and directory)
     // Conditional cleanup is limited to this key's successfully materialized slot.
     const before = statSync(path);
     if (readFileSync(path, 'utf8') !== JSON.stringify(slot)) throw new BindingCommitIntegrityError('slot changed after append');
