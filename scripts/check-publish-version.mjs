@@ -26,6 +26,8 @@
 // that exists but is not tagged `next` is still seen. Never a network call
 // from the PR mode beyond that read, and no registry write anywhere.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 
@@ -121,11 +123,14 @@ export function classifyPackage(name, version, registry, { tag = 'next' } = {}) 
  */
 export function blocksPublication(mode, details) {
   if (mode !== 'release') return false
+  // #821: already on npm with the SAME bytes we would publish = resume, not republish.
+  if (details.resumable) return false
   return details.outcome === 'published' || details.outcome === 'superseded' || details.outcome === 'unreadable'
 }
 
 function report(mode, details, log) {
   const { name, version } = details
+  if (details.resumable && mode === 'release') return log(`${name}@${version}: already published with the expected integrity; the publish step will skip it (resume).`)
   if (details.outcome === 'not-published') {
     log(`${name}@${version}: not on the registry; this publication is new.`)
   } else if (details.outcome === 'unreadable') {
@@ -144,12 +149,16 @@ function report(mode, details, log) {
  * Run the guard. `readRegistry` and `log` are injected so tests never touch
  * the network; the CLI below supplies the real `npm view` call.
  */
-export function checkPublishVersion({ mode, packages, readRegistry, viewVersions, log = console.log }) {
+export function checkPublishVersion({ mode, packages, readRegistry, viewVersions, integrity, log = console.log }) {
   if (!MODES.includes(mode)) throw new Error(`--mode must be one of ${MODES.join(', ')}`)
   if (!packages?.length) throw new Error('at least one package version is required')
   const read = readRegistry ?? ((name) => ({ status: 'listed', versions: normalizeVersions(viewVersions(name)) }))
   const results = packages.map(({ name, version }) => {
     const details = classifyPackage(name, version, read(name), { tag: version.includes('-') ? 'next' : 'latest' })
+    if (details.outcome === 'published' || details.outcome === 'superseded') {
+      const { local, remote } = integrity?.({ name, version }) ?? {}
+      if (local && local === remote) details.resumable = true
+    }
     report(mode, details, log)
     return details
   })
@@ -205,9 +214,10 @@ export function readRegistryVersions(name) {
 }
 
 function parseArgs(argv) {
-  const args = { mode: undefined, packages: [] }
+  const args = { mode: undefined, packages: [], tarballDir: undefined }
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === '--mode') { args.mode = argv[index + 1]; index += 1 }
+    else if (argv[index] === '--tarball-dir') { args.tarballDir = argv[index + 1]; index += 1 }
     else if (argv[index] === '--package') {
       const spec = argv[index + 1] ?? ''
       const at = spec.lastIndexOf('@')
@@ -219,9 +229,21 @@ function parseArgs(argv) {
   return args
 }
 
+/** Local verified tarball integrity vs the registry's dist.integrity, for resume. */
+export function tarballIntegrity(dir) {
+  return ({ name, version }) => {
+    try {
+      const file = `${dir}/sentropic-${name.replace('@sentropic/', '')}-${version}.tgz`
+      const local = 'sha512-' + createHash('sha512').update(readFileSync(file)).digest('base64')
+      const remote = execFileSync('npm', ['view', `${name}@${version}`, 'dist.integrity'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+      return { local, remote }
+    } catch { return {} }
+  }
+}
+
 function main() {
-  const { mode, packages } = parseArgs(process.argv.slice(2))
-  const summary = checkPublishVersion({ mode, packages, readRegistry: readRegistryVersions })
+  const { mode, packages, tarballDir } = parseArgs(process.argv.slice(2))
+  const summary = checkPublishVersion({ mode, packages, readRegistry: readRegistryVersions, integrity: tarballDir ? tarballIntegrity(tarballDir) : undefined })
   process.exitCode = summary.failed ? 1 : 0
 }
 
