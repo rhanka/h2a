@@ -11,6 +11,13 @@
  */
 
 import assert from "node:assert/strict";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { labRoot } from "./helpers/mcp-fix-lab.js";
+import { qualifiedEnvironment } from "./helpers/qual-env.js";
 import test from "node:test";
 
 import { createIdentityController } from "../dist/runtime/mcp/index.js";
@@ -483,4 +490,78 @@ test("queueing behind a live holder reaches the MCP surface as identity_lock_bus
   assert.equal(st.diagnostic.reasonCode, "holder-live");
   assert.equal(st.retryable, true, "queueing is transient: the holder eventually releases");
   controller.cancel("transport_closed");
+});
+
+test("#808: the real worker distinguishes an in-flight registry append from stable corruption", { timeout: 25_000 }, async (t) => {
+  const root = labRoot();
+  const writer = fork(new URL("./helpers/identity-worker-regression.mjs", import.meta.url), [root], {
+    env: qualifiedEnvironment(root), stdio: ["ignore", "ignore", "inherit", "ipc"]
+  });
+  const closed = once(writer, "exit");
+  t.after(async () => {
+    if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+    await closed;
+    rmSync(root, { recursive: true, force: true });
+  });
+  assert.deepEqual(await once(writer, "message"), ["partial"]);
+  const lock = join(root, "registry", ".lock");
+  const owner = readFileSync(lock, "utf8");
+  const controller = createIdentityController({
+    request: { root, cwd: root, host: "claude", name: "reader", providerEnv: {
+      ...qualifiedEnvironment(root), CLAUDE_CODE_SESSION_ID: "torn-registry-reader"
+    } },
+    timeoutMs: 7_000,
+    retryMinIntervalMs: 0,
+    activate: () => ({ ok: true, sessionId: "sess:registry-reader" })
+  });
+  t.after(() => controller.cancel("transport_closed"));
+  const transient = await controller.ensureReady();
+  assert.equal(transient.cause, "identity_registry_read_interrupted", JSON.stringify(transient));
+  assert.equal(transient.retryable, true);
+  assert.equal(readFileSync(lock, "utf8"), owner, "the live writer still holds the same lock");
+
+  writeFileSync(join(root, "registry", "finish-append"), "");
+  assert.deepEqual(await closed, [0, null]);
+  assert.equal(controller.retry(), true);
+  assert.equal((await controller.ensureReady()).state, "identity_ready");
+
+  appendFileSync(join(root, "registry", "instances.jsonl"), '{"id":"permanent');
+  const corrupt = createIdentityController({
+    request: { root, cwd: root, host: "claude", name: "corrupt-reader", providerEnv: {
+      ...qualifiedEnvironment(root), CLAUDE_CODE_SESSION_ID: "stable-corruption-reader"
+    } },
+    timeoutMs: 7_000,
+    retryMinIntervalMs: 0,
+    activate: () => assert.fail("corrupt registry must fail closed")
+  });
+  try {
+    const failed = await corrupt.ensureReady();
+    assert.equal(failed.cause, "identity_worker_failed", JSON.stringify(failed));
+    assert.equal(failed.retryable, false);
+    assert.equal(corrupt.retry(), false);
+  } finally {
+    corrupt.cancel("transport_closed");
+  }
+});
+
+test("#808: the real worker finishes an admitted durable commit across the lock deadline and IPC delay", { timeout: 20_000 }, async (t) => {
+  const root = labRoot();
+  const env = qualifiedEnvironment(root);
+  const fixture = fileURLToPath(new URL("./helpers/identity-worker-regression.mjs", import.meta.url));
+  const controller = createIdentityController({
+    request: { root, cwd: root, host: "claude", name: "durable-reader", providerEnv: {
+      ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${fixture}`, CLAUDE_CODE_SESSION_ID: "slow-commit"
+    } },
+    timeoutMs: 4_000,
+    activate: () => ({ ok: true, sessionId: "sess:slow-commit" })
+  });
+  t.after(() => {
+    controller.cancel("transport_closed");
+    rmSync(root, { recursive: true, force: true });
+  });
+  const ready = await controller.ensureReady();
+  assert.equal(ready.state, "identity_ready", JSON.stringify(ready));
+  const bindings = readFileSync(join(root, "identity", "bindings.jsonl"), "utf8").trim().split("\n");
+  assert.equal(bindings.length, 1);
+  assert.equal(JSON.parse(bindings[0]).providerSessionId, "slow-commit");
 });
