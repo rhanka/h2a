@@ -11,6 +11,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { D2_MANUAL_ARGS } from "./d2-manual-permissions.js";
 
 // Scratch dir inside the package (never /tmp), like the other test suites.
 const SCRATCH = join(
@@ -1086,7 +1087,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       cwd,
-      ["--resume", "claude-last", "--remote-control", expectedSlug],
+      ["--resume", "claude-last", "--remote-control", expectedSlug, ...D2_MANUAL_ARGS],
       expectedSlug,
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1335,7 +1336,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
+      ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1357,7 +1358,7 @@ describe("h2a resume <slug>", () => {
     writeRegistry([{ ...registrySession(), gatewayMode: "gateway", gatewayProvenance: "explicit", bare }]);
     expect(await main(["node", "remote", "resume", "projA"])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(bare ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA",
+      ...(bare ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS,
     ]);
   });
 
@@ -1369,7 +1370,7 @@ describe("h2a resume <slug>", () => {
     writeRegistry([{ ...registrySession(), bare: flag !== "--bare" }]);
     expect(await main(["node", "remote", "resume", "projA", "--gw", flag])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(flag === "--bare" ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA",
+      ...(flag === "--bare" ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS,
     ]);
   });
 
@@ -1390,7 +1391,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
+      ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1455,7 +1456,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
+      ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1832,7 +1833,7 @@ describe("h2a run -r <conv> single-writer guard", () => {
     expect(await main(["node", "remote", "run", "claude", SCRATCH,
       "--name", "resumed", "--resume", "conv-dup", "--no-attach"])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(bare ? ["--bare"] : []), "--resume", "conv-dup",
+      ...(bare ? ["--bare"] : []), "--resume", "conv-dup", ...D2_MANUAL_ARGS,
     ]);
   });
 

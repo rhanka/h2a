@@ -1,0 +1,145 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildAgentLaunchArgs } from "./agent-launch-args.js";
+import {
+  assertEffectiveManualPermissions,
+  assertManualArgv,
+  D2_MANUAL_ARGS,
+  D2_MANUAL_SETTINGS,
+  isD2ProxiedClaude,
+  quoteArgvForShell,
+} from "./d2-manual-permissions.js";
+import { localResumeArgs, localStartArgs } from "./index.js";
+
+// Scratch inside the package (never the system temp dir), like conv-guard.
+const HERE = dirname(fileURLToPath(import.meta.url));
+let scratch = "";
+let proj = "";
+let configDir = "";
+beforeEach(() => {
+  scratch = mkdtempSync(join(HERE, "d2-manual-scratch-"));
+  proj = join(scratch, "proj");
+  configDir = join(scratch, "config");
+  mkdirSync(join(proj, ".claude"), { recursive: true });
+  mkdirSync(configDir, { recursive: true });
+  vi.stubEnv("CLAUDE_CONFIG_DIR", configDir);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  if (scratch) rmSync(scratch, { recursive: true, force: true });
+  scratch = "";
+});
+function writeLayer(path: string, value: unknown): void {
+  writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
+}
+const userSettings = () => join(configDir, "settings.json");
+const projectSettings = () => join(proj, ".claude", "settings.json");
+const localSettings = () => join(proj, ".claude", "settings.local.json");
+
+describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
+  it("fresh and resumed proxied Claude argv enforce manual permissions", () => {
+    expect(JSON.parse(D2_MANUAL_SETTINGS)).toEqual({
+      permissions: { defaultMode: "default", disableAutoMode: "disable" },
+      useAutoModeDuringPlan: false,
+    });
+    expect(isD2ProxiedClaude("claude", "gateway")).toBe(true);
+    expect(isD2ProxiedClaude("claude-code", "gateway")).toBe(true);
+    expect(isD2ProxiedClaude("claude", "direct")).toBe(false);
+    expect(isD2ProxiedClaude("codex", "gateway")).toBe(false);
+    const fresh = buildAgentLaunchArgs({ profile: "claude", prompt: "go", gatewayProxied: true, cwd: proj });
+    expect(fresh[fresh.indexOf("--permission-mode") + 1]).toBe("default");
+    expect(fresh).toContain(D2_MANUAL_SETTINGS);
+    const resumed = buildAgentLaunchArgs({ profile: "claude", resumeId: "conv-1", gatewayProxied: true, cwd: proj });
+    expect(resumed).toContain("--permission-mode");
+    expect(resumed).toContain(D2_MANUAL_SETTINGS);
+    expect(localResumeArgs("claude", "conv-1", { manual: true, cwd: proj })).toEqual([
+      "--resume", "conv-1", ...D2_MANUAL_ARGS,
+    ]);
+    expect(localStartArgs("claude", { manual: true, cwd: proj })).toEqual([...D2_MANUAL_ARGS]);
+    // Direct (non-proxied) launches are untouched.
+    expect(buildAgentLaunchArgs({ profile: "claude", prompt: "go" })).not.toContain("--permission-mode");
+    expect(localResumeArgs("claude", "conv-1", {})).not.toContain("--permission-mode");
+    expect(() => assertManualArgv(fresh, true)).not.toThrow();
+  });
+
+  it("conflicting argv permission configurations fail closed, including auto-allow forms", () => {
+    for (const bad of [
+      ["--permission-mode", "bypassPermissions"],
+      ["--permission-mode", "acceptEdits"],
+      ["--permission-mode=bypassPermissions"],
+      ["--dangerously-skip-permissions"],
+      ["--allow-dangerously-skip-permissions"],
+      ["--allowedTools", "Bash"],
+      ["--allowed-tools=Bash,Edit"],
+      ["--settings", JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } })],
+      ["--settings", JSON.stringify({ permissions: { disableAutoMode: "allow" } })],
+      ["--settings", JSON.stringify({ useAutoModeDuringPlan: true })],
+      ["--settings", JSON.stringify({ permissions: { allow: ["Bash"] } })],
+      ["--settings", JSON.stringify({ permissions: { allow: "Bash" } })],
+      ["--settings", "settings.json"],
+    ]) {
+      expect(() => assertManualArgv(bad), bad.join(" ")).toThrow();
+    }
+    expect(() => assertManualArgv(["--settings", JSON.stringify({ permissions: { allow: [] } })])).not.toThrow();
+    expect(() => assertManualArgv(["--model", "x"], true)).toThrow();
+  });
+
+  it("B1: effective settings merge user/project/local layers; any auto-allow fails closed", () => {
+    expect(() => assertEffectiveManualPermissions(proj)).not.toThrow();
+    // permissions.allow in ANY layer auto-authorizes: arrays merge across
+    // layers, so a later empty allow never clears an earlier entry.
+    for (const layer of [userSettings(), projectSettings(), localSettings()]) {
+      writeLayer(layer, { permissions: { allow: ["Bash"] } });
+      expect(() => assertEffectiveManualPermissions(proj), layer).toThrow(/allow/);
+      rmSync(layer);
+    }
+    writeLayer(userSettings(), { permissions: { allow: ["Read"] } });
+    writeLayer(localSettings(), { permissions: { allow: [] } });
+    expect(() => assertEffectiveManualPermissions(proj)).toThrow(/allow/);
+    rmSync(userSettings());
+    // Scalar conflicts in files are overridden by the launch payload
+    // (command-line settings rank above every file layer), so the
+    // EFFECTIVE values are the manual ones and the launch may proceed.
+    writeLayer(localSettings(), {
+      permissions: { defaultMode: "bypassPermissions", disableAutoMode: "allow" },
+      useAutoModeDuringPlan: true,
+    });
+    expect(() => assertEffectiveManualPermissions(proj)).not.toThrow();
+    // Unverifiable layers fail closed.
+    writeLayer(localSettings(), "{not json");
+    expect(() => assertEffectiveManualPermissions(proj)).toThrow();
+    writeLayer(localSettings(), { permissions: "opaque" });
+    expect(() => assertEffectiveManualPermissions(proj)).toThrow();
+    writeLayer(localSettings(), { permissions: { allow: "Bash" } });
+    expect(() => assertEffectiveManualPermissions(proj)).toThrow();
+  });
+
+  it("B1: builders verify effective permissions at launch/resume, before any argv is handed out", () => {
+    writeLayer(localSettings(), { permissions: { allow: ["Bash"] } });
+    expect(() => buildAgentLaunchArgs({ profile: "claude", prompt: "go", gatewayProxied: true, cwd: proj })).toThrow(/allow/);
+    expect(() => localStartArgs("claude", { manual: true, cwd: proj })).toThrow(/allow/);
+    expect(() => localResumeArgs("claude", "conv-1", { manual: true, cwd: proj })).toThrow(/allow/);
+    // The user layer is part of the effective configuration too.
+    rmSync(localSettings());
+    writeLayer(userSettings(), { permissions: { allow: ["Edit"] } });
+    expect(() => localStartArgs("claude", { manual: true, cwd: proj })).toThrow(/allow/);
+    // Non-proxied builders never consult the layers.
+    expect(() => localStartArgs("claude", { cwd: proj })).not.toThrow();
+  });
+
+  it("B2: the retype launch config is built structurally from argv, never parsed from text", () => {
+    const argv = ["claude", "--resume", "conv-1", ...D2_MANUAL_ARGS];
+    expect(() => assertManualArgv(argv.slice(1), true)).not.toThrow();
+    // The settings JSON (spaces, quotes) stays exactly one shell token.
+    expect(quoteArgvForShell(argv)).toBe(
+      `'claude' '--resume' 'conv-1' '--permission-mode' 'default' '--settings' '${D2_MANUAL_SETTINGS}'`,
+    );
+    expect(quoteArgvForShell(["a'b"])).toBe(`'a'\\''b'`);
+    // A textual smuggle inside one token is still just a value, never a flag:
+    // structural validation sees the real flag positions only.
+    expect(() => assertManualArgv(["--resume", "x --permission-mode bypassPermissions", ...D2_MANUAL_ARGS], true)).not.toThrow();
+    expect(() => assertManualArgv(["--resume", "conv-1", "--permission-mode", "bypassPermissions"])).toThrow();
+  });
+});
