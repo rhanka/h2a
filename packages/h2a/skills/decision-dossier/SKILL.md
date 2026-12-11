@@ -118,11 +118,6 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
   textual fallback for other readers. The portable renderer reads `scene`.
   A host can resolve a reference section with `sourceRef` and `renderComponent`.
-- Select the diagram profile only in `scene.profileRefs` (for example
-  `"profileRefs": ["generic@2"]`, with each entity `profile` set to a declared
-  profile). Never write a `diagramType` field: the builder refuses it with
-  "diagramType was removed; declare the diagram-core profile in scene.profileRefs".
-  Minimal scene: `{ "documentId": "document:fig-1", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0, "profileRefs": ["generic@2"], "entities": {}, "relations": {}, "ports": {}, "typeDefinitions": {}, "resources": {}, "extensions": [] }`.
 
 ### Author a diagram-core scene
 
@@ -148,12 +143,6 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
   `process@1` for step workflows, `erd@1` for data models, `dataflow@1` for
   pipelines, and `generic@1` for legacy macros.
-- Process views (`process@1`) authoring rules (owner decision 10/12): step cards
-  are 16:9 (never the components ratio) with centred content and no icons;
-  numbering in the corner is optional (`1`, `2`… or `A`, `B`…). Step backgrounds
-  are tinted when the view declares a palette (rule B); suggest C (always tinted,
-  like Archify) by recommending that the author declare a palette. The
-  FORBIDDEN rules above still apply (no components, no actor-to-actor exchanges).
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
   for entity and relation types, endpoint roles, and typed attributes. Use
   `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
@@ -179,6 +168,20 @@ and reading estimates. Let the renderer arrange the supplied questions/options;
 never hand-author four parallel walls of text or imply that snapshot cards are
 clickable.
 <!-- FOCUS-WRITING-END -->
+
+## Diagram authoring additions (decision-dossier only)
+
+- Select the diagram profile only in `scene.profileRefs` (for example
+  `"profileRefs": ["generic@2"]`, with each entity `profile` set to a declared
+  profile). Never write a `diagramType` field: the builder refuses it with
+  "diagramType was removed; declare the diagram-core profile in scene.profileRefs".
+  Minimal scene: `{ "documentId": "document:fig-1", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0, "profileRefs": ["generic@2"], "entities": {}, "relations": {}, "ports": {}, "typeDefinitions": {}, "resources": {}, "extensions": [] }`.
+- Process views (`process@1`) authoring rules (owner decision 10/12): step cards
+  are 16:9 (never the components ratio) with centred content and no icons;
+  numbering in the corner is optional (`1`, `2`… or `A`, `B`…). Step backgrounds
+  are tinted when the view declares a palette (rule B); suggest C (always tinted,
+  like Archify) by recommending that the author declare a palette. The
+  FORBIDDEN rules above still apply (no components, no actor-to-actor exchanges).
 
 ## Do
 
