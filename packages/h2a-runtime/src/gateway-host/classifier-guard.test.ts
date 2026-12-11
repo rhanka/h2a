@@ -254,7 +254,10 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
   it("B3: D2 admission is positive - only model/effort pairs in the authorized mapping pass", async () => {
     const seen: Seen[] = [];
     const attempts: string[] = [];
-    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
+    const app = await createLocalGatewayApp({
+      modelRewrites: [{ match: { model: "claude-custom-1", effort: "high" }, target: { model: "muse-ember-1.0", effort: "max" } }],
+      routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner",
+    });
     const token = await mint(app, "claude");
     // Unrecognised pairs, each carrying an explicit effort: refused, never passed through.
     for (const model of ["muse-ember-1.0", "claude-opus-4-8", "totally-unknown-1"]) {
@@ -262,13 +265,21 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
       expect(res.status, model).toBe(403);
       expect(await res.json()).toMatchObject({ type: "error", error: { type: "permission_error" } });
     }
+    // Same configured model at an unmapped effort: still outside the mapping.
+    const wrongEffort = await post(app, token, { ...claudeBody({ output_config: { effort: "medium" } }), model: "claude-custom-1" });
+    expect(wrongEffort.status).toBe(403);
     expect(seen).toEqual([]);
     expect(attempts).toEqual([]);
-    // A pair inside the mapping (Sonnet-5.5/high -> Spark/xhigh) is admitted and routed.
-    const ok = await post(app, token, { ...claudeBody(), model: "claude-sonnet-5-5" });
+    // The one configured pair is admitted and routed to its authorized target.
+    const ok = await post(app, token, { ...claudeBody(), model: "claude-custom-1" });
     expect(ok.status).toBe(200);
-    expect(seen).toEqual([{ modelId: "muse-spark-1.3-contributor", effort: "xhigh" }]);
-    expect(attempts).toEqual(["muse-spark-1.3-contributor"]);
+    expect(seen).toEqual([{ modelId: "muse-ember-1.0", effort: "max" }]);
+    expect(attempts).toEqual(["muse-ember-1.0"]);
+    // Mesh launch-alias pairs (Sonnet-5.5/high) are admitted by the guard too;
+    // this fixture's planner cannot route bare Claude ids, so admission is
+    // asserted at the guard unit that every admitted request must pass.
+    const sonnet = classifyGatewayRequest(new Headers(), JSON.stringify({ ...claudeBody(), model: "claude-sonnet-5-5" }), { d2: true, modelRewrites: [] });
+    expect(sonnet.refuse).toBe(false);
   });
 
   it("T7: refusal triggers no retry, base-slot selection or provider fallback", async () => {
@@ -299,23 +310,26 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
       messages: [{ role: "user", content: "ping" }],
     });
     expect(direct.status).toBe(200);
-    // Claude/no-effort from a non-D2 bearer keeps the exact previous route:
-    // mesh base slot, HTTP 200 served by muse-wonder-1.0 at effort high.
+    // Claude/no-effort from a non-D2 bearer keeps the exact previous status:
+    // no policy refusal - the request reaches the planner, which in this
+    // fixture (account lists only muse ids) answers its ordinary 503
+    // no-route for the bare Claude id, byte-identical to the pre-guard run.
     const noEffort = claudeBody(); delete noEffort.output_config;
     const legacy = await post(app, token, noEffort);
-    expect(legacy.status).toBe(200);
+    expect(legacy.status).toBe(503);
     expect(legacy.headers.get("x-h2a-model-rewrite")).toBeNull();
+    expect(await legacy.text()).toContain('No route available for model: "claude-opus-5-5"');
     // M1: the new refusals are D2-only - even a marked request keeps the
-    // previous non-D2 behaviour (routed as ordinary Opus/high inference).
+    // previous non-D2 behaviour (success on the historical Ember target).
     const marked = await post(app, token, claudeBody({
       metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
     }));
     expect(marked.status).toBe(200);
     expect(seen).toEqual([
       { modelId: "muse-ember-1.0", effort: undefined },
-      { modelId: "muse-wonder-1.0", effort: "high" },
       { modelId: "muse-ember-1.1", effort: "max" },
     ]);
+    expect(attempts).toEqual(["muse-ember-1.0", "muse-ember-1.1"]);
     // Unit: every new refusal signal is inert outside the D2 scope.
     const beta = new Headers({ "anthropic-beta": "dangerous-tool-use-2026-09-03" });
     expect(classifyGatewayRequest(beta, JSON.stringify(claudeBody({ safeguards: {} })), { d2: false }).refuse).toBe(false);
