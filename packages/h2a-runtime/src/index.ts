@@ -1084,7 +1084,7 @@ async function runProfile(
       const proxied = gatewayMode === "gateway" && profileUsesLlmMeshGateway(profileName);
       const startupArgs = proxied ? [...commandArgs, ...D2_MANUAL_ARGS] : undefined;
       if (startupArgs) assertManualLaunch(startupArgs);
-      await injectLlmMeshGatewayEnv(gatewayMode, false);
+      await injectLlmMeshGatewayEnv(gatewayMode, false, undefined, profileName);
       result = await run({ ...runOptions, ...(startupArgs ? { startupArgs } : {}), gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
     } finally {
       restoreEnv();
@@ -2531,6 +2531,9 @@ export function bareChoiceFromOptions(opts: {
 /** Explicit `--remote-control [name]` / `--no-remote-control` choice, mirroring `bareChoiceFromOptions` (commander's --no-X negation sets remoteControl=false): value = that name; absent or bare flag = the session name; off = the flag is never emitted. */
 export type RemoteControlChoice = { on: true; name?: string } | { on: false };
 
+export const RESUME_REPLACE_DISABLED_MESSAGE =
+  "Resume replacement is disabled for safety. Stop the intended session explicitly, then resume.";
+
 export function remoteControlChoiceFromOptions(opts: {
   remoteControl?: string | boolean;
   noRemoteControl?: boolean;
@@ -2554,6 +2557,7 @@ export async function injectLlmMeshGatewayEnv(
   mode: "auto" | "gateway" | "direct" = "auto",
   allowDirectFallback = true,
   clientSessionId?: string,
+  profile?: string,
 ): Promise<string | undefined> {
   if (mode !== "gateway") {
     // Gateway off unless explicitly asked: auto resolves to direct BEFORE any
@@ -2567,11 +2571,11 @@ export async function injectLlmMeshGatewayEnv(
   // A new local CLI session needs its own gateway token so account affinity is
   // keyed by that session's stable identity. The cached token remains useful
   // for callers that do not have a session identity (for example restore).
-  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId);
+  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId, profile);
   if (!meshEnv) {
     const config = readLlmMeshConfig() ?? {};
     try {
-      const result = await startGateway(config, { clientSessionId });
+      const result = await startGateway(config, { clientSessionId, ...(profile ? { profile } : {}) });
       meshEnv = {
         ANTHROPIC_BASE_URL: `http://localhost:${result.port}`,
         ANTHROPIC_AUTH_TOKEN: result.gatewayToken,
@@ -2661,6 +2665,7 @@ export async function prepareNativeRestart(
       effectiveMode,
       effectiveMode !== "gateway",
       session.name,
+      session.profile,
     );
     const manual = isD2ProxiedClaude(session.profile, effectiveMode);
     const useBare = resolveClaudeBare(session.profile, session.bare);
@@ -6171,7 +6176,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option(
       "--replace",
-      "replace an existing idle local tmux session without interactive confirmation",
+      "DISABLED (#784): always fails before any act; stop the intended session explicitly, then resume",
     )
     .option(
       "--llm-gateway",
@@ -6216,6 +6221,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noRemoteControl?: boolean;
         },
       ) => {
+        // #784: destructive replacement is disabled (fail-closed, RULING
+        // resume-replace R1). Refuse BEFORE any registry read, probe, kill
+        // or session creation; no name/PID/incarnation heuristic can lift it.
+        if (opts.replace) {
+          process.stderr.write(`[h2a] ${RESUME_REPLACE_DISABLED_MESSAGE}\n`);
+          process.exitCode = 1;
+          return;
+        }
+        // An explicit name is honoured verbatim or rejected, never trimmed,
+        // blanked or replaced by a workspace-derived name.
+        if (
+          typeof opts.remoteControl === "string" &&
+          !isRemoteControlName(opts.remoteControl)
+        ) {
+          process.stderr.write(
+            `[h2a] unusable --remote-control name "${opts.remoteControl}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-').\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         // NOTE: tmux availability is checked AFTER host resolution below — a
         // `--tmux` flag must not block acting on an existing session whose
         // recorded host does not need tmux at all.
@@ -6605,11 +6630,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               currentTmuxSessionIs(liveActTarget.name)
             ) {
               try {
-                gateway = await injectLlmMeshGatewayEnv(
-                  effectiveGatewayMode,
-                  true,
-                  liveActTarget.name,
-                );
+                gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, liveActTarget.name, profile);
               } catch (error) {
                 process.stderr.write(`[h2a] ${(error as Error).message}\n`);
                 process.exitCode = 1;
@@ -6764,11 +6785,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           }
         }
         try {
-          gateway = await injectLlmMeshGatewayEnv(
-            effectiveGatewayMode,
-            true,
-            localSessionName(resumeSlug),
-          );
+          gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, localSessionName(resumeSlug), profile);
         } catch (error) {
           process.stderr.write(`[h2a] ${(error as Error).message}\n`);
           process.exitCode = 1;
@@ -7564,18 +7581,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               activeGateway = await prepareStructuredGateway(
                 launchGatewayMode,
                 (selectedMode) =>
-                  injectLlmMeshGatewayEnv(
-                    selectedMode,
-                    selectedMode !== "gateway",
-                    clientSessionId,
-                  ),
+                  injectLlmMeshGatewayEnv(selectedMode, selectedMode !== "gateway", clientSessionId, profile),
               );
             } else {
-              activeGateway = await injectLlmMeshGatewayEnv(
-                launchGatewayMode,
-                true,
-                clientSessionId,
-              );
+              activeGateway = await injectLlmMeshGatewayEnv(launchGatewayMode, true, clientSessionId, profile);
             }
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
@@ -10375,7 +10384,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const relaunchMode = resolveResumedGatewayMode(
             nativeEntry.tool, "auto", nativeEntry.gatewayMode, nativeEntry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName);
+          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName, nativeEntry.tool);
           if (!killNativeSessionTree(actName)) {
             process.stderr.write(
               `[h2a] native session ${slug} could not be killed; nothing was relaunched.\n`,
@@ -10603,7 +10612,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               const retypeD2 = isD2ProxiedClaude(action.profile, retypeMode);
               const retypeArgv = retypeD2 ? [action.command, ...action.args, ...D2_MANUAL_ARGS] : undefined;
               if (retypeArgv) assertManualLaunch(retypeArgv.slice(1), retypeEntry?.cwd);
-              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug));
+              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug), action.profile);
               const prepared = prepareGatewayRetypeCommand(retypeArgv ? quoteArgvForShell(retypeArgv) : action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
@@ -10802,7 +10811,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const gatewayMode = resolveResumedGatewayMode(
             action.profile, "auto", entry.gatewayMode, entry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug));
+          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug), action.profile);
           const { name, agentPane } = startLocalSession(
             action.profile,
             action.command,
