@@ -9,6 +9,18 @@ All account names, organizations and paths are fictitious (`example.test`,
 - `auth-status-*-synthetic-shape.json` — SYNTHETIC logged-in shapes. The
   logged-in field names are NOT verified against a real account in Lot 0; the
   observer must fail closed (`identity: null`) when they are absent.
+- `auth-status-logged-in-verified-shape.json` (review q-781, blocker) —
+  fictitious values under the key names and value types of one logged-in
+  `claude auth status --json` run on the maintainer workstation (run once;
+  only key names and value types were recorded, never a value). Top-level
+  keys: `analyticsDisabled` (boolean), `apiProvider` (string),
+  `authMethod` (string), `configDirectory` (string),
+  `consoleProfileSignInOffered` (boolean), `email` (string),
+  `loggedIn` (boolean), `loginExpiresAt` (string), `orgId` (string),
+  `orgName` (string), `planTier` (string), `projectsDirectory` (string),
+  `storedClaudeAiLogin` (boolean), `storedLoginOrganizationUuid` (string),
+  `subscriptionType` (string). The parser's identity fields (`email`,
+  `orgId`) match this shape; version drift remains possible.
 - `auth-status-plain-text.txt` — the `--text` form; the observer must refuse.
 - `rc-screen-*-synthetic.txt` — SYNTHETIC screen states (no real capture was
   available without sending input to a session, which Lot 0 forbids). The
