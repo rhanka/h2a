@@ -90,7 +90,8 @@ and an optional `defaultFederation` under the `sentropic` key (never mutated by 
 - **`preprod` built-in default**: `preprod` (`https://preprod.auth.sent-tech.ca` +
   `https://preprod.sentropic.sent-tech.ca/api/v1/mcp`) is always present unless overridden by a
   declared entry with `"name": "preprod"`. The built-in entry uses `h2a-cli` and an ephemeral
-  loopback port.
+  loopback port; `H2A_SENTROPIC_REDIRECT_PORT` (`1024..65535`) overrides the `redirectPort` of declared
+  federations only and is ignored for the built-in entry.
 - **Validation**: every declared entry must have a plain identifier `name` (`[A-Za-z0-9._:-]`,
   unique across the list), an `issuer` (RFC 8414) and `mcpUrl` (RFC 8707 audience) passing
   `assertSafeEndpoint` (`https`, or `http` on `127.0.0.1`/`localhost` only; no credentials, query
