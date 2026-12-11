@@ -880,9 +880,7 @@ class Station {
   #l5P0Handled = false;
   #lateSentinels = 0;
   #lateTail: Buffer = Buffer.alloc(0);
-  #lateTailGeneration = 0;
-  /** Ingress stamps of the held late tail: never bridges an activation or a card. */
-  #lateTailGuard: { epoch: number; interaction: number; duringActivation: boolean } | undefined;
+  #lateTailStaleBytes: (() => number) | undefined;
   /** #793: only the current activation epoch may open the gate. */
   #activationEpoch = 0;
   #activationInFlight = false;
@@ -3078,10 +3076,15 @@ class Station {
 
   /** A late sentinel reply is swallowed, even split across chunks (S1.5). */
   #swallowLateSentinel(chunk: Buffer): Buffer {
+    const stale = this.#lateTailStaleBytes?.() ?? 0;
     let data = this.#lateTail.length > 0 ? Buffer.concat([this.#lateTail, chunk]) : chunk;
+    const window = data;
     this.#lateTail = Buffer.alloc(0);
-    this.#lateTailGuard = undefined;
-    this.#lateTailGeneration += 1;
+    this.#lateTailStaleBytes = undefined;
+    if (stale > 0 && !SENTINEL_REPLY_BYTES.subarray(0, data.length).equals(data.subarray(0, SENTINEL_REPLY_BYTES.length))) {
+      this.#dropDuringActivation(stale);
+      data = data.subarray(stale);
+    }
     while (this.#lateSentinels > 0) {
       const at = data.indexOf(SENTINEL_REPLY_BYTES);
       if (at < 0) break;
@@ -3094,23 +3097,19 @@ class Station {
     const prefix = this.#trailingSentinelReplyPrefix(data);
     if (prefix.length === 0) return data;
     this.#lateTail = prefix;
-    this.#lateTailGuard = { epoch: this.#activationEpoch, interaction: this.#interactionEpoch, duringActivation: this.#activationInFlight };
-    const generation = this.#lateTailGeneration;
+    const carriedStale = data === window && prefix.length === data.length ? stale : 0;
+    const epoch = this.#activationEpoch, interaction = this.#interactionEpoch, duringActivation = this.#activationInFlight;
+    const guard = () => duringActivation || epoch !== this.#activationEpoch || interaction !== this.#interactionEpoch
+      ? prefix.length : carriedStale;
+    this.#lateTailStaleBytes = guard;
     void this.#runtime.delay(LATE_TAIL_FLUSH_MS).then(() => {
-      if (generation !== this.#lateTailGeneration || this.#lateTail.length === 0) return;
-      // Not a reply after all (a lone Esc): deliver what was held — unless it
-      // was received during an activation or before the current card (#793).
-      const held = this.#lateTail;
+      if (this.#lateTail !== prefix) return;
       this.#lateTail = Buffer.alloc(0);
-      const guard = this.#lateTailGuard;
-      this.#lateTailGuard = undefined;
+      this.#lateTailStaleBytes = undefined;
       if (this.#ended) return;
-      const stale = guard !== undefined && (guard.duringActivation || guard.epoch !== this.#activationEpoch || guard.interaction !== this.#interactionEpoch);
-      if (stale) {
-        this.#dropDuringActivation(held.length);
-        return;
-      }
-      if (this.#gate === "open") this.#dispatch(held);
+      const dropped = guard();
+      this.#dropDuringActivation(dropped);
+      if (this.#gate === "open" && dropped < prefix.length) this.#dispatch(prefix.subarray(dropped));
     });
     return data.subarray(0, data.length - prefix.length);
   }
@@ -3158,19 +3157,13 @@ class Station {
       }
       return;
     }
-    if (this.#gate === "frozen") {
-      // Activation in flight (or startup): late-sentinel filtering still
-      // applies, but no surviving user byte is buffered or dispatched.
-      let data = chunk;
-      if (this.#lateSentinels > 0 || this.#lateTail.length > 0) {
-        data = this.#swallowLateSentinel(chunk);
-      }
-      this.#dropDuringActivation(data.length);
-      return;
-    }
     if (this.#lateSentinels > 0 || this.#lateTail.length > 0) {
       chunk = this.#swallowLateSentinel(chunk);
       if (chunk.length === 0) return;
+    }
+    if (this.#gate === "frozen") {
+      this.#dropDuringActivation(chunk.length);
+      return;
     }
     this.#dispatch(chunk);
   };
