@@ -230,12 +230,7 @@ process.on("message", (raw: unknown) => {
     phase = next;
     send({ kind: 'identity_phase', v: 1, phase });
   }, async () => {
-    // Flush before resolution so the parent can rule out writes after close.
-    if (req.attemptId !== undefined && remainingMs() > 0) {
-      await new Promise<void>((resolve, reject) => {
-        process.send!({ kind: "identity_started", v: 1 }, error => error ? reject(error) : resolve());
-      });
-    }
+    if (req.attemptId !== undefined && remainingMs() > 0) await new Promise<void>((resolve, reject) => { process.send!({ kind: "identity_started", v: 1 }, (sendError) => sendError ? reject(sendError) : resolve()); });
     return resolveWithRetry();
   });
   void resolution

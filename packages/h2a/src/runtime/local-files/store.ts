@@ -335,7 +335,7 @@ function ensureLayout(paths: LocalStorePaths): void {
 
 export class RegistryReadInterruptedError extends Error {}
 
-function readJsonl<T>(file: string, onTruncated?: (file: string) => T[]): T[] {
+function readJsonl<T>(file: string): T[] {
   if (!existsSync(file)) return [];
   const content = readFileSync(file, "utf8");
   if (content.length === 0) return [];
@@ -343,13 +343,7 @@ function readJsonl<T>(file: string, onTruncated?: (file: string) => T[]): T[] {
   const out: T[] = [];
   for (const line of lines) {
     if (line.length === 0) continue;
-    try {
-      out.push(JSON.parse(line) as T);
-    } catch (error) {
-      if (onTruncated && line === lines.at(-1) && error instanceof SyntaxError &&
-          /Unterminated string|Unexpected end of JSON input/.test(error.message)) return onTruncated(file);
-      throw error;
-    }
+    out.push(JSON.parse(line) as T);
   }
   return out;
 }
@@ -523,10 +517,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
             pollMs: Math.min(10, centralEventLoopMaxSyncWaitMs)
           }
         : opts;
-    const run = lockPath === registryLock ? () => {
-      registryHeld = true;
-      try { return fn(); } finally { registryHeld = false; }
-    } : fn;
+    const run = lockPath === registryLock ? () => { registryHeld = true; try { return fn(); } finally { registryHeld = false; } } : fn;
     if (lockMode === "lease") return withLeaseSync(lockPath, run, effectiveOpts);
     const observe = lockObserver();
     return withLockSync(lockPath, run, observe ? { ...effectiveOpts, observe } : effectiveOpts);
@@ -536,17 +527,11 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   let registryHeld = false;
 
   function readRegistryRows<T>(file: string): T[] {
-    return readJsonl<T>(file, registryHeld ? undefined : (source) => {
-      // Re-read a torn tail under the writer's lock. The read never recovers a lock.
-      try {
-        return lock(registryLock, () => readJsonl<T>(source), { ...lockOpts, timeoutMs: 0, reclaimStale: false });
-      } catch (error) {
-        if (error instanceof LockTimeoutError) {
-          throw new RegistryReadInterruptedError(`Concurrent write interrupted registry/${source === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`);
-        }
-        throw error;
-      }
-    });
+    try { return readJsonl<T>(file); } catch (error) {
+      if (registryHeld || !(error instanceof SyntaxError) || !/Unterminated string|Unexpected end of JSON input/.test(error.message)) throw error;
+      try { return lock(registryLock, () => readJsonl<T>(file), { ...lockOpts, timeoutMs: 0, reclaimStale: false }); }
+      catch (locked) { if (locked instanceof LockTimeoutError) throw new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); throw locked; }
+    }
   }
   const negotiationLock = (id: string): string => join(negotiationDir(paths, id), ".lock");
   const inboxLock = (actor: string): string => join(inboxDir(paths, actor), ".lock");

@@ -638,10 +638,7 @@ function blockerFromRead(
 
 /** R7 common literal; absent values render as "unknown". */
 export function diagnosticMessage(d: IdentityLockDiagnostic): string {
-  if (d.blockerType === "unknown" && d.reasonCode === d.phase && d.retryAfterMs !== undefined) {
-    return `Identity timeout after ${d.elapsedMs} ms (budget ${d.budgetMs} ms, phase ${d.phase}); `
-      + `no blocker observed. Retry is safe after ${d.retryAfterMs} ms.`;
-  }
+  if (d.blockerType === "unknown" && d.reasonCode === d.phase && d.retryAfterMs !== undefined) return `Identity timeout after ${d.elapsedMs} ms (budget ${d.budgetMs} ms, phase ${d.phase}); no blocker observed. Retry is safe after ${d.retryAfterMs} ms.`;
   const unknown = "unknown";
   let text =
     `Identity unavailable after ${d.elapsedMs} ms; budget ${d.budgetMs} ms. `
@@ -2127,8 +2124,6 @@ async function withIdentityFenceInternal<T>(
   try {
     repairForLease(ctx, lease);
     fenceTimedOut(ctx);
-    // The admission deadline still bounds acquisition and recovery. An admitted
-    // transaction owns its fence until completion and returns its actual result.
     return await fn(lease);
   } finally {
     lease.release();
