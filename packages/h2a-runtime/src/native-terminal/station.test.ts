@@ -1737,11 +1737,7 @@ describe("S1.2 lease: hold B before leaving A, one active lease, A→A is a no-o
 // ---------------------------------------------------------------------------
 
 describe("#793 activation gate: input during a switch is dropped, never replayed", () => {
-  const readyEvents = (h: Harness) =>
-    h.events.filter((event) => (event as { type: string }).type === "input-ready") as unknown as Array<{
-      type: "input-ready";
-      epoch: number;
-    }>;
+  const readyEvents = (h: Harness) => h.of("input-ready");
   const droppedBytes = (h: Harness) =>
     h.of("input-dropped").reduce((sum, event) => sum + event.bytes, 0);
   const discardedNotices = (h: Harness) =>
@@ -1945,9 +1941,7 @@ describe("#793 activation gate: input during a switch is dropped, never replayed
         expect(x.displayed()).toEqual(["h2a-api"]);
         expect(x.of("switch-refused").map((event) => event.reason)).toEqual(["ended"]);
         const cardAt = x.events.findIndex((event) => event.type === "card");
-        const readyAt = x.events.findIndex(
-          (event) => (event as { type: string }).type === "input-ready" && (event as { epoch: number }).epoch === 2,
-        );
+        const readyAt = x.events.findIndex((event) => event.type === "input-ready" && event.epoch === 2);
         expect(cardAt).toBeGreaterThanOrEqual(0);
         expect(readyAt).toBeGreaterThan(cardAt);
         expect(api.writes).toEqual([]);
