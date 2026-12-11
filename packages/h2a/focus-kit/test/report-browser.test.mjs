@@ -27,7 +27,7 @@ test('benchmark report retains tables, charts, glossary, citations and appendix 
       await page.goto(pathToFileURL(output).href);
       await page.getByRole('heading', { name: doc.title }).waitFor();
       assert.match(await page.locator('.reading-meta').innerText(), /Rapport/);
-      assert.doesNotMatch(await page.locator('main').innerText(), /question\(s\)|Recommandation|Sélectionne une option|Vos sélections|Votre réponse/);
+      assert.doesNotMatch(await page.locator('main').innerText(), /question\(s\)|Recommandation|\bSélectionnez?\b|Vos sélections|Votre réponse/);
       assert.equal(await page.locator('.option-card, .response-summary').count(), 0);
       assert.equal(await page.locator('#table table').count(), 1);
       assert.equal(await page.locator('#table img').count(), 0, 'table content is escaped');
