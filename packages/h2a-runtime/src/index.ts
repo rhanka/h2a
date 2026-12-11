@@ -544,10 +544,7 @@ const H2A_RUNTIME_VERSION = (
 
 import {
   CLI_PROFILES,
-  assertManualArgv,
-  D2_MANUAL_ARGS,
   gatewayModeForProfile,
-  isD2ProxiedClaude,
   profileUsesLlmMeshGateway,
   resolveResumedGatewayMode,
   type CliProfile,
@@ -1083,10 +1080,8 @@ async function runProfile(
     const restoreEnv = replaceAnthropicGatewayEnvironment(process.env, captureAnthropicGatewayEnvironment());
     let result: Awaited<ReturnType<typeof run>>;
     try {
-      const proxied = gatewayMode === "gateway" && profileUsesLlmMeshGateway(profileName);
-      if (proxied) assertManualArgv(commandArgs);
       await injectLlmMeshGatewayEnv(gatewayMode, false, undefined, profileName);
-      result = await run({ ...runOptions, ...(proxied ? { startupArgs: [...commandArgs, ...D2_MANUAL_ARGS] } : {}), gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
+      result = await run({ ...runOptions, gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
     } finally {
       restoreEnv();
     }
@@ -2397,10 +2392,10 @@ function localCliCommand(profile: string): string {
 const REMOTE_CONTROL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 /** CLI args to resume a specific conversation, per profile. */
-export function localResumeArgs(
+function localResumeArgs(
   profile: string,
   convId?: string,
-  opts: { bare?: boolean; last?: boolean; remoteControlName?: string; manual?: boolean } = {},
+  opts: { bare?: boolean; last?: boolean; remoteControlName?: string } = {},
 ): string[] {
   switch (profile) {
     case "claude":
@@ -2409,15 +2404,12 @@ export function localResumeArgs(
       if (rcName !== undefined && !REMOTE_CONTROL_NAME_RE.test(rcName)) {
         throw new Error(`unusable --remote-control name "${rcName}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-')`);
       }
-      const args = [
+      return [
         ...(opts.bare ? ["--bare"] : []),
         "--resume",
         ...(convId ? [convId] : []),
         ...(rcName !== undefined ? ["--remote-control", rcName] : []),
-        ...(opts.manual ? D2_MANUAL_ARGS : []),
       ];
-      if (opts.manual) assertManualArgv(args, true);
-      return args;
     }
     case "codex":
     case "muse":
@@ -2440,17 +2432,14 @@ export function localResumeArgs(
   }
 }
 
-export function localStartArgs(
+function localStartArgs(
   profile: string,
-  opts: { bare?: boolean; manual?: boolean } = {},
+  opts: { bare?: boolean } = {},
 ): string[] {
   switch (profile) {
     case "claude":
-    case "claude-code": {
-      const args = [...(opts.bare ? ["--bare"] : []), ...(opts.manual ? D2_MANUAL_ARGS : [])];
-      if (opts.manual) assertManualArgv(args, true);
-      return args;
-    }
+    case "claude-code":
+      return opts.bare ? ["--bare"] : [];
     default:
       return [];
   }
@@ -2660,7 +2649,6 @@ export async function prepareNativeRestart(
   try {
     const effectiveMode = gatewayModeForProfile(session.profile, mode);
     await injectLlmMeshGatewayEnv(effectiveMode, effectiveMode !== "gateway", session.name, session.profile);
-    const manual = isD2ProxiedClaude(session.profile, effectiveMode);
     const useBare = resolveClaudeBare(session.profile, session.bare);
     // J1 — replay what the launch carried: a verified pin wins over the
     // session name, a verified opt-out emits no flag, and a never-captured row
@@ -2696,10 +2684,10 @@ export async function prepareNativeRestart(
       command: localCliCommand(session.profile),
       args: session.convId
         ? localResumeArgs(session.profile, session.convId, {
-            bare: useBare, manual,
+            bare: useBare,
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           })
-        : localStartArgs(session.profile, { bare: useBare, manual }),
+        : localStartArgs(session.profile, { bare: useBare }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
     };
   } finally {
@@ -6514,7 +6502,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         let args: string[];
         try {
           args = localResumeArgs(profile, entry.convId, {
-            bare: useBare, manual: isD2ProxiedClaude(profile, effectiveGatewayMode),
+            bare: useBare,
             last: Boolean(opts.last),
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           });
@@ -7597,11 +7585,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                       : {}),
                     ...(opts.headless ? { headless: true } : {}),
                     ...(useBare ? { bare: true } : {}),
-                    ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true } : {}),
                   })
                 : opts.resume
-                  ? localResumeArgs(profile, opts.resume, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode) })
-                  : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode) });
+                  ? localResumeArgs(profile, opts.resume, { bare: useBare })
+                  : localStartArgs(profile, { bare: useBare });
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
             process.exitCode = 2;
@@ -10369,8 +10356,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const command = localCliCommand(profile);
           const useBare = resolveClaudeBare(profile, nativeEntry.bare);
           const args = nativeEntry.convId
-            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode) })
-            : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode) });
+            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare })
+            : localStartArgs(profile, { bare: useBare });
           const relaunched = startNativeSession(
             profile,
             command,
@@ -10580,11 +10567,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               captureAnthropicGatewayEnvironment(),
             );
             try {
-              const retypeD2 = isD2ProxiedClaude(action.profile, retypeMode);
-              if (retypeD2) assertManualArgv(action.cmd.split(/\s+/));
               await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug), action.profile);
-              const retypeSource = retypeD2 && !action.cmd.includes("disableAutoMode") ? `${action.cmd} --permission-mode default --settings '${D2_MANUAL_ARGS[3]}'` : action.cmd;
-              const prepared = prepareGatewayRetypeCommand(retypeSource, {
+              const prepared = prepareGatewayRetypeCommand(action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
               }, retypeEntry?.cwd);
@@ -10789,7 +10773,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             entry.cwd,
             localResumeArgs(action.profile, action.convId, {
               bare: resolveClaudeBare(action.profile, entry.bare),
-              manual: isD2ProxiedClaude(action.profile, gatewayMode),
             }),
             action.slug,
             undefined,

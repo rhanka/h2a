@@ -68,37 +68,6 @@ export function resolveResumedGatewayMode(
   const pinned = pinnedProvenance === "explicit" ? (pinnedMode ?? "auto") : "auto";
   return gatewayModeForProfile(profile, pinned);
 }
-
-export const D2_MANUAL_SETTINGS = '{"permissions":{"defaultMode":"default","disableAutoMode":"disable"},"useAutoModeDuringPlan":false}';
-export const D2_MANUAL_ARGS: readonly string[] = ["--permission-mode", "default", "--settings", D2_MANUAL_SETTINGS];
-export function isD2ProxiedClaude(profile: string, mode: "gateway" | "direct"): boolean { return profileUsesLlmMeshGateway(profile) && mode === "gateway"; }
-function flagValue(args: readonly string[], i: number, flag: string): string | undefined {
-  const t = args[i]!;
-  return t === flag ? args[i + 1] : t.startsWith(`${flag}=`) ? t.slice(flag.length + 1) : undefined;
-}
-function assertSettings(value: string): void {
-  let parsed: unknown;
-  try { parsed = JSON.parse(value) as unknown; } catch { throw new Error("D2 manual permissions: unverifiable --settings (JSON required)"); }
-  const s = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
-  if (!s) throw new Error("D2 manual permissions: unverifiable --settings (JSON object required)");
-  const p = s.permissions && typeof s.permissions === "object" && !Array.isArray(s.permissions) ? (s.permissions as Record<string, unknown>) : undefined;
-  if (s.permissions !== undefined && !p) throw new Error("D2 manual permissions: unverifiable permissions settings");
-  if (p?.defaultMode !== undefined && p.defaultMode !== "default") throw new Error("D2 manual permissions: conflicting permissions.defaultMode");
-  if (p?.disableAutoMode !== undefined && p.disableAutoMode !== "disable") throw new Error("D2 manual permissions: conflicting permissions.disableAutoMode");
-  if (s.useAutoModeDuringPlan !== undefined && s.useAutoModeDuringPlan !== false) throw new Error("D2 manual permissions: conflicting useAutoModeDuringPlan");
-}
-export function assertManualArgv(args: readonly string[], requireEnforced = false): void {
-  let enforced = false;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--dangerously-skip-permissions") throw new Error("D2 manual permissions: bypass flag refused");
-    const mode = flagValue(args, i, "--permission-mode");
-    if (mode !== undefined && mode !== "default") throw new Error("D2 manual permissions: conflicting --permission-mode");
-    if (mode === "default") enforced = true;
-    const settings = flagValue(args, i, "--settings");
-    if (settings !== undefined) assertSettings(settings);
-  }
-  if (requireEnforced && (!enforced || !args.includes(D2_MANUAL_SETTINGS))) throw new Error("D2 manual permissions: enforcement missing");
-}
 export type SessionTarget = "docker" | "k3s" | "scaleway-kapsule" | "gke";
 export type UatExposurePolicy =
   | "operator-only"

@@ -775,6 +775,7 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
           let txt = ""; try { txt = await c.req.raw.clone().text(); } catch { txt = ""; }
           const verdict = classifyGatewayRequest(c.req.raw.headers, txt, {
             d2: sess.profile === "claude" || sess.profile === "claude-code",
+            modelRewrites,
             ...(classifierModelIds ? { classifierModelIds } : {}),
           });
           if (verdict.refuse) {
