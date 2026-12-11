@@ -3227,7 +3227,7 @@ export function resolveUnmanagedRows(args: {
       row: {
         id: s.id,
         ...(convId !== undefined ? { convId } : {}),
-        label: mission || worktree || laneName(s.id, undefined, project),
+        label: mission || (s.cwd && project && projectForCwd(args.srcRoot, s.cwd.replace(/\/+$/, "")) !== project ? missionText(basename(s.cwd)) : undefined) || laneName(s.id, undefined, project),
         status: "idle",
         project,
         workspace: formatWorkspaceRepoName(project),
