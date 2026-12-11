@@ -130,6 +130,14 @@ const { slugify } = await import("./tmux.js");
 const { enrollFromRun, loadRegistry, resolveManagedHost } = await import(
   "./registry.js"
 );
+// The identity contracts the code itself adjudicates an association with: the
+// application-facet normalizer (native-terminal/protocol.ts), the B1 agent
+// attestation, and the tri-state launch-config codec.
+const { applicationForeground } = await import(
+  "./native-terminal/protocol.js"
+);
+const { nativeAgentPresence } = await import("./native-agent-presence.js");
+const { readLaunchConfig } = await import("./launch-config-capture.js");
 
 /** Unwrap the 3-state registry read (must be "ok" in these fixtures). */
 function loadEntries(): import("./registry.js").RegistryEntry[] {
@@ -731,36 +739,117 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
   it("REPLACE_REFUSES_EVEN_WITH_AN_APPARENTLY_VALID_ATTESTED_ASSOCIATION", async () => {
     const slug = `attested-${process.pid}`;
     const workspace = process.cwd();
+    // Fictitious identity values: the pty host's generation + incarnation and
+    // the application's own incarnation — the three fields the host publishes
+    // as a session's identity, plus the foreground tuple that makes them a
+    // protocol-v1 identity at all.
+    const generation = "gen-attested-fictitious";
+    const incarnation = "inc-attested-fictitious";
+    const applicationIncarnation = "app-attested-fictitious";
+    const foregroundProcessGroup = 4242;
+    const foregroundRevision = 7;
     writeRegistry([
       nativeRow(slug, { cwd: workspace, launchConfigCapturedAt: iso, remoteControlName: slug }),
     ]);
-    const runtime = shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" });
+    const runtime = shellOnly(slug, {
+      generation,
+      incarnation,
+      applicationFacet: "cli",
+      applicationIncarnation,
+      foregroundProcessGroup,
+      foregroundRevision,
+    });
     hostWith(runtime);
     nativeSessionState.mockClear();
     nativeSessionLiveness.mockClear();
 
-    // Explicit valid association, registry <-> runtime, BEFORE the call:
-    // incarnation (host session id == recorded host name, same generation /
-    // incarnation / application incarnation as the live runtime), conversation,
-    // name and workspace all agree with each other and with the command.
-    const row = loadEntries().find((e) => e.id === slug);
-    const live = runtime.session as Record<string, unknown>;
-    expect(row?.kind).toBe("local-native");
-    expect(row?.tmuxSession).toBe(live["id"]);
-    expect(live["id"]).toBe(`h2a-${slug}`);
-    expect(live["status"]).toBe("running");
-    expect(live["generation"]).toBe("gen-1");
-    expect(live["incarnation"]).toBe("inc-1");
-    expect(live["applicationIncarnation"]).toBe("app-1");
-    expect(live["applicationFacet"]).toBe("cli");
-    expect(row?.convId).toBe(CONV_ID);
-    expect(row?.label).toBe(slug);
-    expect(row?.remoteControlName).toBe(slug);
-    expect(row?.cwd).toBe(workspace);
-    expect(row?.launchConfigCapturedAt).toBe(iso);
-    // The runtime reports itself under the very name the command targets.
-    expect(nativeSessionState(`h2a-${slug}`)).toEqual(runtime);
+    // The association is BUILT AND ATTESTED through the contracts the code
+    // itself uses, BEFORE `main` is called — not by comparing two hand-built
+    // fixtures to each other:
+    //   1. the registry read the resume performs;
+    //   2. `resolveManagedHost`, the code's own resolver: it adjudicates the
+    //      persisted managed host of this row and its EXACT name (it returns
+    //      "missing"/"ambiguous"/"unknown" instead when the association does
+    //      not hold);
+    //   3. the runtime read the code performs, taken on THAT attested name;
+    //   4. `applicationForeground`, the APPLICATION FACET CONTRACT: it returns
+    //      the tuple only for a valid protocol-v1 identity and degrades any
+    //      inconsistent one (unknown facet, missing revision, a facet that
+    //      cannot own an incarnation) to UNKNOWN_APPLICATION_FOREGROUND;
+    //   5. `nativeAgentPresence`, the B1 attestation that an AGENT — never a
+    //      bare shell — owns that identity;
+    //   6. `readLaunchConfig`, the tri-state launch-config codec: the captured
+    //      remote-control name is "verified-present", not an absent field
+    //      mistaken for a decision;
+    //   7. `prepareNativeRestart`, the very helper `h2a restart` calls, which
+    //      proves the recorded conversation and name are the ones a relaunch
+    //      of this candidate would carry.
+    // The fence tuple (`name`, `generation`, `incarnation`) is what the
+    // destructive native path would have to match (`killNativeSessionIfIncarnation`);
+    // it is read here, and `--replace` below is refused BEFORE it is consulted.
+    const registryRead = loadRegistry();
+    const row = registryRead.state === "ok"
+      ? registryRead.entries.find((e) => e.id === slug)
+      : undefined;
+    if (row === undefined) throw new Error("fixture: the recorded row did not survive the registry read");
+    const host = resolveManagedHost(row.tmuxSession ?? row.id, registryRead);
+    const name = host.state === "recorded" ? host.name : "<unresolved>";
+    const live = nativeSessionState(name);
+    const identity = live.state === "found"
+      ? applicationForeground(live.session)
+      : undefined;
+    // The relaunch candidate is built FROM the recorded row, so the argv below
+    // is evidence that the row's own conversation, name and captured config
+    // reach a relaunch — not a restatement of the fixture.
+    const relaunch = await prepareNativeRestart(
+      {
+        id: row.id,
+        name: row.tmuxSession ?? row.id,
+        kind: row.kind,
+        profile: row.tool,
+        cwd: row.cwd,
+        ...(row.label !== undefined ? { label: row.label } : {}),
+        ...(row.convId !== undefined ? { convId: row.convId } : {}),
+        ...(row.remoteControlName !== undefined
+          ? { remoteControlName: row.remoteControlName }
+          : {}),
+        ...(row.launchConfigCapturedAt !== undefined
+          ? { launchConfigCapturedAt: row.launchConfigCapturedAt }
+          : {}),
+      },
+      "auto",
+    );
+    const attested = {
+      host,
+      fence: {
+        name,
+        generation: live.state === "found" ? live.session.generation : undefined,
+        incarnation: live.state === "found" ? live.session.incarnation : undefined,
+      },
+      runtimeId: live.state === "found" ? live.session.id : undefined,
+      identity,
+      presence: nativeAgentPresence(identity),
+      recorded: { convId: row.convId, cwd: row.cwd },
+      launch: readLaunchConfig(row),
+      argv: relaunch.args,
+    };
+    expect(attested).toEqual({
+      host: { state: "recorded", kind: "local-native", name: `h2a-${slug}` },
+      fence: { name: `h2a-${slug}`, generation, incarnation },
+      runtimeId: `h2a-${slug}`,
+      identity: {
+        applicationFacet: "cli",
+        applicationIncarnation,
+        foregroundProcessGroup,
+        foregroundRevision,
+      },
+      presence: { state: "agent" },
+      recorded: { convId: CONV_ID, cwd: workspace },
+      launch: { state: "verified-present", remoteControlName: slug, memoryMaxBytes: null },
+      argv: ["--resume", CONV_ID, "--remote-control", slug],
+    });
     nativeSessionState.mockClear();
+    nativeSessionLiveness.mockClear();
 
     const code = await main(["node", "h2a", "resume", slug, "--claude", CONV_ID, "--replace"]);
 
