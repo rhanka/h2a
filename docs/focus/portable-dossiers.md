@@ -39,6 +39,31 @@ sideways scroll. The DS figure supplies its viewport and controls. The glossary
 is labelled “Glossaire”, folded by default, and the reading column follows the
 design-system `lg` container.
 
+## Pages publication
+
+The build has two publication destinations, a closed domain resolved before
+rendering: `standalone` (the default) and `pages`. `standalone` produces the
+offline dossier above, with its CSP meta unchanged. `pages` (issue #795)
+additionally produces the Pages publication document `publicationHtml`, which
+is the same validated dossier without a document-level CSP meta: the Pages host
+owns the effective policy through its HTTP response header, and browser
+policies combine by intersection, so a second one could only narrow it.
+
+The target is chosen by the validated publication path, never by a caller flag
+and never by removing a tag from a built page: `h2a_focus_submit_build` selects
+`pages` when, and only when, `publish` is requested, and the release ships the
+Pages document as `index.html` next to `dossier.json`, `focus.manifest.json`
+and `views.json`. A local dossier emitted by the same build keeps its own CSP
+meta whatever the destination, and a failed publication never leaves an
+unprotected page in its place: the local file is written first, and a release
+document that still carries a document-level policy is refused before any
+network call.
+
+Publication stays `restricted`. The build path does not authenticate, authorize
+nor isolate anyone, and it does not establish the deployed header: the exact
+Pages response headers and the comment-agent origins are still owed by
+Sentropic (ticket #795, ruling R2/R6) before any published page is activated.
+
 ## Contract and readability
 
 Input is exactly `@sentropic/focus`'s closed `DecisionDossierDocument`, not the reference kit's

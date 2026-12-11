@@ -216,10 +216,11 @@ function makeFakeJwt(claims) {
   return `${b64({ alg: "EdDSA", typ: "JWT" })}.${b64(claims)}.sig-${randomUUID()}`;
 }
 
-async function startFakeSentropicMcpServer() {
+async function startFakeSentropicMcpServer({ failPublish = false } = {}) {
   const calls = [];
   const artifacts = new Map();
   let releaseCounter = 0;
+  let publishFailure = failPublish;
 
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -277,6 +278,25 @@ async function startFakeSentropicMcpServer() {
       }
 
       if (name === "artifacts_publish") {
+        if (publishFailure) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                isError: true,
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({ ok: false, error: { code: "publish_refused", message: "release refused" } })
+                  }
+                ]
+              }
+            })
+          );
+          return;
+        }
         releaseCounter++;
         const artifactId = args.artifactId;
         const releaseId = `22222222-2222-4222-8222-${String(releaseCounter).padStart(12, "0")}`;
@@ -321,6 +341,7 @@ async function startFakeSentropicMcpServer() {
   return {
     mcpUrl: `http://127.0.0.1:${address.port}/api/v1/mcp`,
     calls,
+    setPublishFailure: (value) => { publishFailure = value === true; },
     close: () => new Promise((resolve) => server.close(resolve))
   };
 }
@@ -763,7 +784,7 @@ test("async submit/result supports publish-only and dual (output + publish) flow
         assert.equal(resPub.publish?.restricted, true);
         assert.equal(resPub.publish?.workspaceRef, "ws-bound-1");
         assert.equal(resPub.publish?.bindingName, "focus:dec-publish-3x30");
-        assert.deepEqual(resPub.publish?.files, ["dossier.json", "focus.manifest.json", "views.json"]);
+        assert.deepEqual(resPub.publish?.files, ["dossier.json", "focus.manifest.json", "views.json", "index.html"]);
         assert.match(resPub.publish?.stableUrl ?? "", /^https:\/\/artifacts\.local\.test\//);
 
         const pubCall = fakeSentropic.calls.find((c) => c.name === "artifacts_publish");
@@ -1083,4 +1104,151 @@ process.stdout.write(FOCUS_WORKER_RESULT_MARKER + JSON.stringify({
       await fakeSentropic.close();
     }
   });
+});
+
+// Issue #795: the validated publication path is the only selector of the pages target, and it
+// never weakens the local dossier. Every assertion reads the final HTML: the file written on disk
+// for the owner and the document actually handed to artifacts_publish.
+test("publication target: the release ships the Pages document without a document-level CSP while the local dossier keeps it", async () => {
+  await withTempFixture(async ({ rootDir, workspace, state }) => {
+    const fakeSentropic = await startFakeSentropicMcpServer();
+    try {
+      const sentropicHome = join(rootDir, "sentropic-home-publication-target");
+      mkdirSync(sentropicHome, { recursive: true, mode: 0o700 });
+      const env = {
+        ...process.env,
+        H2A_SENTROPIC_HOME: sentropicHome,
+        H2A_SENTROPIC_CLIENT_ID: "h2a-cli",
+        H2A_SENTROPIC_MCP_URL: fakeSentropic.mcpUrl,
+        H2A_SENTROPIC_ISSUER: "https://preprod.auth.sent-tech.ca"
+      };
+      const config = resolvePublishConfig(env, rootDir);
+      writeAuth(
+        {
+          server: serverKey(config.mcpUrl),
+          issuer: config.issuer,
+          federation: config.federation,
+          resource: config.mcpUrl,
+          subject: "user-publication-target",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          accessToken: makeFakeJwt({
+            iss: config.issuer,
+            aud: config.mcpUrl,
+            sub: "user-publication-target",
+            tid: "tenant-publication-target",
+            scope: "mcp:discover mcp:resources:read mcp:tools:invoke",
+            client_id: "h2a-cli"
+          })
+        },
+        sentropicHome,
+        configAuthScope(config)
+      );
+
+      const input = join(workspace, "publication-target.json");
+      writeFileSync(
+        input,
+        JSON.stringify(buildHeavyDossier({ sceneCount: 1, nodesPerScene: 6, edgesPerScene: 5, ref: "dec-publication-target" })),
+        "utf8"
+      );
+      const offlineCsp = /<meta http-equiv="Content-Security-Policy" content="[^"]*">/.exec(
+        readFileSync(new URL("../focus-kit/renderer.html", import.meta.url), "utf8")
+      )?.[0];
+      assert.ok(offlineCsp, "the shipped renderer declares the offline CSP meta");
+
+      const server = createMcpServer({ root: join(state, "publication-target"), workspaceRoot: workspace, focusEnv: env });
+      const publishCalls = () => fakeSentropic.calls.filter((call) => call.name === "artifacts_publish");
+      const publishedIndex = () => publishCalls().at(-1).args.files.find((file) => file.path === "index.html");
+      try {
+        // T4: the actual publish orchestration selects pages, so the release carries its entry point.
+        const subPublish = await server.callTool("h2a_focus_submit_build", {
+          input,
+          publish: { workspaceRef: "ws-bound-1" }
+        });
+        assert.equal(subPublish.ok, true, JSON.stringify(subPublish));
+        const donePublish = await server.callTool("h2a_focus_build_result", { jobId: subPublish.jobId, waitMs: 20_000 });
+        assert.equal(donePublish.ok, true, JSON.stringify(donePublish));
+        const indexFile = publishedIndex();
+        assert.ok(indexFile, "the release carries the Pages entry point");
+        assert.equal(indexFile.mimeType, "text/html");
+        assert.doesNotMatch(indexFile.text, /Content-Security-Policy/i, "the Pages document ships no document-level policy");
+        assert.match(indexFile.text, /^<!doctype html>/, "the Pages document is the full document the host serves");
+        assert.match(indexFile.text, /data-focus-document/, "the Pages document carries the build provenance");
+
+        // T5: a non-publishing orchestration stays standalone, so the local file keeps the offline CSP.
+        const localOutput = join(workspace, "local-standalone.html");
+        const subLocal = await server.callTool("h2a_focus_submit_build", { input, output: localOutput });
+        assert.equal(subLocal.ok, true, JSON.stringify(subLocal));
+        const doneLocal = await server.callTool("h2a_focus_build_result", { jobId: subLocal.jobId, waitMs: 20_000 });
+        assert.equal(doneLocal.ok, true, JSON.stringify(doneLocal));
+        const localHtml = readFileSync(localOutput, "utf8");
+        assert.ok(localHtml.includes(offlineCsp), "an ordinary local build keeps the exact offline CSP meta");
+        assert.equal(publishCalls().length, 1, "a local build publishes nothing");
+
+        // T7: a combined build emits distinct artifacts, each protected for its own host.
+        const dualOutput = join(workspace, "dual-publication.html");
+        const subDual = await server.callTool("h2a_focus_submit_build", {
+          input,
+          output: dualOutput,
+          publish: { workspaceRef: "ws-bound-1" }
+        });
+        assert.equal(subDual.ok, true, JSON.stringify(subDual));
+        const doneDual = await server.callTool("h2a_focus_build_result", { jobId: subDual.jobId, waitMs: 20_000 });
+        assert.equal(doneDual.ok, true, JSON.stringify(doneDual));
+        const dualHtml = readFileSync(dualOutput, "utf8");
+        const dualIndex = publishedIndex();
+        assert.ok(dualIndex, "the combined build still publishes its entry point");
+        assert.ok(dualHtml.includes(offlineCsp), "the local dossier keeps the offline CSP meta");
+        assert.doesNotMatch(dualIndex.text, /Content-Security-Policy/i, "the published page ships no document-level policy");
+        assert.equal(
+          parseEnvelopePayload(dualIndex.text).build.documentDigest,
+          parseEnvelopePayload(dualHtml).build.documentDigest,
+          "both artifacts carry the same validated dossier"
+        );
+
+        // T8: a refused publication exposes no CSP-free artifact as the local dossier.
+        fakeSentropic.setPublishFailure(true);
+        const refusedOutput = join(workspace, "publication-refused.html");
+        const subRefused = await server.callTool("h2a_focus_submit_build", {
+          input,
+          output: refusedOutput,
+          publish: { workspaceRef: "ws-bound-1" }
+        });
+        assert.equal(subRefused.ok, true, JSON.stringify(subRefused));
+        const doneRefused = await server.callTool("h2a_focus_build_result", { jobId: subRefused.jobId, waitMs: 20_000 });
+        assert.equal(doneRefused.ok, false, "a refused release fails the job");
+        assert.equal(doneRefused.state, "failed");
+        assert.match(doneRefused.error ?? "", /artifacts_publish failed/);
+        const refusedHtml = readFileSync(refusedOutput, "utf8");
+        assert.ok(refusedHtml.includes(offlineCsp), "publication failure never leaves an unprotected local dossier");
+        assert.equal(existsSync(join(workspace, "index.html")), false, "no CSP-free document is staged as a local dossier");
+      } finally {
+        await server.focusBuildManager.close();
+      }
+    } finally {
+      await fakeSentropic.close();
+    }
+  });
+});
+
+// Issue #795, T6: an unsupported publication destination fails closed. The Pages host owns the
+// effective policy through its HTTP response header, so a release document that still carries a
+// document-level policy of its own is refused instead of shipped, before any network call.
+test("publication target: a release document that still carries a document-level CSP is refused", async () => {
+  const { publishFocusRelease } = await import("../../h2a-runtime/dist/sentropic/focus-publish.js");
+  const release = {
+    workspaceRoot: process.cwd(),
+    bindingName: "focus:dec-publication-refused",
+    documentJson: "{}",
+    manifestJson: "{}",
+    idempotencyKey: "focus:publication-refused"
+  };
+  await assert.rejects(
+    publishFocusRelease({
+      ...release,
+      publicationHtml:
+        '<!doctype html><html lang="fr"><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"></head><body></body></html>'
+    }),
+    /Pages publication document carries a document-level CSP/
+  );
+  await assert.rejects(publishFocusRelease({ ...release, publicationHtml: "   " }), /Pages publication document is empty/);
 });
