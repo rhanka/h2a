@@ -30,9 +30,7 @@ const stamp = (file: string, offset: number, bytes: Buffer): ProofSource => {
   return { file, dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs,
     offset, length: bytes.length, sha256: digestBytes(bytes) };
 };
-function rows(file: string): Array<{ row: Record<string, unknown>; offset: number; bytes: Buffer }> {
-  if (!existsSync(file)) return [];
-  const bytes = readFileSync(file);
+function parseRows(bytes: Buffer): Array<{ row: Record<string, unknown>; offset: number; bytes: Buffer }> {
   if (bytes.length && bytes.at(-1) !== 10) throw new BindingCommitIntegrityError('unterminated registry source');
   const out = []; let offset = 0;
   for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, offset)) {
@@ -48,6 +46,28 @@ function rows(file: string): Array<{ row: Record<string, unknown>; offset: numbe
   return out;
 }
 
+function rows(file: string, registryLock: string): ReturnType<typeof parseRows> {
+  const before = statSync(file, { throwIfNoEntry: false });
+  if (!before) return [];
+  const bytes = readFileSync(file);
+  try {
+    return parseRows(bytes);
+  } catch (error) {
+    if (!(error instanceof BindingCommitIntegrityError)) throw error;
+    // A read can capture the registry midway through a locked append. Check
+    // the snapshot's metadata after the writer releases the lock, without
+    // scanning the registry while holding it.
+    return withLockSync(registryLock, () => {
+      const current = statSync(file, { throwIfNoEntry: false });
+      if (!current || current.dev !== before.dev || current.ino !== before.ino ||
+          current.size !== before.size || current.mtimeMs !== before.mtimeMs || current.ctimeMs !== before.ctimeMs) {
+        throw new BindingFenceStaleError();
+      }
+      throw error;
+    }, { timeoutMs: 250 });
+  }
+}
+
 export function preparePossession(root: string, instance: string): PossessionReceipt | undefined {
   const keyName = instance.replace(/[:/]/g, '-');
   const privateFile = join(root, 'keys', `${keyName}.key.pem`);
@@ -55,16 +75,11 @@ export function preparePossession(root: string, instance: string): PossessionRec
   if (!existsSync(privateFile) || !existsSync(publicFile)) return undefined;
   const instancesFile = join(root, 'registry', 'instances.jsonl');
   const keysFile = join(root, 'registry', 'keys.jsonl');
+  const registryLock = join(root, 'registry', '.lock');
   for (let attempt = 0; attempt < 3; attempt++) {
-    let registration, events;
     const privateBytes = readFileSync(privateFile); const publicBytes = readFileSync(publicFile);
-    try {
-      registration = rows(instancesFile).find(({ row }) => row.id === instance);
-      events = rows(keysFile);
-    } catch (error) {
-      if (attempt < 2 && error instanceof BindingCommitIntegrityError) continue;
-      throw error;
-    }
+    const registration = rows(instancesFile, registryLock).find(({ row }) => row.id === instance);
+    const events = rows(keysFile, registryLock);
     if (!registration || !Array.isArray(registration.row.publicKeys)) return undefined;
     const active = new Set(registration.row.publicKeys as string[]);
     for (const { row } of events) if (row.instance === instance && row.type === 'added') active.add(row.publicKey as string);
@@ -89,7 +104,7 @@ export function preparePossession(root: string, instance: string): PossessionRec
     if (!existsSync(keysFile)) sources.push({ file: keysFile, dev: 0, ino: 0, size: 0, mtimeMs: 0, ctimeMs: 0, offset: 0, length: 0, sha256: digestBytes('') });
     const receipt = { instance, sources: sources.map(s => ({ ...s, file: s.file.slice(root.length + 1) })), publicKeySha256: digestBytes(publicBytes) };
     // Hold registry/.lock only for the O(1) stamp verification, never for the full registry scan or fsyncs.
-    const matched = withLockSync(join(root, 'registry', '.lock'), () => receiptMatches(root, receipt), { timeoutMs: 250 });
+    const matched = withLockSync(registryLock, () => receiptMatches(root, receipt), { timeoutMs: 250 });
     if (matched) { verifiedReceipts.add(receipt); return receipt; }
   }
   throw new BindingFenceStaleError();
