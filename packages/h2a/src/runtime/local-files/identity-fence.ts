@@ -2124,7 +2124,8 @@ async function withIdentityFenceInternal<T>(
   try {
     repairForLease(ctx, lease);
     fenceTimedOut(ctx);
-    return await fn(lease);
+    let mutationOpen = false; let durableCommit = false; const monitoredLease: IdentityFenceLease = { ...lease, beginMutation: () => { lease.beginMutation(); mutationOpen = true; }, endMutation: () => { lease.endMutation(); if (mutationOpen) { mutationOpen = false; durableCommit = true; } } }; // durableCommit only when fn closes a mutation it opened (commitBinding closes after its durable append)
+    const result = await fn(monitoredLease); if (!durableCommit) fenceTimedOut(ctx); return result;
   } finally {
     lease.release();
     notifyObserver(ctx.observe, {

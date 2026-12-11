@@ -527,10 +527,11 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   let registryHeld = false;
 
   function readRegistryRows<T>(file: string): T[] {
-    try { return readJsonl<T>(file); } catch (error) {
-      if (registryHeld || !(error instanceof SyntaxError) || !/Unterminated string|Unexpected end of JSON input/.test(error.message)) throw error;
-      try { return lock(registryLock, () => readJsonl<T>(file), { ...lockOpts, timeoutMs: 0, reclaimStale: false }); }
-      catch (locked) { if (locked instanceof LockTimeoutError) throw new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); throw locked; }
+    const interrupted = (): RegistryReadInterruptedError => new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); const parseSnapshot = (fenced: boolean): T[] => { if (!existsSync(file)) return []; const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0); return lines.map((line, index) => { try { return JSON.parse(line) as T; } catch (error) { if (!fenced && !registryHeld && index === lines.length - 1) throw interrupted(); throw error; } }); }; // any syntax error on the last line only: fenced reparse below keeps it permanent if it subsists
+    try { return parseSnapshot(false); } catch (error) {
+      if (!(error instanceof RegistryReadInterruptedError)) throw error;
+      try { return lock(registryLock, () => parseSnapshot(true), { ...lockOpts, timeoutMs: 0, reclaimStale: false }); }
+      catch (locked) { if (locked instanceof LockTimeoutError) throw interrupted(); throw locked; }
     }
   }
   const negotiationLock = (id: string): string => join(negotiationDir(paths, id), ".lock");
