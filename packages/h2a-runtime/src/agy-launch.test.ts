@@ -159,7 +159,7 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
         if (command !== "tmux") throw new Error(`unexpected process: ${command}`);
         if (argv[0] === "display") return { status: 0, stdout: `${process.pid}\n` };
         if (argv[0] === "new-window") {
-          expect(argv.at(-1)).toContain("fixture-sidecar");
+          expect(argv.at(-2)).toBe("fixture-sidecar");
           const readyFile = argv.find(arg => arg.startsWith("H2A_MCP_READY_FILE="))!.split("=")[1]!;
           const nonce = argv.find(arg => arg.startsWith("H2A_MCP_READY_NONCE="))!.split("=")[1]!;
           // This configured fake sidecar opens presence via the fixture central.

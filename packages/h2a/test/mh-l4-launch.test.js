@@ -90,6 +90,22 @@ test('should reconcile token-bound existing launch.json without a second spawn o
  }finally{fs.rmSync(f.directory,{recursive:true,force:true});}
 });
 
+test('should retain an unconfirmed PID rollback when the guard receipt claims stopped', async t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
+  const request = { name: 'worker', workspace: f.directory, prompt: 'fixture brief' };
+  const failure = { kind: 'h2a.run.failure', version: 1, launchId: request.name, state: 'unknown',
+    code: 'launch-pid-unverified', stopped: false, retrySafe: false, prompt: { delivered: false } };
+  const result = await f.journal.launchAsync(request, async ({ launchAuthority }) => {
+    const directory = join(request.workspace, '.h2a', 'runs', request.name);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(join(directory, 'launch.json'), JSON.stringify({ state: 'stopped', token: launchAuthority.token }));
+    return failure;
+  });
+  assert.deepEqual(result, failure);
+  assert.deepEqual(f.journal.reconcile(request), failure);
+});
+
 test('should release child and brief admissions after terminal launches without a delivery receipt', async t => {
   const f = fixture();
   t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
