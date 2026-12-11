@@ -69,6 +69,19 @@ test("should preserve a pane sidecar failure and the rollback outcome after spaw
   }
 });
 
+test("should preserve the distinction between an agent exit and a failed started receipt", () => {
+  for (const failure of [
+    { state: "exited", prompt: { delivered: false }, exit: { captured: false, output: "" } },
+    { state: "stopped", code: "launch-receipt-failed", prompt: { delivered: true } },
+  ]) {
+    const payload = { kind: "h2a.run.failure", version: 1, launchId: request.name,
+      stopped: true, error: "fixture failure", retrySafe: false, ...failure };
+    assert.deepEqual(executeH2aRunWithSpawn(request, () => ({ status: 1, stdout: JSON.stringify(payload) })), payload);
+    assert.throws(() => executeH2aRunWithSpawn(request, () => ({ status: 1,
+      stdout: JSON.stringify({ ...payload, launchId: "different-launch" }) })), /h2a run failed/);
+  }
+});
+
 test("should preserve certified fleet admission refusals and reject any post-create certificate", () => {
   for (const diagnostic of [
     { code: "native-name-collision", id: "h2a-worker.h2a", socketPath: "/private/native-terminal.sock" },
