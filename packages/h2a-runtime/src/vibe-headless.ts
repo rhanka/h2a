@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
@@ -151,11 +151,10 @@ export function scrubSecret(text: string, secret: string | undefined): string {
   return secret ? text.split(secret).join("[REDACTED]") : text;
 }
 
-/** A NUL byte makes spawn throw with the rejected value in its message, so the
- * key is refused here, by name only, before any spawn happens. */
+/** Refuse malformed credentials by name only, before spawn can echo a NUL-containing value. */
 function validApiKey(value: string): string {
   const key = value.trim();
-  if (!key || key.includes("\0")) throw new Error(`${VIBE_KEY_VAR} is invalid`);
+  if (!key || /[\0\r\n]/.test(key)) throw new Error(`${VIBE_KEY_VAR} is malformed`);
   return key;
 }
 
@@ -173,24 +172,25 @@ export function resolveVibeApiKey(launchEnv: Readonly<NodeJS.ProcessEnv>, config
   if (present) return validApiKey(present);
   const path = envFile ?? configEnv[VIBE_ENV_FILE_ENV];
   if (!path || !path.trim()) {
-    throw new Error(`${VIBE_KEY_VAR} is empty and no workstation .env is configured (set ${VIBE_ENV_FILE_ENV})`);
+    throw new Error(`${VIBE_KEY_VAR} is missing and no workstation .env is configured (set ${VIBE_ENV_FILE_ENV})`);
   }
   let text: string;
   try { text = readFileSync(path, "utf8"); }
-  catch { throw new Error(`${VIBE_KEY_VAR} is empty and the configured workstation .env cannot be read`); }
+  catch { throw new Error(`${VIBE_KEY_VAR} is unreadable from the configured workstation .env`); }
   const value = parseEnv(text)[VIBE_KEY_VAR];
   if (!value || !value.trim()) {
-    throw new Error(`${VIBE_KEY_VAR} is empty and the configured workstation .env does not define it`);
+    throw new Error(`${VIBE_KEY_VAR} is missing from the configured workstation .env`);
   }
   return validApiKey(value);
 }
 
 /** The launcher hands the key to the supervisor through this private file, never its environment or argv. */
 function readKeyFile(path: string): string | undefined {
-  let text: string;
-  try { text = readFileSync(path, "utf8"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw new Error(`${VIBE_KEY_VAR} is invalid`); }
-  return text || undefined;
+  try { return readFileSync(path, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`${VIBE_KEY_VAR} is unreadable from the private handoff file`);
+  }
 }
 
 /**
@@ -221,9 +221,10 @@ function scrubbedWriter(fd: number, secret: string | undefined) {
 }
 
 function executableOnPath(name: string, pathValue: string | undefined): string | undefined {
-  for (const dir of (pathValue ?? "").split(":").filter(Boolean)) {
-    const candidate = join(dir, name);
-    try { if (lstatSync(candidate).isFile()) { accessSync(candidate, constants.X_OK); return candidate; } } catch { /* Keep looking. */ }
+  for (const dir of (pathValue ?? "/usr/bin:/bin").split(delimiter)) {
+    const candidate = resolve(dir, name);
+    // Vibe installed by uv is commonly a symlink. Keep its invocation path.
+    try { if (statSync(candidate).isFile()) { accessSync(candidate, constants.X_OK); return candidate; } } catch { /* Keep looking. */ }
   }
   return undefined;
 }
@@ -486,13 +487,14 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   let stderrFd: number | undefined;
   let active: string | undefined;
   try {
-    // Capture the key, then scrub it from this process environment before any
-    // auxiliary command (git, the lane journal) can inherit it.
+    // Scrub the key from this environment before any auxiliary command can inherit it.
     const fromEnvironment = Object.keys(process.env).filter(key => key.toUpperCase() === VIBE_KEY_VAR)
       .map(key => { const value = process.env[key]; delete process.env[key]; return value; }).find(value => value !== undefined);
-    apiKey = validApiKey(readKeyFile(keyFile) ?? fromEnvironment ?? "");
     const proven = proveReservation(directory, serialized);
     active = proven.active;
+    const key = readKeyFile(keyFile) ?? fromEnvironment;
+    if (key === undefined) throw new Error(`${VIBE_KEY_VAR} is missing from the private handoff file`);
+    apiKey = validApiKey(key);
     recordLane({ id: basename(directory), cwd: proven.lane, scope: proven.main });
     const temp = join(proven.lane, ".tmp");
     if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp) ||
@@ -506,16 +508,14 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     const wrapped = vibeGateCommand(gate, "vibe", args);
     let childEnv: NodeJS.ProcessEnv = { ...process.env, [VIBE_KEY_VAR]: apiKey };
     if (gate !== undefined) {
-      childEnv = process.env;
       const realVibe = executableOnPath("vibe", process.env.PATH);
-      if (realVibe !== undefined) {
-        shimDir = join(directory, "vibe-shim");
-        mkdirSync(shimDir, { mode: 0o700 });
-        writeFileSync(join(shimDir, "vibe"),
-          `#!/bin/sh\n${VIBE_KEY_VAR}="$(cat ${shellQuote(keyFile)})"\nexport ${VIBE_KEY_VAR}\nexec ${shellQuote(realVibe)} "$@"\n`,
-          { mode: 0o700 });
-        childEnv = { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` };
-      }
+      if (realVibe === undefined) throw new Error("Vibe executable was not found on PATH for the fleet gate");
+      shimDir = join(directory, "vibe-shim");
+      mkdirSync(shimDir, { mode: 0o700 });
+      writeFileSync(join(shimDir, "vibe"),
+        `#!/bin/sh\n${VIBE_KEY_VAR}="$(/bin/cat ${shellQuote(keyFile)} 2>/dev/null)" || { printf '%s\\n' '${VIBE_KEY_VAR} private handoff file cannot be read' >&2; exit 1; }\nexport ${VIBE_KEY_VAR}\nexec ${shellQuote(realVibe)} "$@"\n`,
+        { mode: 0o700 });
+      childEnv = { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? "/usr/bin:/bin"}` };
     }
     // The supervisor is the only writer of this run's private files, and the
     // only reader of the child's streams: both are expurged before writing.
@@ -523,8 +523,8 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     stderrFd = openSync(stderr, "wx", 0o600);
     const outWriter = scrubbedWriter(stdoutFd, apiKey);
     const errWriter = scrubbedWriter(stderrFd, apiKey);
-    const child = spawn(wrapped.command, [...wrapped.args], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
     if (gate === undefined) rmSync(keyFile, { force: true });
+    const child = spawn(wrapped.command, [...wrapped.args], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
     child.stdout!.on("data", (chunk: Buffer) => outWriter.write(chunk));
     child.stderr!.on("data", (chunk: Buffer) => errWriter.write(chunk));
     const killGroup = (sig: NodeJS.Signals) => {
@@ -593,7 +593,8 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     if (stdoutFd !== undefined) closeSync(stdoutFd);
     if (stderrFd !== undefined) closeSync(stderrFd);
     rmSync(join(directory, "prompt"), { force: true });
-    rmSync(keyFile, { force: true });
+    try { rmSync(keyFile, { force: true }); }
+    catch { error ??= `${VIBE_KEY_VAR} private handoff file could not be removed`; state = "failed"; }
     if (shimDir !== undefined) rmSync(shimDir, { recursive: true, force: true });
   }
   const final = join(directory, "result.json");
