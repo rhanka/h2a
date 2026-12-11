@@ -1297,3 +1297,50 @@ test('every question keeps a note field of its own whatever option set the rende
     assert.match(html, /Note pour /, 'a question whose option set is not presented still renders its note field')
   }
 })
+
+// Issue #795: the Pages publication destination owns the effective policy through its HTTP
+// response header, and browser policies combine by intersection, so a published page must not
+// ship a second, document-level policy. The target is resolved before rendering: no build ever
+// strips a page that already carried the CSP. Every standalone/offline dossier keeps the exact
+// meta the shipped renderer declares.
+const documentCspMeta = (html) => html.match(/<meta http-equiv="Content-Security-Policy" content="[^"]*">/)?.[0]
+const documentPayload = (html) => JSON.parse(html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
+
+test('publication target: default and standalone keep the exact offline CSP, the Pages document carries none', async () => {
+  const { buildFocusDossier, buildFocusReleaseBundle, resolveFocusPublicationTarget } = await import('../dist/focus-build.js')
+  const doc = fixture()
+  const kitCsp = documentCspMeta(readFileSync(join(kit, 'renderer.html'), 'utf8'))
+  assert.ok(kitCsp, 'the shipped renderer declares the offline CSP meta')
+
+  // T1: the default build keeps the exact existing CSP, once.
+  const byDefault = buildFocusDossier(doc)
+  assert.equal(documentCspMeta(byDefault), kitCsp, 'the default build keeps the exact offline CSP meta')
+  assert.equal(byDefault.match(/Content-Security-Policy/g)?.length, 1, 'one document-level policy, not two')
+
+  // T2: an explicit standalone build keeps it, unchanged.
+  const standalone = buildFocusDossier(doc, { publication: 'standalone' })
+  assert.equal(documentCspMeta(standalone), kitCsp, 'an explicit standalone build keeps the exact offline CSP meta')
+  assert.equal(standalone, byDefault, 'standalone is the default target, rendered identically')
+
+  // T3: the Pages publication document contains no CSP meta, and stays the same validated dossier.
+  const published = buildFocusReleaseBundle(doc, { includeHtml: true, publication: 'pages' })
+  assert.equal(documentCspMeta(published.html), kitCsp, 'the local dossier emitted beside a publication keeps its CSP')
+  const pages = published.publicationHtml
+  assert.equal(typeof pages, 'string', 'the pages target emits its publication document')
+  assert.doesNotMatch(pages, /Content-Security-Policy/i, 'the Pages document carries no document-level policy')
+  assert.match(pages, /^<!doctype html><html lang="fr"><head><meta charset="utf-8">/, 'the Pages document is the kit head without the CSP meta')
+  const pagesPayload = documentPayload(pages), localPayload = documentPayload(published.html)
+  assert.equal(pagesPayload.build.documentDigest, localPayload.build.documentDigest, 'both artifacts carry one validated dossier')
+  assert.equal(pagesPayload.build.rendererSha256, localPayload.build.rendererSha256, 'both artifacts are drawn by the same kit renderer')
+  assert.equal(pagesPayload.target, 'document')
+  assert.ok(pages.includes(`<title>${pagesPayload.document.title}</title>`), 'the Pages document fills the title like any build')
+  assert.ok(pages.length === published.html.length - kitCsp.length, 'only the CSP meta differs between the two artifacts')
+
+  // T6: an unknown target is refused before any rendering, and the domain is closed.
+  assert.throws(() => buildFocusDossier(doc, { publication: 'marketing' }), /Unknown Focus publication target/)
+  assert.throws(() => buildFocusReleaseBundle(doc, { includeHtml: true, publication: 'Pages' }), /Unknown Focus publication target/)
+
+  // R3: only the validated publication path selects the pages target.
+  assert.equal(resolveFocusPublicationTarget({ publish: true }), 'pages')
+  assert.equal(resolveFocusPublicationTarget({ publish: false }), 'standalone')
+})
