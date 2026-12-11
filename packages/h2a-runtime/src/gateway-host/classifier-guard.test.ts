@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
   MuseAdapter,
 } from "@sentropic/cluster-mesh/llm-mesh";
 
+import { sentropicDir, writePrivateMetadata } from "./config-file.js";
 import { createLocalGatewayApp, startServer } from "./host.js";
 import { resetSessions } from "./sessions.js";
 import { resetSessionLedger } from "./ledger.js";
@@ -119,9 +120,20 @@ function claudeBody(extra: Record<string, unknown> = {}): Record<string, unknown
   };
 }
 
+const PROFILE_MINT_SECRET = "test-profile-mint-secret";
+function ensureProfileMintSecret(): string {
+  const path = join(sentropicDir(), "llm-mesh-gateway-profile-mint.json");
+  try {
+    const current = (JSON.parse(readFileSync(path, "utf8")) as { secret?: unknown }).secret;
+    if (current === PROFILE_MINT_SECRET) return PROFILE_MINT_SECRET;
+  } catch { /* absent: write below */ }
+  writePrivateMetadata(path, { secret: PROFILE_MINT_SECRET });
+  return PROFILE_MINT_SECRET;
+}
+
 async function mint(app: Awaited<ReturnType<typeof createLocalGatewayApp>>, profile?: string): Promise<string> {
   const res = await app.request("/v1/session", {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json", ...(profile ? { "x-h2a-profile-mint-secret": ensureProfileMintSecret() } : {}) },
     body: JSON.stringify({
       sessionId: profile ? `d2-${profile}` : "plain-session",
       clientSessionId: "claude-session",
@@ -324,6 +336,36 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     expect(attempts).toEqual([]);
   });
 
+  it("B4 initial: a client-declared profile without the server-issued mint secret is refused and establishes no D2 bearer", async () => {
+    const seen: Seen[] = [];
+    const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen), ownerScopeRef: "cli:test-owner" });
+    for (const headers of [
+      { "content-type": "application/json" },
+      { "content-type": "application/json", "x-h2a-profile-mint-secret": "wrong-secret" },
+    ]) {
+      const refused = await app.request("/v1/session", {
+        method: "POST", headers,
+        body: JSON.stringify({ sessionId: "b4-initial", clientSessionId: "claude-session", profile: "claude" }),
+      });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: expect.stringMatching(/profile/) });
+    }
+    // Nothing was minted or established by the refused claims: the same
+    // sessionId mints a plain (non-D2) bearer, whose marked request keeps
+    // the previous non-D2 routing instead of the D2 retirement refusal.
+    const plain = await app.request("/v1/session", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "b4-initial", clientSessionId: "claude-session" }),
+    });
+    expect(plain.status).toBe(201);
+    const token = ((await plain.json()) as { gatewayToken: string }).gatewayToken;
+    const marked = await post(app, token, claudeBody({
+      metadata: { user_id: JSON.stringify({ fallback_check: 1 }) },
+    }));
+    expect(marked.status).toBe(200);
+    expect(seen).toEqual([{ modelId: "muse-ember-1.1", effort: "max" }]);
+  });
+
   it("T7: refusal triggers no retry, base-slot selection or provider fallback", async () => {
     const seen: Seen[] = [];
     const attempts: string[] = [];
@@ -398,7 +440,7 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     try {
       const base = `http://127.0.0.1:${port}`;
       const mintRes = await fetch(`${base}/v1/session`, {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { "content-type": "application/json", "x-h2a-profile-mint-secret": ensureProfileMintSecret() },
         body: JSON.stringify({ sessionId: "t10-real-wire", clientSessionId: "claude-session", profile: "claude" }),
       });
       expect(mintRes.status).toBe(201);
