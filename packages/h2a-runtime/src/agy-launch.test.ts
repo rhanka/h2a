@@ -82,7 +82,10 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
 
   beforeEach(() => {
     const session = { name: "h2a-muse-fixture", slug: "muse-fixture", agentPane: "%1" };
-    fake.start.mockReturnValue(session);
+    fake.start.mockImplementation((_profile, _command, _cwd, _args, _label, options) => {
+      if (host === "native") options.beforeCreate({ name: session.name, socketPath: join(dir, "fixture.sock") });
+      return session;
+    });
     fake.headless.mockReturnValue(session);
     fake.central.mockResolvedValue({ status: "degraded", reason: "fixture central timed out" });
     fake.delivery.mockReturnValue({ state: "working", waitedMs: 1, cpuDeltaMs: 50 });
@@ -108,6 +111,16 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
     expect(fake.headless).toHaveBeenCalledTimes(1);
     expect(fake.sidecar).not.toHaveBeenCalled();
     expect(fake.stop).not.toHaveBeenCalled();
+  });
+
+  it("reports rollback when the started receipt cannot be published after brief delivery", async () => {
+    fake.sidecar.mockReturnValue(true);
+    fake.complete.mockImplementation(() => { throw new Error("fixture receipt write failed"); });
+    const result = await launchMuse();
+    expect(result).toMatchObject({ state: "stopped", code: "launch-receipt-failed", stopped: true,
+      retrySafe: false, prompt: { delivered: true } });
+    expect(result.error).toContain("fixture receipt write failed");
+    expect(fake.stop).toHaveBeenCalledTimes(1);
   });
 });
 
