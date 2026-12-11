@@ -5703,9 +5703,9 @@ describe("unmanaged agent transcript", () => {
       const pid = child.pid!;
       const startTimeTicks = readProcessStartTime(pid);
       expect(startTimeTicks).toBeDefined();
-      processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
+      processes.push({ pid, ppid: process.pid, state: "S", argv: [process.execPath, program], startTimeTicks });
       const peerPid = pid + 1;
-      processes.push({ pid: peerPid, ppid: process.pid, argv: ["muse"] });
+      processes.push({ pid: peerPid, ppid: process.pid, state: "S", argv: ["muse"] });
       const laneId = `unmanaged:${pid}`;
       const rowLabel = `orchard · ${paneLaneIdentifiers([laneId, `unmanaged:${peerPid}`]).get(laneId)}`;
       const store = join(h.home, ".codex", "archived_sessions");
@@ -5754,8 +5754,8 @@ describe("unmanaged agent transcript", () => {
       const pid = child.pid!;
       const startTimeTicks = readProcessStartTime(pid);
       expect(startTimeTicks).toBeDefined();
-      processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
-      processes.push({ pid: 66002, ppid: process.pid, argv: ["muse"], startTimeTicks: 1 });
+      processes.push({ pid, ppid: process.pid, state: "S", argv: [process.execPath, program], startTimeTicks });
+      processes.push({ pid: 66002, ppid: process.pid, state: "S", argv: ["muse"], startTimeTicks: 1 });
       const ids = paneLaneIdentifiers([`unmanaged:${pid}`, "unmanaged:66002"]);
       const codexLabel = `orchard · ${ids.get(`unmanaged:${pid}`)}`;
       const museLabel = `orchard · ${ids.get("unmanaged:66002")}`;
