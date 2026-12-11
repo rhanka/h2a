@@ -263,6 +263,12 @@ export type RightPanelSession = Readonly<{
   id: string;
   convId?: string | undefined;
   label: string;
+  /**
+   * The raw-hash name this row FELL BACK to when nothing named the lane. The pane
+   * draws the identifier it allocated for the lane instead: that hash names
+   * whichever lane hashed into it first, so it outlives the lane that owned it.
+   */
+  laneFallback?: string | undefined;
   mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
@@ -1992,6 +1998,14 @@ type RepoBranch = Readonly<{
   agents: readonly UnifiedAgentNode[];
 }>;
 
+/**
+ * True when the lane is still named by the raw-hash fallback the snapshot recorded.
+ * A name someone did choose (a pin label) never matches, so it is never replaced.
+ */
+function fallbackLabel(agent: UnifiedAgentNode): boolean {
+  return agent.session?.laneFallback !== undefined && agent.label === agent.session.laneFallback;
+}
+
 function conductorHasChildren(agent: UnifiedAgentNode, repo: RepoBranch): boolean {
   return repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
 }
@@ -3694,6 +3708,14 @@ export class RightPanelController {
           e.kind === "agent" && e.groupKey === groupKey && e.agent.agentKey === targetAgentKey,
       );
       const ag = agEntry?.agent;
+      // The scope names the lane exactly as its row does: a fallback lane is shown
+      // under the identifier allocated for it, never under the hash it fell back to.
+      const laneId = ag !== undefined && fallbackLabel(ag)
+        ? paneLaneIdentifiers(
+            entries.flatMap((e) => e.kind === "agent" ? [e.agent.sessionId ?? e.nodeKey] : []),
+            this.#laneIdentifiers,
+          ).get(ag.sessionId ?? targetAgentKey)
+        : undefined;
       const actorIds = new Set<string>([targetAgentKey]);
       if (ag?.sessionId) actorIds.add(ag.sessionId);
       if (ag?.convId) actorIds.add(ag.convId);
@@ -3706,7 +3728,7 @@ export class RightPanelController {
       return {
         info: {
           kind: "agent",
-          label: ag?.label ?? targetAgentKey,
+          label: laneId ?? ag?.label ?? targetAgentKey,
           groupKey,
           wsIndex: selected.wsIndex,
           ...(ag?.workspace !== undefined ? { workspace: ag.workspace } : {}),
@@ -4263,7 +4285,15 @@ export class RightPanelController {
     const agents = entries.filter((entry) => entry.kind === "agent");
     const identifiers = paneLaneIdentifiers(agents.map((entry) => entry.agent.sessionId ?? entry.nodeKey), this.#laneIdentifiers);
     const reserved = new Set(identifiers.values());
-    const titleOf = ({ agent, repo }: (typeof agents)[number]) => repo && agent.label !== repo.name ? `${repo.name} · ${agent.label}` : agent.label;
+    // A lane the snapshot could only name by the raw-hash fallback is drawn under the
+    // identifier allocated for it: that hash names whichever lane hashed into it first,
+    // so it would go on naming THIS lane by the identity of one that has since gone.
+    const titleOf = ({ agent, repo, nodeKey }: (typeof agents)[number]) => {
+      const name = fallbackLabel(agent)
+        ? identifiers.get(agent.sessionId ?? nodeKey) ?? agent.label
+        : agent.label;
+      return repo && name !== repo.name ? `${repo.name} · ${name}` : name;
+    };
     const labelCounts = new Map<string, number>();
     for (const title of agents.map(titleOf)) labelCounts.set(title, (labelCounts.get(title) ?? 0) + 1);
     const rows: RenderedListRow[] = [];
@@ -4402,6 +4432,8 @@ export class RightPanelController {
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
         const title = titleOf(entry);
         const id = identifiers.get(ag.sessionId ?? entry.nodeKey)!;
+        // The fallback lane is already drawn under its identifier: naming it twice adds nothing.
+        const fallbackNamed = fallbackLabel(ag);
         // An identifier can appear alone or at the end of a disambiguated title.
         const literalId = /(?:^| · )([a-z0-9]{6})$/u.exec(title)?.[1];
         const duplicateTitle = (labelCounts.get(title) ?? 0) > 1 ||
@@ -4414,7 +4446,8 @@ export class RightPanelController {
           reserveFold: repo !== undefined || !compactStop,
           cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
           title,
-          titleIdentifier: duplicateTitle || ag.pin || ag.session?.mission || ag.session?.unmanagedProcess ? id : undefined,
+          titleIdentifier: !fallbackNamed &&
+            (duplicateTitle || ag.pin || ag.session?.mission || ag.session?.unmanagedProcess) ? id : undefined,
           duplicateTitle,
           minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
