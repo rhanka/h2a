@@ -8,12 +8,12 @@ import { citationCallers } from './citation-callers.js';
 import { evidenceVolume, bibliography } from '../../../focus/src/render/evidence.ts';
 import { evidenceThumbnails } from '../../../focus/src/render/evidence-thumbs.ts';
 import { decodeEvidence } from '../../../focus/src/validation/evidence-bytes.ts';
-const props = defineProps({ dossier: { type: Object, required: true }, target: { type: String, default: 'document' } });
+const props = defineProps({ dossier: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' } });
 const active = ref(null), locator = ref(null), visit = ref(0), expanded = reactive(new Set());
 let opener, scroll;
 const volume = computed(() => evidenceVolume(props.dossier));
 const entries = computed(() => bibliography(props.dossier));
-const thumbs = computed(() => evidenceThumbnails(props.dossier));
+const thumbs = computed(() => props.mode === 'report' ? evidenceThumbnails(props.dossier) : new Map());
 function download(event, source) {
   event.preventDefault();
   const url = URL.createObjectURL(new Blob([decodeEvidence(source.data)], { type: 'application/octet-stream' }));

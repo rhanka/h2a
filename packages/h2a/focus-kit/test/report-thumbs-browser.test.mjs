@@ -20,11 +20,20 @@ const png = (w, h) => { // decodable 1-bit grayscale PNG
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
     chunk('IDAT', deflateSync(Buffer.alloc((Math.ceil(w / 8) + 1) * h))), chunk('IEND', Buffer.alloc(0))]);
 };
+const jpeg = (w, h) => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, h >> 8, h & 255, w >> 8, w & 255, 1, 1, 0x11, 0, 0xff, 0xd9]);
 function report() {
   const doc = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
   doc.sources.push({ ...source('ds', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu <b>gauche</b>' }, { ...source('sparx', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu Sparx' });
   doc.citations.push({ id: 'cds', sourceId: 'ds', label: 'Gauche', locator: { kind: 'image', caption: 'Gauche' } },
     { id: 'csp', sourceId: 'sparx', label: 'Sparx', locator: { kind: 'image', caption: 'Sparx' } });
+  for (let i = 0; i < 13; i++) {
+    const kinds = [['image/png', png(300 + i, 200)], ['image/jpeg', jpeg(300 + i, 200)]];
+    kinds.forEach(([type, bytes], k) => {
+      doc.sources.push({ ...source(`m${i}${k}`, bytes, type), width: 300 + i, height: 200, alt: `Multi ${i}-${k}` });
+      doc.citations.push({ id: `cm${i}${k}`, sourceId: `m${i}${k}`, label: `Multi ${i}-${k}`, locator: { kind: 'image', caption: 'm' } });
+    });
+    doc.evidenceGroups.push({ id: `multi${i}`, summary: 'Paire.', citationRefs: [`cm${i}0`, `cm${i}1`], sourceRefs: [`m${i}0`, `m${i}1`] });
+  }
   doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire gauche et droite.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
   return doc;
 }
@@ -49,7 +58,26 @@ test('report mode shows each pair of raster evidence side by side at 412 and 144
       const [a, b] = await images.evaluateAll(list => list.map(i => i.getBoundingClientRect().toJSON()));
       assert.ok(Math.abs(a.y - b.y) < 2 && a.right <= b.left + 1, `side by side at ${width}px`);
       assert.ok(a.width <= 360 && a.height <= 240 && a.width >= 100, `readable size ${a.width}x${a.height}`);
+      const multi = page.locator('.evidence-thumbs img[alt^="Multi"]');
+      assert.deepEqual(await multi.evaluateAll(list => list.map(i => i.alt)), Array.from({ length: 26 }, (_, n) => `Multi ${n >> 1}-${n & 1}`), '26 images in order');
+      assert.deepEqual(await page.locator('.evidence-thumbs figure:has(img[alt^="Multi"]) figcaption').allTextContents().then(l => l.every(c => /^\[\d+\] Multi \d+-[01]$/.test(c))), true, 'captions numbered');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `no horizontal overflow at ${width}px`);
+      assert.ok(await page.locator('.evidence-thumbs').evaluateAll(list => list.every(e => e.getBoundingClientRect().right <= window.innerWidth + 1)), 'confined');
       assert.deepEqual(errors, []);
     }
+  } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('decision mode shows no evidence thumbnails', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'focus-thumbs-'));
+  let browser;
+  try {
+    const output = join(root, 'decision.html');
+    writeFileSync(output, buildFocusDossier(report(), { renderer: 'vue', mode: 'decision' }));
+    browser = await chromium.launch({ headless: true });
+    const page = await (await browser.newContext({ offline: true })).newPage();
+    await page.goto(pathToFileURL(output).href);
+    await page.locator('[data-renderer="vue"]').waitFor();
+    assert.equal(await page.locator('.evidence-thumbs').count(), 0);
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
 });
