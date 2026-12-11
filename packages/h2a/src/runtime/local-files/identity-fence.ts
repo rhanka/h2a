@@ -638,6 +638,7 @@ function blockerFromRead(
 
 /** R7 common literal; absent values render as "unknown". */
 export function diagnosticMessage(d: IdentityLockDiagnostic): string {
+  if (d.blockerType === "unknown" && d.reasonCode === d.phase && d.retryAfterMs !== undefined) return `Identity timeout after ${d.elapsedMs} ms (budget ${d.budgetMs} ms, phase ${d.phase}); no blocker observed. Retry is safe after ${d.retryAfterMs} ms.`;
   const unknown = "unknown";
   let text =
     `Identity unavailable after ${d.elapsedMs} ms; budget ${d.budgetMs} ms. `
@@ -810,6 +811,8 @@ export interface IdentityFenceOptions {
 export interface IdentityFenceLease extends PrefixLockLease {
   beginMutation(): void;
   endMutation(): void;
+  /** Durable-commit proof for the async fence deadline; commitBinding calls it only after its durable append. */
+  markDurableCommit(): void;
   /** Publication actually used for this fence (o-excl is never recovered). */
   readonly publication: RecordPublication;
   /** True when acquisition recovered a provably dead previous holder. */
@@ -1009,7 +1012,7 @@ function makeIdentityLease(lockPath: string, token: string, publication: RecordP
   process.on('exit', exit);
   return { acquired: true, token, stillHeld, release, publication, recovered,
     ...(recoveryKind !== undefined ? { recoveryKind } : {}),
-    beginMutation: () => { if (!stillHeld()) throw new Error('identity fence lost'); dirty = true; }, endMutation: () => { dirty = false; } };
+    beginMutation: () => { if (!stillHeld()) throw new Error('identity fence lost'); dirty = true; }, endMutation: () => { dirty = false; }, markDurableCommit: () => { /* the async fence overrides this to record the proof; the sync fence applies its deadline unconditionally */ } };
 }
 
 /**
@@ -2123,9 +2126,8 @@ async function withIdentityFenceInternal<T>(
   try {
     repairForLease(ctx, lease);
     fenceTimedOut(ctx);
-    const result=await fn(lease);
-    fenceTimedOut(ctx);
-    return result;
+    let durableCommit = false; const monitoredLease: IdentityFenceLease = { ...lease, markDurableCommit: () => { durableCommit = true; } }; // durableCommit only when commitBinding marks it after its durable append; a bare begin/end pair never sets it
+    const result = await fn(monitoredLease); if (!durableCommit) fenceTimedOut(ctx); return result;
   } finally {
     lease.release();
     notifyObserver(ctx.observe, {
