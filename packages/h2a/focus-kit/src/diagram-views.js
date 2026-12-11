@@ -78,21 +78,24 @@ export function resolveDiagramScene(section) {
 const isGeneric1 = scene => Array.isArray(scene?.profileRefs) && scene.profileRefs.length === 1 && scene.profileRefs[0] === 'generic@1';
 
 /** The renderDossierDiagramSvg result shape, plus the DS views of the wide layout. */
-function layoutDiagram(section) {
+function layoutDiagram(section, includeCompanion = false) {
   const { dsScene, tint } = splitPresentation(section);
   const workflow = isProcess(dsScene);
   const options = workflow ? parseProcessFlowExtension(dsScene) : undefined;
   const wideScene = workflow && (options || dsScene.extensions.length === 0) && options?.direction === undefined
     ? withFlowOptions(dsScene, { ...options, direction: 'LR' }) : dsScene;
   const wide = prepareDossierDiagram(section.id, section.alt, wideScene,
-    workflow ? { targetWidth: WORKFLOW_COLUMN_WIDTH } : undefined);
+    workflow ? { targetWidth: WORKFLOW_COLUMN_WIDTH, workflowCards: true } : undefined);
   // generic@1 refuses extensions, so it never carries the ds-layout-hints stage columns that enable
   // the DS phone restack: its DS narrow layout is the wide layout at another zoom. Reuse the wide
   // drawing (scaled to the phone column by the page) instead of laying the scene out twice more.
   // A phone may restack a horizontal workflow to keep its labels readable.
   const narrowScene = options?.direction === 'LR' ? withFlowOptions(dsScene, { numbered: options.numbered }) : dsScene;
   const narrow = isGeneric1(dsScene) ? wide
-    : prepareDossierDiagram(section.id, section.alt, narrowScene, { targetWidth: FOCUS_NARROW_TARGET_WIDTH });
+    : prepareDossierDiagram(section.id, section.alt, narrowScene, { targetWidth: FOCUS_NARROW_TARGET_WIDTH, workflowCards: workflow });
+  // The standalone DS reader recomputes and verifies the companion's geometry
+  // with its pinned layout. The portable Focus page consumes the SVG above.
+  const companion = workflow && includeCompanion ? prepareDossierDiagram(section.id, section.alt, dsScene) : wide;
   const paint = (drawing, desktop = false) => {
     const styles = [
       ...(desktop && workflow ? [`min-inline-size:${svgViewBox(drawing.svg).width * 0.8}px`] : []),
@@ -109,7 +112,7 @@ function layoutDiagram(section) {
       narrow: { expanded: narrow.expanded, folded: narrow.folded },
       wide: { expanded: wide.expanded, folded: wide.folded },
     },
-    views: { expanded: wide.expanded.result.view, folded: wide.folded.result.view },
+    views: { expanded: companion.expanded.result.view, folded: companion.folded.result.view },
   };
 }
 
@@ -119,11 +122,11 @@ function layoutDiagram(section) {
  * section; nothing falls back to another engine. Returns the page drawing and
  * the views.json entry.
  */
-export function drawDiagram(section) {
+export function drawDiagram(section, includeCompanion = true) {
   checkProcessActorFlow(section.id, section.scene);
   let laid;
   try {
-    laid = layoutDiagram(section);
+    laid = layoutDiagram(section, includeCompanion);
   } catch (error) {
     throw explainDiagramError(section, error, FOCUS_NARROW_TARGET_WIDTH);
   }

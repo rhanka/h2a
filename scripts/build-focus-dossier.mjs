@@ -25,18 +25,24 @@ const sources = () => Object.fromEntries(inputs.map(n => [n, digest(readFileSync
 const workflowCards = {
   name: 'focus-workflow-cards',
   setup(build) {
-    build.onLoad({ filter: /[\\/]process\.js$/ }, ({ path }) => {
-      if (!path.replaceAll('\\', '/').includes('/diagram-canvas/dist/')) return;
-      const replacements = path.replaceAll('\\', '/').endsWith('/layout/process.js') ? [
+    build.onLoad({ filter: /[\\/](process|diagram-layout)\.js$/ }, ({ path }) => {
+      const file = path.replaceAll('\\', '/');
+      const focusLayout = file.endsWith('/focus-diagrams/diagram-layout.js');
+      if (!focusLayout && !file.includes('/diagram-canvas/dist/')) return;
+      const replacements = focusLayout ? [
+        ['const targetLayout = options?.targetWidth', 'const widthLayout = options?.targetWidth'],
+        ['const layout = narrow &&', 'const targetLayout = options?.workflowCards ? { ...widthLayout, measureLines: Object.assign(request => widthLayout.measureLines(request), { workflowCards: true }) } : widthLayout;\n    const layout = narrow &&'],
+      ] : file.endsWith('/layout/process.js') ? [
         ['numbered, measureLines) {', 'numbered, measureLines, workflow = false) {'],
         ['Math.max(b.minWidth, Math.min', 'Math.max(workflow ? 200 : b.minWidth, Math.min'],
         ['return { width, height, titleLines, subtitleLines };',
           'return { width, height: workflow ? (width - 2) * 9 / 16 + 2 : height, titleLines, subtitleLines };'],
-        ['numbered, options.measureLines));', 'numbered, options.measureLines, !isDataflow));'],
+        ['numbered, options.measureLines));', 'numbered, options.measureLines, options.measureLines?.workflowCards));'],
       ] : [
         ['stepNumber !== undefined, options.measureLines);',
-          'stepNumber !== undefined, options.measureLines, entity?.profile === PROCESS_PROFILE_ID);'],
-        ['const textX = badgeClearX', 'const textX = ["task", "start", "end", "decision", "subprocess"].includes(box.variant) ? w / 2 : badgeClearX'],
+          'stepNumber !== undefined, options.measureLines, options.measureLines?.workflowCards);'],
+        ['titleLines: measured.titleLines,', 'titleLines: measured.titleLines, workflowCard: options.measureLines?.workflowCards,'],
+        ['const textX = badgeClearX', 'const textX = box.workflowCard ? w / 2 : badgeClearX'],
       ];
       let contents = readFileSync(path, 'utf8');
       for (const [from, to] of replacements) {
