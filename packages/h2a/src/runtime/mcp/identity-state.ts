@@ -54,6 +54,7 @@ export const MCP_IDENTITY_RETRY_MIN_MS = 30_000;
 
 export type IdentityFailureCode =
   | "identity_timeout"
+  | "identity_registry_read_interrupted"
   | "storage_readonly"
   | "storage_permission_denied"
   | "identity_worker_failed"
@@ -86,7 +87,7 @@ function busyMessageFor(diagnostic: IdentityLockDiagnostic): string | undefined 
  * else — storage read-only/permission/space, proof mismatch, worker crash, activation —
  * is PERMANENT: it stays terminal and is never retried on demand.
  */
-const TRANSIENT_FAILURE_CAUSES: ReadonlySet<IdentityFailureCode> = new Set(["identity_timeout"]);
+const TRANSIENT_FAILURE_CAUSES: ReadonlySet<IdentityFailureCode> = new Set(["identity_timeout", "identity_registry_read_interrupted"]);
 /**
  * A session open refused by a contended store lock (mutation_lock_unavailable,
  * lock_timeout) is transient too: twenty conductors re-activating on a fresh

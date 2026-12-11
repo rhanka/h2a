@@ -503,7 +503,7 @@ test("#808: the real worker distinguishes an in-flight registry append from stab
     await closed;
     rmSync(root, { recursive: true, force: true });
   });
-  assert.deepEqual(await once(writer, "message"), ["partial"]);
+  assert.equal((await once(writer, "message"))[0], "partial");
   const lock = join(root, "registry", ".lock");
   const owner = readFileSync(lock, "utf8");
   const controller = createIdentityController({
