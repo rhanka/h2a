@@ -21,7 +21,8 @@ export type CliAdapterContract = Readonly<{
   resumeMechanism: string; crossContextResume: string;
   gatewayProtocols: readonly string[]; gatewayAuth: string;
   remoteControlUnderGateway: string; connectorsUnderGateway: string;
-  scheduleRestoration: string; reversible: boolean;
+  scheduleRestoration: string; safeTermination: CompatibilityStatus;
+  readinessDetection: CompatibilityStatus; reversible: boolean;
 }>;
 
 export type TargetCapabilities = Readonly<{
@@ -50,11 +51,11 @@ export type SessionProxyResolution =
 // native Remote Control refused under a custom base URL; connectors disabled;
 // a subscription conversation resumed behind the gateway forks to a new id
 // only after both protected dialogs are confirmed by a human; CronCreate
-// tasks are session-only. Context limit, streaming and structured responses
-// are not established by that evidence: unverified/null, never invented.
-const targetCaps = (reasoningSemantics: string): TargetCapabilities => Object.freeze({
+// tasks are session-only. Context limit, streaming, structured responses,
+// safe termination and readiness detection are not established: unverified/null.
+const targetCaps = (reasoningSemantics: string, toolCalls: CompatibilityStatus): TargetCapabilities => Object.freeze({
   protocol: "anthropic-messages", contextLimitTokens: null,
-  streaming: "unverified", toolCalls: "supported",
+  streaming: "unverified", toolCalls,
   structuredResponses: "unverified", reasoningSemantics,
 });
 
@@ -64,7 +65,7 @@ const CLAUDE_CODE_2_1_341_ADAPTER: CliAdapterContract = Object.freeze({
   crossContextResume: "human-confirmation-required-forks-to-new-conversation-id",
   gatewayProtocols: Object.freeze(["anthropic-messages"]), gatewayAuth: "bearer-token",
   remoteControlUnderGateway: "refused", connectorsUnderGateway: "disabled",
-  scheduleRestoration: "unsupported-native-session-only", reversible: false,
+  scheduleRestoration: "unsupported-native-session-only", safeTermination: "unverified", readinessDetection: "unverified", reversible: false,
 });
 
 /** Established adapter contracts. Hosts without an entry (codex, muse, agy,
@@ -78,21 +79,21 @@ export const SESSION_PROXY_CATALOGUE: readonly CompatibilityEntry[] = Object.fre
     hostCli: "claude-code", cliVersion: "2.1.341",
     requestedModel: "claude-opus-5-5", requestedEffort: "high",
     targetModel: "muse-ember-1.1", targetEffort: "max",
-    status: "supported", reason: null, target: targetCaps("request-effort-high-served-as-max"),
+    status: "supported", reason: null, target: targetCaps("request-effort-high-served-as-max", "supported"),
   }),
   Object.freeze({
     id: "claude-code@2.1.341:claude-opus-5-5/high->muse-ember-1.1/high",
     hostCli: "claude-code", cliVersion: "2.1.341",
     requestedModel: "claude-opus-5-5", requestedEffort: "high",
     targetModel: "muse-ember-1.1", targetEffort: "high",
-    status: "unsupported", reason: "explicit-effort-mismatch-no-downgrade", target: targetCaps("target-effort-differs-from-catalogued-pairing"),
+    status: "unsupported", reason: "explicit-effort-mismatch-no-downgrade", target: targetCaps("target-effort-differs-from-catalogued-pairing", "unverified"),
   }),
   Object.freeze({
     id: "claude-code@2.1.341:claude-opus-5-5/max->muse-ember-1.1/max",
     hostCli: "claude-code", cliVersion: "2.1.341",
     requestedModel: "claude-opus-5-5", requestedEffort: "max",
     targetModel: "muse-ember-1.1", targetEffort: "max",
-    status: "unverified", reason: "no-lot0-field-evidence-for-this-pairing", target: targetCaps("unverified-pairing-effort"),
+    status: "unverified", reason: "no-lot0-field-evidence-for-this-pairing", target: targetCaps("unverified-pairing-effort", "unverified"),
   }),
 ] as CompatibilityEntry[]);
 

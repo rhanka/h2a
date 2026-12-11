@@ -57,6 +57,8 @@ describe("session-proxy Lot 1: supported pilot (Lot 0 evidence, Claude Code 2.1.
       remoteControlUnderGateway: "refused",
       connectorsUnderGateway: "disabled",
       scheduleRestoration: "unsupported-native-session-only",
+      safeTermination: "unverified",
+      readinessDetection: "unverified",
       reversible: false,
     });
     const res = resolveSessionProxyTarget(PILOT);
@@ -107,6 +109,16 @@ describe("session-proxy Lot 1: unsupported target or effort refuses, never subst
     const res = resolveSessionProxyTarget({ ...PILOT, requestedEffort: "max" });
     expect(res).toMatchObject({ ok: false, status: "unverified", reason: "unverified_target" });
     if (!res.ok) expect(res.detail).toContain("no-lot0-field-evidence");
+  });
+
+  it("marks toolCalls unverified for combinations without specific evidence (R10)", () => {
+    for (const entry of SESSION_PROXY_CATALOGUE) {
+      expect(entry.target.toolCalls).toBe(entry.status === "supported" ? "supported" : "unverified");
+    }
+    const unverified = SESSION_PROXY_CATALOGUE.find((e) => e.status === "unverified");
+    const unsupported = SESSION_PROXY_CATALOGUE.find((e) => e.status === "unsupported");
+    expect(unverified?.target.toolCalls).toBe("unverified");
+    expect(unsupported?.target.toolCalls).toBe("unverified");
   });
 
   it.each([
