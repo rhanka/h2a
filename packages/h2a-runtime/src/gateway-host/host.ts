@@ -63,7 +63,7 @@ import {
   type SessionLedgerEntry,
 } from "./ledger.js";
 import {
-  acquireSession,
+  acquireSession, GATEWAY_PROFILE_MINT_HEADER, gatewayProfileMintAuthorized,
   lookupSessionById,
   lookupToken,
   listPublicSessions,
@@ -733,6 +733,7 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
     if (typeof body.sessionId !== "string" || !body.sessionId.trim()) {
       return c.json({ error: "sessionId (string) required" }, 400);
     }
+    if (typeof body.profile === "string" && body.profile.trim() && !gatewayProfileMintAuthorized(c.req.header(GATEWAY_PROFILE_MINT_HEADER))) return c.json({ error: "session profile claim refused: profile requires the server-issued gateway mint secret" }, 403);
     try {
       const session = await acquireSession(body.sessionId, {
         ...(typeof body.clientSessionId === "string"
@@ -771,9 +772,8 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
     const trace = createRequestTrace(c.req.raw.method, pathname);
     return requestTraceStorage.run(trace, async () => {
       if (c.req.raw.method === "POST" && INFERENCE_ROUTES.has(pathname)) {
-        const hdrs: Record<string, string> = {};
-        const az = c.req.raw.headers.get("authorization"); if (az) hdrs.authorization = az;
-        const xk = c.req.raw.headers.get("x-api-key"); if (xk) hdrs["x-api-key"] = xk;
+        const hdrs: Record<string, string> = {}, az = c.req.raw.headers.get("authorization"), xk = c.req.raw.headers.get("x-api-key");
+        if (az) hdrs.authorization = az; if (xk) hdrs["x-api-key"] = xk;
         const tok = bearerFromHeaders(hdrs);
         const sess = tok ? await lookupToken(tok) : undefined;
         if (sess) {
