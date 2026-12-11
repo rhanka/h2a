@@ -169,6 +169,22 @@ never hand-author four parallel walls of text or imply that snapshot cards are
 clickable.
 <!-- FOCUS-WRITING-END -->
 
+## Diagram authoring additions (decision-dossier only)
+
+- Select the diagram profile only in `scene.profileRefs` (for example
+  `"profileRefs": ["generic@2"]`, with each entity `profile` set to a declared
+  profile). Never write a `diagramType` field: the builder refuses it with
+  "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs".
+  Incomplete skeleton (the builder requires at least one entity, so add one valid entity before building): `{ "documentId": "document:fig-1", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0, "profileRefs": ["generic@2"], "entities": {}, "relations": {}, "ports": {}, "typeDefinitions": {}, "resources": {}, "extensions": [] }`.
+- Process views (`process@1`) authoring rules (owner decision 10/12): step cards
+  are 16:9 (never the components ratio) with centred content and no icons;
+  numbering in the corner is optional (`1`, `2`… or `A`, `B`…). Step backgrounds
+  are tinted when the view declares a palette (rule B); suggest C (always tinted,
+  like Archify). Both apply only once the design system supports the palette on
+  process views: DS 0.22.0 refuses it for `process@1`, so do not declare a palette
+  there today. The
+  FORBIDDEN rules above still apply (no components, no actor-to-actor exchanges).
+
 ## Do
 
 Use **MCP tools only** for every Focus, artifact, review, and coordination step. Never invoke raw shell CLI commands for Focus or h2a from a bash tool.
@@ -196,7 +212,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 | `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required for every actor-to-actor exchange; standalone without architecture; `0` `archi@2` boxes. |
 | `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
 | `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
-| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. |
+| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. **Background rule (owner decision 10/12): B** — step backgrounds are tinted when the view declares a palette; **suggest C** — always tinted like Archify. Both apply only once the design system supports the palette on process views (DS 0.22.0 refuses it for `process@1`: do not declare one today). |
 | `dataflow@1` | `data-pipeline` | **AVAILABLE** | Data-flow pipelines | Standalone without architecture; `0` `archi@2` boxes. |
 | `generic@1` | *(legacy)* | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) | Legacy macro compatibility only. |
 
