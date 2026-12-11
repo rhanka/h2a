@@ -36,7 +36,7 @@ export interface AuthorizeConfig {
   clientId: string;
   redirectUri: string;
   scope: string;
-  /** OIDC nonce, echoed in the id_token and checked there (replay binding). */
+  /** Binds an unsolicited id_token, if returned, to this authorization request. */
   nonce?: string;
   /** RFC 8707 resource indicator: the access token audience. */
   resource?: string;
