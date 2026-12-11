@@ -110,9 +110,7 @@ function laneIdNumber(id: string): number {
 
 const laneIdText = (value: number): string => value.toString(36).padStart(6, "0");
 
-export function paneLaneName(id: string, name?: string, scope?: string): string {
-  return name || scope || laneIdText(laneIdNumber(id));
-}
+export const paneLaneIdentifier = (id: string): string => laneIdText(laneIdNumber(id));
 
 /** Short, display-only identifiers. Resolve hash collisions in stable identity order. */
 export function paneLaneIdentifiers(ids: Iterable<string>): Map<string, string> {

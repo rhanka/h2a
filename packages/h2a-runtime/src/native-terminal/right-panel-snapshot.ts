@@ -124,7 +124,7 @@ import {
   type UnmanagedSessionProbe,
 } from "./unmanaged-sessions.js";
 import { claudeSubagentEvidence, claudeSubagentMeta, type ClaudeSubagentEvidence, type TranscriptEnvironment, type TranscriptTarget } from "./unmanaged-transcript.js";
-import { foldAndAge, foldCounterLabel, paneLaneName, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
+import { foldAndAge, foldCounterLabel, paneLaneIdentifier, subagentDisplayName, subagentLifecycle } from "../pane-core/sessions.js";
 import {
   buildRightPanelSnapshot,
   classifyDossierRef,
@@ -3227,14 +3227,15 @@ export function resolveUnmanagedRows(args: {
       row: {
         id: s.id,
         ...(convId !== undefined ? { convId } : {}),
-        label: mission || (s.cwd && project && projectForCwd(args.srcRoot, s.cwd.replace(/\/+$/, "")) !== project ? missionText(basename(s.cwd)) : undefined) || laneName(s.id, undefined, project),
+        label: laneName(s.id, undefined, project),
         status: "idle",
         project,
         workspace: formatWorkspaceRepoName(project),
         ...(role !== undefined ? { role } : {}),
         ...(profile !== undefined ? { profile } : {}),
         tool: s.tool,
-        identityDetails: identityDetails(s.tool, s.model, age, mission ? worktree : undefined),
+        identityDetails: [...identityDetails(s.tool, s.model, age, mission ? worktree : undefined),
+          ...(mission ? [{ id: "mission", text: mission, whenSelected: true }] : [])],
         unmanaged: true,
         unmanagedProcess: s,
         displayedHere: false,
@@ -3287,7 +3288,7 @@ function missionText(value: string | undefined): string | undefined {
 }
 
 function laneName(id: string, entry?: RegistryEntry, project?: string): string {
-  return paneLaneName(id, missionText(entry?.label), missionText(formatWorkspaceRepoName(project ?? "")));
+  return missionText(entry?.label) || missionText(formatWorkspaceRepoName(project ?? "")) || paneLaneIdentifier(id);
 }
 
 /** Read HEAD from the checkout itself, including the private gitdir of a linked worktree. */
@@ -3662,7 +3663,6 @@ export async function buildLiveRightPanelSnapshot(
                   : consultPresence.degraded
                     ? "unknown"
                     : "idle";
-          const name = laneName(live.id, entry, live.project);
           unpinnedLive.push({
             project: live.project,
             registryId: entry.id,
@@ -3670,8 +3670,8 @@ export async function buildLiveRightPanelSnapshot(
             row: {
             id: live.id,
             ...(entry.convId ? { convId: entry.convId } : {}),
-            label: name,
-            mission: name,
+            label: entry.label ?? live.id,
+            mission: laneName(live.id, entry, live.project),
             status,
             project: live.project,
             workspace: formatWorkspaceRepoName(live.project),
@@ -4313,12 +4313,11 @@ export async function buildLiveRightPanelSnapshot(
         roleMaps.roleBySessionId.get(id) ??
         normalizeDisplayRole(registryEntry?.role);
       const project = projectForCwdInLayout(srcRoot, session.cwd, stationConfiguredProjects) ?? session.project;
-      const name = laneName(id, registryEntry, project);
       liveCandidates.push({
         id,
         convId: registryConvId,
-        label: name,
-        mission: name,
+        label: session.label ?? session.project,
+        mission: laneName(id, registryEntry, project),
         project,
         cwd: session.cwd,
         tool: session.tool,
@@ -4393,12 +4392,11 @@ export async function buildLiveRightPanelSnapshot(
         roleMaps.roleBySessionId.get(live.id) ??
         normalizeDisplayRole(entry.role);
       const seen = Date.parse(entry.lastSeenAt);
-      const name = laneName(live.id, entry, live.project);
       liveCandidates.push({
         id: live.id,
         ...(entry.convId ? { convId: entry.convId } : {}),
-        label: name,
-        mission: name,
+        label: entry.label ?? live.id,
+        mission: laneName(live.id, entry, live.project),
         project: live.project,
         cwd: entry.cwd,
         tool: entry.tool,

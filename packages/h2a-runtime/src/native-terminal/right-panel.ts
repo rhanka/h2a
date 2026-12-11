@@ -2267,8 +2267,7 @@ export function formatStatusRow(args: {
   }));
   const cliMarkWidth = cliMark ? rowMarkColumns(cliMark) : 0;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
-  const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
-  const prefix = `${indent}${foldStr}`;
+  let prefix = indent + foldStr;
   const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
   const rightWidth = () => {
@@ -2280,9 +2279,10 @@ export function formatStatusRow(args: {
     availableLeft() - panelDisplayColumns(prefix + suffix);
 
   const requiredTitleCols = Math.max(minTitleCols, titleIdentifier?.length ?? 0);
-  if (rightIcons.length > 1 && availableTitle("") < Math.max(4, requiredTitleCols)) {
+  if (rightIcons.length > 1 && availableTitle("") < Math.max(4, titleIdentifier?.length ?? 0)) {
     rightIcons = rightIcons.slice(0, 1);
   }
+  if (titleIdentifier) prefix = indent.slice(0, Math.max(0, indent.length + availableTitle("") - titleIdentifier.length)) + foldStr;
   const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= requiredTitleCols) ?? "";
   const titleWidth = Math.max(0, availableTitle(suffix));
   let fittedTitle = truncateFit(title, titleWidth, false);
@@ -2291,7 +2291,7 @@ export function formatStatusRow(args: {
     const nameWidth = titleWidth - panelDisplayColumns(identitySuffix);
     fittedTitle = nameWidth > 0
       ? truncateFit(title, nameWidth, false) + identitySuffix
-      : titleIdentifier.slice(0, titleWidth);
+      : titleIdentifier;
   }
   const leftText = truncateFit(`${prefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
@@ -2311,7 +2311,7 @@ export function formatStatusRow(args: {
       rightIcons.map((icon) => `\x1b[${icon.col}G${icon.styled}`).join("") +
       (cliMark ? `\x1b[${markCol}G${cliMark}` : "") +
       `\x1b[${signCol}G${sign?.styled ?? applySgr(" ", rowSgr)}`,
-    foldEndRelCol,
+    foldEndRelCol: foldSymbol ? panelDisplayColumns(prefix) - 1 : 0,
   };
 }
 
@@ -4259,15 +4259,12 @@ export class RightPanelController {
       return [{ text: truncate("(aucun portefeuille)", width) }];
     }
     const narrow = width <= 34;
-    const sessions = this.#snapshot.workspaces.flatMap((workspace) => workspace.sessions);
-    const identifiers = paneLaneIdentifiers(sessions.map((session) => session.id));
-    const idsByLabel = new Map<string, Set<string>>();
-    for (const session of sessions) {
-      const label = session.mission || session.label.trim();
-      const ids = idsByLabel.get(label) ?? new Set<string>();
-      ids.add(session.id);
-      idsByLabel.set(label, ids);
-    }
+    const agents = entries.filter((entry) => entry.kind === "agent");
+    const identifiers = paneLaneIdentifiers(agents.map((entry) => entry.agent.sessionId ?? entry.nodeKey));
+    const reserved = new Set(identifiers.values());
+    const titleOf = ({ agent, repo }: (typeof agents)[number]) => repo && agent.label !== repo.name ? `${repo.name} · ${agent.label}` : agent.label;
+    const labelCounts = new Map<string, number>();
+    for (const title of agents.map(titleOf)) labelCounts.set(title, (labelCounts.get(title) ?? 0) + 1);
     const rows: RenderedListRow[] = [];
     let groupIndent = "";
     const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
@@ -4402,11 +4399,12 @@ export class RightPanelController {
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
-        const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
-        const duplicateTitle = (idsByLabel.get(ag.label)?.size ?? 0) > 1;
-        const titleIdentifier = ag.session && (duplicateTitle || ag.session.mission || ag.session.unmanagedProcess)
-          ? identifiers.get(ag.session.id)
-          : undefined;
+        const title = titleOf(entry);
+        const id = identifiers.get(ag.sessionId ?? entry.nodeKey)!;
+        // An identifier can appear alone or at the end of a disambiguated title.
+        const literalId = /(?:^| · )([a-z0-9]{6})$/u.exec(title)?.[1];
+        const duplicateTitle = (labelCounts.get(title) ?? 0) > 1 ||
+          (literalId !== undefined && literalId !== id && reserved.has(literalId));
         const formatted = formatStatusRow({
           panelStartCol,
           width,
@@ -4415,7 +4413,7 @@ export class RightPanelController {
           reserveFold: repo !== undefined || !compactStop,
           cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
           title,
-          titleIdentifier,
+          titleIdentifier: duplicateTitle || ag.pin || ag.session?.mission || ag.session?.unmanagedProcess ? id : undefined,
           duplicateTitle,
           minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
@@ -4455,7 +4453,7 @@ export class RightPanelController {
                   expanded: !expanded,
                 },
                 foldCols: {
-                  startCol: panelStartCol + indent.length,
+                  startCol: panelStartCol + formatted.foldEndRelCol - 1,
                   endCol: panelStartCol + formatted.foldEndRelCol - (repo ? 1 : 0),
                 },
               }
