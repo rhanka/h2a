@@ -413,16 +413,52 @@ function nativeIdentity(slug: string) {
 }
 
 describe("resume replacement identity #786", () => {
-  it("refuses a same-name live instance recreated before the first identity read", async () => {
-    const slug = "stale-registry-786";
-    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
-    hostWith(shellOnly(slug, { incarnation: "recreated" }));
+  it.each(["legacy", "stale incarnation", "stale generation"] as const)(
+    "refuses a %s registry row for a same-name live session",
+    async (variant) => {
+      const slug = "stale-registry-786";
+      const recorded = nativeIdentity(slug);
+      writeRegistry([nativeRow(slug, variant === "legacy" ? {} : { nativeIdentity: recorded })]);
+      const recreated = variant === "stale incarnation" ? { incarnation: "recreated" }
+        : variant === "stale generation" ? { generation: "restarted-host" }
+        : {};
+      hostWith(shellOnly(slug, recreated));
+
+      expect(await main(["node", "h2a", "resume", slug, "--replace"])).toBe(1);
+      expect(killNativeSessionIfIncarnation).not.toHaveBeenCalled();
+      expect(killNativeSessionTree).not.toHaveBeenCalled();
+      expect(startNativeSession).not.toHaveBeenCalled();
+      expect(stderrLines.join("")).toContain("no registry row proves");
+    },
+  );
+
+  it("refuses when two registry rows claim the same native incarnation", async () => {
+    const slug = "ambiguous-owner-786";
+    const identity = nativeIdentity(slug);
+    writeRegistry([
+      nativeRow(slug, { nativeIdentity: identity }),
+      nativeRow("alias-786", { nativeIdentity: identity }),
+    ]);
+    hostWith(shellOnly(slug));
 
     expect(await main(["node", "h2a", "resume", slug, "--replace"])).toBe(1);
     expect(killNativeSessionIfIncarnation).not.toHaveBeenCalled();
     expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(startNativeSession).not.toHaveBeenCalled();
-    expect(stderrLines.join("")).toContain("no registry row proves");
+    expect(stderrLines.join("")).toContain("distinct registry session identities");
+  });
+
+  it("refuses a proven native incarnation belonging to another conversation", async () => {
+    const slug = "other-conversation-786";
+    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    hostWith(shellOnly(slug));
+
+    const requested = "d2473d31-64db-4eb5-87bb-eacf96db7866";
+    const code = await main(["node", "h2a", "resume", slug, "--claude", requested, "--replace"]);
+    expect(code).toBe(1);
+    expect(killNativeSessionIfIncarnation).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(stderrLines.join("")).toContain("different conversation");
   });
 
   it("leaves a same-name instance recreated at the stop boundary untouched", async () => {
@@ -472,29 +508,40 @@ describe("B1 — resume never leaves an empty pty", () => {
 
   it("B1_REPLACE_RELAUNCHES_THE_AGENT_IN_A_SHELL_ONLY_SESSION", async () => {
     const slug = `b1-replace-${process.pid}`;
-    writeRegistry([nativeRow(slug)]);
-    hostWith(shellOnly(slug));
+    const original = shellOnly(slug);
+    const replacement = { ...nativeIdentity(slug), incarnation: "inc-2" };
+    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    hostWith(original);
+    startNativeSession.mockReturnValueOnce({ name: replacement.id, slug, pid: 4343, nativeIdentity: replacement });
 
     const code = await main(["node", "h2a", "resume", slug, "--replace"]);
 
     expect(code).toBe(0);
-    expect(killNativeSessionTree).toHaveBeenCalledWith(`h2a-${slug}`);
+    expect(killNativeSessionIfIncarnation).toHaveBeenCalledExactlyOnceWith(
+      original.session.id, original.session.generation, original.session.incarnation,
+      original.session.socketPath,
+    );
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(loadEntries().find((row) => row.id === slug)?.nativeIdentity).toEqual(replacement);
     expect(stderrLines.join("")).toContain(`[h2a] resumed local session ${slug}`);
   });
 
   it("B1_RESUME_ADOPTS_A_NATIVE_SESSION_WHOSE_AGENT_IS_RUNNING", async () => {
     const slug = `b1-live-${process.pid}`;
-    writeRegistry([nativeRow(slug)]);
+    const identity = nativeIdentity(slug);
+    writeRegistry([nativeRow(slug, { nativeIdentity: identity })]);
     hostWith(
       shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }),
     );
+    startNativeSession.mockReturnValueOnce({ name: identity.id, slug, pid: 4242, adoptedIdentity: identity });
 
     const code = await main(["node", "h2a", "resume", slug]);
 
     expect(code).toBe(0);
     expect(stderrLines.join("")).toContain(`[h2a] attach: h2a attach ${slug}`);
     expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(loadEntries().find((row) => row.id === slug)?.nativeIdentity).toEqual(identity);
   });
 
   it("B1_RESUME_REFUSES_WHEN_THE_RUNNING_AGENT_CANNOT_BE_PROVEN", async () => {
@@ -516,7 +563,7 @@ describe("RC1 — remote-control argv on resume", () => {
   // by default, carrying the flag into the argv exactly as the original
   // launch did; the name defaults to the session name.
   const withShellHost = (slug: string, over: Row = {}): void => {
-    writeRegistry([nativeRow(slug, over)]);
+    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug), ...over })]);
     hostWith(shellOnly(slug));
   };
   const spawnedArgs = (): readonly string[] =>
