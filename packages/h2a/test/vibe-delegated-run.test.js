@@ -69,6 +69,9 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
       ...(useCentral ? { bin: shim } : {}),
       env: {
         ...env, PATH: [bin, env.PATH].join(delimiter),
+        // Headless resolution now refuses a launch with no key anywhere; this
+        // fixture owns a fictitious one instead of inheriting the workstation's.
+        MISTRAL_API_KEY: "fictitious-delegated-key",
         TMUX: `${fixtureRoot}/fixture.sock,123,0`, TMUX_PANE: "%42",
         CLAUDE_CODE_SESSION_ID: "fixture-conversation", VIBE_HOME: join(fixtureRoot, "vibe-home"),
       },
