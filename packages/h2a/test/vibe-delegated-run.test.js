@@ -56,6 +56,8 @@ async function assertMcpDelegation(useCentral) {
       "#!/bin/sh\ncase \"$1:$4:$5\" in display-message:%42:'#{session_name}') echo h2a-fixture;; set-option:*) exit 0;; *) exit 1;; esac\n",
       { mode: 0o700 });
     writeFileSync(join(bin, "vibe"), "#!/bin/sh\necho 'Fictitious build complete'\n", { mode: 0o700 });
+    const vibeEnvFile = join(fixtureRoot, "vibe.env");
+    writeFileSync(vibeEnvFile, "MISTRAL_API_KEY=fictitious-delegated-key\n", { mode: 0o600 });
     const shim = join(fixtureRoot, "central-shim.mjs");
     if (useCentral) {
       // Exercise the real shim after the native client qualification gate.
@@ -69,6 +71,10 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
       ...(useCentral ? { bin: shim } : {}),
       env: {
         ...env, PATH: [bin, env.PATH].join(delimiter),
+        // Headless resolution now refuses a launch with no key anywhere; this
+        // fixture owns a fictitious one instead of inheriting the workstation's.
+        // The central daemon keeps only the .env pointer, never the key itself.
+        MISTRAL_API_KEY: "fictitious-delegated-key", H2A_VIBE_ENV_FILE: vibeEnvFile,
         TMUX: `${fixtureRoot}/fixture.sock,123,0`, TMUX_PANE: "%42",
         CLAUDE_CODE_SESSION_ID: "fixture-conversation", VIBE_HOME: join(fixtureRoot, "vibe-home"),
       },

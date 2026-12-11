@@ -1,5 +1,6 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
-import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper } from "./right-panel-webjobs.js";
+import { paneLaneIdentifiers } from "../pane-core/sessions.js";
+import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webjobMappedState } from "./right-panel-webjobs.js";
 import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
   DEFAULT_PANEL_SIDE,
@@ -223,7 +224,14 @@ export type RightPanelDelegatedChild = Readonly<{
   project?: string | undefined;
   workspace?: string | undefined;
   state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "unavailable";
-  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent";
+  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent" | "web-queue" | "llm-mesh";
+  /** Web-job display metadata (QA-4 row 9, r2 §4.1); `nativeBinding` stays undefined. */
+  externalState?: import("../subcontractors/webjobs-schema.js").ExternalJobState | undefined;
+  conductor?: string | undefined;
+  model?: string | undefined;
+  order?: string | undefined;
+  exitCode?: number | undefined;
+  durationMs?: number | undefined;
   transcriptTarget?: import("./unmanaged-transcript.js").TranscriptTarget;
   /** Live terminal session id ONLY when uniquely bound to a verified native row, host & incarnation. */
   sessionId?: string | undefined;
@@ -255,6 +263,12 @@ export type RightPanelSession = Readonly<{
   id: string;
   convId?: string | undefined;
   label: string;
+  /**
+   * The raw-hash name this row FELL BACK to when nothing named the lane. The pane
+   * draws the identifier it allocated for the lane instead: that hash names
+   * whichever lane hashed into it first, so it outlives the lane that owned it.
+   */
+  laneFallback?: string | undefined;
   mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
@@ -1984,6 +1998,14 @@ type RepoBranch = Readonly<{
   agents: readonly UnifiedAgentNode[];
 }>;
 
+/**
+ * True when the lane is still named by the raw-hash fallback the snapshot recorded.
+ * A name someone did choose (a pin label) never matches, so it is never replaced.
+ */
+function fallbackLabel(agent: UnifiedAgentNode): boolean {
+  return agent.session?.laneFallback !== undefined && agent.label === agent.session.laneFallback;
+}
+
 function conductorHasChildren(agent: UnifiedAgentNode, repo: RepoBranch): boolean {
   return repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
 }
@@ -2082,7 +2104,7 @@ type TreeEntry =
     }>;
 
 function isTreeEntrySelectable(entry: TreeEntry): boolean {
-  return entry.kind !== "portfolio-note";
+  return entry.kind !== "portfolio-note" && !(entry.kind === "subagent" && isWebjobOrigin(entry.child.origin));
 }
 
 function pinStatusAndTags(pin: RightPanelPinnedRow): {
@@ -2219,6 +2241,8 @@ export function formatStatusRow(args: {
   reserveFold?: boolean | undefined;
   cliMark?: string | undefined;
   title: string;
+  titleIdentifier?: string | undefined;
+  duplicateTitle?: boolean | undefined;
   minTitleCols?: number | undefined;
   countSuffix?: string | undefined;
   tags: readonly string[];
@@ -2235,6 +2259,8 @@ export function formatStatusRow(args: {
     reserveFold,
     cliMark,
     title,
+    titleIdentifier,
+    duplicateTitle,
     minTitleCols = 2,
     countSuffix = "",
     tags,
@@ -2255,8 +2281,7 @@ export function formatStatusRow(args: {
   }));
   const cliMarkWidth = cliMark ? rowMarkColumns(cliMark) : 0;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
-  const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
-  const prefix = `${indent}${foldStr}`;
+  let prefix = indent + foldStr;
   const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
   const rightWidth = () => {
@@ -2267,9 +2292,21 @@ export function formatStatusRow(args: {
   const availableTitle = (suffix: string) =>
     availableLeft() - panelDisplayColumns(prefix + suffix);
 
-  if (rightIcons.length > 1 && availableTitle("") < 4) rightIcons = rightIcons.slice(0, 1);
-  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= minTitleCols) ?? "";
-  const fittedTitle = truncateFit(title, Math.max(0, availableTitle(suffix)), false);
+  const requiredTitleCols = Math.max(minTitleCols, titleIdentifier?.length ?? 0);
+  if (rightIcons.length > 1 && availableTitle("") < Math.max(4, titleIdentifier?.length ?? 0)) {
+    rightIcons = rightIcons.slice(0, 1);
+  }
+  if (titleIdentifier) prefix = indent.slice(0, Math.max(0, indent.length + availableTitle("") - titleIdentifier.length)) + foldStr;
+  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= requiredTitleCols) ?? "";
+  const titleWidth = Math.max(0, availableTitle(suffix));
+  let fittedTitle = truncateFit(title, titleWidth, false);
+  if (titleIdentifier && (duplicateTitle || panelDisplayColumns(title) > titleWidth)) {
+    const identitySuffix = ` · ${titleIdentifier}`;
+    const nameWidth = titleWidth - panelDisplayColumns(identitySuffix);
+    fittedTitle = nameWidth > 0
+      ? truncateFit(title, nameWidth, false) + identitySuffix
+      : titleIdentifier;
+  }
   const leftText = truncateFit(`${prefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
   const usedCols = panelDisplayColumns(leftText);
@@ -2288,7 +2325,7 @@ export function formatStatusRow(args: {
       rightIcons.map((icon) => `\x1b[${icon.col}G${icon.styled}`).join("") +
       (cliMark ? `\x1b[${markCol}G${cliMark}` : "") +
       `\x1b[${signCol}G${sign?.styled ?? applySgr(" ", rowSgr)}`,
-    foldEndRelCol,
+    foldEndRelCol: foldSymbol ? panelDisplayColumns(prefix) - 1 : 0,
   };
 }
 
@@ -2486,6 +2523,7 @@ export class RightPanelController {
   /** Stable identity of selected tree node so async hydration never shifts/overwrites selection (`ARCH.md §3`). */
   #selectedNodeKey: string | undefined;
   #treeCursor = 0;
+  readonly #laneIdentifiers = new Map<string, string>();
   /** Last painted geometry, used to clear freed columns on shrink/collapse/hide. */
   #lastPaintedGeometry: PanelGeometry | undefined;
   #resizeHitSpans: ResizeHitSpan[] = [];
@@ -2765,11 +2803,13 @@ export class RightPanelController {
       this.#focus = opts.focus === true;
       this.#barSelectionActive = this.#focus;
       if (!wasOpen) this.#onOpen?.();
+      this.start();
       return true;
     }
     this.#open = false;
     this.#focus = false;
     this.#barSelectionActive = false;
+    this.stop();
     return true;
   }
 
@@ -3668,6 +3708,14 @@ export class RightPanelController {
           e.kind === "agent" && e.groupKey === groupKey && e.agent.agentKey === targetAgentKey,
       );
       const ag = agEntry?.agent;
+      // The scope names the lane exactly as its row does: a fallback lane is shown
+      // under the identifier allocated for it, never under the hash it fell back to.
+      const laneId = ag !== undefined && fallbackLabel(ag)
+        ? paneLaneIdentifiers(
+            entries.flatMap((e) => e.kind === "agent" ? [e.agent.sessionId ?? e.nodeKey] : []),
+            this.#laneIdentifiers,
+          ).get(ag.sessionId ?? targetAgentKey)
+        : undefined;
       const actorIds = new Set<string>([targetAgentKey]);
       if (ag?.sessionId) actorIds.add(ag.sessionId);
       if (ag?.convId) actorIds.add(ag.convId);
@@ -3680,7 +3728,7 @@ export class RightPanelController {
       return {
         info: {
           kind: "agent",
-          label: ag?.label ?? targetAgentKey,
+          label: laneId ?? ag?.label ?? targetAgentKey,
           groupKey,
           wsIndex: selected.wsIndex,
           ...(ag?.workspace !== undefined ? { workspace: ag.workspace } : {}),
@@ -3750,6 +3798,7 @@ export class RightPanelController {
     const idx = entries.findIndex((e) => e.nodeKey === nodeKey);
     if (idx < 0) return;
     const entry = entries[idx]!;
+    if (!isTreeEntrySelectable(entry)) return;
     this.#selectedNodeKey = entry.nodeKey;
     // The selection decides which `whenSelected` rows are listed: leaving an
     // agent hides its rows and shifts every entry below. Index the cursor in
@@ -3815,7 +3864,7 @@ export class RightPanelController {
 
     let nextIdx = -1;
     if (this.#selectedNodeKey !== undefined) {
-      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey);
+      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey && isTreeEntrySelectable(e));
     }
     if (nextIdx < 0) {
       // Preserve parent portfolio / nearest selectable row if a leaf closed or vanished.
@@ -4160,7 +4209,7 @@ export class RightPanelController {
     const ids = new Set<string>([child.id]);
     if (child.sessionId) ids.add(child.sessionId);
     const level = strongestLevelForActors(this.#snapshot.decisions, ids);
-    return sessionTreeState(subagentStatusFromState(child.state), level);
+    return sessionTreeState(subagentStatusFromState(child.externalState ? webjobMappedState(child.externalState) : child.state), level);
   }
 
   #agentState(agent: UnifiedAgentNode, inheritChildren: boolean): TreeState {
@@ -4233,6 +4282,20 @@ export class RightPanelController {
       return [{ text: truncate("(aucun portefeuille)", width) }];
     }
     const narrow = width <= 34;
+    const agents = entries.filter((entry) => entry.kind === "agent");
+    const identifiers = paneLaneIdentifiers(agents.map((entry) => entry.agent.sessionId ?? entry.nodeKey), this.#laneIdentifiers);
+    const reserved = new Set(identifiers.values());
+    // A lane the snapshot could only name by the raw-hash fallback is drawn under the
+    // identifier allocated for it: that hash names whichever lane hashed into it first,
+    // so it would go on naming THIS lane by the identity of one that has since gone.
+    const titleOf = ({ agent, repo, nodeKey }: (typeof agents)[number]) => {
+      const name = fallbackLabel(agent)
+        ? identifiers.get(agent.sessionId ?? nodeKey) ?? agent.label
+        : agent.label;
+      return repo && name !== repo.name ? `${repo.name} · ${name}` : name;
+    };
+    const labelCounts = new Map<string, number>();
+    for (const title of agents.map(titleOf)) labelCounts.set(title, (labelCounts.get(title) ?? 0) + 1);
     const rows: RenderedListRow[] = [];
     let groupIndent = "";
     const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
@@ -4367,7 +4430,14 @@ export class RightPanelController {
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
-        const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
+        const title = titleOf(entry);
+        const id = identifiers.get(ag.sessionId ?? entry.nodeKey)!;
+        // The fallback lane is already drawn under its identifier: naming it twice adds nothing.
+        const fallbackNamed = fallbackLabel(ag);
+        // An identifier can appear alone or at the end of a disambiguated title.
+        const literalId = /(?:^| · )([a-z0-9]{6})$/u.exec(title)?.[1];
+        const duplicateTitle = (labelCounts.get(title) ?? 0) > 1 ||
+          (literalId !== undefined && literalId !== id && reserved.has(literalId));
         const formatted = formatStatusRow({
           panelStartCol,
           width,
@@ -4376,6 +4446,9 @@ export class RightPanelController {
           reserveFold: repo !== undefined || !compactStop,
           cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
           title,
+          titleIdentifier: !fallbackNamed &&
+            (duplicateTitle || ag.pin || ag.session?.mission || ag.session?.unmanagedProcess) ? id : undefined,
+          duplicateTitle,
           minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
           tags: ag.tags,
@@ -4414,7 +4487,7 @@ export class RightPanelController {
                   expanded: !expanded,
                 },
                 foldCols: {
-                  startCol: panelStartCol + indent.length,
+                  startCol: panelStartCol + formatted.foldEndRelCol - 1,
                   endCol: panelStartCol + formatted.foldEndRelCol - (repo ? 1 : 0),
                 },
               }
@@ -4459,6 +4532,16 @@ export class RightPanelController {
             hit: { type: "activate-delegated-child", parentSessionId: entry.parentSessionId, childId: ch.id },
             isSelected,
           });
+          return;
+        }
+        if (isWebjobOrigin(ch.origin)) {
+          /* Non-interactive row: budget is width minus indent, gap and sign reserve; no hit. */
+          const formatted = formatStatusRow({
+            panelStartCol, width, indent,
+            title: formatSubcontractedRow(ch, Math.max(0, width - indent.length - 4)),
+            tags: [], sign: this.#stateSign(this.#childState(ch)), rowSgr, glyphStyle: this.#glyphStyle,
+          });
+          rows.push({ text: formatted.text, isSelected });
           return;
         }
         const childTags = ch.state === "unavailable" ? ["indisponible"]
@@ -5756,6 +5839,7 @@ export class RightPanelController {
     }
     if (cur.kind === "subagent") {
       if (cur.child.fold === true) return this.#toggleChildFold(cur.parentSessionId);
+      if (isWebjobOrigin(cur.child.origin)) return { dirty: false, actions: [] }; /* no PTY to attach */
       return {
         dirty: false,
         actions: [
@@ -6157,6 +6241,7 @@ export class RightPanelController {
           if (entry) {
             this.#selectTreeNode(entry.nodeKey);
             if (entry.kind === "subagent" && entry.child.fold === true) return this.#toggleChildFold(hit.parentSessionId);
+            if (entry.kind === "subagent" && isWebjobOrigin(entry.child.origin)) return { dirty: false, actions: [] };
             this.#ensureSelectedRowVisible();
             return { dirty: true, selectionChanged: true, actions: [hit] };
           }

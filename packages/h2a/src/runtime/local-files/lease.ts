@@ -118,7 +118,8 @@ type AcquireResult =
 function attemptAcquire(
   lockPath: string,
   holder: string,
-  leaseMs: number
+  leaseMs: number,
+  reclaimStale = true
 ): AcquireResult {
   const at = nowMs();
   const iso = new Date(at).toISOString();
@@ -149,7 +150,7 @@ function attemptAcquire(
     return { ok: false };
   }
   const existing = parseLease(raw);
-  if (existing && !isExpired(existing, at)) {
+  if (!reclaimStale || (existing && !isExpired(existing, at))) {
     return { ok: false, lastSeen: existing };
   }
 
@@ -238,7 +239,7 @@ export function withLeaseSync<T>(
   let lastSeen: LeaseRecord | undefined;
   let handle: LeaseHandle | undefined;
   while (true) {
-    const attempt = attemptAcquire(lockPath, holder, leaseMs);
+    const attempt = attemptAcquire(lockPath, holder, leaseMs, options.reclaimStale);
     if (attempt.ok) {
       handle = attempt.handle;
       break;
