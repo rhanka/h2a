@@ -1613,6 +1613,26 @@ describe("h2a resume <slug>", () => {
     expect(stderrText()).toContain("Resume replacement is disabled for safety.");
   });
 
+  it("ordinary resume canonicalizes a full tmux session name to its slug (no --replace)", async () => {
+    writeRegistry([registrySession()]);
+    findLocalSession.mockReturnValue({
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: "/home/u/src/projA",
+      attached: false,
+    });
+    localSessionIdle.mockReturnValue(false);
+
+    const exitCode = await main(["node", "remote", "resume", "remote-projA"]);
+
+    expect(exitCode).toBe(2);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("h2a attach projA");
+    expect(stderrText()).not.toContain("h2a attach remote-projA");
+  });
+
   it("can attach/no-op an active named local session even without registry", async () => {
     findLocalSession.mockReturnValue({
       name: "remote-projA",

@@ -91,6 +91,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { main, prepareNativeRestart } = await import("./index.js");
+const { slugify } = await import("./tmux.js");
 const { enrollFromRun, loadRegistry, resolveManagedHost } = await import(
   "./registry.js"
 );
@@ -612,6 +613,60 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
     expect(stderrLines.join("")).toContain("Resume replacement is disabled for safety. Stop the intended session explicitly, then resume.");
   });
 
+  it("REPRO_784_EXACT_COMMAND_VICTIM_HOLDS_THE_WORKSPACE_DERIVED_NAME_SURVIVES", async () => {
+    // Exact #784 shape: resume --claude <conv> --gw --replace --remote-control <name>,
+    // run from a workspace whose derived session name is held by a live,
+    // attested session that is NOT the requested remote-control name.
+    const workspaceName = slugify(process.cwd());
+    const requestedName = "wanted-name";
+    expect(requestedName).not.toBe(workspaceName);
+    writeRegistry([
+      nativeRow(workspaceName, {
+        cwd: process.cwd(),
+        launchConfigCapturedAt: iso,
+        remoteControlName: workspaceName,
+      }),
+    ]);
+    nativeSessionLiveness.mockReturnValue(true);
+    hostWith(shellOnly(workspaceName, { applicationFacet: "cli", applicationIncarnation: "app-1" }));
+    nativeSessionState.mockClear();
+    nativeSessionLiveness.mockClear();
+    // Identity correspondences: the victim IS the workspace-derived name and
+    // matches the command's conversation and cwd.
+    const before = loadEntries().find((e) => e.id === workspaceName);
+    expect(before?.id).toBe(workspaceName);
+    expect(before?.tmuxSession).toBe(`h2a-${workspaceName}`);
+    expect(before?.convId).toBe(CONV_ID);
+    expect(before?.cwd).toBe(process.cwd());
+    expect(before?.remoteControlName).toBe(workspaceName);
+
+    const code = await main([
+      "node", "h2a", "resume", "--claude", CONV_ID, "--gw", "--replace", "--remote-control", requestedName,
+    ]);
+
+    expect(code).toBe(1);
+    noAct();
+    expect(stderrLines.join("")).toContain("Resume replacement is disabled for safety.");
+    expect(loadEntries().find((e) => e.id === workspaceName)).toEqual(before);
+    expect(loadEntries().filter((e) => e.id === requestedName)).toEqual([]);
+  });
+
+  it("EXPLICIT_NAME_HONOURED_ON_THE_SAME_COMMAND_WITHOUT_REPLACE", async () => {
+    const workspaceName = slugify(process.cwd());
+    const requestedName = "wanted-name";
+    writeRegistry([]);
+
+    const code = await main(["node", "h2a", "resume", "--claude", CONV_ID, "--remote-control", requestedName]);
+
+    expect(code).toBe(0);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    const argv = startNativeSession.mock.calls[0]?.[3] as string[];
+    expect(argv).toEqual(["--resume", CONV_ID, "--remote-control", requestedName]);
+    expect(argv).not.toContain(workspaceName);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(killLocalSession).not.toHaveBeenCalled();
+  });
+
   it("REPLACE_REFUSES_EVEN_WITH_AN_APPARENTLY_VALID_ATTESTED_ASSOCIATION", async () => {
     const slug = `attested-${process.pid}`;
     writeRegistry([nativeRow(slug, { launchConfigCapturedAt: iso, remoteControlName: slug })]);
@@ -685,5 +740,14 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
     expect(startNativeSession.mock.calls[0]?.[3]).toEqual(["--resume", CONV_ID, "--remote-control", slug]);
     expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(killLocalSession).not.toHaveBeenCalled();
+    // R3: the ordinary path pays for nothing extra: no state detail, no
+    // sidecar listing, no tmux creation, no attach, no unexpected native spawn.
+    expect(nativeSessionState).toHaveBeenCalledTimes(0);
+    expect(listNativeSessions).toHaveBeenCalledTimes(0);
+    expect(startLocalSession).toHaveBeenCalledTimes(0);
+    expect(attachNativeSession).toHaveBeenCalledTimes(0);
+    expect(attachLocalSession).toHaveBeenCalledTimes(0);
+    expect(nativeSessionLiveness.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(unexpectedNativeSpawns).toHaveBeenCalledTimes(0);
   });
 });
