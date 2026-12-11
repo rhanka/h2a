@@ -270,6 +270,12 @@ const PANEL_ESCAPE_FLUSH_MS = 25;
  * as the echo is painted.
  */
 const ECHO_POLL_MS = 10;
+/**
+ * #796: the panel marks (draft refusals, guards) refresh on this cadence even
+ * when the snapshot rebuild has backed off, so a deposit refused by a host
+ * still reaches the row within one second.
+ */
+const PANEL_MARKS_REFRESH_MS = 1_000;
 const IDLE_POLL_MIN_MS = 100;
 const IDLE_POLL_MAX_MS = 500;
 const ACTIVE_POLL_MS = 100;
@@ -862,6 +868,8 @@ class Station {
   #rawSnapshot: RightPanelSnapshot | undefined;
   /** Last snapshot handed to the panel: a repeat of it is not repainted (#796). */
   #publishedSnapshot: RightPanelSnapshot | undefined;
+  #marksRefreshAt = 0;
+  #marksInFlight = false;
   #inventory: InventoryView | undefined;
   #view: NativeSessionView | undefined;
   #bar: StationStatusBar | undefined;
@@ -1821,6 +1829,27 @@ class Station {
       }
     }
     return snapshot;
+  }
+
+  /**
+   * #796: refresh the panel marks on their own cadence. The snapshot rebuild
+   * backs off while nothing changes, but a draft refusal or a guard line is a
+   * mark the station keeps outside the snapshot, so waiting for the next
+   * rebuild would delay it by up to `maxIntervalMs`.
+   */
+  #refreshMarksOnTick(): void {
+    const raw = this.#rawSnapshot;
+    if (raw === undefined || this.#ended || this.#marksInFlight) return;
+    const now = this.#runtime.now();
+    if (now - this.#marksRefreshAt < PANEL_MARKS_REFRESH_MS) return;
+    this.#marksRefreshAt = now;
+    this.#marksInFlight = true;
+    void this.#refreshDraftStatus(raw)
+      .catch(() => {})
+      .finally(() => {
+        this.#marksInFlight = false;
+        this.#publishDecorated();
+      });
   }
 
   /** Ask every host that offers the INJ port for the lines it knows about. */
@@ -6957,6 +6986,7 @@ class Station {
           pauseMs = IDLE_POLL_MAX_MS;
         }
         this.#refreshOnConfigChange();
+        this.#refreshMarksOnTick();
         if (this.#ended || this.#request !== undefined) continue;
         this.#tickRelaunchProgress();
         this.#emit({ type: "idle" });
