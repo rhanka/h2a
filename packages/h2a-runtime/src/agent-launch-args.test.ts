@@ -8,6 +8,7 @@ import {
   buildAgentLaunchStdin,
   isAgentLaunchEffort,
   isAgentLaunchProfile,
+  resolveCodexGitCommonDir,
 } from "./agent-launch-args.js";
 
 describe("buildAgentLaunchArgs", () => {
@@ -506,5 +507,36 @@ describe("AGY Claude 5.5 models (opus/sonnet via agy)", () => {
         effort: "high",
       }),
     ).toEqual(["--model", "claude-fable-5-2", "--effort", "high"]);
+  });
+});
+
+describe("codex git common dir (#816)", () => {
+  const common = "/srv/main-repo/.git";
+
+  it("adds only the git common dir as a writable root for codex", () => {
+    expect(
+      buildAgentLaunchArgs({ profile: "codex", prompt: "go", gitCommonDir: common }),
+    ).toEqual(["-c", `sandbox_workspace_write.writable_roots=${JSON.stringify([common])}`]);
+    expect(
+      buildAgentLaunchArgs({ profile: "codex", prompt: "go", headless: true, model: "m1", gitCommonDir: common }),
+    ).toEqual(["-m", "m1", "-c", `sandbox_workspace_write.writable_roots=${JSON.stringify([common])}`, "exec", "-"]);
+  });
+
+  it("leaves other profiles untouched", () => {
+    expect(buildAgentLaunchArgs({ profile: "claude", prompt: "go", gitCommonDir: common })).toEqual([]);
+  });
+
+  it("resolves a linked worktree common dir to an absolute path", () => {
+    const run = (args: string[]) => {
+      expect(args).toEqual(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      return `${common}\n`;
+    };
+    expect(resolveCodexGitCommonDir("/srv/wt/lane", "/home/u", run)).toBe(common);
+  });
+
+  it("refuses root, home, relative and failed answers", () => {
+    for (const out of ["/\n", "/home/u\n", "/home/u/.git/..\n", ".git\n", undefined]) {
+      expect(resolveCodexGitCommonDir("/srv/wt/lane", "/home/u", () => out)).toBeUndefined();
+    }
   });
 });

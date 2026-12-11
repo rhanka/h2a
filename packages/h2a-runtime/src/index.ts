@@ -248,6 +248,7 @@ import { projectStatusForH2a } from "./status-projection.js";
 import {
   buildAgentLaunchArgs,
   buildAgentLaunchStdin,
+  resolveCodexGitCommonDir,
   isAgentLaunchEffort,
   isAgentLaunchProfile,
   type AgentLaunchEffort,
@@ -7638,6 +7639,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                       : {}),
                     ...(opts.headless ? { headless: true } : {}),
                     ...(useBare ? { bare: true } : {}),
+                    ...(profile === "codex" && cwd
+                      ? (() => {
+                          const gitCommonDir = resolveCodexGitCommonDir(cwd, homedir());
+                          return gitCommonDir ? { gitCommonDir } : {};
+                        })()
+                      : {}),
                     ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true, cwd } : {}),
                   })
                 : opts.resume
