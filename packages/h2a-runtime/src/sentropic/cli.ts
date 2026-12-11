@@ -274,7 +274,7 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
   const deps: SentropicCliDeps = { ...defaultDeps(), ...overrides };
   const sentropic = program
     .command("sentropic")
-    .description("Sign in to sentropic (preprod), bind this workspace, and check the publish path");
+    .description("Sign in to sentropic, bind this workspace, and check the publish path");
 
   sentropic
     .command("login")
