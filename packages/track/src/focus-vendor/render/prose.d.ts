@@ -22,11 +22,13 @@ export type InlinePart = {
     kind: "text" | "strong" | "code";
     text: string;
 } | {
-    kind: "link";
+    kind: "link" | "image";
     text: string;
     href: string;
 };
-/** Only the visible label counts. The portable page allows web links and local anchors. */
+/** Only the visible label counts. The portable page allows web links and local anchors.
+ * Images render only from inline `data:image/...;base64` URIs (built by the host from local
+ * files); any other source stays visible alt text and is never fetched. */
 export declare function inlineParts(text: string): InlinePart[];
 export declare const visibleInlineText: (s: string) => string;
 export declare function renderInlineProse(text: string): string;

@@ -1316,3 +1316,87 @@ test('every question keeps a note field of its own whatever option set the rende
     assert.match(html, /Note pour /, 'a question whose option set is not presented still renders its note field')
   }
 })
+
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII='
+const docWithImage = (ref, alt = 'Première capture nette') => {
+  const doc = fixture()
+  doc.sections[0].markdown = `Le dossier montre la capture suivante.\n\n![${alt}](${ref})\n\nLa capture reste dans le fichier portable.`
+  return doc
+}
+
+test('inlines local dossier images at build time (PNG, WebP, GIF, clean SVG) through the CLI', () => isolated(root => {
+  writeFileSync(join(root, 'shot.png'), Buffer.from(PNG_B64, 'base64'))
+  writeFileSync(join(root, 'anim.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'))
+  writeFileSync(join(root, 'shot.webp'), Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 '), Buffer.alloc(4)]))
+  writeFileSync(join(root, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>')
+  const doc = fixture()
+  doc.sections[0].markdown = [
+    'Le dossier montre les captures suivantes.',
+    '![Première capture nette](shot.png)',
+    '![Deuxième capture animée](anim.gif)',
+    '![Troisième capture nette](shot.webp)',
+    '![Quatrième icône simple](icon.svg)',
+    'Chaque capture reste dans le fichier portable.',
+  ].join('\n\n')
+  const input = join(root, 'dossier.json'), output = join(root, 'out.html')
+  writeFileSync(input, JSON.stringify(doc))
+  const built = run(root, 'build', input, '-o', output)
+  assert.equal(built.status, 0, built.stderr)
+  const payload = JSON.parse(readFileSync(output, 'utf8').match(/data-focus-document>([\s\S]*?)<\/script>/)[1])
+  const md = payload.document.sections[0].markdown
+  const uris = [...md.matchAll(/data:image\/[a-z+]+;base64,([^)]+)\)/g)].map(m => m[0])
+  assert.equal(uris.length, 4, md)
+  assert.ok(uris.some(u => u.startsWith(`data:image/png;base64,${PNG_B64.slice(0, 24)}`)), md)
+  assert.ok(uris.some(u => u.startsWith('data:image/gif;base64,R0lGODlh')), md)
+  assert.ok(uris.some(u => u.startsWith('data:image/webp;base64,UklGR')), md)
+  assert.ok(uris.some(u => Buffer.from(u.split(',')[1].slice(0, -1), 'base64').toString('utf8').startsWith('<svg')), md)
+  assert.ok(!md.includes('(shot.png)'), md)
+  // The authored dossier file itself is never rewritten by the build.
+  assert.ok(JSON.parse(readFileSync(input, 'utf8')).sections[0].markdown.includes('(shot.png)'))
+}))
+
+test('refuses unsafe local dossier images at build time and never mutates the input', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'focus-build-'))
+  const outside = join(root, '..', `focus-outside-${process.pid}.png`)
+  try {
+    const png = Buffer.from(PNG_B64, 'base64')
+    writeFileSync(join(root, 'shot.png'), png)
+    writeFileSync(join(root, 'fake.png'), 'ceci nest pas une image')
+    writeFileSync(join(root, 'big.png'), Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024)]))
+    writeFileSync(join(root, 'evil.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    writeFileSync(join(root, 'ext.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.invalid/x.png"/></svg>')
+    writeFileSync(outside, png)
+    try { symlinkSync(outside, join(root, 'escape.png')) } catch { /* Symlink unavailable: escape cases still cover ../ */ }
+    const { buildFocusDossier } = await import('../dist/focus-build.js')
+    const cases = [
+      ['missing file', docWithImage('absent.png'), { imageBaseDir: root }, /cannot be read/],
+      ['wrong magic bytes', docWithImage('fake.png'), { imageBaseDir: root }, /magic bytes/],
+      ['empty alt text', docWithImage('shot.png', ''), { imageBaseDir: root }, /alt text is required/],
+      ['external URL', docWithImage('https://example.invalid/shot.png'), { imageBaseDir: root }, /never fetched/],
+      ['absolute path', docWithImage('/etc/passwd'), { imageBaseDir: root }, /relative to the dossier/],
+      ['directory escape', docWithImage(`../focus-outside-${process.pid}.png`), { imageBaseDir: root }, /escapes the dossier directory/],
+      ['symlink escape', docWithImage('escape.png'), { imageBaseDir: root }, /escapes the dossier directory/],
+      ['oversize image', docWithImage('big.png'), { imageBaseDir: root }, /inline image limit/],
+      ['SVG with script', docWithImage('evil.svg'), { imageBaseDir: root }, /refused/],
+      ['SVG with external reference', docWithImage('ext.svg'), { imageBaseDir: root }, /external resource/],
+      ['local image without dossier directory', docWithImage('shot.png'), {}, /needs the dossier directory/],
+    ]
+    for (const [name, doc, options, pattern] of cases) {
+      assert.throws(() => buildFocusDossier(doc, options), pattern, name)
+      assert.ok(doc.sections[0].markdown.includes('(shot.png)') || doc.sections[0].markdown.includes('!['), `${name}: input mutated`)
+    }
+    // A pre-inlined data URI whose declared type lies about its bytes is refused too.
+    const jpegB64 = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0]).toString('base64')
+    assert.throws(
+      () => buildFocusDossier(docWithImage(`data:image/png;base64,${jpegB64}`), { imageBaseDir: root }),
+      /declares image\/png but its bytes are image\/jpeg/,
+    )
+    // And the plain local reference stays as authored in the source object.
+    const ok = docWithImage('shot.png')
+    buildFocusDossier(ok, { imageBaseDir: root })
+    assert.ok(ok.sections[0].markdown.includes('(shot.png)'), 'successful build mutated its input')
+  } finally {
+    rmSync(outside, { force: true })
+    rmSync(root, { recursive: true, force: true })
+  }
+})

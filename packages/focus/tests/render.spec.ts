@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 
 import { FOCUS_THEME_MAX_CSS_BYTES, renderHtml, renderMd, renderTerminal } from "../src/index.js";
+import { inlineParts, renderProse, visibleInlineText } from "../src/render/prose.js";
 import type { HtmlRenderHooks } from "../src/index.js";
 import { decisionDossierFixture } from "./fixture.data.js";
 import { evidenceFixture } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
@@ -344,5 +345,31 @@ describe("renderHtml theme CSS options", () => {
       expect(() => renderHtml(doc, hooks, { themeCss: css })).toThrow();
     }
     expect(() => renderHtml(doc, hooks, { themeCss: ":root{}", themeId: 'bad"id' })).toThrow();
+  });
+});
+
+describe("inline images (data: URIs only)", () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  it("renders an inline data image with its alt text", () => {
+    const md = `Avant.\n\n![Capture de la fenêtre](${png})\n\nAprès.`;
+    expect(renderProse(md)).toContain(`<img src="${png}" alt="Capture de la fenêtre">`);
+    expect(inlineParts(md)).toContainEqual({ kind: "image", text: "Capture de la fenêtre", href: png });
+    expect(visibleInlineText(md)).toContain("Capture de la fenêtre");
+  });
+  it("never renders local or external sources as images, and keeps alt text visible", () => {
+    for (const src of ["shot.png", "./images/shot.png", "https://example.invalid/shot.png", "//example.invalid/shot.png"]) {
+      const html = renderProse(`![Capture écran](${src})`);
+      expect(html).not.toContain("<img");
+      expect(html).toContain("Capture écran");
+    }
+  });
+  it("requires alt text: an empty alt renders no image", () => {
+    const html = renderProse(`![](${png})`);
+    expect(html).not.toContain("<img");
+  });
+  it("escapes quotes in alt text and data URIs", () => {
+    const html = renderProse(`![a "b" <c>](${png})`);
+    expect(html).toContain('alt="a &quot;b&quot; &lt;c&gt;"');
+    expect(html).not.toContain('a "b"');
   });
 });
