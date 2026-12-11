@@ -11,6 +11,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { D2_MANUAL_ARGS } from "./d2-manual-permissions.js";
 
 // Scratch dir inside the package (never /tmp), like the other test suites.
 const SCRATCH = join(
@@ -1086,7 +1087,7 @@ describe("h2a resume <slug>", () => {
       "claude",
       "claude",
       cwd,
-      ["--resume", "claude-last", "--remote-control", expectedSlug],
+      ["--resume", "claude-last", "--remote-control", expectedSlug, ...D2_MANUAL_ARGS],
       expectedSlug,
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1326,7 +1327,7 @@ describe("h2a resume <slug>", () => {
       ANTHROPIC_BASE_URL: "http://localhost:3002",
       ANTHROPIC_AUTH_TOKEN: "gw-test",
     });
-    writeRegistry([registrySession()]);
+    writeRegistry([registrySession({ cwd: SCRATCH })]);
 
     const exitCode = await main(["node", "remote", "resume", "projA", "--gw"]);
 
@@ -1334,8 +1335,8 @@ describe("h2a resume <slug>", () => {
     expect(startLocalSession).toHaveBeenCalledWith(
       "claude",
       "claude",
-      "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
+      SCRATCH,
+      ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1354,10 +1355,10 @@ describe("h2a resume <slug>", () => {
       ANTHROPIC_BASE_URL: "http://localhost:3002",
       ANTHROPIC_AUTH_TOKEN: "gw-test",
     });
-    writeRegistry([{ ...registrySession(), gatewayMode: "gateway", gatewayProvenance: "explicit", bare }]);
+    writeRegistry([{ ...registrySession({ cwd: SCRATCH }), gatewayMode: "gateway", gatewayProvenance: "explicit", bare }]);
     expect(await main(["node", "remote", "resume", "projA"])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(bare ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA",
+      ...(bare ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS,
     ]);
   });
 
@@ -1366,10 +1367,10 @@ describe("h2a resume <slug>", () => {
       ANTHROPIC_BASE_URL: "http://localhost:3002",
       ANTHROPIC_AUTH_TOKEN: "gw-test",
     });
-    writeRegistry([{ ...registrySession(), bare: flag !== "--bare" }]);
+    writeRegistry([{ ...registrySession({ cwd: SCRATCH }), bare: flag !== "--bare" }]);
     expect(await main(["node", "remote", "resume", "projA", "--gw", flag])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(flag === "--bare" ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA",
+      ...(flag === "--bare" ? ["--bare"] : []), "--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS,
     ]);
   });
 
@@ -1381,7 +1382,7 @@ describe("h2a resume <slug>", () => {
       ANTHROPIC_BASE_URL: "http://localhost:3002",
       ANTHROPIC_AUTH_TOKEN: "gw-current",
     });
-    writeRegistry([registrySession()]);
+    writeRegistry([registrySession({ cwd: SCRATCH })]);
 
     const exitCode = await main(["node", "remote", "resume", "projA", "--gw"]);
 
@@ -1389,8 +1390,8 @@ describe("h2a resume <slug>", () => {
     expect(startLocalSession).toHaveBeenCalledWith(
       "claude",
       "claude",
-      "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
+      SCRATCH,
+      ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1402,7 +1403,7 @@ describe("h2a resume <slug>", () => {
   });
 
   it("fails closed when explicit --gw cannot start the Sentropic gateway", async () => {
-    writeRegistry([registrySession()]);
+    writeRegistry([registrySession({ cwd: SCRATCH })]);
 
     const exitCode = await main(["node", "remote", "resume", "projA", "--gw"]);
 
@@ -1420,7 +1421,7 @@ describe("h2a resume <slug>", () => {
   });
 
   it("rejects contradictory gateway flags", async () => {
-    writeRegistry([registrySession()]);
+    writeRegistry([registrySession({ cwd: SCRATCH })]);
 
     const exitCode = await main([
       "node",
@@ -1445,7 +1446,7 @@ describe("h2a resume <slug>", () => {
       port: 3002,
       gatewayToken: "gw-started",
     });
-    writeRegistry([registrySession()]);
+    writeRegistry([registrySession({ cwd: SCRATCH })]);
 
     const exitCode = await main(["node", "remote", "resume", "projA", "--gw"]);
 
@@ -1454,8 +1455,8 @@ describe("h2a resume <slug>", () => {
     expect(startLocalSession).toHaveBeenCalledWith(
       "claude",
       "claude",
-      "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
+      SCRATCH,
+      ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
       { attachedTerminal: true, sessionClass: "background" },
@@ -1588,7 +1589,7 @@ describe("h2a resume <slug>", () => {
     expect(stderrText()).toContain("h2a attach projA");
   });
 
-  it("accepts a full tmux session name and canonicalizes to its slug", async () => {
+  it("accepts a full tmux session name and canonicalizes to its slug, but --replace stays disabled", async () => {
     writeRegistry([registrySession()]);
     findLocalSession.mockReturnValue({
       name: "remote-projA",
@@ -1607,17 +1608,30 @@ describe("h2a resume <slug>", () => {
       "--replace",
     ]);
 
-    expect(exitCode).toBe(0);
-    expect(startLocalSession).toHaveBeenCalledWith(
-      "claude",
-      "claude",
-      "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
-      "projA",
-      undefined,
-      { attachedTerminal: true, sessionClass: "background" },
-    );
-    expect(stderrText()).toContain("replaced local session projA");
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("Resume replacement is disabled for safety.");
+  });
+
+  it("ordinary resume canonicalizes a full tmux session name to its slug (no --replace)", async () => {
+    writeRegistry([registrySession()]);
+    findLocalSession.mockReturnValue({
+      name: "remote-projA",
+      slug: "projA",
+      profile: "claude",
+      path: "/home/u/src/projA",
+      attached: false,
+    });
+    localSessionIdle.mockReturnValue(false);
+
+    const exitCode = await main(["node", "remote", "resume", "remote-projA"]);
+
+    expect(exitCode).toBe(2);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("h2a attach projA");
+    expect(stderrText()).not.toContain("h2a attach remote-projA");
   });
 
   it("can attach/no-op an active named local session even without registry", async () => {
@@ -1638,7 +1652,7 @@ describe("h2a resume <slug>", () => {
     expect(stderrText()).toContain("h2a attach projA");
   });
 
-  it("replaces an existing idle session with --replace after rechecking", async () => {
+  it("refuses --replace on an idle session: nothing is killed or started", async () => {
     writeRegistry([registrySession()]);
     findLocalSession.mockReturnValue({
       name: "remote-projA",
@@ -1649,22 +1663,15 @@ describe("h2a resume <slug>", () => {
     });
     localSessionIdle.mockReturnValue(true);
 
-    const exitCode = await main([
-      "node",
-      "remote",
-      "resume",
-      "projA",
-      "--replace",
-    ]);
+    const exitCode = await main(["node", "remote", "resume", "projA", "--replace"]);
 
-    expect(exitCode).toBe(0);
-    expect(killLocalSession).toHaveBeenCalledWith("remote-projA");
-    expect(startLocalSession).toHaveBeenCalled();
-    expect(stderrText()).toContain("replaced local session projA");
-    expect(stderrText()).toContain("resumed local session projA");
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("Resume replacement is disabled for safety.");
   });
 
-  it("honors --replace even when the existing session does not look idle", async () => {
+  it("refuses --replace even when the existing session does not look idle", async () => {
     writeRegistry([registrySession()]);
     findLocalSession.mockReturnValue({
       name: "remote-projA",
@@ -1675,29 +1682,14 @@ describe("h2a resume <slug>", () => {
     });
     localSessionIdle.mockReturnValue(false);
 
-    const exitCode = await main([
-      "node",
-      "remote",
-      "resume",
-      "projA",
-      "--replace",
-    ]);
+    const exitCode = await main(["node", "remote", "resume", "projA", "--replace"]);
 
-    expect(exitCode).toBe(0);
-    expect(killLocalSession).toHaveBeenCalledWith("remote-projA");
-    expect(startLocalSession).toHaveBeenCalledWith(
-      "claude",
-      "claude",
-      "/home/u/src/projA",
-      ["--resume", "conv-dup", "--remote-control", "projA"],
-      "projA",
-      undefined,
-      { attachedTerminal: true, sessionClass: "background" },
-    );
-    expect(stderrText()).toContain(
-      "--replace will kill local-tmux session remote-projA",
-    );
+    expect(exitCode).toBe(1);
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("Resume replacement is disabled for safety.");
   });
+
 });
 
 describe("h2a run -r <conv> single-writer guard", () => {
@@ -1832,7 +1824,7 @@ describe("h2a run -r <conv> single-writer guard", () => {
     expect(await main(["node", "remote", "run", "claude", SCRATCH,
       "--name", "resumed", "--resume", "conv-dup", "--no-attach"])).toBe(0);
     expect(startLocalSession.mock.calls[0]?.[3]).toEqual([
-      ...(bare ? ["--bare"] : []), "--resume", "conv-dup",
+      ...(bare ? ["--bare"] : []), "--resume", "conv-dup", ...D2_MANUAL_ARGS,
     ]);
   });
 

@@ -12,7 +12,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.26",
+  "rendererVersion": "0.98.12-rc.29",
   "validatorVersion": "0.6.1",
   "sources": {
     "package.json": "b53eaf6fb0f87cfeb2bcf7f59c0895aab14c5b158ad28f257fcf40a34f096896",
@@ -41,7 +41,7 @@
     "../../focus/src/render/prose.ts": "541afabb4e5911104f058cf214d22b464466fe3903a19ea23ac43becec4c6421",
     "../../focus-interactive/src/response-line.ts": "8e8b7709b5bb10dba3017fd284d2546086f220a00cb8a5ef745a3c202ab02c1e",
     "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
-    "src/App.svelte": "6e864a74fa36ab25f079fa28749e14680ca2672e192d2e347808f78d2d985849",
+    "src/App.svelte": "3b5154f1ae710c6b374a0d874dac1fef1ba56a9e61a95ada15fd6fc8ced90121",
     "src/Canvas.svelte": "3b3e13ee496243ed989daa8aaf27be8d90dbf1e6acc4c0d4055ea77d7272ead4",
     "src/Citation.svelte": "862668c7f22766aadb144f2613ac4f71b180cf174eae85ada97300562848c1f1",
     "src/Evidence.svelte": "1c8bba03991a789cc6f8fada14b5c1917474ef4e751ba4a88ceaea789af523c8",
@@ -53,12 +53,12 @@
     "src/diagram-views.js": "9fe163b91adeecf02c69ccc12b0824a5c22d132cb5288dcf372ea420c2a94f2f",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/main.js": "063a974c2976843388d221e6a539f229a16426f34dc298ab1f2a9e6f2cb2542a",
-    "src/style.css": "cd01c9ca543e9a9562411a3b884e270870adb5cabb4f88dfe5322ecd23328f21",
+    "src/style.css": "a619a2ea147c0852e10c19649bf8b331710695dd331a1bf1a68ed5b932439f68",
     "src/takeaway.js": "e50d6ebcbede6f7112d047e6d2978a5096a3675669be26fc8f5c294beb4801bb",
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "d104435811e63869f11a51a6cab4e4ff1b4910de34d87b60da1901a3fb0736ba",
+  "html": "a45171c9f398f67f32bf6a2366e60fd094b67b0331bb86a1ce68dce0cda5ccf8",
   "validator": "b36436c3dc1e198f18e9a3b0b82baa9ed4dfc5b0b969bf549f542d9c7c07fbbe",
   "diagramViews": "7a64d4707ff5ce04f0ed95bf1a45991b02fbc3106dcd5e21b2255f965410a6bc",
   "diagramRenderer": {

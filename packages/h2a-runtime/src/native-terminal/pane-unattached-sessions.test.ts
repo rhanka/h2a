@@ -17,8 +17,9 @@ import type { NativeTerminalClient } from "./client.js";
 import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { RightPanelController, buildRightPanelSnapshot } from "./right-panel.js";
-import { RightPanelSnapshotRefresher, buildLiveRightPanelSnapshot } from "./right-panel-snapshot.js";
+import { RightPanelSnapshotRefresher, buildLiveRightPanelSnapshot, resolveUnmanagedRows } from "./right-panel-snapshot.js";
 import { agentCliOfArgv, isUnmanagedSessionId, type UnmanagedSessionProbe } from "./unmanaged-sessions.js";
+import { paneLaneIdentifiers } from "../pane-core/sessions.js";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -272,6 +273,145 @@ function procTable(rows: Array<{ pid: number; ppid: number; argv: string[]; cwd?
 
 const EMPTY_PROCS = procTable([]);
 
+describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => {
+  const nowMs = Date.parse("2026-01-01T00:00:00Z");
+
+  async function fixture(labels: readonly (string | null)[], { unregistered = false, stalePresence = false } = {}) {
+    const entries = labels.map((label, index) => {
+      const entry = freshRunEntry("<HOME>", `fixture-lane-${index}`, "ws-alpha", {
+        enrolledAt: new Date(nowMs).toISOString(), lastSeenAt: new Date(nowMs).toISOString(),
+      });
+      if (label === null) delete entry.label;
+      else entry.label = label;
+      return entry;
+    });
+    const { home, registryPath, config } = setup(entries);
+    const cwd = join(home, "src", "ws-alpha");
+    const h2aRoot = join(home, "h2a-root");
+    mkdirSync(join(cwd, ".git"));
+    writeFileSync(join(cwd, ".git", "HEAD"), "ref: refs/heads/root-branch-sentinel\n");
+    mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+    for (const entry of stalePresence ? entries : []) {
+      writeFileSync(join(h2aRoot, "presence", `${entry.id}.json`), JSON.stringify({
+        instance: entry.id, name: "Stale presence title", heartbeatAt: new Date(nowMs).toISOString(),
+        launchContext: { nativePty: { session: entry.tmuxSession } },
+      }));
+    }
+    return buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home, env: {}, registryPath, h2aRoot, config, nowMs, consultationMode,
+      trackSources: [],
+      listTmux: async () => ({ known: true, sessions: [] }),
+      listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+      activeWriterProbes: {
+        listClaudeSessions: () => [], listProcProcesses: () => [],
+        listTmuxPanes: async () => ({ known: true, panes: [] }),
+      },
+      unmanagedProbe: unregistered
+        ? procTable([{ pid: 81_100, ppid: 1, cwd, argv: ["codex"] }]) : EMPTY_PROCS,
+      collectNative: async () => inventory(entries.map((entry, index) =>
+        nativeState(entry.tmuxSession!, { pid: 51_000 + index }))),
+    });
+  }
+
+  function paint(snapshot: Awaited<ReturnType<typeof fixture>>, width = 60, emoji = false) {
+    const chunks: string[] = [];
+    const out = { isTTY: true, columns: 120, rows: 30, write: (chunk: string) => chunks.push(chunk) };
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream, snapshot, consultationMode,
+      width, side: "left", emoji, env: {}, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    return chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+  }
+
+  it("renders six registry labels from the same repository root even when presence disagrees", async () => {
+    const names = ["Orchard", "Garden", "Greenhouse", "Nursery", "Terrace", "Meadow"];
+    const snapshot = await fixture(names, { stalePresence: true });
+    const sessions = snapshot.workspaces.flatMap((workspace) => workspace.sessions);
+    expect(new Set(sessions.map((session) => session.id)).size).toBe(6);
+    const output = paint(snapshot);
+    for (const name of names) expect(output).toContain(name);
+    expect(output).not.toContain("Stale presence title");
+  });
+
+  it("uses scope when the registry label is absent and never uses the root branch", async () => {
+    const snapshot = await fixture([null]);
+    expect(snapshot.workspaces.flatMap((workspace) => workspace.sessions)).toEqual([
+      expect.objectContaining({ id: "h2a-fixture-lane-0", mission: "ws-alpha" }),
+    ]);
+    expect(paint(snapshot)).not.toContain("root-branch-sentinel");
+  });
+
+  it("uses the associated scope for a process with no registry entry", async () => {
+    const snapshot = await fixture([], { unregistered: true });
+    expect(snapshot.workspaces.flatMap((workspace) => workspace.sessions)).toEqual([
+      expect.objectContaining({ id: "unmanaged:81100", label: "ws-alpha" }),
+    ]);
+  });
+
+  it("appends distinct identifiers to duplicate short labels", async () => {
+    const output = paint(await fixture(["Shared task", "Shared task"]));
+    const labels = output.match(/Shared task · [\w-]+/gu) ?? [];
+    expect(labels).toHaveLength(2);
+    expect(new Set(labels).size).toBe(2);
+  });
+
+  it("disambiguates a literal label that matches a formatted duplicate", async () => {
+    const names = ["Shared", "Shared", `Shared · ${paneLaneIdentifiers(["h2a-fixture-lane-0"]).get("h2a-fixture-lane-0")}`];
+    const ids = paneLaneIdentifiers(names.map((_, index) => `h2a-fixture-lane-${index}`));
+    const output = paint(await fixture(names));
+    for (const id of ids.values()) expect(output).toMatch(new RegExp(`${id}\\s`, "u"));
+    const labels = output.match(new RegExp(`Shared(?: · (?:${[...ids.values()].join("|")}))+(?=\\s{2})`, "gu")) ?? [];
+    expect(labels).toHaveLength(3);
+    expect(new Set(labels).size).toBe(3);
+  });
+
+  it("keeps complete distinct identifiers in a nested tree at the minimum width", async () => {
+    const snapshot = await fixture(["Shared", "Shared"]);
+    const leaf = snapshot.workspaces.find((workspace) => workspace.title === "Fresh portfolio")!;
+    const ids = paneLaneIdentifiers(leaf.sessions.map((session) => session.id));
+    const parents = Array.from({ length: 5 }, (_, index) => ({
+      title: `Ancestor ${index}`, groupKey: `id:parent-${index}`, groupId: `parent-${index}`,
+      ...(index > 0 ? { parentGroupId: `parent-${index - 1}` } : {}),
+      open: true, sessions: [],
+    }));
+    const output = paint({ ...snapshot, workspaces: [...parents, {
+      ...leaf, parentGroupId: "parent-4",
+      sessions: leaf.sessions.map((session) => ({ ...session, extraBadges: ["ailleurs", "shell (CLI exited)"] })),
+    }] }, 20, true);
+    expect(output).toContain("Ancestor…");
+    expect(ids.size).toBe(2);
+    for (const id of ids.values()) expect(output).toContain(id);
+  });
+
+  it.each(["same ending", "different ending"])("preserves identifiers after clipping (%s)", async (ending) => {
+    const prefix = "Shared task ".repeat(10);
+    const output = paint(await fixture([prefix + "same ending", prefix + ending]), 24);
+    const labels = output.match(/… · [\w-]+/gu) ?? [];
+    expect(labels).toHaveLength(2);
+    expect(new Set(labels).size).toBe(2);
+  });
+});
+
+it("uses the scope as the unmanaged label and exposes a named presence in the details", () => {
+  const probe = procTable([{ pid: 81_100, ppid: 1, cwd: "/fixture/src/ws-alpha", argv: ["codex"] }]);
+  const rows = resolveUnmanagedRows({
+    srcRoot: "/fixture/src", configuredProjects: new Set(["ws-alpha"]),
+    registryEntries: [], nativeInventory: inventory([]), nowMs: 3000,
+    presence: [{ instance: "fixture", name: "Presence title", pid: 81_100, startedAt: 2000 }],
+    probe: {
+      ...probe, bootTimeMs: () => 1000,
+      listProcesses: () => probe.listProcesses()?.map((proc) => ({ ...proc, startTimeTicks: 100 })),
+    },
+  });
+  expect(rows.map(({ row }) => row.label)).toEqual(["ws-alpha"]);
+  expect(rows[0]?.row.identityDetails).toContainEqual(expect.objectContaining({
+    text: "Presence title", whenSelected: true,
+  }));
+});
+
 it("lists only standalone CLI processes with the station's UID", async () => {
   const home = makeHome("uid-filter");
   const registryPath = join(home, "registry.json");
@@ -451,7 +591,7 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
     }
   }
 
-  it("paints a standalone agent's worktree and branch, and keeps an agent with missing metadata", async () => {
+  it("paints the standalone agent's scope, or an abbreviated identifier without scope", async () => {
     const home = makeHome("render");
     for (const p of ["ws-alpha", "ws-beta"]) mkdirSync(join(home, "src", p), { recursive: true });
     mkdirSync(join(home, "src", "ws-alpha", ".git"));
@@ -465,9 +605,11 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
       config: { layout: { groups: [{ title: "Swarm portfolio", open: true, projects: ["ws-alpha", "ws-beta"] }] } },
       currentSessionId: "",
       consultationMode: true,
+      nowMs: Date.parse("2026-01-01T00:00:00Z"),
       h2aRoot: join(home, "h2a-root"),
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
+      listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
       collectNative: async () => inventory([]),
       unmanagedProbe: procTable([
         { pid: 8002, ppid: 8001, argv: ["claude", "--model", "fixture-model"], cwd: join(home, "src", "ws-alpha") },
@@ -489,9 +631,9 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
     const text = out.plain();
     expect(text).toContain("ws-alpha");
     expect(text).toContain("ws-beta");
-    expect(text).toMatch(/ws-alpha · prepare-index\s+✴️○/u);
-    expect(text).toMatch(/Mission inconnue\s+🌀○/u);
-    expect(text).not.toMatch(/800[23]|non géré|📌/u);
+    expect(text).toMatch(/ws-alpha\s+✴️○/u);
+    expect(text).toMatch(/[a-z0-9]{6}\s+🌀○/u);
+    expect(text).not.toMatch(/prepare-index|800[23]|non géré|📌/u);
   });
 
   it("never activates an unmanaged row (ids are not session names)", () => {
@@ -566,5 +708,72 @@ describe("(c) layout hot reload", () => {
     const next = await refresher.maybeRefresh();
     expect(calls).toBe(2);
     expect(next?.workspaces.map((w) => w.title)).toEqual(["Fresh"]);
+  });
+});
+
+describe("pane lane identifier stability", () => {
+  const first = "h2a-lane-9e31d010400b";
+  const second = "h2a-lane-bfa01e23f728";
+
+  it("keeps an allocated identifier when a colliding lane appears or disappears", () => {
+    const allocated = new Map<string, string>();
+    const alone = paneLaneIdentifiers([second], allocated).get(second);
+    const both = paneLaneIdentifiers([first, second], allocated);
+    expect(both.get(second)).toBe(alone);
+    expect(both.get(first)).not.toBe(alone);
+    expect(paneLaneIdentifiers([second], allocated).get(second)).toBe(alone);
+    expect(paneLaneIdentifiers([first, second], allocated).get(first)).toBe(both.get(first));
+  });
+
+  it("keeps the displayed identifier across three refreshes of one controller", async () => {
+    const nowMs = Date.parse("2026-01-01T00:00:00Z");
+    const home = makeHome("lane-stability");
+    mkdirSync(join(home, "src", "ws-alpha"), { recursive: true });
+    const cwd = join(home, "scratch");
+    mkdirSync(cwd, { recursive: true });
+    const registryPath = join(home, "registry.json");
+    writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [] }));
+    // Two live CLIs outside every configured project: nothing names them, so each
+    // row falls back to the hash of its id — and these two ids hash alike.
+    const [names, survivor] = [1_319_316, 466_099];
+    const load = (pids: readonly number[]) =>
+      buildLiveRightPanelSnapshot({
+        home,
+        env: {},
+        registryPath,
+        config: { layout: { groups: [{ title: "Fresh portfolio", open: true, projects: ["ws-alpha"] }] } },
+        currentSessionId: "",
+        consultationMode: true,
+        nowMs,
+        h2aRoot: join(home, "h2a-root"),
+        trackSources: [],
+        listTmux: async () => ({ known: true, sessions: [] }),
+        listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+        activeWriterProbes: {
+          listClaudeSessions: () => [],
+          listProcProcesses: () => [],
+          listTmuxPanes: async () => ({ known: true, panes: [] }),
+        },
+        unmanagedProbe: procTable(pids.map((pid) => ({ pid, ppid: 1, cwd, argv: ["codex"] }))),
+        collectNative: async () => inventory([]),
+      });
+    const chunks: string[] = [];
+    const out = { isTTY: true, columns: 120, rows: 40, write: (chunk: string) => chunks.push(chunk) };
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream, snapshot: await load([names, survivor]),
+      consultationMode: true, width: 60, side: "left", emoji: false, env: {}, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    const paint = async (pids: readonly number[]): Promise<string[]> => {
+      panel.setSnapshot(await load(pids));
+      chunks.length = 0;
+      panel.paint();
+      const shown = chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+        .match(/(?<![0-9a-z])(?:6y0o3p|6y0o3q)(?: · [a-z0-9]{6})*/gu) ?? [];
+      return [...new Set(shown)].sort();
+    };
+    expect(await paint([names, survivor])).toEqual(["6y0o3p", "6y0o3q"]);
+    expect(await paint([survivor])).toEqual(["6y0o3q"]);
+    expect(await paint([names, survivor])).toEqual(["6y0o3p", "6y0o3q"]);
   });
 });

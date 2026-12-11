@@ -11,6 +11,13 @@
  */
 
 import assert from "node:assert/strict";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { labRoot } from "./helpers/mcp-fix-lab.js";
+import { qualifiedEnvironment } from "./helpers/qual-env.js";
 import test from "node:test";
 
 import { createIdentityController } from "../dist/runtime/mcp/index.js";
@@ -109,6 +116,191 @@ test("F1: a worker result that arrives AFTER the deadline never activates", () =
   assert.equal(activateCalls, 0, "a late result never activates");
   assert.equal(st.state, "identity_failed");
   assert.equal(st.cause, "identity_timeout");
+});
+
+test("#808: a worker deadline without a blocker gives a safe retry interval", () => {
+  const { controller } = failedTransientController({ retryMinIntervalMs: 750 });
+  const status = controller.status();
+  assert.equal(status.diagnostic.phase, "worker");
+  assert.equal(status.diagnostic.blockerType, "unknown");
+  assert.equal(status.retryAfterMs, 750);
+  assert.match(status.message, /timeout.*retry is safe after 750 ms/i);
+});
+
+for (const [condition, finishMs] of [["central stall after resolution", 100], ["slow durable write", 28_000]]) {
+  test(`#808: ${condition} can still activate the original resolution`, async () => {
+    const w = fakeWorker();
+    let clockNs = 1_000_000_000n;
+    let activationCount = 0;
+    const controller = createIdentityController({
+      request,
+      timeoutMs: 20_000,
+      nowNs: () => clockNs,
+      spawnWorker: w.make,
+      activate: async () => {
+        activationCount += 1;
+        return { ok: true, sessionId: "sess:buffered" };
+      }
+    });
+    const ready = controller.ensureReady();
+    const finishedNs = clockNs + BigInt(finishMs) * 1_000_000n;
+    clockNs += 33_000_000_000n;
+    w.handle.resolved(identity, finishedNs);
+    assert.equal((await ready).state, "identity_ready");
+    assert.equal(activationCount, 1);
+  });
+}
+
+test("#808: the outer deadline still refuses a completed child result", () => {
+  const w = fakeWorker();
+  let clockNs = 1_000_000_000n;
+  const controller = createIdentityController({
+    request,
+    nowNs: () => clockNs,
+    spawnWorker: w.make,
+    activate: () => assert.fail("a result delivered after the outer deadline cannot activate")
+  });
+  controller.start();
+  const finishedNs = clockNs + 100_000_000n;
+  clockNs += 41_000_000_000n;
+  w.handle.resolved(identity, finishedNs);
+  assert.equal(controller.status().cause, "identity_timeout");
+});
+
+for (const enteredResolution of [false, true]) {
+  test(`#808: a silent child is retried only before resolution could write (${enteredResolution})`, async () => {
+    const forks = [];
+    const controller = createIdentityController({
+      request,
+      timeoutMs: 500,
+      spawnWorker() {
+        const w = fakeWorker();
+        forks.push(w.handle);
+        return {
+          ...w.make(),
+          onClosed(cb) { w.handle.close = cb; },
+          canRetryStartup: () => !enteredResolution,
+          cancel(reason) {
+            w.handle.cancelledWith = reason;
+            setImmediate(() => {
+              assert.equal(forks.at(-1), w.handle);
+              w.handle.close();
+            });
+          }
+        };
+      },
+      activate: () => assert.fail("a silent worker cannot activate")
+    });
+    const keepAlive = setInterval(() => {}, 500);
+    try {
+      const status = await controller.ensureReady();
+      assert.equal(forks.length, enteredResolution ? 1 : 2);
+      assert.equal(status.cause, "identity_timeout");
+      assert.ok(forks.every((fork) => fork.cancelledWith));
+    } finally {
+      clearInterval(keepAlive);
+      controller.cancel("test done");
+    }
+  });
+}
+
+test("#808: a permanent error received during worker retirement is not degraded to a retryable timeout", async () => {
+  const forks = [];
+  let signalRetired;
+  const retired = new Promise((resolve) => { signalRetired = resolve; });
+  const controller = createIdentityController({
+    request,
+    timeoutMs: 200,
+    retryMinIntervalMs: 0,
+    spawnWorker() {
+      const record = { admitted: false, error: undefined, close: undefined, cancelledWith: undefined };
+      forks.push(record);
+      return {
+        onResolved: () => {},
+        onError: (cb) => { record.error = cb; },
+        onExitWithoutResult: () => {},
+        onClosed: (cb) => { record.close = cb; },
+        canRetryStartup: () => !record.admitted,
+        cancel(reason) {
+          record.cancelledWith = reason;
+          signalRetired();
+        }
+      };
+    },
+    activate: () => assert.fail("a permanently failed worker cannot activate")
+  });
+  const keepAlive = setInterval(() => {}, 500);
+  let retireGuard;
+  try {
+    const ready = controller.ensureReady();
+    const guard = new Promise((_, reject) => {
+      retireGuard = setTimeout(() => reject(new Error("worker was not retired at the deadline")), 5_000);
+    });
+    await Promise.race([retired, guard]);
+    clearTimeout(retireGuard);
+    const first = forks[0];
+    assert.equal(first.cancelledWith, "failed", "the deadline retired the first worker");
+    // Order under review: deadline, then identity_started/admission, then a
+    // permanent error, then effective closure of the retiring worker.
+    first.admitted = true;
+    first.error("storage_readonly", "read-only file system");
+    first.close();
+    const status = await ready;
+    assert.equal(status.state, "identity_failed", JSON.stringify(status));
+    assert.equal(status.cause, "storage_readonly");
+    assert.equal(status.retryable, false);
+    assert.equal(controller.retry(), false);
+    assert.equal(forks.length, 1);
+  } finally {
+    clearTimeout(retireGuard);
+    clearInterval(keepAlive);
+    controller.cancel("test done");
+  }
+});
+
+test("#808: a pre-admission worker timeout relaunches only after effective closure", async () => {
+  const forks = [];
+  const controller = createIdentityController({
+    request,
+    timeoutMs: 2_000,
+    retryMinIntervalMs: 0,
+    spawnWorker() {
+      const record = { admitted: false, resolved: undefined, error: undefined, close: undefined, cancelledWith: undefined };
+      forks.push(record);
+      return {
+        onResolved: (cb) => { record.resolved = cb; },
+        onError: (cb) => { record.error = cb; },
+        onExitWithoutResult: () => {},
+        onClosed: (cb) => { record.close = cb; },
+        // Admission, not the identity_started acknowledgement, is what
+        // excludes a relaunch: an ack can consume the remaining budget
+        // before resolution is entered and nothing has been written.
+        canRetryStartup: () => !record.admitted,
+        cancel(reason) { record.cancelledWith = reason; }
+      };
+    },
+    activate: () => ({ ok: true, sessionId: "sess:pre-admission-retry" })
+  });
+  const keepAlive = setInterval(() => {}, 500);
+  try {
+    const ready = controller.ensureReady();
+    const first = forks[0];
+    // The started acknowledgement arrived and consumed the budget, but the
+    // worker expired before admission, so no mutation has begun.
+    first.error("identity_timeout", "identity worker budget expired before admission");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(forks.length, 1, "no relaunch before the first worker effectively closes");
+    first.close();
+    assert.equal(first.cancelledWith, "failed");
+    assert.equal(forks.length, 2, "the pre-admission timeout relaunches after closure");
+    forks[1].resolved(identity);
+    const status = await ready;
+    assert.equal(status.state, "identity_ready", JSON.stringify(status));
+    assert.equal(forks.length, 2);
+  } finally {
+    clearInterval(keepAlive);
+    controller.cancel("test done");
+  }
 });
 
 // --- Bounded on-demand retry for a TRANSIENT identity failure (0.97.9) ---
@@ -397,4 +589,99 @@ test("queueing behind a live holder reaches the MCP surface as identity_lock_bus
   assert.equal(st.diagnostic.reasonCode, "holder-live");
   assert.equal(st.retryable, true, "queueing is transient: the holder eventually releases");
   controller.cancel("transport_closed");
+});
+
+test("#808: the real worker distinguishes an in-flight registry append from stable corruption", { timeout: 25_000 }, async (t) => {
+  const root = labRoot();
+  const writer = fork(new URL("./helpers/identity-worker-regression.mjs", import.meta.url), [root], {
+    env: qualifiedEnvironment(root), stdio: ["ignore", "ignore", "inherit", "ipc"]
+  });
+  const closed = once(writer, "exit");
+  t.after(async () => {
+    if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+    await closed;
+    rmSync(root, { recursive: true, force: true });
+  });
+  assert.equal((await once(writer, "message"))[0], "partial");
+  const lock = join(root, "registry", ".lock");
+  const owner = readFileSync(lock, "utf8");
+  const controller = createIdentityController({
+    request: { root, cwd: root, host: "claude", name: "reader", providerEnv: {
+      ...qualifiedEnvironment(root), CLAUDE_CODE_SESSION_ID: "torn-registry-reader"
+    } },
+    timeoutMs: 7_000,
+    retryMinIntervalMs: 0,
+    activate: () => ({ ok: true, sessionId: "sess:registry-reader" })
+  });
+  t.after(() => controller.cancel("transport_closed"));
+  const transient = await controller.ensureReady();
+  assert.equal(transient.cause, "identity_registry_read_interrupted", JSON.stringify(transient));
+  assert.equal(transient.retryable, true);
+  assert.equal(readFileSync(lock, "utf8"), owner, "the live writer still holds the same lock");
+
+  writeFileSync(join(root, "registry", "finish-append"), "");
+  assert.equal((await once(writer, "message"))[0], "partial2");
+  assert.equal(readFileSync(lock, "utf8"), owner, "the live writer still holds the same lock");
+
+  // The second torn tail ends after a complete property value: its parse
+  // error is neither an unterminated string nor an unexpected end of input,
+  // so classifying it permanent would lose a transient concurrent-read
+  // interruption.
+  assert.equal(controller.retry(), true);
+  const transientAgain = await controller.ensureReady();
+  assert.equal(transientAgain.cause, "identity_registry_read_interrupted", JSON.stringify(transientAgain));
+  assert.equal(transientAgain.retryable, true);
+  assert.equal(readFileSync(lock, "utf8"), owner, "the live writer still holds the same lock");
+
+  writeFileSync(join(root, "registry", "finish-append-2"), "");
+  assert.deepEqual(await closed, [0, null]);
+  assert.equal(controller.retry(), true);
+  const readyStatus = await controller.ensureReady();
+  assert.equal(readyStatus.state, "identity_ready", JSON.stringify(readyStatus));
+
+  appendFileSync(join(root, "registry", "instances.jsonl"), '{"id":"permanent');
+  const corrupt = createIdentityController({
+    request: { root, cwd: root, host: "claude", name: "corrupt-reader", providerEnv: {
+      ...qualifiedEnvironment(root), CLAUDE_CODE_SESSION_ID: "stable-corruption-reader"
+    } },
+    timeoutMs: 7_000,
+    retryMinIntervalMs: 0,
+    activate: () => assert.fail("corrupt registry must fail closed")
+  });
+  try {
+    const failed = await corrupt.ensureReady();
+    assert.equal(failed.cause, "identity_worker_failed", JSON.stringify(failed));
+    assert.equal(failed.retryable, false);
+    assert.equal(corrupt.retry(), false);
+  } finally {
+    corrupt.cancel("transport_closed");
+  }
+});
+
+test("#808: the real worker finishes an admitted durable commit across the lock deadline and IPC delay", { timeout: 20_000 }, async (t) => {
+  const root = labRoot();
+  const env = qualifiedEnvironment(root);
+  const fixture = fileURLToPath(new URL("./helpers/identity-worker-regression.mjs", import.meta.url));
+  const controller = createIdentityController({
+    request: { root, cwd: root, host: "claude", name: "durable-reader", providerEnv: {
+      ...env, NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${fixture}`, CLAUDE_CODE_SESSION_ID: "slow-commit"
+    } },
+    timeoutMs: 4_000,
+    activate: () => ({ ok: true, sessionId: "sess:slow-commit" })
+  });
+  t.after(() => {
+    controller.cancel("transport_closed");
+    rmSync(root, { recursive: true, force: true });
+  });
+  const ready = await controller.ensureReady();
+  assert.equal(ready.state, "identity_ready", JSON.stringify(ready));
+  const delays = readFileSync(join(root, "fsync-delay.jsonl"), "utf8").trim().split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(delays.length, 1, "the injected commits fsync delay must trigger exactly once");
+  assert.ok(delays[0].delayedMs >= 100, JSON.stringify(delays[0]));
+  assert.ok(BigInt(delays[0].startedNs) < BigInt(delays[0].deadlineNs) && BigInt(delays[0].deadlineNs) <= BigInt(delays[0].wokeNs),
+    `the injected fsync delay must start before the initial lock deadline and cross it (startedNs < deadlineNs <= wokeNs): ${JSON.stringify(delays[0])}`);
+  const bindings = readFileSync(join(root, "identity", "bindings.jsonl"), "utf8").trim().split("\n");
+  assert.equal(bindings.length, 1);
+  assert.equal(JSON.parse(bindings[0]).providerSessionId, "slow-commit");
 });
