@@ -46,6 +46,8 @@ export type LaneClaim = Readonly<{
   sessionId?: unknown;
   worktree?: unknown;
   closedAt?: unknown;
+  /** The incarnation (`boot:pid:starttime`) `closedAt` was recorded for. */
+  closedIncarnation?: unknown;
 }>;
 
 export type LaneUnverifiedReason =
@@ -54,9 +56,9 @@ export type LaneUnverifiedReason =
 
 export type ReconciledLanes<T> = Readonly<{
   /** Verified live: the row's own process, same incarnation, positively associated, still in the inventory. */
-  active: T[];
-  /** Confirmed dead, or already closed; `closedAt` is set once and never refreshed. */
-  closed: (T & { closedAt: number })[];
+  active: Omit<T, "closedAt" | "closedIncarnation">[];
+  /** Confirmed dead; `closedAt` is set once per incarnation and never refreshed. */
+  closed: (T & { closedAt: number; closedIncarnation: string })[];
   /** Attribution unavailable: excluded from the active list, never counted dead. */
   unverified: (T & { reason: LaneUnverifiedReason })[];
 }>;
@@ -97,7 +99,7 @@ export function reconcileLanes<T extends LaneClaim>(
     const key = incarnation(lane);
     if (key !== undefined) contended.set(key, (contended.get(key) ?? 0) + 1);
   }
-  const reconciled: { active: T[]; closed: (T & { closedAt: number })[]; unverified: (T & { reason: LaneUnverifiedReason })[] } =
+  const reconciled: { -readonly [K in keyof ReconciledLanes<T>]: ReconciledLanes<T>[K] } =
     { active: [], closed: [], unverified: [] };
   for (const lane of lanes) {
     const key = incarnation(lane);
@@ -108,8 +110,8 @@ export function reconcileLanes<T extends LaneClaim>(
       if ((contended.get(key) ?? 0) > 1) unverified("ambiguous-claim");
       else {
         // Readmission: a stale closedAt must not outlive the proof of life.
-        const { closedAt: _stale, ...live } = lane;
-        reconciled.active.push(live as unknown as T);
+        const { closedAt: _at, closedIncarnation: _inc, ...live } = lane;
+        reconciled.active.push(live);
       }
     } else if (!isPid(lane.pid)) unverified("no-claim");
     else if (key === undefined) unverified("no-incarnation");
@@ -120,7 +122,11 @@ export function reconcileLanes<T extends LaneClaim>(
       unverified("unproven-death");
     }
     else if (inventory === undefined || !inventory.complete) unverified("incomplete-inventory");
-    else reconciled.closed.push({ ...lane, closedAt: isCount(lane.closedAt) ? lane.closedAt : nowMs });
+    else {
+      // A closedAt is reused only for the very incarnation it was recorded for.
+      const kept = isCount(lane.closedAt) && lane.closedIncarnation === key;
+      reconciled.closed.push({ ...lane, closedAt: kept ? lane.closedAt as number : nowMs, closedIncarnation: key });
+    }
   }
   return reconciled;
 }
