@@ -8,11 +8,11 @@ import {
 const now = Date.UTC(2026, 1, 5, 12);
 
 const lane = (id: string, pid: number, startTimeTicks: number, extra: Record<string, unknown> = {}) => ({
-  id, pid, startTimeTicks, ...extra,
+  id, pid, startTimeTicks, bootId: "boot-1", worktree: `/w/p${pid}`, ...extra,
 });
 /** A verified agent CLI row: `agent` is what the collector resolved from the argv. */
 const agent = (pid: number, startTimeTicks: number, extra: Partial<LaneProcessRow> = {}): LaneProcessRow => ({
-  pid, startTimeTicks, agent: "claude", ...extra,
+  pid, startTimeTicks, bootId: "boot-1", agent: "claude", worktree: `/w/p${pid}`, ...extra,
 });
 const inventory = (...rows: readonly LaneProcessRow[]): LaneProcessInventory => ({ complete: true, rows });
 const ids = (rows: readonly { id: string }[]): string[] => rows.map((row) => row.id);
@@ -73,7 +73,7 @@ describe("pane-core liveness", () => {
     expect(later.active).toEqual([]);
     expect(later.closed.map((row) => row.closedAt)).toEqual([now]);
     // Two lanes claiming one incarnation attribute to neither.
-    const twin = reconcileLanes([recycled, lane("twin", 4242, 77)], inventory(agent(4242, 77)), now);
+    const twin = reconcileLanes([lane("first", 4242, 77), lane("twin", 4242, 77)], inventory(agent(4242, 77)), now);
     expect(twin.active).toEqual([]);
     expect(twin.unverified.map((row) => row.reason)).toEqual(["ambiguous-claim", "ambiguous-claim"]);
   });
@@ -97,5 +97,49 @@ describe("pane-core liveness", () => {
     const unclaimed = reconcileLanes([{ id: "no-pid" }, { id: "no-ticks", pid: 1002 }], inventory(), now);
     expect(unclaimed.unverified.map((row) => row.reason)).toEqual(["no-claim", "no-incarnation"]);
     expect(unclaimed.closed).toEqual([]);
+  });
+
+  it("never closes a lane without proof of death: a same-pid row without start info is unverified", () => {
+    const l = lane("a", 1000, 500);
+    for (const row of [{ pid: 1000, agent: "claude", bootId: "boot-1" }, { pid: 1000, agent: "claude", startTimeTicks: 500 },
+      { pid: 1000, agent: undefined, bootId: "boot-1" }] as LaneProcessRow[]) {
+      const result = reconcileLanes([l], inventory(row), now);
+      expect(result.closed).toEqual([]);
+      expect(result.unverified.map((r) => r.reason)).toEqual(["unproven-death"]);
+    }
+  });
+
+  it("requires a positive lane-incarnation association, absence of contradiction is not proof", () => {
+    const bySession = lane("s", 1000, 500, { sessionId: "A", worktree: undefined });
+    const bare = reconcileLanes([bySession], inventory(agent(1000, 500, { worktree: undefined })), now);
+    expect(bare.active).toEqual([]);
+    expect(bare.unverified.map((r) => r.reason)).toEqual(["unassociated"]);
+    expect(ids(reconcileLanes([bySession], inventory(agent(1000, 500, { worktree: undefined, sessionId: "A" })), now).active)).toEqual(["s"]);
+    const none = lane("n", 1000, 500, { worktree: undefined });
+    const result = reconcileLanes([none], inventory(agent(1000, 500, { worktree: undefined })), now);
+    expect(result.active).toEqual([]);
+    expect(result.unverified.map((r) => r.reason)).toEqual(["no-association"]);
+  });
+
+  it("includes the boot id in the incarnation: same pid and ticks after a reboot is another process", () => {
+    const l = lane("a", 1000, 500);
+    const result = reconcileLanes([l], inventory(agent(1000, 500, { bootId: "boot-2" })), now);
+    expect(result.active).toEqual([]);
+    expect(result.closed).toEqual([{ ...l, closedAt: now }]);
+    const noBoot = reconcileLanes([lane("b", 1000, 500, { bootId: undefined })], inventory(agent(1000, 500)), now);
+    expect(noBoot.unverified.map((r) => r.reason)).toEqual(["no-incarnation"]);
+  });
+
+  it("lets a verified live process win over a pre-existing closedAt", () => {
+    const l = lane("a", 1000, 500, { closedAt: now - 60_000 });
+    expect(ids(reconcileLanes([l], inventory(agent(1000, 500)), now).active)).toEqual(["a"]);
+    expect(reconcileLanes([l], inventory(), now).closed.map((r) => r.closedAt)).toEqual([now - 60_000]);
+  });
+
+  it("rejects non-positive or fractional identifiers", () => {
+    const lanes = [lane("neg", -5, 500), lane("frac", 1000, 1.5), lane("zero", 0, 5)];
+    const result = reconcileLanes(lanes, inventory(agent(-5, 500), agent(1000, 1.5), agent(0, 5)), now);
+    expect(result.active).toEqual([]);
+    expect(result.closed).toEqual([]);
   });
 });
