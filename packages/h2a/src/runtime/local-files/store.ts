@@ -517,17 +517,16 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
             pollMs: Math.min(10, centralEventLoopMaxSyncWaitMs)
           }
         : opts;
-    const run = lockPath === registryLock ? () => { registryHeld = true; try { return fn(); } finally { registryHeld = false; } } : fn;
+    const run = fn;
     if (lockMode === "lease") return withLeaseSync(lockPath, run, effectiveOpts);
     const observe = lockObserver();
     return withLockSync(lockPath, run, observe ? { ...effectiveOpts, observe } : effectiveOpts);
   }
 
   const registryLock = join(paths.registry, ".lock");
-  let registryHeld = false;
 
   function readRegistryRows<T>(file: string): T[] {
-    const interrupted = (): RegistryReadInterruptedError => new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); const parseSnapshot = (fenced: boolean): T[] => { if (!existsSync(file)) return []; const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0); return lines.map((line, index) => { try { return JSON.parse(line) as T; } catch (error) { if (!fenced && !registryHeld && index === lines.length - 1) throw interrupted(); throw error; } }); }; // any syntax error on the last line only: fenced reparse below keeps it permanent if it subsists
+    const interrupted = (): RegistryReadInterruptedError => new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); const parseSnapshot = (fenced: boolean): T[] => { if (!existsSync(file)) return []; const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0); return lines.map((line, index) => { try { return JSON.parse(line) as T; } catch (error) { if (!fenced && index === lines.length - 1) throw interrupted(); throw error; } }); }; // any syntax error on the last line only: fenced reparse below keeps it permanent if it subsists
     try { return parseSnapshot(false); } catch (error) {
       if (!(error instanceof RegistryReadInterruptedError)) throw error;
       try { return lock(registryLock, () => parseSnapshot(true), { ...lockOpts, timeoutMs: 0, reclaimStale: false }); }
