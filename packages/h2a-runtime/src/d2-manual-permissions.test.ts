@@ -84,6 +84,8 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
     }
     expect(() => assertManualArgv(["--settings", JSON.stringify({ permissions: { allow: [] } })])).not.toThrow();
     expect(() => assertManualArgv(["--model", "x"], true)).toThrow();
+    expect(() => assertManualArgv(["--", ...D2_MANUAL_ARGS], true)).toThrow();
+    expect(() => assertManualArgv(["--permission-mode", "default", D2_MANUAL_SETTINGS], true)).toThrow();
   });
 
   it("B1: effective settings merge user/project/local layers; any auto-allow fails closed", () => {
