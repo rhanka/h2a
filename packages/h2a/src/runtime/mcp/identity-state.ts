@@ -574,7 +574,7 @@ export function forkIdentityWorker(
   };
 
   return {
-    ...(options?.workerModuleUrl === undefined ? { canRetryStartup: () => !enteredResolution } : {}),
+    ...(context?.attemptId !== undefined && options?.workerModuleUrl === undefined ? { canRetryStartup: () => !enteredResolution } : {}),
     onPhase(cb) { phaseCb = cb; },
     onObservation(cb) { observationCb = cb; },
     onResolved(cb) {
