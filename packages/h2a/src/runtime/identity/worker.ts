@@ -201,7 +201,7 @@ process.on("message", (raw: unknown) => {
         });
       } catch (err) {
         if (abort.signal.aborted) throw err;
-        const contention = err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable");
+        const contention = err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable") || (err instanceof RegistryReadInterruptedError && attempt < 3);
         if (!contention || remainingMs() <= 0) throw err;
         lastContention = err;
         // Sleep on the holder: the backoff is the whole point, so this delay is
