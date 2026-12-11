@@ -118,6 +118,11 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
   textual fallback for other readers. The portable renderer reads `scene`.
   A host can resolve a reference section with `sourceRef` and `renderComponent`.
+- Select the diagram profile only in `scene.profileRefs` (for example
+  `"profileRefs": ["generic@2"]`, with each entity `profile` set to a declared
+  profile). Never write a `diagramType` field: the builder refuses it with
+  "diagramType was removed; declare the diagram-core profile in scene.profileRefs".
+  Minimal scene: `{ "documentId": "document:fig-1", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0, "profileRefs": ["generic@2"], "entities": {}, "relations": {}, "ports": {}, "typeDefinitions": {}, "resources": {}, "extensions": [] }`.
 
 ### Author a diagram-core scene
 
