@@ -8,6 +8,7 @@ import { MutationLockUnavailableError } from './mutation.js';
 
 function isTerminalResult(result) {
   return ['started', 'stopped', 'not-started'].includes(result?.state) ||
+    (result?.kind === 'h2a.run.failure' && result.version === 1 && result.state === 'exited' && result.stopped === true) ||
     (result?.kind === 'h2a.run.completion' && result.state === 'done' && result.exitCode === 0) ||
     (result?.kind === 'h2a.run.failure' && result.version === 1 && result.state === 'failed' &&
       Number.isInteger(result.exitCode) && result.exitCode >= 0);
@@ -257,7 +258,10 @@ export class LaunchJournal {
         // A started receipt only settles the child admission.
         this.finishAdmission(memo, 'child', { state: receipt.state, receipt: memo.launchReceiptReference });
       }
-      if (receipt?.state !== 'stopped') {
+      // The runtime's post-stop probe can disprove the guard's preliminary receipt.
+      const unconfirmedRollback = terminalResult?.kind === 'h2a.run.failure' &&
+        terminalResult.state === 'unknown' && terminalResult.stopped === false;
+      if (receipt?.state !== 'stopped' || unconfirmedRollback) {
         this.closeOrphanedAdmissions(memo);
         return memo;
       }
