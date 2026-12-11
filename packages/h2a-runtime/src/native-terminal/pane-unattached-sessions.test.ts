@@ -297,6 +297,7 @@ describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => 
       }));
     }
     return buildLiveRightPanelSnapshot({
+      currentSessionId: "",
       home, env: {}, registryPath, h2aRoot, config, nowMs, consultationMode,
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
