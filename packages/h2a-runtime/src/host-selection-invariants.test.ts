@@ -18,6 +18,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore Shared test-only boundary; excluded from the production build.
 import { createPrivateTestDirectory, nativeTestEnvironment, installNativeTestEnvironment } from "../../h2a/test/helpers/native-isolation.js";
 
+import { NATIVE_TERMINAL_PROTOCOL_VERSION } from "./native-terminal/protocol.js";
+
+const admissionInventory = vi.hoisted(() => vi.fn());
+vi.mock("./native-terminal/client.js", async (original) => ({
+  ...await original<object>(),
+  NativeTerminalClient: { connect: async () => ({
+    ping: async () => ({ protocolVersion: NATIVE_TERMINAL_PROTOCOL_VERSION, generation: "gen-1", hostPid: 4444 }),
+    list: admissionInventory,
+    close: () => {},
+  }) },
+}));
+vi.mock("./native-terminal/socket-path.js", async (original) => ({
+  ...await original<object>(),
+  knownNativeTerminalSocketPaths: () => ["/fake/host.sock"],
+  inspectPrivateNativeTerminalSocket: async () => ({ dev: 1, ino: 1 }),
+  sameNativeTerminalSocket: () => true,
+}));
+
 const tmuxAvailable = vi.hoisted(() => vi.fn());
 const startLocalSession = vi.hoisted(() => vi.fn());
 const attachLocalSession = vi.hoisted(() => vi.fn());
@@ -93,7 +111,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { main, prepareNativeRestart } = await import("./index.js");
-const { enrollFromRun, loadRegistry, resolveManagedHost } = await import(
+const { handleClaudeHook } = await import("./enroll.js");
+const { enrollFromRun, loadRegistry, resolveManagedHost, persistNativeTerminalPgid } = await import(
   "./registry.js"
 );
 
@@ -156,6 +175,7 @@ function writeRegistry(rows: Row[]): void {
 }
 
 beforeEach(() => {
+  admissionInventory.mockReset().mockResolvedValue([]);
   unexpectedNativeSpawns.mockClear();
   scratch = createPrivateTestDirectory("hos-");
   restoreEnvironment = installNativeTestEnvironment(nativeTestEnvironment(scratch, { REMOTE_CLI_CONFIG_HOME: scratch }));
@@ -412,7 +432,48 @@ function nativeIdentity(slug: string) {
   return { id, generation, incarnation };
 }
 
+function recordClaudeStart(slug: string, token = "launch-token", hookToken = token): void {
+  const running = shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" });
+  persistNativeTerminalPgid(running.session.id, running.session.pid, undefined,
+    { pid: 4444, socketPath: running.session.socketPath }, 123, token);
+  hostWith(running);
+  expect(handleClaudeHook("claude-start", JSON.stringify({
+    session_id: CONV_ID, cwd: nativeRow(slug).cwd, hook_event_name: "SessionStart",
+  }), undefined, { env: {
+    H2A_SESSION_CLASS: "human",
+    H2A_NATIVE_PTY_SESSION: running.session.id,
+    H2A_SESSION_TOKEN: hookToken,
+  } }).ok).toBe(true);
+}
+
 describe("resume replacement identity #786", () => {
+  it.each(["heuristic only", "hook from previous PTY"])("refuses replacement with %s", async (source) => {
+    const slug = "unattested-786";
+    // This is the durable shape after restore matched the title and directory.
+    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    if (source === "hook from previous PTY") recordClaudeStart(slug, "launch-token", "previous-token");
+    hostWith(shellOnly(slug));
+
+    expect(await main(["node", "h2a", "resume", slug, "--replace"])).toBe(1);
+    expect(killNativeSessionIfIncarnation).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses before signalling either session when real admission sees a live sidecar", async () => {
+    const slug = "live-sidecar-786";
+    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    recordClaudeStart(slug);
+    hostWith(shellOnly(slug));
+    admissionInventory.mockResolvedValue([shellOnly(slug).session, shellOnly(slug + ".h2a").session]);
+
+    expect(await main(["node", "h2a", "resume", slug, "--replace"])).toBe(1);
+    expect(admissionInventory).toHaveBeenCalled();
+    expect(stderrLines.join("")).toContain("native-name-collision");
+    expect(killNativeSessionIfIncarnation).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
+  });
   it.each(["legacy", "stale incarnation", "stale generation"] as const)(
     "refuses a %s registry row for a same-name live session",
     async (variant) => {
@@ -465,6 +526,7 @@ describe("resume replacement identity #786", () => {
     const slug = "stop-race-786";
     const original = shellOnly(slug);
     writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    recordClaudeStart(slug);
     hostWith(original);
     const signal = vi.fn();
     killNativeSessionIfIncarnation.mockImplementation((id, generation, incarnation) => {
@@ -511,6 +573,7 @@ describe("B1 — resume never leaves an empty pty", () => {
     const original = shellOnly(slug);
     const replacement = { ...nativeIdentity(slug), incarnation: "inc-2" };
     writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    recordClaudeStart(slug);
     hostWith(original);
     startNativeSession.mockImplementationOnce((_profile, _command, _cwd, _args, _slug, options) => {
       options.beforeCreate({ ...replacement, name: replacement.id, socketPath: original.session.socketPath });

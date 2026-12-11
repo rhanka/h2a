@@ -216,6 +216,15 @@ describe("persistReconciledConvIds — writeback", () => {
     rmSync(dirname(regPath), { recursive: true, force: true });
   });
 
+  it("does not write a title match onto a recreated incarnation", () => {
+    const snapshot = runEntry({ kind: "local-native", convId: "same-title",
+      nativeIdentity: { id: "h2a-run-id", generation: "gen", incarnation: "old" } });
+    const recreated = { ...snapshot, nativeIdentity: { ...snapshot.nativeIdentity, incarnation: "new" } };
+    writeFileSync(regPath, JSON.stringify({ version: 1, entries: [recreated] }));
+    expect(persistReconciledConvIds(new Map([[snapshot.id, UUID.llmMesh]]), regPath, [snapshot])).toBe(0);
+    expect(loadRegistry(regPath)).toMatchObject({ state: "ok", entries: [{ convId: "same-title" }] });
+  });
+
   it("rewrites the run entry convId to the resolved uuid, idempotently", () => {
     const now = new Date().toISOString();
     const seed: RegistryEntry[] = [
@@ -223,7 +232,7 @@ describe("persistReconciledConvIds — writeback", () => {
     ];
     writeFileSync(regPath, JSON.stringify({ version: 1, entries: seed }, null, 2), "utf8");
 
-    const changed = persistReconciledConvIds(new Map([["llm-mesh", UUID.llmMesh]]), regPath);
+    const changed = persistReconciledConvIds(new Map([["llm-mesh", UUID.llmMesh]]), regPath, seed);
     expect(changed).toBe(1);
     const read = loadRegistry(regPath);
     const after = (read.state === "ok" ? read.entries : []).find(
@@ -232,7 +241,7 @@ describe("persistReconciledConvIds — writeback", () => {
     expect(after?.convId).toBe(UUID.llmMesh);
 
     // Second run is a no-op (already resolved) — nothing rewritten.
-    const again = persistReconciledConvIds(new Map([["llm-mesh", UUID.llmMesh]]), regPath);
+    const again = persistReconciledConvIds(new Map([["llm-mesh", UUID.llmMesh]]), regPath, seed);
     expect(again).toBe(0);
   });
 });
