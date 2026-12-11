@@ -258,7 +258,10 @@ export class LaunchJournal {
         // A started receipt only settles the child admission.
         this.finishAdmission(memo, 'child', { state: receipt.state, receipt: memo.launchReceiptReference });
       }
-      if (receipt?.state !== 'stopped') {
+      // The runtime's post-stop probe can disprove the guard's preliminary receipt.
+      const unconfirmedRollback = terminalResult?.kind === 'h2a.run.failure' &&
+        terminalResult.state === 'unknown' && terminalResult.stopped === false;
+      if (receipt?.state !== 'stopped' || unconfirmedRollback) {
         this.closeOrphanedAdmissions(memo);
         return memo;
       }

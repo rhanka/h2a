@@ -2340,6 +2340,11 @@ export function startH2aWindow(
   return true;
 }
 
+export type StructuredReadinessFailure = {
+  step: "agent-exited" | "sidecar-exited" | "ack-invalid" | "ack-timeout" | "probe-failed";
+  detail: string;
+};
+
 export type StructuredSidecarVerificationOptions = {
   /** Maximum correlated-readiness probes before timeout. */
   attempts?: number;
@@ -2347,6 +2352,7 @@ export type StructuredSidecarVerificationOptions = {
   intervalMs?: number;
   /** Test seam; production defaults to a real timer. */
   delay?: (ms: number) => Promise<void>;
+  onFailure?: (failure: StructuredReadinessFailure) => void;
 };
 
 export type StructuredH2aWindow = {
@@ -2437,23 +2443,23 @@ export async function startH2aWindowVerified(
   stderr: { write(chunk: string): unknown } = process.stderr,
   options: StructuredSidecarVerificationOptions = {},
 ): Promise<StructuredH2aWindow | undefined> {
+  const fail = (step: StructuredReadinessFailure["step"], detail: string): undefined => {
+    stderr.write(`[h2a] ${detail}\n`);
+    options.onFailure?.({ step, detail });
+    return undefined;
+  };
   const bin = commandLine.trim().split(/\s+/)[0] ?? "";
   if (!bin || !commandAvailable(bin)) {
-    stderr.write(
-      `[h2a] required h2a sidecar unavailable: \`${bin || commandLine}\` not found in PATH.\n`,
-    );
+    stderr.write(`[h2a] required h2a sidecar unavailable: \`${bin || commandLine}\` not found in PATH.\n`);
     return undefined;
   }
-  if (!validTmuxPaneId(agentPane) || localSessionPanePid(agentPane) === undefined) {
-    stderr.write(
-      `[h2a] required h2a sidecar refused: agent pane ${agentPane || "<missing>"} is not live.\n`,
-    );
-    return undefined;
-  }
+  const failAgentProbe = () => paneSessionAlive(agentPane) === false
+    ? fail("agent-exited", `the agent pane ${agentPane} exited during sidecar readiness in ${session}.`)
+    : fail("probe-failed", `could not verify the agent pane ${agentPane} during sidecar readiness in ${session}.`);
+  if (!validTmuxPaneId(agentPane)) return fail("probe-failed", "missing or invalid agent pane.");
+  if (localSessionPanePid(agentPane) === undefined) return failAgentProbe();
   if (sessionWindowNames(session).includes(H2A_WINDOW_NAME)) {
-    stderr.write(
-      `[h2a] required h2a sidecar refused: ${H2A_WINDOW_NAME} window already exists in ${session}.\n`,
-    );
+    stderr.write(`[h2a] required h2a sidecar refused: ${H2A_WINDOW_NAME} window already exists in ${session}.\n`);
     return undefined;
   }
   const challenge = createStructuredReadinessChallenge(cwd);
@@ -2476,9 +2482,7 @@ export async function startH2aWindowVerified(
     );
     sidecarPane = r.stdout?.trim();
     if (r.status !== 0 || !validTmuxPaneId(sidecarPane)) {
-      stderr.write(
-        `[h2a] required h2a sidecar failed to capture a pane in ${session}.\n`,
-      );
+      stderr.write(`[h2a] required h2a sidecar failed to capture a pane in ${session}.\n`);
       return undefined;
     }
 
@@ -2491,27 +2495,27 @@ export async function startH2aWindowVerified(
     let stablePid: number | undefined;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       await delay(intervalMs);
-      const agentPid = localSessionPanePid(agentPane);
-      const sidecarPid = localSessionPanePid(sidecarPane);
-      if (
-        agentPid === undefined ||
-        sidecarPid === undefined ||
-        (stablePid !== undefined && sidecarPid !== stablePid)
-      ) {
+      if (localSessionPanePid(agentPane) === undefined) {
         stopStructuredSidecar(sidecarPane);
-        stderr.write(
-          `[h2a] required h2a sidecar failed pane/PID guard in ${session}.\n`,
-        );
-        return undefined;
+        return failAgentProbe();
+      }
+      const sidecarPid = localSessionPanePid(sidecarPane);
+      if (sidecarPid === undefined) {
+        stopStructuredSidecar(sidecarPane);
+        return fail("sidecar-exited",
+          `required h2a sidecar exited while becoming ready in ${session}.`);
+      }
+      if (stablePid !== undefined && sidecarPid !== stablePid) {
+        stopStructuredSidecar(sidecarPane);
+        return fail("probe-failed",
+          `required h2a sidecar pane pid changed during readiness in ${session}.`);
       }
       stablePid = sidecarPid;
       const readiness = probeStructuredReadiness(challenge, sidecarPid);
       if (readiness.state === "invalid") {
         stopStructuredSidecar(sidecarPane);
-        stderr.write(
-          `[h2a] required h2a sidecar returned an invalid readiness ACK in ${session}.\n`,
-        );
-        return undefined;
+        return fail("ack-invalid",
+          `required h2a sidecar returned an invalid readiness ACK in ${session}.`);
       }
       if (readiness.state === "ready") {
         setSessionOption(
@@ -2523,10 +2527,8 @@ export async function startH2aWindowVerified(
       }
     }
     stopStructuredSidecar(sidecarPane);
-    stderr.write(
-      `[h2a] required h2a sidecar timed out waiting for correlated readiness ACK in ${session}.\n`,
-    );
-    return undefined;
+    return fail("ack-timeout",
+      `required h2a sidecar timed out waiting for correlated readiness ACK in ${session}.`);
   } finally {
     cleanupStructuredReadinessChallenge(challenge);
   }

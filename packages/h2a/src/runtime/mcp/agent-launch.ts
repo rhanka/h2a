@@ -698,8 +698,10 @@ export function executeH2aRunWithSpawn(
           typeof failure.error === "string" && typeof failure.stopped === "boolean") {
         const rollbackState = failure.stopped ? "stopped" : "unknown";
         if (failure.state === rollbackState &&
-            ((failure.code === "launch-sidecar-unready" && !request.headless && request.h2aSidecar && prompt?.delivered === false) ||
-             (failure.code === "launch-receipt-failed" && typeof prompt?.delivered === "boolean"))) return failure;
+            ((!request.headless && request.h2aSidecar && prompt?.delivered === false &&
+              (failure.code === "launch-sidecar-unready" || failure.code === "launch-agent-exited")) ||
+             ((failure.code === "launch-receipt-failed" || failure.code === "launch-pid-unverified") &&
+               typeof prompt?.delivered === "boolean"))) return failure;
         const exit = failure.exit as Record<string, unknown> | undefined;
         if (!request.headless && failure.state === "exited" && prompt?.delivered === false &&
             typeof exit?.captured === "boolean" && typeof exit.output === "string") return failure;

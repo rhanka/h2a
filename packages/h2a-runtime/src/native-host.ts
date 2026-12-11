@@ -36,6 +36,7 @@ import {
   createStructuredReadinessChallenge,
   cleanupStructuredReadinessChallenge,
   probeStructuredReadiness,
+  type StructuredReadinessFailure,
 } from "./tmux.js";
 import { readProcessTreeCpuMs, readWorkerPid, parseProcStat } from "./proc-cpu.js";
 import { nativeAgentPid, type NativeLaunchForeground } from "./native-agent-presence.js";
@@ -1495,12 +1496,16 @@ export function startNativeH2aSidecar(
   name: string,
   cwd: string,
   h2aCommand: string,
-  options: { verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat } = {},
+  options: { verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat; onFailure?: (failure: StructuredReadinessFailure) => void } = {},
 ): boolean {
+  const fail = (step: StructuredReadinessFailure["step"], detail: string): false => {
+    options.onFailure?.({ step, detail });
+    return false;
+  };
   const sidecar = nativeSidecarName(name);
   const parent = nativeSessionState(name);
   const ownerSocket = parent.state === "found" ? parent.session.socketPath : undefined;
-  const existing = nativeSessionState(sidecar);
+  const existing = nativeSessionState(sidecar, ownerSocket);
   if (existing.state === "unknown") {
     // Unprovable sidecar state: report failure without creating a possible
     // twin (the caller treats false as "sidecar unavailable").
@@ -1562,47 +1567,50 @@ export function startNativeH2aSidecar(
       // Readiness is the correlated post-identity ACK, not an arbitrary crash
       // observation window. Pin the component owner throughout the wait.
       const deadline = Date.now() + 20_000;
+      const checkAgent = (): StructuredReadinessFailure | undefined => {
+        const current = nativeSessionState(name, ownerSocket);
+        if (current.state === "absent" || (current.state === "found" && current.session.status === "exited")) {
+          return { step: "agent-exited", detail: `the agent session ${name} exited during sidecar readiness` };
+        }
+        if (current.state !== "found" || current.session.status !== "running" || parent.state !== "found" ||
+          current.session.generation !== parent.session.generation || current.session.incarnation !== parent.session.incarnation) {
+          return { step: "probe-failed", detail: `could not verify the agent session ${name} during sidecar readiness` };
+        }
+      };
       const initial = nativeSessionState(sidecar, ownerSocket);
-      if (initial.state !== "found" || initial.session.status !== "running") return false;
+      if (initial.state !== "found" || initial.session.status !== "running") {
+        const agent = checkAgent();
+        return agent ? fail(agent.step, agent.detail) : fail("sidecar-exited", `the ${sidecar} sidecar is not running`);
+      }
       const owned = initial.session;
       let nextOwnerCheck = Date.now() + 1_000;
       while (Date.now() < deadline) {
-        // Linux's crash-containment guardian is the PTY leader; the MCP
-        // process runs below it. Prove that the ACK's PID is a live descendant
-        // in that same process group, without walking the global /proc inventory.
+        // The MCP process runs below the native PTY guardian. Verify its group and ancestry.
         const ready = probeStructuredReadiness(challenge, owned.pid,
           (pid) => nativeReadinessPidMatches(pid, owned.pid));
-        if (ready.state === "invalid") return false;
-        if (ready.state === "ready") {
-          const currentParent = nativeSessionState(name, ownerSocket);
-          const currentSidecar = nativeSessionState(sidecar, ownerSocket);
-          return parent.state === "found" && currentParent.state === "found" &&
-            currentParent.session.status === "running" &&
-            currentParent.session.generation === parent.session.generation &&
-            currentParent.session.incarnation === parent.session.incarnation &&
-            currentSidecar.state === "found" && currentSidecar.session.status === "running" &&
-            currentSidecar.session.generation === owned.generation &&
-            currentSidecar.session.incarnation === owned.incarnation &&
-            currentSidecar.session.pid === owned.pid;
-        }
-        // Poll the correlated file cheaply; spawning a fresh op.js process on
-        // every 50 ms tick amplified CPU/I/O contention during a launch burst.
-        // The pinned owner is checked periodically and again on the ACK path.
-        if (Date.now() >= nextOwnerCheck) {
+        if (ready.state !== "missing" || Date.now() >= nextOwnerCheck) {
+          const agent = checkAgent();
+          if (agent) return fail(agent.step, agent.detail);
+          if (ready.state === "invalid") return fail("ack-invalid", `the ${sidecar} readiness ACK is invalid`);
           const state = nativeSessionState(sidecar, ownerSocket);
           if (state.state !== "found" || state.session.status !== "running" ||
             state.session.generation !== owned.generation || state.session.incarnation !== owned.incarnation ||
-            state.session.pid !== owned.pid) return false;
+            state.session.pid !== owned.pid) {
+            return fail("sidecar-exited", `the ${sidecar} sidecar lost its running incarnation during readiness`);
+          }
+          if (ready.state === "ready") return true;
           nextOwnerCheck = Date.now() + 1_000;
         }
         sleepSync(50);
       }
-      return false;
+      const agent = checkAgent();
+      return agent ? fail(agent.step, agent.detail) : fail("ack-timeout", `the ${sidecar} sidecar did not acknowledge readiness in time`);
     }
     const state = nativeSessionState(sidecar, ownerSocket);
     return state.state === "found" && state.session.status === "running";
-  } catch {
-    return false;
+  } catch (error) {
+    return fail("probe-failed",
+      `the ${sidecar} readiness probe failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     rmSync(envDir, { recursive: true, force: true });
     if (challenge) cleanupStructuredReadinessChallenge(challenge);
