@@ -1808,6 +1808,9 @@ describe("#793 activation gate: input during a switch is dropped, never replayed
         expect(tracker.writes).toEqual([]);
         expect(droppedBytes(x)).toBe("before-clearance".length + "after-clearance".length);
         expect(readyEvents(x).map((event) => event.epoch)).toEqual([1, 2]);
+        // Close the takeover card and give the keyboard back to the CLI.
+        x.stdin.type("\x1b");
+        x.stdin.type("\x1b");
         x.stdin.type("fresh-a");
       },
       tick,
@@ -1946,6 +1949,9 @@ describe("#793 activation gate: input during a switch is dropped, never replayed
         expect(readyAt).toBeGreaterThan(cardAt);
         expect(api.writes).toEqual([]);
         expect(tracker.writes).toEqual([]);
+        // Close the refusal card and give the keyboard back to the CLI.
+        x.stdin.type("\x1b");
+        x.stdin.type("\x1b");
         x.stdin.type("fresh-a");
       },
       tick,
@@ -1979,31 +1985,22 @@ describe("#793 activation gate: input during a switch is dropped, never replayed
     const h = new Harness({
       station: { lazy: true },
       layoutConfig: LAZY_LISTING_CONFIG,
+      brokerProtected: true,
       sessions: [
         { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
-        { id: "h2a-tracker", project: "h2a", label: "tracker", host: "/fake/host-1.sock", mtime: 1_700_000_050_000 },
       ],
       deadSessions: [
         { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C1 },
+        { id: "h2a-k2", project: "h2a", label: "k2", host: "", mtime: 1_700_000_040_000, convId: S2C2 },
       ],
     });
     const host = h.fleet.host("/fake/host-1.sock");
-    let releaseExec: (() => void) | undefined;
-    let releaseTracker: (() => void) | undefined;
-    h.execGate = async () => {
-      // The relaunched session appears while its issue is held.
-      host.add("h2a-k1").emit("k1 ready\r\n");
-      await new Promise<void>((resolve) => {
-        releaseExec = resolve;
-      });
-    };
+    let releaseK1: (() => void) | undefined;
     host.hooks.beforeAcquire = (session) => {
-      if (session.id !== "h2a-tracker") return undefined;
+      if (session.id !== "h2a-k1") return undefined;
       h.stdin.type("overlap-early");
-      releaseExec?.();
-      setTimeout(() => releaseExec?.(), 0);
       return new Promise<void>((resolve) => {
-        releaseTracker = resolve;
+        releaseK1 = resolve;
       });
     };
     let switching = 0;
@@ -2011,11 +2008,11 @@ describe("#793 activation gate: input during a switch is dropped, never replayed
       if (event.type === "notice" && event.key === "station.notice.switchingInputPaused") {
         switching += 1;
         if (switching === 3) {
-          // A newer activation (the pending display) began while the tracker
-          // switch is still held: only now may the older switch settle.
+          // A newer activation (the second pending display) began while the
+          // k1 switch is still held: only now may the older switch settle.
           setTimeout(() => {
             h.stdin.type("overlap-late");
-            releaseTracker?.();
+            releaseK1?.();
           }, 0);
         }
       }
@@ -2029,26 +2026,39 @@ describe("#793 activation gate: input during a switch is dropped, never replayed
         expect(squashed(x.stdout.text())).toContain("Relaunch k1?");
         x.stdin.type("\r");
       },
-      tick,
-      (x) => x.activate("h2a-tracker"),
-      h.waitUntil((x) => x.displayed().includes("h2a-k1"), "the pending display to settle"),
       (x) => {
-        expect(x.displayed()).toEqual(["h2a-live", "h2a-tracker", "h2a-k1"]);
-        // Epoch 2 (tracker) was superseded by epoch 3 (k1) before settling:
+        // The first card closed on its own row: one step down is the k2 row.
+        x.stdin.type("j");
+        x.stdin.type("\r");
+      },
+      (x) => {
+        expect(squashed(x.stdout.text())).toContain("Relaunch k2?");
+        x.stdin.type("\r");
+      },
+      (x) => {
+        // Both relaunches confirmed: the next snapshot observes both running
+        // at once, so one refresh queues two automatic switches back to back.
+        x.fleet.host("/fake/host-1.sock").add("h2a-k1").emit("k1 ready\r\n");
+        x.fleet.host("/fake/host-1.sock").add("h2a-k2").emit("k2 ready\r\n");
+      },
+      h.waitUntil((x) => x.displayed().includes("h2a-k2"), "the second pending display to settle"),
+      (x) => {
+        expect(x.displayed()).toEqual(["h2a-live", "h2a-k1", "h2a-k2"]);
+        // Epoch 2 (k1) was superseded by epoch 3 (k2) before settling:
         // it emits no readiness and reopens nothing.
         expect(readyEvents(x).map((event) => event.epoch)).toEqual([1, 3]);
         expect(discardedNotices(x)).toHaveLength(1);
         expect(droppedBytes(x)).toBe("overlap-early".length + "overlap-late".length);
         expect(x.fleet.session("h2a-live").writes).toEqual([]);
-        expect(x.fleet.session("h2a-tracker").writes).toEqual([]);
         expect(x.fleet.session("h2a-k1").writes).toEqual([]);
-        x.stdin.type("fresh-k1");
+        expect(x.fleet.session("h2a-k2").writes).toEqual([]);
+        x.stdin.type("fresh-k2");
       },
       tick,
     );
-    h.afterStation = waitForExecCalls(h, 1);
+    h.afterStation = waitForExecCalls(h, 2);
     await h.run();
-    expect(h.fleet.session("h2a-k1").writes).toEqual(["fresh-k1"]);
+    expect(h.fleet.session("h2a-k2").writes).toEqual(["fresh-k2"]);
   });
 });
 
@@ -2375,9 +2385,10 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     h.step((x) => x.activate("h2a-tracker"), tick, tick);
     await h.run();
     // #793: the click and digit typed while focus-in was in flight arrived
-    // during activation and are dropped: no switch back to api is requested.
+    // during activation and are dropped: no switch back to api is requested,
+    // so tracker is never left (no focus-out synthetic either).
     expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
-    expect(tracker.writes.join("")).toBe(`${ESC}[I${ESC}[O`);
+    expect(tracker.writes.join("")).toBe(`${ESC}[I`);
   });
 
   it("should open the input at the bounded delay when nothing answers, and swallow a late reply", async () => {
