@@ -17,6 +17,25 @@ const isolated = (fn) => {
   const root = mkdtempSync(join(tmpdir(), 'focus-build-'))
   try { return fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
 }
+
+test('builds a scene-less Mermaid flowchart as a workflow and refuses ambiguous diagrams', async () => {
+  const { buildFocusDossier, buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+  const doc = fixture()
+  const section = doc.sections.find(item => item.kind === 'diagram')
+  assert.equal(section.scene, undefined)
+  section.source = 'flowchart LR\na["Préparer"]\nb["Vérifier"]\nc["Corriger"]\nd["Publier"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d'
+  const { artifact, html } = buildFocusReleaseBundle(doc, { includeArtifact: true, includeHtml: true })
+  const payload = JSON.parse(html.match(/data-focus-document>([\s\S]*?)<\/script>/)[1])
+  assert.deepEqual(payload.document.sections.find(item => item.id === section.id).scene.profileRefs, ['process@1'])
+  assert.equal(JSON.parse(artifact.viewsJson).diagrams[section.id].views.expanded.viewId, 'view:process')
+
+  section.source = 'flowchart LR\na["Application web"]\nb["Base de données"]\na -->|lit| b'
+  assert.throws(() => buildFocusDossier(doc), /use an architecture scene/)
+  section.source = 'flowchart LR\na["Utilisateur"]\nb["Agent"]\na -->|envoie| b'
+  assert.throws(() => buildFocusDossier(doc), /use sequence@1/)
+  section.source = 'sequenceDiagram\na->>b: Message'
+  assert.throws(() => buildFocusDossier(doc), /Unsupported diagram/)
+})
 const run = (root, ...args) => spawnSync(process.execPath, [bin, 'focus', ...args], {
   cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, XDG_RUNTIME_DIR: root,
     XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, H2A_ROOT: join(root, 'store') },
