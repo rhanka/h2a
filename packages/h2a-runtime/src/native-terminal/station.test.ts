@@ -2355,6 +2355,20 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     expect(dropped).toBe(`junk${ESC}[0n`.length + `${PANEL_FOCUS_CLICK}3`.length);
   });
 
+  it("should answer a fragmented current sentinel and drop the surrounding input", async () => {
+    const h = new Harness({ tty: true });
+    h.stdout.onWrite = (chunk) => {
+      if (!chunk.includes(`${ESC}[5n`)) return;
+      h.stdin.type(`early${ESC}[0`);
+      h.stdin.type("nafter-split");
+    };
+    h.step((x) => x.activate("h2a-tracker"), tick);
+    await h.run();
+    expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["answered", "answered"]);
+    expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
+    expect(h.fleet.all().flatMap((session) => session.writes)).toEqual([]);
+  });
+
   it("should drop input arriving after the sentinel reply while focus-in is in flight", async () => {
     const h = new Harness({ tty: true });
     const tracker = h.fleet.session("h2a-tracker");
@@ -2445,6 +2459,37 @@ describe("S1.5 replay: no terminal request, no reply, no side effect is replayed
     await h.run();
     expect(h.of("sentinel").map((event) => event.outcome)).toEqual(["timeout"]);
     expect(api.writes.join("")).toBe(`${ESC}z`);
+  });
+
+  it.each([
+    { input: "fresh", swallowed: false },
+    { input: "0nfresh", swallowed: true },
+  ])("should only use an activation prefix to recognize a late reply ($input)", async ({ input, swallowed }) => {
+    const h = new Harness({ tty: true });
+    const tracker = h.fleet.session("h2a-tracker");
+    const flush = h.holdDelays((ms) => ms === 25);
+    let sentinels = 0;
+    h.stdout.onWrite = (chunk) => {
+      if (!chunk.includes(`${ESC}[5n`) || ++sentinels !== 2) return;
+      h.stdin.type(`${ESC}[0n`);
+      h.stdin.type(`${ESC}[`);
+    };
+    h.step(
+      (x) => x.activate("h2a-tracker"),
+      (x) => {
+        expect(x.of("input-ready").at(-1)?.sessionId).toBe("h2a-tracker");
+        expect(flush.waiting()).toBe(1);
+        x.stdin.type(input);
+        flush.release();
+      },
+      tick,
+    );
+    await h.run();
+    expect(h.of("sentinel").map((event) => event.outcome)).toEqual([
+      "timeout", "answered", ...(swallowed ? ["late-swallowed"] : []),
+    ]);
+    expect(tracker.writes.join("")).toBe("fresh");
+    expect(h.fleet.session("h2a-api").writes).toEqual([]);
   });
 });
 
