@@ -12,6 +12,7 @@
   "packages/h2a-runtime/src/auth-refresh.test.ts": [],
   "packages/h2a-runtime/src/auth-tools.test.ts": [],
   "packages/h2a-runtime/src/browser.test.ts": [],
+  "packages/h2a-runtime/src/cage-policy.test.ts": [],
   "packages/h2a-runtime/src/central-mcp.test.ts": [],
   "packages/h2a-runtime/src/claude-bare.test.ts": [],
   "packages/h2a-runtime/src/conductor-launch.test.ts": [],
