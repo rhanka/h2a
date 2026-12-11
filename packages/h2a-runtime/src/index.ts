@@ -2889,8 +2889,6 @@ export function registryEntryForResumeTarget(
     .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))[0];
 }
 
-// The host installs this reserved incarnation as part of creation. An adopted
-// or recreated session cannot satisfy the proof unless it has the reservation.
 function registryNativeIdentity({ name, generation, incarnation }: NativeLaunchOwnership) {
   return { id: name, generation, incarnation };
 }
@@ -2945,11 +2943,8 @@ export function resumeReplaceRefusal(args: {
     return `live native session ${args.live.id} is claimed by registry rows with different identities (ambiguous)`;
   }
   const owner = [...ownerById.values()][0]!;
-  if (!args.resumed.convId) {
-    return `the resumed conversation is not identified, so live session ${args.live.id} cannot be proven to be that conversation`;
-  }
-  if (!owner.convId) {
-    return `the registry row for live session ${args.live.id} records no conversation, so it cannot be proven to be the resumed one`;
+  if (!args.resumed.convId || !owner.convId) {
+    return `the resumed or recorded conversation is unidentified for live native session ${args.live.id}`;
   }
   if (owner.convId !== args.resumed.convId) {
     return `live native session ${args.live.id} holds a different conversation (${owner.convId}) than the one being resumed (${args.resumed.convId})`;
@@ -2963,11 +2958,7 @@ export function resumeReplaceRefusal(args: {
   if (owner.cwd && args.resumed.cwd && owner.cwd !== args.resumed.cwd) {
     return `live session ${args.live.id} runs in a different directory (${owner.cwd}) than the resumed session (${args.resumed.cwd})`;
   }
-  if (
-    owner.tool &&
-    args.resumed.tool &&
-    localCliCommand(owner.tool) !== localCliCommand(args.resumed.tool)
-  ) {
+  if (owner.tool && args.resumed.tool && localCliCommand(owner.tool) !== localCliCommand(args.resumed.tool)) {
     return `live session ${args.live.id} runs a different profile (${owner.tool}) than the resumed session (${args.resumed.tool})`;
   }
   return undefined;
@@ -6327,14 +6318,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
-        // #784: with no slug, an explicit --remote-control <name> IS the
-        // requested session target — never the workspace-derived name,
-        // whose live holder --replace once killed. An explicit slug keeps
-        // its own identity (the name then only feeds the RC argv, RC1).
-        const target =
-          slug ??
-          (remoteControlChoice?.on ? remoteControlChoice.name : undefined) ??
-          slugify(process.cwd());
+        // #784: an explicit remote-control name supplies the target when the slug is omitted.
+        const target = slug ?? (remoteControlChoice?.on ? remoteControlChoice.name : undefined) ?? slugify(process.cwd());
         // PRE-RESOLUTION tmux view — display + registry-lookup input ONLY,
         // never an act target: every act/attach/kill below derives from
         // resolveManagedHost's kind + name (F1). The rename makes any act on
@@ -6708,9 +6693,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
-        // #786: `--replace` asserts that a specific existing session is to
-        // be replaced. Refuse instead of starting fresh
-        // under a name the operator believed was already held.
         if (opts.replace && !liveActTarget) {
           process.stderr.write(
             `[h2a] cannot resume ${displaySlug}: refusing to replace: --replace was given but no live session exists under the requested name ${target}; nothing was replaced.\n`,
@@ -6718,10 +6700,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
-        if (
-          hostIsExisting && hostResolution.kind === "local-tmux" &&
-          (opts.replace || liveActTarget)
-        ) {
+        if (hostIsExisting && hostResolution.kind === "local-tmux" && (opts.replace || liveActTarget)) {
           process.stderr.write(
             `[h2a] cannot resume ${displaySlug}: refusing to replace tmux session ${hostResolution.name}: this host has no atomic identity-guarded stop; nothing was replaced.\n`,
           );
@@ -6745,11 +6724,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             return;
           }
           const identity = native.session;
-          const replaceRefusal = resumeReplaceRefusal({
-            entries: registryRead.entries,
-            live: identity,
-            resumed: entry,
-          });
+          const replaceRefusal = resumeReplaceRefusal({ entries: registryRead.entries, live: identity, resumed: entry });
           if (replaceRefusal) {
             process.stderr.write(
               `[h2a] cannot resume ${displaySlug}: refusing to replace: ${replaceRefusal}; nothing was replaced.\n`,
@@ -6902,7 +6877,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
         // (enrollFromRun stamps it from its own pane).
         let resumedAgentPid: number | undefined;
-        const recordedIdentity = registryEntry?.nativeIdentity;
+        const recordedIdentity = command === "claude" ? registryEntry?.nativeIdentity : undefined;
         let nativeIdentity = recordedIdentity &&
           !resumeReplaceRefusal({ entries: registryRead.entries, live: recordedIdentity, resumed: entry })
           ? recordedIdentity : undefined;
@@ -6920,7 +6895,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 {
                   sessionClass,
                   ...(liveActTarget && opts.replace ? { refuseExisting: true } : {}),
-                  beforeCreate: (owned) => { nativeIdentity = registryNativeIdentity(owned); },
+                  ...(command === "claude" ? { beforeCreate: (owned) => { nativeIdentity = registryNativeIdentity(owned); } } : {}),
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
               ))
@@ -7863,13 +7838,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   ? { terminateOnAgentExit: true }
                   : {}),
                 ...(structuredLaunch ? { refuseExisting: true } : {}),
-                beforeCreate: (owned) => {
-                  nativeIdentity = registryNativeIdentity(owned);
+                // Only Claude can attest replacement ownership. Other profiles
+                // need a reservation here only when arming the launch guard.
+                ...(command === "claude" || (structuredLaunch && initialPrompt !== undefined) ? { beforeCreate: (owned) => {
+                  if (command === "claude") nativeIdentity = registryNativeIdentity(owned);
                   if (structuredLaunch && initialPrompt !== undefined) {
                     launchOwnership = { host: "native", sessions: [owned] };
                     launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slugify(label ?? cwd)), launchOwnership);
                   }
-                },
+                } } : {}),
                 sessionClass,
                 ...(launchBudgetMs !== undefined ? { launchBudgetMs } : {}),
               },
