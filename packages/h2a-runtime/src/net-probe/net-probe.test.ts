@@ -74,26 +74,91 @@ describe('Wi-Fi sampler', () => {
     const nextStation = station.replace('RX bytes: 200000', 'RX bytes: 400000')
       .replace('TX bytes: 100000', 'TX bytes: 220000').replace('TX packets: 110', 'TX packets: 160')
       .replace('TX retries: 20', 'TX retries: 35').replace('RX duration: 50000', 'RX duration: 150000')
-      .replace('TX duration: 25000', 'TX duration: 65000');
+      .replace('TX duration: 25000', 'TX duration: 65000').replace('connected time: 47', 'connected time: 49');
     const readIw = vi.fn()
       .mockResolvedValueOnce(link).mockResolvedValueOnce(station)
       .mockResolvedValueOnce(link).mockResolvedValueOnce(nextStation)
-      .mockResolvedValueOnce(link).mockResolvedValueOnce(nextStation);
-    const now = vi.fn().mockReturnValueOnce(1000).mockReturnValueOnce(3000).mockReturnValueOnce(5000);
-    const sample = createWifiSampler(iface, salt, 5000, readIw, now);
+      .mockResolvedValueOnce(link).mockResolvedValueOnce(nextStation.replace('connected time: 49', 'connected time: 51'));
+    let time = 1000;
+    const sample = createWifiSampler(iface, salt, 5000, readIw, () => time);
     const first = await sample();
     expect(first.metrics.retryRatio).toBeNull();
     expect(first.metrics.missingFields).toContain('retryRatio');
+    time = 3000;
     expect(await sample()).toMatchObject({
       epoch: 0, rxBitrateConfidence: 'normal',
       metrics: { retryRatio: 0.3, rxEffectiveMbps: 16, txEffectiveMbps: 24, airtimeShare: 0.07,
         rxThroughputMbps: 0.8, txThroughputMbps: 0.48 },
     });
+    time = 5000;
     expect(await sample()).toMatchObject({
       rxBitrateConfidence: 'low-confidence', metrics: { retryRatio: null, rxEffectiveMbps: null, rxThroughputMbps: 0 },
     });
     expect(readIw).toHaveBeenCalledWith(['dev', iface, 'link'], 2000);
     expect(readIw).toHaveBeenCalledWith(['dev', iface, 'station', 'dump'], 2000);
+  });
+
+  it('should reject an overlapping sample whose station reading would finish first', async () => {
+    const firstRead = Promise.withResolvers<string>();
+    const secondRead = Promise.withResolvers<string>();
+    const readIw = vi.fn()
+      .mockResolvedValueOnce(link).mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValueOnce(link).mockReturnValueOnce(secondRead.promise);
+    let time = 0;
+    const sample = createWifiSampler(iface, salt, 5000, readIw, () => time);
+    const first = sample();
+    const overlap = sample().catch(error => error);
+    const nextStation = station.replace('RX bytes: 200000', 'RX bytes: 400000')
+      .replace('connected time: 47', 'connected time: 49');
+    secondRead.resolve(nextStation);
+    const outcome = await overlap;
+    firstRead.resolve(station);
+    await first;
+    expect(outcome).toBeInstanceOf(Error);
+    expect(readIw).toHaveBeenCalledTimes(2);
+    time = 2000;
+    expect(await sample()).toMatchObject({ epoch: 0, metrics: { rxThroughputMbps: 0.8 } });
+  });
+
+  it('should time station acquisitions and suppress deltas with excessive uncertainty', async () => {
+    const laterStation = station.replace('RX bytes: 200000', 'RX bytes: 400000')
+      .replace('RX duration: 50000', 'RX duration: 150000').replace('connected time: 47', 'connected time: 49');
+    let time = 0;
+    const readIw = vi.fn()
+      .mockResolvedValueOnce(link).mockResolvedValueOnce(station)
+      .mockResolvedValueOnce(link).mockImplementationOnce(async () => { time += 200; return laterStation; })
+      .mockResolvedValueOnce(link).mockImplementationOnce(async () => { time += 1800; return laterStation; });
+    const sample = createWifiSampler(iface, salt, 5000, readIw, () => time);
+    await sample();
+    time = 1900;
+    expect(await sample()).toMatchObject({ epoch: 0, metrics: { rxThroughputMbps: 0.8, airtimeShare: 0.05 } });
+    time = 3000;
+    expect(await sample()).toMatchObject({
+      epoch: 0, rxBitrateConfidence: null,
+      metrics: { rxThroughputMbps: null, airtimeShare: null, rxEffectiveMbps: null },
+    });
+  });
+
+  it('should start a new epoch when the same BSSID has aged less than elapsed time', async () => {
+    const reassociated = station.replace('connected time: 47', 'connected time: 48')
+      .replace('RX bytes: 200000', 'RX bytes: 400000').replace('TX bytes: 100000', 'TX bytes: 200000')
+      .replace('RX duration: 50000', 'RX duration: 150000').replace('TX duration: 25000', 'TX duration: 65000')
+      .replace('TX retries: 20', 'TX retries: 35').replace('TX packets: 110', 'TX packets: 160');
+    const readIw = vi.fn()
+      .mockResolvedValueOnce(link).mockResolvedValueOnce(station)
+      .mockResolvedValueOnce(link).mockResolvedValueOnce(reassociated)
+      .mockResolvedValueOnce(link).mockResolvedValueOnce(reassociated.replace('connected time: 48', 'connected time: 53'));
+    let time = 0;
+    const sample = createWifiSampler(iface, salt, 5000, readIw, () => time);
+    await sample();
+    time = 5000;
+    expect(await sample()).toMatchObject({
+      epoch: 1, rxBitrateConfidence: null,
+      metrics: { retryRatio: null, rxEffectiveMbps: null, txEffectiveMbps: null, airtimeShare: null,
+        rxThroughputMbps: null, txThroughputMbps: null },
+    });
+    time = 10000;
+    expect(await sample()).toMatchObject({ epoch: 1, metrics: { rxThroughputMbps: 0 } });
   });
 
   it('should preserve epoch boundaries through failed reads and omit reset deltas', async () => {
