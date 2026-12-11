@@ -6450,23 +6450,23 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         const liveActTarget = hostIsExisting && actLiveness === "live"
           ? { kind: hostResolution.kind, name: hostResolution.name }
           : undefined;
-        // A live NATIVE session can be an EMPTY PTY: the pty host outlives its
-        // agent and keeps a bare login shell alive, so "running" is not "an
-        // agent is running". Adoption is only correct when the host proves an
-        // agent owns the foreground; otherwise resume must refuse with a typed
-        // cause instead of printing an attach hint for a shell (B1).
+        // A running native PTY can outlive its agent. Adopt only a proven foreground agent.
+        let nativeIdentity: RegistryEntry["nativeIdentity"];
         if (liveActTarget?.kind === "local-native" && !opts.replace) {
-          const presence = (() => {
-            const detail = nativeSessionState(liveActTarget.name);
-            return detail.state === "found"
-              ? nativeAgentPresence(detail.session)
-              : nativeAgentPresence(undefined);
-          })();
+          const detail = nativeSessionState(liveActTarget.name);
+          const live = detail.state === "found" ? detail.session : undefined;
+          const presence = nativeAgentPresence(live);
           if (presence.state === "empty") {
             const refusal = new NativeSessionEmptyPtyError(liveActTarget.name, presence.facet);
             process.stderr.write(`${refusal.toMessage()}\n`);
             process.exitCode = 1;
             return;
+          }
+          const recorded = registryEntry?.nativeIdentity;
+          if (live && recorded?.id === liveActTarget.name && recorded.id === live.id &&
+              recorded.generation === live.generation && recorded.incarnation === live.incarnation &&
+              registryEntry?.convId === entry?.convId && registryEntry?.cwd === entry?.cwd && registryEntry?.tool === entry?.tool) {
+            nativeIdentity = recorded;
           }
         }
         // Idle is a TMUX pane concept; a live native session is conservatively
@@ -6877,10 +6877,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
         // (enrollFromRun stamps it from its own pane).
         let resumedAgentPid: number | undefined;
-        const recordedIdentity = command === "claude" ? registryEntry?.nativeIdentity : undefined;
-        let nativeIdentity = recordedIdentity &&
-          !resumeReplaceRefusal({ entries: registryRead.entries, live: recordedIdentity, resumed: entry })
-          ? recordedIdentity : undefined;
         const { name } =
           resumeHost === "native"
             ? ((nativeStart) => {
@@ -6920,7 +6916,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // pid says nothing about a writer); enroll stamps its start-time and
           // boot id beside it.
           ...(resumedAgentPid !== undefined ? { pid: resumedAgentPid } : {}),
-          ...(nativeIdentity ? { nativeIdentity } : {}),
+          ...(nativeIdentity?.id === name ? { nativeIdentity } : {}),
           ...(entry.convId ? { convId: entry.convId } : {}),
           // Only an explicit CLI choice becomes a new proven pin; otherwise
           // the previous pin (if any) is preserved untouched by the merge.
