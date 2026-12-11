@@ -2127,9 +2127,9 @@ async function withIdentityFenceInternal<T>(
   try {
     repairForLease(ctx, lease);
     fenceTimedOut(ctx);
-    const result=await fn(lease);
-    fenceTimedOut(ctx);
-    return result;
+    // The admission deadline still bounds acquisition and recovery. An admitted
+    // transaction owns its fence until completion and returns its actual result.
+    return await fn(lease);
   } finally {
     lease.release();
     notifyObserver(ctx.observe, {

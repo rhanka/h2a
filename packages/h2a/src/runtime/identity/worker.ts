@@ -21,6 +21,7 @@ import type { ResolveLiveIdentityInput } from "./live.js";
 import { IDENTITY_WORKER_BACKOFF, identityWorkerBackoffDelayMs } from "./backoff.js";
 import { LockCancelledError, LockTimeoutError, observeLocks } from "../local-files/locks.js";
 import { IdentityLockBusyError, identityLockBusyMessage } from "../local-files/identity-fence.js";
+import { RegistryReadInterruptedError } from "../local-files/store.js";
 import type { IdentityPhase } from "../mcp/identity-state.js";
 import { createMcpTrace, setActiveMcpTrace } from "../mcp/phase-trace.js";
 
@@ -48,6 +49,7 @@ interface ResolveRequest {
 
 type IdentityFailureCode =
   | "identity_timeout"
+  | "identity_registry_read_interrupted"
   | "storage_readonly"
   | "storage_permission_denied"
   | "identity_worker_failed"
@@ -63,6 +65,7 @@ function classify(err: unknown): { cause: IdentityFailureCode; message: string }
     return { cause: "identity_timeout", message: identityLockBusyMessage(err) };
   }
   const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof RegistryReadInterruptedError) return { cause: "identity_registry_read_interrupted", message };
   if (err instanceof LockCancelledError) {
     return { cause: "identity_timeout", message };
   }
@@ -81,18 +84,17 @@ function classify(err: unknown): { cause: IdentityFailureCode; message: string }
 // IPC delivery is asynchronous: exiting right after process.send() can drop
 // the final result under load ("identity worker exited without a result").
 // Track the last send so the worker exits only once it has been flushed.
-let lastSend = Promise.resolve(true);
-function send(message: unknown): Promise<boolean> {
-  lastSend = new Promise<boolean>((resolveSend) => {
+let lastSend: Promise<void> = Promise.resolve();
+function send(message: unknown): void {
+  lastSend = new Promise<void>((resolveSend) => {
     try {
-      if (!process.send) { resolveSend(false); return; }
-      process.send(message, undefined, {}, (error) => resolveSend(!error));
+      if (!process.send) { resolveSend(); return; }
+      process.send(message, undefined, {}, () => resolveSend());
     } catch {
       /* the parent may have closed the channel; nothing more we can do */
-      resolveSend(false);
+      resolveSend();
     }
   });
-  return lastSend;
 }
 
 const abort = new AbortController();
@@ -229,8 +231,10 @@ process.on("message", (raw: unknown) => {
     send({ kind: 'identity_phase', v: 1, phase });
   }, async () => {
     // Flush before resolution so the parent can rule out writes after close.
-    if (req.attemptId !== undefined && (remainingMs() <= 0 || !await send({ kind: "identity_started", v: 1 }))) {
-      throw new LockTimeoutError("identity", undefined, budgetMs);
+    if (req.attemptId !== undefined && remainingMs() > 0) {
+      await new Promise<void>((resolve, reject) => {
+        process.send!({ kind: "identity_started", v: 1 }, error => error ? reject(error) : resolve());
+      });
     }
     return resolveWithRetry();
   });
