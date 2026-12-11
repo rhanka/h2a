@@ -159,6 +159,38 @@ function validApiKey(value: string): string {
 }
 
 /**
+ * Accepted shapes for the value of one `.env` assignment. `parseEnv` follows
+ * dotenv and silently accepts a quote that is never closed, taking the rest of
+ * the file as the value: a truncated or hand-edited `.env` then yields a
+ * plausible-looking secret instead of a refusal. Every shape is anchored, so a
+ * closed value may only be followed by an inline comment.
+ */
+const ENV_VALUE_SHAPES = [
+  /^\s*(?:#.*)?$/, // An empty value is a missing key, not a malformed one.
+  /^\s*[^'"`#\s][^'"`#]*(?:\s+#.*)?\s*$/,
+  /^\s*'[^']*'\s*(?:#.*)?$/,
+  /^\s*"(?:[^"\\]|\\.)*"\s*(?:#.*)?$/,
+  /^\s*`(?:[^`\\]|\\.)*`\s*(?:#.*)?$/,
+];
+
+const KEY_ASSIGNMENT = new RegExp(`^(?:\\s*export\\s+)?${VIBE_KEY_VAR}\\s*=(.*)$`);
+
+/**
+ * Refuse a `.env` whose assignment of the key is syntactically broken. Reported
+ * by name only: a credential that cannot be used is never echoed either. A key
+ * lives on one line, so a value that opens a quote without closing it on the
+ * same line can only be a broken file, whatever dotenv makes of the rest.
+ */
+function assertApiKeySyntax(text: string): void {
+  for (const line of text.split("\n")) {
+    const value = KEY_ASSIGNMENT.exec(line.replace(/\r$/, ""))?.[1];
+    if (value !== undefined && !ENV_VALUE_SHAPES.some(shape => shape.test(value))) {
+      throw new Error(`${VIBE_KEY_VAR} is malformed`);
+    }
+  }
+}
+
+/**
  * Vibe routes DeepSeek through the mistral provider and exits silently when
  * MISTRAL_API_KEY is empty and no keyring is reachable. Resolve that one
  * variable, by name, from the configured workstation .env; refuse the launch
@@ -176,7 +208,15 @@ export function resolveVibeApiKey(launchEnv: Readonly<NodeJS.ProcessEnv>, config
   }
   let text: string;
   try { text = readFileSync(path, "utf8"); }
-  catch { throw new Error(`${VIBE_KEY_VAR} is unreadable from the configured workstation .env`); }
+  catch (error) {
+    // An absent file and an unreadable one need different remedies, so only a
+    // real absence is reported as a missing credential.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new Error(`${VIBE_KEY_VAR} is unreadable from the configured workstation .env`);
+    }
+    throw new Error(`${VIBE_KEY_VAR} is missing: the configured workstation .env does not exist`);
+  }
+  assertApiKeySyntax(text);
   const value = parseEnv(text)[VIBE_KEY_VAR];
   if (!value || !value.trim()) {
     throw new Error(`${VIBE_KEY_VAR} is missing from the configured workstation .env`);
@@ -495,6 +535,11 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     const key = readKeyFile(keyFile) ?? fromEnvironment;
     if (key === undefined) throw new Error(`${VIBE_KEY_VAR} is missing from the private handoff file`);
     apiKey = validApiKey(key);
+    // The gate's shim can only inject the key from this private file, so a key
+    // inherited from the environment is materialized here before the gate
+    // starts; `wx` leaves a file the launcher already wrote untouched.
+    try { writeFileSync(keyFile, apiKey, { mode: 0o600, flag: "wx" }); }
+    catch (writeError) { if ((writeError as NodeJS.ErrnoException).code !== "EEXIST") throw writeError; }
     recordLane({ id: basename(directory), cwd: proven.lane, scope: proven.main });
     const temp = join(proven.lane, ".tmp");
     if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp) ||
