@@ -131,7 +131,6 @@ export type RegistryEntry = {
   tmuxSession?: string;
   /** Native host identity captured on launch, before the name can be reused. */
   nativeIdentity?: NativeSessionIdentity;
-  /** Set only by a runtime SessionStart tied to this native identity. */
   nativeConversation?: { convId: string; incarnation: string; applicationIncarnation: string };
   /** Local process id (kind "local"); liveness = process.kill(pid, 0). On a
    * kind "local-native" row this is the AGENT's pid — the pty host's pid says
@@ -1603,7 +1602,6 @@ export function persistReconciledConvIds(
   });
 }
 
-/** Bind Claude's SessionStart payload to the host-owned PTY that emitted it. */
 export function attestNativeClaudeConversation(
   live: NativeSessionState, token: string, convId: string, cwd: string, path: string,
 ): void {
