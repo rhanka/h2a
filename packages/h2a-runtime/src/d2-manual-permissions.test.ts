@@ -45,6 +45,7 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
       permissions: { defaultMode: "default", disableAutoMode: "disable" },
       sandbox: { autoAllowBashIfSandboxed: false },
       useAutoModeDuringPlan: false,
+      disableAllHooks: true,
     });
     expect(isD2ProxiedClaude("claude", "gateway")).toBe(true);
     expect(isD2ProxiedClaude("claude-code", "gateway")).toBe(true);
@@ -66,6 +67,47 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
     expect(() => assertManualArgv(fresh, true)).not.toThrow();
   });
 
+  it("refuses proxied launches when managed permission policy conflicts or cannot be read", () => {
+    const managedDir = join(scratch, "managed");
+    mkdirSync(join(managedDir, "managed-settings.d"), { recursive: true });
+    const base = join(managedDir, "managed-settings.json");
+    const dropIn = join(managedDir, "managed-settings.d", "10-policy.json");
+    const check = () => assertEffectiveManualPermissions(proj, { managedDir });
+    writeLayer(base, { permissions: { defaultMode: "default", allow: [] } });
+    expect(check).not.toThrow();
+    for (const policy of [
+      { permissions: { defaultMode: "acceptEdits" } },
+      { permissions: { disableAutoMode: "allow" } },
+      { permissions: { allow: ["Bash"] } },
+      { useAutoModeDuringPlan: true },
+      { sandbox: { autoAllowBashIfSandboxed: true } },
+      "{invalid JSON",
+    ]) {
+      writeLayer(dropIn, policy);
+      expect(check).toThrow(/D2 manual permissions/);
+    }
+    writeLayer(join(configDir, "remote-settings.json"), { permissions: { defaultMode: "auto" } });
+    rmSync(dropIn);
+    expect(check).toThrow(/unverifiable.*managed/);
+  });
+
+  it("refuses managed policy that can re-enable hooks, including force-enabled plugins", () => {
+    const managedDir = join(scratch, "managed");
+    mkdirSync(managedDir);
+    const base = join(managedDir, "managed-settings.json");
+    const check = () => assertEffectiveManualPermissions(proj, { managedDir });
+    for (const policy of [
+      { disableAllHooks: false },
+      { hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true" }] }] } },
+      { enabledPlugins: { "example@managed": true } },
+    ]) {
+      writeLayer(base, policy);
+      expect(check).toThrow(/hook/i);
+      writeLayer(base, { ...policy, disableAllHooks: true });
+      expect(check).not.toThrow();
+    }
+  });
+
   it("conflicting argv permission configurations fail closed, including auto-allow forms", () => {
     for (const bad of [
       ["--permission-mode", "bypassPermissions"],
@@ -78,6 +120,7 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
       ["--settings", JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } })],
       ["--settings", JSON.stringify({ permissions: { disableAutoMode: "allow" } })],
       ["--settings", JSON.stringify({ useAutoModeDuringPlan: true })],
+      ["--settings", JSON.stringify({ disableAllHooks: false })],
       ["--settings", JSON.stringify({ permissions: { allow: ["Bash"] } })],
       ["--settings", JSON.stringify({ permissions: { allow: "Bash" } })],
       ["--settings", "settings.json"],
@@ -88,6 +131,7 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
     expect(() => assertManualArgv(["--model", "x"], true)).toThrow();
     expect(() => assertManualArgv(["--", ...D2_MANUAL_ARGS], true)).toThrow();
     expect(() => assertManualArgv(["--permission-mode", "default", D2_MANUAL_SETTINGS], true)).toThrow();
+    expect(() => assertManualArgv([...D2_MANUAL_ARGS, "--settings", "{}"], true)).toThrow(/enforcement missing/);
   });
 
   it("B1: effective settings merge user/project/local layers; any auto-allow fails closed", () => {
