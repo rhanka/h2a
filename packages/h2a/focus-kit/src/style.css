@@ -47,6 +47,8 @@ footer { border-top: 1px solid var(--st-semantic-border-subtle, #e2e8f0); paddin
 .bibliography li { margin-block: .5rem; scroll-margin-top: 1rem; }
 .bibliography li:target { background: var(--st-semantic-surface-subtle, #f8fafc); outline: 1px solid var(--st-semantic-border-interactive, oklch(50% 0.134 242.749)); }
 .response-summary { border-top: 1px solid var(--st-semantic-border-subtle, #e2e8f0); padding-block: 1rem; }
+.response-comment { display: grid; gap: .375rem; min-inline-size: 0; }
+.response-comment textarea { inline-size: 100%; font: inherit; }
 .response-line { display: block; margin: .5rem 0; font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .response-line:focus-visible, .bibliography a:focus-visible { outline: 2px solid var(--st-semantic-border-interactive, oklch(50% 0.134 242.749)); outline-offset: 2px; }
 .evidence-index button:focus-visible, .citation-link:focus-visible, .evidence-index input:focus-visible { outline: 2px solid var(--st-semantic-border-interactive, oklch(50% 0.134 242.749)); outline-offset: 2px; }

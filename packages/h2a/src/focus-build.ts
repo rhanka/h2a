@@ -47,7 +47,7 @@ export interface FocusDiagramDrawing {
 // workflow family guard), naming the section. No other diagram engine is used.
 const { resolveDiagramScene, drawDiagram, DIAGRAM_RENDERER } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
   resolveDiagramScene: (section: DiagramNode) => Readonly<Record<string, unknown>>;
-  drawDiagram: (section: DiagramNode) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry };
+  drawDiagram: (section: DiagramNode, includeCompanion?: boolean) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry };
   DIAGRAM_RENDERER: { readonly name: string; readonly entry: string; readonly version: string };
 };
 export const FOCUS_DIAGRAM_RENDERER = DIAGRAM_RENDERER;
@@ -263,7 +263,7 @@ export function buildFocusReleaseBundle(
   }, { proseLimits: options.proseLimits });
   // Blocking: a refused or degraded drawing stops the build before any output is written.
   for (const section of diagramSections) {
-    const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
+    const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode, includeArtifact);
     diagrams[section.id] = drawing;
     if (includeArtifact) viewDiagrams[section.id] = entry;
   }

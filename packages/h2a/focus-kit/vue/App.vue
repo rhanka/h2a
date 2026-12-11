@@ -99,15 +99,15 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
                 </Card>
               </button>
             </div>
-            <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.' }}</p>
+            <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communique ce choix au présentateur pour l’enregistrer.` : 'Sélectionne une option pour préparer ta réponse.' }}</p>
             <template v-if="mode !== 'report' && lastOptionSet(section)">
               <label class="response-comment">Commentaire pour {{ commentCode(section) }} (facultatif)
                 <textarea :id="`comment-${section.questionId}`" :data-focus-note="section.questionId" rows="2" maxlength="600" :value="comments.get(section.questionId) ?? ''"
                   :aria-describedby="pendingComment(section) ? `comment-${section.questionId}-pending` : undefined"
-                  placeholder="Précisez votre réponse en une phrase."
+                  placeholder="Précise ta réponse en une phrase."
                   @input="comments.set(section.questionId, $event.currentTarget.value)"></textarea>
               </label>
-              <p v-if="pendingComment(section)" class="comment-pending" :id="`comment-${section.questionId}-pending`">Sélectionnez une option pour inclure ce commentaire dans la ligne copiée.</p>
+              <p v-if="pendingComment(section)" class="comment-pending" :id="`comment-${section.questionId}-pending`">Sélectionne une option pour inclure ce commentaire dans la ligne copiée.</p>
             </template>
           </template>
           <Canvas v-else-if="section.kind === 'diagram'" :section="section" :drawing="Object.hasOwn(props.diagrams, section.id) ? props.diagrams[section.id] : undefined" />
