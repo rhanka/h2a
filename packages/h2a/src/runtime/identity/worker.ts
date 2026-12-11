@@ -229,7 +229,7 @@ process.on("message", (raw: unknown) => {
     send({ kind: 'identity_phase', v: 1, phase });
   }, async () => {
     // Flush before resolution so the parent can rule out writes after close.
-    if (remainingMs() <= 0 || !await send({ kind: "identity_started", v: 1 })) {
+    if (req.attemptId !== undefined && (remainingMs() <= 0 || !await send({ kind: "identity_started", v: 1 }))) {
       throw new LockTimeoutError("identity", undefined, budgetMs);
     }
     return resolveWithRetry();
