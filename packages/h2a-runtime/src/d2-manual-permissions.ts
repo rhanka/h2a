@@ -1,14 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync, readdirSync } from "node:fs";
+import { homedir, release } from "node:os";
 import { join } from "node:path";
 import { profileUsesLlmMeshGateway } from "./protocol-local.js";
 
-/** D2 manual-permission enforcement for proxied Claude Code sessions (#783):
- * force manual approval in argv, and fail every proxied launch/resume whose
- * EFFECTIVE configuration (user/project/local layers under the command-line
- * payload) or final structured argv auto-authorizes anything. */
-export const D2_MANUAL_SETTINGS = '{"permissions":{"defaultMode":"default","disableAutoMode":"disable"},"useAutoModeDuringPlan":false,"sandbox":{"autoAllowBashIfSandboxed":false}}';
+/** D2 applies manual approval and disables hooks for proxied Claude Code sessions. */
+export const D2_MANUAL_SETTINGS = '{"permissions":{"defaultMode":"default","disableAutoMode":"disable"},"useAutoModeDuringPlan":false,"sandbox":{"autoAllowBashIfSandboxed":false},"disableAllHooks":true}';
 export const D2_MANUAL_ARGS: readonly string[] = ["--permission-mode", "default", "--settings", D2_MANUAL_SETTINGS];
 export function isD2ProxiedClaude(profile: string, mode: "gateway" | "direct"): boolean {
   return profileUsesLlmMeshGateway(profile) && mode === "gateway";
@@ -24,23 +21,28 @@ function assertPermissionHooks(settings: Rec): void {
     if (entries !== undefined && (!Array.isArray(entries) || entries.length > 0)) fail(`unverifiable ${event} permission hook`);
   }
 }
-function assertSettingsObject(s: Rec): void {
+function assertSettingsObject(s: Rec, overridden = false): void {
   assertPermissionHooks(s);
   const p = rec(s.permissions);
   if (s.permissions !== undefined && !p) fail("unverifiable permissions settings");
-  if (p?.defaultMode !== undefined && p.defaultMode !== "default") fail("conflicting permissions.defaultMode");
-  if (p?.disableAutoMode !== undefined && p.disableAutoMode !== "disable") fail("conflicting permissions.disableAutoMode");
-  if (s.useAutoModeDuringPlan !== undefined && s.useAutoModeDuringPlan !== false) fail("conflicting useAutoModeDuringPlan");
-  const allow = Array.isArray(p?.allow) ? p.allow : undefined;
-  if (p?.allow !== undefined && !allow) fail("unverifiable permissions.allow");
-  if (allow && allow.length > 0) fail("permissions.allow auto-authorizes actions; manual approval required");
+  if (p?.allow !== undefined && (!Array.isArray(p.allow) || p.allow.length)) fail("permissions.allow must be empty");
+  if (rec(s.env)?.ANTHROPIC_BASE_URL !== undefined) fail("settings can override the gateway and its managed policy");
+  if (overridden) return;
+  const sandbox = rec(s.sandbox);
+  if (s.sandbox !== undefined && !sandbox) fail("unverifiable sandbox settings");
+  for (const [key, actual, required] of [
+    ["permissions.defaultMode", p?.defaultMode, "default"],
+    ["permissions.disableAutoMode", p?.disableAutoMode, "disable"],
+    ["useAutoModeDuringPlan", s.useAutoModeDuringPlan, false],
+    ["sandbox.autoAllowBashIfSandboxed", sandbox?.autoAllowBashIfSandboxed, false],
+    ["disableAllHooks", s.disableAllHooks, true],
+  ]) {
+    if (actual !== undefined && actual !== required) fail(`conflicting ${key}`);
+  }
 }
-function assertSettings(value: string): void {
-  let parsed: unknown;
-  try { parsed = JSON.parse(value) as unknown; } catch { return fail("unverifiable --settings (JSON required)"); }
-  const s = rec(parsed);
-  if (!s) return fail("unverifiable --settings (JSON object required)");
-  assertSettingsObject(s);
+function parseSettings(text: string, source: string): Rec {
+  try { return rec(JSON.parse(text)) ?? fail(`unverifiable ${source}`); }
+  catch { return fail(`unverifiable ${source}`); }
 }
 function flagValue(args: readonly string[], i: number, flag: string): string | undefined {
   const t = args[i]!;
@@ -59,25 +61,37 @@ export function assertManualArgv(args: readonly string[], requireEnforced = fals
     if (mode !== undefined && mode !== "default") fail("conflicting --permission-mode");
     if (mode === "default") enforced = true;
     const settings = flagValue(args, i, "--settings");
-    if (settings !== undefined) assertSettings(settings);
-    if (settings === D2_MANUAL_SETTINGS) settingsEnforced = true;
+    if (settings !== undefined) assertSettingsObject(parseSettings(settings, "--settings"));
+    if (settings !== undefined) settingsEnforced = settings === D2_MANUAL_SETTINGS;
   }
   if (requireEnforced && (!enforced || !settingsEnforced)) fail("enforcement missing");
 }
-function assertSettingsLayer(path: string): void {
+function assertSettingsLayer(path: string, scope: "local" | "managed" | "remote" = "local"): void {
   let text: string;
   try { text = readFileSync(path, "utf8"); } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
     return fail(`unverifiable settings file ${path}`);
   }
-  let parsed: unknown;
-  try { parsed = JSON.parse(text) as unknown; } catch { return fail(`unverifiable settings file ${path}`); }
-  const s = rec(parsed);
-  if (!s) return fail(`unverifiable settings file ${path} (JSON object required)`);
-  const p = rec(s.permissions);
-  if (s.permissions !== undefined && !p) return fail(`unverifiable permissions settings in ${path}`);
-  // CLI settings override scalars. Allow rules and permission hooks accumulate across layers.
-  assertSettingsObject({ ...s, useAutoModeDuringPlan: false, permissions: { ...p, defaultMode: "default", disableAutoMode: "disable" } });
+  if (scope === "remote") fail(`unverifiable remote managed policy ${path}`);
+  const s = parseSettings(text, `settings file ${path}`);
+  // Managed settings outrank CLI settings, and managed hooks can survive a CLI disable.
+  if (scope === "managed") {
+    if (s.policyHelper !== undefined || s.forceRemoteSettingsRefresh === true) fail("unverifiable dynamic managed policy");
+    const plugins = rec(s.enabledPlugins);
+    if (s.disableAllHooks !== true && (s.allowManagedHooksOnly === true
+      || (s.hooks !== undefined && Object.keys(rec(s.hooks) ?? { invalid: true }).length)
+      || (s.enabledPlugins !== undefined && (!plugins || Object.values(plugins).some((value) => value !== false))))) {
+      fail("managed policy can enable hooks");
+    }
+  }
+  assertSettingsObject(s, scope === "local");
+}
+function managedDropIns(dir: string): string[] {
+  try { return readdirSync(dir).filter((name) => name.endsWith(".json")); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return fail(`unverifiable managed policy directory ${dir}`);
+  }
 }
 function mainCheckout(cwd: string): string {
   const result = spawnSync("git", ["worktree", "list", "--porcelain", "-z"], {
@@ -88,15 +102,20 @@ function mainCheckout(cwd: string): string {
   if (result.status !== 0 || !first?.startsWith("worktree ")) return fail("unverifiable checkout root");
   return first.slice("worktree ".length);
 }
-export function assertEffectiveManualPermissions(cwd: string, opts: { home?: string; configDir?: string } = {}): void {
+export function assertEffectiveManualPermissions(cwd: string, opts: { home?: string; configDir?: string; managedDir?: string } = {}): void {
   const configDir = opts.configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || join(opts.home ?? homedir(), ".claude");
+  if (process.platform !== "linux" || /microsoft/i.test(release())) fail("unverifiable platform-managed policy");
+  const managedDir = opts.managedDir ?? "/etc/claude-code";
+  assertSettingsLayer(join(configDir, "remote-settings.json"), "remote");
+  assertSettingsLayer(join(managedDir, "managed-settings.json"), "managed");
+  const dropIns = join(managedDir, "managed-settings.d");
+  for (const name of managedDropIns(dropIns)) assertSettingsLayer(join(dropIns, name), "managed");
   assertSettingsLayer(join(configDir, "settings.json"));
   assertSettingsLayer(join(cwd, ".claude", "settings.json"));
   for (const root of new Set([cwd, mainCheckout(cwd)])) {
     assertSettingsLayer(join(root, ".claude", "settings.local.json"));
   }
 }
-/** Full pre-launch gate: final structured argv + effective settings. */
 export function assertManualLaunch(args: readonly string[], cwd?: string): void {
   assertManualArgv(args, true);
   assertEffectiveManualPermissions(cwd ?? process.cwd());
