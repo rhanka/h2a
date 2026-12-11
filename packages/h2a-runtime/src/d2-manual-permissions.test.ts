@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -136,6 +137,14 @@ describe("T8: manual permissions at launch and resume (R4, B1, B2)", () => {
     writeLayer(userSettings(), { hooks: { PermissionRequest: [{ hooks: [{ type: "command", command: "true" }] }] } });
     writeLayer(localSettings(), { hooks: { PermissionRequest: [] } });
     expect(() => localStartArgs("claude", { manual: true, cwd: proj })).toThrow(/hook/);
+  });
+
+  it("B1: launch from a subdirectory checks the checkout-root local settings", () => {
+    execFileSync("git", ["init", "--quiet", proj]);
+    const subdir = join(proj, "subdirectory");
+    mkdirSync(subdir);
+    writeLayer(localSettings(), { permissions: { allow: ["Bash"] } });
+    expect(() => localStartArgs("claude", { manual: true, cwd: subdir })).toThrow(/allow/);
   });
 
   it("B2: the retype launch config is built structurally from argv, never parsed from text", () => {
