@@ -733,14 +733,19 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
     if (typeof body.sessionId !== "string" || !body.sessionId.trim()) {
       return c.json({ error: "sessionId (string) required" }, 400);
     }
-    const session = await acquireSession(body.sessionId, {
-      ...(typeof body.clientSessionId === "string"
-        ? { clientSessionId: body.clientSessionId }
-        : {}),
-      ...(typeof body.workspaceId === "string" ? { workspaceId: body.workspaceId } : {}),
-      ...(typeof body.profile === "string" ? { profile: body.profile } : {}),
-    });
-    return c.json(session, 201);
+    try {
+      const session = await acquireSession(body.sessionId, {
+        ...(typeof body.clientSessionId === "string"
+          ? { clientSessionId: body.clientSessionId }
+          : {}),
+        ...(typeof body.workspaceId === "string" ? { workspaceId: body.workspaceId } : {}),
+        ...(typeof body.profile === "string" ? { profile: body.profile } : {}),
+      });
+      return c.json(session, 201);
+    } catch (error) {
+      // B4: a contradictory profile claim is refused, never re-minted.
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    }
   });
   app.get("/v1/sessions", (c) => c.json({ data: publicSessionLedger() }));
   app.get("/v1/sessions/:id", (c) => {
