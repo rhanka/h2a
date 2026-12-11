@@ -41,8 +41,10 @@ function flagValue(args: readonly string[], i: number, flag: string): string | u
 const AUTO_FLAGS = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--allowedTools", "--allowed-tools"];
 export function assertManualArgv(args: readonly string[], requireEnforced = false): void {
   let enforced = false;
+  let settingsEnforced = false;
   for (let i = 0; i < args.length; i++) {
     const t = args[i]!;
+    if (t === "--") break;
     const auto = AUTO_FLAGS.find((f) => t === f || t.startsWith(`${f}=`));
     if (auto) fail(`auto-approval flag refused (${auto})`);
     const mode = flagValue(args, i, "--permission-mode");
@@ -50,8 +52,9 @@ export function assertManualArgv(args: readonly string[], requireEnforced = fals
     if (mode === "default") enforced = true;
     const settings = flagValue(args, i, "--settings");
     if (settings !== undefined) assertSettings(settings);
+    if (settings === D2_MANUAL_SETTINGS) settingsEnforced = true;
   }
-  if (requireEnforced && (!enforced || !args.includes(D2_MANUAL_SETTINGS))) fail("enforcement missing");
+  if (requireEnforced && (!enforced || !settingsEnforced)) fail("enforcement missing");
 }
 function readSettingsLayer(path: string): Rec | undefined {
   let text: string;
