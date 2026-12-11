@@ -143,6 +143,12 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
   `process@1` for step workflows, `erd@1` for data models, `dataflow@1` for
   pipelines, and `generic@1` for legacy macros.
+- Process views (`process@1`) authoring rules (owner decision 10/12): step cards
+  are 16:9 (never the components ratio) with centred content and no icons;
+  numbering in the corner is optional (`1`, `2`… or `A`, `B`…). Step backgrounds
+  are tinted when the view declares a palette (rule B); suggest C (always tinted,
+  like Archify) by recommending that the author declare a palette. The
+  FORBIDDEN rules above still apply (no components, no actor-to-actor exchanges).
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
   for entity and relation types, endpoint roles, and typed attributes. Use
   `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
@@ -196,7 +202,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 | `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required for every actor-to-actor exchange; standalone without architecture; `0` `archi@2` boxes. |
 | `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
 | `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
-| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. |
+| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. **Background rule (owner decision 10/12): B** — step backgrounds are tinted when the view declares a palette; **suggest C** — always tinted like Archify, so recommend the author declare a palette. |
 | `dataflow@1` | `data-pipeline` | **AVAILABLE** | Data-flow pipelines | Standalone without architecture; `0` `archi@2` boxes. |
 | `generic@1` | *(legacy)* | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) | Legacy macro compatibility only. |
 
