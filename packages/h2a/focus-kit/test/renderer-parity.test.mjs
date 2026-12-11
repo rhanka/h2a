@@ -45,12 +45,14 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
         assert.deepEqual(result.headings, baseline.headings);
         assert.equal(result.glossaryFolded, true); assert.equal(result.overflow, false);
         const diagramIds = new Set(doc.sections.filter(s => s.kind === 'diagram').map(s => s.id));
-        const documentSections = items => items.filter(s => !diagramIds.has(s.id)).map(s => ({ ...s,
+        const documentSections = (items, frozen = false) => items.filter(s => !diagramIds.has(s.id)).map(s => ({ ...s,
           // A report is read-only: it shows neither the prompt nor the owner's comment field, and the
           // hidden field label leaves a double space in the rendered text of both engines.
-          text: s.text.replace(/Sélectionnez une option pour préparer votre réponse\./g, '')
+          text: s.text.replace(frozen ? /Sélectionnez une option pour préparer votre réponse\./g : /(?!)/g,
+            'Sélectionne une option pour préparer ta réponse.')
+            .replace(report ? /Sélectionne une option pour préparer ta réponse\./g : /(?!)/g, '')
             .replace(report ? /Commentaire pour D\d+ \(facultatif\)/g : /(?!)/g, '').replace(/\s+/g, ' ').trim() }));
-        assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections));
+        assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections, true));
         for (const section of payload.document.sections.filter(s => s.kind === 'diagram')) {
           const svg = page.locator(`#${section.id} .focus-diagram-expanded > .focus-diagram-view:visible > svg`);
           assert.equal(await svg.locator('[data-scene-occurrence]').count(), Object.keys(section.scene.entities).length);
