@@ -41,16 +41,16 @@ export function isProductionPath(raw) {
 }
 
 /** Parse `git diff --numstat -z`: NUL records; a rename row carries an empty
- * path followed by the old and new paths. Binary rows (`-`) add 0 lines. */
+ * path, then old and new paths (kept as `oldPath`). Binary rows add 0. */
 export function parseNumstatZ(text) {
   const tokens = String(text).split('\0');
   const out = [];
   for (let i = 0; i < tokens.length; i++) {
     const match = tokens[i].match(/^(\d+|-)\t(\d+|-)\t(.*)$/s);
     if (!match) continue;
-    let path = match[3];
-    if (path === '') { i++; path = tokens[i + 1] ?? ''; i++; }
-    out.push({ path, additions: match[1] === '-' ? 0 : Number(match[1]) });
+    let path = match[3], oldPath = null;
+    if (path === '') { oldPath = tokens[i + 1] ?? ''; path = tokens[i + 2] ?? ''; i += 2; }
+    out.push({ path, oldPath, additions: match[1] === '-' ? 0 : Number(match[1]) });
   }
   return out;
 }
@@ -63,11 +63,16 @@ export function evaluate(entries, limit = MAX_PRODUCTION_LINES) {
   return { total, limit, ok: total <= limit, files };
 }
 
-function git(args) {
-  const result = spawnSync('git', args, { encoding: 'utf8' });
+function git(args, options = {}) {
+  const result = spawnSync('git', args, { encoding: 'utf8', ...options });
   if (result.error) throw new Error(`git ${args[0]} failed: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(result.stderr || '').trim()}`);
   return result.stdout;
+}
+function countHeadLines(head, path) {
+  const text = git(['show', `${head}:${path}`], { maxBuffer: 67108864 });
+  if (text.includes('\0')) return 0;
+  return text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
 export function main(argv = process.argv.slice(2), env = process.env) {
@@ -91,7 +96,9 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     return 2;
   }
   try {
-    const entries = parseNumstatZ(git(['diff', '--numstat', '-z', base, head]));
+    const entries = parseNumstatZ(git(['diff', '--numstat', '-z', '--find-renames', `${base}...${head}`]));
+    for (const e of entries)
+      if (e.oldPath && !isProductionPath(e.oldPath) && isProductionPath(e.path)) e.additions = countHeadLines(head, e.path);
     const result = evaluate(entries, limit);
     console.log(`Production lines added: ${result.total} (limit ${result.limit})`);
     for (const file of result.files) console.log(`  ${file.additions}\t${file.path}`);

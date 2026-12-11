@@ -98,10 +98,10 @@ describe('parseNumstatZ', () => {
       '2\t0\tsp ace.js', '',
     ].join('\0');
     assert.deepEqual(parseNumstatZ(text), [
-      { path: 'src/a.js', additions: 3 },
-      { path: 'assets/logo.png', additions: 0 },
-      { path: 'new name.js', additions: 0 },
-      { path: 'sp ace.js', additions: 2 },
+      { path: 'src/a.js', oldPath: null, additions: 3 },
+      { path: 'assets/logo.png', oldPath: null, additions: 0 },
+      { path: 'new name.js', oldPath: 'old name.js', additions: 0 },
+      { path: 'sp ace.js', oldPath: null, additions: 2 },
     ]);
   });
   it('parses empty output as no entries', () => {
@@ -162,6 +162,25 @@ describe('CLI against a throwaway git lab', () => {
   function run(lab, args) {
     return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: lab, encoding: 'utf8' });
   }
+  function writeLines(lab, p, content) {
+    mkdirSync(join(lab, dirname(p)), { recursive: true });
+    writeFileSync(join(lab, p), content);
+  }
+  function commitAll(lab, message) {
+    git(lab, ['add', '-A']);
+    git(lab, ['-c', 'user.name=prod-lines-test', '-c', 'user.email=prod-lines@example.invalid', 'commit', '-qm', message]);
+    return git(lab, ['rev-parse', 'HEAD']);
+  }
+  function renameLab(from, to, lines) {
+    const lab = scopedMkdtemp('check-prod-lines-', process.cwd(), 'tests');
+    git(lab, ['init', '-q', '-b', 'main']);
+    writeLines(lab, from, 'x\n'.repeat(lines));
+    const base = commitAll(lab, 'base');
+    mkdirSync(join(lab, dirname(to)), { recursive: true });
+    git(lab, ['mv', from, to]);
+    commitAll(lab, 'rename');
+    return { lab, base };
+  }
 
   it('passes at exactly 150 production lines, ignoring tests and docs', () => {
     const { lab, base } = labWith(
@@ -194,6 +213,44 @@ describe('CLI against a throwaway git lab', () => {
       assert.equal(run(lab, ['--bogus']).status, 2);
       assert.equal(run(lab, ['--limit', '0']).status, 2);
       assert.equal(run(lab, ['--limit', 'abc']).status, 2);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('counts from the merge-base (three-dot): diverging target changes do not count', () => {
+    const lab = scopedMkdtemp('check-prod-lines-', process.cwd(), 'tests');
+    git(lab, ['init', '-q', '-b', 'main']);
+    writeLines(lab, 'src/a.js', 'x\n'.repeat(200));
+    commitAll(lab, 'ancestor');
+    const ancestor = git(lab, ['rev-parse', 'HEAD']);
+    // Target branch diverges: shrinking a.js would read as +200 added lines
+    // on a direct base..head diff, but the PR itself only adds 10 lines.
+    writeLines(lab, 'src/a.js', 'm\n');
+    const baseTip = commitAll(lab, 'main advances');
+    git(lab, ['checkout', '-q', ancestor]);
+    writeLines(lab, 'src/b.js', 'y\n'.repeat(10));
+    const headTip = commitAll(lab, 'pr');
+    try {
+      const r = run(lab, ['--base', baseTip, '--head', headTip]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /added: 10/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('counts every destination line when a rename moves an excluded file into production', () => {
+    const { lab, base } = renameLab('fixtures/seed.txt', 'src/seed.js', 200);
+    try {
+      const r = run(lab, ['--base', base]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stdout + r.stderr, /200/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('does not penalize a rename between production files', () => {
+    const { lab, base } = renameLab('src/old.js', 'src/new.js', 200);
+    try {
+      const r = run(lab, ['--base', base]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /added: 0/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 });
