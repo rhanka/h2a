@@ -35,6 +35,7 @@ const nativeHostAvailable = vi.hoisted(() => vi.fn());
 const startNativeSession = vi.hoisted(() => vi.fn());
 const attachNativeSession = vi.hoisted(() => vi.fn());
 const killNativeSessionTree = vi.hoisted(() => vi.fn());
+const killNativeSessionIfIncarnation = vi.hoisted(() => vi.fn());
 const listNativeSessions = vi.hoisted(() => vi.fn());
 
 vi.mock("./tmux.js", async (importOriginal) => {
@@ -64,6 +65,7 @@ vi.mock("./native-host.js", async (importOriginal) => {
     startNativeSession,
     attachNativeSession,
     killNativeSessionTree,
+    killNativeSessionIfIncarnation,
     listNativeSessions,
   };
 });
@@ -197,6 +199,7 @@ beforeEach(() => {
     }));
   attachNativeSession.mockReset().mockReturnValue(0);
   killNativeSessionTree.mockReset().mockReturnValue(true);
+  killNativeSessionIfIncarnation.mockReset().mockReturnValue(true);
   listNativeSessions.mockReset().mockReturnValue([]);
 
   stderrLines = [];
@@ -403,6 +406,50 @@ const hostWith = (detail: ReturnType<typeof shellOnly>): void => {
   nativeSessionState.mockImplementation(() => detail);
   nativeSessionLiveness.mockReturnValue(true);
 };
+
+function nativeIdentity(slug: string) {
+  const { id, generation, incarnation } = shellOnly(slug).session;
+  return { id, generation, incarnation };
+}
+
+describe("resume replacement identity #786", () => {
+  it("refuses a same-name live instance recreated before the first identity read", async () => {
+    const slug = "stale-registry-786";
+    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    hostWith(shellOnly(slug, { incarnation: "recreated" }));
+
+    expect(await main(["node", "h2a", "resume", slug, "--replace"])).toBe(1);
+    expect(killNativeSessionIfIncarnation).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(stderrLines.join("")).toContain("no registry row proves");
+  });
+
+  it("leaves a same-name instance recreated at the stop boundary untouched", async () => {
+    const slug = "stop-race-786";
+    const original = shellOnly(slug);
+    writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
+    hostWith(original);
+    const signal = vi.fn();
+    killNativeSessionIfIncarnation.mockImplementation((id, generation, incarnation) => {
+      // The host now owns a new incarnation under the same id.
+      const current = shellOnly(slug, { incarnation: "recreated" }).session;
+      if (id !== current.id || generation !== current.generation ||
+          incarnation !== current.incarnation) return false;
+      signal();
+      return true;
+    });
+
+    expect(await main(["node", "h2a", "resume", slug, "--replace"])).toBe(1);
+    expect(killNativeSessionIfIncarnation).toHaveBeenCalledExactlyOnceWith(
+      original.session.id, original.session.generation, original.session.incarnation,
+      original.session.socketPath,
+    );
+    expect(signal).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
+  });
+});
 
 describe("B1 — resume never leaves an empty pty", () => {
   it("B1_RESUME_REFUSES_A_SHELL_ONLY_NATIVE_SESSION_WITH_A_TYPED_ERROR", async () => {
