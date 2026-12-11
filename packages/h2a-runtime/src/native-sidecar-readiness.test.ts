@@ -16,6 +16,7 @@ vi.mock("node:fs", async (original) => {
   } };
 });
 import { startNativeH2aSidecar } from "./native-host.js";
+import type { StructuredReadinessFailure } from "./tmux.js";
 
 // All PID/group observations are synthetic: this test never inspects a host.
 function procStat(pid: number, ppid: number, group: number, state = "S"): string {
@@ -24,8 +25,18 @@ function procStat(pid: number, ppid: number, group: number, state = "S"): string
   return `${pid} (synthetic process) ${fields.join(" ")}`;
 }
 
+// The step the gate must name for each refusal: a spontaneous agent death is
+// never reported as a sidecar failure, and vice versa.
+const EXPECTED_STEP: Record<string, string | undefined> = {
+  ready: undefined,
+  "foreign-group": "ack-invalid", "foreign-parent": "ack-invalid", zombie: "ack-invalid",
+  unreadable: "ack-invalid", "wrong-nonce": "ack-invalid", "wrong-mode": "ack-invalid",
+  "parent-replaced": "probe-failed", "parent-exited": "agent-exited", "parent-unknown": "probe-failed",
+  "sidecar-replaced": "sidecar-exited", "exited-without-ack": "sidecar-exited",
+};
+
 describe("native sidecar readiness", () => {
-  for (const scenario of ["ready", "foreign-group", "foreign-parent", "zombie", "unreadable", "wrong-nonce", "wrong-mode", "parent-replaced", "sidecar-replaced", "exited-without-ack"]) {
+  for (const scenario of ["ready", "foreign-group", "foreign-parent", "zombie", "unreadable", "wrong-nonce", "wrong-mode", "parent-replaced", "parent-exited", "parent-unknown", "sidecar-replaced", "exited-without-ack"]) {
     it(`should ${scenario === "ready" ? "accept" : "refuse"} ${scenario} using the owned incarnation and correlated ACK`, () => {
       let created = false;
       let challengeFile: string | undefined;
@@ -43,7 +54,10 @@ describe("native sidecar readiness", () => {
         if (operation === "probe") {
           const id = argv[argv.indexOf("--id") + 1]!;
           if (created) expect(argv).toContain("/synthetic.sock");
-          if (!id.endsWith(".h2a")) payload = { verdict: "live", state: state(id, created && scenario === "parent-replaced" ? "replaced" : "parent", 222) };
+          if (!id.endsWith(".h2a")) payload = created && scenario === "parent-exited"
+            ? { verdict: "dead" }
+            : created && scenario === "parent-unknown" ? { verdict: "unknown", reason: "fixture host unreachable" }
+              : { verdict: "live", state: state(id, created && scenario === "parent-replaced" ? "replaced" : "parent", 222) };
           else {
             if (created) sidecarProbes++;
             payload = !created ? { verdict: "dead" } : { verdict: "live", state: {
@@ -56,7 +70,7 @@ describe("native sidecar readiness", () => {
           expect(argv.at(-1)).toBe("exec h2a mcp-serve --auto-open");
           const env = JSON.parse(readFileSync(argv[argv.indexOf("--env-file") + 1]!, "utf8"));
           challengeFile = env.H2A_MCP_READY_FILE;
-          if (scenario !== "exited-without-ack") writeFileSync(challengeFile!, JSON.stringify({
+          if (scenario !== "exited-without-ack" && scenario !== "parent-exited") writeFileSync(challengeFile!, JSON.stringify({
             kind: "h2a.mcp.ready", version: 1, pid: 334, sessionId: "ready-session",
             nonce: scenario === "wrong-nonce" ? "wrong" : env.H2A_MCP_READY_NONCE
           }), { mode: scenario === "wrong-mode" ? 0o644 : 0o600 });
@@ -66,8 +80,13 @@ describe("native sidecar readiness", () => {
         return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
       });
       op.mockClear();
-      expect(startNativeH2aSidecar("h2a-worker", tmpdir(), "h2a mcp-serve --auto-open", { verified: true }))
+      const failures: StructuredReadinessFailure[] = [];
+      expect(startNativeH2aSidecar("h2a-worker", tmpdir(), "h2a mcp-serve --auto-open",
+        { verified: true, onFailure: failure => failures.push(failure) }))
         .toBe(scenario === "ready");
+      // The gate names the step it refused at, so a caller never has to guess.
+      const expected = EXPECTED_STEP[scenario];
+      expect(failures.map(failure => failure.step)).toEqual(expected === undefined ? [] : [expected]);
       expect(challengeFile).toBeDefined();
       expect(() => readFileSync(challengeFile!, "utf8")).toThrow();
     });
