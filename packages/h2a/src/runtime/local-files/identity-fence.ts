@@ -811,6 +811,8 @@ export interface IdentityFenceOptions {
 export interface IdentityFenceLease extends PrefixLockLease {
   beginMutation(): void;
   endMutation(): void;
+  /** Durable-commit proof for the async fence deadline; commitBinding calls it only after its durable append. */
+  markDurableCommit(): void;
   /** Publication actually used for this fence (o-excl is never recovered). */
   readonly publication: RecordPublication;
   /** True when acquisition recovered a provably dead previous holder. */
@@ -1010,7 +1012,7 @@ function makeIdentityLease(lockPath: string, token: string, publication: RecordP
   process.on('exit', exit);
   return { acquired: true, token, stillHeld, release, publication, recovered,
     ...(recoveryKind !== undefined ? { recoveryKind } : {}),
-    beginMutation: () => { if (!stillHeld()) throw new Error('identity fence lost'); dirty = true; }, endMutation: () => { dirty = false; } };
+    beginMutation: () => { if (!stillHeld()) throw new Error('identity fence lost'); dirty = true; }, endMutation: () => { dirty = false; }, markDurableCommit: () => { /* the async fence overrides this to record the proof; the sync fence applies its deadline unconditionally */ } };
 }
 
 /**
@@ -2124,7 +2126,7 @@ async function withIdentityFenceInternal<T>(
   try {
     repairForLease(ctx, lease);
     fenceTimedOut(ctx);
-    let mutationOpen = false; let durableCommit = false; const monitoredLease: IdentityFenceLease = { ...lease, beginMutation: () => { lease.beginMutation(); mutationOpen = true; }, endMutation: () => { lease.endMutation(); if (mutationOpen) { mutationOpen = false; durableCommit = true; } } }; // durableCommit only when fn closes a mutation it opened (commitBinding closes after its durable append)
+    let durableCommit = false; const monitoredLease: IdentityFenceLease = { ...lease, markDurableCommit: () => { durableCommit = true; } }; // durableCommit only when commitBinding marks it after its durable append; a bare begin/end pair never sets it
     const result = await fn(monitoredLease); if (!durableCommit) fenceTimedOut(ctx); return result;
   } finally {
     lease.release();
