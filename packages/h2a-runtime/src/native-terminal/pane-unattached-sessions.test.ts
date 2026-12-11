@@ -363,7 +363,7 @@ describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => 
     const ids = paneLaneIdentifiers(names.map((_, index) => `h2a-fixture-lane-${index}`));
     const output = paint(await fixture(names));
     for (const id of ids.values()) expect(output).toMatch(new RegExp(`${id}\\s`, "u"));
-    const labels = output.match(new RegExp(`(?:Shared · )*(?:${[...ids.values()].join("|")})(?=\\s)`, "gu")) ?? [];
+    const labels = output.match(new RegExp(`Shared(?: · (?:${[...ids.values()].join("|")}))+(?=\\s{2})`, "gu")) ?? [];
     expect(labels).toHaveLength(3);
     expect(new Set(labels).size).toBe(3);
   });
