@@ -1966,6 +1966,13 @@ describe("configurable OAuth/MCP federations", () => {
     expect(alpha.redirectPort).toBe(0);
     expect(alpha.scopes).toBeUndefined();
 
+    // Non-regression: H2A_SENTROPIC_REDIRECT_PORT still applies to declared federations.
+    const alphaEnvPort = resolvePublishConfig({ H2A_SENTROPIC_HOME: home, H2A_SENTROPIC_REDIRECT_PORT: "18999" }, home);
+    expect(alphaEnvPort.redirectPort).toBe(18999);
+    expect(() => resolvePublishConfig({ H2A_SENTROPIC_HOME: home, H2A_SENTROPIC_REDIRECT_PORT: "80" }, home)).toThrow(
+      /H2A_SENTROPIC_REDIRECT_PORT/u,
+    );
+
     const explicitPreprod = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home, { federation: "preprod" });
     expect(explicitPreprod.federation).toBe("preprod");
     expect(explicitPreprod.builtIn).toBe(false);

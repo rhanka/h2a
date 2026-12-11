@@ -6,6 +6,7 @@
  * The built-in `preprod` entry uses the registered public PKCE client `h2a-cli` and an
  * ephemeral loopback port (RFC 8252 §7.3). An explicit federation entry can supply its own
  * client id, and `H2A_SENTROPIC_CLIENT_ID` overrides the selected entry when applicable.
+ * `H2A_SENTROPIC_REDIRECT_PORT` applies to declared federations only, never to built-in preprod.
  * Every declared entry is validated with {@link assertSafeEndpoint} (https, or plain http
  * on loopback only; no credentials, query or fragment) before any network call, and
  * authorization-server discovery checks exact issuer matching, endpoints on the issuer origin,
@@ -47,6 +48,7 @@ export const SENTROPIC_ENV_VARS = {
   issuer: "H2A_SENTROPIC_ISSUER",
   mcpUrl: "H2A_SENTROPIC_MCP_URL",
   clientId: "H2A_SENTROPIC_CLIENT_ID",
+  redirectPort: "H2A_SENTROPIC_REDIRECT_PORT",
   home: "H2A_SENTROPIC_HOME",
   config: "H2A_SENTROPIC_CONFIG",
 } as const;
@@ -375,6 +377,15 @@ export function readSentropicUserConfig(env: Env, home?: string): SentropicFeder
   return parseSentropicUserConfig(parsed);
 }
 
+function parseRedirectPortEnv(rawPort: string | undefined): number | undefined {
+  if (rawPort === undefined) return undefined;
+  const port = /^\d{1,5}$/u.test(rawPort) ? Number(rawPort) : Number.NaN;
+  if (!(port >= 1024 && port <= 65535)) {
+    throw configError(`${SENTROPIC_ENV_VARS.redirectPort} must be a port between 1024 and 65535`);
+  }
+  return port;
+}
+
 function buildConfigForEntry(
   entry: SentropicFederationEntry,
   catalog: readonly SentropicFederationEntry[],
@@ -392,6 +403,10 @@ function buildConfigForEntry(
     throw configError(`${SENTROPIC_ENV_VARS.clientId} is not a plain OAuth client id`);
   }
   const clientId = envClientId ?? entry.clientId;
+
+  // The built-in preprod entry always uses an ephemeral port; declared federations keep the override.
+  const envPort = applyEnvOverrides ? parseRedirectPortEnv(nonEmpty(env[SENTROPIC_ENV_VARS.redirectPort])) : undefined;
+  const redirectPort = entry.builtIn ? 0 : (envPort ?? entry.redirectPort);
 
   const normalizedIssuer = trimTrailingSlashes(issuerUrl.toString());
   const mcp = trimTrailingSlashes(mcpUrl.toString());
@@ -424,7 +439,7 @@ function buildConfigForEntry(
     otherDeclaredIssuers,
     otherSameOriginMcpUrls,
     clientId,
-    redirectPort: entry.redirectPort,
+    redirectPort,
     ...(entry.scopes !== undefined ? { scopes: entry.scopes } : {}),
     stateDir,
   };
