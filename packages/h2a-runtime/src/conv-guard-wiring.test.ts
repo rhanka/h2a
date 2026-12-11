@@ -1347,6 +1347,7 @@ describe("h2a resume <slug>", () => {
     expect(acquireLlmMeshSessionEnv).toHaveBeenCalledWith(
       undefined,
       "h2a-projA",
+      "claude",
     );
   });
 
@@ -1410,6 +1411,7 @@ describe("h2a resume <slug>", () => {
     expect(exitCode).toBe(1);
     expect(startGateway).toHaveBeenCalledWith({}, {
       clientSessionId: "h2a-projA",
+      profile: "claude",
     });
     expect(startLocalSession).not.toHaveBeenCalled();
     expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();
@@ -1756,6 +1758,7 @@ describe("h2a run -r <conv> single-writer guard", () => {
     expect(acquireLlmMeshSessionEnv).toHaveBeenCalledWith(
       undefined,
       "h2a-gateway-worker",
+      "claude",
     );
   });
 
@@ -1774,6 +1777,7 @@ describe("h2a run -r <conv> single-writer guard", () => {
     expect(exitCode).toBe(1);
     expect(startGateway).toHaveBeenCalledWith({}, {
       clientSessionId: "h2a-gateway-unavailable",
+      profile: "claude",
     });
     expect(startLocalSession).not.toHaveBeenCalled();
     expect(stderrText()).toContain(
