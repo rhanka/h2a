@@ -1,8 +1,10 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
@@ -130,11 +132,9 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
   });
 
   if (host === "tmux") {
-    // A readiness challenge pins the sidecar to its own stdio path
-    // (`mcp-central-policy`: shouldUseCentralMcp refuses central routing while
-    // H2A_MCP_READY_FILE is set), so the ACK it publishes comes from the presence
-    // session IT opens, never from the central. The central fixture below is
-    // therefore only ever contacted by the launcher, whatever it answers.
+    const sidecarCommand = "h2a mcp-serve --auto-open --host Muse";
+    const sidecarEntry = fileURLToPath(new URL("../../h2a/dist/bin.js", import.meta.url));
+
     async function fixtureCentral(answers: boolean) {
       const generation = "fixture-central";
       const requests: string[] = [];
@@ -152,45 +152,82 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
       writeFileSync(join(runtimeBase, "h2a-mcp-central", "marker.json"), JSON.stringify({
         endpoint, generation, pid: process.pid, startedAt: new Date(0).toISOString(), token: "fixture-token",
       }), { mode: 0o600 });
-      setH2aConfig({ enabled: true, command: "fixture-sidecar", central: { enabled: true, endpoint } });
+      setH2aConfig({ enabled: true, command: sidecarCommand, central: { enabled: true, endpoint } });
       vi.stubEnv(central.H2A_MCP_CENTRAL_ENV, undefined);
       vi.stubEnv(central.H2A_MCP_CENTRAL_ENDPOINT_ENV, undefined);
       fake.central.mockImplementation(options => central.prepareCentralMcpForLaunch({ ...options, paths: { runtimeBase } }));
       return { requests };
     }
 
-    // The sidecar pane acknowledges its own auto-open, or never acknowledges at
-    // all: the readiness ACK has no other producer on the stdio path.
     function sidecarPane(opensSession: boolean) {
+      let child: ChildProcess | undefined;
+      let closed: Promise<void> | undefined;
+      let diagnostics = "";
       fake.hostCommand.mockImplementation((command: string, argv: string[]) => {
         if (command === "bash") return { status: 0 };
         if (command !== "tmux") throw new Error(`unexpected process: ${command}`);
-        if (argv[0] === "display") return { status: 0, stdout: `${process.pid}\n` };
+        if (argv[0] === "display") {
+          if (argv[3] !== "%2" || !opensSession) return { status: 0, stdout: `${process.pid}\n` };
+          if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return { status: 1, stdout: "" };
+          return { status: 0, stdout: `${child.pid}\n` };
+        }
         if (argv[0] === "new-window") {
-          expect(argv.at(-2)).toBe("fixture-sidecar");
-          const readyFile = argv.find(arg => arg.startsWith("H2A_MCP_READY_FILE="))!.split("=")[1]!;
-          const nonce = argv.find(arg => arg.startsWith("H2A_MCP_READY_NONCE="))!.split("=")[1]!;
-          if (opensSession) writeFileSync(readyFile, JSON.stringify({
-            kind: "h2a.mcp.ready", version: 1, nonce, pid: process.pid, sessionId: "sess:fixture-local",
-          }), { mode: 0o600, flag: "wx" });
+          const line = argv.at(-2);
+          expect(line).toBe(sidecarCommand);
+          if (opensSession) {
+            const env = { ...process.env };
+            delete env.TMUX;
+            delete env.TMUX_PANE;
+            for (const [index, arg] of argv.entries()) {
+              if (arg !== "-e") continue;
+              const assignment = argv[index + 1]!;
+              const separator = assignment.indexOf("=");
+              env[assignment.slice(0, separator)] = assignment.slice(separator + 1);
+            }
+            // Keep stdin open without an initialize frame, as in a tmux sidecar
+            // pane. The CLI must skip the central handshake and publish its ACK.
+            const processInPane = spawn(process.execPath, [sidecarEntry, ...line!.split(" ").slice(1)], {
+              cwd: argv[argv.indexOf("-c") + 1],
+              env,
+              stdio: ["pipe", "ignore", "pipe"],
+            });
+            child = processInPane;
+            processInPane.stderr.on("data", chunk => { diagnostics += String(chunk); });
+            processInPane.on("error", error => { diagnostics += error.message; });
+            closed = new Promise<void>(resolve => processInPane.once("close", () => resolve()));
+          }
           return { status: 0, stdout: "%2\n" };
         }
         return { status: 0, stdout: "" };
       });
       fake.sidecar.mockImplementation((name, cwd, command, pane, output, options) =>
-        readiness.startH2aWindowVerified(name, cwd, command, pane, output, { ...options, attempts: 2 }));
+        readiness.startH2aWindowVerified(name, cwd, command, pane, output, opensSession ? options : { ...options, attempts: 2 }));
+      return {
+        pid: () => child?.pid,
+        diagnostics: () => diagnostics,
+        async stop() {
+          child?.kill("SIGKILL");
+          await closed;
+        },
+      };
     }
 
-    it.each([true, false])("accepts the sidecar ACK that never asks the central (central answers: %s)", async answers => {
+    it.each([true, false])("accepts the real sidecar ACK without contacting central (central answers: %s)", { timeout: 25_000 }, async answers => {
       const { requests } = await fixtureCentral(answers);
-      sidecarPane(true);
-      const result = await launchMuse();
-      expect(requests).toEqual(["/_h2a-central/ping"]);
-      expect(await fake.central.mock.results[0]!.value).toMatchObject({
-        status: answers ? "central" : "degraded",
-      });
-      expect(result.state).toBe("started");
-      expect(fake.stop).not.toHaveBeenCalled();
+      const sidecar = sidecarPane(true);
+      try {
+        const result = await launchMuse();
+        expect(requests).toEqual(["/_h2a-central/ping"]);
+        expect(await fake.central.mock.results[0]!.value).toMatchObject({
+          status: answers ? "central" : "degraded",
+        });
+        expect(result.state, JSON.stringify(result) + "\n" + sidecar.diagnostics()).toBe("started");
+        expect(sidecar.pid()).toBeTypeOf("number");
+        expect(await fake.sidecar.mock.results[0]!.value).toEqual({ pane: "%2", pid: sidecar.pid() });
+        expect(fake.stop).not.toHaveBeenCalled();
+      } finally {
+        await sidecar.stop();
+      }
     });
 
     it("reports a sidecar that never acknowledges as an ACK timeout, not a central cause", async () => {
