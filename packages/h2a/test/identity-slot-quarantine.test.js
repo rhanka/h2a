@@ -15,7 +15,7 @@ import { createLocalStore, reclaimOrMint, findBinding, runCli } from '../dist/in
 import { verifyCanonical } from '../dist/signature.js';
 import { bindingKeyHash, bindingLineId, prepareBindingSlots } from '../dist/runtime/identity/binding-commit.js';
 import { resolveLiveIdentity, resolveLiveIdentityAsync } from '../dist/runtime/identity/live.js';
-import { preparePossession } from '../dist/runtime/identity/possession.js';
+import { BindingCommitIntegrityError, BindingFenceStaleError, preparePossession } from '../dist/runtime/identity/possession.js';
 import { inspectIdentitySlots } from '../dist/runtime/identity/quarantine.js';
 import { fixtureIdentity, proofDeps } from './helpers/identity-proof-fixture.mjs';
 import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
@@ -75,6 +75,32 @@ const readers = (env = {}) => ({
   codexThreadForCwd: () => undefined,
   geminiSessionForCwd: () => undefined,
   agyConversationForCwd: () => undefined
+});
+
+test('possession preparation retries a torn registry snapshot and rejects a stable one', t => {
+  const x = setup('torn-registry');
+  try {
+    const instance = 'claude:torn:fixture00001';
+    fixtureIdentity(x.root, instance, 'uuid-torn');
+    const file = join(x.root, 'registry', 'instances.jsonl');
+    const complete = fs.readFileSync(file);
+    fs.truncateSync(file, complete.length - 1);
+    assert.throws(() => preparePossession(x.root, instance), BindingCommitIntegrityError);
+
+    const readFileSync = fs.readFileSync;
+    let snapshotTaken = false;
+    t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      const snapshot = readFileSync(path, ...args);
+      if (path === file && !snapshotTaken) {
+        snapshotTaken = true;
+        fs.appendFileSync(file, '\n');
+      }
+      return snapshot;
+    });
+    syncBuiltinESMExports();
+    assert.throws(() => preparePossession(x.root, instance), BindingFenceStaleError);
+    assert.equal(preparePossession(x.root, instance)?.instance, instance);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); clean(x); }
 });
 
 test('direct Vibe without a provider session mints an unbound identity on each connection', async () => {
