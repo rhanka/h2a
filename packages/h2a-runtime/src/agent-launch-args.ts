@@ -1,4 +1,6 @@
 import { normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "./agy-claude.js";
+import { spawnSync } from "node:child_process";
+import { isAbsolute, resolve } from "node:path";
 import { assertManualLaunch, D2_MANUAL_ARGS } from "./d2-manual-permissions.js";
 
 export const AGENT_LAUNCH_PROFILES = ["claude", "codex", "agy", "muse", "vibe"] as const;
@@ -27,6 +29,8 @@ export type AgentLaunchArgsOptions = {
   bare?: boolean;
   gatewayProxied?: boolean;
   cwd?: string;
+  /** Codex only: absolute git common dir added to the sandbox writable roots (#816). */
+  gitCommonDir?: string;
 };
 
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -180,10 +184,38 @@ export function buildAgentLaunchArgs(options: AgentLaunchArgsOptions): string[] 
     ...(options.effort
       ? ["-c", `model_reasoning_effort=${JSON.stringify(options.effort)}`]
       : []),
+    ...(options.gitCommonDir
+      ? ["-c", `sandbox_workspace_write.writable_roots=${JSON.stringify([options.gitCommonDir])}`]
+      : []),
     ...(options.headless
       ? ["exec", "-"]
       : options.resumeId
         ? ["resume", options.resumeId]
         : []),
   ];
+}
+
+/**
+ * Resolve the lane's git common dir (the main repository's .git, shared by
+ * linked worktrees) so the codex sandbox can write there (#816). Only that
+ * one path is returned: relative answers, failures, "/" and the home dir (or
+ * any ancestor of it) are refused so the sandbox is never widened beyond the
+ * repository. `run` is injectable for tests.
+ */
+export function resolveCodexGitCommonDir(
+  cwd: string,
+  home: string,
+  run: (args: string[]) => string | undefined = (args) => {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return r.status === 0 ? r.stdout : undefined;
+  },
+): string | undefined {
+  const out = run(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (out === undefined) return undefined;
+  const raw = out.replace(/\r?\n$/, "");
+  if (raw === "" || !isAbsolute(raw)) return undefined;
+  const dir = resolve(raw);
+  const homeDir = resolve(home);
+  if (dir === "/" || dir === homeDir || homeDir.startsWith(`${dir}/`)) return undefined;
+  return dir;
 }
