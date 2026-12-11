@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,6 @@ export function isD2ProxiedClaude(profile: string, mode: "gateway" | "direct"): 
 type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec | undefined => v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : undefined;
 const fail = (m: string): never => { throw new Error(`D2 manual permissions: ${m}`); };
-const badAllow = (v: unknown): boolean => !Array.isArray(v) || v.some((e) => typeof e !== "string");
 
 function assertPermissionHooks(settings: Rec): void {
   const hooks = rec(settings.hooks);
@@ -64,37 +64,37 @@ export function assertManualArgv(args: readonly string[], requireEnforced = fals
   }
   if (requireEnforced && (!enforced || !settingsEnforced)) fail("enforcement missing");
 }
-function readSettingsLayer(path: string): Rec | undefined {
+function assertSettingsLayer(path: string): void {
   let text: string;
   try { text = readFileSync(path, "utf8"); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
     return fail(`unverifiable settings file ${path}`);
   }
   let parsed: unknown;
   try { parsed = JSON.parse(text) as unknown; } catch { return fail(`unverifiable settings file ${path}`); }
   const s = rec(parsed);
   if (!s) return fail(`unverifiable settings file ${path} (JSON object required)`);
-  assertPermissionHooks(s);
   const p = rec(s.permissions);
   if (s.permissions !== undefined && !p) return fail(`unverifiable permissions settings in ${path}`);
-  if (p?.allow !== undefined && badAllow(p.allow)) return fail(`unverifiable permissions.allow in ${path}`);
-  return s;
+  // CLI settings override scalars. Allow rules and permission hooks accumulate across layers.
+  assertSettingsObject({ ...s, useAutoModeDuringPlan: false, permissions: { ...p, defaultMode: "default", disableAutoMode: "disable" } });
+}
+function mainCheckout(cwd: string): string {
+  const result = spawnSync("git", ["worktree", "list", "--porcelain", "-z"], {
+    cwd, encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" },
+  });
+  if (result.status === 128 && result.stderr.startsWith("fatal: not a git repository")) return cwd;
+  const first = result.stdout?.split("\0", 1)[0];
+  if (result.status !== 0 || !first?.startsWith("worktree ")) return fail("unverifiable checkout root");
+  return first.slice("worktree ".length);
 }
 export function assertEffectiveManualPermissions(cwd: string, opts: { home?: string; configDir?: string } = {}): void {
   const configDir = opts.configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || join(opts.home ?? homedir(), ".claude");
-  let eff: Rec = {};
-  let perms: Rec = {};
-  const allow: string[] = [];
-  for (const path of [join(configDir, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")]) {
-    const s = readSettingsLayer(path);
-    if (!s) continue;
-    eff = { ...eff, ...s };
-    const p = rec(s.permissions) ?? {};
-    perms = { ...perms, ...p };
-    if (Array.isArray(p.allow)) allow.push(...(p.allow as string[]));
+  assertSettingsLayer(join(configDir, "settings.json"));
+  assertSettingsLayer(join(cwd, ".claude", "settings.json"));
+  for (const root of new Set([cwd, mainCheckout(cwd)])) {
+    assertSettingsLayer(join(root, ".claude", "settings.local.json"));
   }
-  // The command-line payload outranks file scalars; allow arrays merge, so the union stands.
-  assertSettingsObject({ ...eff, useAutoModeDuringPlan: false, permissions: { ...perms, defaultMode: "default", disableAutoMode: "disable", allow } });
 }
 /** Full pre-launch gate: final structured argv + effective settings. */
 export function assertManualLaunch(args: readonly string[], cwd?: string): void {
