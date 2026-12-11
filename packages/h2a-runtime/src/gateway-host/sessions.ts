@@ -111,9 +111,14 @@ export async function acquireSession(
   const profile = options.profile?.trim();
   if (existingToken) {
     const existing = sessionsByToken.get(existingToken);
-    // B4: a bearer's profile is immutable. A re-acquisition naming another
-    // profile falls through and mints a new token; it never mutates this one.
-    if (existing && (!profile || profile === existing.profile)) {
+    // B4: the profile established server-side at first mint is immutable
+    // for the session. A re-acquisition claiming any other profile -
+    // including a first claim on a legacy profile-less session - is
+    // refused; it never mutates the bearer and never mints a new one.
+    if (existing && profile && profile !== existing.profile) {
+      throw new Error(`session profile conflict: session already established with profile "${existing.profile ?? "none"}"`);
+    }
+    if (existing) {
       return {
         gatewayToken: existing.gatewayToken,
         sessionId: existing.sessionId,
