@@ -16,7 +16,7 @@
  * `remote run` (source "run") and the restore filesystem-scan fallback.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -31,6 +31,7 @@ import {
 } from "./registry.js";
 import { emitJobDone, type EmitJobDoneResult } from "./h2a-jobs.js";
 import { nativeSessionState } from "./native-host.js";
+import { readPtyProcess } from "./proc-cpu.js";
 import {
   SESSION_CLASS_ENV,
   sessionClassFromEnv,
@@ -78,6 +79,15 @@ export type HandleClaudeHookOpts = {
   /** Process env (so tests can inject REMOTE_JOB_ID). Defaults to process.env. */
   env?: Record<string, string | undefined>;
 };
+
+function isLaunchedClaudeHook(role: string | undefined): boolean {
+  if (role === `cli:${process.ppid}`) return true;
+  if (!role || !/^cli:[1-9]\d*$/.test(role)) return false;
+  try {
+    const shell = basename(readlinkSync(`/proc/${process.ppid}/exe`));
+    return /^(?:sh|bash|dash|zsh)$/.test(shell) && role === `cli:${readPtyProcess(process.ppid)?.parent}`;
+  } catch { return false; }
+}
 
 /**
  * Resolve the delegated JOB an ending/starting claude session belongs to.
@@ -162,7 +172,8 @@ export function handleClaudeHook(
     if (hook === "claude-start") {
       const nativeName = env.H2A_NATIVE_PTY_SESSION;
       const token = env.H2A_SESSION_TOKEN;
-      if (!envJobId && payload.hook_event_name === "SessionStart" && nativeName && token) {
+      if (!envJobId && payload.hook_event_name === "SessionStart" && nativeName && token &&
+          isLaunchedClaudeHook(env.H2A_NATIVE_FOREGROUND_ROLE)) {
         const probe = nativeSessionState(nativeName);
         if (probe.state === "found" && probe.session.id === nativeName) {
           attestNativeClaudeConversation(probe.session, token, id, cwd, registryPath);

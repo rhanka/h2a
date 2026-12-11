@@ -2895,7 +2895,6 @@ function registryNativeIdentity({ name, generation, incarnation }: NativeLaunchO
   return { id: name, generation, incarnation };
 }
 
-/** Check creation admission for names that the stop will leave in place. */
 async function checkNativeReplacementAdmission(name: string, live: NativeSessionState): Promise<void> {
   const { runNativeTerminalOp, closeAllNativeTerminalOpClients } = await import("./native-terminal/op.js");
   try {
@@ -6710,7 +6709,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           return;
         }
         // #786: `--replace` asserts that a specific existing session is to
-        // be replaced. A registry row alone cannot prove a current incarnation.
+        // be replaced. Refuse instead of starting fresh
+        // under a name the operator believed was already held.
         if (opts.replace && !liveActTarget) {
           process.stderr.write(
             `[h2a] cannot resume ${displaySlug}: refusing to replace: --replace was given but no live session exists under the requested name ${target}; nothing was replaced.\n`,
@@ -6779,22 +6779,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 1;
             return;
           }
-          // Recheck routing and registry ownership before requesting the fenced stop.
           const latest = nativeSessionState(identity.id);
-          if (latest.state !== "found" || latest.session.status !== "running" ||
-              latest.session.id !== identity.id || latest.session.generation !== identity.generation ||
-              latest.session.incarnation !== identity.incarnation || latest.session.socketPath !== identity.socketPath) {
-            process.stderr.write(`[h2a] local session ${displaySlug} changed state before replace; aborting.\n`);
-            process.exitCode = 1;
-            return;
-          }
           const recheckRead = loadRegistry();
           const recheck = resolveManagedHost(hostQuery, recheckRead);
           const recheckSameHost =
             (recheck.state === "recorded" || recheck.state === "discovered") &&
             recheck.kind === liveActTarget.kind &&
             recheck.name === liveActTarget.name;
-          if (!recheckSameHost) {
+          if (!recheckSameHost || latest.state !== "found" || latest.session.status !== "running" ||
+              latest.session.id !== identity.id || latest.session.generation !== identity.generation ||
+              latest.session.incarnation !== identity.incarnation || latest.session.socketPath !== identity.socketPath) {
             process.stderr.write(
               `[h2a] local session ${displaySlug} changed state before replace; aborting.\n`,
             );
