@@ -834,12 +834,21 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
       admission: startNativeSession.mock.calls.length,
       attestation: registryBoundary.captureLaunchConfig.mock.calls.length,
     };
-    // Exact R3 boundary counts of the ordinary resume. The ordinary path is
-    // byte-identical to main (the PR only adds guards BEFORE it), so these
-    // are main's counts: one registry snapshot, one resolution, one enrol,
-    // one admission (the creation), one launch-config attestation.
+    // R3 boundary counts of the ordinary resume, MEASURED — never derived.
+    // The invariant R3 asserts is RELATIVE, not absolute: an ordinary resume
+    // must make ZERO EXTRA calls compared with main. The ordinary path here is
+    // byte-identical to main's (this PR only adds guards BEFORE it, both
+    // unreachable for `resume <slug>`), so these ARE main's counts, measured on
+    // that path by CI (build-and-test, run 48793976969): TWO registry reads —
+    // the resume's own snapshot plus the single-writer conversation guard's
+    // read (guardConvWriters -> convOwners) — one resolution, one enrol, one
+    // admission (the creation), one launch-config attestation. An earlier
+    // version guessed ONE read by tracing the resume command alone and went
+    // red: a guessed number is not a baseline. If a change adds or removes a
+    // boundary call, re-measure main and compare this resume against it; do
+    // not re-derive the number from the source.
     expect(boundary).toEqual({
-      registryRead: 1,
+      registryRead: 2,
       hostResolution: 1,
       registryEnrol: 1,
       admission: 1,
