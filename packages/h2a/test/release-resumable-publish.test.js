@@ -52,6 +52,16 @@ test("#821: non-sigstore failures are not retried", async () => {
   assert.equal(calls, 1);
 });
 
+test("#821: successful provenance followed by E422 does not trigger a retry", async () => {
+  const output = "npm notice Provenance statement published to transparency log: https://search.sigstore.dev/?logIndex=500\nnpm error code E422";
+  let calls = 0;
+  assert.equal(await runWithRetry(() => {
+    calls += 1;
+    return { status: 1, output };
+  }, { sleep: async () => {} }), 1);
+  assert.equal(calls, 1);
+});
+
 test("#821: a network/5xx error on npm view is indeterminate, never absent", () => {
   assert.equal(classifyViewResult({ status: 0, output: "0.1.0" }), "present");
   assert.equal(classifyViewResult({ status: 1, output: "npm error code E404\nnpm error 404 Not Found" }), "absent");

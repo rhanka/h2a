@@ -41,9 +41,10 @@ for (const packageName of [
     const step = publishStep(packageName);
     assert.match(step, new RegExp(`npm view [^\\n]*${packageName.replace("/", "\\/")}`));
     assert.match(step, /already on registry; skipping/);
+    const visibilityFlags = packageName === "@sentropic/focus" ? "" : " --warn-only";
     assert.match(
       step,
-      new RegExp(`node scripts/wait-npm-visibility\\.mjs --package "${packageName.replace("/", "\\/")}@\\$v" --budget-seconds 300 --warn-only`),
+      new RegExp(`node scripts/wait-npm-visibility\\.mjs --package "${packageName.replace("/", "\\/")}@\\$v" --budget-seconds 300${visibilityFlags}$`, "m"),
     );
   });
 }

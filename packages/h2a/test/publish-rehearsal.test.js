@@ -413,8 +413,9 @@ test("the rehearsal always dry-runs the verified bytes: ./ file spec and backfil
       realRun.includes("already on registry; skipping"),
       `${packageName}: the real publish must keep its idempotent skip`,
     );
+    const visibilityFlags = packageName === "@sentropic/focus" ? "" : " --warn-only";
     assert.ok(
-      realRun.includes("node scripts/wait-npm-visibility.mjs") && realRun.includes("--warn-only"),
+      effectiveScript(realRun).includes(`node scripts/wait-npm-visibility.mjs --package "${packageName}@$v" --budget-seconds 300${visibilityFlags}`),
       `${packageName}: the real publish must keep its visibility wait`,
     );
   }
