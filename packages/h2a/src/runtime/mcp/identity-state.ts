@@ -1094,7 +1094,7 @@ export function createIdentityController<P = unknown>(
       if (cancelled || workerOff) return false;
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
       // never re-attempt here.
-      if (state.state !== "identity_failed" || workerOpen) return false;
+      if (state.state !== "identity_failed" || (workerOpen && state.diagnostic?.reasonCode === "worker")) return false;
       // A storage failure stays memoized until identity/commits/ changes; then
       // exactly one fresh attempt re-evaluates it (a new failure re-arms the
       // fingerprint), so an operator quarantine heals this open connection.
