@@ -101,3 +101,28 @@ export function subagentDisplayName(
 ): string {
   return ["sub", meta.description || id.slice(0, 10), meta.agentType].filter(Boolean).join(" · ");
 }
+
+function laneIdNumber(id: string): number {
+  let hash = 2166136261;
+  for (const char of id) hash = Math.imul(hash ^ char.codePointAt(0)!, 16777619);
+  return (hash >>> 0) % 36 ** 6;
+}
+
+const laneIdText = (value: number): string => value.toString(36).padStart(6, "0");
+
+export function paneLaneName(id: string, name?: string, scope?: string): string {
+  return name || scope || laneIdText(laneIdNumber(id));
+}
+
+/** Short, display-only identifiers. Resolve hash collisions in stable identity order. */
+export function paneLaneIdentifiers(ids: Iterable<string>): Map<string, string> {
+  const identifiers = new Map<string, string>();
+  const used = new Set<number>();
+  for (const id of [...new Set(ids)].sort()) {
+    let value = laneIdNumber(id);
+    while (used.has(value)) value = (value + 1) % 36 ** 6;
+    used.add(value);
+    identifiers.set(id, laneIdText(value));
+  }
+  return identifiers;
+}

@@ -356,8 +356,9 @@ describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => 
     expect(new Set(labels).size).toBe(2);
   });
 
-  it("preserves distinct identifiers when long duplicate labels are clipped", async () => {
-    const output = paint(await fixture(Array<string>(2).fill("Shared task ".repeat(12))), 24);
+  it.each(["same ending", "different ending"])("preserves identifiers after clipping (%s)", async (ending) => {
+    const prefix = "Shared task ".repeat(10);
+    const output = paint(await fixture([prefix + "same ending", prefix + ending]), 24);
     const labels = output.match(/… · [\w-]+/gu) ?? [];
     expect(labels).toHaveLength(2);
     expect(new Set(labels).size).toBe(2);
@@ -543,7 +544,7 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
     }
   }
 
-  it("paints a standalone agent's worktree and branch, and keeps an agent with missing metadata", async () => {
+  it("paints the standalone agent's scope, or an abbreviated identifier without scope", async () => {
     const home = makeHome("render");
     for (const p of ["ws-alpha", "ws-beta"]) mkdirSync(join(home, "src", p), { recursive: true });
     mkdirSync(join(home, "src", "ws-alpha", ".git"));
@@ -557,9 +558,11 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
       config: { layout: { groups: [{ title: "Swarm portfolio", open: true, projects: ["ws-alpha", "ws-beta"] }] } },
       currentSessionId: "",
       consultationMode: true,
+      nowMs: Date.parse("2026-01-01T00:00:00Z"),
       h2aRoot: join(home, "h2a-root"),
       trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
+      listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
       collectNative: async () => inventory([]),
       unmanagedProbe: procTable([
         { pid: 8002, ppid: 8001, argv: ["claude", "--model", "fixture-model"], cwd: join(home, "src", "ws-alpha") },
@@ -581,9 +584,9 @@ describe("swarm case (a) rendering: every configured workspace has its line", ()
     const text = out.plain();
     expect(text).toContain("ws-alpha");
     expect(text).toContain("ws-beta");
-    expect(text).toMatch(/ws-alpha · prepare-index\s+✴️○/u);
-    expect(text).toMatch(/Mission inconnue\s+🌀○/u);
-    expect(text).not.toMatch(/800[23]|non géré|📌/u);
+    expect(text).toMatch(/ws-alpha\s+✴️○/u);
+    expect(text).toMatch(/[a-z0-9]{6}\s+🌀○/u);
+    expect(text).not.toMatch(/prepare-index|800[23]|non géré|📌/u);
   });
 
   it("never activates an unmanaged row (ids are not session names)", () => {

@@ -1,4 +1,5 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
+import { paneLaneIdentifiers } from "../pane-core/sessions.js";
 import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webjobMappedState } from "./right-panel-webjobs.js";
 import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
@@ -2226,6 +2227,8 @@ export function formatStatusRow(args: {
   reserveFold?: boolean | undefined;
   cliMark?: string | undefined;
   title: string;
+  titleIdentifier?: string | undefined;
+  duplicateTitle?: boolean | undefined;
   minTitleCols?: number | undefined;
   countSuffix?: string | undefined;
   tags: readonly string[];
@@ -2242,6 +2245,8 @@ export function formatStatusRow(args: {
     reserveFold,
     cliMark,
     title,
+    titleIdentifier,
+    duplicateTitle,
     minTitleCols = 2,
     countSuffix = "",
     tags,
@@ -2274,9 +2279,20 @@ export function formatStatusRow(args: {
   const availableTitle = (suffix: string) =>
     availableLeft() - panelDisplayColumns(prefix + suffix);
 
-  if (rightIcons.length > 1 && availableTitle("") < 4) rightIcons = rightIcons.slice(0, 1);
-  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= minTitleCols) ?? "";
-  const fittedTitle = truncateFit(title, Math.max(0, availableTitle(suffix)), false);
+  const requiredTitleCols = Math.max(minTitleCols, titleIdentifier?.length ?? 0);
+  if (rightIcons.length > 1 && availableTitle("") < Math.max(4, requiredTitleCols)) {
+    rightIcons = rightIcons.slice(0, 1);
+  }
+  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= requiredTitleCols) ?? "";
+  const titleWidth = Math.max(0, availableTitle(suffix));
+  let fittedTitle = truncateFit(title, titleWidth, false);
+  if (titleIdentifier && (duplicateTitle || panelDisplayColumns(title) > titleWidth)) {
+    const identitySuffix = ` · ${titleIdentifier}`;
+    const nameWidth = titleWidth - panelDisplayColumns(identitySuffix);
+    fittedTitle = nameWidth > 0
+      ? truncateFit(title, nameWidth, false) + identitySuffix
+      : titleIdentifier.slice(0, titleWidth);
+  }
   const leftText = truncateFit(`${prefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
   const usedCols = panelDisplayColumns(leftText);
@@ -4243,6 +4259,15 @@ export class RightPanelController {
       return [{ text: truncate("(aucun portefeuille)", width) }];
     }
     const narrow = width <= 34;
+    const sessions = this.#snapshot.workspaces.flatMap((workspace) => workspace.sessions);
+    const identifiers = paneLaneIdentifiers(sessions.map((session) => session.id));
+    const idsByLabel = new Map<string, Set<string>>();
+    for (const session of sessions) {
+      const label = session.mission || session.label.trim();
+      const ids = idsByLabel.get(label) ?? new Set<string>();
+      ids.add(session.id);
+      idsByLabel.set(label, ids);
+    }
     const rows: RenderedListRow[] = [];
     let groupIndent = "";
     const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
@@ -4378,6 +4403,10 @@ export class RightPanelController {
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
         const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
+        const duplicateTitle = (idsByLabel.get(ag.label)?.size ?? 0) > 1;
+        const titleIdentifier = ag.session && (duplicateTitle || ag.session.mission || ag.session.unmanagedProcess)
+          ? identifiers.get(ag.session.id)
+          : undefined;
         const formatted = formatStatusRow({
           panelStartCol,
           width,
@@ -4386,6 +4415,8 @@ export class RightPanelController {
           reserveFold: repo !== undefined || !compactStop,
           cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
           title,
+          titleIdentifier,
+          duplicateTitle,
           minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
           tags: ag.tags,
