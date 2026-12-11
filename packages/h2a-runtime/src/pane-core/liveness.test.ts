@@ -67,7 +67,7 @@ describe("pane-core liveness", () => {
     const recycled = lane("recycled", 4242, 77, { worktree: "/w/lane" });
     const first = reconcileLanes([recycled], inventory(agent(4242, 900, { worktree: "/w/lane" })), now);
     expect(first.active).toEqual([]);
-    expect(first.closed).toEqual([{ ...recycled, closedAt: now }]);
+    expect(first.closed).toEqual([{ ...recycled, closedAt: now, closedIncarnation: "boot-1:4242:77" }]);
     const closedRow = first.closed[0]!;
     const later = reconcileLanes([closedRow], inventory(agent(4242, 900, { worktree: "/w/lane" })), now + 3_600_000);
     expect(later.active).toEqual([]);
@@ -125,7 +125,7 @@ describe("pane-core liveness", () => {
     const l = lane("a", 1000, 500);
     const result = reconcileLanes([l], inventory(agent(1000, 500, { bootId: "boot-2" })), now);
     expect(result.active).toEqual([]);
-    expect(result.closed).toEqual([{ ...l, closedAt: now }]);
+    expect(result.closed).toEqual([{ ...l, closedAt: now, closedIncarnation: "boot-1:1000:500" }]);
     const noBoot = reconcileLanes([lane("b", 1000, 500, { bootId: undefined })], inventory(agent(1000, 500)), now);
     expect(noBoot.unverified.map((r) => r.reason)).toEqual(["no-incarnation"]);
   });
@@ -144,10 +144,10 @@ describe("pane-core liveness", () => {
   });
 
   it("never reuses a closedAt recorded for another incarnation, even without readmission", () => {
-    const stale = { closedAt: now - 60_000, closedIncarnation: "boot-0:1000:500" };
-    for (const changed of [lane("pid", 1001, 500, stale), lane("boot", 1000, 500, stale), lane("ticks", 1000, 501, stale)]) {
+    const stale = { closedAt: now - 60_000, closedIncarnation: "boot-1:1000:500" };
+    for (const changed of [lane("pid", 1001, 500, stale), lane("boot", 1000, 500, { ...stale, bootId: "boot-2" }), lane("ticks", 1000, 501, stale)]) {
       expect(reconcileLanes([changed], inventory(), now).closed.map((r) => [r.closedAt, r.closedIncarnation])).toEqual([
-        [now, `boot-1:${changed.pid}:${changed.startTimeTicks}`],
+        [now, `${changed.bootId}:${changed.pid}:${changed.startTimeTicks}`],
       ]);
     }
     const unbound = reconcileLanes([lane("u", 1000, 500, { closedAt: now - 60_000 })], inventory(), now);
