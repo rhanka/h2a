@@ -133,7 +133,7 @@ test('RC tag stamps five packages with independent focus version and every inter
   }
   const calls = readFileSync(join(f.root, 'npm-calls'), 'utf8').trim().split('\n').map(JSON.parse).filter(a => a[0] === 'publish')
   assert.equal(calls.length, 15)
-  for (const args of calls) assert.deepEqual(args.slice(2), ['--access', 'public', ...(args[1].includes('sentropic-focus-') ? ['--provenance'] : []), '--tag', 'next'])
+  for (const args of calls) assert.deepEqual(args.slice(2), ['--access', 'public', ...(args[1].includes('sentropic-focus-') ? ['--provenance'] : []), '--tag', 'rc-staging'])
 })
 
 test('RC prepare rewrites both smoke pins to the exact RC versions so the smoke version gate passes', t => {
