@@ -40,6 +40,17 @@ describe('report evidence thumbnails', () => {
     const garbage = img('m', Buffer.from('not an image at all, long enough to pass')), mime = img('t', jpeg(), 'image/png');
     expect(flat(report([bad, garbage, mime]))).toEqual([]);
   });
+  it('should fall back on invalid base64 carrier', () => {
+    expect(flat(report([img('b', png(), 'image/png', { data: '!!!not-base64!!!' })]))).toEqual([]);
+  });
+  it('should cap raster area at 4,000,000 pixels', () => {
+    expect(flat(report([img('p', png(2000, 2001))]))).toEqual([]);
+    expect(flat(report([img('q', png(2000, 2000))]))).toHaveLength(1);
+  });
+  it('should number the caption from the report citation when the group cites the source only through sourceRefs', () => {
+    const doc = report([img('a', png())]); doc.evidenceGroups = [{ id: 'g', summary: 'x', citationRefs: [], sourceRefs: ['a'] }, { id: 'h', summary: 'y', citationRefs: ['c0'], sourceRefs: [] }];
+    expect(evidenceThumbnails(doc).get('g')![0].caption).toMatch(/^\[\d+\] Pièce 0$/);
+  });
   it('should ignore SVG, GIF, WebP and non-base64 carriers', () => {
     const others = ['image/svg+xml', 'image/gif', 'image/webp'].map((m, i) => img(`o${i}`, png(), m));
     expect(flat(report([...others, img('r', png(), 'image/png', { encoding: 'utf8' })]))).toEqual([]);

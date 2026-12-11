@@ -2,7 +2,7 @@ import { bibliography } from './evidence.js';
 import { decodeEvidence, sha256 } from '../validation/evidence-bytes.js';
 import { imageDimensions } from '../validation/evidence-shape.js';
 import { isReportDocument } from '../model.js';
-const LIMITS = { bytes: 64 * 1024, axis: 4096, pixels: 4 * 1024 * 1024, count: 32, total: 2 * 1024 * 1024 };
+const LIMITS = { bytes: 64 * 1024, axis: 4096, pixels: 4_000_000, count: 32, total: 2 * 1024 * 1024 };
 const MEDIA = { 'image/png': 'image/png', 'image/jpeg': 'image/jpeg' };
 /**
  * Report-mode thumbnails per evidence group (R2/R3): only embedded PNG/JPEG whose SHA-256, signature and
@@ -28,7 +28,7 @@ export function evidenceThumbnails(doc) {
                 const [width, height] = dims;
                 if (!width || !height || width > LIMITS.axis || height > LIMITS.axis || width * height > LIMITS.pixels)
                     continue;
-                const entry = entries.find(e => e.source.id === id && group.citationRefs.includes(e.citation.id));
+                const entry = entries.find(e => e.source.id === id && group.citationRefs.includes(e.citation.id)) ?? entries.find(e => e.source.id === id);
                 count++;
                 total += size;
                 list.push({ sourceId: id, src: `data:${media};base64,${source.data}`, width, height,
