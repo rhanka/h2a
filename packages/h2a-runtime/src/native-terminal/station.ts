@@ -1848,7 +1848,7 @@ class Station {
       .catch(() => {})
       .finally(() => {
         this.#marksInFlight = false;
-        this.#publishDecorated();
+        if (!this.#ended) this.#publishDecorated();
       });
   }
 
