@@ -512,7 +512,10 @@ describe("B1 — resume never leaves an empty pty", () => {
     const replacement = { ...nativeIdentity(slug), incarnation: "inc-2" };
     writeRegistry([nativeRow(slug, { nativeIdentity: nativeIdentity(slug) })]);
     hostWith(original);
-    startNativeSession.mockReturnValueOnce({ name: replacement.id, slug, pid: 4343, nativeIdentity: replacement });
+    startNativeSession.mockImplementationOnce((_profile, _command, _cwd, _args, _slug, options) => {
+      options.beforeCreate({ ...replacement, name: replacement.id, socketPath: original.session.socketPath });
+      return { name: replacement.id, slug, pid: 4343 };
+    });
 
     const code = await main(["node", "h2a", "resume", slug, "--replace"]);
 
@@ -534,7 +537,6 @@ describe("B1 — resume never leaves an empty pty", () => {
     hostWith(
       shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }),
     );
-    startNativeSession.mockReturnValueOnce({ name: identity.id, slug, pid: 4242, adoptedIdentity: identity });
 
     const code = await main(["node", "h2a", "resume", slug]);
 

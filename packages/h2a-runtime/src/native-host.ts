@@ -290,18 +290,7 @@ export type NativeStartResult = {
   readonly agentPid?: number;
   /** The application foreground the host published at creation (facet proof). */
   readonly foreground?: NativeLaunchForeground;
-  /** Identity returned by a create, never inferred from an existing name. */
-  readonly nativeIdentity?: NativeSessionIdentity;
-  readonly adoptedIdentity?: NativeSessionIdentity;
 };
-
-export type NativeSessionIdentity = Pick<NativeSessionState, "id" | "generation" | "incarnation">;
-
-function createdNativeIdentity(state: NativeSessionState): { nativeIdentity?: NativeSessionIdentity } {
-  const { id, generation, incarnation } = state;
-  if (!id || !generation || !incarnation) return {};
-  return { nativeIdentity: { id, generation, incarnation } };
-}
 
 function opEntryPath(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -669,8 +658,7 @@ export function startNativeSession(
         ...(existing.session.socketPath ? { socketPath: existing.session.socketPath } : {}) });
       throw new Error(`native session ${slug} already exists; no agent was started`);
     }
-    const { nativeIdentity: adoptedIdentity } = createdNativeIdentity(existing.session);
-    return { name, slug, pid: existing.session.pid, ...(adoptedIdentity ? { adoptedIdentity } : {}) };
+    return { name, slug, pid: existing.session.pid };
   }
   const agentCommand = metadata.terminateOnAgentExit
     ? ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, command, ...args]
@@ -757,7 +745,7 @@ export function startNativeSession(
       }
       const foreground = applicationForeground(state);
       const agentPid = nativeAgentPid({ ...foreground, pid: state.pid });
-      return { result: { name, slug, pid: state.pid, ...(agentPid !== undefined ? { agentPid } : {}), foreground, ...createdNativeIdentity(state) }, workerPid: state.pid };
+      return { result: { name, slug, pid: state.pid, ...(agentPid !== undefined ? { agentPid } : {}), foreground }, workerPid: state.pid };
     } finally {
       rmSync(envDir, { recursive: true, force: true });
     }
@@ -930,9 +918,7 @@ export async function startNativeSessionSingleShot(
       let workerPid: number | undefined;
       try { workerPid = readWorkerPid(record.pid, procReaderDeps(record.pid)); } catch { workerPid = undefined; }
       return {
-        result: { name, slug, pid: record.pid, socketPath, generation,
-          ...(workerPid !== undefined ? { workerPid } : {}),
-          ...(record.adopted === true ? {} : createdNativeIdentity(record)) },
+        result: { name, slug, pid: record.pid, socketPath, generation, ...(workerPid !== undefined ? { workerPid } : {}) },
         workerPid: workerPid ?? record.pid,
       };
     } finally {
