@@ -692,6 +692,20 @@ export function executeH2aRunWithSpawn(
     try {
       const failure = JSON.parse(result.stdout ?? "") as Record<string, unknown>;
       if (isPreCreateNativeFailure(failure, request.name, result.stderr ?? "")) return failure;
+      const prompt = failure.prompt as Record<string, unknown> | undefined;
+      if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
+          failure.launchId === request.name && failure.retrySafe === false &&
+          typeof failure.error === "string" && typeof failure.stopped === "boolean") {
+        const rollbackState = failure.stopped ? "stopped" : "unknown";
+        if (failure.state === rollbackState &&
+            ((!request.headless && request.h2aSidecar && prompt?.delivered === false &&
+              (failure.code === "launch-sidecar-unready" || failure.code === "launch-agent-exited")) ||
+             ((failure.code === "launch-receipt-failed" || failure.code === "launch-pid-unverified") &&
+               typeof prompt?.delivered === "boolean"))) return failure;
+        const exit = failure.exit as Record<string, unknown> | undefined;
+        if (!request.headless && failure.state === "exited" && prompt?.delivered === false &&
+            typeof exit?.captured === "boolean" && typeof exit.output === "string") return failure;
+      }
       if (request.profile === "agy" && failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.code === "agy-auth-required" && failure.launchId === request.name && failure.retrySafe === false &&
           (request.headless ? failure.state === "failed" : failure.state === "host-modal" &&
@@ -711,7 +725,6 @@ export function executeH2aRunWithSpawn(
       // refusal, which must not be retried.
       if (failure.kind === "h2a.run.failure" && request.profile === "vibe" &&
           failure.retrySafe === false && failure.code === VIBE_GATE_TIMEOUT_CODE) return failure;
-      const prompt = failure.prompt as Record<string, unknown> | undefined;
       if (failure.kind === "h2a.run.failure" && failure.version === 1 &&
           failure.state === "provider-blocked" && failure.launchId === request.name &&
           typeof failure.error === "string" && typeof failure.stopped === "boolean" &&
