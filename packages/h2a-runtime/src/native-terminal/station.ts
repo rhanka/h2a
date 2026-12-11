@@ -3023,8 +3023,8 @@ class Station {
       // B-9: every automatic switch goes through the loop. The request is
       // posed here and consumed there, never applied around the loop, so a
       // human gesture and two pendings can never drive two overlapping
-      // switches. A pending human request wins; the automatic one waits
-      // for the next snapshot. Nothing here touches the live view: a hard
+      // switches. A human request wins; the automatic one is re-offered
+      // when the loop takes it. Nothing here touches the live view: a hard
       // relaunch under the displayed session is taken by the full switch,
       // which leaves the old view through the t3 protocol (B-3).
       if (this.#request !== undefined) {
@@ -6930,6 +6930,10 @@ class Station {
         const request = this.#request;
         if (request !== undefined) {
           this.#request = undefined;
+          // The slot is free: re-offer deferred pendings now, not at the next
+          // snapshot — a switch held below suspends loop-driven refresh, so
+          // a newer automatic epoch must begin here to supersede this one.
+          void this.#maybePendingDisplay();
           await this.#switchTo(request.sessionId, { takeover: request.takeover, epoch: request.epoch });
           continue;
         }
