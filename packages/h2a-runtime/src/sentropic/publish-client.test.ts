@@ -45,7 +45,6 @@ import { openMcpSession } from "./mcp-client.js";
 import { discoverAuthorizationServer, startLoopbackReceiver } from "./oauth-pkce.js";
 import {
   SENTROPIC_ENVIRONMENTS,
-  SENTROPIC_PREPROD_REDIRECT_URI,
   assertDeclaredResourceServer,
   parseSentropicUserConfig,
   requireClientId,
@@ -57,15 +56,13 @@ import { bindingFilePath, bindingsDir, readBinding, writeBinding } from "./works
 
 const SENTINEL = "zzSENTINELzz";
 const CLIENT_ID = "h2a-cli";
-/** H2A_CLI_PRESET OAUTH_CLIENT_SCOPES plus the preprod h2a-cli registration: what the AS lets this client ask for. */
+/** Scopes the preprod h2a-cli registration lets this client request. */
 const CLIENT_ALLOWED_SCOPES = [
-  "openid", "mcp:discover", "mcp:resources:read", "mcp:tools:invoke", "immo:artifacts:read", "immo:artifacts:write", "offline_access",
+  "mcp:discover", "mcp:resources:read", "mcp:tools:invoke", "immo:artifacts:read", "immo:artifacts:write", "offline_access",
 ];
 /** One token, one audience: the sentropic MCP server checks the mcp:* scopes only. */
 const PUBLISH_SCOPES = ["mcp:discover", "mcp:resources:read", "mcp:tools:invoke"];
-/** Built-in preprod defaults: the fixed-loopback public client registered on the preprod IdP. */
-const PREPROD_SCOPES = ["openid", "mcp:discover", "mcp:tools:invoke"];
-const PREPROD_REDIRECT_URI = "http://127.0.0.1:38117/callback";
+const PREPROD_SCOPES = ["mcp:discover", "mcp:tools:invoke"];
 const SUBJECT = "user-0b9c8f1e";
 const TENANT = "tenant-acme";
 const LOCAL_WS = `ws:${"c".repeat(64)}`;
@@ -649,8 +646,7 @@ describe("h2a sentropic login", () => {
     expect(redirect.protocol).toBe("http:");
     expect(redirect.hostname).toBe("127.0.0.1");
     expect(redirect.pathname).toBe("/callback");
-    expect(Number(redirect.port)).toBe(38117);
-    expect(authz.get("redirect_uri")).toBe(PREPROD_REDIRECT_URI);
+    expect(Number(redirect.port)).toBeGreaterThan(0);
     expect(authz.get("response_type")).toBe("code");
     expect(authz.get("client_id")).toBe(CLIENT_ID);
     expect(authz.get("resource")).toBe(f.mcpUrl);
@@ -676,17 +672,16 @@ describe("h2a sentropic login", () => {
     await expect(fetch(browser.callbacks[0]!)).rejects.toThrow();
   });
 
-  it("asks only for the scopes the built-in preprod h2a-cli client is registered for: openid, discover, invoke; no resources:read, email nor immo scope", async () => {
+  it("asks only for discovery and tool invocation on built-in preprod", async () => {
     const f = await fake();
     const { run } = await login(f, freshDir());
     expect(run.code, run.err).toBe(0);
     const scopes = (f.authorizeRequests[0]!.get("scope") ?? "").split(" ");
     expect([...scopes].sort()).toEqual([...PREPROD_SCOPES].sort());
     for (const scope of scopes) expect(CLIENT_ALLOWED_SCOPES).toContain(scope);
-    expect(scopes.filter((s) => s === "mcp:resources:read" || s === "email" || s.startsWith("immo:"))).toEqual([]);
   });
 
-  it("signs in with openid on built-in preprod: the id_token is checked and the account comes from the access token", async () => {
+  it("signs in on built-in preprod with the account from the access token", async () => {
     const f = await fake();
     const dir = freshDir();
     const { run } = await login(f, dir);
@@ -736,14 +731,13 @@ describe("h2a sentropic login", () => {
     expect(storedToken(f, dir)?.subject).toBe(SUBJECT);
   });
 
-  it("uses the exact fixed preprod redirect URI with --no-browser and no env client or port override", async () => {
-    expect(SENTROPIC_PREPROD_REDIRECT_URI).toBe(PREPROD_REDIRECT_URI);
+  it("prints the ephemeral preprod loopback redirect with --no-browser and the default client", async () => {
     const f = await fake();
     const dir = freshDir();
     const browser = simulatedBrowser();
     let printed: URL | undefined;
     const run = await runCli(["login", "--no-browser"], {
-      env: f.env(dir, { H2A_SENTROPIC_CLIENT_ID: undefined, H2A_SENTROPIC_REDIRECT_PORT: undefined }),
+      env: f.env(dir, { H2A_SENTROPIC_CLIENT_ID: undefined }),
       openBrowser: () => {
         throw new Error("the browser must not be launched with --no-browser");
       },
@@ -756,32 +750,12 @@ describe("h2a sentropic login", () => {
       },
     });
     expect(run.code, run.err).toBe(0);
-    expect(printed!.searchParams.get("redirect_uri")).toBe(PREPROD_REDIRECT_URI);
+    const redirectUri = printed!.searchParams.get("redirect_uri");
+    expect(redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/callback$/);
     expect(printed!.searchParams.get("client_id")).toBe("h2a-cli");
     expect((printed!.searchParams.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES].sort());
-    expect(f.authorizeRequests[0]!.get("redirect_uri")).toBe(PREPROD_REDIRECT_URI);
+    expect(f.tokenRequests[0]!.get("redirect_uri")).toBe(redirectUri);
     expect(f.authorizeRequests[0]!.get("client_id")).toBe("h2a-cli");
-  });
-
-  it("refuses the fixed preprod port when it is busy instead of falling back to an ephemeral port", async () => {
-    const f = await fake();
-    const dir = freshDir();
-    const blocker = createServer((_req, res) => res.end("busy"));
-    await new Promise<void>((resolve) => blocker.listen(38117, "127.0.0.1", resolve));
-    try {
-      const run = await runCli(["login"], {
-        env: f.env(dir, { H2A_SENTROPIC_CLIENT_ID: undefined }),
-        openBrowser: () => {
-          throw new Error("the browser must not be launched when the redirect port is busy");
-        },
-      });
-      expect(run.code).toBe(1);
-      expect(run.err).toContain("38117");
-      expect(run.err).toMatch(/already in use/);
-      expect(f.authorizeRequests).toHaveLength(0);
-    } finally {
-      await new Promise<void>((resolve) => blocker.close(() => resolve()));
-    }
   });
 
   it("refuses a callback whose state does not match: nothing exchanged, nothing stored", async () => {
@@ -935,7 +909,7 @@ describe("h2a sentropic login", () => {
   });
 
   it("warns when the server grants fewer scopes than publishing needs", async () => {
-    const f = await fake({ grantedScope: "openid mcp:discover" });
+    const f = await fake({ grantedScope: "mcp:discover" });
     const { run } = await login(f, freshDir());
     expect(run.code, run.err).toBe(0);
     expect(run.err).toMatch(/mcp:tools:invoke was not granted/);
@@ -977,6 +951,12 @@ describe("h2a sentropic login", () => {
     expect(refreshing.discoveryRequests.map((q) => q.get("client_id"))).toEqual([CLIENT_ID]);
     expect((refreshing.authorizeRequests[0]!.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES, "offline_access"].sort());
     expect(storedToken(refreshing, dir)?.refreshToken).toContain("rt-");
+    const noRefresh = await runCli(["login", "--no-refresh"], {
+      env: refreshing.env(freshDir()),
+      openBrowser: simulatedBrowser().open,
+    });
+    expect(noRefresh.code, noRefresh.err).toBe(0);
+    expect(refreshing.authorizeRequests[1]!.get("scope")).toBe(PREPROD_SCOPES.join(" "));
   });
 
   it("fails cleanly on a token endpoint error or an unreadable token response, storing nothing", async () => {
@@ -1733,7 +1713,7 @@ describe("configurable OAuth/MCP federations", () => {
         mcpUrl: SENTROPIC_ENVIRONMENTS.preprod.mcpUrl,
         server: serverKey(SENTROPIC_ENVIRONMENTS.preprod.mcpUrl),
         clientId: "h2a-cli",
-        redirectPort: 38117,
+        redirectPort: 0,
         scopes: [...PREPROD_SCOPES],
         label: undefined,
         builtIn: true,
@@ -1940,13 +1920,13 @@ describe("configurable OAuth/MCP federations", () => {
     expect(fromFlag.label).toBe("Gamma");
   });
 
-  it("applies h2a-cli, port 38117 and the preprod scopes only to built-in preprod; env and an explicit federation entry override them", () => {
+  it("defaults to h2a-cli and an ephemeral port only for built-in preprod while honoring client ID overrides", () => {
     const home = freshDir();
     const defaults = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home);
     expect(defaults.federation).toBe("preprod");
     expect(defaults.builtIn).toBe(true);
     expect(defaults.clientId).toBe("h2a-cli");
-    expect(defaults.redirectPort).toBe(38117);
+    expect(defaults.redirectPort).toBe(0);
     expect(defaults.scopes).toEqual(PREPROD_SCOPES);
 
     const envOverride = resolvePublishConfig(
@@ -1958,7 +1938,7 @@ describe("configurable OAuth/MCP federations", () => {
       home,
     );
     expect(envOverride.clientId).toBe("override-cli");
-    expect(envOverride.redirectPort).toBe(18999);
+    expect(envOverride.redirectPort).toBe(0);
 
     writeUserConfig(home, {
       sentropic: {
@@ -2363,7 +2343,7 @@ describe("configurable OAuth/MCP federations", () => {
       expect(resolved.issuer).toBe(SENTROPIC_ENVIRONMENTS.preprod.issuer);
       expect(resolved.mcpUrl).toBe(SENTROPIC_ENVIRONMENTS.preprod.mcpUrl);
       expect(resolved.clientId).toBe("h2a-cli");
-      expect(resolved.redirectPort).toBe(38117);
+      expect(resolved.redirectPort).toBe(0);
       expect(resolved.scopes).toEqual(PREPROD_SCOPES);
     }
 

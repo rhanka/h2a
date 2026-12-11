@@ -89,7 +89,8 @@ and an optional `defaultFederation` under the `sentropic` key (never mutated by 
 
 - **`preprod` built-in default**: `preprod` (`https://preprod.auth.sent-tech.ca` +
   `https://preprod.sentropic.sent-tech.ca/api/v1/mcp`) is always present unless overridden by a
-  declared entry with `"name": "preprod"`. Without a config file, behaviour is unchanged.
+  declared entry with `"name": "preprod"`. The built-in entry uses `h2a-cli` and an ephemeral
+  loopback port.
 - **Validation**: every declared entry must have a plain identifier `name` (`[A-Za-z0-9._:-]`,
   unique across the list), an `issuer` (RFC 8414) and `mcpUrl` (RFC 8707 audience) passing
   `assertSafeEndpoint` (`https`, or `http` on `127.0.0.1`/`localhost` only; no credentials, query
@@ -101,7 +102,7 @@ and an optional `defaultFederation` under the `sentropic` key (never mutated by 
 | Rank | Source | Selection | Endpoint / client settings |
 |---|---|---|---|
 | **1 (highest)** | CLI flag | `--federation <name>` (or `--preprod` alias for `preprod` on `tools`) | Uses the `<name>` entry's declared `issuer`, `mcpUrl`, `clientId`, `redirectPort`, `label` (env overrides directed at another federation never overwrite an explicitly selected federation; built-in `preprod` accepts env overrides only when env/config default also targets `preprod`) |
-| **2** | Environment variables | `H2A_SENTROPIC_FEDERATION` (or `H2A_SENTROPIC_ENV`) | `H2A_SENTROPIC_ISSUER`, `H2A_SENTROPIC_MCP_URL`, `H2A_SENTROPIC_CLIENT_ID`, `H2A_SENTROPIC_REDIRECT_PORT` override the selected config/built-in entry |
+| **2** | Environment variables | `H2A_SENTROPIC_FEDERATION` (or `H2A_SENTROPIC_ENV`) | `H2A_SENTROPIC_ISSUER`, `H2A_SENTROPIC_MCP_URL`, `H2A_SENTROPIC_CLIENT_ID` override the selected config/built-in entry |
 | **3** | User config default | `sentropic.defaultFederation` in `config.json` | Uses the declared federation entry in `sentropic.federations` |
 | **4 (lowest)** | Built-in default | `preprod` | `https://preprod.auth.sent-tech.ca` and `https://preprod.sentropic.sent-tech.ca/api/v1/mcp` |
 
@@ -112,8 +113,7 @@ and an optional `defaultFederation` under the `sentropic` key (never mutated by 
 | `H2A_SENTROPIC_FEDERATION` (alias `H2A_SENTROPIC_ENV`) | `sentropic.defaultFederation` or `preprod` | Active federation name when `--federation` is not passed. |
 | `H2A_SENTROPIC_ISSUER` | Federation entry's `issuer` (`https://preprod.auth.sent-tech.ca` for built-in `preprod`) | Authorization server issuer (RFC 8414 discovery). |
 | `H2A_SENTROPIC_MCP_URL` | Federation entry's `mcpUrl` (`https://preprod.sentropic.sent-tech.ca/api/v1/mcp` for built-in `preprod`) | MCP endpoint, also the RFC 8707 `resource` (token audience). `tools` only accepts a declared federation's `mcpUrl` (or a loopback test server for built-in `preprod`). |
-| `H2A_SENTROPIC_CLIENT_ID` | Federation entry's `clientId` (none on built-in `preprod`) | Public CLI client id registered on the AS (`h2a-cli`). Required for login/refresh. Not a secret. |
-| `H2A_SENTROPIC_REDIRECT_PORT` | Federation entry's `redirectPort` (ephemeral by default) | Fixed loopback port (`1024..65535`). |
+| `H2A_SENTROPIC_CLIENT_ID` | Federation entry's `clientId` (`h2a-cli` on built-in `preprod`) | Public CLI client ID registered on the authorization server. Required for login and refresh. |
 | `H2A_SENTROPIC_HOME` | `~/.sentropic` | Token store and bindings directory. |
 | `H2A_SENTROPIC_CONFIG` | `~/.config/sentropic/h2a/config.json` | Explicit path to the user configuration file. |
 | `H2A_NO_BROWSER=1` | — | Same as `--no-browser`. |
@@ -164,16 +164,13 @@ configured: the client is public (`token_endpoint_auth_method=none`).
 - On the callback: RFC 9207 `iss` (required when advertised), then `code` or `error` (reported
   by its code only).
 - Token exchange with the same `redirect_uri`, the verifier and the `resource`.
-- Scopes: `mcp:discover mcp:resources:read mcp:tools:invoke`, plus `offline_access` only when
-  discovery for this client advertises it **and** the `refresh_token` grant. The sentropic MCP
-  server checks `mcp:*` only and one token serves one audience: a future publish to immo needs a
-  separate token minted for the immo audience.
-- `openid` is not requested, so no id_token is expected. The account is the access token's
-  `sub`, after a consistency check of its `iss`, `client_id`, `aud` (the resource) and `sub`
-  (never an authorization decision: the resource server verifies the token). An id_token sent
-  anyway is checked: `iss`, `aud`, `azp`, `exp`, `sub` and the login's `nonce` (signature not
-  verified: OIDC Core §3.1.3.7, TLS to the token endpoint). PKCE S256, `state` and `iss` are the
-  defenses of the code flow (RFC 9700 §2.1.1, §4.5.3).
+- Built-in preprod requests `mcp:discover` and `mcp:tools:invoke`. The default scope set for
+  declared federations also includes `mcp:resources:read`. Login requests `offline_access` when
+  discovery advertises that scope and the `refresh_token` grant, unless `--no-refresh` is set.
+- The OAuth code flow uses PKCE S256, `state` and `iss` (RFC 9700 §2.1.1, §4.5.3). The account
+  comes from the access token's `sub`. The client checks `iss`, `client_id`, `aud` and `sub` for
+  consistency, and the resource server verifies the token. If the token endpoint returns an
+  unsolicited `id_token`, the client checks its claims against the current login.
 - Refresh rotates the pair under the refresh lock, sends the `resource` again (the AS refuses
   one that is not the resource the grant was sealed with), and validates the refreshed access
   token's `iss`, `client_id`, `aud`, and `sub` (refusing if `sub` changed); a refused refresh
@@ -201,10 +198,10 @@ preset `h2a-cli`):
 
 | Field | Value |
 |---|---|
-| `client_id` | `h2a-cli` (then `H2A_SENTROPIC_CLIENT_ID=h2a-cli` or `clientId` in `config.json`) |
+| `client_id` | `h2a-cli` (default for the built-in preprod federation) |
 | `token_endpoint_auth_method` | `none` |
 | redirect URIs | `http://127.0.0.1/callback`, port-less: any loopback port is accepted (RFC 8252 §7.3) |
-| allowed scopes | `mcp:discover mcp:resources:read mcp:tools:invoke immo:artifacts:read immo:artifacts:write offline_access` (this client asks for the three `mcp:*` scopes, plus `offline_access`) |
+| allowed scopes | `mcp:discover mcp:resources:read mcp:tools:invoke immo:artifacts:read immo:artifacts:write offline_access` |
 | resource indicators | `https://preprod.sentropic.sent-tech.ca/api/v1/mcp` |
 | grant types | `authorization_code`, `refresh_token` (rotation) |
 | DPoP | not bound (the CLI sends Bearer tokens) |
