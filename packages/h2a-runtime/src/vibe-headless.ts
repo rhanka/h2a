@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseEnv } from "node:util";
 import { assertAgentLaunchModel, assertAgentLaunchPrompt } from "./agent-launch-args.js";
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { canDelegateAtDepth, childDepthEnvValue, DEPTH_ENV, inheritedDepthBudget } from "./delegate.js";
@@ -31,6 +33,7 @@ const MAX_DURATION_MS = 180 * 60_000;
  */
 const KILL_GRACE_MS = 2_000;
 const FAILURE_CODE = "vibe-headless-refused";
+const VIBE_KEY_VAR = "MISTRAL_API_KEY";
 
 export type VibeDelegationCheck = (lane: string, main: string) => void;
 
@@ -104,7 +107,7 @@ export function dedicatedRunWorktree(workspace: string): { lane: string; main: s
     const lane = realpathSync(workspace);
     if (!lstatSync(join(lane, ".git")).isFile() || lane === realpathSync(homedir()) ||
         /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(lane)) throw new Error(refusal);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") && key.toUpperCase() !== VIBE_KEY_VAR));
     const listing = execFileSync("git", ["-C", lane, "worktree", "list", "--porcelain", "-z"], {
       env, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"],
     });
@@ -133,24 +136,41 @@ function buildEnvironment(lane: string, temp: string, depth: number): NodeJS.Pro
   // Vibe's environment layer is case-insensitive. Replace inherited variants.
   for (const key of Object.keys(env)) {
     if (/^VIBE_(?:ENABLE_MCP|MCP_SERVERS)(?:$|__)/i.test(key)) delete env[key];
+    // The API key never travels in a supervisor environment; the supervisor
+    // receives it through a private file (see supervise()).
+    if (key.toUpperCase() === VIBE_KEY_VAR) delete env[key];
   }
   return { ...env, PWD: lane, TMPDIR: temp, TMP: temp, TEMP: temp,
     H2A_SESSION_CLASS: "background", [DEPTH_ENV]: childDepthEnvValue(depth), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" };
 }
 
 export const VIBE_ENV_FILE_ENV = "H2A_VIBE_ENV_FILE";
-const VIBE_KEY_VAR = "MISTRAL_API_KEY";
+
+/** Remove every occurrence of a secret from text that may reach a log or an error. */
+export function scrubSecret(text: string, secret: string | undefined): string {
+  return secret ? text.split(secret).join("[REDACTED]") : text;
+}
+
+/** A NUL byte makes spawn throw with the rejected value in its message, so the
+ * key is refused here, by name only, before any spawn happens. */
+function validApiKey(value: string): string {
+  const key = value.trim();
+  if (!key || key.includes("\0")) throw new Error(`${VIBE_KEY_VAR} is invalid`);
+  return key;
+}
 
 /**
  * Vibe routes DeepSeek through the mistral provider and exits silently when
  * MISTRAL_API_KEY is empty and no keyring is reachable. Resolve that one
  * variable, by name, from the configured workstation .env; refuse the launch
  * when none is found. The value is never logged, put in argv or in an error.
+ * `parseEnv` gives full dotenv semantics (quotes, inline comments,
+ * multi-line values) without modifying `process.env`.
  */
 export function resolveVibeApiKey(launchEnv: Readonly<NodeJS.ProcessEnv>, configEnv: Readonly<NodeJS.ProcessEnv>,
   envFile?: string): string {
   const present = launchEnv[VIBE_KEY_VAR]?.trim();
-  if (present) return present;
+  if (present) return validApiKey(present);
   const path = envFile ?? configEnv[VIBE_ENV_FILE_ENV];
   if (!path || !path.trim()) {
     throw new Error(`${VIBE_KEY_VAR} is empty and no workstation .env is configured (set ${VIBE_ENV_FILE_ENV})`);
@@ -158,14 +178,57 @@ export function resolveVibeApiKey(launchEnv: Readonly<NodeJS.ProcessEnv>, config
   let text: string;
   try { text = readFileSync(path, "utf8"); }
   catch { throw new Error(`${VIBE_KEY_VAR} is empty and the configured workstation .env cannot be read`); }
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^\s*(?:export\s+)?MISTRAL_API_KEY\s*=\s*(.*?)\s*$/.exec(line);
-    if (!match) continue;
-    const value = match[1]!.replace(/^(["'])(.*)\1$/, "$2").trim();
-    if (value) return value;
+  const value = parseEnv(text)[VIBE_KEY_VAR];
+  if (!value || !value.trim()) {
+    throw new Error(`${VIBE_KEY_VAR} is empty and the configured workstation .env does not define it`);
   }
-  throw new Error(`${VIBE_KEY_VAR} is empty and the configured workstation .env does not define it`);
+  return validApiKey(value);
 }
+
+/** The launcher hands the key to the supervisor through this private file, never its environment or argv. */
+function readKeyFile(path: string): string | undefined {
+  let text: string;
+  try { text = readFileSync(path, "utf8"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw new Error(`${VIBE_KEY_VAR} is invalid`); }
+  return text || undefined;
+}
+
+/**
+ * Forwards a child stream to `fd`, expurging the key before anything reaches
+ * disk, including a key split across chunks (held back until decided).
+ */
+function scrubbedWriter(fd: number, secret: string | undefined) {
+  const decoder = new StringDecoder("utf8");
+  let held = "";
+  let flushed = false;
+  const emit = (text: string) => { if (text) writeSync(fd, scrubSecret(text, secret)); };
+  return {
+    write(chunk: Buffer): void {
+      if (!secret) { writeSync(fd, chunk); return; }
+      const pending = held + decoder.write(chunk);
+      let hold = 0;
+      for (let n = Math.min(secret.length - 1, pending.length); n > 0; n--) if (secret.startsWith(pending.slice(-n))) { hold = n; break; }
+      held = hold > 0 ? pending.slice(-hold) : "";
+      emit(pending.slice(0, pending.length - hold));
+    },
+    flush(): void {
+      if (flushed) return;
+      flushed = true;
+      if (secret) emit(held + decoder.end());
+      held = "";
+    },
+  };
+}
+
+function executableOnPath(name: string, pathValue: string | undefined): string | undefined {
+  for (const dir of (pathValue ?? "").split(":").filter(Boolean)) {
+    const candidate = join(dir, name);
+    try { if (lstatSync(candidate).isFile()) { accessSync(candidate, constants.X_OK); return candidate; } } catch { /* Keep looking. */ }
+  }
+  return undefined;
+}
+
+const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 const MCP_REFUSAL = "Vibe headless cannot auto-approve while a Vibe config layer still enables MCP servers";
 
@@ -284,6 +347,7 @@ export function buildVibeHeadlessArgs(promptFile: string, workspace: string, mod
 }
 
 export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegationCheck, onSpawn?: (pid: number) => void) {
+  let apiKey: string | undefined;
   let runDir: string | undefined;
   let reserved: string | undefined;
   try {
@@ -311,7 +375,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const gate = configured === undefined ? undefined : readyVibeGate(configured);
     if (gate?.reason) throw new Error(gate.reason);
     const gatePath = gate?.path;
-    const apiKey = resolveVibeApiKey(process.env, run.delegationEnv ?? process.env, run.envFile);
+    apiKey = resolveVibeApiKey(process.env, run.delegationEnv ?? process.env, run.envFile);
     const temp = localDirectory(lane, ".tmp");
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
@@ -323,10 +387,12 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     mkdirSync(directory, { mode: 0o700 });
     runDir = directory;
     writeFileSync(promptFile, run.prompt, { mode: 0o600, flag: "wx" });
+    // The key reaches the supervisor through this private file only.
+    writeFileSync(join(directory, "api-key"), apiKey, { mode: 0o600, flag: "wx" });
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
       String(maxDurationMs), JSON.stringify(reservation), ...args], {
       cwd: lane, detached: true, stdio: "ignore",
-      env: { ...buildEnvironment(lane, temp, depth), [VIBE_KEY_VAR]: apiKey, H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
+      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
         ...(gatePath === undefined ? {} : { [VIBE_GATE_ENV]: gatePath }) },
     });
     const pid = await new Promise<number>((resolvePid, reject) => {
@@ -347,8 +413,10 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
   } catch (error) {
     if (reserved) rmSync(reserved, { recursive: true, force: true });
     if (runDir) rmSync(runDir, { recursive: true, force: true });
-    const message = (error as NodeJS.ErrnoException).code === "EEXIST"
+    const raw = (error as NodeJS.ErrnoException).code === "EEXIST"
       ? "Vibe headless name already exists in this worktree; choose a new name" : (error as Error).message;
+    // A spawn failure can echo the rejected value; the key never rides along.
+    const message = scrubSecret(raw, apiKey);
     return { kind: "h2a.run.failure", version: 1, state: "not-started", code: FAILURE_CODE,
       launchId: run.name, error: message, retrySafe: false } as const;
   }
@@ -411,10 +479,18 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   let signal: NodeJS.Signals | null = null;
   let error: string | undefined;
   let gateRebuffed = false;
+  const keyFile = join(directory, "api-key");
+  let apiKey: string | undefined;
+  let shimDir: string | undefined;
   let stdoutFd: number | undefined;
   let stderrFd: number | undefined;
   let active: string | undefined;
   try {
+    // Capture the key, then scrub it from this process environment before any
+    // auxiliary command (git, the lane journal) can inherit it.
+    const fromEnvironment = Object.keys(process.env).filter(key => key.toUpperCase() === VIBE_KEY_VAR)
+      .map(key => { const value = process.env[key]; delete process.env[key]; return value; }).find(value => value !== undefined);
+    apiKey = validApiKey(readKeyFile(keyFile) ?? fromEnvironment ?? "");
     const proven = proveReservation(directory, serialized);
     active = proven.active;
     recordLane({ id: basename(directory), cwd: proven.lane, scope: proven.main });
@@ -424,14 +500,33 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       throw new Error("Vibe headless requires worktree-local temporary storage and MCP disabled");
     }
     assertNoEffectiveMcpConfig(proven.lane, process.env);
-    // The gate, when configured, wraps the exact Vibe argv: the prompt file
-    // path travels, its content stays in the file.
+    // The gate wraps the exact Vibe argv but never receives the key: a private
+    // `vibe` shim, first on its PATH, injects it as the gate execs Vibe.
     const gate = resolveVibeGate(process.env);
     const wrapped = vibeGateCommand(gate, "vibe", args);
-    // The supervisor is the only writer of this run's private files.
+    let childEnv: NodeJS.ProcessEnv = { ...process.env, [VIBE_KEY_VAR]: apiKey };
+    if (gate !== undefined) {
+      childEnv = process.env;
+      const realVibe = executableOnPath("vibe", process.env.PATH);
+      if (realVibe !== undefined) {
+        shimDir = join(directory, "vibe-shim");
+        mkdirSync(shimDir, { mode: 0o700 });
+        writeFileSync(join(shimDir, "vibe"),
+          `#!/bin/sh\n${VIBE_KEY_VAR}="$(cat ${shellQuote(keyFile)})"\nexport ${VIBE_KEY_VAR}\nexec ${shellQuote(realVibe)} "$@"\n`,
+          { mode: 0o700 });
+        childEnv = { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` };
+      }
+    }
+    // The supervisor is the only writer of this run's private files, and the
+    // only reader of the child's streams: both are expurged before writing.
     stdoutFd = openSync(stdout, "wx", 0o600);
     stderrFd = openSync(stderr, "wx", 0o600);
-    const child = spawn(wrapped.command, [...wrapped.args], { detached: true, stdio: ["ignore", stdoutFd, stderrFd] });
+    const outWriter = scrubbedWriter(stdoutFd, apiKey);
+    const errWriter = scrubbedWriter(stderrFd, apiKey);
+    const child = spawn(wrapped.command, [...wrapped.args], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
+    if (gate === undefined) rmSync(keyFile, { force: true });
+    child.stdout!.on("data", (chunk: Buffer) => outWriter.write(chunk));
+    child.stderr!.on("data", (chunk: Buffer) => errWriter.write(chunk));
     const killGroup = (sig: NodeJS.Signals) => {
       if (!child.pid) return;
       try { process.kill(-child.pid, sig); }
@@ -464,6 +559,8 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
         child.once("close", (code, sig) => resolveExit([code, sig]));
       });
     } finally {
+      outWriter.flush();
+      errWriter.flush();
       clearInterval(watchdog);
       clearTimeout(wallTimer);
       clearTimeout(escalation);
@@ -491,11 +588,13 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     else if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
     else state = "done";
   } catch (cause) {
-    error = (cause as Error).message;
+    error = scrubSecret((cause as Error).message, apiKey);
   } finally {
     if (stdoutFd !== undefined) closeSync(stdoutFd);
     if (stderrFd !== undefined) closeSync(stderrFd);
     rmSync(join(directory, "prompt"), { force: true });
+    rmSync(keyFile, { force: true });
+    if (shimDir !== undefined) rmSync(shimDir, { recursive: true, force: true });
   }
   const final = join(directory, "result.json");
   const temporary = `${final}.pending`;
