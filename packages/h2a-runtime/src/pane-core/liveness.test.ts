@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import {
+  reconcileLanes,
+  type LaneProcessInventory,
+  type LaneProcessRow,
+} from "./liveness.js";
+
+const now = Date.UTC(2026, 1, 5, 12);
+
+const lane = (id: string, pid: number, startTimeTicks: number, extra: Record<string, unknown> = {}) => ({
+  id, pid, startTimeTicks, ...extra,
+});
+/** A verified agent CLI row: `agent` is what the collector resolved from the argv. */
+const agent = (pid: number, startTimeTicks: number, extra: Partial<LaneProcessRow> = {}): LaneProcessRow => ({
+  pid, startTimeTicks, agent: "claude", ...extra,
+});
+const inventory = (...rows: readonly LaneProcessRow[]): LaneProcessInventory => ({ complete: true, rows });
+const ids = (rows: readonly { id: string }[]): string[] => rows.map((row) => row.id);
+
+describe("pane-core liveness", () => {
+  it("drops five dead lanes of eight from the active list on the very next reconciliation", () => {
+    const lanes = Array.from({ length: 8 }, (_, index) => lane(`lane${index}`, 1000 + index, 500 + index));
+    const live = [0, 1, 2].map((index) => agent(1000 + index, 500 + index));
+    const result = reconcileLanes(lanes, inventory(...live), now);
+    expect(ids(result.active)).toEqual(["lane0", "lane1", "lane2"]);
+    expect(ids(result.closed)).toEqual(["lane3", "lane4", "lane5", "lane6", "lane7"]);
+    expect(result.closed.map((row) => row.closedAt)).toEqual([now, now, now, now, now]);
+    expect(result.unverified).toEqual([]);
+  });
+
+  it("attributes six live lanes sharing one cwd independently, never by cwd", () => {
+    const cwd = "/w/repo";
+    const lanes = Array.from({ length: 6 }, (_, index) =>
+      lane(`lane${index}`, 4100 + index, 900 + index, { cwd, sessionId: `session-${index}` }));
+    const rows = Array.from({ length: 6 }, (_, index) =>
+      agent(4100 + index, 900 + index, { sessionId: `session-${index}` }));
+    const result = reconcileLanes(lanes, inventory(...rows), now);
+    expect(result.active.map((row) => [row.id, row.pid])).toEqual([
+      ["lane0", 4100], ["lane1", 4101], ["lane2", 4102], ["lane3", 4103], ["lane4", 4104], ["lane5", 4105],
+    ]);
+    expect(result.closed).toEqual([]);
+    // One process in the shared cwd lends liveness to the lane it belongs to and to no other.
+    const partial = reconcileLanes(lanes, inventory(agent(4103, 903, { sessionId: "session-3" })), now);
+    expect(ids(partial.active)).toEqual(["lane3"]);
+    expect(ids(partial.closed)).toEqual(["lane0", "lane1", "lane2", "lane4", "lane5"]);
+    // A session identity that is not the lane's own is not the lane's process.
+    const foreign = reconcileLanes(lanes, inventory(agent(4103, 903, { sessionId: "session-4" })), now);
+    expect(ids(foreign.active)).toEqual([]);
+  });
+
+  it("never lets a shell, a supervisor or an unrelated process establish liveness", () => {
+    const lanes = [lane("shell-held", 4242, 77), lane("supervisor-held", 4243, 78), lane("neighbour", 4244, 79)];
+    const rows = [
+      // The pid is alive and carries the right incarnation, but a shell inherited it.
+      { pid: 4242, startTimeTicks: 77, agent: undefined },
+      // A supervisor in front of the agent is not the agent either.
+      { pid: 4243, startTimeTicks: 78, agent: undefined, worktree: "/w/lane" },
+      // A real agent CLI of the same worktree, but not this lane's process.
+      agent(4245, 80, { worktree: "/w/lane" }),
+    ];
+    const result = reconcileLanes(lanes, inventory(...rows), now);
+    expect(result.active).toEqual([]);
+    expect(ids(result.closed)).toEqual(["shell-held", "supervisor-held", "neighbour"]);
+  });
+
+  it("does not revive a previous incarnation when the pid was recycled, and never refreshes closedAt", () => {
+    const recycled = lane("recycled", 4242, 77, { worktree: "/w/lane" });
+    const first = reconcileLanes([recycled], inventory(agent(4242, 900, { worktree: "/w/lane" })), now);
+    expect(first.active).toEqual([]);
+    expect(first.closed).toEqual([{ ...recycled, closedAt: now }]);
+    const closedRow = { ...recycled, closedAt: first.closed[0]!.closedAt };
+    const later = reconcileLanes([closedRow], inventory(agent(4242, 900, { worktree: "/w/lane" })), now + 3_600_000);
+    expect(later.active).toEqual([]);
+    expect(later.closed.map((row) => row.closedAt)).toEqual([now]);
+    // Two lanes claiming one incarnation attribute to neither.
+    const twin = reconcileLanes([recycled, lane("twin", 4242, 77)], inventory(agent(4242, 77)), now);
+    expect(twin.active).toEqual([]);
+    expect(twin.unverified.map((row) => row.reason)).toEqual(["ambiguous-claim", "ambiguous-claim"]);
+  });
+
+  it("reports an incomplete or failed inventory as unverified, never as closed", () => {
+    const lanes = [lane("seen", 1000, 500), lane("missing", 1001, 501)];
+    const partial: LaneProcessInventory = { complete: false, rows: [agent(1000, 500)] };
+    for (const unknown of [undefined, { complete: false, rows: [] }]) {
+      const result = reconcileLanes(lanes, unknown, now);
+      expect(result.closed).toEqual([]);
+      expect(result.unverified.map((row) => row.reason)).toEqual(["incomplete-inventory", "incomplete-inventory"]);
+    }
+    const lost = reconcileLanes(lanes, partial, now);
+    expect(ids(lost.unverified)).toEqual(["missing"]);
+    expect(lost.closed).toEqual([]);
+    // A row proves life even on a partial inventory; recovery re-admits the lane.
+    expect(ids(lost.active)).toEqual(["seen"]);
+    expect(ids(reconcileLanes(lanes, inventory(agent(1000, 500), agent(1001, 501)), now).active))
+      .toEqual(["seen", "missing"]);
+    // Unverifiable attribution is not death either.
+    const unclaimed = reconcileLanes([{ id: "no-pid" }, { id: "no-ticks", pid: 1002 }], inventory(), now);
+    expect(unclaimed.unverified.map((row) => row.reason)).toEqual(["no-claim", "no-incarnation"]);
+    expect(unclaimed.closed).toEqual([]);
+  });
+});
