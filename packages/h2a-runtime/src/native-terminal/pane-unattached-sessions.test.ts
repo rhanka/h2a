@@ -710,3 +710,18 @@ describe("(c) layout hot reload", () => {
     expect(next?.workspaces.map((w) => w.title)).toEqual(["Fresh"]);
   });
 });
+
+describe("pane lane identifier stability", () => {
+  const first = "h2a-lane-9e31d010400b";
+  const second = "h2a-lane-bfa01e23f728";
+
+  it("keeps an allocated identifier when a colliding lane appears or disappears", () => {
+    const allocated = new Map<string, string>();
+    const alone = paneLaneIdentifiers([second], allocated).get(second);
+    const both = paneLaneIdentifiers([first, second], allocated);
+    expect(both.get(second)).toBe(alone);
+    expect(both.get(first)).not.toBe(alone);
+    expect(paneLaneIdentifiers([second], allocated).get(second)).toBe(alone);
+    expect(paneLaneIdentifiers([first, second], allocated).get(first)).toBe(both.get(first));
+  });
+});
