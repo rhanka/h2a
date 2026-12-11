@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import xtermMod from "@xterm/headless";
 
 import type { RemoteCliConfig } from "../config.js";
+import { paneLaneIdentifiers } from "../pane-core/sessions.js";
 import type { RegistryEntry } from "../registry.js";
 import { readProcessStartTime } from "../proc-identity.js";
 import type { DiscoveredSession } from "../restore-plan.js";
@@ -5703,6 +5704,10 @@ describe("unmanaged agent transcript", () => {
       const startTimeTicks = readProcessStartTime(pid);
       expect(startTimeTicks).toBeDefined();
       processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
+      const peerPid = pid + 1;
+      processes.push({ pid: peerPid, ppid: process.pid, argv: ["muse"] });
+      const laneId = `unmanaged:${pid}`;
+      const rowLabel = `orchard · ${paneLaneIdentifiers([laneId, `unmanaged:${peerPid}`]).get(laneId)}`;
       const store = join(h.home, ".codex", "archived_sessions");
       mkdirSync(store, { recursive: true });
       const path = join(store, "rollout-fixture-orchard-copy.jsonl");
@@ -5712,8 +5717,8 @@ describe("unmanaged agent transcript", () => {
       ].map((record) => JSON.stringify(record) + "\n").join(""));
       const expected = "Assistant · https://ivy:«redacted»@demo.invalid --access-token «redacted»";
       h.step(
-        h.waitUntil((x) => plain(x.stdout.text()).includes("orchard-copy"), "unmanaged row"),
-        (x) => x.stdin.type(clickPanel(x, "orchard-copy")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes(rowLabel), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, rowLabel)),
         h.waitUntil((x) => plain(x.stdout.text()).includes("demo.invalid"), "transcript message"),
         (x) => {
           expect(plain(x.stdout.text())).toContain(expected);
@@ -5751,6 +5756,9 @@ describe("unmanaged agent transcript", () => {
       expect(startTimeTicks).toBeDefined();
       processes.push({ pid, ppid: process.pid, argv: [process.execPath, program], startTimeTicks });
       processes.push({ pid: 66002, ppid: process.pid, argv: ["muse"], startTimeTicks: 1 });
+      const ids = paneLaneIdentifiers([`unmanaged:${pid}`, "unmanaged:66002"]);
+      const codexLabel = `orchard · ${ids.get(`unmanaged:${pid}`)}`;
+      const museLabel = `orchard · ${ids.get("unmanaged:66002")}`;
       const store = join(h.home, ".codex", "archived_sessions");
       mkdirSync(store, { recursive: true });
       const path = join(store, "rollout-fixture-orchard-garden.jsonl");
@@ -5759,8 +5767,8 @@ describe("unmanaged agent transcript", () => {
         Array.from({ length: 20 }, (_, i) => message(`Orchard entry ${i}`)).join(""));
       let mark = 0;
       h.step(
-        h.waitUntil((x) => plain(x.stdout.text()).includes("orchard-codex"), "unmanaged row"),
-        (x) => x.stdin.type(clickPanel(x, "orchard-codex")),
+        h.waitUntil((x) => plain(x.stdout.text()).includes(codexLabel), "unmanaged row"),
+        (x) => x.stdin.type(clickPanel(x, codexLabel)),
         h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Orchard entry 19"), "newest transcript message"),
         (x) => {
           expect(plain(x.stdout.text())).toContain("Read-only · no h2a-managed terminal");
@@ -5778,7 +5786,7 @@ describe("unmanaged agent transcript", () => {
           appendFileSync(path, message("Irrigation continues"));
         },
         h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Irrigation continues"), "appended message"),
-        (x) => x.stdin.type(clickPanel(x, "orchard-muse")),
+        (x) => x.stdin.type(clickPanel(x, museLabel)),
         h.waitUntil((x) => plain(x.stdout.text()).includes("Transcript not found"), "missing transcript in the main zone"),
         (x) => expect(plain(x.stdout.text())).toContain("process exited or its identity could not be verified"),
       );
