@@ -132,8 +132,32 @@ describe("pane-core liveness", () => {
 
   it("lets a verified live process win over a pre-existing closedAt", () => {
     const l = lane("a", 1000, 500, { closedAt: now - 60_000 });
-    expect(ids(reconcileLanes([l], inventory(agent(1000, 500)), now).active)).toEqual(["a"]);
+    const revived = reconcileLanes([l], inventory(agent(1000, 500)), now).active;
+    expect(ids(revived)).toEqual(["a"]);
+    // Readmission clears the stale closedAt.
+    expect(revived.map((r) => "closedAt" in r)).toEqual([false]);
+    // Death after readmission gets a fresh timestamp, not the old one.
+    const later = now + 5_000;
+    expect(reconcileLanes(revived, inventory(), later).closed.map((r) => r.closedAt)).toEqual([later]);
+    // A kept closedAt still needs a proof of death on this incarnation.
     expect(reconcileLanes([l], inventory(), now).closed.map((r) => r.closedAt)).toEqual([now - 60_000]);
+  });
+
+  it("does not let a bare closedAt bypass the proof of death", () => {
+    const stamp = { closedAt: now - 60_000 };
+    const partial: LaneProcessInventory = { complete: false, rows: [] };
+    const cases = [
+      reconcileLanes([lane("inc", 1000, 500, stamp)], partial, now),
+      reconcileLanes([{ id: "bare", ...stamp }], inventory(), now),
+      reconcileLanes([lane("noinc", 1000, 500, { ...stamp, bootId: undefined })], inventory(), now),
+      reconcileLanes([lane("unproven", 1000, 500, stamp)], inventory({ pid: 1000, agent: "claude" }), now),
+      reconcileLanes([lane("noassoc", 1000, 500, { ...stamp, worktree: undefined })], inventory(), now),
+    ];
+    for (const result of cases) {
+      expect(result.closed).toEqual([]);
+      expect(result.active).toEqual([]);
+      expect(result.unverified.length).toBe(1);
+    }
   });
 
   it("rejects non-positive or fractional identifiers", () => {
