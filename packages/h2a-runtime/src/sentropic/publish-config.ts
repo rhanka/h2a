@@ -565,8 +565,9 @@ export function assertDeclaredResourceServer(config: SentropicPublishConfig): vo
   } catch {
     // not a URL: refused below
   }
+  const isBuiltInPreprod = config.builtIn && config.federation === SENTROPIC_BUILTIN_FEDERATION;
   const isBuiltInLoopbackTest =
-    config.builtIn &&
+    isBuiltInPreprod &&
     (config.mcpUrl === config.declaredMcpUrl || isLoopbackHostname(mcpHost)) &&
     (config.issuer === config.declaredIssuer || isLoopbackHostname(issuerHost)) &&
     !(config.otherDeclaredServers?.has(config.server) ?? false) &&
@@ -575,7 +576,7 @@ export function assertDeclaredResourceServer(config: SentropicPublishConfig): vo
   throw new SentropicPublishError(
     "usage",
     `the MCP probe for federation "${config.federation}" is limited to its declared resource server (${config.declaredMcpUrl})` +
-      (config.builtIn ? " or a loopback test server" : "") +
+      (isBuiltInPreprod ? " or a loopback test server" : "") +
       `; ${SENTROPIC_ENV_VARS.mcpUrl} names another one`,
   );
 }

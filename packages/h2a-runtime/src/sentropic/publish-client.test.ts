@@ -2324,6 +2324,22 @@ describe("configurable OAuth/MCP federations", () => {
     expect(() => assertDeclaredResourceServer(preprodStealingAlphaPort)).toThrow(/limited to/);
   });
 
+  it("refuses loopback endpoint overrides for built-in prod", () => {
+    const config = resolvePublishConfig(
+      {
+        H2A_SENTROPIC_FEDERATION: "prod",
+        H2A_SENTROPIC_MCP_URL: "http://127.0.0.1:12345/mcp",
+        H2A_SENTROPIC_ISSUER: "http://127.0.0.1:12346",
+      },
+      undefined,
+      { userConfig: {} },
+    );
+
+    expect(() => assertDeclaredResourceServer(config)).toThrow(
+      `the MCP probe for federation "prod" is limited to its declared resource server (${config.declaredMcpUrl});`,
+    );
+  });
+
   it("enforces flag > env > config > built-in precedence for --federation preprod and --preprod so env overrides never replace an explicitly selected federation (P2-1)", async () => {
     const fBeta = await fake({ refresh: true, sub: "user-beta", tid: "tenant-beta" });
     const home = freshDir();
