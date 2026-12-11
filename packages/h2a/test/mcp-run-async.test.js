@@ -46,6 +46,29 @@ test("should accept the typed pre-create refusal through the synchronous CLI bri
   })), capabilityFailure);
 });
 
+test("should preserve a pane sidecar failure and the rollback outcome after spawning the launcher", async () => {
+  for (const stopped of [true, false]) {
+    const failure = { kind: "h2a.run.failure", version: 1, launchId: request.name,
+      code: "launch-sidecar-unready", state: stopped ? "stopped" : "unknown", stopped,
+      error: "required h2a sidecar did not become ready", retrySafe: false, prompt: { delivered: false } };
+    let spawned;
+    const result = await executeH2aRunWithAsyncSpawn({ ...request, profile: "muse",
+      launchAuthority: { token: "fixture-token", onSpawn: identity => { spawned = identity; } },
+    }, () => {
+      const child = Object.assign(new EventEmitter(), { pid: process.pid,
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+      setImmediate(() => {
+        child.stdout.end(JSON.stringify(failure));
+        child.stderr.end("fixture central timed out; required sidecar did not become ready");
+        child.emit("close", 1);
+      });
+      return child;
+    });
+    assert.equal(spawned?.pid, process.pid);
+    assert.deepEqual(result, failure);
+  }
+});
+
 test("should preserve certified fleet admission refusals and reject any post-create certificate", () => {
   for (const diagnostic of [
     { code: "native-name-collision", id: "h2a-worker.h2a", socketPath: "/private/native-terminal.sock" },
