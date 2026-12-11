@@ -53,14 +53,19 @@ export function classifyGatewayRequest(headers: Headers, text: string, opts: { r
   if (parseFailed || !body || !model || mark === "malformed") return { refuse: true, status: 400, body: errBody("invalid_request_error", "Malformed gateway request refused by gateway policy"), reason: "malformed", ...mf };
   const effort = requestedEffortOf(body);
   if (!effort || effort === "none") return { refuse: true, status: 403, body: errBody("permission_error", "Ambiguous request without explicit effort refused by gateway policy"), reason: "ambiguous-no-effort", ...mf };
+  const effortFields = [rec(body.output_config)?.effort, rec(body.reasoning)?.effort, body.reasoning_effort];
+  if (effortFields.some((value) => value !== undefined && value !== effort)) {
+    return { refuse: true, status: 403, body: errBody("permission_error", "Conflicting or unsupported effort refused by gateway policy"), reason: "ambiguous-effort", ...mf };
+  }
   // B3: positive admission only - the model/effort pair must be in the
   // authorized D2 mapping (configured rewrite, Claude slot map, or the
   // llm-mesh launch-alias route mapping). Anything else is refused here,
   // never passed through to a generic route.
   const pair = `${baseModelId(model.toLowerCase().replace(/^anthropic\//, ""))}-${effort}`;
-  const authorized = matchModelRewrite(opts.modelRewrites ?? [], body) !== undefined
-    || claudeGatewaySlotFor(model, effort) !== undefined
-    || Object.hasOwn(LAUNCH_ALIAS_ROUTE_MAPPINGS, pair);
+  const rewrite = matchModelRewrite(opts.modelRewrites ?? [], body);
+  const authorized = rewrite
+    ? rewrite.entry.match.effort === effort
+    : claudeGatewaySlotFor(model, effort) !== undefined || Object.hasOwn(LAUNCH_ALIAS_ROUTE_MAPPINGS, pair);
   if (!authorized) return { refuse: true, status: 403, body: errBody("permission_error", "Model/effort pair outside the authorized D2 mapping refused by gateway policy"), reason: "unrecognized-mapping", ...mf };
   return { refuse: false };
 }
