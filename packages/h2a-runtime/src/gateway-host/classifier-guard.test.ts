@@ -318,7 +318,10 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     const legacy = await post(app, token, noEffort);
     expect(legacy.status).toBe(503);
     expect(legacy.headers.get("x-h2a-model-rewrite")).toBeNull();
-    expect(await legacy.text()).toContain('No route available for model: "claude-opus-5-5"');
+    expect(await legacy.json()).toEqual({
+      type: "error",
+      error: { type: "api_error", message: 'No route available for model: "claude-opus-5-5"' },
+    });
     // M1: the new refusals are D2-only - even a marked request keeps the
     // previous non-D2 behaviour (success on the historical Ember target).
     const marked = await post(app, token, claudeBody({
