@@ -1,4 +1,6 @@
-import { baseModelId, requestedEffortOf } from "./config-file.js";
+import { LAUNCH_ALIAS_ROUTE_MAPPINGS } from "@sentropic/cluster-mesh/llm-mesh";
+import { baseModelId, matchModelRewrite, requestedEffortOf, type GatewayModelRewrite } from "./config-file.js";
+import { claudeGatewaySlotFor } from "../gateway-model-catalog/model-catalog.js";
 export const CLASSIFIER_RETIRED_BODY = {
   type: "error",
   error: { type: "invalid_request_error", message: "Classifier requests disabled by gateway policy", details: { error_code: "auto_mode_gateway_check_retired" } },
@@ -9,7 +11,6 @@ export type GuardVerdict =
 const BETA = "dangerous-tool-use-2026-09-03";
 const rec = (v: unknown): Record<string, unknown> | undefined => v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 const errBody = (type: string, message: string) => ({ type: "error", error: { type, message } });
-const isClaude = (m: string) => /^(anthropic\/)?(claude-|opus-|sonnet-|haiku-|fable-)/i.test(baseModelId(m.trim()).toLowerCase());
 const isMark = (v: unknown) => v === 1 || v === true || v === "1";
 function hasBeta(v: unknown): boolean {
   return typeof v === "string" ? v.split(",").some((t) => t.trim() === BETA) : Array.isArray(v) && v.some((t) => t === BETA);
@@ -29,8 +30,9 @@ function fallbackMark(body: Record<string, unknown>): "marked" | "clear" | "malf
     return !p ? "malformed" : isMark(p.fallback_check) ? "marked" : "clear";
   } catch { return "malformed"; }
 }
-/** Classify the original request before any rewrite, normalization or routing (R1). */
-export function classifyGatewayRequest(headers: Headers, text: string, opts: { readonly d2: boolean; readonly classifierModelIds?: readonly string[] }): GuardVerdict {
+/** Classify the original request before any rewrite, normalization or routing (R1). D2 sessions only (M1). */
+export function classifyGatewayRequest(headers: Headers, text: string, opts: { readonly d2: boolean; readonly classifierModelIds?: readonly string[]; readonly modelRewrites?: readonly GatewayModelRewrite[] }): GuardVerdict {
+  if (!opts.d2) return { refuse: false };
   let body: Record<string, unknown> | undefined;
   let parseFailed = !text.trim();
   if (!parseFailed) {
@@ -48,8 +50,17 @@ export function classifyGatewayRequest(headers: Headers, text: string, opts: { r
   if (hasBeta(headers.get("anthropic-beta")) || (body && (body.safeguards !== undefined || hasBeta(body.anthropic_beta) || hasBeta(body.betas)))) {
     return { refuse: true, status: 403, body: errBody("permission_error", "Server-side safeguards review disabled by gateway policy"), reason: "server-side-review", ...mf };
   }
-  if (!opts.d2) return { refuse: false };
   if (parseFailed || !body || !model || mark === "malformed") return { refuse: true, status: 400, body: errBody("invalid_request_error", "Malformed gateway request refused by gateway policy"), reason: "malformed", ...mf };
-  if (isClaude(model) && requestedEffortOf(body) === undefined) return { refuse: true, status: 403, body: errBody("permission_error", "Ambiguous Claude request without explicit effort refused by gateway policy"), reason: "ambiguous-no-effort", ...mf };
+  const effort = requestedEffortOf(body);
+  if (!effort || effort === "none") return { refuse: true, status: 403, body: errBody("permission_error", "Ambiguous request without explicit effort refused by gateway policy"), reason: "ambiguous-no-effort", ...mf };
+  // B3: positive admission only - the model/effort pair must be in the
+  // authorized D2 mapping (configured rewrite, Claude slot map, or the
+  // llm-mesh launch-alias route mapping). Anything else is refused here,
+  // never passed through to a generic route.
+  const pair = `${baseModelId(model.toLowerCase().replace(/^anthropic\//, ""))}-${effort}`;
+  const authorized = matchModelRewrite(opts.modelRewrites ?? [], body) !== undefined
+    || claudeGatewaySlotFor(model, effort) !== undefined
+    || Object.hasOwn(LAUNCH_ALIAS_ROUTE_MAPPINGS, pair);
+  if (!authorized) return { refuse: true, status: 403, body: errBody("permission_error", "Model/effort pair outside the authorized D2 mapping refused by gateway policy"), reason: "unrecognized-mapping", ...mf };
   return { refuse: false };
 }

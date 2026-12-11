@@ -75,8 +75,9 @@ function ensureStoreHydrated(): void {
       if (!validEntry(entry)) continue;
       if (sessionsByToken.has(entry.gatewayToken)) continue;
       sessionsByToken.set(entry.gatewayToken, entry);
-      const existingToken = tokensBySession.get(entry.sessionId);
-      if (existingToken === undefined) tokensBySession.set(entry.sessionId, entry.gatewayToken);
+      // Latest mint is the session's current bearer; older bearers stay
+      // valid with the profile they were minted with (B4).
+      tokensBySession.set(entry.sessionId, entry.gatewayToken);
     }
   } catch (error) {
     // Fail-soft: an unreadable or corrupt store never blocks the boot; the
@@ -107,14 +108,12 @@ export async function acquireSession(
   const cleanSessionId = sessionId.trim();
   if (!cleanSessionId) throw new Error("sessionId (string) required");
   const existingToken = tokensBySession.get(cleanSessionId);
+  const profile = options.profile?.trim();
   if (existingToken) {
     const existing = sessionsByToken.get(existingToken);
-    if (existing) {
-      const profile = options.profile?.trim();
-      if (profile && profile !== existing.profile) {
-        sessionsByToken.set(existingToken, { ...existing, profile });
-        persistStore();
-      }
+    // B4: a bearer's profile is immutable. A re-acquisition naming another
+    // profile falls through and mints a new token; it never mutates this one.
+    if (existing && (!profile || profile === existing.profile)) {
       return {
         gatewayToken: existing.gatewayToken,
         sessionId: existing.sessionId,
@@ -128,7 +127,7 @@ export async function acquireSession(
     gatewayToken,
     clientSessionId: options.clientSessionId?.trim() || cleanSessionId,
     ...(options.workspaceId?.trim() ? { workspaceId: options.workspaceId.trim() } : {}),
-    ...(options.profile?.trim() ? { profile: options.profile.trim() } : {}),
+    ...(profile ? { profile } : {}),
     createdAt: new Date().toISOString(),
   };
   sessionsByToken.set(gatewayToken, entry);
