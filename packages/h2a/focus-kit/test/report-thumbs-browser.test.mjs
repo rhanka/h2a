@@ -15,10 +15,10 @@ const png = (w, h) => {
 };
 function report() {
   const doc = JSON.parse(readFileSync(new URL('../../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'));
-  doc.sources.push({ ...source('ds', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu <b>DS</b>' }, { ...source('sparx', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu Sparx' });
-  doc.citations.push({ id: 'cds', sourceId: 'ds', label: 'DS', locator: { kind: 'image', caption: 'DS' } },
+  doc.sources.push({ ...source('ds', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu <b>gauche</b>' }, { ...source('sparx', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu Sparx' });
+  doc.citations.push({ id: 'cds', sourceId: 'ds', label: 'Gauche', locator: { kind: 'image', caption: 'Gauche' } },
     { id: 'csp', sourceId: 'sparx', label: 'Sparx', locator: { kind: 'image', caption: 'Sparx' } });
-  doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire DS / Sparx.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
+  doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire gauche et droite.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
   return doc;
 }
 
@@ -36,7 +36,7 @@ test('report mode shows each pair of raster evidence side by side at 412 and 144
       const images = page.locator('.evidence-thumbs img[alt^="Rendu"]');
       await images.first().waitFor();
       assert.equal(await images.count(), 2, 'one thumbnail per source, none per repeated citation');
-      assert.deepEqual(await images.evaluateAll(list => list.map(i => i.alt)), ['Rendu <b>DS</b>', 'Rendu Sparx']);
+      assert.deepEqual(await images.evaluateAll(list => list.map(i => i.alt)), ['Rendu <b>gauche</b>', 'Rendu Sparx']);
       assert.equal(await page.locator('.evidence-thumbs b').count(), 0);
       assert.ok(await images.evaluateAll(list => list.every(i => i.complete && i.naturalWidth === 800)), 'data: images load under the CSP');
       const [a, b] = await images.evaluateAll(list => list.map(i => i.getBoundingClientRect().toJSON()));
