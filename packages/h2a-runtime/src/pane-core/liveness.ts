@@ -19,6 +19,8 @@ export const LANE_RECONCILE_INTERVAL_MS = 2_000;
 /** One inventory row: a process the collector resolved from its argv, and its incarnation. */
 export type LaneProcessRow = Readonly<{
   pid: number;
+  /** Boot identity: start ticks are relative to the boot, so they prove an incarnation only within one. */
+  bootId?: string | undefined;
   /** `/proc/<pid>/stat` starttime, in clock ticks since boot: the proof of the incarnation. */
   startTimeTicks?: number | undefined;
   /** The agent CLI resolved from argv; absent for a shell, a supervisor or any unrelated process. */
@@ -39,16 +41,19 @@ export type LaneProcessInventory = Readonly<{ complete: boolean; rows: readonly 
 export type LaneClaim = Readonly<{
   id: string;
   pid?: unknown;
+  bootId?: unknown;
   startTimeTicks?: unknown;
   sessionId?: unknown;
   worktree?: unknown;
   closedAt?: unknown;
 }>;
 
-export type LaneUnverifiedReason = "incomplete-inventory" | "no-claim" | "no-incarnation" | "ambiguous-claim";
+export type LaneUnverifiedReason =
+  | "incomplete-inventory" | "no-claim" | "no-incarnation" | "ambiguous-claim"
+  | "no-association" | "unassociated" | "unproven-death";
 
 export type ReconciledLanes<T> = Readonly<{
-  /** Verified live: the row's own process, same incarnation, still in the inventory. */
+  /** Verified live: the row's own process, same incarnation, positively associated, still in the inventory. */
   active: T[];
   /** Confirmed dead, or already closed; `closedAt` is set once and never refreshed. */
   closed: (T & { closedAt: number })[];
@@ -56,40 +61,40 @@ export type ReconciledLanes<T> = Readonly<{
   unverified: (T & { reason: LaneUnverifiedReason })[];
 }>;
 
+const isPid = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+const isTicks = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isName = (value: unknown): value is string => typeof value === "string" && value.length > 0;
-/** Declared on both sides and different: the row belongs to another identity, not to this lane. */
-const conflicts = (row: unknown, lane: unknown): boolean => isName(row) && isName(lane) && row !== lane;
 
-/** A shell, a supervisor, a `tail -f` or any unrelated process never establishes a lane's liveness. */
-const claimsRow = (lane: LaneClaim, row: LaneProcessRow): boolean =>
-  isName(row.agent) &&
-  row.pid === lane.pid &&
-  isCount(row.startTimeTicks) &&
-  row.startTimeTicks === lane.startTimeTicks &&
-  !conflicts(row.sessionId, lane.sessionId) &&
-  !conflicts(row.worktree, lane.worktree);
+/** `boot:pid:starttime` — two lanes quoting it are one claim, and one claim attributes to neither. */
+const incarnation = (lane: { pid?: unknown; bootId?: unknown; startTimeTicks?: unknown }): string | undefined =>
+  isPid(lane.pid) && isTicks(lane.startTimeTicks) && isName(lane.bootId)
+    ? `${lane.bootId}:${lane.pid}:${lane.startTimeTicks}`
+    : undefined;
 
-/** `pid:starttime` — two lanes quoting it are one claim, and one claim attributes to neither. */
-const incarnation = (lane: LaneClaim): string | undefined =>
-  isCount(lane.pid) && isCount(lane.startTimeTicks) ? `${lane.pid}:${lane.startTimeTicks}` : undefined;
+/** Positive association: every identity the lane declares is declared by the row too, and at least one is declared. */
+const associated = (lane: LaneClaim, row: LaneProcessRow): boolean => {
+  const declared = [[lane.sessionId, row.sessionId], [lane.worktree, row.worktree]].filter(([mine]) => isName(mine));
+  return declared.length > 0 && declared.every(([mine, theirs]) => mine === theirs);
+};
 
 /**
  * Reconcile a lane list against one process inventory: what is provably alive is
  * active, what the inventory proves gone is closed, everything the inventory
- * cannot speak for is unverified. A row proves life even on an incomplete
- * inventory; an incomplete or failed one proves no death at all.
+ * cannot speak for is unverified. A verified live process wins over a recorded
+ * `closedAt`; an incomplete or failed inventory proves no death at all, and
+ * neither does a row of the lane's pid whose start information is unusable.
  */
 export function reconcileLanes<T extends LaneClaim>(
   lanes: readonly T[],
   inventory: LaneProcessInventory | undefined,
   nowMs: number,
 ): ReconciledLanes<T> {
-  const rows = (inventory?.rows ?? []).filter((row) => isName(row.agent));
+  const rows = inventory?.rows ?? [];
   /** Lanes quoting one incarnation: neither of them may claim the row that carries it. */
   const contended = new Map<string, number>();
   for (const lane of lanes) {
-    const key = isCount(lane.closedAt) ? undefined : incarnation(lane);
+    const key = incarnation(lane);
     if (key !== undefined) contended.set(key, (contended.get(key) ?? 0) + 1);
   }
   const reconciled: { active: T[]; closed: (T & { closedAt: number })[]; unverified: (T & { reason: LaneUnverifiedReason })[] } =
@@ -97,13 +102,18 @@ export function reconcileLanes<T extends LaneClaim>(
   for (const lane of lanes) {
     const key = incarnation(lane);
     const unverified = (reason: LaneUnverifiedReason): void => void reconciled.unverified.push({ ...lane, reason });
-    if (isCount(lane.closedAt)) reconciled.closed.push({ ...lane, closedAt: lane.closedAt });
-    else if (!isCount(lane.pid)) unverified("no-claim");
-    else if (key === undefined) unverified("no-incarnation");
-    else if (rows.some((row) => claimsRow(lane, row))) {
+    const samePid = rows.filter((row) => row.pid === lane.pid);
+    const same = samePid.filter((row) => isName(row.agent) && incarnation(row) === key);
+    if (key !== undefined && same.some((row) => associated(lane, row))) {
       if ((contended.get(key) ?? 0) > 1) unverified("ambiguous-claim");
       else reconciled.active.push(lane);
-    } else if (inventory === undefined || !inventory.complete) unverified("incomplete-inventory");
+    } else if (isCount(lane.closedAt)) reconciled.closed.push({ ...lane, closedAt: lane.closedAt });
+    else if (!isPid(lane.pid)) unverified("no-claim");
+    else if (key === undefined) unverified("no-incarnation");
+    else if (!isName(lane.sessionId) && !isName(lane.worktree)) unverified("no-association");
+    else if (same.length > 0) unverified("unassociated");
+    else if (samePid.some((row) => incarnation(row) === undefined)) unverified("unproven-death");
+    else if (inventory === undefined || !inventory.complete) unverified("incomplete-inventory");
     else reconciled.closed.push({ ...lane, closedAt: nowMs });
   }
   return reconciled;
