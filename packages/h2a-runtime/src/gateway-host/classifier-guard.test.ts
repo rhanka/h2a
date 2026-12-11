@@ -320,7 +320,7 @@ describe("classifier guard T1-T7, T9, T10 (D2 proxied Claude sessions)", () => {
     const app = await createLocalGatewayApp({ routePlanner: fakePlanner(seen, attempts), ownerScopeRef: "cli:test-owner" });
     const token = await mint(app, "claude");
     const conflict = await app.request("/v1/session", {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "content-type": "application/json", "x-h2a-profile-mint-secret": ensureProfileMintSecret() },
       body: JSON.stringify({ sessionId: "d2-claude", clientSessionId: "claude-session", profile: "codex" }),
     });
     expect(conflict.status).toBe(409);
