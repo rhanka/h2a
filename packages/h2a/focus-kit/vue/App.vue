@@ -117,7 +117,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
             <p v-for="id in option.citationRefs ?? []" :key="id">{{ option.label }} : <Citation :dossier="dossier" :id="id" /></p>
           </template></template>
         </section>
-        <Evidence v-if="dossier.schemaVersion === 2" ref="evidencePanel" :dossier="dossier" :target="props.target" />
+        <Evidence v-if="dossier.schemaVersion === 2" ref="evidencePanel" :dossier="dossier" :mode="mode" :target="props.target" />
         <details v-if="steps.length"><summary>Historique</summary><ul><li v-for="(step, index) in steps" :key="index">{{ step.at }} · {{ step.author }} : {{ step.summary }}</li></ul></details>
         <section v-if="questions.length" class="response-summary" aria-label="Récapitulatif des décisions">
           <h2>Votre réponse</h2>
