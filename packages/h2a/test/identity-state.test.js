@@ -679,9 +679,8 @@ test("#808: the real worker finishes an admitted durable commit across the lock 
     .map((line) => JSON.parse(line));
   assert.equal(delays.length, 1, "the injected commits fsync delay must trigger exactly once");
   assert.ok(delays[0].delayedMs >= 100, JSON.stringify(delays[0]));
-  assert.ok(BigInt(delays[0].startedNs) < BigInt(delays[0].wokeNs), JSON.stringify(delays[0]));
-  assert.ok(BigInt(delays[0].wokeNs) >= BigInt(delays[0].deadlineNs),
-    `the injected fsync delay must cross the initial lock deadline: ${JSON.stringify(delays[0])}`);
+  assert.ok(BigInt(delays[0].startedNs) < BigInt(delays[0].deadlineNs) && BigInt(delays[0].deadlineNs) <= BigInt(delays[0].wokeNs),
+    `the injected fsync delay must start before the initial lock deadline and cross it (startedNs < deadlineNs <= wokeNs): ${JSON.stringify(delays[0])}`);
   const bindings = readFileSync(join(root, "identity", "bindings.jsonl"), "utf8").trim().split("\n");
   assert.equal(bindings.length, 1);
   assert.equal(JSON.parse(bindings[0]).providerSessionId, "slow-commit");
