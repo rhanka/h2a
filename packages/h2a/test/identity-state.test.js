@@ -111,6 +111,67 @@ test("F1: a worker result that arrives AFTER the deadline never activates", () =
   assert.equal(st.cause, "identity_timeout");
 });
 
+test("#808: a worker deadline without a blocker gives a safe retry interval", () => {
+  const { controller } = failedTransientController({ retryMinIntervalMs: 750 });
+  const status = controller.status();
+  assert.equal(status.diagnostic.phase, "worker");
+  assert.equal(status.diagnostic.blockerType, "unknown");
+  assert.equal(status.retryAfterMs, 750);
+  assert.match(status.message, /timeout.*retry is safe after 750 ms/i);
+});
+
+test("#808: central lag does not make an on-time child result expire in IPC", () => {
+  const w = fakeWorker();
+  let clockNs = 1_000_000_000n;
+  const controller = createIdentityController({
+    request,
+    timeoutMs: 20_000,
+    nowNs: () => clockNs,
+    spawnWorker: w.make,
+    activate: () => ({ ok: true, sessionId: "sess:buffered" })
+  });
+  controller.start();
+  const finishedNs = clockNs + 100_000_000n;
+  clockNs += 33_000_000_000n;
+  w.handle.resolved(identity, finishedNs);
+  assert.equal(controller.status().state, "identity_ready");
+});
+
+test("#808: a slow-starting child is retried once, only after it closes", async () => {
+  const forks = [];
+  const controller = createIdentityController({
+    request,
+    timeoutMs: 100,
+    spawnWorker() {
+      const w = fakeWorker();
+      forks.push(w.handle);
+      return {
+        ...w.make(),
+        onClosed(cb) { w.handle.close = cb; },
+        canRetryStartup: () => true,
+        cancel(reason) {
+          w.handle.cancelledWith = reason;
+          setImmediate(() => {
+            assert.equal(forks.at(-1), w.handle);
+            w.handle.close();
+          });
+        }
+      };
+    },
+    activate: () => assert.fail("a silent worker cannot activate")
+  });
+  const keepAlive = setInterval(() => {}, 500);
+  try {
+    const status = await controller.ensureReady();
+    assert.equal(forks.length, 2);
+    assert.equal(status.cause, "identity_timeout");
+    assert.ok(forks.every((fork) => fork.cancelledWith));
+  } finally {
+    clearInterval(keepAlive);
+    controller.cancel("test done");
+  }
+});
+
 // --- Bounded on-demand retry for a TRANSIENT identity failure (0.97.9) ---
 // A dead/contended/expired lock surfaces as identity_timeout and latches identity_failed;
 // pre-fix this was terminal for the process lifetime (retryable:false, no retry()), so every
