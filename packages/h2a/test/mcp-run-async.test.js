@@ -69,6 +69,37 @@ test("should preserve a pane sidecar failure and the rollback outcome after spaw
   }
 });
 
+test("should carry a spontaneous agent death and an unverified pid as their own codes", async () => {
+  for (const [code, delivered, extra] of [
+    ["launch-agent-exited", false, { step: "agent-exited" }],
+    ["launch-pid-unverified", false, {}],
+    ["launch-pid-unverified", true, {}],
+  ]) {
+    for (const stopped of [true, false]) {
+      const failure = { kind: "h2a.run.failure", version: 1, launchId: request.name, code,
+        state: stopped ? "stopped" : "unknown", stopped, ...extra,
+        error: "fixture rollback", retrySafe: false, prompt: { delivered } };
+      let spawned;
+      const result = await executeH2aRunWithAsyncSpawn({ ...request, profile: "muse",
+        launchAuthority: { token: "fixture-token", onSpawn: identity => { spawned = identity; } },
+      }, () => {
+        const child = Object.assign(new EventEmitter(), { pid: process.pid,
+          stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+        setImmediate(() => {
+          child.stdout.end(JSON.stringify(failure));
+          child.stderr.end("fixture rollback");
+          child.emit("close", 1);
+        });
+        return child;
+      });
+      // The MCP caller sees the agent's death as its own typed outcome, never as
+      // a generic bookkeeping warning over a killed agent.
+      assert.equal(spawned?.pid, process.pid);
+      assert.deepEqual(result, failure);
+    }
+  }
+});
+
 test("should preserve the distinction between an agent exit and a failed started receipt", () => {
   for (const failure of [
     { state: "exited", prompt: { delivered: false }, exit: { captured: false, output: "" } },

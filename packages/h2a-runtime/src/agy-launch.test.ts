@@ -1,11 +1,16 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
   start: vi.fn(), headless: vi.fn(), pid: vi.fn(), stop: vi.fn(), complete: vi.fn(),
-  delivery: vi.fn(), central: vi.fn(), sidecar: vi.fn(),
+  delivery: vi.fn(), central: vi.fn(), sidecar: vi.fn(), hostCommand: vi.fn(),
+  // The fake host's own state: a session is released only when its stop really
+  // kills it, so a stop that merely *claims* success stays detectable.
+  released: false, stopReleased: true, stopOk: true, created: false, hostUnknown: false,
 }));
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
@@ -20,13 +25,23 @@ vi.mock("./tmux.js", async original => ({
   ...await original<object>(), tmuxAvailable: () => true, existingLocalSessionSlugs: () => [],
   ensureManagedTmuxProfile: () => {}, startLocalSession: fake.start, startHeadlessSession: fake.headless,
   startH2aWindowVerified: fake.sidecar,
-  localSessionPanePid: fake.pid, paneWorkerPid: () => undefined, killLocalSession: fake.stop,
-  // The fake host's session is still there: nothing is released before the guard's stop.
+  // The pane pids describe the live host: they vanish only when its stop really
+  // released the session, never because a caller asserted it did.
+  localSessionPanePid: (pane: string) => fake.released ? undefined : fake.pid(pane),
+  localSessionPresent: () => fake.hostUnknown ? undefined : !fake.released,
+  paneWorkerPid: () => undefined, killLocalSession: fake.stop,
   ownedTmuxSessionsLeftToStop: <T,>(sessions: ReadonlyArray<T>) => [...sessions],
 }));
 vi.mock("./native-host.js", async original => ({
   ...await original<object>(), nativeHostAvailable: () => ({ok:true}), preflightNativeLaunch: () => {},
-  nativeSessionState: () => ({state:"missing"}), startNativeSession: fake.start,
+  // The fake native host is empty until this launch created its session, and it
+  // only reports the session gone once the session was really released.
+  nativeSessionState: () => fake.hostUnknown ? { state: "unknown", reason: "fixture host unreachable" }
+    : fake.created && !fake.released
+    ? { state: "found", session: { status: "running", generation: "fixture", incarnation: "fixture",
+        pid: process.pid, socketPath: join(dir, "fixture.sock") } }
+    : { state: "absent" },
+  startNativeSession: fake.start,
   nativeSessionStateAsync: async () => ({state:"absent"}),
   startNativeSessionSingleShot: fake.start,
   startNativeHeadlessSession: fake.headless, nativeSessionPid: fake.pid, nativeWorkerPid: () => undefined,
@@ -35,20 +50,25 @@ vi.mock("./native-host.js", async original => ({
 }));
 // Fail closed if a future wiring change attempts a real provider, host or process probe.
 vi.mock("node:child_process", async original => ({...await original<object>(),
-  spawnSync: (command: string) => { throw new Error(`unexpected real process: ${command}`); },
+  spawnSync: fake.hostCommand,
 }));
 
 const { main } = await import("./index.js");
 const { deliverInitialPrompt } = await vi.importActual<typeof import("./prompt-delivery.js")>("./prompt-delivery.js");
+const central = await vi.importActual<typeof import("./central-mcp.js")>("./central-mcp.js");
+const readiness = await vi.importActual<typeof import("./tmux.js")>("./tmux.js");
+const { setH2aConfig } = await import("./config.js");
 const { renderTerminalScreen } = await import("./native-terminal/screen.js");
 const { agyClaudeQuotaError } = await import("./agy-claude.js");
 const diagnostic='AGY_ERROR {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h."}';
 let dir: string;
 let ws: string;
+let servers: Server[];
 let stdout: ReturnType<typeof vi.spyOn>;
 let stderr: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   dir=mkdtempSync(join(tmpdir(),"agy-launch-"));
+  servers=[];
   ws=join(dir,"workspace");
   mkdirSync(ws,{recursive:true,mode:0o755});
   for(const key of ["HOME","XDG_RUNTIME_DIR","XDG_STATE_HOME","XDG_CONFIG_HOME","REMOTE_CLI_CONFIG_HOME","H2A_ROOT"]) vi.stubEnv(key,dir);
@@ -57,7 +77,20 @@ beforeEach(() => {
   fake.start.mockReset().mockReturnValue({name:"h2a-agy-review",slug:"agy-review",agentPane:"%1"});
   fake.headless.mockReset().mockReturnValue({name:"h2a-agy-review",slug:"agy-review",agentPane:"%1"});
   fake.pid.mockReset().mockReturnValue(process.pid);
-  fake.stop.mockReset().mockReturnValue(true);
+  fake.released = false;
+  fake.created = false;
+  fake.stopOk = true;
+  fake.hostUnknown = false;
+  fake.hostCommand.mockReset().mockImplementation((command: string) => {
+    throw new Error(`unexpected real process: ${command}`);
+  });
+  fake.stopReleased = true;
+  // A stop returns its own verdict; the host state above decides whether that
+  // verdict is true, exactly like a real kill that can fail to release a pane.
+  fake.stop.mockReset().mockImplementation(() => {
+    if (fake.stopReleased) fake.released = true;
+    return fake.stopOk;
+  });
   fake.complete.mockReset();
   fake.central.mockReset();
   fake.sidecar.mockReset();
@@ -66,9 +99,13 @@ beforeEach(() => {
   stderr=vi.spyOn(process.stderr,"write").mockImplementation(()=>true);
   process.exitCode=0;
 });
-afterEach(() => {
+afterEach(async () => {
   stdout.mockRestore(); stderr.mockRestore(); vi.unstubAllEnvs();
   process.exitCode=0;
+  await Promise.all(servers.map(server => new Promise<void>(resolve => {
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  })));
   rmSync(dir,{recursive:true,force:true});
 });
 describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => {
@@ -83,26 +120,128 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
   beforeEach(() => {
     const session = { name: "h2a-muse-fixture", slug: "muse-fixture", agentPane: "%1" };
     fake.start.mockImplementation((_profile, _command, _cwd, _args, _label, options) => {
+      fake.created = true;
       if (host === "native") options.beforeCreate({ name: session.name, socketPath: join(dir, "fixture.sock") });
       return session;
     });
-    fake.headless.mockReturnValue(session);
+    fake.headless.mockImplementation(() => { fake.created = true; return session; });
     fake.central.mockResolvedValue({ status: "degraded", reason: "fixture central timed out" });
     fake.delivery.mockReturnValue({ state: "working", waitedMs: 1, cpuDeltaMs: 50 });
   });
 
-  it.each([true, false])("reports sidecar readiness failure and actual rollback status (%s)", async stopped => {
-    fake.sidecar.mockReturnValue(false);
-    fake.stop.mockReturnValue(stopped);
+  if (host === "tmux") {
+    it.each([true, false])("uses the central-dependent sidecar ACK in the real readiness gate (central answers: %s)", async answers => {
+      const generation = "fixture-central";
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(request.url!);
+        if (!answers) return;
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ generation }));
+      });
+      servers.push(server);
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+      const runtimeBase = join(dir, "run");
+      mkdirSync(join(runtimeBase, "h2a-mcp-central"), { recursive: true, mode: 0o700 });
+      writeFileSync(join(runtimeBase, "h2a-mcp-central", "marker.json"), JSON.stringify({
+        endpoint, generation, pid: process.pid, startedAt: new Date(0).toISOString(), token: "fixture-token",
+      }), { mode: 0o600 });
+      setH2aConfig({ enabled: true, command: "fixture-sidecar", central: { enabled: true, endpoint } });
+      vi.stubEnv(central.H2A_MCP_CENTRAL_ENV, undefined);
+      vi.stubEnv(central.H2A_MCP_CENTRAL_ENDPOINT_ENV, undefined);
+      fake.central.mockImplementation(options => central.prepareCentralMcpForLaunch({ ...options, paths: { runtimeBase } }));
+
+      let boot: Promise<void>;
+      let ackPublished = false;
+      fake.hostCommand.mockImplementation((command: string, argv: string[]) => {
+        if (command === "bash") return { status: 0 };
+        if (command !== "tmux") throw new Error(`unexpected process: ${command}`);
+        if (argv[0] === "display") return { status: 0, stdout: `${process.pid}\n` };
+        if (argv[0] === "new-window") {
+          expect(argv.at(-1)).toContain("fixture-sidecar");
+          const readyFile = argv.find(arg => arg.startsWith("H2A_MCP_READY_FILE="))!.split("=")[1]!;
+          const nonce = argv.find(arg => arg.startsWith("H2A_MCP_READY_NONCE="))!.split("=")[1]!;
+          // This configured fake sidecar opens presence via the fixture central.
+          // The response supplies the session ID that its readiness ACK requires.
+          boot = fetch(endpoint, { signal: AbortSignal.timeout(250) })
+            .then(async response => {
+              const session = await response.json() as { generation: string };
+              writeFileSync(readyFile, JSON.stringify({
+                kind: "h2a.mcp.ready", version: 1, nonce, pid: process.pid, sessionId: session.generation,
+              }), { mode: 0o600, flag: "wx" });
+              ackPublished = true;
+            }, (error: Error) => {
+              if (error.name !== "TimeoutError") throw error;
+            });
+          return { status: 0, stdout: "%2\n" };
+        }
+        return { status: 0, stdout: "" };
+      });
+      fake.sidecar.mockImplementation((name, cwd, command, pane, output, options) =>
+        readiness.startH2aWindowVerified(name, cwd, command, pane, output, {
+          ...options, attempts: 2, delay: async () => boot,
+        }));
+
+      const result = await launchMuse();
+      expect(requests).toEqual(["/_h2a-central/ping", "/mcp"]);
+      expect(ackPublished).toBe(answers);
+      expect(await fake.central.mock.results[0]!.value).toMatchObject({
+        status: answers ? "central" : "degraded",
+      });
+      if (answers) {
+        expect(result.state).toBe("started");
+        expect(fake.stop).not.toHaveBeenCalled();
+      } else {
+        expect(result).toMatchObject({ kind: "h2a.run.failure", launchId: "muse-fixture",
+          state: "stopped", code: "launch-sidecar-unready", step: "ack-timeout",
+          stopped: true, retrySafe: false, prompt: { delivered: false } });
+        expect(result.error).toContain("waiting for correlated readiness ACK");
+        expect(fake.stop).toHaveBeenCalledTimes(1);
+        expect(fake.delivery).not.toHaveBeenCalled();
+      }
+    });
+  }
+
+  it("reports an agent that dies during readiness with its own code, not a sidecar failure", async () => {
+    fake.sidecar.mockImplementation((...args: unknown[]) => {
+      const options = args.at(-1) as { onFailure?: (failure: unknown) => void } | undefined;
+      options?.onFailure?.({ step: "agent-exited", detail: "the agent pane exited while the sidecar was becoming ready" });
+      return false;
+    });
     const result = await launchMuse();
-    expect(result).toMatchObject({ kind: "h2a.run.failure", version: 1, launchId: "muse-fixture",
-      state: stopped ? "stopped" : "unknown", code: "launch-sidecar-unready", stopped, retrySafe: false,
-      prompt: { delivered: false } });
-    expect(fake.start).toHaveBeenCalledTimes(1);
-    expect(fake.sidecar).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ kind: "h2a.run.failure", version: 1, code: "launch-agent-exited",
+      step: "agent-exited", state: "stopped", stopped: true, retrySafe: false, prompt: { delivered: false } });
+    expect(result.code).not.toBe("launch-sidecar-unready");
     expect(fake.stop).toHaveBeenCalledTimes(1);
     expect(fake.delivery).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("reports the unverified agent pid as a typed rollback (%s stopped)", async stopped => {
+    fake.sidecar.mockReturnValue({ pane: "%2", pid: process.pid });
+    // The pane is attested once while the guard is armed, then unprovable.
+    if (host === "tmux") fake.pid.mockReturnValueOnce(process.pid);
+    fake.pid.mockReturnValue(undefined);
+    fake.stopOk = stopped;
+    fake.stopReleased = stopped;
+    const result = await launchMuse();
+    expect(result).toMatchObject({ kind: "h2a.run.failure", version: 1, launchId: "muse-fixture",
+      code: "launch-pid-unverified", step: "pid-unverified",
+      state: stopped ? "stopped" : "unknown", stopped, retrySafe: false });
+    expect(result.error).toContain("could not verify the agent pane pid");
+    expect(fake.stop).toHaveBeenCalledTimes(1);
     expect(process.exitCode).toBe(1);
+  });
+
+  it.each([false, true])("does not claim stopped after a successful stop with release unproven (host unknown: %s)", async unknown => {
+    fake.sidecar.mockReturnValue(false);
+    fake.stop.mockImplementation(() => {
+      fake.hostUnknown = unknown;
+      return true;
+    });
+    const result = await launchMuse();
+    expect(result).toMatchObject({ code: "launch-sidecar-unready", state: "unknown", stopped: false });
+    expect(result.error).toContain("could not confirm the partial session stopped");
   });
 
   it("starts headless without waiting for the sidecar when central is unavailable", async () => {
