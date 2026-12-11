@@ -5,20 +5,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fake = vi.hoisted(() => ({
   start: vi.fn(), headless: vi.fn(), pid: vi.fn(), stop: vi.fn(), complete: vi.fn(),
-  delivery: vi.fn(),
+  delivery: vi.fn(), central: vi.fn(), sidecar: vi.fn(),
 }));
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
   return {...fs, readFileSync: (path: Parameters<typeof fs.readFileSync>[0], ...args: unknown[]) =>
     path === 0 ? "review witness" : (fs.readFileSync as Function)(path,...args)};
 });
-vi.mock("./central-mcp.js", () => ({ prepareCentralMcpForLaunch: vi.fn() }));
+vi.mock("./central-mcp.js", () => ({ prepareCentralMcpForLaunch: fake.central }));
 vi.mock("./launch-guard.js", () => ({ startLaunchGuard: () => ({ stop: fake.stop, complete: fake.complete }) }));
 vi.mock("./registry.js", async original => ({...await original<object>(), enrollFromRun: vi.fn()}));
 vi.mock("./prompt-delivery.js", async original => ({...await original<object>(), deliverInitialPrompt: fake.delivery}));
 vi.mock("./tmux.js", async original => ({
   ...await original<object>(), tmuxAvailable: () => true, existingLocalSessionSlugs: () => [],
   ensureManagedTmuxProfile: () => {}, startLocalSession: fake.start, startHeadlessSession: fake.headless,
+  startH2aWindowVerified: fake.sidecar,
   localSessionPanePid: fake.pid, paneWorkerPid: () => undefined, killLocalSession: fake.stop,
   // The fake host's session is still there: nothing is released before the guard's stop.
   ownedTmuxSessionsLeftToStop: <T,>(sessions: ReadonlyArray<T>) => [...sessions],
@@ -29,6 +30,7 @@ vi.mock("./native-host.js", async original => ({
   nativeSessionStateAsync: async () => ({state:"absent"}),
   startNativeSessionSingleShot: fake.start,
   startNativeHeadlessSession: fake.headless, nativeSessionPid: fake.pid, nativeWorkerPid: () => undefined,
+  startNativeH2aSidecar: fake.sidecar,
   killNativeSessionTree: fake.stop,
 }));
 // Fail closed if a future wiring change attempts a real provider, host or process probe.
@@ -57,6 +59,8 @@ beforeEach(() => {
   fake.pid.mockReset().mockReturnValue(process.pid);
   fake.stop.mockReset().mockReturnValue(true);
   fake.complete.mockReset();
+  fake.central.mockReset();
+  fake.sidecar.mockReset();
   fake.delivery.mockReset().mockReturnValue({state:"provider-blocked",reason:"quota",capture:diagnostic,waitedMs:1,evidence:"composer-text"});
   stdout=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
   stderr=vi.spyOn(process.stderr,"write").mockImplementation(()=>true);
@@ -67,6 +71,46 @@ afterEach(() => {
   process.exitCode=0;
   rmSync(dir,{recursive:true,force:true});
 });
+describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => {
+  async function launchMuse(headless = false) {
+    vi.stubEnv("H2A_SESSION_HOST", host);
+    await main([process.execPath, "h2a", "run", "muse", ws, "--name", "muse-fixture",
+      "--prompt-stdin", "--background", "--no-attach", "--no-gw", "--json",
+      ...(headless ? ["--headless", "--no-h2a"] : ["--h2a"])]);
+    return JSON.parse(stdout.mock.calls.map(call => String(call[0])).join(""));
+  }
+
+  beforeEach(() => {
+    const session = { name: "h2a-muse-fixture", slug: "muse-fixture", agentPane: "%1" };
+    fake.start.mockReturnValue(session);
+    fake.headless.mockReturnValue(session);
+    fake.central.mockResolvedValue({ status: "degraded", reason: "fixture central timed out" });
+    fake.delivery.mockReturnValue({ state: "working", waitedMs: 1, cpuDeltaMs: 50 });
+  });
+
+  it.each([true, false])("reports sidecar readiness failure and actual rollback status (%s)", async stopped => {
+    fake.sidecar.mockReturnValue(false);
+    fake.stop.mockReturnValue(stopped);
+    const result = await launchMuse();
+    expect(result).toMatchObject({ kind: "h2a.run.failure", version: 1, launchId: "muse-fixture",
+      state: stopped ? "stopped" : "unknown", code: "launch-sidecar-unready", stopped, retrySafe: false,
+      prompt: { delivered: false } });
+    expect(fake.start).toHaveBeenCalledTimes(1);
+    expect(fake.sidecar).toHaveBeenCalledTimes(1);
+    expect(fake.stop).toHaveBeenCalledTimes(1);
+    expect(fake.delivery).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("starts headless without waiting for the sidecar when central is unavailable", async () => {
+    expect((await launchMuse(true)).state).toBe("started");
+    expect(fake.central).toHaveBeenCalledTimes(1);
+    expect(fake.headless).toHaveBeenCalledTimes(1);
+    expect(fake.sidecar).not.toHaveBeenCalled();
+    expect(fake.stop).not.toHaveBeenCalled();
+  });
+});
+
 async function launch(host: string, headless = false, model = "claude-opus-5-5-high") {
   vi.stubEnv("H2A_SESSION_HOST",host);
   await main([process.execPath,"h2a","run","agy",ws,"--name","agy-review","--model",model,
