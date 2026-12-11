@@ -85,6 +85,14 @@ vi.mock("./attach.js", async (importOriginal) => {
   return { ...actual, stopRemoteSession, listRemoteSessions };
 });
 
+vi.mock("./native-terminal/op.js", () => ({
+  runNativeTerminalOp: async (args: string[], emit: (payload: unknown) => void) => {
+    emit(args[2] === "ensure-host" ? { launchFence: true, socketPath: "/fake/native-786.sock" } : { admitted: true });
+    return 0;
+  },
+  closeAllNativeTerminalOpClients: () => {},
+}));
+
 // registry-internal probeTmuxSession shells out to `tmux has-session`; stub
 // exactly that call so the probe is DETERMINISTIC (no session) on machines
 // with or without tmux, while unexpected native operations are blocked and counted.
@@ -351,11 +359,14 @@ describe("F1 — the resume kill derives from the RESOLVED host, never the pre-r
   it("RESUME_REPLACE_KILLS_ONLY_THE_RESOLVED_NATIVE_SESSION_NEVER_A_TMUX_TWIN", async () => {
     const slug = `f1-twin-${process.pid}`;
     const identity = { id: `h2a-${slug}`, generation: "gen-786", incarnation: "inc-786" };
-    writeRegistry([nativeRow(slug, { nativeIdentity: identity })]);
+    writeRegistry([nativeRow(slug, {
+      nativeIdentity: identity,
+      nativeConversation: { convId: CONV_ID, incarnation: identity.incarnation, applicationIncarnation: "app-786" },
+    })]);
     nativeSessionLiveness.mockReturnValue(true);
     nativeSessionState.mockReturnValue({
       state: "found",
-      session: { ...identity, status: "running", pid: 4242, socketPath: "/fake/native-786.sock" },
+      session: { ...identity, status: "running", pid: 4242, socketPath: "/fake/native-786.sock", applicationFacet: "shell" },
     });
     // …while a homonymous LIVE TMUX TWIN (legacy prefix, same slug) sits in
     // the pre-resolution tmux view. The F1 defect killed THAT twin.
