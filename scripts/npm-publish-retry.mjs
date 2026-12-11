@@ -1,14 +1,5 @@
 #!/usr/bin/env node
-// npm shim for the release publish job (#821).
-//  - `npm publish` is retried with bounded backoff (max 3 tries) when sigstore /
-//    the transparency log answers a transient error (TLOG_CREATE_ENTRY_ERROR,
-//    5xx); every other failure passes straight through with npm's exit status.
-//  - `npm view <spec> version` is the workflow's "already published?" probe. Only
-//    a genuine E404 means absent; any other failure (network, 5xx, auth) is
-//    INDETERMINATE: it is reported, recorded in a marker file, and every later
-//    `npm publish` refuses to run, so an unreadable registry never leads to a
-//    republish attempt.
-// Usage: node npm-publish-retry.mjs <real-npm> <npm args...>
+// #821: retry explicit Sigstore failures and block publish after an inconclusive version probe.
 import { spawnSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,19 +7,18 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const BACKOFF_SECONDS = [15, 30] // 2 retries = 3 tries at most
-const TRANSIENT_RE = /TLOG_CREATE_ENTRY_ERROR|error creating tlog entry|transparency log|sigstore.*\b5\d\d\b/i
+const TRANSIENT_RE = /^(?:npm (?:error|ERR!)[ \t]+(?:code[ \t]+)?)?TLOG_CREATE_ENTRY_ERROR\b|^(?:npm (?:error|ERR!)[ \t]+.*)?sigstore\b[^\r\n]*\b(?:HTTP(?:\/\d(?:\.\d)?)?[ \t]+|(?:status(?: code)?|error)[ \t]*[:=]?[ \t]*)5\d{2}\b/im
 
 export const isTransientSigstoreError = (output) => TRANSIENT_RE.test(String(output ?? ''))
 
-/** `{status, output}` of `npm view <spec> version` -> 'present' | 'absent' | 'indeterminate'. */
 export function classifyViewResult({ status, output }) {
   if (status === 0) return 'present'
-  return /\bE404\b|code E404|404 Not Found/i.test(String(output ?? '')) ? 'absent' : 'indeterminate'
+  const codes = [...String(output ?? '').matchAll(/^npm (?:error|ERR!)[ \t]+code[ \t]+(\S+)[ \t]*\r?$/gm)]
+  return codes.length > 0 && codes.every(([, code]) => code === 'E404') ? 'absent' : 'indeterminate'
 }
 
 export const isVersionProbe = (args) => args[0] === 'view' && args[2] === 'version'
 
-/** `attempt()` -> { status, output }. Returns the final exit status. */
 export async function runWithRetry(attempt, { delays = BACKOFF_SECONDS, sleep = (s) => new Promise((r) => setTimeout(r, s * 1000)), log = console.error } = {}) {
   for (let index = 0; ; index += 1) {
     const { status, output } = attempt()
