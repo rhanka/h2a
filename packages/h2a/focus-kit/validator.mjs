@@ -114,16 +114,19 @@ function parseProse(markdown) {
 }
 function inlineParts(text2) {
   const parts = [];
-  const marks = /\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
+  const marks = /!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+)\)|\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
   let offset = 0;
   for (const match of text2.matchAll(marks)) {
     const start = match.index;
     if (start > offset) parts.push({ kind: "text", text: text2.slice(offset, start) });
-    if (match[4] !== void 0) {
-      const href = match[5];
-      parts.push(/^(?:https?:\/\/|#)/i.test(href) ? { kind: "link", text: match[4], href } : { kind: "text", text: match[4] });
-    } else if (match[3] !== void 0) parts.push({ kind: "code", text: match[3] });
-    else parts.push({ kind: "strong", text: match[1] ?? match[2] });
+    if (match[2] !== void 0) {
+      const alt = match[1];
+      parts.push(alt.trim() ? { kind: "image", text: alt, href: match[2] } : { kind: "text", text: alt });
+    } else if (match[6] !== void 0) {
+      const href = match[7];
+      parts.push(/^(?:https?:\/\/|#)/i.test(href) ? { kind: "link", text: match[6], href } : { kind: "text", text: match[6] });
+    } else if (match[5] !== void 0) parts.push({ kind: "code", text: match[5] });
+    else parts.push({ kind: "strong", text: match[3] ?? match[4] });
     offset = start + match[0].length;
   }
   if (offset < text2.length) parts.push({ kind: "text", text: text2.slice(offset) });

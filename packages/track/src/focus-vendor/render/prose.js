@@ -71,25 +71,31 @@ export function parseProse(markdown) {
     return blocks;
 }
 export const escapeProse = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-/** Only the visible label counts. The portable page allows web links and local anchors. */
+/** Only the visible label counts. The portable page allows web links and local anchors.
+ * Images render only from inline `data:image/...;base64` URIs (built by the host from local
+ * files); any other source stays visible alt text and is never fetched. */
 export function inlineParts(text) {
     const parts = [];
-    const marks = /\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
+    const marks = /!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+)\)|\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
     let offset = 0;
     for (const match of text.matchAll(marks)) {
         const start = match.index;
         if (start > offset)
             parts.push({ kind: "text", text: text.slice(offset, start) });
-        if (match[4] !== undefined) {
-            const href = match[5];
-            parts.push(/^(?:https?:\/\/|#)/i.test(href)
-                ? { kind: "link", text: match[4], href }
-                : { kind: "text", text: match[4] });
+        if (match[2] !== undefined) {
+            const alt = match[1];
+            parts.push(alt.trim() ? { kind: "image", text: alt, href: match[2] } : { kind: "text", text: alt });
         }
-        else if (match[3] !== undefined)
-            parts.push({ kind: "code", text: match[3] });
+        else if (match[6] !== undefined) {
+            const href = match[7];
+            parts.push(/^(?:https?:\/\/|#)/i.test(href)
+                ? { kind: "link", text: match[6], href }
+                : { kind: "text", text: match[6] });
+        }
+        else if (match[5] !== undefined)
+            parts.push({ kind: "code", text: match[5] });
         else
-            parts.push({ kind: "strong", text: (match[1] ?? match[2]) });
+            parts.push({ kind: "strong", text: (match[3] ?? match[4]) });
         offset = start + match[0].length;
     }
     if (offset < text.length)
@@ -105,6 +111,7 @@ export function renderInlineProse(text) {
             case "strong": return `<strong>${label}</strong>`;
             case "code": return `<code>${label}</code>`;
             case "link": return `<a href="${escapeProse(part.href)}">${label}</a>`;
+            case "image": return `<img src="${escapeProse(part.href)}" alt="${label}">`;
         }
     }).join("");
 }
