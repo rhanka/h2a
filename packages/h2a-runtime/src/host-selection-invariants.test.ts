@@ -423,17 +423,17 @@ describe("B1 — resume never leaves an empty pty", () => {
     expect(killNativeSessionTree).not.toHaveBeenCalled();
   });
 
-  it("B1_REPLACE_RELAUNCHES_THE_AGENT_IN_A_SHELL_ONLY_SESSION", async () => {
+  it("B1_REPLACE_IS_DISABLED_AND_LEAVES_THE_SHELL_ONLY_SESSION_UNTOUCHED", async () => {
     const slug = `b1-replace-${process.pid}`;
     writeRegistry([nativeRow(slug)]);
     hostWith(shellOnly(slug));
 
     const code = await main(["node", "h2a", "resume", slug, "--replace"]);
 
-    expect(code).toBe(0);
-    expect(killNativeSessionTree).toHaveBeenCalledWith(`h2a-${slug}`);
-    expect(startNativeSession).toHaveBeenCalledTimes(1);
-    expect(stderrLines.join("")).toContain(`[h2a] resumed local session ${slug}`);
+    expect(code).toBe(1);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(stderrLines.join("")).toContain("Resume replacement is disabled for safety.");
   });
 
   it("B1_RESUME_ADOPTS_A_NATIVE_SESSION_WHOSE_AGENT_IS_RUNNING", async () => {
@@ -468,9 +468,11 @@ describe("RC1 — remote-control argv on resume", () => {
   // remote-control bridge (null bridge). Resume now restores the bridge
   // by default, carrying the flag into the argv exactly as the original
   // launch did; the name defaults to the session name.
+  // #784: replacement is disabled, so the argv is exercised on a DEAD
+  // recorded host (ordinary resume), never through --replace.
   const withShellHost = (slug: string, over: Row = {}): void => {
     writeRegistry([nativeRow(slug, over)]);
-    hostWith(shellOnly(slug));
+    nativeSessionLiveness.mockReturnValue(false);
   };
   const spawnedArgs = (): readonly string[] =>
     startNativeSession.mock.calls[0]?.[3] ?? [];
@@ -489,7 +491,7 @@ describe("RC1 — remote-control argv on resume", () => {
     const slug = `rc1-ops-${process.pid}`;
     withShellHost(slug);
 
-    const code = await main(["node", "h2a", "resume", slug, "--replace", "--remote-control", "ops"]);
+    const code = await main(["node", "h2a", "resume", slug, "--remote-control", "ops"]);
 
     expect(code).toBe(0);
     expect(spawnedArgs()).toEqual(["--resume", CONV_ID, "--remote-control", "ops"]);
@@ -499,7 +501,7 @@ describe("RC1 — remote-control argv on resume", () => {
     const slug = `rc1-off-${process.pid}`;
     withShellHost(slug);
 
-    const code = await main(["node", "h2a", "resume", slug, "--replace", "--no-remote-control"]);
+    const code = await main(["node", "h2a", "resume", slug, "--no-remote-control"]);
 
     expect(code).toBe(0);
     expect(spawnedArgs()).toEqual(["--resume", CONV_ID]);
@@ -511,7 +513,7 @@ describe("RC1 — remote-control argv on resume", () => {
       const slug = `rc1-bad-${process.pid}`;
       withShellHost(slug);
 
-      const code = await main(["node", "h2a", "resume", slug, "--replace", `--remote-control=${name}`]);
+      const code = await main(["node", "h2a", "resume", slug, `--remote-control=${name}`]);
 
       expect(code).toBe(1);
       expect(startNativeSession).not.toHaveBeenCalled();
@@ -524,7 +526,7 @@ describe("RC1 — remote-control argv on resume", () => {
     const slug = `rc1-codex-${process.pid}`;
     withShellHost(slug, { tool: "codex" });
 
-    const code = await main(["node", "h2a", "resume", slug, "--replace", "--remote-control", "ops"]);
+    const code = await main(["node", "h2a", "resume", slug, "--remote-control", "ops"]);
 
     expect(code).toBe(2);
     expect(startNativeSession).not.toHaveBeenCalled();
@@ -566,5 +568,110 @@ describe("registry write boundary", () => {
     const rows = loadEntries().filter((e) => e.id === slug);
     expect(rows).toEqual([]);
     expect(stderrLines.join("")).toContain("registry enrolment refused");
+  });
+});
+
+describe("#784 — resume --replace is disabled (fail-closed)", () => {
+  const noAct = (): void => {
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(attachNativeSession).not.toHaveBeenCalled();
+    expect(attachLocalSession).not.toHaveBeenCalled();
+    expect(nativeSessionState).not.toHaveBeenCalled();
+    expect(nativeSessionLiveness).not.toHaveBeenCalled();
+    expect(listNativeSessions).not.toHaveBeenCalled();
+  };
+
+  it("REPRO_784_REQUESTED_NAME_DIFFERS_FROM_WORKSPACE_NAME_UNRELATED_LIVE_SESSION_SURVIVES", async () => {
+    const victim = `victim-${process.pid}`;
+    writeRegistry([nativeRow(victim)]);
+    hostWith(shellOnly(victim, { applicationFacet: "cli", applicationIncarnation: "app-1" }));
+    nativeSessionState.mockClear();
+    nativeSessionLiveness.mockClear();
+
+    const code = await main([
+      "node", "h2a", "resume", `wanted-${process.pid}`, "--claude", CONV_ID, "--replace", "--remote-control", "wanted-name",
+    ]);
+
+    expect(code).toBe(1);
+    noAct();
+    expect(stderrLines.join("")).toContain("Resume replacement is disabled for safety. Stop the intended session explicitly, then resume.");
+  });
+
+  it("REPLACE_REFUSES_EVEN_WITH_AN_APPARENTLY_VALID_ATTESTED_ASSOCIATION", async () => {
+    const slug = `attested-${process.pid}`;
+    writeRegistry([nativeRow(slug, { launchConfigCapturedAt: iso, remoteControlName: slug })]);
+    hostWith(shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }));
+    nativeSessionState.mockClear();
+    nativeSessionLiveness.mockClear();
+
+    const code = await main(["node", "h2a", "resume", slug, "--replace"]);
+
+    expect(code).toBe(1);
+    noAct();
+  });
+
+  it.each(["native", "tmux", "sidecar"] as const)(
+    "REPLACE_REFUSES_ON_A_%s_COLLISION_ZERO_DESTRUCTIVE_CALL_ZERO_CREATION",
+    async (collision) => {
+      const slug = `coll-${collision}-${process.pid}`;
+      writeRegistry([collision === "tmux" ? tmuxRow(slug) : nativeRow(slug)]);
+      if (collision === "native") nativeSessionLiveness.mockReturnValue(true);
+      if (collision === "tmux") {
+        const live = { name: `h2a-${slug}`, slug, profile: "claude", path: "/home/hostsel-test/src/proj", attached: false };
+        findLocalSession.mockReturnValue(live);
+        resolveLocalSession.mockReturnValue({ kind: "found", session: live });
+      }
+      if (collision === "sidecar") listNativeSessions.mockReturnValue([{ id: `h2a-${slug}-sidecar` }]);
+      nativeSessionState.mockClear();
+      nativeSessionLiveness.mockClear();
+      listNativeSessions.mockClear();
+
+      const code = await main(["node", "h2a", "resume", slug, "--replace"]);
+
+      expect(code).toBe(1);
+      noAct();
+      expect(unexpectedNativeSpawns).not.toHaveBeenCalled();
+    },
+  );
+
+  it("EXPLICIT_REMOTE_CONTROL_NAME_IS_HONOURED_NEVER_THE_WORKSPACE_DERIVED_NAME", async () => {
+    const slug = `honour-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+
+    const code = await main(["node", "h2a", "resume", slug, "--remote-control", "chosen.name:1"]);
+
+    expect(code).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[3]).toEqual(["--resume", CONV_ID, "--remote-control", "chosen.name:1"]);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+  });
+
+  it.each(["", " ops ", "-x", "ops space", "x".repeat(129)])(
+    "INVALID_OR_AMBIGUOUS_REMOTE_CONTROL_NAME (%j) IS_REJECTED_BEFORE_ANY_ACT",
+    async (name) => {
+      const slug = `badname-${process.pid}`;
+      writeRegistry([nativeRow(slug)]);
+
+      const code = await main(["node", "h2a", "resume", slug, `--remote-control=${name}`]);
+
+      expect(code).toBe(1);
+      noAct();
+      expect(stderrLines.join("")).toContain("unusable --remote-control name");
+    },
+  );
+
+  it("ORDINARY_RESUME_KEEPS_ITS_LAUNCH_PATH_AND_DEFAULT_NAME", async () => {
+    const slug = `ordinary-${process.pid}`;
+    writeRegistry([nativeRow(slug)]);
+
+    const code = await main(["node", "h2a", "resume", slug]);
+
+    expect(code).toBe(0);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(startNativeSession.mock.calls[0]?.[3]).toEqual(["--resume", CONV_ID, "--remote-control", slug]);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(killLocalSession).not.toHaveBeenCalled();
   });
 });

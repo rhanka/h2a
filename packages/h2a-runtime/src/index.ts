@@ -2521,6 +2521,9 @@ export function bareChoiceFromOptions(opts: {
 /** Explicit `--remote-control [name]` / `--no-remote-control` choice, mirroring `bareChoiceFromOptions` (commander's --no-X negation sets remoteControl=false): value = that name; absent or bare flag = the session name; off = the flag is never emitted. */
 export type RemoteControlChoice = { on: true; name?: string } | { on: false };
 
+export const RESUME_REPLACE_DISABLED_MESSAGE =
+  "Resume replacement is disabled for safety. Stop the intended session explicitly, then resume.";
+
 export function remoteControlChoiceFromOptions(opts: {
   remoteControl?: string | boolean;
   noRemoteControl?: boolean;
@@ -6160,7 +6163,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option(
       "--replace",
-      "replace an existing idle local tmux session without interactive confirmation",
+      "DISABLED (#784): always fails before any act; stop the intended session explicitly, then resume",
     )
     .option(
       "--llm-gateway",
@@ -6205,6 +6208,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noRemoteControl?: boolean;
         },
       ) => {
+        // #784: destructive replacement is disabled (fail-closed, RULING
+        // resume-replace R1). Refuse BEFORE any registry read, probe, kill
+        // or session creation; no name/PID/incarnation heuristic can lift it.
+        if (opts.replace) {
+          process.stderr.write(`[h2a] ${RESUME_REPLACE_DISABLED_MESSAGE}\n`);
+          process.exitCode = 1;
+          return;
+        }
+        // An explicit name is honoured verbatim or rejected, never trimmed,
+        // blanked or replaced by a workspace-derived name.
+        if (
+          typeof opts.remoteControl === "string" &&
+          !isRemoteControlName(opts.remoteControl)
+        ) {
+          process.stderr.write(
+            `[h2a] unusable --remote-control name "${opts.remoteControl}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-').\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         // NOTE: tmux availability is checked AFTER host resolution below — a
         // `--tmux` flag must not block acting on an existing session whose
         // recorded host does not need tmux at all.
