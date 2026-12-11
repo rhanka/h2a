@@ -156,6 +156,7 @@ import {
   listLocalSessionsWithDiagnostics,
   localSessionIdle,
   localSessionPanePid,
+  localSessionPresent,
   localSessionName,
   ownedTmuxSessionsLeftToStop,
   paneProcessObservation,
@@ -193,6 +194,7 @@ import {
   tmuxAvailable,
   uninstallH2aStatusSurface,
   type LocalSession,
+  type StructuredReadinessFailure,
 } from "./tmux.js";
 import {
   deliverInitialPrompt,
@@ -208,6 +210,7 @@ import {
   driveNativeInstruction,
   killNativeSessionIfIncarnation,
   killNativeSessionTree,
+  nativeSidecarName,
   nativeHostAvailable,
   nativePromptDeliveryDeps,
   nativeSessionLiveness,
@@ -7817,35 +7820,63 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               },
             ));
           }
-          if (structuredLaunch && sessionHost !== "native" && !agentPane) {
+          const rollbackBookkeepingFailure = (
+            code: "launch-pid-unverified" | "launch-sidecar-unready" | "launch-agent-exited" | "launch-receipt-failed",
+            detail: string, step?: string,
+          ): void => {
             cleanupHeadlessPromptFile(promptFile);
-            // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-            // `name` is the session THIS command just created above, on the
-            // host it chose. Re-resolving could return missing/unknown and
-            // refuse — leaking the partial session it exists to remove.
-            killLocalSession(name);
-            process.stderr.write(
-              `[h2a] could not capture the exact agent pane for ${slug}; the partial session was stopped\n`,
-            );
+            const nativeStopped = (id: string, socketPath?: string): boolean => {
+              const probe = nativeSessionState(id, socketPath);
+              return probe.state === "absent" || (probe.state === "found" && probe.session.status === "exited");
+            };
+            let stopped = false;
+            try {
+              // Use the ownership captured by this launch, without re-resolving the name.
+              stopped = launchGuard ? stopOwnedLaunch(launchGuard) : sessionHost === "native"
+                ? killNativeSessionTree(name) : killLocalSession(name);
+              if (stopped) {
+                stopped = launchOwnership?.host === "native"
+                  ? launchOwnership.sessions.every(({ name, socketPath }) => nativeStopped(name, socketPath))
+                  : sessionHost === "native"
+                    ? nativeStopped(name) && nativeStopped(nativeSidecarName(name))
+                    : localSessionPresent(name) === false;
+              }
+            } catch (error) {
+              stopped = false;
+              detail += `; rollback failed: ${error instanceof Error ? error.message : String(error)}`;
+            }
+            const error = `${detail} for ${slug}; ${stopped ? "the partial session was stopped" : "could not confirm the partial session stopped"}`;
+            process.stderr.write(`[h2a] ${error}\n`);
+            if (opts.json) process.stdout.write(`${JSON.stringify({
+              kind: "h2a.run.failure", version: 1, launchId: slug, code, error,
+              state: stopped ? "stopped" : "unknown", stopped, retrySafe: false,
+              ...(step !== undefined ? { step } : {}),
+              prompt: { delivered: promptDelivery?.state === "working" },
+            })}\n`);
             process.exitCode = 1;
+          };
+          if (structuredLaunch && sessionHost !== "native" && !agentPane) {
+            rollbackBookkeepingFailure("launch-pid-unverified", "could not capture the exact agent pane", "pid-unverified");
             return;
           }
           if (structuredLaunch && !opts.headless && initialPrompt !== undefined) {
             if (sessionHost !== "native") {
               const ownedPid = localSessionPanePid(agentPane!);
               if (ownedPid === undefined) {
-                killLocalSession(name);
-                throw new Error("cannot attest the created tmux pane");
+                rollbackBookkeepingFailure("launch-pid-unverified", "could not attest the created tmux pane", "pid-unverified");
+                return;
               }
               launchOwnership = { host: "tmux", sessions: [{ name, pane: agentPane!, pid: ownedPid }] };
               launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slug), launchOwnership);
             }
           }
           let h2aSidecarStarted = false;
-          if (h2aSidecar && sessionHost === "native") {
-            h2aSidecarStarted = startNativeH2aSidecar(name, cwd, h2a.command, {
+          if (h2aSidecar) {
+            let readinessFailure: StructuredReadinessFailure | undefined;
+            const onReadinessFailure = (failure: StructuredReadinessFailure) => { readinessFailure = failure; };
+            const startNativeSidecar = () => startNativeH2aSidecar(name, cwd, h2a.command, {
               onCreateAttempt,
-              ...(structuredLaunch ? { verified: true } : {}),
+              ...(structuredLaunch ? { verified: true, onFailure: onReadinessFailure } : {}),
               ...(launchGuard && launchOwnership?.host === "native" ? { beforeCreate: (owned: NativeLaunchOwnership) => {
                 if (launchOwnership?.host === "native") {
                   launchOwnership.sessions.push(owned);
@@ -7853,59 +7884,32 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 }
               } } : {}),
             });
-            if (!h2aSidecarStarted && structuredLaunch) {
-              cleanupHeadlessPromptFile(promptFile);
-              // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-              // this kills the session THIS command just created on the host
-              // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) stopOwnedLaunch(launchGuard); else killNativeSessionTree(name);
-              process.stderr.write(
-                `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
-              );
-              process.exitCode = 1;
-              return;
-            }
-            if (h2aSidecarStarted) {
-              process.stderr.write(
-                `[h2a] h2a sidecar session started for ${slug} (${h2a.command})\n`,
-              );
-            }
-          } else if (h2aSidecar) {
             if (structuredLaunch) {
+              let thrown = "";
               try {
-                h2aSidecarStarted = Boolean(
-                  await startH2aWindowVerified(
-                    name,
-                    cwd,
-                    h2a.command,
-                    agentPane!,
-                  ),
-                );
+                h2aSidecarStarted = sessionHost === "native" ? startNativeSidecar()
+                  : Boolean(await startH2aWindowVerified(name, cwd, h2a.command, agentPane!,
+                      process.stderr, { onFailure: onReadinessFailure }));
               } catch (error) {
-                process.stderr.write(
-                  `[h2a] required h2a sidecar verification failed: ${(error as Error).message}\n`,
+                thrown = `: ${error instanceof Error ? error.message : String(error)}`;
+              }
+              if (!h2aSidecarStarted) {
+                const agentExited = readinessFailure?.step === "agent-exited";
+                const step = readinessFailure?.step ?? (thrown ? "sidecar-error" : "unknown");
+                rollbackBookkeepingFailure(
+                  agentExited ? "launch-agent-exited" : "launch-sidecar-unready",
+                  readinessFailure?.detail ?? `required h2a sidecar did not become ready${thrown}`,
+                  step,
                 );
-                h2aSidecarStarted = false;
+                return;
               }
             } else {
-              h2aSidecarStarted = startH2aWindow(name, cwd, h2a.command);
-            }
-            if (!h2aSidecarStarted && structuredLaunch) {
-              cleanupHeadlessPromptFile(promptFile);
-              // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-              // this kills the session THIS command just created on the host
-              // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) stopOwnedLaunch(launchGuard); else killLocalSession(name);
-              process.stderr.write(
-                `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
-              );
-              process.exitCode = 1;
-              return;
+              h2aSidecarStarted = sessionHost === "native" ? startNativeSidecar() : startH2aWindow(name, cwd, h2a.command);
             }
             if (h2aSidecarStarted) {
-              process.stderr.write(
-                `[h2a] h2a window started in ${slug} (${h2a.command})\n`,
-              );
+              process.stderr.write(sessionHost === "native"
+                ? `[h2a] h2a sidecar session started for ${slug} (${h2a.command})\n`
+                : `[h2a] h2a window started in ${slug} (${h2a.command})\n`);
             }
           }
           if (!opts.headless && initialPrompt !== undefined) {
@@ -8046,17 +8050,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (structuredLaunch && pid === undefined) {
             // The supervisor can publish and exit DURING the PID probe.
             if (reportHeadlessCompletion()) return;
-            cleanupHeadlessPromptFile(promptFile);
-            // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-            // `name`/`sessionHost` are the session and host THIS command
-            // just created; re-resolving could refuse and leak the partial.
-            if (launchGuard) stopOwnedLaunch(launchGuard);
-            else if (sessionHost === "native") killNativeSessionTree(name);
-            else killLocalSession(name);
-            process.stderr.write(
-              `[h2a] could not verify the agent pane pid for ${slug}; the partial session was stopped\n`,
-            );
-            process.exitCode = 1;
+            rollbackBookkeepingFailure("launch-pid-unverified",
+              "could not verify the agent pane pid", "pid-unverified");
+            return;
+          }
+          try {
+            launchGuard?.complete();
+          } catch (error) {
+            rollbackBookkeepingFailure("launch-receipt-failed",
+              `could not publish the started receipt: ${error instanceof Error ? error.message : String(error)}`);
             return;
           }
           // Auto-enroll in the live-session registry (feeds `h2a ls`/`restore`).
@@ -8091,7 +8093,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(resultJson !== undefined ? { resultJson } : {}),
             ...(promptDelivery !== undefined ? { promptDelivery } : {}),
           });
-          launchGuard?.complete();
           // The writer is now durable in the registry. End the short critical
           // section before a foreground attach can keep this command alive.
           resumeClaim?.release();
