@@ -1,5 +1,5 @@
 // Retained h2a adapter — owner decision 2026-10-03 (sessions h2a kept until convergence with sentropic workspace/session notions)
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sentropicDir, writePrivateMetadata } from "./config-file.js";
@@ -75,8 +75,6 @@ function ensureStoreHydrated(): void {
       if (!validEntry(entry)) continue;
       if (sessionsByToken.has(entry.gatewayToken)) continue;
       sessionsByToken.set(entry.gatewayToken, entry);
-      // Latest mint is the session's current bearer; older bearers stay
-      // valid with the profile they were minted with (B4).
       tokensBySession.set(entry.sessionId, entry.gatewayToken);
     }
   } catch (error) {
@@ -100,6 +98,18 @@ function persistStore(): void {
   }
 }
 
+export const GATEWAY_PROFILE_MINT_HEADER = "x-h2a-profile-mint-secret"; // B4: server-issued secret only the local launcher presents
+export function gatewayProfileMintSecret(): string {
+  const path = join(sentropicDir(), "llm-mesh-gateway-profile-mint.json");
+  try { const v = (JSON.parse(readFileSync(path, "utf8")) as { secret?: unknown }).secret; if (typeof v === "string" && v) return v; } catch { /* mint below */ }
+  const secret = randomBytes(32).toString("base64url");
+  writePrivateMetadata(path, { secret });
+  return secret;
+}
+export function gatewayProfileMintAuthorized(presented: string | undefined): boolean {
+  const actual = presented ? Buffer.from(presented) : Buffer.alloc(0), wanted = Buffer.from(gatewayProfileMintSecret());
+  return actual.length > 0 && actual.length === wanted.length && timingSafeEqual(actual, wanted);
+}
 export async function acquireSession(
   sessionId: string,
   options: AcquireSessionOptions = {},
@@ -111,10 +121,7 @@ export async function acquireSession(
   const profile = options.profile?.trim();
   if (existingToken) {
     const existing = sessionsByToken.get(existingToken);
-    // B4: the profile established server-side at first mint is immutable
-    // for the session. A re-acquisition claiming any other profile -
-    // including a first claim on a legacy profile-less session - is
-    // refused; it never mutates the bearer and never mints a new one.
+    // B4: first-mint profile is immutable; any different claim is refused, never minted over.
     if (existing && profile && profile !== existing.profile) {
       throw new Error(`session profile conflict: session already established with profile "${existing.profile ?? "none"}"`);
     }

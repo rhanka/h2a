@@ -13,6 +13,7 @@ import {
   writePrivateMetadata,
   type LlmMeshConfig,
 } from "./config-file.js";
+import { GATEWAY_PROFILE_MINT_HEADER, gatewayProfileMintSecret } from "./sessions.js";
 
 const ANTHROPIC_GATEWAY_ENV_KEYS = [
   "ANTHROPIC_BASE_URL",
@@ -141,7 +142,7 @@ async function mintGatewaySessionToken(
   try {
     const sessionResp = await fetch(`${baseUrl}/v1/session`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(profile ? { [GATEWAY_PROFILE_MINT_HEADER]: gatewayProfileMintSecret() } : {}) },
       body: JSON.stringify({
         sessionId: gatewayClientSessionId(clientSessionId),
         clientSessionId,
@@ -262,7 +263,7 @@ export async function startGateway(
   // Acquire a session token
   const sessionResp = await fetch(`${baseUrl}/v1/session`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...(opts.profile ? { [GATEWAY_PROFILE_MINT_HEADER]: gatewayProfileMintSecret() } : {}) },
     body: JSON.stringify({
       sessionId: gatewayClientSessionId(opts.clientSessionId),
       clientSessionId: opts.clientSessionId,
@@ -403,7 +404,7 @@ export async function acquireLlmMeshSessionEnv(
     }
     const sessionResp = await fetch(`${baseUrl}/v1/session`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(profile ? { [GATEWAY_PROFILE_MINT_HEADER]: gatewayProfileMintSecret() } : {}) },
       body: JSON.stringify({
         sessionId: gatewayClientSessionId(clientSessionId),
         clientSessionId,
