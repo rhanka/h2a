@@ -26,6 +26,8 @@ function report() {
   doc.sources.push({ ...source('ds', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu <b>gauche</b>' }, { ...source('sparx', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Rendu Sparx' });
   doc.citations.push({ id: 'cds', sourceId: 'ds', label: 'Gauche', locator: { kind: 'image', caption: 'Gauche' } },
     { id: 'csp', sourceId: 'sparx', label: 'Sparx', locator: { kind: 'image', caption: 'Sparx' } });
+  doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire gauche et droite.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
+  // Lazy images below the fold have no box until scrolled: keep the pair first.
   for (let i = 0; i < 13; i++) {
     const kinds = [['image/png', png(300 + i, 200)], ['image/jpeg', jpeg(300 + i, 200)]];
     kinds.forEach(([type, bytes], k) => {
@@ -34,7 +36,6 @@ function report() {
     });
     doc.evidenceGroups.push({ id: `multi${i}`, summary: 'Paire.', citationRefs: [`cm${i}0`, `cm${i}1`], sourceRefs: [`m${i}0`, `m${i}1`] });
   }
-  doc.evidenceGroups.push({ id: 'pair', summary: 'En bref : paire gauche et droite.', citationRefs: ['cds', 'csp', 'cds'], sourceRefs: ['ds', 'sparx'] });
   return doc;
 }
 
