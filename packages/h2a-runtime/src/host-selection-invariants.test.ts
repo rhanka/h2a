@@ -77,6 +77,32 @@ vi.mock("./gateway-host/daemon.js", async (importOriginal) => {
   return { ...actual, acquireLlmMeshSessionEnv, startGateway };
 });
 
+// R3 boundary counters (passthrough spies: behaviour is unchanged, calls are
+// counted as seen by the resume command in index.ts).
+const registryBoundary = vi.hoisted(() => ({
+  loadRegistry: vi.fn(),
+  resolveManagedHost: vi.fn(),
+  enrollFromRun: vi.fn(),
+  captureLaunchConfig: vi.fn(),
+}));
+vi.mock("./registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./registry.js")>();
+  registryBoundary.loadRegistry.mockImplementation(actual.loadRegistry);
+  registryBoundary.resolveManagedHost.mockImplementation(actual.resolveManagedHost);
+  registryBoundary.enrollFromRun.mockImplementation(actual.enrollFromRun);
+  return {
+    ...actual,
+    loadRegistry: registryBoundary.loadRegistry,
+    resolveManagedHost: registryBoundary.resolveManagedHost,
+    enrollFromRun: registryBoundary.enrollFromRun,
+  };
+});
+vi.mock("./launch-config-capture.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./launch-config-capture.js")>();
+  registryBoundary.captureLaunchConfig.mockImplementation(actual.captureLaunchConfig);
+  return { ...actual, captureLaunchConfig: registryBoundary.captureLaunchConfig };
+});
+
 // registry-internal probeTmuxSession shells out to `tmux has-session`; stub
 // exactly that call so the probe is DETERMINISTIC (no session) on machines
 // with or without tmux, while unexpected native operations are blocked and counted.
@@ -704,15 +730,44 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
 
   it("REPLACE_REFUSES_EVEN_WITH_AN_APPARENTLY_VALID_ATTESTED_ASSOCIATION", async () => {
     const slug = `attested-${process.pid}`;
-    writeRegistry([nativeRow(slug, { launchConfigCapturedAt: iso, remoteControlName: slug })]);
-    hostWith(shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }));
+    const workspace = process.cwd();
+    writeRegistry([
+      nativeRow(slug, { cwd: workspace, launchConfigCapturedAt: iso, remoteControlName: slug }),
+    ]);
+    const runtime = shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" });
+    hostWith(runtime);
     nativeSessionState.mockClear();
     nativeSessionLiveness.mockClear();
 
-    const code = await main(["node", "h2a", "resume", slug, "--replace"]);
+    // Explicit valid association, registry <-> runtime, BEFORE the call:
+    // incarnation (host session id == recorded host name, same generation /
+    // incarnation / application incarnation as the live runtime), conversation,
+    // name and workspace all agree with each other and with the command.
+    const row = loadEntries().find((e) => e.id === slug);
+    const live = runtime.session as Record<string, unknown>;
+    expect(row?.kind).toBe("local-native");
+    expect(row?.tmuxSession).toBe(live["id"]);
+    expect(live["id"]).toBe(`h2a-${slug}`);
+    expect(live["status"]).toBe("running");
+    expect(live["generation"]).toBe("gen-1");
+    expect(live["incarnation"]).toBe("inc-1");
+    expect(live["applicationIncarnation"]).toBe("app-1");
+    expect(live["applicationFacet"]).toBe("cli");
+    expect(row?.convId).toBe(CONV_ID);
+    expect(row?.label).toBe(slug);
+    expect(row?.remoteControlName).toBe(slug);
+    expect(row?.cwd).toBe(workspace);
+    expect(row?.launchConfigCapturedAt).toBe(iso);
+    // The runtime reports itself under the very name the command targets.
+    expect(nativeSessionState(`h2a-${slug}`)).toEqual(runtime);
+    nativeSessionState.mockClear();
+
+    const code = await main(["node", "h2a", "resume", slug, "--claude", CONV_ID, "--replace"]);
 
     expect(code).toBe(1);
     noAct();
+    expect(stderrLines.join("")).toContain("Resume replacement is disabled for safety.");
+    expect(loadEntries().find((e) => e.id === slug)).toEqual(row);
   });
 
   it.each(["native", "tmux", "sidecar"] as const)(
@@ -767,9 +822,29 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
   it("ORDINARY_RESUME_KEEPS_ITS_LAUNCH_PATH_AND_DEFAULT_NAME", async () => {
     const slug = `ordinary-${process.pid}`;
     writeRegistry([nativeRow(slug)]);
+    for (const spy of Object.values(registryBoundary)) spy.mockClear();
 
     const code = await main(["node", "h2a", "resume", slug]);
 
+    // Counters are read BEFORE any assertion helper touches the registry.
+    const boundary = {
+      registryRead: registryBoundary.loadRegistry.mock.calls.length,
+      hostResolution: registryBoundary.resolveManagedHost.mock.calls.length,
+      registryEnrol: registryBoundary.enrollFromRun.mock.calls.length,
+      admission: startNativeSession.mock.calls.length,
+      attestation: registryBoundary.captureLaunchConfig.mock.calls.length,
+    };
+    // Exact R3 boundary counts of the ordinary resume. The ordinary path is
+    // byte-identical to main (the PR only adds guards BEFORE it), so these
+    // are main's counts: one registry snapshot, one resolution, one enrol,
+    // one admission (the creation), one launch-config attestation.
+    expect(boundary).toEqual({
+      registryRead: 1,
+      hostResolution: 1,
+      registryEnrol: 1,
+      admission: 1,
+      attestation: 1,
+    });
     expect(code).toBe(0);
     expect(startNativeSession).toHaveBeenCalledTimes(1);
     expect(startNativeSession.mock.calls[0]?.[3]).toEqual(["--resume", CONV_ID, "--remote-control", slug]);
