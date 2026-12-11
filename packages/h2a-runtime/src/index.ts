@@ -2887,6 +2887,12 @@ export function registryEntryForResumeTarget(
     .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))[0];
 }
 
+// The host installs this reserved incarnation as part of creation. An adopted
+// or recreated session cannot satisfy the proof unless it has the reservation.
+function registryNativeIdentity({ name, generation, incarnation }: NativeLaunchOwnership) {
+  return { id: name, generation, incarnation };
+}
+
 /** Prove the live native incarnation belongs to the resumed conversation. */
 export function resumeReplaceRefusal(args: {
   entries: readonly RegistryEntry[];
@@ -6859,16 +6865,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
         // (enrollFromRun stamps it from its own pane).
         let resumedAgentPid: number | undefined;
-        let nativeIdentity: RegistryEntry["nativeIdentity"];
+        const recordedIdentity = registryEntry?.nativeIdentity;
+        let nativeIdentity = recordedIdentity &&
+          !resumeReplaceRefusal({ entries: registryRead.entries, live: recordedIdentity, resumed: entry })
+          ? recordedIdentity : undefined;
         const { name } =
           resumeHost === "native"
             ? ((nativeStart) => {
                 resumedAgentPid = nativeStart.agentPid;
-                nativeIdentity = nativeStart.nativeIdentity;
-                const observed = nativeStart.adoptedIdentity;
-                if (observed && !resumeReplaceRefusal({ entries: registryRead.entries, live: observed, resumed: entry })) {
-                  nativeIdentity = observed;
-                }
                 return nativeStart;
               })(startNativeSession(
                 profile,
@@ -6878,7 +6882,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeSlug,
                 {
                   sessionClass,
-                  ...(liveActTarget ? { refuseExisting: true } : {}),
+                  ...(liveActTarget && opts.replace ? { refuseExisting: true } : {}),
+                  beforeCreate: (owned) => { nativeIdentity = registryNativeIdentity(owned); },
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
               ))
@@ -7808,7 +7813,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           } else if (sessionHost === "native") {
             // One in-process async operation, with a fresh admission inventory;
             // returns pid/identity so the re-probes below are skipped.
-            ({ name, slug, pid: launchedPid, workerPid: launchedWorkerPid, nativeIdentity } = await startNativeSessionSingleShot(
+            ({ name, slug, pid: launchedPid, workerPid: launchedWorkerPid } = await startNativeSessionSingleShot(
               profile,
               command,
               cwd,
@@ -7821,10 +7826,13 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   ? { terminateOnAgentExit: true }
                   : {}),
                 ...(structuredLaunch ? { refuseExisting: true } : {}),
-                ...(structuredLaunch && initialPrompt !== undefined ? { beforeCreate: (owned: NativeLaunchOwnership) => {
-                  launchOwnership = { host: "native", sessions: [owned] };
-                  launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slugify(label ?? cwd)), launchOwnership);
-                } } : {}),
+                beforeCreate: (owned) => {
+                  nativeIdentity = registryNativeIdentity(owned);
+                  if (structuredLaunch && initialPrompt !== undefined) {
+                    launchOwnership = { host: "native", sessions: [owned] };
+                    launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slugify(label ?? cwd)), launchOwnership);
+                  }
+                },
                 sessionClass,
                 ...(launchBudgetMs !== undefined ? { launchBudgetMs } : {}),
               },
@@ -10231,7 +10239,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: relaunched.name,
                   hostKind: "local-native",
-                  ...(relaunched.nativeIdentity ? { nativeIdentity: relaunched.nativeIdentity } : {}),
                   ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",

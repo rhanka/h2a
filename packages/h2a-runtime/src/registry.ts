@@ -51,7 +51,7 @@ import {
   type LocalSession,
 } from "./tmux.js";
 import type { SessionClass } from "./session-class.js";
-import { nativeSessionLiveness, type NativeSessionIdentity } from "./native-host.js";
+import { nativeSessionLiveness, type NativeSessionState } from "./native-host.js";
 import {
   isWellFormedBootId,
   readBootId,
@@ -109,6 +109,8 @@ export type ThrottleInfo = {
   /** The signature tag that classified the last throttle (e.g. claude:rate-limited). */
   lastSignature?: string;
 };
+
+type NativeSessionIdentity = Pick<NativeSessionState, "id" | "generation" | "incarnation">;
 
 export type RegistryEntry = {
   /** Stable key: claude session uuid / codex rollout id / remoteId / tmux slug. */
