@@ -430,6 +430,34 @@ exec "$@"
       expect(existsSync(join(lane, ".h2a", "runs", "nokey"))).toBe(false);
     });
 
+    it("reports an absent workstation .env as missing, not as unreadable", async () => {
+      vi.stubEnv("MISTRAL_API_KEY", "");
+      fakeVibe("console.log('must not run');");
+      const absent = await launchVibeHeadless({ ...fixture(lane, "absent-env"), envFile: join(root, "absent.env") }, authorize);
+      expect(absent).toMatchObject({ state: "not-started", code: "vibe-headless-refused" });
+      expect(absent.error).toBe("MISTRAL_API_KEY is missing: the configured workstation .env does not exist");
+      // The path exists here, it just cannot be read: a different failure.
+      const unreadable = await launchVibeHeadless({ ...fixture(lane, "directory-env"), envFile: root }, authorize);
+      expect(unreadable).toMatchObject({ state: "not-started" });
+      expect(unreadable.error).toBe("MISTRAL_API_KEY is unreadable from the configured workstation .env");
+      expect(existsSync(join(lane, ".h2a", "runs", "absent-env"))).toBe(false);
+    });
+
+    it("refuses an unterminated quoted assignment without echoing the value", async () => {
+      const envFile = join(root, "unterminated.env");
+      writeFileSync(envFile, `OTHER=${secret}\nMISTRAL_API_KEY="${secret}\n`, { mode: 0o600 });
+      // dotenv reads this as a value, opening quote included: only our stricter
+      // syntax check stands between a broken .env and a plausible-looking key.
+      expect(() => resolveVibeApiKey({ MISTRAL_API_KEY: "" }, {}, envFile)).toThrow("MISTRAL_API_KEY is malformed");
+      vi.stubEnv("MISTRAL_API_KEY", "");
+      fakeVibe("console.log('must not run');");
+      const refused = await launchVibeHeadless({ ...fixture(lane, "unterminated"), envFile }, authorize);
+      expect(refused).toMatchObject({ state: "not-started", code: "vibe-headless-refused" });
+      expect(refused.error).toBe("MISTRAL_API_KEY is malformed");
+      expect(JSON.stringify(refused)).not.toContain(secret);
+      expect(existsSync(join(lane, ".h2a", "runs", "unterminated"))).toBe(false);
+    });
+
     it("reads the configured .env pointer with dotenv semantics, extracting only the key", async () => {
       const envFile = join(root, "pointer.env");
       writeFileSync(envFile, [
@@ -516,6 +544,36 @@ exec "$@"
       expect(readFileSync(seen, "utf8")).toBe("absent");
       expect(readFileSync(launch.logs.path, "utf8")).not.toContain(secret);
       expect(existsSync(join(lane, ".h2a", "runs", "gated-key", "api-key"))).toBe(false);
+    });
+
+    it("materializes an environment key into the private handoff file before the gate runs", async () => {
+      const seen = join(root, "gate-env-state");
+      const gate = join(root, "gate-env-check.sh");
+      writeFileSync(gate,
+        `#!/bin/sh\nif [ -n "$MISTRAL_API_KEY" ]; then printf present > '${seen}'; else printf absent > '${seen}'; fi\nexec "$@"\n`,
+        { mode: 0o700 });
+      fakeVibe(`process.stdout.write(JSON.stringify({ has: process.env.MISTRAL_API_KEY === '${secret}' }));`, true);
+      const directory = join(lane, ".h2a", "runs", "env-key");
+      const active = join(lane, ".tmp", "vibe-active");
+      const temp = join(lane, ".tmp");
+      mkdirSync(directory, { recursive: true });
+      mkdirSync(active, { recursive: true });
+      const claim = JSON.stringify({ lane, main: checkout, holder: process.pid,
+        token: "1".repeat(32), delegation: { depth: 1 } });
+      writeFileSync(join(active, "claim"), claim);
+      // A supervisor launched directly inherits the key and finds no private
+      // file: the gate shim can only see it if the supervisor writes it first.
+      execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+        directory, "1000", "5000", claim], {
+        cwd: lane, stdio: "pipe",
+        env: { ...process.env, MISTRAL_API_KEY: secret, TMPDIR: temp, TMP: temp, TEMP: temp,
+          VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]", VIBE_GATE: gate },
+      });
+      expect(await receipt(join(directory, "result.json"))).toMatchObject({ state: "done", exitCode: 0 });
+      expect(JSON.parse(readFileSync(join(directory, "output.log"), "utf8"))).toEqual({ has: true });
+      expect(readFileSync(seen, "utf8")).toBe("absent");
+      expect(readFileSync(join(directory, "result.json"), "utf8")).not.toContain(secret);
+      expect(existsSync(join(directory, "api-key"))).toBe(false);
     });
 
     it.each(["missing", "unreadable", "malformed"])("reports a %s supervisor handoff in the receipt", async status => {
