@@ -40,6 +40,7 @@ const nativeHostAvailable = vi.hoisted(() => vi.fn());
 const startNativeSession = vi.hoisted(() => vi.fn());
 const attachNativeSession = vi.hoisted(() => vi.fn());
 const killNativeSessionTree = vi.hoisted(() => vi.fn());
+const killNativeSessionIfIncarnation = vi.hoisted(() => vi.fn());
 const listNativeSessions = vi.hoisted(() => vi.fn());
 
 const stopRemoteSession = vi.hoisted(() => vi.fn());
@@ -74,6 +75,7 @@ vi.mock("./native-host.js", async (importOriginal) => {
     startNativeSession,
     attachNativeSession,
     killNativeSessionTree,
+    killNativeSessionIfIncarnation,
     listNativeSessions,
   };
 });
@@ -191,6 +193,7 @@ beforeEach(() => {
     }));
   attachNativeSession.mockReset().mockReturnValue(0);
   killNativeSessionTree.mockReset().mockReturnValue(true);
+  killNativeSessionIfIncarnation.mockReset().mockReturnValue(true);
   listNativeSessions.mockReset().mockReturnValue([]);
 
   stopRemoteSession.mockReset().mockResolvedValue({ accepted: true });
@@ -347,9 +350,13 @@ describe("F1 — the resume kill derives from the RESOLVED host, never the pre-r
 
   it("RESUME_REPLACE_KILLS_ONLY_THE_RESOLVED_NATIVE_SESSION_NEVER_A_TMUX_TWIN", async () => {
     const slug = `f1-twin-${process.pid}`;
-    // The identity is RECORDED native (live)…
-    writeRegistry([nativeRow(slug)]);
+    const identity = { id: `h2a-${slug}`, generation: "gen-786", incarnation: "inc-786" };
+    writeRegistry([nativeRow(slug, { nativeIdentity: identity })]);
     nativeSessionLiveness.mockReturnValue(true);
+    nativeSessionState.mockReturnValue({
+      state: "found",
+      session: { ...identity, status: "running", pid: 4242, socketPath: "/fake/native-786.sock" },
+    });
     // …while a homonymous LIVE TMUX TWIN (legacy prefix, same slug) sits in
     // the pre-resolution tmux view. The F1 defect killed THAT twin.
     resolveLocalSession.mockReturnValue({
@@ -368,8 +375,10 @@ describe("F1 — the resume kill derives from the RESOLVED host, never the pre-r
     // The kill goes to the RESOLVED host + exact name ONLY; the tmux twin
     // is untouched, and the resumed session starts on the resolved host.
     expect(process.exitCode ?? 0).toBe(0);
-    expect(killNativeSessionTree).toHaveBeenCalledTimes(1);
-    expect(killNativeSessionTree).toHaveBeenCalledWith(`h2a-${slug}`);
+    expect(killNativeSessionIfIncarnation).toHaveBeenCalledExactlyOnceWith(
+      identity.id, identity.generation, identity.incarnation, "/fake/native-786.sock",
+    );
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(killLocalSession).not.toHaveBeenCalled();
     expect(startNativeSession).toHaveBeenCalledTimes(1);
     expect(startLocalSession).not.toHaveBeenCalled();

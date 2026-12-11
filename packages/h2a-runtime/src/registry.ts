@@ -51,7 +51,7 @@ import {
   type LocalSession,
 } from "./tmux.js";
 import type { SessionClass } from "./session-class.js";
-import { nativeSessionLiveness } from "./native-host.js";
+import { nativeSessionLiveness, type NativeSessionIdentity } from "./native-host.js";
 import {
   isWellFormedBootId,
   readBootId,
@@ -123,6 +123,8 @@ export type RegistryEntry = {
   remoteId?: string;
   /** Full tmux session name (kind "local-tmux"), e.g. `h2a-surch`. */
   tmuxSession?: string;
+  /** Native host identity captured on launch, before the name can be reused. */
+  nativeIdentity?: NativeSessionIdentity;
   /** Local process id (kind "local"); liveness = process.kill(pid, 0). On a
    * kind "local-native" row this is the AGENT's pid — the pty host's pid says
    * nothing about whether anything is still writing the conversation (a host
@@ -380,6 +382,7 @@ export type EnrollInput = {
   convId?: string;
   remoteId?: string;
   tmuxSession?: string;
+  nativeIdentity?: NativeSessionIdentity;
   pid?: number;
   role?: RegistryRole;
   jobState?: JobState;
@@ -2275,6 +2278,10 @@ function applyEnroll(
   if (remoteId !== undefined) entry.remoteId = remoteId;
   const tmuxSession = input.tmuxSession ?? prev?.tmuxSession;
   if (tmuxSession !== undefined) entry.tmuxSession = tmuxSession;
+  // Only a launcher with host proof may attach an identity to an enrollment.
+  if (input.kind === "local-native" && input.nativeIdentity !== undefined) {
+    entry.nativeIdentity = input.nativeIdentity;
+  }
   const pid = input.pid ?? prev?.pid;
   if (pid !== undefined) {
     entry.pid = pid;
@@ -2898,6 +2905,7 @@ export function enrollFromRun(args: {
    * missing row is recoverable by discovery; a wrongly-hosted row is not.
    */
   hostKind: "local-tmux" | "local-native";
+  nativeIdentity?: NativeSessionIdentity;
   /** Pane pid observed by the structured launcher, if available. */
   pid?: number;
   cwd: string;
@@ -2939,6 +2947,7 @@ export function enrollFromRun(args: {
       label: args.slug,
       freshConversation: args.convId === undefined,
       tmuxSession: args.tmuxSession,
+      ...(args.nativeIdentity !== undefined ? { nativeIdentity: args.nativeIdentity } : {}),
       sessionClass: args.sessionClass,
       ...(args.pid !== undefined ? { pid: args.pid } : {}),
       ...(args.delegationOrigin !== undefined

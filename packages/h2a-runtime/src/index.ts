@@ -2887,125 +2887,55 @@ export function registryEntryForResumeTarget(
     .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))[0];
 }
 
-/**
- * #784 — proof that a LIVE act target IS the session being resumed, required
- * before resume may kill it (the `--replace` path and the confirmed idle
- * takeover share that kill). A shared NAME is not an identity: a slugless
- * `--claude <conv> --replace` once resolved to the workspace-derived name
- * and killed the different live session holding it. Returns a refusal
- * reason unless ONE active registry identity owns the exact live host+name
- * AND it is the resumed conversation (same convId, and same cwd/profile
- * where both sides record them). No row, several different identities, a
- * missing convId on either side, or a different conversation all refuse —
- * the caller replaces nothing. The name match is exact: a row is a
- * candidate only when its recorded host session name IS the live name, or
- * when it records none and its id is the live slug — a row whose
- * `tmuxSession` names another session never matches by id (#786). Row
- * identities are session ids: two distinct ids claiming the live name are
- * ambiguous even when they share convId, cwd and tool (#786).
- */
+/** Prove the live native incarnation belongs to the resumed conversation. */
 export function resumeReplaceRefusal(args: {
   entries: readonly RegistryEntry[];
-  live: { kind: "local-tmux" | "local-native"; name: string };
+  live: NonNullable<RegistryEntry["nativeIdentity"]>;
   resumed: {
     convId?: string | undefined;
     cwd?: string | undefined;
     tool?: string | undefined;
   };
 }): string | undefined {
-  const liveSlug = parseManagedSessionName(args.live.name)?.slug;
   const candidates = args.entries.filter(
     (e) =>
-      e.kind === args.live.kind &&
+      e.kind === "local-native" &&
       e.endedAt === undefined &&
-      (e.tmuxSession === args.live.name ||
-        (e.tmuxSession === undefined &&
-          liveSlug !== undefined &&
-          e.id === liveSlug)),
+      e.nativeIdentity?.id === args.live.id &&
+      e.nativeIdentity.generation === args.live.generation &&
+      e.nativeIdentity.incarnation === args.live.incarnation,
   );
   if (candidates.length === 0) {
-    return `no registry row proves that live ${args.live.kind} session ${args.live.name} is the session being resumed`;
+    return `no registry row proves that live native session ${args.live.id} is the session being resumed`;
   }
   const ownerById = new Map(candidates.map((e) => [e.id, e]));
   if (ownerById.size > 1) {
-    return `live ${args.live.kind} session ${args.live.name} is claimed by ${ownerById.size} distinct registry session identities (${[...ownerById.keys()].join(", ")}) (ambiguous)`;
+    return `live native session ${args.live.id} is claimed by ${ownerById.size} distinct registry session identities (${[...ownerById.keys()].join(", ")}) (ambiguous)`;
   }
   if (new Set(candidates.map((e) => e.convId)).size > 1) {
-    return `live ${args.live.kind} session ${args.live.name} is claimed by registry rows with different identities (ambiguous)`;
+    return `live native session ${args.live.id} is claimed by registry rows with different identities (ambiguous)`;
   }
   const owner = [...ownerById.values()][0]!;
   if (!args.resumed.convId) {
-    return `the resumed conversation is not identified, so live session ${args.live.name} cannot be proven to be that conversation`;
+    return `the resumed conversation is not identified, so live session ${args.live.id} cannot be proven to be that conversation`;
   }
   if (!owner.convId) {
-    return `the registry row for live session ${args.live.name} records no conversation, so it cannot be proven to be the resumed one`;
+    return `the registry row for live session ${args.live.id} records no conversation, so it cannot be proven to be the resumed one`;
   }
   if (owner.convId !== args.resumed.convId) {
-    return `live ${args.live.kind} session ${args.live.name} holds a different conversation (${owner.convId}) than the one being resumed (${args.resumed.convId})`;
+    return `live native session ${args.live.id} holds a different conversation (${owner.convId}) than the one being resumed (${args.resumed.convId})`;
   }
   if (owner.cwd && args.resumed.cwd && owner.cwd !== args.resumed.cwd) {
-    return `live session ${args.live.name} runs in a different directory (${owner.cwd}) than the resumed session (${args.resumed.cwd})`;
+    return `live session ${args.live.id} runs in a different directory (${owner.cwd}) than the resumed session (${args.resumed.cwd})`;
   }
   if (
     owner.tool &&
     args.resumed.tool &&
     localCliCommand(owner.tool) !== localCliCommand(args.resumed.tool)
   ) {
-    return `live session ${args.live.name} runs a different profile (${owner.tool}) than the resumed session (${args.resumed.tool})`;
+    return `live session ${args.live.id} runs a different profile (${owner.tool}) than the resumed session (${args.resumed.tool})`;
   }
   return undefined;
-}
-
-/**
- * #786 — the STABLE identity of one live instance, captured before resume
- * may replace it and captured again immediately before the kill. A name
- * can be recycled by a recreated session; these tokens cannot: tmux
- * reports the server socket, the server pid, the session id (`$N`) and
- * the session creation time, and the native host reports its socket, its
- * generation, the session incarnation and the leader pid. An unprovable
- * identity is `undefined`, never a bare name.
- */
-function resumeLiveInstanceIdentity(live: {
-  kind: "local-tmux" | "local-native";
-  name: string;
-}): string | undefined {
-  try {
-    if (live.kind === "local-native") {
-      const state = nativeSessionState(live.name);
-      if (state.state !== "found" || state.session.status !== "running") {
-        return undefined;
-      }
-      const { generation, incarnation, pid, socketPath } = state.session;
-      if (!generation || !incarnation || !Number.isInteger(pid) || pid <= 0) {
-        return undefined;
-      }
-      return JSON.stringify([
-        "native",
-        socketPath ?? "",
-        generation,
-        incarnation,
-        pid,
-      ]);
-    }
-    const view = listLocalSessionsWithDiagnostics();
-    if (!view.known) return undefined;
-    const matches = view.sessions.filter((s) => s.name === live.name);
-    if (matches.length !== 1) return undefined;
-    const { tmuxId, tmuxCreatedAt, tmuxServerPid, tmuxSocketPath } =
-      matches[0]!;
-    if (!tmuxId || !tmuxCreatedAt || !tmuxServerPid || !tmuxSocketPath) {
-      return undefined;
-    }
-    return JSON.stringify([
-      "tmux",
-      tmuxSocketPath,
-      tmuxServerPid,
-      tmuxId,
-      tmuxCreatedAt,
-    ]);
-  } catch {
-    return undefined;
-  }
 }
 
 type ManagedLocalTargetResolution =
@@ -3381,24 +3311,6 @@ function reportAmbiguousLocalTarget(
       choices.map((name) => `  h2a ${action} ${name}`).join("\n") +
       "\n",
   );
-}
-
-async function confirmReplace(slug: string): Promise<boolean> {
-  if (process.stdin.isTTY !== true || process.stderr.isTTY !== true) {
-    return false;
-  }
-  const { createInterface: createPromisesInterface } =
-    await import("node:readline/promises");
-  const rl = createPromisesInterface({
-    input: process.stdin,
-    output: process.stderr,
-  });
-  try {
-    const answer = await rl.question(`Type "replace ${slug}" to continue: `);
-    return answer.trim() === `replace ${slug}`;
-  } finally {
-    rl.close();
-  }
 }
 
 async function confirmRelaunchAll(): Promise<boolean> {
@@ -6772,128 +6684,70 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
+        if (
+          hostIsExisting && hostResolution.kind === "local-tmux" &&
+          (opts.replace || liveActTarget)
+        ) {
+          process.stderr.write(
+            `[h2a] cannot resume ${displaySlug}: refusing to replace tmux session ${hostResolution.name}: this host has no atomic identity-guarded stop; nothing was replaced.\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         if (entry.convId && !prepareClaudeResumeRestore(entry.tool, entry.convId, [], entry.cwd, true)) {
           return;
         }
-        if (
-          liveActTarget &&
-          (liveActTarget.kind === "local-tmux" || opts.replace)
-        ) {
-          // #784: this block KILLS liveActTarget. A shared name is not an
-          // identity — refuse unless the registry proves the live session
-          // IS the one being resumed (same conversation). Checked here on
-          // the resume snapshot and again on the fresh recheck below.
+        if (liveActTarget?.kind === "local-native" && opts.replace) {
+          const native = nativeSessionState(liveActTarget.name);
+          if (
+            native.state !== "found" || native.session.status !== "running" ||
+            native.session.id !== liveActTarget.name ||
+            !native.session.generation || !native.session.incarnation || !native.session.socketPath
+          ) {
+            process.stderr.write(
+              `[h2a] cannot resume ${displaySlug}: stable native session identity is unproven; nothing was replaced.\n`,
+            );
+            process.exitCode = 1;
+            return;
+          }
+          const identity = native.session;
           const replaceRefusal = resumeReplaceRefusal({
             entries: registryRead.entries,
-            live: liveActTarget,
-            resumed: {
-              convId: entry.convId,
-              cwd: entry.cwd,
-              tool: entry.tool,
-            },
+            live: identity,
+            resumed: entry,
           });
           if (replaceRefusal) {
             process.stderr.write(
-              `[h2a] cannot resume ${displaySlug}: refusing to replace ${liveActTarget.kind} session ${liveActTarget.name}: ${replaceRefusal}; nothing was replaced.\n`,
+              `[h2a] cannot resume ${displaySlug}: refusing to replace: ${replaceRefusal}; nothing was replaced.\n`,
             );
             process.exitCode = 1;
             return;
           }
-          // #786: capture the live instance's stable identity now. The
-          // pre-kill check below must find this SAME instance — never a
-          // session recreated under the same name in the meantime.
-          const expectedLiveIdentity =
-            resumeLiveInstanceIdentity(liveActTarget);
-          if (!expectedLiveIdentity) {
-            process.stderr.write(
-              `[h2a] cannot resume ${displaySlug}: refusing to replace ${liveActTarget.kind} session ${liveActTarget.name}: its stable live-instance identity cannot be proven; nothing was replaced.\n`,
-            );
-            process.exitCode = 1;
-            return;
-          }
-          if (!actIdle && opts.replace) {
-            process.stderr.write(
-              `[h2a] local session ${displaySlug} does not look idle; --replace will kill ${liveActTarget.kind} session ${liveActTarget.name} before resuming${entry.convId ? ` ${entry.convId}` : ""}.\n`,
-            );
-          }
-          if (!opts.replace) {
-            process.stderr.write(
-              `[h2a] local session ${displaySlug} already exists.\n`,
-            );
-            process.stderr.write(
-              `[h2a] pane appears idle; replacing it will kill ${liveActTarget.kind} session ${liveActTarget.name} and resume${entry.convId ? ` conversation ${entry.convId}` : ""} in ${entry.cwd}.\n`,
-            );
-            process.stderr.write(
-              `[h2a] If another CLI is still writing this conversation, replacing can corrupt the .jsonl.\n`,
-            );
-            if (!(await confirmReplace(displaySlug))) {
-              process.stderr.write(
-                `[h2a] takeover requires confirmation.\n`,
-              );
-              process.stderr.write(
-                `[h2a] interactive: h2a resume ${displaySlug}\n`,
-              );
-              process.stderr.write(
-                `[h2a] explicit replace: h2a resume ${displaySlug} --replace\n`,
-              );
-              process.stderr.write(
-                `[h2a] manual path: h2a stop ${displaySlug} --reason restart && h2a resume ${displaySlug}\n`,
-              );
-              process.exitCode = 1;
-              return;
-            }
-          }
-          // RECHECK immediately before the kill — the SAME resolver over a
-          // FRESH read (never a tmux-only lookup): the identity must still
-          // resolve to the SAME host + name and still be live there; any
-          // drift (or an unknown) aborts without killing anything.
+          // Recheck routing and registry ownership before requesting the fenced stop.
           const recheckRead = loadRegistry();
           const recheck = resolveManagedHost(hostQuery, recheckRead);
           const recheckSameHost =
             (recheck.state === "recorded" || recheck.state === "discovered") &&
             recheck.kind === liveActTarget.kind &&
             recheck.name === liveActTarget.name;
-          const recheckLiveness = recheckSameHost
-            ? liveActTarget.kind === "local-native"
-              ? probeNativeSession(liveActTarget.name)
-              : probeTmuxSession(liveActTarget.name)
-            : "unknown";
-          if (!recheckSameHost || recheckLiveness !== "live") {
+          if (!recheckSameHost) {
             process.stderr.write(
               `[h2a] local session ${displaySlug} changed state before replace; aborting.\n`,
             );
             process.exitCode = 1;
             return;
           }
-          // #784 — re-prove the identity on the FRESH read immediately
-          // before the kill: the row set may have drifted while any
-          // confirmation above was pending.
           const recheckRefusal =
             recheckRead.state === "ok"
               ? resumeReplaceRefusal({
                   entries: recheckRead.entries,
-                  live: liveActTarget,
-                  resumed: {
-                    convId: entry.convId,
-                    cwd: entry.cwd,
-                    tool: entry.tool,
-                  },
+                  live: identity,
+                  resumed: entry,
                 })
               : `the local registry is unreadable (${recheckRead.reason})`;
           if (recheckRefusal) {
             process.stderr.write(
               `[h2a] cannot resume ${displaySlug}: refusing to replace ${liveActTarget.kind} session ${liveActTarget.name}: ${recheckRefusal}; nothing was replaced.\n`,
-            );
-            process.exitCode = 1;
-            return;
-          }
-          if (
-            !opts.replace &&
-            liveActTarget.kind === "local-tmux" &&
-            !localSessionIdle(liveActTarget.name)
-          ) {
-            process.stderr.write(
-              `[h2a] local session ${displaySlug} is no longer idle; aborting.\n`,
             );
             process.exitCode = 1;
             return;
@@ -6913,31 +6767,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               return;
             }
           }
-          // #786: the second identity check, as the last gate before the
-          // kill — the instance under this name must still carry the SAME
-          // stable identity captured above. A session recreated under the
-          // same name (new instance) aborts the replace untouched.
-          const identityBeforeKill =
-            resumeLiveInstanceIdentity(liveActTarget);
-          if (
-            !identityBeforeKill ||
-            identityBeforeKill !== expectedLiveIdentity
-          ) {
-            process.stderr.write(
-              `[h2a] local session ${displaySlug} changed identity before replace; aborting, nothing was replaced.\n`,
-            );
-            process.exitCode = 1;
-            return;
-          }
-          // The kill derives from the RESOLVED kind + name only (F1): a
-          // homonymous session on the OTHER host must never absorb it.
-          const killed =
-            liveActTarget.kind === "local-native"
-              ? killNativeSessionTree(liveActTarget.name)
-              : killLocalSession(liveActTarget.name);
+          const killed = killNativeSessionIfIncarnation(
+            identity.id,
+            identity.generation,
+            identity.incarnation,
+            identity.socketPath,
+          );
           if (!killed) {
             process.stderr.write(
-              `[h2a] local session ${displaySlug} could not be killed; no new ${profile} was started.\n`,
+              `[h2a] local session ${displaySlug} could not be stopped with its recorded identity; no new ${profile} was started.\n`,
             );
             process.exitCode = 1;
             return;
@@ -7021,10 +6859,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
         // (enrollFromRun stamps it from its own pane).
         let resumedAgentPid: number | undefined;
+        let nativeIdentity: RegistryEntry["nativeIdentity"];
         const { name } =
           resumeHost === "native"
             ? ((nativeStart) => {
                 resumedAgentPid = nativeStart.agentPid;
+                nativeIdentity = nativeStart.nativeIdentity;
+                const observed = nativeStart.adoptedIdentity;
+                if (observed && !resumeReplaceRefusal({ entries: registryRead.entries, live: observed, resumed: entry })) {
+                  nativeIdentity = observed;
+                }
                 return nativeStart;
               })(startNativeSession(
                 profile,
@@ -7034,6 +6878,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeSlug,
                 {
                   sessionClass,
+                  ...(liveActTarget ? { refuseExisting: true } : {}),
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
               ))
@@ -7058,6 +6903,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // pid says nothing about a writer); enroll stamps its start-time and
           // boot id beside it.
           ...(resumedAgentPid !== undefined ? { pid: resumedAgentPid } : {}),
+          ...(nativeIdentity ? { nativeIdentity } : {}),
           ...(entry.convId ? { convId: entry.convId } : {}),
           // Only an explicit CLI choice becomes a new proven pin; otherwise
           // the previous pin (if any) is preserved untouched by the merge.
@@ -7861,6 +7707,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // R3 P1: pid/identity returned by the single-shot launch; the
           // re-probes below prefer these and skip their forks.
           let launchedPid: number | undefined;
+          let nativeIdentity: RegistryEntry["nativeIdentity"];
           let launchedWorkerPid: number | undefined;
           let outputLog: string | undefined;
           let resultJson: string | undefined;
@@ -7961,7 +7808,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           } else if (sessionHost === "native") {
             // One in-process async operation, with a fresh admission inventory;
             // returns pid/identity so the re-probes below are skipped.
-            ({ name, slug, pid: launchedPid, workerPid: launchedWorkerPid } = await startNativeSessionSingleShot(
+            ({ name, slug, pid: launchedPid, workerPid: launchedWorkerPid, nativeIdentity } = await startNativeSessionSingleShot(
               profile,
               command,
               cwd,
@@ -8257,6 +8104,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             tmuxSession: name,
             // The ACTUAL host that just started the terminal — never a default.
             hostKind: sessionHost === "native" ? "local-native" : "local-tmux",
+            ...(nativeIdentity ? { nativeIdentity } : {}),
             ...(pid !== undefined ? { pid } : {}),
             ...(workerPid !== undefined ? { workerPid } : {}),
             cwd,
@@ -10329,6 +10177,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: respawned.name,
                   hostKind: "local-native",
+                  nativeIdentity: { id: respawned.name, generation: respawned.generation, incarnation: respawned.incarnation },
                   // The leader is the launch wrapper; only a proven agent pid is
                   // ever recorded (see nativeAgentPid).
                   ...(respawned.agentPid !== undefined ? { pid: respawned.agentPid } : {}),
@@ -10382,6 +10231,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   slug: candidate.id,
                   tmuxSession: relaunched.name,
                   hostKind: "local-native",
+                  ...(relaunched.nativeIdentity ? { nativeIdentity: relaunched.nativeIdentity } : {}),
                   ...(relaunched.agentPid !== undefined ? { pid: relaunched.agentPid } : {}),
                   cwd: candidate.cwd,
                   sessionClass: candidate.sessionClass ?? "human",
