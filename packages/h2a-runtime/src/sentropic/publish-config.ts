@@ -45,11 +45,8 @@ export type SentropicEnvironmentName = keyof typeof SENTROPIC_ENVIRONMENTS;
 
 const SENTROPIC_PREPROD_SCOPES: readonly string[] = Object.freeze(["mcp:discover", "mcp:tools:invoke"]);
 
-// Pending Sentropic confirmation of the public PKCE client registration and allowed scopes.
-const SENTROPIC_PROD_PENDING_CLIENT_REGISTRATION: Pick<SentropicFederationEntry, "clientId" | "scopes"> = Object.freeze({
-  clientId: undefined,
-  scopes: undefined,
-});
+const SENTROPIC_PROD_CLIENT_REGISTRATION_CONFIRMED = false;
+const SENTROPIC_PROD_SCOPES: readonly string[] = Object.freeze(["openid", "pages:artifacts:read", "pages:artifacts:write"]);
 
 /** Every environment variable the client reads. */
 export const SENTROPIC_ENV_VARS = {
@@ -241,8 +238,9 @@ const BUILTIN_PROD_ENTRY: SentropicFederationEntry = Object.freeze({
   issuer: SENTROPIC_ENVIRONMENTS.prod.issuer,
   mcpUrl: SENTROPIC_ENVIRONMENTS.prod.mcpUrl,
   server: serverKey(SENTROPIC_ENVIRONMENTS.prod.mcpUrl),
-  ...SENTROPIC_PROD_PENDING_CLIENT_REGISTRATION,
+  clientId: "h2a-cli",
   redirectPort: 0,
+  scopes: SENTROPIC_PROD_SCOPES,
   label: undefined,
   builtIn: true,
 });
@@ -585,12 +583,12 @@ export function assertDeclaredResourceServer(config: SentropicPublishConfig): vo
 /** Backward-compatible alias for {@link assertDeclaredResourceServer}. */
 export const assertPreprodResourceServer = assertDeclaredResourceServer;
 
-/** The configured client id, or a config error naming the variable or federation config to set. */
+/** The configured client id, provided the OAuth client is available. */
 export function requireClientId(config: SentropicPublishConfig): string {
+  if (config.builtIn && config.federation === BUILTIN_PROD_ENTRY.name && !SENTROPIC_PROD_CLIENT_REGISTRATION_CONFIRMED) {
+    throw configError("sentropic prod login is unavailable while public OAuth client registration is pending Sentropic confirmation");
+  }
   if (config.clientId === undefined) {
-    if (config.builtIn && config.federation === BUILTIN_PROD_ENTRY.name) {
-      throw configError("sentropic prod login is unavailable while public OAuth client registration is pending Sentropic confirmation");
-    }
     throw configError(
       `no OAuth client is configured for sentropic ${config.federation}: set ${SENTROPIC_ENV_VARS.clientId} ` +
         "or declare clientId in the federation entry to the public client id registered for the h2a CLI on the authorization server",
