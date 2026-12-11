@@ -427,9 +427,11 @@ jobs:
           for name in track h2a-runtime h2a h2a-cli focus; do
             args+=(--package "@sentropic/${name}@$(node -p "require('./packages/${name}/package.json').version")")
           done
-          node scripts/check-publish-version.mjs --mode release --tarball-dir dist-tarballs "${args[@]}"
+          node scripts/check-publish-version.mjs --mode release "${args[@]}"
 
-      # #821: bounded retry of sigstore / transparency-log errors on npm publish.
+      # #821: bounded retry (max 3 tries) of sigstore / transparency-log errors on
+      # npm publish, and a network error on `npm view <pkg> version` is never read
+      # as "absent": the shim refuses the next publish after an indeterminate read.
       - name: Install npm publish retry shim
         shell: bash
         run: |
@@ -438,6 +440,40 @@ jobs:
           printf '#!/usr/bin/env bash\nexec node "%s/scripts/npm-publish-retry.mjs" "%s" "$@"\n' "$GITHUB_WORKSPACE" "$(command -v npm)" > "$RUNNER_TEMP/npm-shim/npm"
           chmod +x "$RUNNER_TEMP/npm-shim/npm"
           echo "$RUNNER_TEMP/npm-shim" >> "$GITHUB_PATH"
+
+      # #821 publish order = dependency order, stop at the first failure (a failed
+      # step ends the job): focus, track, h2a-runtime, then h2a and h2a-cli.
+
+      # Independent version, same verified bytes and OIDC release identity.
+      # Owner: configure @sentropic/focus trust for rhanka/h2a + release.yml on npm.
+      - name: Publish @sentropic/focus (trusted publishing, public)
+        shell: bash
+        run: |
+          v="$(node -p "require('./packages/focus/package.json').version")"
+          if npm view "@sentropic/focus@$v" version >/dev/null 2>&1; then
+            echo "@sentropic/focus@$v already on registry; skipping."
+          else
+            tagArgs=""
+            latest="$(npm view "@sentropic/focus" dist-tags.latest 2>/dev/null || true)"
+            if [ -n "$latest" ] && [ "$v" != "$latest" ]; then
+              lowest="$(printf '%s\n%s\n' "$v" "$latest" | sort -V | head -n1)"
+              if [ "$lowest" = "$v" ]; then
+                tagArgs="--tag backfill"
+                echo "@sentropic/focus@$v is below latest ($latest); publishing with $tagArgs so the latest dist-tag stays untouched."
+              fi
+            fi
+            if [[ "$v" == *-rc.* ]]; then
+              tagArgs="--tag next"
+            fi
+            # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
+            # packed from the gated SHA — never a fresh pack of a mutable ref.
+            (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
+            if ! npm publish "./dist-tarballs/sentropic-focus-${v}.tgz" --access public --provenance $tagArgs; then
+              echo "::error::@sentropic/focus@$v: npm publish failed (not published)." >&2
+              exit 1
+            fi
+          fi
+          node scripts/wait-npm-visibility.mjs --package "@sentropic/focus@$v" --budget-seconds 300 --warn-only
 
       # Published first: @sentropic/track is a runtime dependency of
       # @sentropic/h2a, so its lockstep version must exist on the registry
@@ -465,7 +501,7 @@ jobs:
               fi
             fi
             if [[ "$v" == *-rc.* ]]; then
-              tagArgs="--tag rc-staging"
+              tagArgs="--tag next"
             fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
@@ -476,37 +512,6 @@ jobs:
             fi
           fi
           node scripts/wait-npm-visibility.mjs --package "@sentropic/track@$v" --budget-seconds 300 --warn-only
-
-      # Independent version, same verified bytes and OIDC release identity.
-      # Owner: configure @sentropic/focus trust for rhanka/h2a + release.yml on npm.
-      - name: Publish @sentropic/focus (trusted publishing, public)
-        shell: bash
-        run: |
-          v="$(node -p "require('./packages/focus/package.json').version")"
-          if npm view "@sentropic/focus@$v" version >/dev/null 2>&1; then
-            echo "@sentropic/focus@$v already on registry; skipping."
-          else
-            tagArgs=""
-            latest="$(npm view "@sentropic/focus" dist-tags.latest 2>/dev/null || true)"
-            if [ -n "$latest" ] && [ "$v" != "$latest" ]; then
-              lowest="$(printf '%s\n%s\n' "$v" "$latest" | sort -V | head -n1)"
-              if [ "$lowest" = "$v" ]; then
-                tagArgs="--tag backfill"
-                echo "@sentropic/focus@$v is below latest ($latest); publishing with $tagArgs so the latest dist-tag stays untouched."
-              fi
-            fi
-            if [[ "$v" == *-rc.* ]]; then
-              tagArgs="--tag rc-staging"
-            fi
-            # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
-            # packed from the gated SHA — never a fresh pack of a mutable ref.
-            (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
-            if ! npm publish "./dist-tarballs/sentropic-focus-${v}.tgz" --access public --provenance $tagArgs; then
-              echo "::error::@sentropic/focus@$v: npm publish failed (not published)." >&2
-              exit 1
-            fi
-          fi
-          node scripts/wait-npm-visibility.mjs --package "@sentropic/focus@$v" --budget-seconds 300 --warn-only
 
       - name: Publish @sentropic/h2a-runtime (trusted publishing, public)
         shell: bash
@@ -525,7 +530,7 @@ jobs:
               fi
             fi
             if [[ "$v" == *-rc.* ]]; then
-              tagArgs="--tag rc-staging"
+              tagArgs="--tag next"
             fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
@@ -554,7 +559,7 @@ jobs:
               fi
             fi
             if [[ "$v" == *-rc.* ]]; then
-              tagArgs="--tag rc-staging"
+              tagArgs="--tag next"
             fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
@@ -583,7 +588,7 @@ jobs:
               fi
             fi
             if [[ "$v" == *-rc.* ]]; then
-              tagArgs="--tag rc-staging"
+              tagArgs="--tag next"
             fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
@@ -594,28 +599,6 @@ jobs:
             fi
           fi
           node scripts/wait-npm-visibility.mjs --package "@sentropic/h2a-cli@$v" --budget-seconds 300 --warn-only
-
-      # #821: `next` moves ONLY here, after every lockstep package is confirmed
-      # visible (hard gate, no --warn-only). RC publishes above are staged on
-      # `rc-staging`, so a partial publish never makes `@next` uninstallable.
-      # Idempotent: a rerun/backfill re-enters here and completes the tagging.
-      - name: Move next dist-tag after all lockstep packages are visible
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$RELEASE_VERSION" == *-rc.* ]]; then
-            specs=()
-            for name in track focus h2a-runtime h2a h2a-cli; do
-              specs+=("@sentropic/${name}@$(node -p "require('./packages/${name}/package.json').version")")
-            done
-            wait_args=(--budget-seconds 1800)
-            for spec in "${specs[@]}"; do wait_args+=(--package "$spec"); done
-            node scripts/wait-npm-visibility.mjs "${wait_args[@]}"
-            for spec in "${specs[@]}"; do
-              npm dist-tag add "$spec" next
-              npm dist-tag rm "${spec%@*}" rc-staging 2>/dev/null || true
-            done
-          fi
 
       - name: Create GitHub Release (idempotent)
         env:
