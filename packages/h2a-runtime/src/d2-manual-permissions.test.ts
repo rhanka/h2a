@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAgentLaunchArgs } from "./agent-launch-args.js";
 import {
@@ -13,13 +13,13 @@ import {
 } from "./d2-manual-permissions.js";
 import { localResumeArgs, localStartArgs } from "./index.js";
 
-// Scratch inside the package (never the system temp dir), like conv-guard.
-const HERE = dirname(fileURLToPath(import.meta.url));
+// Scratch in the sandbox-writable temp dir, like classifier-guard.test
+// (the confined test sandbox mounts src read-only, so no in-package scratch).
 let scratch = "";
 let proj = "";
 let configDir = "";
 beforeEach(() => {
-  scratch = mkdtempSync(join(HERE, "d2-manual-scratch-"));
+  scratch = mkdtempSync(join(tmpdir(), "h2a-d2-manual-"));
   proj = join(scratch, "proj");
   configDir = join(scratch, "config");
   mkdirSync(join(proj, ".claude"), { recursive: true });
