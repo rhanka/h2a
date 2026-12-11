@@ -18,10 +18,10 @@
   "sources": {
     "vue/package.json": "a652e88e0c9b1dc5a772342789a25d64475ebc8f26c73120a29f921480894794",
     "vue/package-lock.json": "d58aa50685f1996329e738b2bc7052125c2cc68176d451222fdbddd9154b009d",
-    "vue/App.vue": "e052d5d1de7dec74657fad7aa3bee1979d978c99099b2158703581c3d10a2db8",
+    "vue/App.vue": "1dec38439a88c8adb7c787efa83494bf1ca7ae530689af521e1185c5c6aa1731",
     "vue/Canvas.vue": "54c8f1eb2d76c8ea4a182d9c23975b07e8b4d38f75d65e45c09bf8c8010c088f",
     "vue/Citation.vue": "02393524fe0ac9950707c2fafc1e69a0ccbc907ffe2f3fd816de66314de12395",
-    "vue/Evidence.vue": "7d9ac0570b1594c4cd5b865adf34cd0e60648259c623c2f8c320453c57af0668",
+    "vue/Evidence.vue": "753854700a5debf75700c11467a9839328d7900650dbf0b54428a1d67f7c33b1",
     "vue/InlineProse.vue": "8000a508bc10986af87bbd453eb42087236a733cff14ad6fc105cf44f54976f4",
     "vue/Prose.vue": "48d56914df86ddee09548ffdc3c62b04dc66d2ab159e444c70e6e6b78d5b4f2d",
     "vue/SourceViewer.vue": "a19fdba491be299dedc5497d5a752c2999528105e83eac87b51242989315c845",
@@ -41,11 +41,13 @@
     "../../focus-interactive/src/response-line.ts": "8e8b7709b5bb10dba3017fd284d2546086f220a00cb8a5ef745a3c202ab02c1e",
     "../../focus/src/render/evidence.ts": "a1dc9dab018773645cd3cbe5adc1622fcb670b4931352b1878f92e7b1411bfe0",
     "../../focus/src/validation/evidence-bytes.ts": "eb3ce3007c91f5b5f0e9d1b9c9dae9d3d3fc68a3b5ec9f1b95448cd76a441f3b",
-    "../../../scripts/build-focus-vue.mjs": "923a1167b506d20259d935681e43d21426f7e86bc5945e9f719c79ac9b644fbc"
+    "../../focus/src/render/evidence-thumbs.ts": "99ac81321b28d5a16f82cae6ee0ce751348f0cc20072c824bb89464e1b6ce46c",
+    "../../../scripts/build-focus-vue.mjs": "08ee56229ba381e61f844dcb21ddd97f4c6f3294bc5b91b12c0295866a6a1132"
   },
-  "html": "d011bf88a199f2c13cb438206c7f397c3fe4e769822b1e7998ae9d457ec0cf8e",
+  "html": "1af6aafc837cecf321200d120b94b2661268fa7291d012f782c097dcdb0c047f",
   "validator": "b36436c3dc1e198f18e9a3b0b82baa9ed4dfc5b0b969bf549f542d9c7c07fbbe",
   "modules": [
+    "\u0000plugin-vue:export-helper",
     "App.vue",
     "Canvas.vue",
     "Citation.vue",
@@ -57,6 +59,7 @@
     "focus-interactive/src/response-line.ts",
     "focus/src/editing/digest.ts",
     "focus/src/model.ts",
+    "focus/src/render/evidence-thumbs.ts",
     "focus/src/render/evidence.ts",
     "focus/src/render/markdown-table.ts",
     "focus/src/render/presentation.ts",
