@@ -3,6 +3,7 @@
  * queue and the settlements. `createIntent` stands for the web route group: a method of the fake, not a frame.
  */
 import { createServer } from "node:http";
+import { PANE_LINK_PUBLISH_MAX_BYTES } from "../../dist/runtime/remote-agent/link-port.js";
 
 export const FAKE_LINK_FRAME_TYPES = ["claim", "screen", "settle", "snapshot", "turns"];
 export function createFakeLinkPeer() {
@@ -35,7 +36,11 @@ export async function listenFakeLinkPeer(peer, bearer) {
     const known = req.method === "POST" && FAKE_LINK_FRAME_TYPES.some((type) => req.url === `/api/v1/pane/link/v1/station/${type}`);
     const status = faults.shift() ?? (!known ? 404 : req.headers.authorization !== `Bearer ${bearer}` ? 401 : 200);
     res.writeHead(status, status === 307 ? { location: "/api/v1/pane/link/v1/web/intents" } : { "content-type": "application/json" });
-    res.end(status === 200 ? JSON.stringify(await peer.transport.exchange(JSON.parse(raw))) : "not json");
+    if (status !== 200) return res.end("not json");
+    const reply = await peer.transport.exchange(JSON.parse(raw), {
+      maxResponseBytes: PANE_LINK_PUBLISH_MAX_BYTES, beforeExchange: () => undefined
+    });
+    res.end(typeof reply === "string" ? reply : JSON.stringify(reply));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const close = () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
