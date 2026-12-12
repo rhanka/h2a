@@ -16,6 +16,7 @@
   "packages/h2a-runtime/src/cage-policy.test.ts": [],
   "packages/h2a-runtime/src/central-mcp.test.ts": [],
   "packages/h2a-runtime/src/claude-bare.test.ts": [],
+  "packages/h2a-runtime/src/cli-upgrade-policy-file.test.ts": [],
   "packages/h2a-runtime/src/cli-upgrade-policy.test.ts": [],
   "packages/h2a-runtime/src/conductor-launch.test.ts": [],
   "packages/h2a-runtime/src/config-migrate.test.ts": [],
