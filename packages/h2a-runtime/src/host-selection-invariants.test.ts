@@ -295,21 +295,21 @@ describe("named Claude fork relaunch (#852)", () => {
     mkdirSync(join(config, "sessions"), { recursive: true });
     writeFileSync(join(config, "sessions", "71.json"), JSON.stringify({ sessionId: CONV_ID, status }));
     nativeSessionState.mockReturnValue({ state: "found", session: agent });
-    let typed = false;
     let exited = false;
     readPtyProcess.mockReset().mockImplementation(() => exited ? undefined : { birth: "10", state: "S" });
     const client = {
-      ping: vi.fn().mockResolvedValue({ shellGuardedRespawn: true }),
+      ping: vi.fn().mockResolvedValue({ shellGuardedRespawn: true, claudeGuardedExit: true }),
       state: vi.fn(async () => exited
         ? { ...agent, applicationFacet: "shell", foregroundRevision: 2 }
         : agent),
-      snapshot: vi.fn(async () => ({ state: agent, frame: { normal: [typed ? "❯ /exit" : screen] } })),
-      acquireController: vi.fn().mockResolvedValue({}),
-      releaseController: vi.fn().mockResolvedValue({}),
-      write: vi.fn(async (_lease, input) => {
-        if (input === "/exit") typed = true;
-        if (input === "\r") exited = true;
+      snapshot: vi.fn(async () => {
+        const normal = screen.split("\n");
+        const y = normal.findLastIndex((line) => line.startsWith("❯"));
+        return { state: agent, frame: { normal, cursor: { x: normal[y]?.length ?? 0, y } } };
       }),
+      acquireController: vi.fn().mockResolvedValue({}),
+      write: vi.fn(),
+      submitClaudeExit: vi.fn(async (_lease, _expected) => { exited = true; }),
       respawnIfIncarnation: vi.fn().mockResolvedValue(agent),
       readOutput: vi.fn().mockResolvedValue({ ...agent, chunks: [{ data: output }] }),
       close: vi.fn(),
@@ -340,23 +340,62 @@ describe("named Claude fork relaunch (#852)", () => {
     ["❯ ", "working"],
     ["❯ \nesc to interrupt", "idle"],
     ["❯ unsent draft", "idle"],
+    ["❯ \n❯ unsent draft", "idle"],
+    ["❯ \n❯ /exit\n❯ unsent draft", "idle"],
   ])("refuses a busy or occupied pane (%s, %s)", async (screen, status) => {
     const client = fakePane(screen, status);
     expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(1);
     expect(stderrLines.join("")).toMatch(/idle/i);
     expect(client.acquireController).not.toHaveBeenCalled();
+    expect(client.submitClaudeExit).not.toHaveBeenCalled();
     expect(client.write).not.toHaveBeenCalled();
     expect(client.respawnIfIncarnation).not.toHaveBeenCalled();
     expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+  });
+
+  it("leaves the pane untouched when the host cannot guarantee Claude idleness", async () => {
+    const client = fakePane("❯ ");
+    client.ping.mockResolvedValue({ shellGuardedRespawn: true, claudeGuardedExit: false });
+
+    expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(1);
+    expect(stderrLines.join("")).toMatch(/guarantee Claude idleness/i);
+    expect(client.acquireController).not.toHaveBeenCalled();
+    expect(client.submitClaudeExit).not.toHaveBeenCalled();
+    expect(client.write).not.toHaveBeenCalled();
+    expect(client.respawnIfIncarnation).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(killLocalSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses to submit when Claude becomes busy after the final client snapshot", async () => {
+    const client = fakePane("❯ ");
+    const metadata = join(scratch, "claude", "sessions", "71.json");
+    client.submitClaudeExit.mockImplementationOnce(async () => {
+      writeFileSync(metadata, JSON.stringify({ sessionId: CONV_ID, status: "working" }));
+      throw new Error("Claude is no longer idle");
+    });
+
+    expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(1);
+    expect(stderrLines.join("")).toMatch(/no longer idle/);
+    expect(client.submitClaudeExit).toHaveBeenCalledExactlyOnceWith({}, {
+      generation: "gen", incarnation: "inc", pid: 71, birth: "10", sessionId: CONV_ID, foregroundRevision: 1,
+    });
+    expect(client.write).not.toHaveBeenCalled();
+    expect(client.respawnIfIncarnation).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(killLocalSession).not.toHaveBeenCalled();
+    expect(startNativeSession).not.toHaveBeenCalled();
     expect(startLocalSession).not.toHaveBeenCalled();
   });
 
   it.each([newId, "unknown"])("relaunches in the native pane and reports %s", async (reportedId) => {
     const client = fakePane("❯ ", "idle", reportedId === "unknown" ? "Claude is ready" : `Session ID: ${newId}`);
     expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(0);
-    expect(client.write).toHaveBeenNthCalledWith(1, {}, "/exit");
-    expect(client.write).toHaveBeenNthCalledWith(2, {}, "\r");
-    expect(client.write.mock.invocationCallOrder[1]).toBeLessThan(client.respawnIfIncarnation.mock.invocationCallOrder[0]!);
+    expect(client.write).not.toHaveBeenCalled();
+    expect(client.submitClaudeExit).toHaveBeenCalledOnce();
+    expect(client.submitClaudeExit.mock.invocationCallOrder[0]).toBeLessThan(client.respawnIfIncarnation.mock.invocationCallOrder[0]!);
     expect(client.respawnIfIncarnation).toHaveBeenCalledWith(expect.objectContaining({
       id: `h2a-${name}`, command: "/bin/bash", generation: "gen", incarnation: "inc", shellRevision: 2, cwd: scratch,
     }));
