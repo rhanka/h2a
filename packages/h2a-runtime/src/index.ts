@@ -156,6 +156,7 @@ import {
   listLocalSessionsWithDiagnostics,
   localSessionIdle,
   localSessionPanePid,
+  localSessionPresent,
   localSessionName,
   ownedTmuxSessionsLeftToStop,
   paneProcessObservation,
@@ -193,6 +194,7 @@ import {
   tmuxAvailable,
   uninstallH2aStatusSurface,
   type LocalSession,
+  type StructuredReadinessFailure,
 } from "./tmux.js";
 import {
   deliverInitialPrompt,
@@ -203,11 +205,13 @@ import {
 import { recordInjectionBestEffort } from "./injection-ledger.js";
 import { startLaunchGuard, type LaunchGuard, type LaunchOwnership } from "./launch-guard.js";
 import { buildLaunchContext } from "./launch-context.js";
+import { forkNativeClaude } from "./fork-native-claude.js";
 import {
   attachNativeSession,
   driveNativeInstruction,
   killNativeSessionIfIncarnation,
   killNativeSessionTree,
+  nativeSidecarName,
   nativeHostAvailable,
   nativePromptDeliveryDeps,
   nativeSessionLiveness,
@@ -248,6 +252,7 @@ import { projectStatusForH2a } from "./status-projection.js";
 import {
   buildAgentLaunchArgs,
   buildAgentLaunchStdin,
+  resolveCodexGitCommonDir,
   isAgentLaunchEffort,
   isAgentLaunchProfile,
   type AgentLaunchEffort,
@@ -549,6 +554,7 @@ import {
   resolveResumedGatewayMode,
   type CliProfile,
 } from "./protocol-local.js";
+import { assertManualLaunch, D2_MANUAL_ARGS, isD2ProxiedClaude, quoteArgvForShell } from "./d2-manual-permissions.js";
 import {
   readLlmMeshConfig,
   updateLlmMeshRoutingConfig,
@@ -1080,8 +1086,11 @@ async function runProfile(
     const restoreEnv = replaceAnthropicGatewayEnvironment(process.env, captureAnthropicGatewayEnvironment());
     let result: Awaited<ReturnType<typeof run>>;
     try {
-      await injectLlmMeshGatewayEnv(gatewayMode, false);
-      result = await run({ ...runOptions, gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
+      const proxied = gatewayMode === "gateway" && profileUsesLlmMeshGateway(profileName);
+      const startupArgs = proxied ? [...commandArgs, ...D2_MANUAL_ARGS] : undefined;
+      if (startupArgs) assertManualLaunch(startupArgs);
+      await injectLlmMeshGatewayEnv(gatewayMode, false, undefined, profileName);
+      result = await run({ ...runOptions, ...(startupArgs ? { startupArgs } : {}), gatewayMode: gatewayMode === "gateway" ? "gateway" : "direct" });
     } finally {
       restoreEnv();
     }
@@ -2392,11 +2401,17 @@ function localCliCommand(profile: string): string {
 const REMOTE_CONTROL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 /** CLI args to resume a specific conversation, per profile. */
-function localResumeArgs(
+export function localResumeArgs(
   profile: string,
   convId?: string,
-  opts: { bare?: boolean; last?: boolean; remoteControlName?: string } = {},
+  opts: { bare?: boolean; last?: boolean; remoteControlName?: string; manual?: boolean; cwd?: string; forkSession?: boolean } = {},
 ): string[] {
+  if (opts.forkSession) {
+    if (localCliCommand(profile) !== "claude") throw new Error("--fork-session requires Claude");
+    if (!convId) throw new Error("--fork-session requires a conversation id");
+    if (!opts.remoteControlName) throw new Error("--fork-session requires an h2a session name");
+    if (opts.bare || opts.manual) throw new Error("--fork-session requires standard direct Claude");
+  }
   switch (profile) {
     case "claude":
     case "claude-code": {
@@ -2404,12 +2419,16 @@ function localResumeArgs(
       if (rcName !== undefined && !REMOTE_CONTROL_NAME_RE.test(rcName)) {
         throw new Error(`unusable --remote-control name "${rcName}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-')`);
       }
-      return [
+      const args = [
         ...(opts.bare ? ["--bare"] : []),
         "--resume",
         ...(convId ? [convId] : []),
+        ...(opts.forkSession ? ["--fork-session"] : []),
         ...(rcName !== undefined ? ["--remote-control", rcName] : []),
+        ...(opts.manual ? D2_MANUAL_ARGS : []),
       ];
+      if (opts.manual) assertManualLaunch(args, opts.cwd);
+      return args;
     }
     case "codex":
     case "muse":
@@ -2432,14 +2451,17 @@ function localResumeArgs(
   }
 }
 
-function localStartArgs(
+export function localStartArgs(
   profile: string,
-  opts: { bare?: boolean } = {},
+  opts: { bare?: boolean; manual?: boolean; cwd?: string } = {},
 ): string[] {
   switch (profile) {
     case "claude":
-    case "claude-code":
-      return opts.bare ? ["--bare"] : [];
+    case "claude-code": {
+      const args = [...(opts.bare ? ["--bare"] : []), ...(opts.manual ? D2_MANUAL_ARGS : [])];
+      if (opts.manual) assertManualLaunch(args, opts.cwd);
+      return args;
+    }
     default:
       return [];
   }
@@ -2521,6 +2543,9 @@ export function bareChoiceFromOptions(opts: {
 /** Explicit `--remote-control [name]` / `--no-remote-control` choice, mirroring `bareChoiceFromOptions` (commander's --no-X negation sets remoteControl=false): value = that name; absent or bare flag = the session name; off = the flag is never emitted. */
 export type RemoteControlChoice = { on: true; name?: string } | { on: false };
 
+export const RESUME_REPLACE_DISABLED_MESSAGE =
+  "Resume replacement is disabled for safety. Stop the intended session explicitly, then resume.";
+
 export function remoteControlChoiceFromOptions(opts: {
   remoteControl?: string | boolean;
   noRemoteControl?: boolean;
@@ -2544,6 +2569,7 @@ export async function injectLlmMeshGatewayEnv(
   mode: "auto" | "gateway" | "direct" = "auto",
   allowDirectFallback = true,
   clientSessionId?: string,
+  profile?: string,
 ): Promise<string | undefined> {
   if (mode !== "gateway") {
     // Gateway off unless explicitly asked: auto resolves to direct BEFORE any
@@ -2557,11 +2583,11 @@ export async function injectLlmMeshGatewayEnv(
   // A new local CLI session needs its own gateway token so account affinity is
   // keyed by that session's stable identity. The cached token remains useful
   // for callers that do not have a session identity (for example restore).
-  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId);
+  let meshEnv = await acquireLlmMeshSessionEnv(undefined, clientSessionId, profile);
   if (!meshEnv) {
     const config = readLlmMeshConfig() ?? {};
     try {
-      const result = await startGateway(config, { clientSessionId });
+      const result = await startGateway(config, { clientSessionId, ...(profile ? { profile } : {}) });
       meshEnv = {
         ANTHROPIC_BASE_URL: `http://localhost:${result.port}`,
         ANTHROPIC_AUTH_TOKEN: result.gatewayToken,
@@ -2651,7 +2677,9 @@ export async function prepareNativeRestart(
       effectiveMode,
       effectiveMode !== "gateway",
       session.name,
+      session.profile,
     );
+    const manual = isD2ProxiedClaude(session.profile, effectiveMode);
     const useBare = resolveClaudeBare(session.profile, session.bare);
     // J1 — replay what the launch carried: a verified pin wins over the
     // session name, a verified opt-out emits no flag, and a never-captured row
@@ -2687,10 +2715,10 @@ export async function prepareNativeRestart(
       command: localCliCommand(session.profile),
       args: session.convId
         ? localResumeArgs(session.profile, session.convId, {
-            bare: useBare,
+            bare: useBare, manual, cwd: session.cwd,
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           })
-        : localStartArgs(session.profile, { bare: useBare }),
+        : localStartArgs(session.profile, { bare: useBare, manual, cwd: session.cwd }),
       gatewayEnvironment: captureAnthropicGatewayEnvironment(),
     };
   } finally {
@@ -6160,7 +6188,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option(
       "--replace",
-      "replace an existing idle local tmux session without interactive confirmation",
+      "DISABLED (#784): always fails before any act; stop the intended session explicitly, then resume",
     )
     .option(
       "--llm-gateway",
@@ -6205,6 +6233,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noRemoteControl?: boolean;
         },
       ) => {
+        // #784: destructive replacement is disabled (fail-closed, RULING
+        // resume-replace R1). Refuse BEFORE any registry read, probe, kill
+        // or session creation; no name/PID/incarnation heuristic can lift it.
+        if (opts.replace) {
+          process.stderr.write(`[h2a] ${RESUME_REPLACE_DISABLED_MESSAGE}\n`);
+          process.exitCode = 1;
+          return;
+        }
+        // An explicit name is honoured verbatim or rejected, never trimmed,
+        // blanked or replaced by a workspace-derived name.
+        if (
+          typeof opts.remoteControl === "string" &&
+          !isRemoteControlName(opts.remoteControl)
+        ) {
+          process.stderr.write(
+            `[h2a] unusable --remote-control name "${opts.remoteControl}" (use 1-128 letters, digits, '.', '_', ':', '/', '-', without a leading '-').\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         // NOTE: tmux availability is checked AFTER host resolution below — a
         // `--tmux` flag must not block acting on an existing session whose
         // recorded host does not need tmux at all.
@@ -6505,7 +6553,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         let args: string[];
         try {
           args = localResumeArgs(profile, entry.convId, {
-            bare: useBare,
+            bare: useBare, manual: isD2ProxiedClaude(profile, effectiveGatewayMode), cwd: entry.cwd,
             last: Boolean(opts.last),
             ...(remoteControlName !== undefined ? { remoteControlName } : {}),
           });
@@ -6594,11 +6642,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               currentTmuxSessionIs(liveActTarget.name)
             ) {
               try {
-                gateway = await injectLlmMeshGatewayEnv(
-                  effectiveGatewayMode,
-                  true,
-                  liveActTarget.name,
-                );
+                gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, liveActTarget.name, profile);
               } catch (error) {
                 process.stderr.write(`[h2a] ${(error as Error).message}\n`);
                 process.exitCode = 1;
@@ -6753,11 +6797,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           }
         }
         try {
-          gateway = await injectLlmMeshGatewayEnv(
-            effectiveGatewayMode,
-            true,
-            localSessionName(resumeSlug),
-          );
+          gateway = await injectLlmMeshGatewayEnv(effectiveGatewayMode, true, localSessionName(resumeSlug), profile);
         } catch (error) {
           process.stderr.write(`[h2a] ${(error as Error).message}\n`);
           process.exitCode = 1;
@@ -7553,18 +7593,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               activeGateway = await prepareStructuredGateway(
                 launchGatewayMode,
                 (selectedMode) =>
-                  injectLlmMeshGatewayEnv(
-                    selectedMode,
-                    selectedMode !== "gateway",
-                    clientSessionId,
-                  ),
+                  injectLlmMeshGatewayEnv(selectedMode, selectedMode !== "gateway", clientSessionId, profile),
               );
             } else {
-              activeGateway = await injectLlmMeshGatewayEnv(
-                launchGatewayMode,
-                true,
-                clientSessionId,
-              );
+              activeGateway = await injectLlmMeshGatewayEnv(launchGatewayMode, true, clientSessionId, profile);
             }
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
@@ -7604,10 +7636,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                       : {}),
                     ...(opts.headless ? { headless: true } : {}),
                     ...(useBare ? { bare: true } : {}),
+                    ...(profile === "codex" && cwd
+                      ? (() => {
+                          const gitCommonDir = resolveCodexGitCommonDir(cwd, homedir());
+                          return gitCommonDir ? { gitCommonDir } : {};
+                        })()
+                      : {}),
+                    ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true, cwd } : {}),
                   })
                 : opts.resume
-                  ? localResumeArgs(profile, opts.resume, { bare: useBare })
-                  : localStartArgs(profile, { bare: useBare });
+                  ? localResumeArgs(profile, opts.resume, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd })
+                  : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd });
           } catch (error) {
             process.stderr.write(`[h2a] ${(error as Error).message}\n`);
             process.exitCode = 2;
@@ -7796,35 +7835,63 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               },
             ));
           }
-          if (structuredLaunch && sessionHost !== "native" && !agentPane) {
+          const rollbackBookkeepingFailure = (
+            code: "launch-pid-unverified" | "launch-sidecar-unready" | "launch-agent-exited" | "launch-receipt-failed",
+            detail: string, step?: string,
+          ): void => {
             cleanupHeadlessPromptFile(promptFile);
-            // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-            // `name` is the session THIS command just created above, on the
-            // host it chose. Re-resolving could return missing/unknown and
-            // refuse — leaking the partial session it exists to remove.
-            killLocalSession(name);
-            process.stderr.write(
-              `[h2a] could not capture the exact agent pane for ${slug}; the partial session was stopped\n`,
-            );
+            const nativeStopped = (id: string, socketPath?: string): boolean => {
+              const probe = nativeSessionState(id, socketPath);
+              return probe.state === "absent" || (probe.state === "found" && probe.session.status === "exited");
+            };
+            let stopped = false;
+            try {
+              // Use the ownership captured by this launch, without re-resolving the name.
+              stopped = launchGuard ? stopOwnedLaunch(launchGuard) : sessionHost === "native"
+                ? killNativeSessionTree(name) : killLocalSession(name);
+              if (stopped) {
+                stopped = launchOwnership?.host === "native"
+                  ? launchOwnership.sessions.every(({ name, socketPath }) => nativeStopped(name, socketPath))
+                  : sessionHost === "native"
+                    ? nativeStopped(name) && nativeStopped(nativeSidecarName(name))
+                    : localSessionPresent(name) === false;
+              }
+            } catch (error) {
+              stopped = false;
+              detail += `; rollback failed: ${error instanceof Error ? error.message : String(error)}`;
+            }
+            const error = `${detail} for ${slug}; ${stopped ? "the partial session was stopped" : "could not confirm the partial session stopped"}`;
+            process.stderr.write(`[h2a] ${error}\n`);
+            if (opts.json) process.stdout.write(`${JSON.stringify({
+              kind: "h2a.run.failure", version: 1, launchId: slug, code, error,
+              state: stopped ? "stopped" : "unknown", stopped, retrySafe: false,
+              ...(step !== undefined ? { step } : {}),
+              prompt: { delivered: promptDelivery?.state === "working" },
+            })}\n`);
             process.exitCode = 1;
+          };
+          if (structuredLaunch && sessionHost !== "native" && !agentPane) {
+            rollbackBookkeepingFailure("launch-pid-unverified", "could not capture the exact agent pane", "pid-unverified");
             return;
           }
           if (structuredLaunch && !opts.headless && initialPrompt !== undefined) {
             if (sessionHost !== "native") {
               const ownedPid = localSessionPanePid(agentPane!);
               if (ownedPid === undefined) {
-                killLocalSession(name);
-                throw new Error("cannot attest the created tmux pane");
+                rollbackBookkeepingFailure("launch-pid-unverified", "could not attest the created tmux pane", "pid-unverified");
+                return;
               }
               launchOwnership = { host: "tmux", sessions: [{ name, pane: agentPane!, pid: ownedPid }] };
               launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slug), launchOwnership);
             }
           }
           let h2aSidecarStarted = false;
-          if (h2aSidecar && sessionHost === "native") {
-            h2aSidecarStarted = startNativeH2aSidecar(name, cwd, h2a.command, {
+          if (h2aSidecar) {
+            let readinessFailure: StructuredReadinessFailure | undefined;
+            const onReadinessFailure = (failure: StructuredReadinessFailure) => { readinessFailure = failure; };
+            const startNativeSidecar = () => startNativeH2aSidecar(name, cwd, h2a.command, {
               onCreateAttempt,
-              ...(structuredLaunch ? { verified: true } : {}),
+              ...(structuredLaunch ? { verified: true, onFailure: onReadinessFailure } : {}),
               ...(launchGuard && launchOwnership?.host === "native" ? { beforeCreate: (owned: NativeLaunchOwnership) => {
                 if (launchOwnership?.host === "native") {
                   launchOwnership.sessions.push(owned);
@@ -7832,59 +7899,32 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 }
               } } : {}),
             });
-            if (!h2aSidecarStarted && structuredLaunch) {
-              cleanupHeadlessPromptFile(promptFile);
-              // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-              // this kills the session THIS command just created on the host
-              // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) stopOwnedLaunch(launchGuard); else killNativeSessionTree(name);
-              process.stderr.write(
-                `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
-              );
-              process.exitCode = 1;
-              return;
-            }
-            if (h2aSidecarStarted) {
-              process.stderr.write(
-                `[h2a] h2a sidecar session started for ${slug} (${h2a.command})\n`,
-              );
-            }
-          } else if (h2aSidecar) {
             if (structuredLaunch) {
+              let thrown = "";
               try {
-                h2aSidecarStarted = Boolean(
-                  await startH2aWindowVerified(
-                    name,
-                    cwd,
-                    h2a.command,
-                    agentPane!,
-                  ),
-                );
+                h2aSidecarStarted = sessionHost === "native" ? startNativeSidecar()
+                  : Boolean(await startH2aWindowVerified(name, cwd, h2a.command, agentPane!,
+                      process.stderr, { onFailure: onReadinessFailure }));
               } catch (error) {
-                process.stderr.write(
-                  `[h2a] required h2a sidecar verification failed: ${(error as Error).message}\n`,
+                thrown = `: ${error instanceof Error ? error.message : String(error)}`;
+              }
+              if (!h2aSidecarStarted) {
+                const agentExited = readinessFailure?.step === "agent-exited";
+                const step = readinessFailure?.step ?? (thrown ? "sidecar-error" : "unknown");
+                rollbackBookkeepingFailure(
+                  agentExited ? "launch-agent-exited" : "launch-sidecar-unready",
+                  readinessFailure?.detail ?? `required h2a sidecar did not become ready${thrown}`,
+                  step,
                 );
-                h2aSidecarStarted = false;
+                return;
               }
             } else {
-              h2aSidecarStarted = startH2aWindow(name, cwd, h2a.command);
-            }
-            if (!h2aSidecarStarted && structuredLaunch) {
-              cleanupHeadlessPromptFile(promptFile);
-              // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-              // this kills the session THIS command just created on the host
-              // it chose; the resolver could refuse and leak the partial.
-              if (launchGuard) stopOwnedLaunch(launchGuard); else killLocalSession(name);
-              process.stderr.write(
-                `[h2a] required h2a sidecar failed for ${slug}; the partial session was stopped\n`,
-              );
-              process.exitCode = 1;
-              return;
+              h2aSidecarStarted = sessionHost === "native" ? startNativeSidecar() : startH2aWindow(name, cwd, h2a.command);
             }
             if (h2aSidecarStarted) {
-              process.stderr.write(
-                `[h2a] h2a window started in ${slug} (${h2a.command})\n`,
-              );
+              process.stderr.write(sessionHost === "native"
+                ? `[h2a] h2a sidecar session started for ${slug} (${h2a.command})\n`
+                : `[h2a] h2a window started in ${slug} (${h2a.command})\n`);
             }
           }
           if (!opts.headless && initialPrompt !== undefined) {
@@ -8025,17 +8065,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (structuredLaunch && pid === undefined) {
             // The supervisor can publish and exit DURING the PID probe.
             if (reportHeadlessCompletion()) return;
-            cleanupHeadlessPromptFile(promptFile);
-            // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
-            // `name`/`sessionHost` are the session and host THIS command
-            // just created; re-resolving could refuse and leak the partial.
-            if (launchGuard) stopOwnedLaunch(launchGuard);
-            else if (sessionHost === "native") killNativeSessionTree(name);
-            else killLocalSession(name);
-            process.stderr.write(
-              `[h2a] could not verify the agent pane pid for ${slug}; the partial session was stopped\n`,
-            );
-            process.exitCode = 1;
+            rollbackBookkeepingFailure("launch-pid-unverified",
+              "could not verify the agent pane pid", "pid-unverified");
+            return;
+          }
+          try {
+            launchGuard?.complete();
+          } catch (error) {
+            rollbackBookkeepingFailure("launch-receipt-failed",
+              `could not publish the started receipt: ${error instanceof Error ? error.message : String(error)}`);
             return;
           }
           // Auto-enroll in the live-session registry (feeds `h2a ls`/`restore`).
@@ -8070,7 +8108,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(resultJson !== undefined ? { resultJson } : {}),
             ...(promptDelivery !== undefined ? { promptDelivery } : {}),
           });
-          launchGuard?.complete();
           // The writer is now durable in the registry. End the short critical
           // section before a foreground attach can keep this command alive.
           resumeClaim?.release();
@@ -10259,14 +10296,45 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option("--all", "force-restart every managed local tmux session")
     .option("--yes", "confirm --all non-interactively (requires --apply)")
+    .option("--fork-session", "fork the conversation of one idle native Claude session, using its h2a name for Remote Control")
     .option(
       "--include-agents",
       "with --all, include claude/codex/agy sessions that are excluded by default",
     )
     .action(async (
       filter: string | undefined,
-      opts: { all?: boolean; apply?: boolean; includeAgents?: boolean; yes?: boolean },
+      opts: { all?: boolean; apply?: boolean; includeAgents?: boolean; yes?: boolean; forkSession?: boolean },
     ) => {
+      if (opts.forkSession) {
+        try {
+          if (!filter || opts.all) throw new Error("--fork-session requires one exact native session name");
+          const read = loadRegistry();
+          if (read.state !== "ok") throw new Error("native session registry is unavailable");
+          const matches = read.entries.filter((entry) => entry.kind === "local-native" && !entry.endedAt &&
+            [entry.id, entry.label, entry.tmuxSession].includes(filter));
+          const [entry] = matches;
+          if (matches.length !== 1 || !entry) throw new Error("expected one recorded native session");
+          const label = entry.label;
+          if (!label) throw new Error("--fork-session requires an h2a session name");
+          const target = resolveManagedHost(entry.tmuxSession ?? entry.id, read);
+          if (target.state !== "recorded" || target.kind !== "local-native") throw new Error("native session ownership is unproven");
+          const mode = resolveResumedGatewayMode(entry.tool, "auto", entry.gatewayMode, entry.gatewayProvenance);
+          const args = (oldId: string) => localResumeArgs(entry.tool, oldId, {
+            forkSession: true, remoteControlName: label, bare: entry.bare === true, manual: mode === "gateway",
+          });
+          if (opts.apply) {
+            const result = await forkNativeClaude(target.name, label, entry.cwd, args, entry.sessionClass);
+            process.stderr.write(`[h2a] ${label} forked: old=${result.oldId} new=${result.newId ?? "unknown"}\n`);
+          } else {
+            args(entry.convId ?? "current");
+            process.stderr.write(`[h2a] would fork native session ${entry.label}. Re-run with --apply.\n`);
+          }
+        } catch (error) {
+          process.stderr.write(`[h2a] fork relaunch: ${(error as Error).message}\n`);
+          process.exitCode = 1;
+        }
+        return;
+      }
       if (filter && opts.all) {
         process.stderr.write(
           "[h2a] relaunch accepts either one exact session name or --all, not both.\n",
@@ -10363,7 +10431,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const relaunchMode = resolveResumedGatewayMode(
             nativeEntry.tool, "auto", nativeEntry.gatewayMode, nativeEntry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName);
+          await injectLlmMeshGatewayEnv(relaunchMode, relaunchMode !== "gateway", actName, nativeEntry.tool);
           if (!killNativeSessionTree(actName)) {
             process.stderr.write(
               `[h2a] native session ${slug} could not be killed; nothing was relaunched.\n`,
@@ -10375,8 +10443,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const command = localCliCommand(profile);
           const useBare = resolveClaudeBare(profile, nativeEntry.bare);
           const args = nativeEntry.convId
-            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare })
-            : localStartArgs(profile, { bare: useBare });
+            ? localResumeArgs(profile, nativeEntry.convId, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode), cwd: nativeEntry.cwd })
+            : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, relaunchMode), cwd: nativeEntry.cwd });
           const relaunched = startNativeSession(
             profile,
             command,
@@ -10586,8 +10654,13 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               captureAnthropicGatewayEnvironment(),
             );
             try {
-              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug));
-              const prepared = prepareGatewayRetypeCommand(action.cmd, {
+              // B2: build the retyped launch config from the structured
+              // command/args, never by parsing the display string.
+              const retypeD2 = isD2ProxiedClaude(action.profile, retypeMode);
+              const retypeArgv = retypeD2 ? [action.command, ...action.args, ...D2_MANUAL_ARGS] : undefined;
+              if (retypeArgv) assertManualLaunch(retypeArgv.slice(1), retypeEntry?.cwd);
+              await injectLlmMeshGatewayEnv("gateway", false, localSessionName(action.slug), action.profile);
+              const prepared = prepareGatewayRetypeCommand(retypeArgv ? quoteArgvForShell(retypeArgv) : action.cmd, {
                 ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL!,
                 ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN!,
               }, retypeEntry?.cwd);
@@ -10785,13 +10858,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const gatewayMode = resolveResumedGatewayMode(
             action.profile, "auto", entry.gatewayMode, entry.gatewayProvenance,
           );
-          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug));
+          await injectLlmMeshGatewayEnv(gatewayMode, true, localSessionName(action.slug), action.profile);
           const { name, agentPane } = startLocalSession(
             action.profile,
             action.command,
             entry.cwd,
             localResumeArgs(action.profile, action.convId, {
               bare: resolveClaudeBare(action.profile, entry.bare),
+              manual: isD2ProxiedClaude(action.profile, gatewayMode), cwd: entry.cwd,
             }),
             action.slug,
             undefined,

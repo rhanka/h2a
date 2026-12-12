@@ -345,6 +345,32 @@ function createSession(host: NativeTerminalHost, id: string): void {
 }
 
 describe("NativeTerminalHost", () => {
+  it("refuses guarded shell respawn while an agent owns the foreground", async () => {
+    const { spawner, ptys } = stubSpawner();
+    const host = new NativeTerminalHost({
+      generation: "guarded-shell", spawner, registryPath, replayBytesPerSession: 1024,
+      readLeaderStartTime: () => 1,
+      readApplicationForeground: () => ({
+        foregroundProcessGroup: 81_001,
+        application: { pid: 81_002, birth: "2", state: "S", processGroup: 81_001 },
+      }),
+    });
+    try {
+      createSession(host, "guarded-shell");
+      const state = host.state("guarded-shell");
+      const kill = vi.spyOn(ptys.get("guarded-shell")!, "kill");
+      expect(state.applicationFacet).toBe("cli");
+      await expect(host.respawnIfIncarnation({
+        id: state.id, generation: state.generation, incarnation: state.incarnation,
+        shellRevision: state.foregroundRevision!, command: "replacement", cwd: "/workspace", args: [], env: {},
+      })).rejects.toThrow(/foreground changed/);
+      expect(kill).not.toHaveBeenCalled();
+      expect(ptys.has("replacement")).toBe(false);
+    } finally {
+      host.stopAll();
+    }
+  });
+
   it("invalidates the foreground revision on a fragmented reset without inferring a shell", () => {
     const { spawner, ptys } = stubSpawner();
     const registryPath = join(createPrivateTestDirectory("facet-reset"), "registry.json");

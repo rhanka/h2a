@@ -9,6 +9,7 @@
   import Citation from './Citation.svelte';
   import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
   import { preparePresentation } from '../../../focus/src/render/presentation.ts';
+  import { diagramFigures } from '../../../focus/src/render/evidence-figures.ts';
   import InlineProse from './InlineProse.svelte';
   let { document: dossier, diagrams = {}, target = 'document', proseLimits, labels = {} } = $props();
   let dark = $state(matchMedia('(prefers-color-scheme: dark)').matches);
@@ -49,6 +50,7 @@
   let questions = $derived(dossier.sections.filter(s => s.kind === 'question'));
   let codes = $derived(decisionCodes(questions));
   let sections = $derived(preparePresentation(dossier, proseLimits).sections);
+  let figuresBySection = $derived(diagramFigures(dossier));
   let optionSets = $derived(sections.filter(s => s.kind === 'optionSet'));
   const optionLabel = (questionId, optionId) => optionSets.filter(s => s.questionId === questionId)
     .flatMap(s => s.options).find(o => o.id === optionId)?.label;
@@ -118,21 +120,21 @@
                   </button>
                 {/each}
               </div>
-              <p class="selection" aria-live="polite">{selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.'}</p>
+              <p class="selection" aria-live="polite">{selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communique ce choix au présentateur pour l’enregistrer.` : 'Sélectionne une option pour préparer ta réponse.'}</p>
               {#if optionSets.findLast(s => s.questionId === section.questionId)?.id === section.id}
                 {@const pendingComment = comments.get(section.questionId)?.trim() && !selections.get(section.questionId)}
                 <label class="response-comment">Commentaire pour {codes[questions.findIndex(q => q.id === section.questionId)]} (facultatif)
                   <textarea id={`comment-${section.questionId}`} data-focus-note={section.questionId} rows="2" maxlength="600" value={comments.get(section.questionId) ?? ''}
                     aria-describedby={pendingComment ? `comment-${section.questionId}-pending` : undefined}
-                    placeholder="Précisez votre réponse en une phrase."
+                    placeholder="Précise ta réponse en une phrase."
                     oninput={event => comments.set(section.questionId, event.currentTarget.value)}></textarea>
                 </label>
                 {#if pendingComment}
-                  <p class="comment-pending" id={`comment-${section.questionId}-pending`}>Sélectionnez une option pour inclure ce commentaire dans la ligne copiée.</p>
+                  <p class="comment-pending" id={`comment-${section.questionId}-pending`}>Sélectionne une option pour inclure ce commentaire dans la ligne copiée.</p>
                 {/if}
               {/if}
             {:else if section.kind === 'diagram'}
-              <Canvas {section} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
+              <Canvas {section} figures={figuresBySection.get(section.id) ?? []} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
             {:else if section.kind === 'outcome'}
               <Card><h3>Conclusion proposée</h3><ReportProse markdown={section.statement} /></Card>
             {/if}

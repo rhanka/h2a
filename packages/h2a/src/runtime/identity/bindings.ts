@@ -199,7 +199,7 @@ function transact(root: string, key: IdentityBindingKey, deps: ReclaimOrMintDeps
   }
   if (!memo.value) throw new BindingCommitIntegrityError('mint candidate unavailable');
   commitBinding(identityDir(root), {...key,instance:memo.value.instance,agentUuid:memo.value.agentUuid,at:new Date(deps.now()).toISOString()},
-    lease.token!, prepared.proof, lease.stillHeld, lease.beginMutation, lease.endMutation);
+    lease.token!, prepared.proof, lease.stillHeld, lease.beginMutation, lease.endMutation, lease.markDurableCommit);
   return memo.value;
 }
 

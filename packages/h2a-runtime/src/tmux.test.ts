@@ -76,6 +76,7 @@ import {
   startH2aWindow,
   startH2aWindowVerified,
   validateManagedTmuxProfile,
+  type StructuredReadinessFailure,
 } from "./tmux.js";
 import { readWorkerPid } from "./proc-cpu.js";
 
@@ -1448,6 +1449,7 @@ describe("startH2aWindowVerified", () => {
       return { status: 0, stdout: "" };
     });
     const err = fakeStderr();
+    const failures: StructuredReadinessFailure[] = [];
 
     const result = await startH2aWindowVerified(
       "remote-worker",
@@ -1455,11 +1457,14 @@ describe("startH2aWindowVerified", () => {
       H2A_CMD,
       "%1",
       err,
-      verificationOptions,
+      { ...verificationOptions, onFailure: (failure) => failures.push(failure) },
     );
 
     expect(result).toBeUndefined();
-    expect(err.text()).toContain("pane/PID guard");
+    // The sidecar pane outlived the gate: this is a SIDECAR failure, never the
+    // agent's own death.
+    expect(failures).toEqual([expect.objectContaining({ step: "sidecar-exited" })]);
+    expect(err.text()).toContain("exited while becoming ready");
     expect(readyFile).toBeDefined();
     expect(existsSync(dirname(readyFile!))).toBe(false);
     expect(tmuxCalls("kill-pane")[0]?.[1]).toEqual([
@@ -1469,7 +1474,7 @@ describe("startH2aWindowVerified", () => {
     ]);
   });
 
-  it("fails if the agent pane disappears while the sidecar becomes current", async () => {
+  it.each(["agent-exited", "probe-failed"])("reports %s when the agent PID disappears during readiness", async step => {
     let agentProbes = 0;
     spawnSyncMock.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === "bash") return { status: 0 };
@@ -1478,6 +1483,9 @@ describe("startH2aWindowVerified", () => {
       }
       if (cmd === "tmux" && args[0] === "new-window") {
         return { status: 0, stdout: "%2\n" };
+      }
+      if (cmd === "tmux" && args[0] === "has-session") {
+        return { status: 1, stderr: step === "agent-exited" ? "can't find session: %1" : "fixture host unreachable" };
       }
       if (cmd === "tmux" && args[0] === "display") {
         if (args.includes("%1")) {
@@ -1491,16 +1499,21 @@ describe("startH2aWindowVerified", () => {
       return { status: 0, stdout: "" };
     });
 
+    const failures: StructuredReadinessFailure[] = [];
+
     const result = await startH2aWindowVerified(
       "remote-worker",
       "/home/u/src/repo",
       H2A_CMD,
       "%1",
       fakeStderr(),
-      verificationOptions,
+      { ...verificationOptions, onFailure: (failure) => failures.push(failure) },
     );
 
     expect(result).toBeUndefined();
+    // A spontaneous agent death during readiness is its own step: it must never
+    // be reported as a sidecar (or bookkeeping) failure.
+    expect(failures).toEqual([expect.objectContaining({ step })]);
     const displayTargets = tmuxCalls("display").map(
       (call) => (call[1] as string[])[3],
     );
@@ -1570,6 +1583,7 @@ describe("startH2aWindowVerified", () => {
       return { status: 0, stdout: "" };
     });
     const err = fakeStderr();
+    const failures: StructuredReadinessFailure[] = [];
 
     const result = await startH2aWindowVerified(
       "remote-worker",
@@ -1577,11 +1591,12 @@ describe("startH2aWindowVerified", () => {
       H2A_CMD,
       "%1",
       err,
-      verificationOptions,
+      { ...verificationOptions, onFailure: (failure) => failures.push(failure) },
     );
 
     expect(result).toBeUndefined();
     expect(err.text()).toContain("timed out");
+    expect(failures).toEqual([expect.objectContaining({ step: "ack-timeout" })]);
     expect(readyFile).toBeDefined();
     expect(existsSync(dirname(readyFile!))).toBe(false);
     expect(tmuxCalls("kill-pane")).toHaveLength(1);
@@ -1632,6 +1647,7 @@ describe("startH2aWindowVerified", () => {
       },
     };
     const err = fakeStderr();
+    const failures: StructuredReadinessFailure[] = [];
 
     const result = await startH2aWindowVerified(
       "remote-worker",
@@ -1639,11 +1655,12 @@ describe("startH2aWindowVerified", () => {
       H2A_CMD,
       "%1",
       err,
-      options,
+      { ...options, onFailure: (failure) => failures.push(failure) },
     );
 
     expect(result).toBeUndefined();
     expect(err.text()).toContain("invalid readiness ACK");
+    expect(failures).toEqual([expect.objectContaining({ step: "ack-invalid" })]);
     expect(readyFile).toBeDefined();
     expect(existsSync(dirname(readyFile!))).toBe(false);
     expect(tmuxCalls("kill-pane")[0]?.[1]).toEqual([

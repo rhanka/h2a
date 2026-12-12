@@ -8,6 +8,7 @@ import Canvas from './Canvas.vue';
 import Evidence from './Evidence.vue';
 import Citation from './Citation.vue';
 import { preparePresentation } from '../../../focus/src/render/presentation.ts';
+import { diagramFigures } from '../../../focus/src/render/evidence-figures.ts';
 import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
 const props = defineProps({ proseLimits: Object, labels: { type: Object, default: () => ({}) }, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagrams: { type: Object, default: () => ({}) } });
 const requestHeading = computed(() => props.labels?.requestHeading ?? 'Ta demande');
@@ -18,6 +19,7 @@ const comments = reactive(new Map());
 const evidencePanel = ref(null), glossary = ref(null);
 const questions = computed(() => dossier.value.sections.filter(s => s.kind === 'question'));
 const sections = computed(() => preparePresentation(dossier.value, props.proseLimits).sections);
+const figuresBySection = computed(() => diagramFigures(props.document));
 const optionSets = computed(() => sections.value.filter(s => s.kind === 'optionSet'));
 const optionLabel = (questionId, optionId) => optionSets.value.filter(s => s.questionId === questionId)
   .flatMap(s => s.options).find(o => o.id === optionId)?.label;
@@ -99,25 +101,25 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
                 </Card>
               </button>
             </div>
-            <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communiquez ce choix au présentateur pour l’enregistrer.` : 'Sélectionnez une option pour préparer votre réponse.' }}</p>
+            <p v-if="mode !== 'report'" class="selection" aria-live="polite">{{ selections.get(section.questionId) ? `Sélection locale : ${optionLabel(section.questionId, selections.get(section.questionId))}. Communique ce choix au présentateur pour l’enregistrer.` : 'Sélectionne une option pour préparer ta réponse.' }}</p>
             <template v-if="mode !== 'report' && lastOptionSet(section)">
               <label class="response-comment">Commentaire pour {{ commentCode(section) }} (facultatif)
                 <textarea :id="`comment-${section.questionId}`" :data-focus-note="section.questionId" rows="2" maxlength="600" :value="comments.get(section.questionId) ?? ''"
                   :aria-describedby="pendingComment(section) ? `comment-${section.questionId}-pending` : undefined"
-                  placeholder="Précisez votre réponse en une phrase."
+                  placeholder="Précise ta réponse en une phrase."
                   @input="comments.set(section.questionId, $event.currentTarget.value)"></textarea>
               </label>
-              <p v-if="pendingComment(section)" class="comment-pending" :id="`comment-${section.questionId}-pending`">Sélectionnez une option pour inclure ce commentaire dans la ligne copiée.</p>
+              <p v-if="pendingComment(section)" class="comment-pending" :id="`comment-${section.questionId}-pending`">Sélectionne une option pour inclure ce commentaire dans la ligne copiée.</p>
             </template>
           </template>
-          <Canvas v-else-if="section.kind === 'diagram'" :section="section" :drawing="Object.hasOwn(props.diagrams, section.id) ? props.diagrams[section.id] : undefined" />
+          <Canvas v-else-if="section.kind === 'diagram'" :section="section" :figures="figuresBySection.get(section.id) ?? []" :drawing="Object.hasOwn(props.diagrams, section.id) ? props.diagrams[section.id] : undefined" />
           <Card v-else-if="section.kind === 'outcome'"><h3>Conclusion proposée</h3><Prose :markdown="section.statement" /></Card>
           <Citation v-for="id in section.citationRefs ?? []" :key="id" :dossier="dossier" :id="id" />
           <template v-if="section.kind === 'optionSet'"><template v-for="option in section.options" :key="option.id">
             <p v-for="id in option.citationRefs ?? []" :key="id">{{ option.label }} : <Citation :dossier="dossier" :id="id" /></p>
           </template></template>
         </section>
-        <Evidence v-if="dossier.schemaVersion === 2" ref="evidencePanel" :dossier="dossier" :target="props.target" />
+        <Evidence v-if="dossier.schemaVersion === 2" ref="evidencePanel" :dossier="dossier" :mode="mode" :target="props.target" />
         <details v-if="steps.length"><summary>Historique</summary><ul><li v-for="(step, index) in steps" :key="index">{{ step.at }} · {{ step.author }} : {{ step.summary }}</li></ul></details>
         <section v-if="questions.length" class="response-summary" aria-label="Récapitulatif des décisions">
           <h2>Votre réponse</h2>
