@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sentropic:focus:DecisionDossierDocument:2.1.0",
+  "title": "DecisionDossierDocument v2.1",
+  "description": "Explicit schemaVersion 2.1. Embedded evidence is retained. Component sections and opaque diagram scenes are outside this revision of the closed shape.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ref","subject","title","hash","cursor","sections","interactions","provenance","amendmentTrace","schemaVersion","sources","citations","evidenceGroups","annexes"],
+  "properties": {
+    "ref": {"type": "string"},
+    "subject": {"type": "string"},
+    "title": {"type": "string"},
+    "hash": {"type": "string"},
+    "cursor": {"type": "string"},
+    "sections": {"type": "array","items": {"$ref": "#/$defs/section"}},
+    "interactions": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/interaction"}},
+    "provenance": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/provenance"},
+    "amendmentTrace": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/amendmentStep"}},
+    "readability": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/readability"},
+    "schemaVersion": {"const": 2.1},
+    "sources": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceSource"}},
+    "citations": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceCitation"}},
+    "evidenceGroups": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceGroup"}},
+    "annexes": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceAnnex"}}
+  },
+  "$defs": {
+    "section": {
+      "oneOf": [
+        {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.2.0#/$defs/proseNode"},
+        {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.2.0#/$defs/questionNode"},
+        {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/optionSetNode"},
+        {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/outcomeNode"},
+        {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/amendmentTraceNode"},
+        {"$ref": "#/$defs/diagramNode"}
+      ]
+    },
+    "diagramNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind","id","targetRef","alt"],
+      "properties": {
+        "kind": {"const": "diagram"},
+        "id": {"type": "string"},
+        "targetRef": {"type": "string"},
+        "syntax": {"enum": ["mermaid","plantuml"]},
+        "source": {"type": "string","pattern": "^[\\s\\S]*\\S[\\s\\S]*$"},
+        "sourceRef": {"type": "string","pattern": "^[A-Za-z][A-Za-z0-9+.-]*:\\S+$"},
+        "renderComponent": {"type": "string","pattern": "^[A-Za-z][A-Za-z0-9-]*$"},
+        "alt": {"type": "string","pattern": "^[\\s\\S]*\\S[\\s\\S]*$"},
+        "citationRefs": {"type": "array","items": {"type": "string","minLength": 1}}
+      },
+      "oneOf": [
+        {
+          "required": ["syntax","source"],
+          "not": {"anyOf": [{"required": ["sourceRef"]},{"required": ["renderComponent"]}]}
+        },
+        {
+          "required": ["sourceRef","renderComponent"],
+          "not": {"anyOf": [{"required": ["syntax"]},{"required": ["source"]}]}
+        }
+      ]
+    }
+  }
+}

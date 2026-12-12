@@ -35,6 +35,7 @@ import type {
   ComprehensionEvidence,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
+  DecisionDossierDocumentV2_1,
   DiagramNode,
   DiagramSyntax,
   DossierReadability,
@@ -65,7 +66,7 @@ export const DOSSIER_V2_SCHEMA_ID =
 export const DOSSIER_V1_1_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
 
-/** Additive v2.1.0 schema ID (v2 embedded evidence + 1.1.0 section/diagram extensions). */
+/** Explicit v2.1 decision dossier schema ID. */
 export const DOSSIER_V2_1_SCHEMA_ID =
   "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
 
@@ -726,10 +727,29 @@ const validateLegacyStructure = (
   };
 };
 
+const validateV21Structure = (value: Record<string, unknown>): ValidationResult<DecisionDossierDocumentV2_1> => {
+  const issues: ValidationIssue[] = [];
+  if (Array.isArray(value.sections)) value.sections.forEach((section, index) => {
+    if (!isRecord(section)) return;
+    const path = `$.sections[${index}]`;
+    if (section.kind === 'component') {
+      issues.push(issue(`${path}.kind`, 'component_not_supported', 'Component sections require F1-H2.'));
+    }
+    if (section.kind === 'diagram' && Object.hasOwn(section, 'scene')) {
+      issues.push(issue(`${path}.scene`, 'unsupported_scene', 'v2.1 diagrams require inline source or a source reference without an embedded scene.'));
+    }
+  });
+  if (issues.length) return { ok: false, issues };
+  const result = checkEvidence(value, validateLegacyStructure);
+  if (!result.ok) return result;
+  return { ok: true, value: { ...result.value, schemaVersion: 2.1 } };
+};
+
 /** Absence means historical v1; unknown explicit versions always refuse. */
 export const validateDecisionDossierStructure = (value: unknown): ValidationResult<DecisionDossierDocument> => {
   if (isRecord(value) && Object.hasOwn(value, 'schemaVersion')) {
-    if (value.schemaVersion !== 2) return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit version: 2; omit schemaVersion for legacy v1')] };
+    if (value.schemaVersion === 2.1) return validateV21Structure(value);
+    if (value.schemaVersion !== 2) return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit versions: 2 and 2.1; omit schemaVersion for legacy v1')] };
     return checkEvidence(value, validateLegacyStructure);
   }
   return validateLegacyStructure(value);
@@ -788,6 +808,7 @@ const checkDecisionDossierFigures = (
   issues: ValidationIssue[],
   options?: ValidationModeOptions,
 ): void => {
+  if ('schemaVersion' in doc && doc.schemaVersion === 2.1) return;
   const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
   if (diagramIndex !== -1) return;
   if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
