@@ -23,7 +23,6 @@
     "url": "https://github.com/rhanka/h2a/issues"
   },
   "exports": {
-    "./stp": "./dist/stp.mjs",
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
