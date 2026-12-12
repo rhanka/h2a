@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { CLI_UPGRADE_POLICY_BASE, parseCliUpgradePolicy, type CliUpgradePolicyDocument } from "./cli-upgrade-policy.js";
 import {
   CLI_SOURCES,
   cliSource,
   compareSemver,
   compareToChannels,
+  readInstalledChannel,
   readInstalledVersion,
   relationToChannel,
   type CliName,
@@ -377,5 +379,82 @@ describe("passive installed-version readers (W2, #838)", () => {
         expect(read.detail).toBeTruthy();
       }
     });
+  });
+});
+
+// Fictitious channel names and documents only.
+const w3Policy = (doc: Record<string, unknown>): CliUpgradePolicyDocument =>
+  parseCliUpgradePolicy(JSON.stringify({ schema: "h2a.cli-upgrade-policy.v1", ...doc })).policy;
+
+describe("installed-channel reader (W3, #838)", () => {
+  it("an undeterminable channel gives source-gap, never a guess of latest", () => {
+    for (const cli of ["claude", "codex", "h2a"] as const) {
+      const read = readInstalledChannel(cli, CLI_UPGRADE_POLICY_BASE);
+      expect(read).toMatchObject({ cli, status: "source-gap", configuredChannel: "installed" });
+      expect(read.channel).toBeUndefined();
+      expect(read.origin).toBeUndefined();
+      expect(read.detail).toBeTruthy();
+      expect(Object.isFrozen(read)).toBe(true);
+    }
+  });
+
+  it("gives source-gap for muse and agy whatever channel is configured", () => {
+    const policy = w3Policy({
+      schema: "h2a.cli-upgrade-policy.v1", default: { channel: "installed" },
+      cli: { muse: { channel: "muse-stable" }, agy: { channel: "latest" } },
+    });
+    expect(readInstalledChannel("muse", policy)).toMatchObject({ status: "source-gap", configuredChannel: "muse-stable" });
+    expect(readInstalledChannel("agy", policy)).toMatchObject({ status: "source-gap", configuredChannel: "latest" });
+    expect(readInstalledChannel("muse", CLI_UPGRADE_POLICY_BASE).channel).toBeUndefined();
+    expect(readInstalledChannel("agy", CLI_UPGRADE_POLICY_BASE).channel).toBeUndefined();
+  });
+
+  it("resolves an explicit policy channel: default, then per-CLI override wins", () => {
+    const policy = w3Policy({ default: { channel: "latest" }, cli: { claude: { channel: "stable" } } });
+    expect(readInstalledChannel("claude", policy)).toMatchObject({
+      status: "ok", channel: "stable", configuredChannel: "stable", origin: "policy",
+    });
+    expect(readInstalledChannel("codex", policy)).toMatchObject({
+      status: "ok", channel: "latest", configuredChannel: "latest", origin: "policy",
+    });
+    const nextDefault = w3Policy({ default: { channel: "next" } });
+    expect(readInstalledChannel("h2a", nextDefault).channel).toBe("next");
+    expect(readInstalledChannel("h2a", nextDefault).status).toBe("ok");
+  });
+
+  it("refuses an explicit channel the source does not follow, instead of substituting another", () => {
+    const policy = w3Policy({ default: { channel: "installed" }, cli: { claude: { channel: "beta" } } });
+    const read = readInstalledChannel("claude", policy);
+    expect(read).toMatchObject({ status: "source-gap", configuredChannel: "beta" });
+    expect(read.channel).toBeUndefined();
+    const codexNext = w3Policy({ cli: { codex: { channel: "next" } } });
+    expect(readInstalledChannel("codex", codexNext).status).toBe("source-gap");
+    expect(readInstalledChannel("codex", codexNext).channel).toBeUndefined();
+  });
+
+  it("resolves installed on a sole-track source (pypi, apt) and refuses a name there", () => {
+    for (const cli of ["vibe", "kiri"] as const) {
+      const read = readInstalledChannel(cli, CLI_UPGRADE_POLICY_BASE);
+      expect(read).toMatchObject({ cli, status: "ok", configuredChannel: "installed", origin: "sole-track" });
+      expect(read.channel).toBeUndefined();
+    }
+    const named = w3Policy({ cli: { vibe: { channel: "latest" }, kiri: { channel: "stable" } } });
+    expect(readInstalledChannel("vibe", named).status).toBe("source-gap");
+    expect(readInstalledChannel("kiri", named).status).toBe("source-gap");
+  });
+
+  it("gives source-gap for an unknown CLI and for a hostile policy shape, without throwing", () => {
+    expect(readInstalledChannel("no-such-cli" as CliName, CLI_UPGRADE_POLICY_BASE)).toMatchObject({ status: "source-gap" });
+    for (const hostile of [null, {}, { default: { channel: 42 } }, { cli: { codex: { channel: "" } } }, "latest", 7]) {
+      const read = readInstalledChannel("codex", hostile as unknown as CliUpgradePolicyDocument);
+      expect(read.status).toBe("source-gap");
+      expect(read.channel).toBeUndefined();
+      expect(read.detail).toBeTruthy();
+    }
+  });
+
+  it("uses no network and no process execution anywhere in the reader module", () => {
+    const source = readFileSync(fileURLToPath(new URL("./upgrade-watch.ts", import.meta.url)), "utf8");
+    expect(source).not.toMatch(/node:child_process|node:https?|\bfetch\s*\(|\bexecFile\s*\(|\bexecSync\s*\(|\bspawnSync\s*\(|(?<![\w.])exec\s*\(/);
   });
 });
