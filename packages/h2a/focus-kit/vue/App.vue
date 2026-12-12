@@ -8,6 +8,7 @@ import Canvas from './Canvas.vue';
 import Evidence from './Evidence.vue';
 import Citation from './Citation.vue';
 import { preparePresentation } from '../../../focus/src/render/presentation.ts';
+import { diagramFigures } from '../../../focus/src/render/evidence-figures.ts';
 import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
 const props = defineProps({ proseLimits: Object, labels: { type: Object, default: () => ({}) }, document: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' }, diagrams: { type: Object, default: () => ({}) } });
 const requestHeading = computed(() => props.labels?.requestHeading ?? 'Ta demande');
@@ -18,6 +19,7 @@ const comments = reactive(new Map());
 const evidencePanel = ref(null), glossary = ref(null);
 const questions = computed(() => dossier.value.sections.filter(s => s.kind === 'question'));
 const sections = computed(() => preparePresentation(dossier.value, props.proseLimits).sections);
+const figuresBySection = computed(() => diagramFigures(props.document));
 const optionSets = computed(() => sections.value.filter(s => s.kind === 'optionSet'));
 const optionLabel = (questionId, optionId) => optionSets.value.filter(s => s.questionId === questionId)
   .flatMap(s => s.options).find(o => o.id === optionId)?.label;
@@ -110,7 +112,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
               <p v-if="pendingComment(section)" class="comment-pending" :id="`comment-${section.questionId}-pending`">Sélectionne une option pour inclure ce commentaire dans la ligne copiée.</p>
             </template>
           </template>
-          <Canvas v-else-if="section.kind === 'diagram'" :section="section" :drawing="Object.hasOwn(props.diagrams, section.id) ? props.diagrams[section.id] : undefined" />
+          <Canvas v-else-if="section.kind === 'diagram'" :section="section" :figures="figuresBySection.get(section.id) ?? []" :drawing="Object.hasOwn(props.diagrams, section.id) ? props.diagrams[section.id] : undefined" />
           <Card v-else-if="section.kind === 'outcome'"><h3>Conclusion proposée</h3><Prose :markdown="section.statement" /></Card>
           <Citation v-for="id in section.citationRefs ?? []" :key="id" :dossier="dossier" :id="id" />
           <template v-if="section.kind === 'optionSet'"><template v-for="option in section.options" :key="option.id">
