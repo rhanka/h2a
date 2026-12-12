@@ -1,5 +1,5 @@
 {
-  "commandCount": 55,
+  "commandCount": 56,
   "descriptionsWrapped": false,
   "rootDescriptionContains": [
     "The unified sentropic CLI and core",
@@ -155,6 +155,11 @@
       "group": "Set up — connect this host, its credentials, and diagnostics:",
       "term": "sentropic",
       "description": "Sign in to sentropic (preprod), bind this workspace, and check the publish path"
+    },
+    {
+      "group": "Set up — connect this host, its credentials, and diagnostics:",
+      "term": "cluster",
+      "description": "Manage the local cluster registry"
     },
     {
       "group": "Set up — connect this host, its credentials, and diagnostics:",
