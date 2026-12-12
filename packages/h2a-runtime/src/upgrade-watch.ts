@@ -60,34 +60,35 @@ export const CLI_SOURCE_BY_CLI: Readonly<Record<CliName, CliSource>> = Object.fr
 
 /** Source row for a CLI name, or undefined when the name is not a watched CLI. */
 export function cliSource(cli: string): CliSource | undefined {
+  if (!Object.hasOwn(CLI_SOURCE_BY_CLI, cli)) return undefined;
   return (CLI_SOURCE_BY_CLI as Readonly<Record<string, CliSource | undefined>>)[cli];
 }
 
 const STRICT_SEMVER =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 interface ParsedSemver {
-  readonly major: number;
-  readonly minor: number;
-  readonly patch: number;
-  readonly prerelease: readonly (string | number)[];
+  readonly major: bigint;
+  readonly minor: bigint;
+  readonly patch: bigint;
+  readonly prerelease: readonly (string | bigint)[];
 }
 
 function parseSemver(value: string): ParsedSemver | undefined {
-  const match = STRICT_SEMVER.exec(value.trim());
+  const match = STRICT_SEMVER.exec(value);
   if (!match) return undefined;
   const prerelease = match[4];
   return {
-    major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]),
+    major: BigInt(match[1] ?? "0"), minor: BigInt(match[2] ?? "0"), patch: BigInt(match[3] ?? "0"),
     prerelease: prerelease
-      ? prerelease.split(".").map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+      ? prerelease.split(".").map((part) => (/^\d+$/.test(part) ? BigInt(part) : part))
       : [],
   };
 }
 
 function comparePrerelease(
-  a: readonly (string | number)[],
-  b: readonly (string | number)[],
+  a: readonly (string | bigint)[],
+  b: readonly (string | bigint)[],
 ): number {
   if (a.length === 0 && b.length === 0) return 0;
   if (a.length === 0) return 1;
@@ -97,10 +98,10 @@ function comparePrerelease(
     const left = a[i];
     const right = b[i];
     if (left === right) continue;
-    const leftNumber = typeof left === "number";
-    const rightNumber = typeof right === "number";
-    if (leftNumber && rightNumber) return Number(left) > Number(right) ? 1 : -1;
-    if (leftNumber !== rightNumber) return leftNumber ? -1 : 1;
+    const leftBigInt = typeof left === "bigint";
+    const rightBigInt = typeof right === "bigint";
+    if (leftBigInt && rightBigInt) return (left as bigint) > (right as bigint) ? 1 : -1;
+    if (leftBigInt !== rightBigInt) return leftBigInt ? -1 : 1;
     return String(left) > String(right) ? 1 : -1;
   }
   if (a.length !== b.length) return a.length > b.length ? 1 : -1;
