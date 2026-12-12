@@ -407,7 +407,7 @@ test("handover reports a blocked tool and cancels only the wait over its own bud
   const recorded = [];
   const participant = Object.create(AttachmentParticipant.prototype);
   Object.assign(participant, {
-    manager: {},
+    manager: { registry: {} },
     token: { attachmentId: "attachment" },
     beginAsync: async () => ({ kind: "call", attachmentId: "attachment" }),
     finishAsync: async (_op, result, unknown) => recorded.push({ result, unknown })
