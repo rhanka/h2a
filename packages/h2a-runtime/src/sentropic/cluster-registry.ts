@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Command } from "commander";
-import { acquireFileLock, releaseFileLock } from "../file-lock.js";
 import { resolveXdgConfigHome } from "../onboarding-core.js";
 import { SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 import { publicErrorMessage, SentropicPublishError } from "./publish-errors.js";
@@ -79,9 +78,14 @@ function predefinedRegistry(): ClusterRegistry {
 
 function updateRegistry(path: string, alias?: string): ClusterRegistry {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const lock = acquireFileLock(path);
-  if (lock === undefined) throw new SentropicPublishError("config", "Cluster registry is busy. Try again.");
+  const lock = `${path}.lock`;
   const temporary = `${path}.${randomUUID()}.tmp`;
+  // Exclusive directory creation. A suspended holder keeps the lock until it releases it.
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch {
+    throw new SentropicPublishError("config", "Cluster registry is busy. Try again.");
+  }
   try {
     const current = readRegistry(path);
     const next = current ?? predefinedRegistry();
@@ -93,7 +97,7 @@ function updateRegistry(path: string, alias?: string): ClusterRegistry {
     }
     return next;
   } finally {
-    releaseFileLock(lock, path);
+    rmdirSync(lock);
     rmSync(temporary, { force: true });
   }
 }

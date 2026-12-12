@@ -1,9 +1,12 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { LOCK_STALE_MS } from "../file-lock.js";
 import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
 import { requireClientId, resolvePublishConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 
@@ -64,6 +67,54 @@ describe("local cluster registry", () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(readdirSync(dir)).toEqual(["clusters.json"]);
   });
+
+  it.skipIf(process.platform === "win32")("refuses to take over a suspended migration's lock", async () => {
+    const holder = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+
+      const rename = fs.renameSync;
+      fs.renameSync = (source, destination) => {
+        if (destination === process.argv[1]) {
+          fs.writeSync(1, "ready\\n");
+          // Keep the migration here until the parent resumes it and writes a byte.
+          if (fs.readSync(0, Buffer.alloc(1), 0, 1, null) !== 1) {
+            throw new Error("missing resume byte");
+          }
+        }
+        return rename(source, destination);
+      };
+      syncBuiltinESMExports();
+      const { loadClusterRegistry } = await import(${JSON.stringify(new URL("./cluster-registry.ts", import.meta.url).href)});
+      loadClusterRegistry(process.argv[1]);
+    `, path], { stdio: ["pipe", "pipe", "inherit"], timeout: 15_000, killSignal: "SIGKILL" });
+    const closed = once(holder, "close");
+    const lock = `${path}.lock`;
+    try {
+      await Promise.race([
+        once(holder.stdout!, "data", { signal: AbortSignal.timeout(8_000) }),
+        closed.then(() => { throw new Error("migration exited before reaching rename"); }),
+      ]);
+      expect(holder.kill("SIGSTOP")).toBe(true);
+      const past = new Date(Date.now() - LOCK_STALE_MS - 1_000);
+      utimesSync(lock, past, past);
+      const inode = statSync(lock).ino;
+      expect(run("use", "preprod")).toMatchObject({ code: 1, err: expect.stringMatching(/registry is busy/i) });
+      expect(existsSync(path)).toBe(false);
+      expect(statSync(lock).ino).toBe(inode);
+
+      expect(holder.kill("SIGCONT")).toBe(true);
+      holder.stdin!.end("1");
+      expect(await closed).toEqual([0, null]);
+      expect(loadClusterRegistry(path).defaultAlias).toBeNull();
+      expect(run("use", "preprod").code).toBe(0);
+      expect(loadClusterRegistry(path).defaultAlias).toBe("preprod");
+      expect(readdirSync(dir)).toEqual(["clusters.json"]);
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
+      await closed;
+    }
+  }, 16_000);
 
   it("reports paired, unpaired and predefined states and shows the default separately", () => {
     const predefined = loadClusterRegistry(path).clusters;
