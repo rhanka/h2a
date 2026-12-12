@@ -206,7 +206,7 @@ afterEach(() => {
 
 describe("station snapshot cache writes", () => {
   const partition = { ownerKey: "owner", nodeId: "node" };
-  const intervalMs = 3_000;
+  const intervalMs = 4_000;
   const snapshot = (title: string) => buildRightPanelSnapshot({
     groups: [{ title, sessions: [] }], decisions: [],
   });
@@ -226,10 +226,12 @@ describe("station snapshot cache writes", () => {
       const warmCache = new PartitionedSnapshotCache(options);
       // The writer replaces the file atomically, so each replacement changes its inode.
       const inode = statSync(filePath).ino;
+      let loads = 0;
       const refresher = new RightPanelSnapshotRefresher({
         initialSnapshot: snapshot("Portfolio"),
         now: Date.now,
         load: async () => {
+          loads++;
           const next = snapshot("Portfolio");
           warmCache.set(partition, Date.now(), next);
           return next;
@@ -245,6 +247,7 @@ describe("station snapshot cache writes", () => {
         previousInode = nextInode;
       }
       await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(loads).toBe(60);
       expect(writes + Number(statSync(filePath).ino !== previousInode)).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -261,6 +264,7 @@ describe("station snapshot cache writes", () => {
         cache.set(partition, Date.now(), snapshot(`Portfolio ${i}`));
         await vi.advanceTimersByTimeAsync(1_000);
         const inode = statSync(filePath, { throwIfNoEntry: false })?.ino;
+        if (i < intervalMs / 1_000) expect(inode).toBeUndefined();
         if (inode !== previousInode) writes++;
         previousInode = inode;
       }
@@ -285,6 +289,42 @@ describe("station snapshot cache writes", () => {
       await vi.advanceTimersByTimeAsync(intervalMs);
       expect(new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.title)
         .toBe("Rebuilt");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes the latest change at close and ignores late refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, options, cache } = fixture();
+      cache.set(partition, Date.now(), snapshot("First"));
+      cache.set(partition, Date.now(), snapshot("Last before close"));
+      expect(existsSync(filePath)).toBe(false);
+      cache.close();
+      const inode = statSync(filePath).ino;
+      cache.set(partition, Date.now(), snapshot("Late refresh"));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(statSync(filePath).ino).toBe(inode);
+      expect(new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.title)
+        .toBe("Last before close");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not write when a pending change reverts to the persisted content", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, cache } = fixture();
+      cache.set(partition, Date.now(), snapshot("Initial"));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      const inode = statSync(filePath).ino;
+      cache.set(partition, Date.now(), snapshot("Temporary change"));
+      cache.set(partition, Date.now(), snapshot("Initial"));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      cache.close();
+      expect(statSync(filePath).ino).toBe(inode);
     } finally {
       vi.useRealTimers();
     }
