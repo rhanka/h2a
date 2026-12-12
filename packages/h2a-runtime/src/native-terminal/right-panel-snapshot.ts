@@ -29,7 +29,7 @@ import {
   renameSync,
   rmSync,
   statSync,
-  writeSync,
+  writeFileSync,
 } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
@@ -2028,6 +2028,7 @@ export function resolveLocalSnapshotPartition(args: {
 }
 
 export const SNAPSHOT_CACHE_TTL_MS = 60_000;
+const SNAPSHOT_CACHE_WRITE_INTERVAL_MS = 3_000;
 
 type ScanCacheSlot = {
   completedAtMs: number;
@@ -2267,6 +2268,12 @@ type PersistedPartitionEntry = {
   snapshot: RightPanelSnapshot;
 };
 
+function snapshotCacheDigest(entry: PersistedPartitionEntry): string {
+  // Refreshing the in-memory TTL alone is not a content change.
+  const { savedAtMs: _savedAtMs, ...content } = entry;
+  return createHash("sha256").update(JSON.stringify(content)).digest("hex");
+}
+
 /**
  * Strip execution tokens and mark every workspace/row as non-authorizing cache
  * (`ARCH.md §1 L3.3`: cached rows NEVER authorize execution and NEVER satisfy
@@ -2318,16 +2325,26 @@ export function sanitizeCachedSnapshot(snapshot: RightPanelSnapshot): RightPanel
  * authorization tokens.
  */
 export class PartitionedSnapshotCache {
-  readonly #entries = new Map<string, PersistedPartitionEntry>();
+  readonly #entries = new Map<string, { entry: PersistedPartitionEntry; digest: string }>();
   readonly #filePath: string | undefined;
   readonly #ttlMs: number;
+  readonly #writeIntervalMs: number;
+  #persistedRevision: string;
+  #writeTimer: ReturnType<typeof setTimeout> | undefined;
+  #dirty = false;
+  #closed = false;
 
-  constructor(opts: { filePath?: string; ttlMs?: number } = {}) {
+  constructor(opts: { filePath?: string; ttlMs?: number; writeIntervalMs?: number } = {}) {
     this.#filePath = opts.filePath;
     this.#ttlMs = opts.ttlMs ?? SNAPSHOT_CACHE_TTL_MS;
+    const interval = opts.writeIntervalMs ?? SNAPSHOT_CACHE_WRITE_INTERVAL_MS;
+    this.#writeIntervalMs = Number.isInteger(interval) && interval > 0 && interval <= 2_147_483_647
+      ? interval
+      : SNAPSHOT_CACHE_WRITE_INTERVAL_MS;
     if (this.#filePath) {
       this.#loadFromDisk(this.#filePath);
     }
+    this.#persistedRevision = this.#contentRevision();
   }
 
   #key(partition: RightPanelSnapshotPartition): string {
@@ -2354,7 +2371,7 @@ export class PartitionedSnapshotCache {
           entry.snapshot &&
           Array.isArray(entry.snapshot.workspaces)
         ) {
-          this.#entries.set(k, entry);
+          this.#entries.set(k, { entry, digest: snapshotCacheDigest(entry) });
         }
       }
     } catch {
@@ -2362,28 +2379,51 @@ export class PartitionedSnapshotCache {
     }
   }
 
+  #contentRevision(): string {
+    const entries = [...this.#entries].map(([key, { digest }]) => JSON.stringify([key, digest]));
+    return entries.sort().join("\n");
+  }
+
+  #scheduleWrite(): void {
+    if (!this.#filePath || !this.#dirty || this.#writeTimer !== undefined) return;
+    // Keep the first deadline so continuous changes cannot starve persistence.
+    this.#writeTimer = setTimeout(() => {
+      this.#writeTimer = undefined;
+      this.#persistToDisk();
+    }, this.#writeIntervalMs);
+    this.#writeTimer.unref();
+  }
+
   #persistToDisk(): void {
-    if (!this.#filePath) return;
+    if (!this.#filePath || !this.#dirty) return;
+    const revision = this.#revision();
+    if (revision === this.#persistedRevision) {
+      this.#dirty = false;
+      return;
+    }
     const dir = dirname(this.#filePath);
     const tmp = `${this.#filePath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
-    let fd: number | undefined;
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const payload = JSON.stringify({
         version: 1,
-        partitions: Object.fromEntries(this.#entries.entries()),
+        partitions: Object.fromEntries([...this.#entries].map(([key, { entry }]) => [key, entry])),
       });
-      fd = openSync(tmp, "wx", 0o600);
-      writeSync(fd, payload, null, "utf8");
-      closeSync(fd);
-      fd = undefined;
+      writeFileSync(tmp, payload, { flag: "wx", mode: 0o600, flush: false });
       renameSync(tmp, this.#filePath);
+      this.#persistedRevision = revision;
+      this.#dirty = false;
     } catch {
-      if (fd !== undefined) {
-        try { closeSync(fd); } catch { /* ignore */ }
-      }
       try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
     }
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    clearTimeout(this.#writeTimer);
+    this.#writeTimer = undefined;
+    this.#persistToDisk();
   }
 
   get(
@@ -2391,7 +2431,7 @@ export class PartitionedSnapshotCache {
     nowMs: number,
   ): RightPanelSnapshot | undefined {
     const key = this.#key(partition);
-    const entry = this.#entries.get(key);
+    const entry = this.#entries.get(key)?.entry;
     if (!entry) return undefined;
     if (
       nowMs < entry.savedAtMs ||
@@ -2410,25 +2450,31 @@ export class PartitionedSnapshotCache {
     nowMs: number,
     snapshot: RightPanelSnapshot,
   ): void {
-    const sanitized = sanitizeCachedSnapshot(snapshot);
-    this.#entries.set(this.#key(partition), {
+    if (this.#closed) return;
+    const key = this.#key(partition);
+    const entry = {
       ownerKey: partition.ownerKey,
       nodeId: partition.nodeId,
       visibilityKey: partition.visibilityKey ?? "owner-local",
       revisionKey: partition.revisionKey ?? "",
       savedAtMs: nowMs,
-      snapshot: sanitized,
-    });
-    this.#persistToDisk();
+      snapshot: sanitizeCachedSnapshot(snapshot),
+    };
+    const digest = this.#filePath ? snapshotCacheDigest(entry) : "";
+    this.#dirty ||= this.#entries.get(key)?.digest !== digest;
+    this.#entries.set(key, { entry, digest });
+    this.#scheduleWrite();
   }
 
   invalidate(partition?: Partial<RightPanelSnapshotPartition>): void {
+    if (this.#closed) return;
     if (!partition) {
+      this.#dirty ||= this.#entries.size > 0;
       this.#entries.clear();
-      this.#persistToDisk();
+      this.#scheduleWrite();
       return;
     }
-    for (const [key, entry] of [...this.#entries.entries()]) {
+    for (const [key, { entry }] of this.#entries) {
       const ownerMatch = partition.ownerKey === undefined || entry.ownerKey === partition.ownerKey;
       const nodeMatch = partition.nodeId === undefined || entry.nodeId === partition.nodeId;
       const visMatch =
@@ -2437,9 +2483,10 @@ export class PartitionedSnapshotCache {
         partition.revisionKey === undefined || entry.revisionKey === partition.revisionKey;
       if (ownerMatch && nodeMatch && visMatch && revMatch) {
         this.#entries.delete(key);
+        this.#dirty = true;
       }
     }
-    this.#persistToDisk();
+    this.#scheduleWrite();
   }
 }
 
