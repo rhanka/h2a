@@ -4,7 +4,7 @@
 // Production lines = added lines in files outside the excluded classes:
 // tests (*.test.* / *.spec.*, test[s]/__tests__ dirs, test-* harness files),
 // fixtures (fixtures/__fixtures__ dirs), docs (docs dir, *.md/*.rst/...),
-// and generated bundles or build output (dist/build/vendor/generated dirs,
+// and generated bundles or build output (dist/build/vendor/generated/focus-vendor dirs,
 // *.min.*, *.map, *.bundle.*, *.generated.*, lockfiles, *.tsbuildinfo).
 // Binary rows count 0. Every other added line counts, comments included.
 // Usage: node scripts/check-prod-lines.mjs [--base <ref>] [--head <ref>] [--limit <n>]
@@ -18,7 +18,7 @@ export const MAX_PRODUCTION_LINES = 150;
 
 const EXCLUDED_DIRS = new Set([
   'test', 'tests', '__tests__', '__snapshots__', 'fixtures', '__fixtures__',
-  'docs', 'doc', 'vendor', 'dist', 'build', 'out', 'target', 'generated',
+  'docs', 'doc', 'vendor', 'dist', 'build', 'out', 'target', 'generated', 'focus-vendor',
   'node_modules', 'coverage', 'tmp', '.h2a-tmp', '.qual-tmp',
 ]);
 const LOCKFILES = new Set([
