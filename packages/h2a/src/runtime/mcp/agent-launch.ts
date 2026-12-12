@@ -1008,7 +1008,7 @@ export function createH2aRunLauncher(
     launches.set(request.name, launching);
     const unknown = (observation: Record<string, unknown>) => ({
       ...observation, state: "unknown", launchId: observation.launchId ?? request.name,
-      workspace: request.workspace, retrySafe: false,
+      launchName: request.name, workspace: request.workspace, retrySafe: false,
       check: `Repeat h2a_run with name ${request.name} or use h2a_workspace_lanes to inspect the workspace.`,
     });
     const finish = (result: unknown): Record<string, unknown> | Promise<Record<string, unknown>> => {
@@ -1016,9 +1016,8 @@ export function createH2aRunLauncher(
         : { error: "h2a_run: launcher returned no structured result", state: "unknown" };
       const unconfirmedStop = observation.stopped === false &&
         (observation.state === "host-modal" || observation.state === "provider-blocked");
-      const current: Record<string, unknown> = unconfirmedStop
-        ? unknown({ ...observation, launchName: request.name })
-        : observation.state === "unknown" ? unknown(observation) : observation;
+      const current: Record<string, unknown> = unconfirmedStop || observation.state === "unknown"
+        ? unknown(observation) : observation;
       const resultPath = (current.result as { path?: unknown } | undefined)?.path;
       if (runOnceHeadless &&
           current.state === "started" && typeof resultPath === "string" && resultPath !== canonicalResultPath) {

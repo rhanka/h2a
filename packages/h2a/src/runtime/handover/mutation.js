@@ -6,6 +6,9 @@ import { privateDirectory, readState, publishState, replaceState } from './state
 
 const lockOwnership = new AsyncLocalStorage();
 const execution = new AsyncLocalStorage();
+const requestLockBudget = new AsyncLocalStorage();
+export const withRequestLockBudget = (budget, fn) => requestLockBudget.run(budget, fn);
+export const currentRequestLockBudget = () => requestLockBudget.getStore();
 const localQueues = new Map();
 // #826 A1: passive progress view of the local FIFO. Memory only, never a lock
 // attempt, so a reader outside a wedged critical section still gets an answer.
@@ -135,13 +138,18 @@ export function mutationLock(directory, fn, options = {}) {
     if (value?.then) throw new Error('async_store_critical_section');
     return value;
   }
+  const request = currentRequestLockBudget();
+  if (request?.signal?.aborted) throw abortedError();
+  const remaining = (request?.deadline ?? Infinity) - performance.now();
+  if (remaining <= 0) throw new MutationLockUnavailableError();
   const fd = openPrivateLockFd(path);
   try {
     const tool = resolveMutationFlock();
-    const wait = nonBlocking ? ['--nonblock'] : ['--timeout', Math.max(0.05, timeoutMs / 1000).toFixed(3)];
+    const wait = nonBlocking ? ['--nonblock'] : ['--timeout', (Math.min(remaining, Math.max(50, timeoutMs)) / 1000).toFixed(3)];
     const result = spawnSync(tool, ['--exclusive', ...wait, '3'],
       { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
     if (result.status !== 0) throw new MutationLockUnavailableError(result);
+    if (request && performance.now() >= request.deadline) throw new MutationLockUnavailableError();
     const nextMap = new Map(store ?? undefined);
     nextMap.set(path, Symbol(lockFile));
     const value = lockOwnership.run(nextMap, fn);
@@ -152,7 +160,7 @@ export function mutationLock(directory, fn, options = {}) {
   }
 }
 
-async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonBlocking = false, waitMs = 0, deadline: explicitDeadline, onLockAttempt, label, signal } = {}) {
+async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, deadline, requestDeadline, onLockAttempt, label, signal }) {
   privateDirectory(directory);
   assertLockOrder(directory, lockFile);
   const path = join(directory, lockFile);
@@ -168,7 +176,6 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
   const bounded = waitMs > 0;
   const lockKind = lockFile === '.presence.lock' ? 'presence' : 'mutation';
   const entryLabel = label ?? `${lockKind}-lock`;
-  const deadline = explicitDeadline ?? (performance.now() + (bounded ? waitMs : timeoutMs));
   // An aborted caller leaves no trace: no turn is taken and nothing is queued.
   if (signal?.aborted) throw abortedError();
   const prevEntry = localQueues.get(path);
@@ -293,6 +300,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     // An abort during the flock wait must not enter the section: the catch
     // closes the fd and releases the turn.
     if (signal?.aborted) throw abortedError();
+    if (performance.now() >= requestDeadline) throw unavailable();
     if (result.status !== 0) {
       // A refused or timed-out flock leaves the file untouched: report it, so a
       // caller that asked for `nonBlocking` can tell contention from "no work".
@@ -326,12 +334,17 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
 }
 
 export async function mutationLockAsync(directory, fn, options = {}) {
-  const { timeoutMs = 5000, nonBlocking = false, waitMs = 0, lockFile = '.mutation.lock', bothLocks = false, onLockAttempt, label, signal } = options;
+  const { timeoutMs = 5000, nonBlocking = false, waitMs = 0, lockFile = '.mutation.lock', bothLocks = false, onLockAttempt, label } = options;
+  const request = currentRequestLockBudget();
+  const signal = options.signal ?? request?.signal;
+  const requestDeadline = options.deadline ?? request?.deadline ?? Infinity;
+  if (performance.now() >= requestDeadline) throw new MutationLockUnavailableError();
+  const deadline = Math.min(requestDeadline, performance.now() + (waitMs > 0 ? waitMs : timeoutMs));
+  const acquire = lock => acquireFlockFdAsync(directory, lock, { nonBlocking, waitMs, deadline, requestDeadline, onLockAttempt, label, signal });
   if (bothLocks) {
-    const deadline = performance.now() + (waitMs > 0 ? waitMs : timeoutMs);
-    const h1 = await acquireFlockFdAsync(directory, '.mutation.lock', { timeoutMs, nonBlocking, waitMs, deadline, onLockAttempt, label, signal });
+    const h1 = await acquire('.mutation.lock');
     try {
-      const h2 = await acquireFlockFdAsync(directory, '.presence.lock', { timeoutMs, nonBlocking, waitMs, deadline, onLockAttempt, label, signal });
+      const h2 = await acquire('.presence.lock');
       try {
         const nextMap = new Map(lockOwnership.getStore() ?? undefined);
         nextMap.set(h1.path, Symbol('.mutation.lock'));
@@ -346,7 +359,7 @@ export async function mutationLockAsync(directory, fn, options = {}) {
       h1.release();
     }
   }
-  const h = await acquireFlockFdAsync(directory, lockFile, { timeoutMs, nonBlocking, waitMs, onLockAttempt, label, signal });
+  const h = await acquire(lockFile);
   try {
     if (h.alreadyHeld) {
       const value = fn();
