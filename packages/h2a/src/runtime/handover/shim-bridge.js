@@ -329,6 +329,7 @@ export async function bridgeCentralMcpStdio(options) {
     if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
   };
   const ensureReplacement = async () => {
+    if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
     relaunch.attempts++;
     await options.ensure();
   };
