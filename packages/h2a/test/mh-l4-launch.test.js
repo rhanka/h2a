@@ -289,7 +289,8 @@ test('should compact settled launch memos with undetermined delivery and write a
   const result = { state: 'started', ok: true, fixtureOutput: 'x'.repeat(12 * 1024) };
   const interrupted = { name: 'fixture-0', workspace: directory };
   const finish = t.mock.method(participants.ledger, 'finish', () => { throw Error('fixture crash before closure'); });
-  assert.throws(() => attachment.executeLaunch(interrupted, () => result), /fixture crash before closure/);
+  assert.deepEqual(attachment.executeLaunch(interrupted, () => result), { ...result,
+    bookkeepingIncomplete: true, bookkeepingWarning: { code: 'launch_bookkeeping_failed' } });
   finish.mock.restore();
   for (let i = 1; i < 116; i++) {
     attachment.executeLaunch({ name: `fixture-${i}`, workspace: directory }, () => result);
