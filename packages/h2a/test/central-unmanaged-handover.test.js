@@ -21,6 +21,7 @@ import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
 import { runUnmanagedHandover, handoverTracePath } from "../dist/runtime/unmanaged-handover.js";
 import { ColdAdministration } from "../dist/runtime/handover/administration.js";
 import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanaged-gate.js";
+import { AttachmentParticipant } from "../dist/runtime/handover/participants.js";
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
 import { readState, publishState } from "../dist/runtime/handover/state.js";
@@ -559,6 +560,8 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     await admitted("slow-long", long);
     const busy = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS, drainTimeoutMs });
     assert.equal(busy.state, "DEFERRED_BUSY", JSON.stringify(busy));
+    assert.ok(busy.outcome.drain.blockers.some(call => call.tool === "h2a_run" &&
+      call.attachmentId === shims[0].attachment.id && Number.isFinite(call.startedAt)));
     longRun.resolve();
     const longFrame = await long;
     assert.ok(longFrame.result && !longFrame.result.isError, JSON.stringify(longFrame));
@@ -637,6 +640,66 @@ test("drain: busy work past drainTimeoutMs defers with every client kept on G0; 
     shortRun.resolve();
     await swap?.catch(() => {});
     await g0?.stop();
+    await cleanupWorld(world);
+  }
+});
+
+test("handover defers while a cancelled wait can still complete", { timeout: EVENT_SAFETY_MS }, async t => {
+  const world = createWorld("cancel-expired");
+  const entered = Promise.withResolvers();
+  const cooperativeEntered = Promise.withResolvers();
+  const work = Promise.withResolvers();
+  const bind = AttachmentParticipant.prototype.bind;
+  t.mock.method(AttachmentParticipant.prototype, "bind", function (mcp) {
+    const call = mcp.callTool;
+    mcp.callTool = (name, args, context) => name === "h2a_send" && context?.waitFor
+      ? context.waitFor("io", 1, signal => {
+        if (args.message === "late") {
+          entered.resolve(signal);
+          return work.promise;
+        }
+        return new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          cooperativeEntered.resolve();
+        });
+      })
+      : call(name, args, context);
+    bind.call(this, mcp);
+  });
+  let g0;
+  try {
+    install(world, "0.0.2-uh.target");
+    g0 = await startCentralMcpServer({ root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env });
+    const { shims: [shim] } = await attach(world, 1);
+    const request = shim.tool("h2a_send", { to: "fixture", message: "late" });
+    const signal = await Promise.race([entered.promise, request.then(frame => assert.fail(JSON.stringify(frame)))]);
+    const running = await status(world);
+    assert.ok(running.blockers.some(call => call.tool === "h2a_send" && call.wait === "io" &&
+      call.attachmentId === shim.attachment.id));
+    const swap = () => runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry,
+      env: world.env, drainTimeoutMs: 50, convergeTimeoutMs: EVENT_SAFETY_MS });
+    const busy = await swap();
+    assert.equal(busy.state, "DEFERRED_BUSY", JSON.stringify(busy));
+    assert.equal(signal.aborted, true);
+    assert.ok(busy.outcome.drain.blockers.some(call => call.tool === "h2a_send" && call.wait === "io" &&
+      call.attachmentId === shim.attachment.id));
+    assert.equal((await status(world)).generation, running.generation);
+
+    work.resolve({ content: [{ type: "text", text: JSON.stringify({ delivered: true }) }] });
+    assert.deepEqual(toolJson(await request), { delivered: true });
+    const cooperative = shim.tool("h2a_send", { to: "fixture", message: "cooperative" });
+    await Promise.race([cooperativeEntered.promise, cooperative.then(frame => assert.fail(JSON.stringify(frame)))]);
+    const [result, reply] = await Promise.all([swap(), cooperative]);
+    assert.equal(result.state, "CONVERGED", JSON.stringify(result));
+    assert.deepEqual(toolJson(reply), { error: "handover_call_cancelled", retrySafe: true });
+    assert.ok(readdirSync(world.stateDirectory, { recursive: true }).filter(name => /(^|[/\\])effect-/.test(name)).some(name => {
+      const effect = readState(join(world.stateDirectory, name), "ownerEffect")?.value;
+      return effect?.attachmentId === shim.attachment.id && effect.result?.state === "unknown" &&
+        effect.result?.reason === "handover_call_cancelled";
+    }));
+  } finally {
+    work.resolve({ content: [] });
+    await g0?.stop().catch(() => {});
     await cleanupWorld(world);
   }
 });
