@@ -66,7 +66,7 @@ export async function runStp(argv, {
   const configured = credential();
   if (!configured || !terminal) {
     if (first === undefined) {
-      if (!configured) log(setup);
+      log(configured ? "An interactive terminal is required." : setup);
       log(help);
       return 0;
     }

@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { runStp } from "../src/stp.mjs";
-import manifest from "../../cli/package.json" with { type: "json" };
+import cliManifest from "../../cli/package.json" with { type: "json" };
+import h2aManifest from "../package.json" with { type: "json" };
+
+const stpBin = fileURLToPath(new URL(`../../cli/${cliManifest.bin.stp}`, import.meta.url));
+const h2aBin = fileURLToPath(new URL(`../${h2aManifest.bin.h2a}`, import.meta.url));
+
+function invoke(bin, ...argv) {
+  const result = spawnSync(process.execPath, [bin, ...argv], { encoding: "utf8" });
+  assert.ifError(result.error);
+  return result;
+}
 
 const reserved = new Map([
   ["app", "@sentropic/build-cli"],
@@ -31,9 +43,9 @@ function fixture(overrides = {}) {
 }
 
 test("the workspace exposes both historical bins from a private package", () => {
-  assert.equal(manifest.name, "@sentropic/cli");
-  assert.equal(manifest.private, true);
-  assert.deepEqual(manifest.bin, { stp: "./bin/stp.mjs", sentropic: "./bin/stp.mjs" });
+  assert.equal(cliManifest.name, "@sentropic/cli");
+  assert.equal(cliManifest.private, true);
+  assert.deepEqual(cliManifest.bin, { stp: "./bin/stp.mjs", sentropic: "./bin/stp.mjs" });
 });
 
 test("root help aliases take priority over all trailing arguments", async () => {
@@ -46,17 +58,45 @@ test("root help aliases take priority over all trailing arguments", async () => 
   }
 });
 
-test("root version reads the launcher package version", async () => {
-  const cli = fixture();
-  assert.equal(await cli.run(["--version", "-c"]), 0);
-  assert.deepEqual(cli.output, [`stp ${manifest.version}`]);
-  assert.deepEqual(cli.imports, []);
-  assert.deepEqual(cli.sessions, []);
+test("each launcher uses its own package version", () => {
+  const standalone = invoke(stpBin, "--version", "-c");
+  assert.equal(standalone.status, 0, standalone.stderr);
+  assert.equal(standalone.stdout, `stp ${cliManifest.version}\n`);
+
+  const compatibility = invoke(h2aBin, "stp", "--version", "-c");
+  assert.equal(compatibility.status, 0, compatibility.stderr);
+  assert.equal(compatibility.stdout, `stp ${h2aManifest.version}\n`);
+});
+
+test("stp h2a preserves legacy output and exit codes", () => {
+  for (const [argv, status] of [
+    [["--help"], 0],
+    [["--version"], 0],
+    [["explain", "--invalid"], 1],
+  ]) {
+    const legacy = invoke(h2aBin, ...argv);
+    assert.equal(legacy.status, status, legacy.stderr);
+
+    const delegated = invoke(stpBin, "h2a", ...argv);
+    assert.equal(delegated.status, status, delegated.stderr);
+    assert.equal(delegated.stdout, legacy.stdout);
+    assert.equal(delegated.stderr, legacy.stderr);
+  }
+});
+
+test("stp agent-stats preserves nested arguments and Commander exit codes", () => {
+  const help = invoke(stpBin, "agent-stats", "report", "--help");
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--agent <id>/);
+
+  const invalid = invoke(stpBin, "agent-stats", "report", "--agent");
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.match(invalid.stderr, /--agent <id>.*argument missing/);
 });
 
 test("reserved commands pass arguments and exit codes through", async () => {
   for (const [name, specifier] of reserved) {
-    if (specifier === null) continue;
+    if (specifier === null || name === "h2a" || name === "agent-stats") continue;
     const rest = ["--help", "", "fixture argument"];
     const run = args => {
       assert.deepEqual(args, name === "report" ? ["report", ...rest] : rest);
@@ -123,10 +163,10 @@ test("each explicit session request requires local credentials", async () => {
   }
 });
 
-test("configured bare invocation without a terminal prints help", async () => {
+test("configured bare invocation without a terminal explains the terminal requirement before help", async () => {
   const cli = fixture({ terminal: false });
   assert.equal(await cli.run([]), 0);
-  assert.match(cli.output.join("\n"), /Usage:/);
+  assert.match(cli.output.join("\n"), /interactive terminal is required[\s\S]*Usage:/i);
   assert.deepEqual(cli.sessions, []);
 });
 
