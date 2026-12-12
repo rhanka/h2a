@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { OwnershipRegistry, OperationLedger } from './ownership.js';
 import { WakeJournal } from './wake.js';
 import { LaunchJournal } from './launch-memo.js';
-import { establishWriterControl, establishWriterControlAsync, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError } from './mutation.js';
+import { establishWriterControl, establishWriterControlAsync, readWriterGate, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError } from './mutation.js';
 import { readState, publishState } from './state.js';
 import { digest } from './wire.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
@@ -264,6 +264,13 @@ export class AttachmentParticipant {
   refreshIdentity() {
     const session = this.mcp?.sessions.list()[0];
     if (session) this.manager.registry.updateIdentity(this.token, session.sessionId, session.instance);
+  }
+  read(fn) {
+    const { registry } = this.manager;
+    registry.assertOwner(this.token);
+    const gate = readWriterGate(registry.lockDirectory);
+    if (gate && gate !== 'OPEN') throw new Error('store_admission_closed');
+    return this.runOwner(fn);
   }
   call(fn) {
     const parent = currentExecution();

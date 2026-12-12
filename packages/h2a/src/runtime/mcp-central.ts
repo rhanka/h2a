@@ -85,6 +85,7 @@ import { currentCliVersion } from "./upgrade/index.js";
 import {
   createMcpServer,
   createMcpRunExecutor,
+  isCentralLockFreeRead,
   isMcpTransportResult,
   type McpCallContext,
   type McpServer
@@ -224,10 +225,7 @@ export function createCentralProtocolServer(
           // driver, and leased Chromium state is disposed on generation loss.
           return browser.view.call(name, args ?? {}, authenticated);
         }
-        const invoke = typeof participant.callAsync === "function"
-          ? (fn: () => Promise<CallToolResult>) => participant.callAsync(fn)
-          : (fn: () => Promise<CallToolResult>) => participant.call(fn);
-        return await invoke(async () => {
+        const invoke = async () => {
           markActivity();
           // `connection` is the per-connection identity the UI render state is
           // keyed on (a WeakMap), so it must be that same object on every call:
@@ -236,7 +234,13 @@ export function createCentralProtocolServer(
           // scoped to this handler so concurrent calls never overwrite it.
           return await requestSignal.run(extra.signal, () =>
             centralToolResult(mcp, name, args ?? {}, connection));
-        });
+        };
+        // The raw read dispatch checks attachment ownership without creating a
+        // durable operation. HTTP still counts it for the central drain.
+        if (isCentralLockFreeRead(name) && typeof participant.read === "function") return await invoke();
+        return typeof participant.callAsync === "function"
+          ? await participant.callAsync(invoke)
+          : await participant.call(invoke);
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
           return {

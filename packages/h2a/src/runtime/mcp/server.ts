@@ -308,6 +308,11 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
 
+/** These handlers only read status or validate a workspace file. */
+export function isCentralLockFreeRead(name: string): boolean {
+  return name === "h2a_central_status" || name === "h2a_focus_check";
+}
+
 /**
  * Await a remote verb and turn a rejection into its reason.
  *
@@ -868,6 +873,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
     }
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
+    if (isCentralLockFreeRead(name) && typeof options.participant.read === "function") {
+      return options.participant.read(() => callToolUnfenced(name, args, context));
+    }
     if (needsActivation(name, args)) {
       const activation = activateLazily();
       if (activation) return activation.then(() => {
