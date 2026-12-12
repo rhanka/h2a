@@ -74,18 +74,23 @@ function ownerRefusal(stats: Stats, owner: number | undefined, what: "policy fil
   return untrusted(1, `${what} owned by uid ${stats.uid}: expected ${owner}${what === "policy directory" ? " or root" : ""}: ${at}`);
 }
 /** Rules 3 and 2 over one chain of ancestors, plus rule 1 when an `owner` is expected: each
- * component is a directory, none is write-shared, none has a foreign owner. The requested chain
- * refuses symbolic links; the descriptor's resolved chain cannot hold any. Ownership is asked of
- * the descriptor's chain only: that is the binding the review wants. */
+ * component is a directory, none is group- or other-writable, none has a foreign owner. The
+ * filesystem root is exempt from rule 1 alone: no ancestor is left to be held to account for it,
+ * and a confined user namespace reports the host root's owner as the overflow uid, which no
+ * fixture can avoid; its mode is still checked. The requested chain refuses symbolic links; the
+ * descriptor's resolved chain cannot hold any. Ownership is asked of the descriptor's chain only:
+ * that is the binding the review wants. */
 function chainRefusal(start: string, owner?: number): CliUpgradePolicyFileRead | undefined {
   let directory = parse(start).root;
   for (const component of ["", ...relative(directory, dirname(start)).split(sep).filter(Boolean)]) {
     directory = join(directory, component);
     const stats = lstatSync(directory);
     if (!stats.isDirectory() || stats.isSymbolicLink()) return untrusted(3, `policy ancestor must be a directory without symbolic links: ${directory}`);
-    if (stats.mode & 0o022) return untrusted(2, `refusing a write-shared policy directory: ${directory}`);
-    const unowned = ownerRefusal(stats, owner, "policy directory", directory);
-    if (unowned !== undefined) return unowned;
+    if (stats.mode & 0o022) return untrusted(2, `refusing a group- or other-writable policy directory: ${directory}`);
+    if (directory !== parse(directory).root) {
+      const unowned = ownerRefusal(stats, owner, "policy directory", directory);
+      if (unowned !== undefined) return unowned;
+    }
   }
   return undefined;
 }
@@ -114,7 +119,7 @@ export function readCliUpgradePolicyFile(path: string, options: CliUpgradePolicy
    * path it names: a name can be exchanged. Nothing returns past the close; one descriptor stays open. */
   const inspect = (fd: number, stats: Stats): CliUpgradePolicyFileRead | undefined => {
     if (!stats.isFile()) return untrusted(3, `policy path must be a regular file: ${file}`);
-    if (stats.mode & 0o022) return untrusted(2, `refusing a write-shared policy file: ${file}`);
+    if (stats.mode & 0o022) return untrusted(2, `refusing a group- or other-writable policy file: ${file}`);
     const unowned = ownerRefusal(stats, owner, "policy file", file);
     if (unowned !== undefined) return unowned;
     const opened = descriptorPath(fd, real ?? file, stats);
