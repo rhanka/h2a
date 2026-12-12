@@ -7,6 +7,6 @@ export interface ShippedEntryDigestRecord {
 }
 
 export const CURRENT_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, ShippedEntryDigestRecord> = new Map([
-  ["sentropic.h2a", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.30", digest: "2637f9161ad2d7fa17308b59c50a5140dc584a43e1da5ac8957021ffa8482b20" }],
-  ["sentropic.track", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.30", digest: "2cea702561509a49cfa5ed69b6365bd2abe957472e05a0dc6c24d986dc7c74fe" }]
+  ["sentropic.h2a", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.12-rc.31", digest: "52a309e9721f8f50539c39c8e397d2d95b186420c0351d48ce1f64c1f89c48da" }],
+  ["sentropic.track", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.12-rc.31", digest: "6d560dddd99eb6e77ea4fe22b98881784647f1665da5977aabd89632cd8aa36e" }]
 ]);
