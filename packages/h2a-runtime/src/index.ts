@@ -13165,3 +13165,4 @@ export {
   type FocusPublishRequest,
   type FocusPublishOutcome,
 } from "./sentropic/focus-publish.js";
+export { pilotLinkStationForH2a } from "./sentropic/pilot-link-station.js";
