@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { crc32, deflateSync } from 'node:zlib';
 import { evidenceFixture, source } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
 import { evidenceThumbnails } from '../src/render/evidence-thumbs.js';
 
+const chunk = (type: string, data: Buffer) => {
+  const head = Buffer.alloc(8); head.writeUInt32BE(data.length); head.write(type, 4);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])));
+  return Buffer.concat([head, data, crc]);
+};
 const png = (w = 1, h = 1, pad = 0) => {
-  const b = Buffer.alloc(33 + pad); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(b);
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w); ihdr.writeUInt32BE(h, 4); ihdr[8] = 1;
+  const idat = Buffer.concat([deflateSync(Buffer.alloc((Math.ceil(w / 8) + 1) * h)), Buffer.alloc(pad)]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
+    chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]);
+};
+const pngTruncated = (w = 1, h = 1) => {
+  const b = Buffer.alloc(33); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(b);
   b.writeUInt32BE(13, 8); b.write('IHDR', 12); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b;
 };
 const jpeg = () => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0, 0xff, 0xd9]);
@@ -34,6 +46,10 @@ describe('report evidence thumbnails', () => {
     const [a, b] = flat(report([img('a', png()), img('b', jpeg(), 'image/jpeg')]));
     expect(a.src).toBe(`data:image/png;base64,${png().toString('base64')}`);
     expect(b.src).toBe(`data:image/jpeg;base64,${jpeg().toString('base64')}`);
+  });
+  it('should fall back on a truncated PNG and on inherited media property names', () => {
+    const inherited = ['constructor', '__proto__'].map((m, i) => img(`i${i}`, jpeg(), m));
+    expect(flat(report([img('cut', pngTruncated()), ...inherited]))).toEqual([]);
   });
   it('should fall back on digest, carrier and media-type mismatch', () => {
     const bad = img('d', png(), 'image/png', { sha256: '0'.repeat(64) });
