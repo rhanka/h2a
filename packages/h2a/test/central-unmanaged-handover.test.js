@@ -671,7 +671,7 @@ test("handover settles an expired retry-safe wait before swapping", { timeout: E
     assert.equal(result.state, "CONVERGED", JSON.stringify(result));
     assert.equal(signal.aborted, true);
     assert.deepEqual(toolJson(reply), { error: "handover_call_cancelled", retrySafe: true });
-    assert.ok(readdirSync(world.stateDirectory).filter(name => name.startsWith("effect-")).some(name => {
+    assert.ok(readdirSync(world.stateDirectory, { recursive: true }).filter(name => /(^|[/\\])effect-/.test(name)).some(name => {
       const effect = readState(join(world.stateDirectory, name), "ownerEffect")?.value;
       return effect?.attachmentId === shim.attachment.id && effect.result?.state === "unknown" &&
         effect.result?.reason === "handover_call_cancelled";
