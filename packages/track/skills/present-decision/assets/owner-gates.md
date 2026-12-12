@@ -6,9 +6,9 @@ and no reminders. Reuse an existing owner authorization when it covers the actio
 
 Ask at once in the required session. Show the shortest complete stakes dossier: action and boundary,
 why this session, options and consequences, recommendation and a small diagram. Then invoke that
-host's native question tool from `native-questions.md`. Do not wait for a status report or a polished
-HTML dossier. A status-table row, “type this in another session” or a Track decision card is not a
-native question.
+host's native question tool from `native-questions.md`, recommended option first and labelled as
+recommended (penalty rule R3). Do not wait for a status report or a polished HTML dossier. A status-table
+row, “type this in another session” or a Track decision card is not a native question.
 
 Before a blocking question, the conductor records the gate in Track as a decision titled
 `OWNER GATE <id>`. The record names the owner, conductor, target session, deadline, reminder cadence,

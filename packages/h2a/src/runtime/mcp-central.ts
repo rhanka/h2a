@@ -1,6 +1,8 @@
 import { Participants } from "./handover/participants.js";
-import { MutationLockUnavailableError, mutationLockAsync, updateWriterControlAsync, writerDirectory } from "./handover/mutation.js";
+import { MutationLockUnavailableError, mutationLockAsync, readLockQueueSnapshot, updateWriterControlAsync, writerDirectory, withRequestLockBudget } from "./handover/mutation.js";
+import { createCentralProgress, type CentralProgressSnapshot } from "./central-progress.js";
 import { LockTimeoutError } from "./local-files/locks.js";
+import { startPresenceJanitor } from "./local-files/presence.js";
 /**
  * Machine-local central MCP server. Election is independent of endpoint and
  * workspace within the current private UID runtime namespace.
@@ -17,6 +19,7 @@ import {
   removeMarker,
   ownerLiveness,
   probeOwnerHealth,
+  resolvePingPolicy,
   centralMcpPing as handoverCentralMcpPing
 } from "./handover/admission.js";
 import { readState, replaceState, publishState } from "./handover/state.js";
@@ -28,6 +31,8 @@ import { PassiveLiveSource } from "./handover/live-source.js";
 import { AttachmentTransports } from "./handover/attachment-transports.js";
 import { describeCatalogue } from "./handover/catalogue.js";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "./mcp/tools.js";
+import { createIdentityWorkerGate } from "./mcp/identity-state.js";
+import { reapOrphanIdentityWorkers } from "./handover/identity-worker-reap.js";
 import { validate } from "./handover/formats.js";
 import { recordGenerationEnd } from "./handover/generation-end.js";
 import { EvidenceAcceptances, recordShimAcceptance } from "./handover/evidence.js";
@@ -56,6 +61,7 @@ import {
   type Stats
 } from "node:fs";
 import { once } from "node:events";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { dirname, isAbsolute, join, resolve, relative } from "node:path";
 import { realpathSync, statSync } from "node:fs";
@@ -79,6 +85,7 @@ import { currentCliVersion } from "./upgrade/index.js";
 import {
   createMcpServer,
   createMcpRunExecutor,
+  isCentralLockFreeRead,
   isMcpTransportResult,
   type McpCallContext,
   type McpServer
@@ -104,6 +111,8 @@ export { bridgeCentralMcpStdio } from "./mcp-central-client.js";
 export type { CentralMcpStdioBridgeOptions } from "./mcp-central-client.js";
 const CENTRAL_PING_PATH = "/_h2a-central/ping";
 const CENTRAL_LIVENESS_TIMEOUT_MS = 1_500;
+const CENTRAL_CALL_LOCK_BUDGET_MS = 8_000;
+const httpLockBudget = new AsyncLocalStorage<{ deadline: number; signal: AbortSignal }>();
 
 export type CentralMcpPingResult = Readonly<{ kind: "generation"; generation: string }> | Readonly<{ kind: "dead" }> | Readonly<{ kind: "ambiguous" }>;
 export async function centralMcpPing(
@@ -125,14 +134,16 @@ async function centralToolResult(
   server: McpServer,
   name: string,
   args: Record<string, unknown>,
-  context: McpCallContext
+  context: McpCallContext,
+  lockFreeRead: boolean
 ): Promise<CallToolResult> {
   const result = await server.callTool(name, args, context);
   const shaped: CallToolResult = isMcpTransportResult(result)
     ? (result as CallToolResult)
     : {
         content: [{ type: "text", text: JSON.stringify(result) }],
-        isError: Boolean(result && typeof result === "object" && "error" in result)
+        isError: Boolean(result && typeof result === "object" && "error" in result &&
+          !(name === "h2a_run" && "state" in result && result.state === "unknown"))
       };
   // Break up large tool-result serialization from boundCallToolResultAsync frame encoding.
   if (shaped.content.some((item) => item.type === "text" && typeof item.text === "string" && item.text.length > 65_536)) {
@@ -143,13 +154,10 @@ async function centralToolResult(
   }
   // L1 + L2: bound the final SDK frame using non-blocking persistOutputAsync
   // only when the result actually exceeds frameBudget (never wrapping callTool).
-  return (await boundCallToolResultAsync(shaped as never, server.frameBudget, async (j) => {
-    try {
-      return await server.payloadStore.persistOutputAsync(Buffer.from(j, "utf8"));
-    } catch {
-      return undefined;
-    }
-  })) as CallToolResult;
+  return (await boundCallToolResultAsync(shaped as never, server.frameBudget, j =>
+    withRequestLockBudget(undefined, () =>
+      server.payloadStore.persistOutputAsync(Buffer.from(j, "utf8"), { nonBlocking: lockFreeRead }))
+  )) as CallToolResult;
 }
 
 export function createCentralProtocolServer(
@@ -175,7 +183,15 @@ export function createCentralProtocolServer(
   const negotiated = (): UiExtensionCapability =>
     negotiateUiExtension({ capabilities: server.getClientCapabilities() });
   // Stable identity for this transport; capability stays current after initialize.
-  const connection: McpCallContext = { get uiCapability() { return negotiated(); } };
+  // The handled request's abort signal reaches the handlers through an
+  // AsyncLocalStorage scoped to this call: one field on the connection would be
+  // shared by the concurrent handlers of this server and the last request
+  // would erase the signal a slower handler still needs.
+  const requestSignal = new AsyncLocalStorage<AbortSignal | undefined>();
+  const connection: McpCallContext = {
+    get uiCapability() { return negotiated(); },
+    get signal() { return requestSignal.getStore(); }
+  };
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: mcp.listTools() }));
   server.setRequestHandler(ListResourcesRequestSchema, async (): Promise<ListResourcesResult> => ({
     resources: mcp.listResources(connection).resources
@@ -210,13 +226,27 @@ export function createCentralProtocolServer(
           // driver, and leased Chromium state is disposed on generation loss.
           return browser.view.call(name, args ?? {}, authenticated);
         }
-        const invoke = typeof participant.callAsync === "function"
-          ? (fn: () => Promise<CallToolResult>) => participant.callAsync(fn)
-          : (fn: () => Promise<CallToolResult>) => participant.call(fn);
-        return await invoke(async () => {
+        const httpBudget = httpLockBudget.getStore();
+        const signal = httpBudget ? AbortSignal.any([extra.signal, httpBudget.signal]) : extra.signal;
+        const deadline = httpBudget?.deadline ?? performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS;
+        const lockFreeRead = isCentralLockFreeRead(name, args);
+        const invoke = async () => {
           markActivity();
-          return centralToolResult(mcp, name, args ?? {}, connection);
-        });
+          // `connection` is the per-connection identity the UI render state is
+          // keyed on (a WeakMap), so it must be that same object on every call:
+          // a spread here would hand each request a fresh key and lose the last
+          // rendered component. The request signal travels beside it instead,
+          // scoped to this handler so concurrent calls never overwrite it.
+          return await requestSignal.run(signal, () =>
+            centralToolResult(mcp, name, args ?? {}, connection, lockFreeRead));
+        };
+        // The raw read dispatch checks attachment ownership without creating a
+        // durable operation. HTTP still counts it for the central drain.
+        if (lockFreeRead && typeof participant.read === "function") return await participant.read(invoke);
+        const preserveResult = name === "h2a_run";
+        return typeof participant.callAsync === "function"
+          ? await participant.callAsync(invoke, { deadline, signal }, preserveResult)
+          : await participant.call(invoke, preserveResult);
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
           return {
@@ -290,13 +320,16 @@ function createCentralApp(
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
   options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
-): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; inFlight(): number; close(): Promise<void> } {
+): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; inFlight(): number; progress(): CentralProgressSnapshot; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
     setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (handle) => clearInterval(handle)
   };
   const app = new Hono();
+  // A1 (#826): passive progress counters. Observation only — the probe reads
+  // this snapshot instead of taking a lock, so a wedged queue stays readable.
+  const progress = createCentralProgress(() => readLockQueueSnapshot(writerDirectory(root)));
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
   app.use(new URL(endpoint).pathname, bodyLimit({ maxSize: 4 * 1024 * 1024 }));
@@ -380,6 +413,11 @@ function createCentralApp(
     })();
     return attachment.closing;
   };
+  // ONE identity-worker gate for the whole central: a restart attaches every
+  // conductor at once, and the bound that matters is over the central's workers,
+  // not over each attachment's single one. H2A_IDENTITY_WORKER_CONCURRENCY tunes
+  // it (default 2); the environment is read once, at central start.
+  const identityWorkerGate = createIdentityWorkerGate({ env: options.env ?? process.env });
   const idleEnabled = options.idleTimeoutMs > 0;
   const sweepPeriodMs = Math.max(
     25,
@@ -514,10 +552,12 @@ function createCentralApp(
       process.stderr.write(`h2a central: sweep_error: ${error instanceof Error ? error.message : String(error)}\n`);
     } finally {
       sweeping = false;
+      progress.sweepCompleted();
     }
   };
   const sweep = clock.setInterval(() => runSweep(), sweepPeriodMs);
   sweep?.unref?.();
+  const stopPresenceJanitor = options.precheck ? () => {} : startPresenceJanitor(root);
   // Quiesce drain (R3): admitted HTTP calls and callbacks, the durable ledger
   // (pending calls, h2a_run launch memos still booting their child/brief,
   // effects), deferred finishes and the off-loop Focus jobs. Held requests
@@ -753,9 +793,10 @@ function createCentralApp(
     try {
     if (options.precheck) return context.json({ error: "precheck_admission_closed" }, 409);
     if (closing) return context.json({ error: "central MCP is stopping" }, 503);
+    const lockBudget = { deadline: performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS, signal: context.req.raw.signal };
     let admissionsOpen: boolean;
     try {
-      admissionsOpen = Boolean(await administration()?.admissionsOpenAsync());
+      admissionsOpen = Boolean(await administration()?.admissionsOpenAsync(lockBudget));
     } catch (error) {
       if (isLockUnavailableError(error)) {
         return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
@@ -882,7 +923,8 @@ function createCentralApp(
       }, makeRunExecutor, participant, registry, {
         env: options.env, focusBuildManager, browserDriver: options.browserDriver,
         browserLeaseLive: () => created?.browserTouched !== undefined &&
-          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing
+          clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing,
+        identityWorkerGate
       }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
@@ -917,7 +959,9 @@ function createCentralApp(
       return context.body(null, 200);
     }
     let response;
-    try { response = await attachment.transport.handleRequest(context); }
+    try {
+      response = await httpLockBudget.run(lockBudget, () => attachment!.transport.handleRequest(context));
+    }
     catch (error) {
       if (!requestedSessionId) { await closeParticipantResilient(attachment.participant, () => attachment.handle.close()).catch(() => {}); await attachment.transport.close().catch(() => {}); }
       if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
@@ -944,7 +988,7 @@ function createCentralApp(
     }
     if (!requestedSessionId && ![...sessions.values()].includes(attachment)) { await closeParticipantResilient(attachment.participant, () => attachment.handle.close()).catch(() => {}); await attachment.transport.close().catch(() => {}); }
     return response ?? context.body(null, 202);
-    } finally { activeCalls--; drainRevision++; }
+    } finally { activeCalls--; drainRevision++; progress.requestCompleted(); }
   });
   return { app, ready(tools) { if (tools) descriptor = describeCatalogue(tools); quietTicks = 0; ready = true; }, inventory: () => ({ ...(participants()?.inventory() ?? { schemaVersion: 1, shims: [], transports: [], operations: [], quarantines: [], launches: [], writerRestrictions: ["precheck_admission_closed"] }),
     shims: [...transports.attachments.values()].flatMap(a => a.advertisement ? [a.advertisement] : []),
@@ -959,14 +1003,44 @@ function createCentralApp(
     quiesceDrain,
     attachments: () => sessions.size,
     inFlight: () => activeCalls + refusing,
+    progress: () => progress.snapshot(),
     async close() {
     closing = true;
+    progress.markClosing(clock.now());
     clock.clearInterval(sweep);
+    stopPresenceJanitor();
     lag.disable();
     await focusBuildManager.close().catch(() => {});
     await Promise.all([...sessions.entries()].map(([id, attachment]) => closeAttachment(id, attachment)));
     await options.browserDriver?.close();
   } };
+}
+
+export interface CentralLoadSample {
+  oneMinute: number;
+  cpuCount: number;
+}
+
+export interface CentralProbeOptions {
+  now?: () => number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  pingTimeoutMs?: number;
+  pingAttempts?: number;
+  pingBackoffMs?: number;
+  startupGraceMs?: number;
+  loadSource?: () => CentralLoadSample | null | undefined;
+}
+
+export interface CentralEvictionOptions {
+  finalPingTimeoutMs?: number;
+  sigtermWaitMs?: number;
+  sigkillWaitMs?: number;
+  pollIntervalMs?: number;
+  ping?: (endpoint: string, timeoutMs?: number) => Promise<{ kind: string; generation?: string }>;
+  killProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  writeStderr?: (line: string) => void;
+  logPath?: string | (() => string);
+  loadSource?: () => CentralLoadSample | null | undefined;
 }
 
 export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
@@ -988,6 +1062,12 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   automatic?: boolean;
   /** Test seam for forcing scheduling around a successful marker claim. */
   afterMarkerClaim?: () => Promise<void>;
+  /**
+   * Reaper for the identity workers a DEAD central left behind. The default
+   * reads the real `/proc` and SIGKILLs the orphaned worker pids one by one;
+   * tests inject a double so no process table is ever read or signalled.
+   */
+  reapOrphanIdentityWorkers?: typeof reapOrphanIdentityWorkers;
   /** Test seam for scheduling contenders after identity-CAS and before rename. */
   beforeMarkerReclaimReplace?: (candidate: CentralMcpMarker) => Promise<void>;
   /** Test seam for scheduling exclusive publication after staging complete content. */
@@ -997,9 +1077,9 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   /** Clock for the unmanaged handover drain budget and its reported duration. */
   drainNow?: () => number;
   /** Optional probe tuning passed to probeOwnerHealth (L3 §3.1). */
-  probeOptions?: Record<string, unknown>;
+  probeOptions?: CentralProbeOptions;
   /** Optional eviction tuning passed to evictUnresponsiveOwnerLocked (L3 §3.1). */
-  evictionOptions?: Record<string, unknown>;
+  evictionOptions?: CentralEvictionOptions;
   /**
    * Unmanaged quiesce-and-swap successor: atomically replace the marker of a
    * live source that durably declared STANDBY for this handover.
@@ -1085,12 +1165,13 @@ export async function startCentralMcpServer(
       return reuseCompatibleMarker(probe.marker);
     }
     if (probe.status === "starting") {
-      const graceMs = typeof options.probeOptions?.startupGraceMs === "number" ? options.probeOptions.startupGraceMs : 5_000;
+      const graceMs = probe.effective?.startupGraceMs
+        ?? resolvePingPolicy(options.probeOptions).startupGraceMs;
       const startedAtMs = Date.parse(current.value.startedAt);
       const remainingMs = Number.isFinite(startedAtMs) ? Math.max(0, graceMs - (Date.now() - startedAtMs)) : 0;
       const graceDeadline = Date.now() + Math.min(graceMs, remainingMs + 250);
       while (Date.now() < graceDeadline) {
-        const ping = await centralMcpPing(current.value.endpoint, 400);
+        const ping = await centralMcpPing(current.value.endpoint, Math.min(graceMs, 1_000));
         if (ping.kind === "generation") {
           const latest = readMarkerObservation(markerPath);
           if (latest && latest.value.generation === ping.generation) return reuseCompatibleMarker(latest.value);
@@ -1101,7 +1182,7 @@ export async function startCentralMcpServer(
       }
       const afterGrace = readMarkerObservation(markerPath);
       if (afterGrace) {
-        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, { ...options.probeOptions, pingAttempts: 1, pingTimeoutMs: 400 });
+        const recheck = await probeOwnerHealth(markerPath, afterGrace, authority, options.probeOptions);
         if (recheck.status === "healthy") return reuseCompatibleMarker(recheck.marker);
         if (recheck.status === "unknown") throw new Error("owner_liveness_unknown");
       }
@@ -1200,7 +1281,7 @@ export async function startCentralMcpServer(
     if (observed.value.prefixId !== marker.prefixId || observed.value.root !== marker.root || observed.value.protocol !== 2) {
       return { ok: false, reason: "successor_authority_mismatch" } as const;
     }
-    const ping = await centralMcpPing(observed.value.endpoint, 1_500);
+    const ping = await centralMcpPing(observed.value.endpoint, resolvePingPolicy(options.probeOptions).pingTimeoutMs);
     if (ping.kind !== "generation" || ping.generation !== observed.value.generation) return { ok: false, reason: "successor_unresponsive" } as const;
     return { ok: true, marker: observed.value } as const;
   };
@@ -1509,6 +1590,24 @@ export async function startCentralMcpServer(
       application!.ready(selectedCatalogue);
       (authentication as any).ready = true;
       if (!options.precheck) {
+        // Storm 4: a central that was SIGKILLed leaves identity workers behind,
+        // each holding a V8 heap in a scope nothing will ever tear down. Reap
+        // them here, once the marker is ours — and ONLY them: never a scope,
+        // never a process that is not an h2a identity worker of a dead central
+        // (agent lanes live in central scopes; stopping one would SIGKILL them).
+        try {
+          const outcome = (options.reapOrphanIdentityWorkers ?? reapOrphanIdentityWorkers)({
+            log: (line) => {
+              try { process.stderr.write(`h2a central: ${line}\n`); } catch { /* diagnostics only */ }
+            }
+          });
+          if (outcome.reaped.length > 0) {
+            try { process.stderr.write(`h2a central: reaped ${outcome.reaped.length} orphaned identity worker(s) of dead centrals: ${outcome.reaped.join(", ")}\n`); } catch { /* diagnostics only */ }
+          }
+        } catch (error) {
+          // Never fatal: a failed cleanup must not stop a central from serving.
+          try { process.stderr.write(`h2a central: identity worker reap failed: ${(error as Error)?.message ?? String(error)}\n`); } catch { /* diagnostics only */ }
+        }
         const pollFromEnv = Number(env.H2A_CENTRAL_DRIFT_POLL_MS);
         drift = new DriftSensor({ entry: entrypoint, servedVersion: marker.packageVersion,
           pollMs: options.driftPollMs ?? (Number.isSafeInteger(pollFromEnv) && pollFromEnv >= 100 ? pollFromEnv : 30_000),
@@ -1598,8 +1697,10 @@ export async function startCentralMcpServer(
   };
   return { kind: "started", endpoint: marker.endpoint, generation: marker.generation, markerPath, closed, stop: stopServer,
     handoverCommitted: () => handedOver,
+    progress: () => application!.progress(),
     // Test-only hook (injected-clock suites): lets B-1 indeterminate/pause
     // tests observe and set the in-memory flags without touching prod paths.
     __test: { administration: () => administration, participants: () => participants } } as unknown as
-    { kind: "started"; endpoint: string; generation: string; markerPath: string; closed: Promise<void>; stop: () => Promise<void> };
+    { kind: "started"; endpoint: string; generation: string; markerPath: string; closed: Promise<void>; stop: () => Promise<void>;
+      progress: () => CentralProgressSnapshot };
 }

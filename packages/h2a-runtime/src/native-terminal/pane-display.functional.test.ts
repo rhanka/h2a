@@ -362,7 +362,10 @@ describe.skipIf(process.platform !== "linux")("pane display — real host, real 
     for (const s of sessions) {
       await until(() => true);
       const deadline = Date.now() + 30_000;
-      while (!(await f.client.readOutput(s.id, 0, 30_000)).chunks.some((c) => c.data.includes("PRÊT>"))) {
+      while (true) {
+        const { chunks } = await f.client.readOutput(s.id, 0, 30_000);
+        // A PTY can split the prompt across output chunks.
+        if (chunks.map((chunk) => chunk.data).join("").includes("PRÊT>")) break;
         if (Date.now() > deadline) throw new Error(`${s.id} never printed its prompt`);
         await sleep(50);
       }
@@ -507,7 +510,14 @@ describe.skipIf(process.platform !== "linux")("pane display — real host, real 
     await f.create(sessions[2]!);
     outer = f.station();
     await outer.when(() => outer.screen().some((t) => t.includes("forced is starting")), 20_000, "card of forced");
-    await until(() => outer.sentinels() >= 1, 10_000, "input of forced");
+    // The sentinel query starts the handshake. The normal panel header only
+    // returns after the station reopens input and clears the switching notice.
+    await outer.when(
+      () => outer.sentinels() >= 1 && outer.panel(0).includes("Portefeuilles"),
+      10_000,
+      "input of forced",
+    );
+    expect(outer.output()).not.toContain("38;5;201");
     const mark = outer.mark();
     const enter = performance.now();
     outer.terminal.write("\r");

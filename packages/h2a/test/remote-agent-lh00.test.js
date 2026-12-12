@@ -574,22 +574,27 @@ const FAKES_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "helpers/rem
 const PEER_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "helpers/remote-trunk-peer.js");
 const LH06_TEST_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "remote-agent-lh06.test.js");
 
-test("WET-2.1 gate 1: WET2_TEXT_HASH matches normalized SHA-256 of pinned section6.md", () => {
+const WET2_R7_TEXT_HASH = ["0c0069544d0efbc115f142b9435d14a7", "80c401a43b1b77aa49066048516ac050"].join("");
+const WET2_R11_TEXT_HASH = ["b3c8a8fa7f3eff0c7066d0618c6d4fae", "1ce7f018e4ce58439e0598f23975035c"].join("");
+const WET2_SECTION6_BYTES = 77451;
+
+test("WET-2.2 gate 1: WET2_TEXT_HASH matches normalized SHA-256 of pinned section6.md", () => {
   const raw = readFileSync(WET2_SECTION6_PATH, "utf8").replace(/\r\n/g, "\n");
   const digest = createHash("sha256").update(raw, "utf8").digest("hex");
   assert.equal(digest, WET2_TEXT_HASH);
   assert.equal(PINNED_WET2_TEXT_HASH, WET2_TEXT_HASH);
 });
 
-test("WET-2.1 gate 2: section6.md shape starts with ## 6., excludes ## 7., and is 25151 bytes", () => {
+test("WET-2.2 gate 2: section6.md shape starts with ## 6., excludes ## 7., names WET-2.2 and is 77451 bytes", () => {
   const bytes = readFileSync(WET2_SECTION6_PATH);
-  assert.equal(bytes.byteLength, 25151);
-  const text = bytes.toString("utf8");
-  assert.equal(text.startsWith("## 6. "), true);
-  assert.equal(text.split("\n").some((line) => line.startsWith("## 7. ")), false);
+  assert.equal(bytes.byteLength, WET2_SECTION6_BYTES);
+  assert.equal(bytes.subarray(0, 6).toString("utf8"), "## 6. ");
+  const lines = bytes.toString("utf8").split("\n");
+  assert.equal(lines.some((line) => line.startsWith("## 7. ")), false);
+  assert.equal(lines[0].includes("WET-2.2"), true);
 });
 
-test("WET-2.1 gate 3: mutated section6 text fails contract assertions and fakes", () => {
+test("WET-2.2 gate 3: mutated section6 text fails contract assertions and fakes", () => {
   const raw = readFileSync(WET2_SECTION6_PATH, "utf8").replace(/\r\n/g, "\n");
   assert.equal(raw.includes("4 096"), true);
   const mutated = raw.replace("4 096", "4 097");
@@ -619,7 +624,7 @@ test("WET-2.1 gate 3: mutated section6 text fails contract assertions and fakes"
   assert.throws(() => createSimulatedTrunkContractProvider({ wet2TextHash: mutatedHash }), /wet2TextHash-mismatch/);
 });
 
-test("WET-2.1 gate 4: CRLF-converted section6 yields identical hash after LF normalization", () => {
+test("WET-2.2 gate 4: CRLF-converted section6 yields identical hash after LF normalization", () => {
   const lf = readFileSync(WET2_SECTION6_PATH, "utf8").replace(/\r\n/g, "\n");
   const crlf = lf.replace(/\n/g, "\r\n");
   const normalized = crlf.replace(/\r\n/g, "\n");
@@ -627,26 +632,25 @@ test("WET-2.1 gate 4: CRLF-converted section6 yields identical hash after LF nor
   assert.equal(digest, WET2_TEXT_HASH);
 });
 
-test("WET-2.1 gate 5: single source of truth — old r7 hash removed from fakes, peer and lh06 test", () => {
-  const oldHash = ["0c0069544d0efbc115f142b9435d14a7", "80c401a43b1b77aa49066048516ac050"].join("");
+test("WET-2.2 gate 5: single source of truth — r7 and r11 hashes removed from fakes, peer and lh06 test", () => {
   for (const filePath of [FAKES_PATH, PEER_PATH, LH06_TEST_PATH]) {
     const content = readFileSync(filePath, "utf8");
-    assert.equal(content.includes(oldHash), false, `old r7 hash must not remain in ${filePath}`);
+    assert.equal(content.includes(WET2_R7_TEXT_HASH), false, `old r7 hash must not remain in ${filePath}`);
+    assert.equal(content.includes(WET2_R11_TEXT_HASH), false, `old r11 hash must not remain in ${filePath}`);
   }
   const peerSrc = readFileSync(PEER_PATH, "utf8");
   assert.match(peerSrc, /from\s+["']\.\/remote-trunk-fakes\.js["']/);
 });
 
-test("WET-2.1 gate 6: single contractVersion WET-2.1 across all fakes providers", () => {
-  const keys = fixtureKeys("ver-check");
+test("WET-2.2 gate 6: single contractVersion WET-2.2 across all fakes providers", () => {
   const trunk = new FakeTrunkEndpoint({ tenantId: TENANT, endpoint: ENDPOINT, meshId: MESH, env: TEST_ENV });
   const verifier = new FakeEnrolmentVerifier({ tenantId: TENANT, endpoint: ENDPOINT, meshId: MESH, env: TEST_ENV });
   const peerContract = createSimulatedTrunkContractProvider();
-  void keys;
-  assert.equal(FIXTURE_CONTRACT_METADATA.contractVersion, "WET-2.1");
-  assert.equal(trunk.metadata().contractVersion, "WET-2.1");
-  assert.equal(verifier.metadata().contractVersion, "WET-2.1");
+  assert.equal(FIXTURE_CONTRACT_METADATA.contractVersion, "WET-2.2");
+  assert.equal(trunk.metadata().contractVersion, "WET-2.2");
+  assert.equal(verifier.metadata().contractVersion, "WET-2.2");
   assert.equal(peerContract.wet2TextHash, WET2_TEXT_HASH);
   const fakesSrc = readFileSync(FAKES_PATH, "utf8");
   assert.equal(fakesSrc.includes('"WET-2"'), false, 'fakes.js must not contain standalone "WET-2"');
+  assert.equal(fakesSrc.includes('"WET-2.1"'), false, 'fakes.js must not contain "WET-2.1"');
 });

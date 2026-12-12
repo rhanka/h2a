@@ -1,6 +1,6 @@
 /**
  * h2a embedded gateway model catalog — H0 mirror of the published #662
- * surface (llm-mesh 0.38.4 / llm-gateway 0.23.2).
+ * surface (llm-mesh 0.38.15 / llm-gateway 0.23.2).
  *
  * Canonical routing knowledge stays in llm-mesh; this module only names the
  * model ids `h2a run --model` accepts and normalizes readable aliases to
@@ -27,12 +27,12 @@ export const GEMINI_4_CARBON = "gemini-4-carbon";
 export const GEMINI_3_8_FLASH = "gemini-3.8-flash";
 export const GPT_6_2_ASTRA = "gpt-6.2-astra";
 export const GPT_6_1_TERRA = "gpt-6.1-terra";
-export const CLAUDE_FABLE_5_1 = "claude-fable-5-1";
 export const CLAUDE_FABLE_5_2 = "claude-fable-5-2";
 export const MUSE_SPARK_1_3 = "muse-spark-1.3";
 export const MUSE_SPARK_1_3_CONTRIBUTOR = "muse-spark-1.3-contributor";
 export const MUSE_WONDER_1_0 = "muse-wonder-1.0";
 export const MUSE_EMBER_1_0 = "muse-ember-1.0";
+export const MUSE_EMBER_1_1 = "muse-ember-1.1";
 export const MUSE_WONDER_FULL_1_0 = "muse-wonder-full-1.0";
 
 export const GATEWAY_MODEL_IDS = [
@@ -51,12 +51,12 @@ export const GATEWAY_MODEL_IDS = [
   GEMINI_3_8_FLASH,
   GPT_6_2_ASTRA,
   GPT_6_1_TERRA,
-  CLAUDE_FABLE_5_1,
   CLAUDE_FABLE_5_2,
   MUSE_SPARK_1_3,
   MUSE_SPARK_1_3_CONTRIBUTOR,
   MUSE_WONDER_1_0,
   MUSE_EMBER_1_0,
+  MUSE_EMBER_1_1,
   MUSE_WONDER_FULL_1_0,
 ] as const;
 
@@ -67,11 +67,12 @@ export type ModelLaunchAvailability =
   | { readonly gatewayRoute: false; readonly directProfile: "muse"; readonly reason: string };
 
 /**
- * Declarative launch-availability flags (no runtime consumer): the mesh
- * decides the actual route. Admission here does not create a gateway route
- * in the published mesh — e.g. `muse-ember-1.0` has no
- * `DEFAULT_TARGET_MAPPINGS` entry and routes via the catalog profile
+ * Declarative launch-availability flags: the mesh decides the actual
+ * route. Admission here does not create a gateway route in the published
+ * mesh — e.g. `muse-ember-1.0` and `muse-ember-1.1` have no
+ * `DEFAULT_TARGET_MAPPINGS` entry and route via the catalog profile
  * fallback (`resolveRequestedTargets`) when a `muse` account is enrolled.
+ * The pinned llm-mesh 0.38.15 catalog carries both profiles.
  */
 export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLaunchAvailability>> = {
   [GEMINI_4_ARGON_LOW]: { gatewayRoute: true },
@@ -89,12 +90,12 @@ export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLau
   [GEMINI_3_8_FLASH]: { gatewayRoute: true },
   [GPT_6_2_ASTRA]: { gatewayRoute: true },
   [GPT_6_1_TERRA]: { gatewayRoute: true },
-  [CLAUDE_FABLE_5_1]: { gatewayRoute: true },
   [CLAUDE_FABLE_5_2]: { gatewayRoute: true },
   [MUSE_SPARK_1_3]: { gatewayRoute: true },
   [MUSE_SPARK_1_3_CONTRIBUTOR]: { gatewayRoute: true },
   [MUSE_WONDER_1_0]: { gatewayRoute: true },
   [MUSE_EMBER_1_0]: { gatewayRoute: true },
+  [MUSE_EMBER_1_1]: { gatewayRoute: true },
   [MUSE_WONDER_FULL_1_0]: { gatewayRoute: true },
 };
 
@@ -159,12 +160,6 @@ export const GATEWAY_MODEL_ALIASES: Readonly<Record<string, GatewayModelId>> =
     "flash-high": GEMINI_3_8_FLASH,
     "gpt-6.2-astra": GPT_6_2_ASTRA,
     "gpt-6.1-terra": GPT_6_1_TERRA,
-    "claude-fable-5-1": CLAUDE_FABLE_5_1,
-    "claude-fable-5.1": CLAUDE_FABLE_5_1,
-    "fable-5-1": CLAUDE_FABLE_5_1,
-    "fable-5.1": CLAUDE_FABLE_5_1,
-    "fable5.1": CLAUDE_FABLE_5_1,
-    fable51: CLAUDE_FABLE_5_1,
     "claude-fable-5-2": CLAUDE_FABLE_5_2,
     "claude-fable-5.2": CLAUDE_FABLE_5_2,
     "fable-5-2": CLAUDE_FABLE_5_2,
@@ -179,6 +174,7 @@ export const GATEWAY_MODEL_ALIASES: Readonly<Record<string, GatewayModelId>> =
     "muse-wonder-1.0": MUSE_WONDER_1_0,
     "muse-wonder": MUSE_WONDER_1_0,
     "muse-ember-1.0": MUSE_EMBER_1_0,
+    "muse-ember-1.1": MUSE_EMBER_1_1,
     "muse-ember": MUSE_EMBER_1_0,
     wonder: MUSE_WONDER_1_0,
     "muse-wonder-full-1.0": MUSE_WONDER_FULL_1_0,
@@ -228,11 +224,13 @@ export const CLAUDE_GATEWAY_MODEL_MAP: Readonly<
     muse: MUSE_WONDER_1_0,
     museEffort: "high",
   },
+  // Owner 09/12: Claude Code Opus 5.5 high maps to Muse Ember 1.1 max
+  // on the muse leg (cloud/codex legs keep the mesh canonical routes).
   "opus-5.5/high": {
     cloud: GEMINI_4_NEON_HIGH,
     cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "xhigh",
+    muse: MUSE_EMBER_1_1,
+    museEffort: "max",
   },
   "opus-5.5/xhigh": {
     cloud: GEMINI_4_NEON_XHIGH,
@@ -324,42 +322,6 @@ export const CLAUDE_GATEWAY_MODEL_MAP: Readonly<
     muse: MUSE_SPARK_1_3_CONTRIBUTOR,
     museEffort: "medium",
   },
-  "fable-5.1/base": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/medium": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "high",
-  },
-  "fable-5.1/high": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/xhigh": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/max": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "max",
-  },
-  "fable-5.1/low": {
-    cloud: GEMINI_4_ARGON,
-    cloudEffort: "high",
-    muse: MUSE_WONDER_1_0,
-    museEffort: "medium",
-  },
   "fable-5.2/base": {
     cloud: GEMINI_4_CARBON,
     cloudEffort: "medium",
@@ -399,12 +361,15 @@ export const CLAUDE_GATEWAY_MODEL_MAP: Readonly<
 };
 
 const CLAUDE_LAUNCH_ALIAS_TO_FAMILY: Readonly<Record<string, string>> = {
-  "claude-fable-5-1": "fable-5.1/base",
-  "claude-fable-5-1-medium": "fable-5.1/medium",
-  "claude-fable-5-1-high": "fable-5.1/high",
-  "claude-fable-5-1-xhigh": "fable-5.1/xhigh",
-  "claude-fable-5-1-max": "fable-5.1/max",
-  "claude-fable-5-1-low": "fable-5.1/low",
+  // Claude Code model ids normalize onto the opus-5.5 map family, with
+  // and without the effort suffix (owner 09/12).
+  "opus-5.5": "opus-5.5/base",
+  "claude-opus-5-5": "opus-5.5/base",
+  "claude-opus-5-5-low": "opus-5.5/low",
+  "claude-opus-5-5-medium": "opus-5.5/medium",
+  "claude-opus-5-5-high": "opus-5.5/high",
+  "claude-opus-5-5-xhigh": "opus-5.5/xhigh",
+  "claude-opus-5-5-max": "opus-5.5/max",
   "claude-fable-5-2": "fable-5.2/base",
   "claude-fable-5-2-medium": "fable-5.2/medium",
   "claude-fable-5-2-high": "fable-5.2/high",
@@ -420,6 +385,60 @@ export function claudeGatewaySlot(
   const key = Object.hasOwn(CLAUDE_LAUNCH_ALIAS_TO_FAMILY, rawKey)
     ? CLAUDE_LAUNCH_ALIAS_TO_FAMILY[rawKey]!
     : rawKey;
+  return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
+    ? CLAUDE_GATEWAY_MODEL_MAP[key]
+    : undefined;
+}
+
+const CLAUDE_SLOT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const CLAUDE_SLOT_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
+
+/**
+ * Resolve a slot from a requested model id plus the effort carried
+ * separately from the id (Claude Code sends the bare id and the effort in
+ * `output_config.effort`). An explicit valid effort rung wins over an
+ * effort suffix on the id; with neither, the family `base` slot applies.
+ * The `${family}/${effort}` key is built from the same alias table as
+ * {@link claudeGatewaySlot}, so `claude-opus-5-5` + `high`,
+ * `claude-opus-5-5-high` and `opus-5.5/high` all resolve alike.
+ */
+export function claudeGatewaySlotFor(
+  model: string,
+  effort?: string,
+): ClaudeGatewaySlot | undefined {
+  const raw = model.trim().toLowerCase();
+  if (!raw) return undefined;
+  const explicit = effort?.trim().toLowerCase();
+  const explicitEffort = explicit
+    && (CLAUDE_SLOT_EFFORTS as readonly string[]).includes(explicit)
+    ? explicit
+    : undefined;
+  const slash = raw.indexOf("/");
+  if (slash > 0) {
+    // A slashed id must name an existing slot: an explicit effort may
+    // retarget a valid initial slot, never rescue an unknown one.
+    if (!Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, raw)) return undefined;
+    if (!explicitEffort) return CLAUDE_GATEWAY_MODEL_MAP[raw];
+    const key = `${raw.slice(0, slash)}/${explicitEffort}`;
+    return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
+      ? CLAUDE_GATEWAY_MODEL_MAP[key]
+      : undefined;
+  }
+  const suffix = CLAUDE_SLOT_EFFORT_SUFFIX.exec(raw);
+  const baseId = suffix ? raw.slice(0, raw.length - suffix[0].length) : raw;
+  const aliased = Object.hasOwn(CLAUDE_LAUNCH_ALIAS_TO_FAMILY, baseId)
+    ? CLAUDE_LAUNCH_ALIAS_TO_FAMILY[baseId]!
+    : undefined;
+  const familyBase = aliased
+    ? aliased.slice(0, aliased.lastIndexOf("/"))
+    : Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, `${baseId}/base`)
+      ? baseId
+      : undefined;
+  if (!familyBase) return undefined;
+  if (explicitEffort && suffix
+    && !Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, `${familyBase}/${suffix[1]}`)) return undefined;
+  const rung = explicitEffort ?? suffix?.[1];
+  const key = rung ? `${familyBase}/${rung}` : `${familyBase}/base`;
   return Object.hasOwn(CLAUDE_GATEWAY_MODEL_MAP, key)
     ? CLAUDE_GATEWAY_MODEL_MAP[key]
     : undefined;

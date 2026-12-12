@@ -36,6 +36,7 @@
  *   host-stop                         SIGTERM the host process (sessions stop)
  */
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -99,6 +100,7 @@ import {
   buildLiveRightPanelSnapshot,
   type BuildLiveRightPanelSnapshotOptions,
 } from "./right-panel-snapshot.js";
+import { resolvePanelH2aRoot } from "./subagent-projection.js";
 import { readRemoteConfig, resolvePanelSide } from "../config.js";
 import {
   CLIENT_TERMINAL_RESET_SEQUENCE,
@@ -2374,6 +2376,11 @@ export async function runAttach(
       width:
         opt?.width ??
         resolveRightPanelWidth(opt?.env ?? process.env, config),
+      /* QA-5 inc 8: the pane sweeps the root its own snapshots read. */
+      webjobsRoot: resolvePanelH2aRoot(
+        opt?.snapshotOptions?.home ?? homedir(),
+        opt?.snapshotOptions?.h2aRoot ?? (opt?.snapshotOptions?.env ?? opt?.env ?? process.env).H2A_ROOT,
+      ),
       onOpen: () => {
         const updated = rightPanelRefresher?.markCurrentDecisionsSeen();
         if (updated) {

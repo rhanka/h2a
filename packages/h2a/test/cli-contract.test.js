@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -1604,6 +1604,61 @@ async function happySubcontractor() {
   }
 }
 
+/**
+ * Close the enrollment files to group and world, which the webjob door requires
+ * before it will treat a registration as proof (P1-3): a registry another
+ * account can write could smuggle a key in, so the door answers `77` for one.
+ */
+function sealEnrollmentRegistry(root) {
+  const registry = join(root, "registry");
+  chmodSync(registry, 0o700);
+  for (const name of ["instances.jsonl", "keys.jsonl"]) {
+    const path = join(registry, name);
+    if (existsSync(path)) chmodSync(path, 0o600);
+  }
+}
+
+/**
+ * `subcontractor webjob list` happy path.
+ *
+ * The seam is the one place the web-job journal is reachable, and it verifies a
+ * session signature against the ENROLLED instance key, so the fixture must be a
+ * real enrolled instance: `fixtureIdentity` writes the identity key pair and the
+ * registration whose `publicKeys` the door reads.
+ */
+async function happySubcontractorWebjob() {
+  const { fixtureIdentity } = await import("./helpers/identity-proof-fixture.mjs");
+  const base = mkdtempSync(join(tmpdir(), "webjob-contract-"));
+  const workspace = join(base, "workspace");
+  try {
+    const root = join(base, "store");
+    const instance = "codex:example:fixture0002";
+    const sessionId = "webjob-contract-fixture";
+    const at = new Date().toISOString();
+    const home = join(base, "home");
+    mkdirSync(home);
+    fixtureIdentity(root, instance, "22222222-3333-4444-8555-666666666666");
+    /* The door only reads a registry this uid owns and no other account can write:
+       `createLocalStore` leaves it 0775/0664, so the fixture seals it itself. */
+    sealEnrollmentRegistry(root);
+    mkdirSync(join(root, "presence"), { recursive: true });
+    writeFileSync(join(root, "presence", `${sessionId}.json`), JSON.stringify({ instance, state: "live", sessionId,
+      startedAt: at, heartbeatAt: at, name: "Example", interests: { scopes: [], negotiations: [] },
+      subscribedTopics: [], launchContext: { cwd: process.cwd(), command: "fixture",
+        nativePty: { session: "webjob-terminal", cliPid: process.ppid } } }), { mode: 0o600 });
+    const streams = captureStreams(workspace);
+    const result = await runCli(["subcontractor", "webjob", "list", "--root", root], streams,
+      { env: { HOME: home, H2A_SESSION_CLASS: "agent", H2A_INSTANCE: instance } });
+    assert.equal(result, 0, streams.stderrText || streams.stdoutText);
+    const body = JSON.parse(streams.stdoutText);
+    assert.equal(body.ok, true);
+    assert.equal(body.v, 1);
+    assert.ok(Array.isArray(body.jobs), "webjob list: jobs must be an array");
+  } finally {
+    rmSync(base, { force: true, recursive: true });
+  }
+}
+
 /** Async happy paths keyed by verb; the sync loop below skips these. */
 const ASYNC_HAPPY_PATHS = new Map([
   ["loop tick", happyLoopTick],
@@ -1618,7 +1673,8 @@ const ASYNC_HAPPY_PATHS = new Map([
   ["drumbeat watch", happyDrumbeatWatch],
   ["sysml verify", happySysmlVerify],
   ["drumbeat relance-inbox", happyDrumbeatRelanceInbox],
-  ["subcontractor", happySubcontractor]
+  ["subcontractor", happySubcontractor],
+  ["subcontractor webjob", happySubcontractorWebjob]
 ]);
 
 /**
@@ -1776,6 +1832,7 @@ test("H2A_CLI_VERB_CONTRACTS covers every dispatchable verb (smoke)", () => {
     "subagent audit",
     "subagent revoke",
     "subcontractor",
+    "subcontractor webjob",
     "thread",
     "keepalive",
     "conductor",

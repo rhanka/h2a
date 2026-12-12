@@ -54,3 +54,13 @@ Do not share an h2a store between active kernels, including NFS/SMB exports,
 virtiofs, 9p or access from a VM. Local filesystem qualification cannot detect
 all server-side sharing. Downgrade requires quiescence, materialized slots and a
 durable terminated binding journal before conditional fence release.
+
+## Lock quarantine retention
+
+Automatic stale-lock recovery backs up each reclaimed advisory lock file to
+`<lockPath>.quarantine-<hex>` (`0o600`) and syncs it before unlinking the stale
+lock. Under the serialized `.recovery` guard, recovery retains the newest **20**
+regular quarantine files per lock path by default (configurable via
+`H2A_LOCK_QUARANTINE_RETENTION`, positive integer ≥ 1) and safely unlinks older
+regular files while leaving symlinks, directories, and sibling store files
+untouched.
