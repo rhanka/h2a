@@ -1,10 +1,9 @@
 /** CLI upgrade policy file trust check (#838 W11, design 3.2 rules 1 to 5), applied before the
- * W10 parser. Mirrors the hardened reader of `cage-policy-resolver.ts` (#845): the file must be a
- * regular file owned by the workstation user, not group- or other-writable, not a symbolic link,
- * its path and ancestors outside every lane-writable root, and the path comes from the
- * operator-level configuration only. One descriptor opened `O_NOFOLLOW` is checked, read, closed;
- * the path it really names is re-checked, so a substitution cannot pass. Any failure gives the
- * base policy plus exactly one notice for `swarm`; nothing is written. */
+ * W10 parser. Mirrors the hardened reader of `cage-policy-resolver.ts` (#845): a regular file
+ * owned by the workstation user, not group- or other-writable, not a symbolic link, its path and
+ * ancestors outside every lane-writable root, the path from operator-level configuration only.
+ * One descriptor opened `O_NOFOLLOW` is checked, read, closed, its real path re-checked, so a
+ * substitution cannot pass. Any failure gives the base policy plus one notice for `swarm`. */
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, readFileSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { CLI_UPGRADE_POLICY_BASE, parseCliUpgradePolicy, type CliUpgradePolicyRead } from "./cli-upgrade-policy.js";
@@ -73,13 +72,11 @@ function ownerRefusal(stats: Stats, owner: number | undefined, what: "policy fil
   if (owner === undefined || stats.uid === owner || (what === "policy directory" && stats.uid === 0)) return undefined;
   return untrusted(1, `${what} owned by uid ${stats.uid}: expected ${owner}${what === "policy directory" ? " or root" : ""}: ${at}`);
 }
-/** Rules 3 and 2 over one chain of ancestors, plus rule 1 when an `owner` is expected: each
- * component is a directory, none is group- or other-writable, none has a foreign owner. The
- * filesystem root is exempt from rule 1 alone: no ancestor is left to be held to account for it,
- * and a confined user namespace reports the host root's owner as the overflow uid, which no
- * fixture can avoid; its mode is still checked. The requested chain refuses symbolic links; the
- * descriptor's resolved chain cannot hold any. Ownership is asked of the descriptor's chain only:
- * that is the binding the review wants. */
+/** Rules 3 and 2 over one chain of ancestors, plus rule 1 when an `owner` is expected, but for the
+ * filesystem root: no ancestor is left to hold it to account, and a confined user namespace
+ * reports the host root as the overflow uid, which no fixture can avoid. Its mode is still
+ * checked. The requested chain refuses symbolic links; the descriptor's resolved chain cannot hold
+ * any, and it is the one whose ownership is asked: that is the binding the review wants. */
 function chainRefusal(start: string, owner?: number): CliUpgradePolicyFileRead | undefined {
   let directory = parse(start).root;
   for (const component of ["", ...relative(directory, dirname(start)).split(sep).filter(Boolean)]) {
@@ -87,10 +84,8 @@ function chainRefusal(start: string, owner?: number): CliUpgradePolicyFileRead |
     const stats = lstatSync(directory);
     if (!stats.isDirectory() || stats.isSymbolicLink()) return untrusted(3, `policy ancestor must be a directory without symbolic links: ${directory}`);
     if (stats.mode & 0o022) return untrusted(2, `refusing a group- or other-writable policy directory: ${directory}`);
-    if (directory !== parse(directory).root) {
-      const unowned = ownerRefusal(stats, owner, "policy directory", directory);
-      if (unowned !== undefined) return unowned;
-    }
+    const unowned = directory === parse(directory).root ? undefined : ownerRefusal(stats, owner, "policy directory", directory);
+    if (unowned !== undefined) return unowned;
   }
   return undefined;
 }
