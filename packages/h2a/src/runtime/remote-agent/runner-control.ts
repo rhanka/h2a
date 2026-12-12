@@ -437,6 +437,8 @@ function parseControl(text: string): unknown {
 export interface RemoteRunnerControlClientOptions extends RemoteRunnerRecordOptions {
   /** Bounded wait for one answer. The caller supplies the §2.3 deadline. */
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: () => void;
 }
 
 /**
@@ -450,6 +452,7 @@ export function sendRemoteRunnerControl(
   options: RemoteRunnerControlClientOptions,
   request: RemoteRunnerControlRequest
 ): Promise<RemoteRunnerControlResponse> {
+  if (options.signal?.aborted) return Promise.resolve({ ok: false, op: request.op, reason: "timeout" });
   const record = readRemoteRunnerRecord(options);
   if (record === null) {
     return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
@@ -466,6 +469,7 @@ export function sendRemoteRunnerControl(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", abort);
       socket.destroy();
       closeSocketFd(resolved.fd);
       resolve(answer);
@@ -483,6 +487,8 @@ export function sendRemoteRunnerControl(
       Math.max(1, options.timeoutMs)
     );
     timer.unref?.();
+    const abort = () => finish({ ok: false, op: request.op, reason: "timeout" });
+    options.signal?.addEventListener("abort", abort, { once: true });
 
     let buffered = "";
     socket.setEncoding("utf8");
@@ -490,6 +496,7 @@ export function sendRemoteRunnerControl(
       socket.write(encodeControl(request));
     });
     socket.on("data", (chunk: string) => {
+      options.onProgress?.();
       buffered += chunk;
       if (buffered.length > CONTROL_MAX_BYTES) {
         finish({ ok: false, op: request.op, reason: "response-too-large" });

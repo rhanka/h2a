@@ -47,6 +47,7 @@
  * attachment while selection/denial come from the Sentropic plan.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createClusterMeshModules } from "@sentropic/cluster-mesh";
 import { createMcpRegistry } from "@sentropic/cluster-mesh/mcp/registry";
 import type {
@@ -58,6 +59,7 @@ import { computeManifestDigest } from "@sentropic/mcp-platform/tool-configuratio
 import { authorizeDispatch } from "@sentropic/mcp-platform/transport/dispatch";
 import { TRACK_READ_TOOL_DESCRIPTORS } from "@sentropic/track/mcp";
 import { createMcpServer, isMcpTransportResult, type McpCallContext, type McpServer } from "../runtime/mcp/server.js";
+import { HANDOVER_CALL_CANCELLED } from "../runtime/central-call-drain.js";
 import { UI_RENDER_PROVIDER_ID } from "../runtime/mcp/ui-render/registry-entry.js";
 import { UI_RENDER_TOOL_NAMES } from "../runtime/mcp/ui-render/tools.js";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../runtime/mcp/tools.js";
@@ -192,6 +194,7 @@ function contentText(raw: unknown): { text: string; hint?: string } | null {
   return { text: first, ...(typeof second === "string" ? { hint: second } : {}) };
 }
 
+const daemonCallContext = new AsyncLocalStorage<McpCallContext | undefined>();
 function buildAdapter(manifest: Manifest, connectorId: string, rawCallTool: DaemonRawCallTool): Adapter {
   return {
     appId: manifest.appId,
@@ -216,8 +219,9 @@ function buildAdapter(manifest: Manifest, connectorId: string, rawCallTool: Daem
       }
       let raw: unknown;
       try {
-        raw = await rawCallTool(name, (req.input ?? {}) as Record<string, unknown>);
+        raw = await rawCallTool(name, (req.input ?? {}) as Record<string, unknown>, daemonCallContext.getStore());
       } catch (error) {
+        if ((error as Error)?.message === HANDOVER_CALL_CANCELLED) throw error;
         return {
           ok: false,
           auditId: "h2a-daemon-local",
@@ -451,7 +455,7 @@ export async function composeDaemonRegistryForServer(
     if (!decision.allowed) fail(decision.code, `denied tool ${toolName}: ${decision.code}`);
     const adapter = adapters.get(decision.providerId);
     if (!adapter) fail("unknown_tool", `no adapter for provider ${decision.providerId}`);
-    const invoked = await adapter.invokeTool({
+    const invoked = await daemonCallContext.run(context, () => adapter.invokeTool({
       capabilityRef: decision.capabilityName,
       input: args ?? {},
       ctx: {
@@ -479,7 +483,7 @@ export async function composeDaemonRegistryForServer(
         logger: undefined
       },
       idempotencyKey: `${toolName}:daemon`
-    } as unknown as InvokeRequest);
+    } as unknown as InvokeRequest));
     if (typeof invoked === "string") {
       return {
         ok: true,

@@ -44,7 +44,7 @@ export class LaunchJournal {
     const map = this.registry.launchesByAttachment.get(this.token.attachmentId);
     return map ? [...map.values()] : [];
   }
-  argumentsDigest(request) { const { launchAuthority: _authority, ...args } = request; return digest(args); }
+  argumentsDigest(request) { const { launchAuthority: _authority, signal: _signal, ...args } = request; return digest(args); }
   result(memo) { return memo.terminalResult ?? { state: memo.state === 'unknown' || memo.state === 'reserved' ? 'unknown' : 'launching', launchId: memo.launchId, retrySafe: false }; }
   operation(memo, kind) {
     return this.ledger.getOperation(`${memo.launchId}:${kind}`);
