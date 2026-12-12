@@ -25,6 +25,42 @@ export type PilotHttpsOptions = Readonly<{
   sleep?: (ms: number, signal: AbortSignal) => Promise<unknown>;
 }>;
 
+function readCredential(credential: PilotHttpsOptions["credential"], signal: AbortSignal): Promise<string | undefined> {
+  signal.throwIfAborted();
+  return new Promise((resolve) => {
+    const finish = (token?: string) => {
+      signal.removeEventListener("abort", stop);
+      resolve(token);
+    };
+    const stop = () => finish();
+    signal.addEventListener("abort", stop, { once: true });
+    void Promise.resolve().then(() => {
+      if (!signal.aborted) return credential();
+    }).then(finish, stop);
+  });
+}
+
+async function readResponse(body: Response["body"], maxBytes: number): Promise<string | undefined> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return new TextDecoder().decode(Buffer.concat(chunks, bytes));
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        return undefined;
+      }
+      if (value.byteLength > 0) chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function createPilotHttpsTransport(options: PilotHttpsOptions): LinkTransport {
   const { protocol, hostname, origin } = new URL(options.server);
   if (protocol !== "https:" && !(protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname))) throw new Error("pilot-https: the bound server must be https");
@@ -34,22 +70,33 @@ export function createPilotHttpsTransport(options: PilotHttpsOptions): LinkTrans
   let failures = 0;
   const fail = (reason: string): LinkRefusal => { failures += 1; return { ok: false, reason: closed.signal.aborted ? "link-closed" : reason }; };
   return {
-    async exchange(frame) {
+    async exchange(frame, { maxResponseBytes, beforeExchange }) {
       const path = Object.hasOwn(PILOT_STATION_PATHS, frame.type) ? PILOT_STATION_PATHS[frame.type] : undefined;
       if (path === undefined) return { ok: false, reason: "unknown-frame" };
       if (failures > 0) await sleep(Math.min(PILOT_BACKOFF_MAX_MS, PILOT_BACKOFF_FIRST_MS * 2 ** (failures - 1)), closed.signal);
-      const token = closed.signal.aborted ? undefined : await Promise.resolve().then(options.credential).catch(() => undefined);
-      if (!token) return fail("sign-in-required");
       const timeout = PILOT_REQUEST_TIMEOUT_MS + (frame.type === "claim" ? Math.min(PILOT_BACKOFF_MAX_MS, Math.max(0, frame.waitMs)) : 0);
       try {
+        const credentialSignal = AbortSignal.any([closed.signal, AbortSignal.timeout(PILOT_REQUEST_TIMEOUT_MS)]);
+        const token = await readCredential(options.credential, credentialSignal);
+        credentialSignal.throwIfAborted();
+        if (!token) return fail("sign-in-required");
+        const body = JSON.stringify(frame);
+        const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(timeout)]);
+        const refused = beforeExchange();
+        signal.throwIfAborted();
+        if (refused !== undefined) return fail(refused);
         const res = await post(`${origin}${PILOT_STATION_BASE}${path}`, {
-          method: "POST", redirect: "error", signal: AbortSignal.any([closed.signal, AbortSignal.timeout(timeout)]),
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(frame)
+          method: "POST", redirect: "error", signal,
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body
         });
-        const body: unknown = await (res.ok ? res.json() : res.body?.cancel());
-        if (!res.ok) return fail(`http-${res.status}`);
+        if (!res.ok) {
+          await res.body?.cancel();
+          return fail(`http-${res.status}`);
+        }
+        const reply = await readResponse(res.body, maxResponseBytes);
+        if (reply === undefined) return fail("link-response-too-large");
         failures = 0;
-        return body;
+        return reply;
       } catch {
         return fail("link-unavailable");
       }
