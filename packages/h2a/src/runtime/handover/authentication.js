@@ -5,6 +5,8 @@ import { validate } from './formats.js';
 const nonce = () => randomBytes(32).toString('hex');
 const unsigned = ({ mac, ...payload }) => payload;
 const context = m => ({ service: m.service, namespaceId: m.namespaceId, generation: m.generation });
+export const CENTRAL_PROBE_PATH = '/_h2a-central/probe';
+const probeIdentity = (attachmentId, transportEpoch) => attachmentId === 'control' && transportEpoch === 1;
 export function isControlRequest(path, wireBody) {
   if (path.startsWith('/_h2a-central/')) return true;
   try {
@@ -17,6 +19,8 @@ export function isControlRequest(path, wireBody) {
 
 // Socket keys are server-owned objects, never a client-supplied connection ID.
 export class ConnectionAuthentication {
+  #probeSequence = 0;
+
   constructor(marker, rootKey, { now = Date.now, capacity = 4096, validityMs = 30_000 } = {}) {
     validate('marker', marker);
     if (!Number.isSafeInteger(capacity) || capacity < 1 || !Number.isSafeInteger(validityMs) || validityMs < 1) throw new Error('authentication_bounds');
@@ -33,14 +37,15 @@ export class ConnectionAuthentication {
   forget(socket) { this.connections.delete(socket); }
   hasLiveChallenges() {
     const now = this.now();
-    for (const proof of this.connections.values()) if (proof.expiresAt > now) return true;
+    for (const proof of this.connections.values()) if (proof.pool !== 'probe' && proof.expiresAt > now) return true;
     return false;
   }
   challenge(socket, clientNonce, pool = 'data') {
     this.prune();
     if (typeof clientNonce !== 'string' || clientNonce.length < 1 || clientNonce.length > 256) throw new Error('challenge_invalid');
-    if (!['data', 'control'].includes(pool)) throw new Error('challenge_pool_invalid');
-    if (!this.connections.has(socket) && [...this.connections.values()].filter(p => p.pool === pool).length >= this.capacity) throw new Error('challenge_capacity');
+    if (!['data', 'control', 'probe'].includes(pool)) throw new Error('challenge_pool_invalid');
+    const limit = pool === 'probe' ? 1 : this.capacity;
+    if (this.connections.get(socket)?.pool !== pool && [...this.connections.values()].filter(p => p.pool === pool).length >= limit) throw new Error('challenge_capacity');
     const m = this.marker;
     const payload = { schemaVersion: 1, clientNonce, serverNonce: nonce(), connectionNonce: nonce(),
       service: m.service, namespaceId: m.namespaceId, generation: m.generation,
@@ -86,6 +91,16 @@ export class ConnectionAuthentication {
       request.connectionNonce !== p.connectionNonce || !verify(this.key, 'requests', context(m), unsigned(request), request.mac)) {
       throw new Error('authentication_invalid');
     }
+    if (session.pool === 'probe') {
+      // A probe challenge is single use. Its socket-bound proof cannot be
+      // replayed through another pool, and it needs no nonce table entry.
+      this.forget(socket);
+      if (path !== CENTRAL_PROBE_PATH || wireBody.method !== 'POST' || !probeIdentity(request.attachmentId, request.transportEpoch)) {
+        throw new Error('probe_control_required');
+      }
+      return request;
+    }
+    if (path === CENTRAL_PROBE_PATH) throw new Error('probe_control_required');
     this.prune();
     const id = request.requestNonce;
     const control = isControlRequest(path, wireBody);
@@ -98,11 +113,16 @@ export class ConnectionAuthentication {
     return request;
   }
   frame(payload, { attachmentId, transportEpoch, channel, requestUid = null }) {
-    if (!['responses', 'notifications', 'admission'].includes(channel)) throw new Error('frame_channel_unknown');
+    if (!['responses', 'notifications', 'admission', 'probe'].includes(channel)) throw new Error('frame_channel_unknown');
+    if (channel === 'probe' && !probeIdentity(attachmentId, transportEpoch)) throw new Error('probe_control_required');
     const id = `${attachmentId}/${transportEpoch}/${channel}`;
-    if (!this.sequences.has(id) && this.sequences.size >= this.capacity) throw new Error('sequence_capacity');
-    const sequence = (this.sequences.get(id) ?? 0) + 1;
-    this.sequences.set(id, sequence);
+    let sequence;
+    if (channel === 'probe') sequence = ++this.#probeSequence;
+    else {
+      if (!this.sequences.has(id) && this.sequences.size >= this.capacity) throw new Error('sequence_capacity');
+      sequence = (this.sequences.get(id) ?? 0) + 1;
+      this.sequences.set(id, sequence);
+    }
     const header = { schemaVersion: 1, generation: this.marker.generation, attachmentId,
       transportEpoch, channel, sequence, payloadDigest: digest(payload), requestUid };
     return { header: validate('frame', { ...header, mac: sign(this.key, channel, context(this.marker), header) }), payload };
@@ -117,10 +137,10 @@ export class FrameVerifier {
   acceptFrame(frame, expected) {
     if (!frame || Object.keys(frame).sort().join(',') !== 'header,payload') throw new Error('frame_invalid');
     const h = validate('frame', frame.header);
-    if (!['responses', 'notifications', 'admission'].includes(h.channel) || h.generation !== this.marker.generation ||
+    if (!['responses', 'notifications', 'admission', 'probe'].includes(h.channel) || h.generation !== this.marker.generation ||
       h.payloadDigest !== digest(frame.payload) || !verify(this.key, h.channel, context(this.marker), unsigned(h), h.mac)) throw new Error('frame_invalid');
     if (h.attachmentId !== expected.attachmentId || h.transportEpoch !== expected.transportEpoch ||
-      h.requestUid !== expected.requestUid) throw new Error('frame_owner_mismatch');
+      h.requestUid !== expected.requestUid || (h.channel === 'probe') !== (expected.channel === 'probe')) throw new Error('frame_owner_mismatch');
     const id = `${h.attachmentId}/${h.transportEpoch}/${h.channel}`;
     if (h.sequence <= (this.sequences.get(id) ?? 0)) throw new Error('sequence_replayed');
     if (!this.sequences.has(id) && this.sequences.size >= this.capacity) throw new Error('sequence_capacity');
