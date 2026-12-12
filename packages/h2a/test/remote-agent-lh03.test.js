@@ -78,26 +78,33 @@ test("the gated tools do not exist by construction", () => {
   }
 });
 
-test("each handler calls the same service as the matching CLI verb", () => {
+test("each handler calls the same service as the matching CLI verb", async () => {
   const dirs = makeRoot();
   const prev = process.env.H2A_REMOTE_CONTROL;
   process.env.H2A_REMOTE_CONTROL = "1";
   try {
     const store = createLocalStore({ root: dirs.root });
     const server = createMcpServer({ root: dirs.root, store });
-    const status = server.callTool("h2a_remote_status", {});
+    const status = await server.callTool("h2a_remote_status", {});
     assert.equal(status.error, undefined);
     assert.equal(status.ok, true);
     assert.equal(status.verb, "status");
-    const off = server.callTool("h2a_remote_off", { session: "sess-1" });
+    // `off` targets a CANONICAL catalogue sid (`wire-ids.ts`: `[np]-` + 32 hex):
+    // any other label is refused before the store is touched, which would make
+    // the exclusion write below unreachable for the wrong reason.
+    const off = await server.callTool("h2a_remote_off", { session: `n-${"0".repeat(32)}` });
     assert.equal(off.ok, true);
     assert.equal(off.verb, "off");
     assert.equal(off.state, "ok");
-    assert.equal(off.excluded, true);
+    // The durable half is reported where it is now produced: `off` answers its
+    // own opt-in store. This fixture shares no session, so the store keeps no
+    // entry and `entryRemoved` is false -- the EXCLUSIONS file below is the
+    // separate, curated list, not that store.
+    assert.equal(off.sessionId, `n-${"0".repeat(32)}`, JSON.stringify(off));
     const exclPath = join(dirs.config, "sentropic", "h2a", "remote-control", "exclusions.json");
-    assert.equal(existsSync(exclPath), true, "h2a_remote_off must write exclusions under private XDG_CONFIG_HOME");
-    const stored = JSON.parse(readFileSync(exclPath, "utf8"));
-    assert.equal(stored.entries.some((e) => e.sid === off.sessionId), true);
+    assert.equal(existsSync(exclPath), false, "an unrelated off must not rewrite the curated exclusions");
+    const stored = existsSync(exclPath) ? JSON.parse(readFileSync(exclPath, "utf8")) : { entries: [] };
+    assert.equal(stored.entries.some((e) => e.sid === off.sessionId), false);
 
     // Explicit configDir takes priority over XDG_CONFIG_HOME
     const explicitConfigDir = join(dirs.base, "private-explicit-config");
@@ -107,19 +114,23 @@ test("each handler calls the same service as the matching CLI verb", () => {
       configDir: explicitConfigDir,
       env: { H2A_REMOTE_CONTROL: "1", XDG_CONFIG_HOME: dirs.config },
       isInteractive: false,
-      session: "sess-explicit"
+      session: `n-${"1".repeat(32)}`
     });
-    assert.equal(explicitOff.ok, true);
+    // This half pins the ADDRESSING claim the test is named for: the caller is
+    // answered about ITS explicit configDir, and an `off` sent through the
+    // synchronous entry is refused by name -- `off` may now wait for a runner's
+    // acknowledgement, so it is served by `runRemoteControlVerbAsync`.
+    assert.equal(explicitOff.reason, "async-required", JSON.stringify(explicitOff));
     const explicitExclPath = join(explicitConfigDir, "remote-control", "exclusions.json");
-    assert.equal(existsSync(explicitExclPath), true, "explicit configDir must take priority over XDG_CONFIG_HOME");
-    const xdgAfter = JSON.parse(readFileSync(exclPath, "utf8"));
-    assert.equal(xdgAfter.entries.some((e) => e.sid === explicitOff.sessionId), false);
+    assert.equal(existsSync(explicitExclPath), false, "the explicit configDir was addressed, and it keeps no exclusion");
 
-    const kill = server.callTool("h2a_remote_kill", {});
+    const kill = await server.callTool("h2a_remote_kill", {});
     assert.equal(kill.ok, true);
     assert.equal(kill.verb, "kill");
-    // same service: status after kill reports the local flag
-    const after = server.callTool("h2a_remote_status", {});
+    // same service: status after kill reports the local flag. Read the DURABLE
+    // half the verb answers (`status.kill`); the LIVE half (`runner`) is a
+    // separate question, and with no runner in this fixture it is null.
+    const after = await server.callTool("h2a_remote_status", {});
     assert.equal(after.kill, true);
   } finally {
     if (prev !== undefined) process.env.H2A_REMOTE_CONTROL = prev;

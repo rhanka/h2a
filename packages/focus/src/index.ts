@@ -52,6 +52,15 @@ export type {
   SanitizeHtml,
 } from "./render/hooks.js";
 
+/**
+ * `mode` is part of the published contract, not an internal detail: a host that presents a
+ * recorded dossier (append-only, unamendable) must be able to name the `history` exemption in
+ * its own types. Everything else stays fail-closed on `authoring` (architect ruling
+ * diagram-optional-history, option 1).
+ */
+export type { ValidationMode, ValidationModeOptions } from "./validation/index.js";
+
+export type { FocusDossierLabels } from "./render/presentation.js";
 export { renderTerminal } from "./render/terminal.js";
 export type { TerminalRenderOptions } from "./render/terminal.js";
 export { renderMd } from "./render/md.js";
@@ -64,6 +73,8 @@ export {
 } from "./render/theme.js";
 /** @internal Host-bridge helper consumed by `@sentropic/h2a`. */
 export { extractRootThemeCustomProperties } from "./render/theme.js";
+/** @internal Inline raster image gate consumed by `@sentropic/h2a` at build time. */
+export { INLINE_IMAGE_MAX_BYTES, inlineRasterImageProblem, sniffInlineImageMime } from "./render/prose.js";
 export { evidenceVolume } from './render/evidence.js';
 export type { FocusEditingManifest, FocusReturn, ParagraphChange, EditTransaction } from './editing/contract.js';
 export {

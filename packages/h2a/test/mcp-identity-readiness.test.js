@@ -299,12 +299,18 @@ maybe(
     });
     try {
       await callRpc(h, { jsonrpc: "2.0", id: 1, method: "initialize" }, { timeoutMs: 15_000 });
-      const failed = await waitForIdentity(h, (s) => s.state === "identity_failed", {
-        timeoutMs: 28_000,
-        pollMs: 300
-      });
-      assert.equal(failed.cause, "identity_timeout");
-      assert.equal(failed.retryable, true, "a lock-timeout failure is transient/retryable");
+      // With the retry interval at 0 a tool call may already be re-attempting by
+      // the time this poll lands, so the failure is read from either the live
+      // state or the recorded lastFailure: what matters is that the dead holder
+      // produced a TRANSIENT timeout, not that the failure stayed sticky.
+      const failed = await waitForIdentity(
+        h,
+        (s) => s.state === "identity_failed" || s.lastFailure?.state === "identity_failed",
+        { timeoutMs: 28_000, pollMs: 300 }
+      );
+      const failure = failed.state === "identity_failed" ? failed : failed.lastFailure;
+      assert.equal(failure.cause, "identity_timeout");
+      assert.equal(failure.retryable, true, "a lock-timeout failure is transient/retryable");
 
       // Free the dead holder's lock, then a NEW tool call re-attempts — WITHOUT restarting the process.
       unlinkSync(lockPath);

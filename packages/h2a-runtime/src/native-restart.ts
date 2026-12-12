@@ -1,4 +1,5 @@
 import { profileUsesLlmMeshGateway } from "./protocol-local.js";
+import type { HostModalCode } from "./onboarding-core.js";
 
 export type NativeRestartGatewayOption = "on" | "off";
 export type NativeRestartGatewayMode = "auto" | "gateway" | "direct";
@@ -33,6 +34,11 @@ export type NativeRestartCandidate = Readonly<{
   gatewayProvenance?: "explicit";
   /** Pinned Claude `--bare` choice, carried from the registry row so a restart reproduces it. */
   bare?: boolean;
+  /** J1 — the row's captured launch configuration (`launch-config-capture.ts`). */
+  remoteControlName?: string | null;
+  memoryMaxBytes?: number | null;
+  /** The capture stamp: its presence is what makes the fields a verdict. */
+  launchConfigCapturedAt?: string;
 }>;
 
 export type NativeRestartSnapshot =
@@ -56,7 +62,7 @@ export type NativeRestartInstructionOutcome =
 
 export type NativeRestartHealthCheckResult =
   | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; reason: string }>;
+  | Readonly<{ ok: false; reason: string; modalCode?: HostModalCode }>;
 
 export type NativeRestartHealthCheckContext = Readonly<{
   soft: boolean;
@@ -128,6 +134,7 @@ export type NativeRestartSessionResult = Readonly<{
   skipReason?: NativeRestartSkipReason;
   failure?: NativeRestartFailure;
   detail?: string;
+  modalCode?: HostModalCode;
 }>;
 
 export type NativeRestartResult = Readonly<{
@@ -621,6 +628,7 @@ export async function executeNativeRestart<Prepared>(
           ...(ptyPreserved !== undefined ? { ptyPreserved } : {}),
           failure: "health-check-failed",
           detail: health.reason,
+          ...(health.modalCode !== undefined ? { modalCode: health.modalCode } : {}),
         };
         stopped = true;
         continue;

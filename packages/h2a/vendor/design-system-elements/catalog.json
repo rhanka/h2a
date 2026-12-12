@@ -1160,6 +1160,14 @@
             "ref": "decision-1",
             "sections": [
               {
+                "alt": "Two stacked boxes: the JSON render standard over the status quo.",
+                "id": "diag-contract",
+                "kind": "diagram",
+                "source": "flowchart TD\n  A[Adopt the JSON render standard] --> B[Keep the status quo]",
+                "syntax": "mermaid",
+                "targetRef": "decision-1"
+              },
+              {
                 "id": "q1",
                 "kind": "question",
                 "question": "Which rendering contract do we adopt?",

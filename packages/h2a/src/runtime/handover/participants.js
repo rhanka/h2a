@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { OwnershipRegistry, OperationLedger } from './ownership.js';
 import { WakeJournal } from './wake.js';
 import { LaunchJournal } from './launch-memo.js';
-import { establishWriterControl, establishWriterControlAsync, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError } from './mutation.js';
+import { establishWriterControl, establishWriterControlAsync, readWriterGate, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
 import { readState, publishState } from './state.js';
 import { digest } from './wire.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
@@ -265,7 +265,14 @@ export class AttachmentParticipant {
     const session = this.mcp?.sessions.list()[0];
     if (session) this.manager.registry.updateIdentity(this.token, session.sessionId, session.instance);
   }
-  call(fn) {
+  read(fn) {
+    const { registry } = this.manager;
+    registry.assertOwner(this.token);
+    const gate = readWriterGate(registry.lockDirectory);
+    if (gate && gate !== 'OPEN') throw new Error('store_admission_closed');
+    return this.runOwner(fn);
+  }
+  call(fn, preserveResult = false) {
     const parent = currentExecution();
     if (parent?.registry === this.manager.registry && parent.operation?.kind === 'call' &&
         parent.operation.attachmentId === this.token.attachmentId) {
@@ -273,7 +280,12 @@ export class AttachmentParticipant {
       return fn();
     }
     const operation = this.begin('call');
-    const finishSync = result => { this.finish(operation, { completed: true }); return result; };
+    const settle = error => this.deferCallFinish(operation, error, preserveResult);
+    const finishSync = result => {
+      try { this.finish(operation, { completed: true }); }
+      catch (error) { settle(error); }
+      return result;
+    };
     const failSync = error => {
       try {
         this.finish(operation, { error: String(error) }, true);
@@ -285,7 +297,8 @@ export class AttachmentParticipant {
       throw error;
     };
     const finishAsync = async result => {
-      await this.finishAsync(operation, { completed: true });
+      try { await this.finishAsync(operation, { completed: true }); }
+      catch (error) { settle(error); }
       return result;
     };
     const failAsync = async error => {
@@ -303,27 +316,41 @@ export class AttachmentParticipant {
       return result?.then ? result.then(finishAsync, failAsync) : finishSync(result);
     } catch (error) { return failSync(error); }
   }
-  async callAsync(fn) {
+  async callAsync(fn, budget, preserveResult = false) {
     const parent = currentExecution();
     if (parent?.registry === this.manager.registry && parent.operation?.kind === 'call' &&
         parent.operation.attachmentId === this.token.attachmentId) {
       this.manager.ledger.assertOperation(parent.operation);
       return fn();
     }
-    const operation = await this.beginAsync('call');
-    try {
-      const result = await withExecution(this.authority(operation), fn);
-      await this.finishAsync(operation, { completed: true });
-      return result;
-    } catch (error) {
+    const operation = await this.beginAsync('call', budget);
+    const finish = async (result, unknown, options) => {
       try {
-        await this.finishAsync(operation, { error: String(error) }, true, { timeoutMs: 250 });
-      } catch (finishErr) {
-        if (finishErr instanceof MutationLockUnavailableError || finishErr?.code === 'mutation_lock_unavailable') {
-          this.manager.enqueuePendingFinish(operation, { error: String(error) }, true);
-        }
+        await withRequestLockBudget(undefined, () => this.finishAsync(operation, result, unknown, options));
+      } catch (error) {
+        if (error?.code !== 'mutation_lock_unavailable' && error?.code !== 'mutation_lock_aborted') throw error;
+        this.manager.enqueuePendingFinish(operation, result, unknown);
       }
+    };
+    let result;
+    try {
+      result = await withExecution(this.authority(operation), () => withRequestLockBudget(budget, fn));
+    } catch (error) {
+      await finish({ error: String(error) }, true, { timeoutMs: 250 });
       throw error;
+    }
+    // An admitted call must settle even after client cancellation or expiry.
+    await finish({ completed: true }, false).catch(error => {
+      if (!preserveResult) throw error;
+    });
+    return result;
+  }
+  deferCallFinish(operation, error, preserveResult) {
+    if (!preserveResult) throw error;
+    // A launch can outlive this call's ledger entry. Keep the tool result and
+    // let the existing pending-finish queue settle transient contention.
+    if (error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable') {
+      this.manager.enqueuePendingFinish(operation, { completed: true });
     }
   }
   executeLaunch(request, execute) {
@@ -363,7 +390,7 @@ export class AttachmentParticipant {
     if (!memo) throw new Error('operation_fenced');
     let eventId;
     try {
-      eventId = await this.manager.registry.withLockAsync(() => this.launches.publishDelegation(memo, result));
+      eventId = await withRequestLockBudget(undefined, () => this.manager.registry.withLockAsync(() => this.launches.publishDelegation(memo, result)));
     } catch (error) {
       if (error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable' || error?.name === 'LockTimeoutError') {
         return;
@@ -371,7 +398,7 @@ export class AttachmentParticipant {
       throw error;
     }
     try {
-      await this.runOwner(() => record(eventId));
+      await withRequestLockBudget(undefined, () => this.runOwner(() => record(eventId)));
     } catch (error) {
       if (
         ['ownership_fenced', 'store_admission_closed'].includes(error?.message) ||

@@ -16,7 +16,7 @@ import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js
 import { centralOperator, centralResidueReport, centralPausePath } from "../dist/runtime/mcp-central-operator.js";
 import { authenticatedHttpRequest, createAuthenticatedServer } from "../dist/runtime/handover/authenticated-http.js";
 import { ConnectionAuthentication } from "../dist/runtime/handover/authentication.js";
-import { currentIdentity, prepareAuthority } from "../dist/runtime/handover/admission.js";
+import { currentIdentity, ownerLiveness, prepareAuthority } from "../dist/runtime/handover/admission.js";
 import { marker as fixtureMarker } from "./helpers/mh-l0-fixtures.js";
 import { runtimeBase } from "../dist/runtime/mcp-central-discovery.js";
 import { scopedTempPath } from "../dist/runtime/scoped-temp.mjs";
@@ -181,13 +181,13 @@ function rpcChannel(input, output) {
     });
   }, close() { reader.close(); input.end(); } };
 }
-function connect(f, url, repo, conversation) {
+function connect(f, url, repo, conversation, ensure) {
   const input = new PassThrough();
   const output = new PassThrough();
   const controller = new AbortController();
   const flags = { host: "claude", "auto-open": "true" };
   const channel = rpcChannel(input, output);
-  const running = bridgeCentralMcpStdio({ endpoint: url, runtimeBase: f.runtimeBase, stdin: input, stdout: output, signal: controller.signal,
+  const running = bridgeCentralMcpStdio({ endpoint: url, runtimeBase: f.runtimeBase, stdin: input, stdout: output, signal: controller.signal, ensure,
     attachment: captureCentralAttachment(f.root, repo, flags, { ...f.env, CLAUDE_CODE_SESSION_ID: conversation }) });
   return { ...channel, async close() { controller.abort(); channel.close(); await running; output.end(); } };
 }
@@ -901,6 +901,50 @@ test("a network cutoff during initialize recovers cleanly and returns the handsh
     const ping = await channel.call('ping');
     assert.ok(ping.result, 'the idempotent upstream handshake recovers after its lost reply');
     assert.equal(initializeAttempts, 2);
+  } finally {
+    await channel?.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    f.cleanup();
+  }
+});
+
+test("four failed initialize attempts against a live owner allow only three replacement calls", async () => {
+  const f = fixture();
+  const { server, url, marker } = await signedFixtureBackend(f, () => jsonResponse({}));
+  let channel, failedProbes = 0, replacements = 0;
+  try {
+    const identity = currentIdentity();
+    const markerPath = join(f.runtimeBase, "h2a-mcp-central", "marker.json");
+    const liveMarker = { ...marker, pid: identity.pid, processIdentity: identity,
+      publicationEpoch: { ...marker.publicationEpoch, bootId: identity.bootId } };
+    writeFileSync(markerPath, JSON.stringify(liveMarker));
+    assert.equal(ownerLiveness(liveMarker, identity), "alive");
+    // Drop the handshake connection while leaving the owner process and marker intact.
+    server.removeAllListeners("request");
+    server.on("request", (request, response) => {
+      if (request.url === "/_h2a-central/ping") {
+        failedProbes++;
+        response.writeHead(503).end();
+      } else {
+        request.socket.destroy();
+      }
+    });
+    channel = connect(f, url, join(f.dir, "repo-a"), "initialize-relaunch-cap", async () => {
+      replacements++;
+      throw new Error("fixture_relaunch_failed");
+    });
+    assert.ok((await channel.call("initialize")).result);
+    const deadline = Date.now() + 20_000;
+    let response;
+    while (Date.now() < deadline && replacements <= 3) {
+      response = await channel.call("ping");
+      if (response.error?.message === "dead_owner_relaunch_exhausted") break;
+      await delay(50);
+    }
+    assert.ok(failedProbes >= 4, "the fourth failed initialize must reach the replacement decision");
+    assert.equal(replacements, 3);
+    assert.equal(response?.error?.message, "dead_owner_relaunch_exhausted");
   } finally {
     await channel?.close();
     server.closeAllConnections();

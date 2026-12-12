@@ -27,6 +27,7 @@ import {
   defaultConnectNativeObserverClient,
   generateNodeKey,
   nativeCatalogueSid,
+  setShareOptIn,
   TrunkClient
 } from "../dist/runtime/remote-agent/index.js";
 import {
@@ -325,6 +326,25 @@ function setupRealBridge(fx, sockets) {
     readNativeInventory: () => listNativeInventoryForRemote({ socketPaths: sockets(), connectTimeoutMs: 250, requestTimeoutMs: 250 }),
     readPresences: () => []
   });
+  // The bridge's share gate serves NOTHING that is not opted in, and a `sid`
+  // with no entry answers `stale-incarnation` -- so every `term.open` here was
+  // refused before it could reach the PTY, which is what `ch=2 opened: false`
+  // reported. Every sibling remote suite seeds its opt-in explicitly (lh02,
+  // lh06, lh09); this one never did. Opting in on the identity the projector
+  // RESOLVED keeps the three-field match exact, and re-recording it after a
+  // respawn or a reconnect is required: a stale entry is refused by design.
+  const optIn = (sid) =>
+    eventually(() => projector.resolveOpen(sid), (r) => r.ok === true, `projector resolves ${sid}`).then((r) => {
+      const seeded = setShareOptIn({
+        sid,
+        hostGeneration: r.generation,
+        incarnation: r.incarnation,
+        configDir: fx.configDir,
+        env: fx.env
+      });
+      assert.equal(seeded.ok, true, `opt-in for ${sid}: ${JSON.stringify(seeded)}`);
+      return r;
+    });
   const rangeIndex = new CoalescedRangeIndex();
   const audits = [];
   const readOutputCountsByCh = new Map();
@@ -397,7 +417,7 @@ function setupRealBridge(fx, sockets) {
   });
   assert.equal(client.start().ok, true);
   const conn = peer.allConnections()[0];
-  return { key, contract, peer, projector, rangeIndex, audits, readOutputCountsByCh, bridge, client, conn };
+  return { key, contract, peer, projector, rangeIndex, audits, readOutputCountsByCh, bridge, client, conn, optIn };
 }
 
 function sendChildCommand(cmdFile, id, action, extra = {}) {
@@ -444,6 +464,7 @@ test("LH-08 host e2e: real PTY authority, coalescing cut, agent restart, zero in
   assert.equal(rxComp.errRecords[0].code, "unknown-session");
 
   // Open parent in observe with 200x80 while zero credit -> produce 3 lines with barrier
+  await stack.optIn(sid);
   const rx3 = new HostReceiver();
   rx3.setCutBeforeApply((rec) => rec.t === "term.out" && rec.firstSeq === 1 && rec.lastSeq >= 3);
   stack.peer.sendTermOpen(stack.conn, { ch: 3, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0, cols: 200, rows: 80 });
@@ -501,6 +522,9 @@ test("LH-08 host e2e: real PTY authority, coalescing cut, agent restart, zero in
 
   const rxRestart = new HostReceiver();
   rxRestart.appliedSeq = savedApplied;
+  // The restarted bridge re-projects from scratch, so it meets a store whose
+  // entry it must be able to match: re-record it on the identity it resolves.
+  await stack2.optIn(sid);
   stack2.peer.sendTermOpen(stack2.conn, { ch: 2, sid, mode: "observe", afterSeq: savedApplied, receivedSegBytes: 0 });
   stack2.peer.sendCredit(stack2.conn, 2, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await eventually(() => { rxRestart.drain(stack2.conn, 2); return rxRestart.text.includes("AFTER-RESTART"); }, Boolean, "restarted suffix");
@@ -536,6 +560,7 @@ test("LH-08 host e2e: >=60s real monotonic pause on ch=2 while ch=3 continues, t
   await eventually(async () => (await witness.state(id)).latestSeq, (seq) => seq >= 1, "init seq");
 
   // Open ch=2 with 1-record credit (exhausts immediately after INIT-LINE), ch=3 with rolling credit
+  await stack.optIn(sid);
   const rx2 = new HostReceiver();
   const rx3 = new HostReceiver();
   stack.peer.sendTermOpen(stack.conn, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
@@ -683,6 +708,7 @@ test("LH-08 host e2e: child exit, same-name respawn, host replacement, off, and 
 
   const sid = nativeCatalogueSid(id);
   const rx = new HostReceiver();
+  await stack.optIn(sid);
   stack.peer.sendTermOpen(stack.conn, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(stack.conn, 2, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await eventually(() => { rx.drain(stack.conn, 2); return rx.openedRecords.length === 1; }, Boolean, "ch=2 opened");
@@ -703,6 +729,9 @@ test("LH-08 host e2e: child exit, same-name respawn, host replacement, off, and 
     const r = await stack.projector.resolveOpen(sid);
     return r.ok && r.incarnation !== inc1;
   }, Boolean, "projector discovers respawned incarnation");
+  // A respawn under the same id is a NEW incarnation; the entry recorded for the
+  // old one is stale and the gate refuses it by design.
+  await stack.optIn(sid);
   const rxNew = new HostReceiver();
   stack.peer.sendTermOpen(stack.conn, { ch: 3, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(stack.conn, 3, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
@@ -728,6 +757,8 @@ test("LH-08 host e2e: child exit, same-name respawn, host replacement, off, and 
   const sidSig = nativeCatalogueSid(idSig);
   await witness2.create({ id: idSig, command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], cwd: fx.root, env: fx.env, cols: 80, rows: 24 });
   await eventually(async () => (await stack.projector.resolveOpen(sidSig)).ok, Boolean, "projector discovers h2a-sigkill");
+  // A session created on the replacement host is opted in on its own identity.
+  await stack.optIn(sidSig);
   const rxSig = new HostReceiver();
   stack.peer.sendTermOpen(stack.conn, { ch: 4, sid: sidSig, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(stack.conn, 4, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
@@ -742,6 +773,7 @@ test("LH-08 host e2e: child exit, same-name respawn, host replacement, off, and 
   const sidClose = nativeCatalogueSid(idClose);
   await witness2.create({ id: idClose, command: process.execPath, args: [child.scriptPath], cwd: fx.root, env: fx.env, cols: 80, rows: 24 });
   await eventually(async () => (await stack.projector.resolveOpen(sidClose)).ok, Boolean, "projector discovers h2a-close-off");
+  await stack.optIn(sidClose);
   const rxClose = new HostReceiver();
   stack.peer.sendTermOpen(stack.conn, { ch: 5, sid: sidClose, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(stack.conn, 5, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
@@ -758,8 +790,13 @@ test("LH-08 host e2e: child exit, same-name respawn, host replacement, off, and 
   await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.openedRecords.length === 1; }, Boolean, "ch=6 opened");
   const offRes = spawnSync(process.execPath, [H2A_BIN, "remote", "off", sidClose, "--root", fx.storeDir], { env: fx.env, encoding: "utf8" });
   assert.equal(offRes.status, 0, offRes.stderr);
-  await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.errRecords.length > 0 && rxOff.closeRecords.length > 0; }, Boolean, "ch=6 err(excluded) + term.close");
-  assert.equal(rxOff.errRecords[0].code, "excluded");
+  await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.errRecords.length > 0 && rxOff.closeRecords.length > 0; }, Boolean, "ch=6 err(stale-incarnation) + term.close");
+  // `off` retires an OPT-IN from share-allowlist.json; `exclusions.json` -- the
+  // store that yields `excluded` -- is written only by the exclusion verbs, so a
+  // channel whose entry is gone fails the triple match and is refused as
+  // `stale-incarnation` (share-allowlist.ts:367). The refusal and its position
+  // relative to term.close are what this case pins, and both are unchanged.
+  assert.equal(rxOff.errRecords[0].code, "stale-incarnation");
   assert.equal((await witness2.state(idClose)).status, "running", "host child must stay alive after off");
 
   // Link drop closes local bridge channel while preserving host PTY & child

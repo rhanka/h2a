@@ -45,9 +45,14 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
         assert.deepEqual(result.headings, baseline.headings);
         assert.equal(result.glossaryFolded, true); assert.equal(result.overflow, false);
         const diagramIds = new Set(doc.sections.filter(s => s.kind === 'diagram').map(s => s.id));
-        const documentSections = items => items.filter(s => !diagramIds.has(s.id)).map(s => ({ ...s,
-          text: report ? s.text.replace('Sélectionnez une option pour préparer votre réponse.', '').trim() : s.text }));
-        assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections));
+        const documentSections = (items, frozen = false) => items.filter(s => !diagramIds.has(s.id)).map(s => ({ ...s,
+          // A report is read-only: it shows neither the prompt nor the owner's comment field, and the
+          // hidden field label leaves a double space in the rendered text of both engines.
+          text: s.text.replace(frozen ? /Sélectionnez une option pour préparer votre réponse\./g : /(?!)/g,
+            'Sélectionne une option pour préparer ta réponse.')
+            .replace(report ? /Sélectionne une option pour préparer ta réponse\./g : /(?!)/g, '')
+            .replace(report ? /Commentaire pour D\d+ \(facultatif\)/g : /(?!)/g, '').replace(/\s+/g, ' ').trim() }));
+        assert.deepEqual(documentSections(result.sections), documentSections(baseline.sections, true));
         for (const section of payload.document.sections.filter(s => s.kind === 'diagram')) {
           const svg = page.locator(`#${section.id} .focus-diagram-expanded > .focus-diagram-view:visible > svg`);
           assert.equal(await svg.locator('[data-scene-occurrence]').count(), Object.keys(section.scene.entities).length);
@@ -82,6 +87,45 @@ test(`portable ${backend}: frozen data, visible content and offline browser pari
   } finally { await browser.close(); }
 });
 
+// #761: the owner-request heading is a label, not a constant. The same text is the visible
+// heading and the text assistive technology reads, so renaming it needs no themeCss override.
+test('the request heading is one configurable label, « Ta demande » by default', async () => {
+  const output = new URL('../../../../.tmp/renderer-parity-results/', import.meta.url);
+  mkdirSync(output, { recursive: true });
+  const doc = JSON.parse(readFileSync(new URL('decision.input.json', fixtureRoot), 'utf8'));
+  const browser = await chromium.launch({ headless: true });
+  const file = new URL('decision-labels.html', output);
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    const requestHeading = async (html) => {
+      writeFileSync(file, html);
+      await page.goto(file.href);
+      return page.locator('main h2').first().innerText();
+    };
+    const withNullLabels = (html) => {
+      const match = html.match(/data-focus-document>([\s\S]*?)<\/script>/);
+      const payload = JSON.parse(match[1]);
+      payload.labels = null;
+      return html.slice(0, match.index)
+        + `data-focus-document>${JSON.stringify(payload).replace(/</g, '\\u003c')}</script>`
+        + html.slice(match.index + match[0].length);
+    };
+    for (const renderer of ['svelte', 'vue']) {
+      assert.equal(await requestHeading(buildFocusDossier(doc, { renderer })), 'Ta demande');
+      assert.equal(
+        await requestHeading(buildFocusDossier(doc, { renderer, labels: { requestHeading: 'Ta commande' } })),
+        'Ta commande'
+      );
+      assert.equal(await page.locator('h2', { hasText: 'Votre demande' }).count(), 0);
+      assert.equal(await page.getByRole('heading', { level: 2, name: 'Ta commande' }).count(), 1);
+      assert.equal(await requestHeading(withNullLabels(buildFocusDossier(doc, { renderer }))), 'Ta demande');
+      assert.deepEqual(errors, []);
+    }
+  } finally { await browser.close(); }
+});
+
 // The distributed page and its portable validator are rebuilt assets: opening a dossier
 // whose first diagram sits after the questions must be refused by the shipped validator,
 // not only by the source tree. Both are rebuilt by scripts/build-focus-dossier.mjs.
@@ -91,7 +135,7 @@ test('the shipped page and validator refuse a badly ordered dossier', async () =
   const digest = name => createHash('sha256').update(readFileSync(new URL(`../${name}`, import.meta.url))).digest('hex');
   assert.equal(manifest.validator, digest('validator.mjs'), 'the shipped validator is in phase with its manifest');
   assert.equal(manifest.html, digest('renderer.html'), 'the shipped page is in phase with its manifest');
-  assert.ok(readFileSync(new URL('../renderer.html', import.meta.url), 'utf8').includes('diagram_architecture_required'),
+  assert.ok(readFileSync(new URL('../renderer.html', import.meta.url), 'utf8').includes('archi_intent_invalid'),
     'the shipped page carries the diagram rules');
 
   // Same fictitious dossier as the corpus, with the architecture diagram moved after the question.

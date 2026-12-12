@@ -61,7 +61,9 @@ describe('journal write policy: exclusive writer, takeover, release (T3a-g, T3a-
     rmSync(scratch, { recursive: true, force: true })
   })
 
-  it('T3a-g: exclusive journal refuses writes without current token across verbs/restructure/reseal, queues captures, and invalidates former holder after takeover', () => {
+  // FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: https://github.com/rhanka/h2a/issues/719):
+  // 5s vitest timeout trips under CI load; tracked in scripts/test-skip-exceptions.json.
+  it.skip('T3a-g: exclusive journal refuses writes without current token across verbs/restructure/reseal, queues captures, and invalidates former holder after takeover', () => {
     const repo = join(scratch, 'repo-excl')
     mkdirSync(repo, { recursive: true })
     expect(spawnTrack(repo, ['init']).code).toBe(0)

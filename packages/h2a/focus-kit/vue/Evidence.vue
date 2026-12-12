@@ -6,12 +6,14 @@ import SourceViewer from './SourceViewer.vue';
 import Citation from './Citation.vue';
 import { citationCallers } from './citation-callers.js';
 import { evidenceVolume, bibliography } from '../../../focus/src/render/evidence.ts';
+import { evidenceThumbnails } from '../../../focus/src/render/evidence-thumbs.ts';
 import { decodeEvidence } from '../../../focus/src/validation/evidence-bytes.ts';
-const props = defineProps({ dossier: { type: Object, required: true }, target: { type: String, default: 'document' } });
+const props = defineProps({ dossier: { type: Object, required: true }, mode: { type: String, default: 'decision' }, target: { type: String, default: 'document' } });
 const active = ref(null), locator = ref(null), visit = ref(0), expanded = reactive(new Set());
 let opener, scroll;
 const volume = computed(() => evidenceVolume(props.dossier));
 const entries = computed(() => bibliography(props.dossier));
+const thumbs = computed(() => props.mode === 'report' ? evidenceThumbnails(props.dossier) : new Map());
 function download(event, source) {
   event.preventDefault();
   const url = URL.createObjectURL(new Blob([decodeEvidence(source.data)], { type: 'application/octet-stream' }));
@@ -65,6 +67,8 @@ defineExpose({ openCitation });
     <details open><summary>Catalogue des sources</summary><ul><li v-for="source in dossier.sources" :key="source.id"><button @click="openSource(source.id)">Consulter {{ source.title }}</button> · {{ source.size }} octets</li></ul></details>
     <article v-for="group in dossier.evidenceGroups" :key="group.id"><Prose :markdown="group.summary" />
       <Citation v-for="id in group.citationRefs" :key="id" :dossier="dossier" :id="id" />
+      <div v-if="thumbs.get(group.id)" class="evidence-thumbs"><figure v-for="thumb in thumbs.get(group.id)" :key="thumb.sourceId">
+        <img :src="thumb.src" :alt="thumb.alt" :width="thumb.width" :height="thumb.height" loading="lazy" decoding="async"><figcaption>{{ thumb.caption }}</figcaption></figure></div>
       <button v-for="id in group.sourceRefs" :key="id" @click="openSource(id)">Source : {{ dossier.sources.find(s => s.id === id).title }}</button>
     </article>
     <details v-for="annex in dossier.annexes" :key="annex.id" @toggle="e => e.currentTarget.open ? expanded.add(annex.id) : expanded.delete(annex.id)">
@@ -81,3 +85,9 @@ defineExpose({ openCitation });
     </details>
   </section>
 </template>
+<style scoped>
+.evidence-thumbs { display: flex; flex-wrap: wrap; gap: var(--space-2, 0.5rem); margin: 0.5rem 0; }
+.evidence-thumbs figure { flex: 1 1 150px; max-width: 360px; margin: 0; min-width: 0; }
+.evidence-thumbs img { display: block; width: auto; height: auto; max-width: 100%; max-height: 240px; }
+.evidence-thumbs figcaption { font-size: 0.85em; overflow-wrap: anywhere; }
+</style>
