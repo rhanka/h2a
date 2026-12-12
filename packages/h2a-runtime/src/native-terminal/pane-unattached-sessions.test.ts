@@ -116,26 +116,44 @@ describe.each(MODES)("pane lists unattached live sessions — $name", ({ consult
     });
   }
 
-  it("renders one live root conductor above three native lanes", async () => {
+  it.each([false, true])("renders one live root conductor above three native lanes (sub-scope: %s)", async (withSubscope) => {
     const laneNames = ["Ember", "Clover", "Willow"];
-    const { home, registryPath } = setup(laneNames.map((label) =>
-      freshRunEntry("<HOME>", `ws-alpha-${label.toLowerCase()}`, "ws-alpha/feature", { tool: "muse", label }),
-    ));
+    const previous = "0b000000-0000-4000-8000-00000000a002";
+    const entries = laneNames.map((label) =>
+      freshRunEntry("<HOME>", `ws-alpha-${label.toLowerCase()}`, "ws-alpha/feature", { tool: "muse", label }));
+    const liveIds = entries.map((entry) => entry.tmuxSession!);
+    entries.push(freshRunEntry("<HOME>", "previous-lead", "ws-alpha", {
+      convId: previous, endedAt: new Date().toISOString(), restorePolicy: "manual",
+    }));
+    if (withSubscope) {
+      entries.push(freshRunEntry("<HOME>", "feature-lead", "ws-alpha/feature", {
+        tool: "muse", label: "Feature lead",
+      }));
+      liveIds.push("h2a-feature-lead");
+    }
+    const { home, registryPath } = setup(entries);
     const cwd = join(home, "src", "ws-alpha");
     mkdirSync(join(cwd, "feature"));
+    const h2aRoot = join(home, "h2a-root");
+    if (withSubscope) {
+      mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+      writeFileSync(join(h2aRoot, "presence", "feature-lead.json"), JSON.stringify({
+        instance: "feature-lead", role: "conductor", heartbeatAt: new Date().toISOString(),
+        launchContext: { nativePty: { session: "h2a-feature-lead" } },
+      }));
+    }
     const snapshot = await buildLiveRightPanelSnapshot({
       home, env: {}, registryPath, currentSessionId: "", consultationMode,
       config: { layout: { groups: [{ title: "Fixture portfolio", open: true,
-        projects: ["ws-alpha", "ws-alpha/feature"],
-        pinned: [{ convId: "0b000000-0000-4000-8000-00000000a002", label: "Previous lead", role: "conductor" }],
+        projects: withSubscope ? ["ws-alpha"] : ["ws-alpha", "ws-alpha/feature"],
+        pinned: [{ convId: previous, label: "Previous lead", role: "conductor" }],
       }] } },
-      h2aRoot: join(home, "h2a-root"), trackSources: [],
+      h2aRoot, trackSources: [],
       listTmux: async () => ({ known: true, sessions: [] }),
       activeWriterProbes: { listClaudeSessions: () => [], listProcProcesses: () => [],
         listTmuxPanes: async () => ({ known: true, panes: [] }) },
       unmanagedProbe: procTable([{ pid: 8102, ppid: 1, cwd, argv: ["claude", "--remote-control", "ws-alpha"] }]),
-      collectNative: async () => inventory(laneNames.map((label) =>
-        nativeState(`h2a-ws-alpha-${label.toLowerCase()}`))),
+      collectNative: async () => inventory(liveIds.map((id) => nativeState(id))),
     });
     const sessions = snapshot.workspaces.flatMap(({ sessions }) => sessions);
     expect(sessions.find(({ id }) => id === "unmanaged:8102")).toMatchObject({
@@ -149,10 +167,13 @@ describe.each(MODES)("pane lists unattached live sessions — $name", ({ consult
     });
     panel.setOpen(true, { focus: true });
     panel.paint();
-    const view = chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
-    expect(view.match(/\bws-alpha\b/gu)).toHaveLength(1);
+    const view = chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").split("[Décisions]", 1)[0]!;
+    expect(view.match(/\bws-alpha\b(?!\/)/gu)).toHaveLength(1);
     expect(view).not.toContain("Previous lead");
-    for (const lane of laneNames) expect(view.indexOf(lane)).toBeGreaterThan(view.indexOf("ws-alpha"));
+    expect(view.includes("ws-alpha/feature")).toBe(withSubscope);
+    const conductor = withSubscope ? "ws-alpha/feature · Feature lead" : "ws-alpha";
+    expect(view).toContain(conductor);
+    for (const lane of laneNames) expect(view.indexOf(lane)).toBeGreaterThan(view.indexOf(conductor));
   });
 
   it("shows a fresh --no-attach native session without a conversation id under its workspace", async () => {
