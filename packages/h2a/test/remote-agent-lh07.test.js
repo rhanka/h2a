@@ -505,7 +505,7 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
 // 2. Deux liens et surveillance (superseded + zero retry + distinct enrolment active)
 // ============================================================================
 
-test("two links and superseded: second client replaces first, first stops with zero retries, status readable via CLI/MCP, distinct enrolment stays live", () => {
+test("two links and superseded: second client replaces first, first stops with zero retries, status readable via CLI/MCP, distinct enrolment stays live", async () => {
   const dirs1 = makeIsolation();
   const dirs2 = makeIsolation();
   const dirs3 = makeIsolation();
@@ -566,7 +566,7 @@ test("two links and superseded: second client replaces first, first stops with z
 
     // Readable by CLI `remote status` and MCP `h2a_remote_status`
     const cli = captureStreams();
-    const rc = runCli(["remote", "status", "--root", dirs1.root], cli.streams, { env: { H2A_REMOTE_CONTROL: "1" } });
+    const rc = await runCli(["remote", "status", "--root", dirs1.root], cli.streams, { env: { H2A_REMOTE_CONTROL: "1" } });
     assert.equal(rc, 0);
     const cliJson = JSON.parse(cli.out());
     assert.equal(cliJson.link?.state, "superseded");
@@ -577,7 +577,7 @@ test("two links and superseded: second client replaces first, first stops with z
     delete process.env.H2A_REMOTE_OFF;
     try {
       const server = createMcpServer({ root: dirs1.root, store: createLocalStore({ root: dirs1.root }) });
-      const mcpStatus = server.callTool("h2a_remote_status", {});
+      const mcpStatus = await server.callTool("h2a_remote_status", {});
       assert.equal(mcpStatus.ok, true);
       assert.equal(mcpStatus.link?.state, "superseded");
     } finally {
@@ -1156,7 +1156,7 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
 // 6. Coupe-circuit avant connexion (flag off, H2A_REMOTE_OFF, kill file, reconnect guard, CLI/MCP status)
 // ============================================================================
 
-test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file, flag off, CLI/MCP visibility", () => {
+test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file, flag off, CLI/MCP visibility", async () => {
   // Normalization predicate checks
   assert.equal(isRemoteControlKilledByEnv({}), false);
   assert.equal(isRemoteControlKilledByEnv({ H2A_REMOTE_OFF: "" }), false);
@@ -1265,7 +1265,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
       // Case 1: H2A_REMOTE_OFF only (no kill file, no link opened)
       const cliEnvOff = captureStreams();
       assert.equal(
-        runCli(["remote", "status", "--root", dirs.root], cliEnvOff.streams, { env: { H2A_REMOTE_CONTROL: "1", H2A_REMOTE_OFF: " yes " } }),
+        await runCli(["remote", "status", "--root", dirs.root], cliEnvOff.streams, { env: { H2A_REMOTE_CONTROL: "1", H2A_REMOTE_OFF: " yes " } }),
         0
       );
       const j1 = JSON.parse(cliEnvOff.out());
@@ -1279,7 +1279,8 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
       process.env.H2A_REMOTE_CONTROL = "1";
       process.env.H2A_REMOTE_OFF = "1";
       try {
-        const mcp1 = createMcpServer({ root: dirs.root, store: createLocalStore({ root: dirs.root }) }).callTool("h2a_remote_status", {});
+        const server1 = createMcpServer({ root: dirs.root, store: createLocalStore({ root: dirs.root }) });
+        const mcp1 = await server1.callTool("h2a_remote_status", {});
         assert.equal(mcp1.kill, true);
         assert.equal(mcp1.killByEnv, true);
         assert.equal(mcp1.killByFile, false);
@@ -1294,7 +1295,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
       setRemoteControlKillFlag(dirs.root);
       const cliFile = captureStreams();
       assert.equal(
-        runCli(["remote", "status", "--root", dirs.root], cliFile.streams, { env: { H2A_REMOTE_CONTROL: "1" } }),
+        await runCli(["remote", "status", "--root", dirs.root], cliFile.streams, { env: { H2A_REMOTE_CONTROL: "1" } }),
         0
       );
       const j2 = JSON.parse(cliFile.out());
@@ -1307,7 +1308,8 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
       process.env.H2A_REMOTE_CONTROL = "1";
       delete process.env.H2A_REMOTE_OFF;
       try {
-        const mcp2 = createMcpServer({ root: dirs.root, store: createLocalStore({ root: dirs.root }) }).callTool("h2a_remote_status", {});
+        const server2 = createMcpServer({ root: dirs.root, store: createLocalStore({ root: dirs.root }) });
+        const mcp2 = await server2.callTool("h2a_remote_status", {});
         assert.equal(mcp2.kill, true);
         assert.equal(mcp2.killByEnv, false);
         assert.equal(mcp2.killByFile, true);

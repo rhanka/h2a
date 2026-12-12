@@ -12,8 +12,12 @@
   "packages/h2a-runtime/src/auth-refresh.test.ts": [],
   "packages/h2a-runtime/src/auth-tools.test.ts": [],
   "packages/h2a-runtime/src/browser.test.ts": [],
+  "packages/h2a-runtime/src/cage-policy-resolver.test.ts": [],
+  "packages/h2a-runtime/src/cage-policy.test.ts": [],
   "packages/h2a-runtime/src/central-mcp.test.ts": [],
   "packages/h2a-runtime/src/claude-bare.test.ts": [],
+  "packages/h2a-runtime/src/cli-upgrade-policy-file.test.ts": [],
+  "packages/h2a-runtime/src/cli-upgrade-policy.test.ts": [],
   "packages/h2a-runtime/src/conductor-launch.test.ts": [],
   "packages/h2a-runtime/src/config-migrate.test.ts": [],
   "packages/h2a-runtime/src/config.test.ts": [
@@ -64,6 +68,7 @@
   "packages/h2a-runtime/src/native-host-reuse.test.ts": [],
   "packages/h2a-runtime/src/native-host.test.ts": [],
   "packages/h2a-runtime/src/native-sidecar-readiness.test.ts": [],
+  "packages/h2a-runtime/src/native-terminal/account-switch.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/client.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/crash-safe-log.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/crash-safety.functional.test.ts": [],
@@ -131,7 +136,6 @@
   "packages/h2a-runtime/src/native-terminal/op.test.ts": [],
   "packages/h2a-runtime/src/native-terminal/process.functional.test.ts": [
     "native terminal host process should keep two real PTYs alive through client reconnect without per-operation Node spawns",
-    "native terminal host process should kill a signal-resistant PTY tree after hard host death and forced host reaping",
     "native terminal host process should refuse reconciliation when the fresh PGID lookup differs from its immutable snapshot",
     "native terminal host process should re-read a row rewritten under a reconcile pass instead of blocking on the snapshot mismatch",
     "native terminal host process should let a FRESH host — one that never knew the session — reap it from its durably persisted pgid after brutal host death",
@@ -257,9 +261,10 @@
     "PKCE S256 derives the RFC 7636 appendix B challenge from its verifier",
     "PKCE S256 sends a fresh 43-character verifier whose S256 is the challenge, and a fresh state and nonce per login",
     "h2a sentropic login signs in through the 127.0.0.1 loopback redirect and stores the token 0600 with its expiry",
-    "h2a sentropic login asks only for the MCP scopes the h2a-cli client is registered for: no openid, email nor immo scope",
-    "h2a sentropic login signs in without openid: no id_token is needed, the account comes from the access token",
+    "h2a sentropic login asks only for discovery and tool invocation on built-in preprod",
+    "h2a sentropic login signs in on built-in preprod with the account from the access token",
     "h2a sentropic login refuses an access token minted for another issuer, client or resource server, or without a subject, and stores nothing",
+    "h2a sentropic login prints the ephemeral preprod loopback redirect with --no-browser and the default client",
     "h2a sentropic login refuses a callback whose state does not match: nothing exchanged, nothing stored",
     "h2a sentropic login lets no forged callback consume the login: a wrong state is refused and the real callback still completes it",
     "h2a sentropic login serves only the registered redirect: another path or a forged Host is refused without consuming the login",
@@ -300,10 +305,11 @@
     "refresh-token rotation (when the server issues refresh tokens) a refused refresh prompts a re-login, drops the dead token, and does not crash",
     "h2a sentropic logout revokes on the server, then removes the token locally",
     "no secret ever reaches the output or an error (sentinel) never prints the code, the code verifier, an access, refresh or id token, nor a server body",
-    "configurable OAuth/MCP federations parses declarative federations and defaultFederation from user config while keeping built-in preprod",
+    "configurable OAuth/MCP federations parses declarative federations and defaultFederation from user config alongside the built-ins",
     "configurable OAuth/MCP federations validates every federation entry (assertSafeEndpoint, clientId, redirectPort, label, duplicates, defaultFederation) and never quotes malformed config bytes",
     "configurable OAuth/MCP federations enforces discovery checks on a declared federation: exact issuer, endpoints on issuer origin, and PKCE S256",
     "configurable OAuth/MCP federations applies selection precedence: flag (--federation) > env (H2A_SENTROPIC_FEDERATION) > config default > built-in (preprod)",
+    "configurable OAuth/MCP federations defaults to h2a-cli and an ephemeral port only for built-in preprod while honoring client ID overrides",
     "configurable OAuth/MCP federations signs in to multiple federations at once, records federation in workspace bindings, and lists all federations in status",
     "configurable OAuth/MCP federations tools accepts any declared federation via --federation, keeps --preprod as an alias for preprod, and refuses undeclared servers or cross-federation tokens",
     "configurable OAuth/MCP federations validates refreshed access token claims and refuses a refresh that changes the subject (P3-1)",
@@ -386,6 +392,7 @@
   "packages/h2a-runtime/src/throttle-signatures.test.ts": [],
   "packages/h2a-runtime/src/tmux-auditor.test.ts": [],
   "packages/h2a-runtime/src/tmux.test.ts": [],
+  "packages/h2a-runtime/src/upgrade-watch.test.ts": [],
   "packages/h2a-runtime/src/wake-request.test.ts": [],
   "packages/h2a-runtime/src/workspace-merge.test.ts": [],
   "packages/h2a-runtime/src/workspace-sync-incremental.test.ts": [],
@@ -572,6 +579,21 @@
   "packages/h2a/test/identity-resolver.test.js": [],
   "packages/h2a/test/identity-schema.test.js": [],
   "packages/h2a/test/identity-state.test.js": [],
+  "packages/h2a/test/identity-worker-central-gate.test.js": [
+    "three controllers on ONE gate never exceed its limit",
+    "a controller cancelled while it queues never forks",
+    "a slot released by a failure is handed to the next controller",
+    "a worker that exits without a result releases its slot"
+  ],
+  "packages/h2a/test/identity-worker-reap-proc.test.js": [
+    "a real cgroup line names its central scope, newline and controller id included",
+    "an identity worker is argv[1] under node, never a path carried as an argument",
+    "another user's process is never a candidate, whatever its argv",
+    "a reused pid is not mistaken for the dead central",
+    "readProcTable gives the planner a table it can actually decide on",
+    "the kill re-checks the pid identity: a table that went stale signals nothing",
+    "a scope, a group or another uid is never signalled, even when the plan is empty"
+  ],
   "packages/h2a/test/identity.test.js": [],
   "packages/h2a/test/incident-20-resume.test.js": [
     "incident-20-resume: 20 concurrent resumes over 214 owner-shaped rows with 100 dead background rows, host SIGKILLed"
@@ -825,7 +847,8 @@
     "L0 MCP selection: hermes preserves enabled and disabled choices",
     "L0 MCP selection: opencode preserves enabled and disabled choices",
     "L0 MCP selection: muse preserves enabled and disabled choices",
-    "L0 MCP selection: vibe preserves enabled and disabled choices"
+    "L0 MCP selection: vibe preserves enabled and disabled choices",
+    "L0 probes: MCP and hook timeouts fail fast with ETIMEDOUT instead of returning false"
   ],
   "packages/h2a/test/native-foreign-host-probe.test.js": [
     "should tolerate a closed legacy descriptor without hiding pinned directories or access errors"
@@ -1280,5 +1303,13 @@
   "packages/track/src/workpackages.test.ts": [],
   "packages/track/src/workspace-id.test.ts": [],
   "packages/track/src/wp-active-roster.test.ts": [],
-  "packages/track/src/wp-codes-golden.test.ts": []
+  "packages/track/src/wp-codes-golden.test.ts": [],
+  "packages/h2a/test/h2a-run-authorization-order.test.js": [],
+  "packages/h2a/test/session-open-workspace-binding.test.js": [],
+  "packages/h2a/test/bridge-reregister-presence.test.js": [],
+  "packages/h2a-runtime/src/wt-reap-core.test.ts": [],
+  "packages/h2a-runtime/src/wt-reap-types.test.ts": [],
+  "packages/h2a-runtime/src/wt-reap-proof.test.ts": [],
+  "packages/h2a-runtime/src/wt-reap-proof-pr.test.ts": [],
+  "packages/h2a-runtime/src/wt-reap.test.ts": []
 }

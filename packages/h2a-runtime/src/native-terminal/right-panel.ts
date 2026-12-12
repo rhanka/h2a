@@ -1,4 +1,7 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
+import { paneLaneIdentifiers } from "../pane-core/sessions.js";
+import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webjobMappedState } from "./right-panel-webjobs.js";
+import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
   DEFAULT_PANEL_SIDE,
   formatPortfolioDisplayTitle,
@@ -20,6 +23,9 @@ import {
   type PanelGeometry,
   type PanelGeometryInput,
 } from "./panel-geometry.js";
+
+export { PANE_WEBJOB_SWEEP_INTERVAL_MS };
+export type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 
 export {
   PANEL_MIN_CHILD_COLS,
@@ -218,7 +224,14 @@ export type RightPanelDelegatedChild = Readonly<{
   project?: string | undefined;
   workspace?: string | undefined;
   state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "unavailable";
-  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent";
+  origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent" | "web-queue" | "llm-mesh";
+  /** Web-job display metadata (QA-4 row 9, r2 §4.1); `nativeBinding` stays undefined. */
+  externalState?: import("../subcontractors/webjobs-schema.js").ExternalJobState | undefined;
+  conductor?: string | undefined;
+  model?: string | undefined;
+  order?: string | undefined;
+  exitCode?: number | undefined;
+  durationMs?: number | undefined;
   transcriptTarget?: import("./unmanaged-transcript.js").TranscriptTarget;
   /** Live terminal session id ONLY when uniquely bound to a verified native row, host & incarnation. */
   sessionId?: string | undefined;
@@ -228,6 +241,10 @@ export type RightPanelDelegatedChild = Readonly<{
   activationSuspended?: boolean | undefined;
   /** Diagnostic detail for logical-only or suspended child inspection. */
   detail?: string | undefined;
+  /** Counter row standing for the parent's closed children; activating it lists or hides them. */
+  fold?: boolean | undefined;
+  /** Closed child, listed only while its parent's counter row is open. */
+  folded?: boolean | undefined;
 }>;
 
 /**
@@ -246,6 +263,12 @@ export type RightPanelSession = Readonly<{
   id: string;
   convId?: string | undefined;
   label: string;
+  /**
+   * The raw-hash name this row FELL BACK to when nothing named the lane. The pane
+   * draws the identifier it allocated for the lane instead: that hash names
+   * whichever lane hashed into it first, so it outlives the lane that owned it.
+   */
+  laneFallback?: string | undefined;
   mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
@@ -276,6 +299,8 @@ export type RightPanelSession = Readonly<{
   project?: string;
   /** Explicit workspace display name when provided; derived from `project` otherwise. */
   workspace?: string | undefined;
+  /** Native session's working scope, before grouping under a configured project. */
+  scope?: string | undefined;
   tool?: string;
   identityDetails?: readonly RightPanelExtraRow[];
   /** Declared agent role (`conductor`, `builder`, `archi`, …, fallback `"agent"`; `ARCH.md §3`). */
@@ -1975,8 +2000,25 @@ type RepoBranch = Readonly<{
   agents: readonly UnifiedAgentNode[];
 }>;
 
+/**
+ * True when the lane is still named by the raw-hash fallback the snapshot recorded.
+ * A name someone did choose (a pin label) never matches, so it is never replaced.
+ */
+function fallbackLabel(agent: UnifiedAgentNode): boolean {
+  return agent.session?.laneFallback !== undefined && agent.label === agent.session.laneFallback;
+}
+
 function conductorHasChildren(agent: UnifiedAgentNode, repo: RepoBranch): boolean {
   return repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
+}
+
+function isConductor(agent: UnifiedAgentNode): boolean {
+  return agent.role === "conductor" || agent.role === "control";
+}
+
+function hasLiveSession(agent: UnifiedAgentNode): boolean {
+  return agent.sessionId !== undefined ||
+    (agent.pin?.activeElsewhere !== undefined && agent.pin.activeElsewhere.source !== "unknown");
 }
 
 type TreeEntry =
@@ -2073,7 +2115,7 @@ type TreeEntry =
     }>;
 
 function isTreeEntrySelectable(entry: TreeEntry): boolean {
-  return entry.kind !== "portfolio-note";
+  return entry.kind !== "portfolio-note" && !(entry.kind === "subagent" && isWebjobOrigin(entry.child.origin));
 }
 
 function pinStatusAndTags(pin: RightPanelPinnedRow): {
@@ -2210,6 +2252,8 @@ export function formatStatusRow(args: {
   reserveFold?: boolean | undefined;
   cliMark?: string | undefined;
   title: string;
+  titleIdentifier?: string | undefined;
+  duplicateTitle?: boolean | undefined;
   minTitleCols?: number | undefined;
   countSuffix?: string | undefined;
   tags: readonly string[];
@@ -2226,6 +2270,8 @@ export function formatStatusRow(args: {
     reserveFold,
     cliMark,
     title,
+    titleIdentifier,
+    duplicateTitle,
     minTitleCols = 2,
     countSuffix = "",
     tags,
@@ -2246,8 +2292,7 @@ export function formatStatusRow(args: {
   }));
   const cliMarkWidth = cliMark ? rowMarkColumns(cliMark) : 0;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
-  const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
-  const prefix = `${indent}${foldStr}`;
+  let prefix = indent + foldStr;
   const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
   const rightWidth = () => {
@@ -2258,9 +2303,21 @@ export function formatStatusRow(args: {
   const availableTitle = (suffix: string) =>
     availableLeft() - panelDisplayColumns(prefix + suffix);
 
-  if (rightIcons.length > 1 && availableTitle("") < 4) rightIcons = rightIcons.slice(0, 1);
-  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= minTitleCols) ?? "";
-  const fittedTitle = truncateFit(title, Math.max(0, availableTitle(suffix)), false);
+  const requiredTitleCols = Math.max(minTitleCols, titleIdentifier?.length ?? 0);
+  if (rightIcons.length > 1 && availableTitle("") < Math.max(4, titleIdentifier?.length ?? 0)) {
+    rightIcons = rightIcons.slice(0, 1);
+  }
+  if (titleIdentifier) prefix = indent.slice(0, Math.max(0, indent.length + availableTitle("") - titleIdentifier.length)) + foldStr;
+  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= requiredTitleCols) ?? "";
+  const titleWidth = Math.max(0, availableTitle(suffix));
+  let fittedTitle = truncateFit(title, titleWidth, false);
+  if (titleIdentifier && (duplicateTitle || panelDisplayColumns(title) > titleWidth)) {
+    const identitySuffix = ` · ${titleIdentifier}`;
+    const nameWidth = titleWidth - panelDisplayColumns(identitySuffix);
+    fittedTitle = nameWidth > 0
+      ? truncateFit(title, nameWidth, false) + identitySuffix
+      : titleIdentifier;
+  }
   const leftText = truncateFit(`${prefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
   const usedCols = panelDisplayColumns(leftText);
@@ -2279,7 +2336,7 @@ export function formatStatusRow(args: {
       rightIcons.map((icon) => `\x1b[${icon.col}G${icon.styled}`).join("") +
       (cliMark ? `\x1b[${markCol}G${cliMark}` : "") +
       `\x1b[${signCol}G${sign?.styled ?? applySgr(" ", rowSgr)}`,
-    foldEndRelCol,
+    foldEndRelCol: foldSymbol ? panelDisplayColumns(prefix) - 1 : 0,
   };
 }
 
@@ -2441,6 +2498,9 @@ export class RightPanelController {
   readonly #glyphWidthOracle: RightPanelGlyphWidthOracle | undefined;
   /** Level pill and row icons: colored emoji, or ANSI dot / ASCII fallback (inc5-6). */
   readonly #glyphStyle: RightPanelGlyphStyle;
+  /** QA-5 inc 8: the recurring expiry sweep, present only while the pane runs. */
+  readonly #webjobSweep: { root: string; options: Omit<ConstructorParameters<typeof PaneWebjobSweeper>[0], "root"> };
+  #webjobSweeper: PaneWebjobSweeper | undefined;
   #snapshot: RightPanelSnapshot;
   #open = false;
   #focus = false;
@@ -2461,6 +2521,8 @@ export class RightPanelController {
   #lastTotalBottomRows = 0;
   #focusZone: "tree" | "bottom" = "tree";
   #expandedDelegatedSessions = new Set<string>();
+  /** Parents whose counter row of closed children is open (panel-internal, never persisted). */
+  #openChildFolds = new Set<string>();
   /** Collapsed workspace keys (`${groupKey}\u0000${workspaceName}`); unfolded by default. */
   #collapsedWorkspaces = new Set<string>();
   /** S2: expanded restorable sections, by groupKey. */
@@ -2472,6 +2534,7 @@ export class RightPanelController {
   /** Stable identity of selected tree node so async hydration never shifts/overwrites selection (`ARCH.md §3`). */
   #selectedNodeKey: string | undefined;
   #treeCursor = 0;
+  readonly #laneIdentifiers = new Map<string, string>();
   /** Last painted geometry, used to clear freed columns on shrink/collapse/hide. */
   #lastPaintedGeometry: PanelGeometry | undefined;
   #resizeHitSpans: ResizeHitSpan[] = [];
@@ -2542,6 +2605,14 @@ export class RightPanelController {
     glyphWidthOracle?: RightPanelGlyphWidthOracle;
     /** Colored emoji for the level pill and icons (default: `resolvePanelEmoji`). */
     emoji?: boolean;
+    /** QA-5 inc 8: the h2a root the pane sweeps. Absent means no sweep. */
+    webjobsRoot?: string | undefined;
+    /** A boot id or a reader of it; a reader is re-asked on every sweep tick. */
+    bootId?: string | (() => string | undefined) | undefined;
+    nowMs?: (() => number) | undefined;
+    sweepWebjobs?: PaneWebjobSweep | undefined;
+    refreshWebjobs?: PaneWebjobRefresher | undefined;
+    onWebjobSweep?: ((root: string) => void) | undefined;
   }) {
     this.#stdout = opts.stdout;
     this.#side = opts.side === "right" ? "right" : DEFAULT_PANEL_SIDE;
@@ -2576,8 +2647,28 @@ export class RightPanelController {
       trueColor: /^(?:truecolor|24bit)$/i.test(effectiveEnv.COLORTERM ?? "") ||
         /direct|truecolor/i.test(effectiveEnv.TERM ?? ""),
     };
+    const bootId = opts.bootId; /* a reader is re-asked on every tick */
+    this.#webjobSweep = {
+      root: opts.webjobsRoot ?? "",
+      options: {
+        nowMs: opts.nowMs ?? (() => Date.now()),
+        ...(bootId === undefined ? {} : { bootId: typeof bootId === "function" ? bootId : () => bootId }),
+        sweep: opts.sweepWebjobs,
+        refresh: opts.refreshWebjobs,
+        onSweep: opts.onWebjobSweep,
+      },
+    };
     this.#initDefaultNodeSelection();
+    this.start();
   }
+
+  /** Run the pane; the sweep ticks until `stop`/`close`/`dispose`. */
+  start(): void {
+    if (this.#webjobSweeper !== undefined || this.#webjobSweep.root === "") return;
+    this.#webjobSweeper = new PaneWebjobSweeper({ root: this.#webjobSweep.root, ...this.#webjobSweep.options });
+  }
+
+  stop(): void { this.#webjobSweeper?.dispose(); this.#webjobSweeper = undefined; }
 
   side(): PanelSide {
     return this.#side;
@@ -2723,11 +2814,13 @@ export class RightPanelController {
       this.#focus = opts.focus === true;
       this.#barSelectionActive = this.#focus;
       if (!wasOpen) this.#onOpen?.();
+      this.start();
       return true;
     }
     this.#open = false;
     this.#focus = false;
     this.#barSelectionActive = false;
+    this.stop();
     return true;
   }
 
@@ -3218,12 +3311,26 @@ export class RightPanelController {
 
       const agentsByWs = new Map<string, UnifiedAgentNode[]>();
       const ungroupedAgents: UnifiedAgentNode[] = [];
+      const conductorScopes = new Set(agents.filter(isConductor).flatMap((agent) => agent.workspace ?? []));
+      const attachedLaneScopes = new Set<string>();
       for (const ag of agents) {
         if (ag.workspace) {
-          addProjectMapping(ag.workspace, ag.project);
-          const arr = agentsByWs.get(ag.workspace) ?? [];
-          arr.push(ag);
-          agentsByWs.set(ag.workspace, arr);
+          const workspace = ag.workspace;
+          const workingScope = ag.session?.scope;
+          let scope = workspace;
+          if (workingScope !== undefined && !isConductor(ag)) {
+            let nearest = "";
+            for (const parent of conductorScopes) {
+              if (parent.length > nearest.length &&
+                  (workingScope === parent || workingScope.startsWith(`${parent}/`))) nearest = parent;
+            }
+            scope = nearest || workspace;
+          }
+          if (scope !== workspace) attachedLaneScopes.add(workspace);
+          addProjectMapping(scope, ag.project);
+          const arr = agentsByWs.get(scope) ?? [];
+          arr.push(scope === workspace ? ag : { ...ag, workspace: scope });
+          agentsByWs.set(scope, arr);
         } else {
           ungroupedAgents.push(ag);
         }
@@ -3342,6 +3449,7 @@ export class RightPanelController {
         }
         if (delegExpanded) {
           for (const child of agent.delegatedChildren) {
+            if (child.folded === true && !this.#openChildFolds.has(delegKey)) continue;
             entries.push({
               nodeKey: `subagent:${groupKey}:${delegKey}:${child.id}`,
               kind: "subagent",
@@ -3358,25 +3466,43 @@ export class RightPanelController {
       };
 
       for (const wsName of orderedWsNames) {
+        const agents = agentsByWs.get(wsName) ?? [];
+        if (agents.length === 0 && attachedLaneScopes.has(wsName) && !wsNamesWithTrackActivity.has(wsName)) continue;
+        const candidates = agents.filter(isConductor);
+        const liveCandidates = candidates.filter(hasLiveSession);
+        const eligible = liveCandidates.length > 0 ? liveCandidates : candidates;
+        const projects = projectsByWsName.get(wsName) ?? new Set<string>();
+        let selectedOwner: UnifiedAgentNode | undefined;
+        for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
+          if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !projects.has(targetWorkspaceId))) continue;
+          selectedOwner = eligible.find(({ convId, agentKey }) =>
+            convId === agentRef || convId === assignmentRef || agentKey === agentRef || agentKey === assignmentRef,
+          );
+          if (selectedOwner) break;
+        }
+        selectedOwner ??= eligible[0];
+        const conflictTag = "conflit de conduite";
+        const owner = selectedOwner && liveCandidates.length > 1
+          ? { ...selectedOwner, tags: [...selectedOwner.tags, conflictTag] }
+          : selectedOwner;
         const collapseKey = `${groupKey}\u0000${wsName}`;
         const repo: RepoBranch = {
           name: wsName,
           expanded: !this.#collapsedWorkspaces.has(collapseKey),
-          projects: projectsByWsName.get(wsName) ?? new Set(),
-          agents: agentsByWs.get(wsName) ?? [],
+          projects,
+          agents: agents.flatMap((agent) => {
+            if (agent === selectedOwner && owner) return [owner];
+            if (!isConductor(agent)) return [agent];
+            const live = hasLiveSession(agent);
+            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined) return [];
+            if (agent.role === "control" && !live) return [agent];
+            return [{
+              ...agent,
+              role: DEFAULT_AGENT_ROLE,
+              tags: [...agent.tags, live ? conflictTag : "ancienne conversation"],
+            }];
+          }),
         };
-        const candidates = repo.agents.filter((agent) =>
-          agent.workspace === wsName && (agent.role === "conductor" || agent.role === "control"),
-        );
-        let owner: UnifiedAgentNode | undefined;
-        for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
-          if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !repo.projects.has(targetWorkspaceId))) continue;
-          owner = candidates.find(({ convId, agentKey }) =>
-            convId === agentRef || convId === assignmentRef || agentKey === agentRef || agentKey === assignmentRef,
-          );
-          if (owner) break;
-        }
-        owner ??= candidates[0];
         if (owner) {
           emitAgentNode(owner, true, repo);
         } else {
@@ -3625,6 +3751,14 @@ export class RightPanelController {
           e.kind === "agent" && e.groupKey === groupKey && e.agent.agentKey === targetAgentKey,
       );
       const ag = agEntry?.agent;
+      // The scope names the lane exactly as its row does: a fallback lane is shown
+      // under the identifier allocated for it, never under the hash it fell back to.
+      const laneId = ag !== undefined && fallbackLabel(ag)
+        ? paneLaneIdentifiers(
+            entries.flatMap((e) => e.kind === "agent" ? [e.agent.sessionId ?? e.nodeKey] : []),
+            this.#laneIdentifiers,
+          ).get(ag.sessionId ?? targetAgentKey)
+        : undefined;
       const actorIds = new Set<string>([targetAgentKey]);
       if (ag?.sessionId) actorIds.add(ag.sessionId);
       if (ag?.convId) actorIds.add(ag.convId);
@@ -3637,7 +3771,7 @@ export class RightPanelController {
       return {
         info: {
           kind: "agent",
-          label: ag?.label ?? targetAgentKey,
+          label: laneId ?? ag?.label ?? targetAgentKey,
           groupKey,
           wsIndex: selected.wsIndex,
           ...(ag?.workspace !== undefined ? { workspace: ag.workspace } : {}),
@@ -3707,6 +3841,7 @@ export class RightPanelController {
     const idx = entries.findIndex((e) => e.nodeKey === nodeKey);
     if (idx < 0) return;
     const entry = entries[idx]!;
+    if (!isTreeEntrySelectable(entry)) return;
     this.#selectedNodeKey = entry.nodeKey;
     // The selection decides which `whenSelected` rows are listed: leaving an
     // agent hides its rows and shifts every entry below. Index the cursor in
@@ -3772,7 +3907,7 @@ export class RightPanelController {
 
     let nextIdx = -1;
     if (this.#selectedNodeKey !== undefined) {
-      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey);
+      nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey && isTreeEntrySelectable(e));
     }
     if (nextIdx < 0) {
       // Preserve parent portfolio / nearest selectable row if a leaf closed or vanished.
@@ -3828,14 +3963,21 @@ export class RightPanelController {
       this.#focus = true;
       this.#barSelectionActive = true;
       this.#onOpen?.();
+      this.start(); /* `close()` released the sweep: one toggle must not kill it. */
     } else {
-      this.#open = false;
-      this.#focus = false;
-      this.#barSelectionActive = false;
-      if (this.#overlay?.detach) this.setOverlay(undefined);
+      this.close();
     }
     this.paint();
     this.#onSelectionChange?.();
+  }
+
+  /** Collapse the pane and release its sweep. */
+  close(): void {
+    this.#open = false;
+    this.#focus = false;
+    this.#barSelectionActive = false;
+    this.stop();
+    if (this.#overlay?.detach) this.setOverlay(undefined);
   }
 
   onResize(): void {
@@ -3859,6 +4001,7 @@ export class RightPanelController {
   }
 
   dispose(): void {
+    this.stop();
     this.#overlay?.detach?.();
     this.#open = false;
     this.#focus = false;
@@ -4097,11 +4240,19 @@ export class RightPanelController {
     return [truncateFit(fitting ?? first, width, false)];
   }
 
+  /** The counter row only lists or hides its parent's closed children: no action leaves the panel. */
+  #toggleChildFold(parentSessionId: string): { dirty: boolean; selectionChanged: boolean; actions: RightPanelAction[] } {
+    if (!this.#openChildFolds.delete(parentSessionId)) this.#openChildFolds.add(parentSessionId);
+    this.#clampSelection();
+    this.#ensureSelectedRowVisible();
+    return { dirty: true, selectionChanged: true, actions: [] };
+  }
+
   #childState(child: RightPanelDelegatedChild): TreeState {
     const ids = new Set<string>([child.id]);
     if (child.sessionId) ids.add(child.sessionId);
     const level = strongestLevelForActors(this.#snapshot.decisions, ids);
-    return sessionTreeState(subagentStatusFromState(child.state), level);
+    return sessionTreeState(subagentStatusFromState(child.externalState ? webjobMappedState(child.externalState) : child.state), level);
   }
 
   #agentState(agent: UnifiedAgentNode, inheritChildren: boolean): TreeState {
@@ -4174,6 +4325,20 @@ export class RightPanelController {
       return [{ text: truncate("(aucun portefeuille)", width) }];
     }
     const narrow = width <= 34;
+    const agents = entries.filter((entry) => entry.kind === "agent");
+    const identifiers = paneLaneIdentifiers(agents.map((entry) => entry.agent.sessionId ?? entry.nodeKey), this.#laneIdentifiers);
+    const reserved = new Set(identifiers.values());
+    // A lane the snapshot could only name by the raw-hash fallback is drawn under the
+    // identifier allocated for it: that hash names whichever lane hashed into it first,
+    // so it would go on naming THIS lane by the identity of one that has since gone.
+    const titleOf = ({ agent, repo, nodeKey }: (typeof agents)[number]) => {
+      const name = fallbackLabel(agent)
+        ? identifiers.get(agent.sessionId ?? nodeKey) ?? agent.label
+        : agent.label;
+      return repo && name !== repo.name ? `${repo.name} · ${name}` : name;
+    };
+    const labelCounts = new Map<string, number>();
+    for (const title of agents.map(titleOf)) labelCounts.set(title, (labelCounts.get(title) ?? 0) + 1);
     const rows: RenderedListRow[] = [];
     let groupIndent = "";
     const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
@@ -4298,14 +4463,24 @@ export class RightPanelController {
         const expanded = repo?.expanded ?? entry.delegatedExpanded;
         const foldSymbol = hasChildren ? (expanded ? "▾" : "▸") : undefined;
         const profile = repo ? repoProfileLabel(ag.profile) : undefined;
+        const visibleChildren = !repo && hasChildren && !ag.delegatedDegraded
+          ? ag.delegatedChildren.filter((child) => child.fold !== true && child.folded !== true).length
+          : 0;
         const countSuffix = profile && ag.label.toLowerCase() !== profile
           ? ` · ${profile}`
-          : !repo && hasChildren && !ag.delegatedDegraded ? ` (${ag.delegatedChildren.length})` : "";
+          : visibleChildren > 0 ? ` (${visibleChildren})` : "";
         const delegKey = ag.sessionId ?? ag.agentKey;
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
-        const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
+        const title = titleOf(entry);
+        const id = identifiers.get(ag.sessionId ?? entry.nodeKey)!;
+        // The fallback lane is already drawn under its identifier: naming it twice adds nothing.
+        const fallbackNamed = fallbackLabel(ag);
+        // An identifier can appear alone or at the end of a disambiguated title.
+        const literalId = /(?:^| · )([a-z0-9]{6})$/u.exec(title)?.[1];
+        const duplicateTitle = (labelCounts.get(title) ?? 0) > 1 ||
+          (literalId !== undefined && literalId !== id && reserved.has(literalId));
         const formatted = formatStatusRow({
           panelStartCol,
           width,
@@ -4314,6 +4489,9 @@ export class RightPanelController {
           reserveFold: repo !== undefined || !compactStop,
           cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
           title,
+          titleIdentifier: !fallbackNamed &&
+            (duplicateTitle || ag.pin || ag.session?.mission || ag.session?.unmanagedProcess) ? id : undefined,
+          duplicateTitle,
           minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
           tags: ag.tags,
@@ -4352,7 +4530,7 @@ export class RightPanelController {
                   expanded: !expanded,
                 },
                 foldCols: {
-                  startCol: panelStartCol + indent.length,
+                  startCol: panelStartCol + formatted.foldEndRelCol - 1,
                   endCol: panelStartCol + formatted.foldEndRelCol - (repo ? 1 : 0),
                 },
               }
@@ -4390,6 +4568,25 @@ export class RightPanelController {
           : narrow
             ? "   "
             : "    ");
+        if (ch.fold === true) {
+          const label = this.#openChildFolds.has(entry.parentSessionId) ? ch.label.replace("▸", "▾") : ch.label;
+          rows.push({
+            text: this.#styleSgr(truncate(`${indent}${label}`, width), rowSgr),
+            hit: { type: "activate-delegated-child", parentSessionId: entry.parentSessionId, childId: ch.id },
+            isSelected,
+          });
+          return;
+        }
+        if (isWebjobOrigin(ch.origin)) {
+          /* Non-interactive row: budget is width minus indent, gap and sign reserve; no hit. */
+          const formatted = formatStatusRow({
+            panelStartCol, width, indent,
+            title: formatSubcontractedRow(ch, Math.max(0, width - indent.length - 4)),
+            tags: [], sign: this.#stateSign(this.#childState(ch)), rowSgr, glyphStyle: this.#glyphStyle,
+          });
+          rows.push({ text: formatted.text, isSelected });
+          return;
+        }
         const childTags = ch.state === "unavailable" ? ["indisponible"]
           : ch.activationSuspended ? ["suspendu"] : [];
         const formatted = formatStatusRow({
@@ -5684,6 +5881,8 @@ export class RightPanelController {
       };
     }
     if (cur.kind === "subagent") {
+      if (cur.child.fold === true) return this.#toggleChildFold(cur.parentSessionId);
+      if (isWebjobOrigin(cur.child.origin)) return { dirty: false, actions: [] }; /* no PTY to attach */
       return {
         dirty: false,
         actions: [
@@ -6084,6 +6283,8 @@ export class RightPanelController {
           );
           if (entry) {
             this.#selectTreeNode(entry.nodeKey);
+            if (entry.kind === "subagent" && entry.child.fold === true) return this.#toggleChildFold(hit.parentSessionId);
+            if (entry.kind === "subagent" && isWebjobOrigin(entry.child.origin)) return { dirty: false, actions: [] };
             this.#ensureSelectedRowVisible();
             return { dirty: true, selectionChanged: true, actions: [hit] };
           }

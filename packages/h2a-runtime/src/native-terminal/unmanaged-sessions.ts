@@ -14,6 +14,7 @@ import { basename } from "node:path";
 import { readBootTimeMs } from "../proc-identity.js";
 import {
   defaultListProcProcesses,
+  extractResumedConvIdFromArgv,
   isClaudeProcessArgv,
   type ProcProcessInfo,
 } from "./active-writers.js";
@@ -89,6 +90,8 @@ export type UnmanagedLiveSession = Readonly<{
   startTimeTicks?: number | undefined;
   model?: string;
   startedAt?: number;
+  /** Conversation UUID parsed from `--resume` / `-r` / `--session-id` when present. */
+  resumeSessionId?: string;
 }>;
 
 export type UnmanagedScanResult = Readonly<{
@@ -137,8 +140,11 @@ export function scanUnmanagedLiveSessions(args: {
     if (probe.readUid(pid) !== uid) continue;
     const cwd = probe.readCwd(pid);
     const proc = byPid.get(pid)!;
+    if (proc.state === "Z" || proc.state === "X" || proc.state === "x") continue;
     const { startTimeTicks } = proc;
     const model = modelFromArgv(proc.argv, tool);
+    const rawResume = extractResumedConvIdFromArgv(proc.argv);
+    const resumeSessionId = rawResume && /^[0-9a-f-]{36}$/i.test(rawResume) ? rawResume : undefined;
     // Linux reports /proc start times in units of 1/100 second.
     const startedAt = bootTimeMs !== undefined && startTimeTicks !== undefined
       ? bootTimeMs + startTimeTicks * 10
@@ -149,6 +155,7 @@ export function scanUnmanagedLiveSessions(args: {
       ...(startTimeTicks !== undefined ? { startTimeTicks } : {}),
       ...(model ? { model } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     });
   }
   sessions.sort((a, b) => a.pid - b.pid);

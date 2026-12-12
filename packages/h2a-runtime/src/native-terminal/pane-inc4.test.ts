@@ -30,7 +30,7 @@ import {
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
 } from "./right-panel-snapshot.js";
-import { runStation, type StationHostClient } from "./station.js";
+import { runStation, type StationEvent, type StationHostClient } from "./station.js";
 import { checkSubagentRevocationFresh } from "./subagent-projection.js";
 import { OWNER_PORTFOLIOS_JSON } from "../l5-acceptance-fixtures.js";
 
@@ -1041,6 +1041,33 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
 
     let renderedLive = "";
     let renderedTracking = "";
+    // #793/R6: readiness observer registered before any activation is
+    // requested (the station cannot run before `runStation` below).
+    type InputReady = Extract<StationEvent, { type: "input-ready" }>;
+    const inputReadyEvents: InputReady[] = [];
+    const inputReadyWaiters: Array<{ afterEpoch: number; resolve: (event: InputReady) => void }> = [];
+    const nextInputReady = (afterEpoch: number): Promise<InputReady> =>
+      new Promise((resolve, reject) => {
+        const found = inputReadyEvents.find((event) => event.epoch > afterEpoch);
+        if (found) {
+          resolve(found);
+          return;
+        }
+        const timer = setTimeout(() => reject(new Error(`no input-ready event after epoch ${afterEpoch}`)), 5_000);
+        inputReadyWaiters.push({
+          afterEpoch,
+          resolve: (event) => {
+            clearTimeout(timer);
+            resolve(event);
+          },
+        });
+      });
+    let resolveSuivi: (() => void) | undefined;
+    let suiviResolved = false;
+    let suiviArmed = false;
+    const suiviRendered = new Promise<void>((resolve) => {
+      resolveSuivi = resolve;
+    });
     const captureFrame = (): Promise<string> =>
       new Promise<string>((r) => {
         outer.write("", () => {
@@ -1061,6 +1088,10 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         chunks.push(str);
         outer.write(str);
         const plain = stripAnsi(str);
+        if (suiviArmed && !suiviResolved && plain.includes("[Suivi]")) {
+          suiviResolved = true;
+          resolveSuivi?.();
+        }
         if (firstPaintMs === undefined && plain.includes("Transverse") && plain.includes("Inactifs")) {
           firstPaintMs = performance.now() - t0;
           expect(trackCallsBeforePaint).toBe(0);
@@ -1072,15 +1103,21 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
               const k8sIdx = renderedLive.split("\n").findIndex((l) => l.includes("K8s"));
               expect(k8sIdx).toBeGreaterThanOrEqual(0);
               const k8sRow = k8sIdx + 1;
+              const epochBeforeClick = inputReadyEvents.at(-1)?.epoch ?? 0;
               stdin.emit("data", Buffer.from(`\x1b[<0;12;${k8sRow}M\x1b[<0;12;${k8sRow}m`));
               clickableMs = performance.now() - t0;
-              await new Promise((r) => setTimeout(r, 20));
+              // #793/R6: await readiness for this activation epoch (never a
+              // sleep, never a retry), then verify the expected selected
+              // view — the stopped-by-owner card for the clicked row.
+              const ready = await nextInputReady(epochBeforeClick);
+              expect(ready.epoch).toBeGreaterThan(epochBeforeClick);
+              expect(cards.some((c) => c.includes("K8s") && c.includes("arrêt manuel"))).toBe(true);
+              suiviArmed = true;
               stdin.emit("data", Buffer.from("\r"));
               stdin.emit("data", Buffer.from("/t"));
-              await new Promise((r) => setTimeout(r, 20));
+              await suiviRendered;
               renderedTracking = await captureFrame();
               stdin.emit("data", Buffer.from("/d"));
-              await new Promise((r) => setTimeout(r, 20));
               detachSentMs = performance.now() - t0;
               stdin.emit("data", Buffer.from([0x1c]));
             })();
@@ -1140,6 +1177,12 @@ describe("Incrément 4 (§3 r4) — Presentation contract", () => {
         onCrashLog: () => {},
         onEvent: (ev) => {
           if (ev.type === "card") cards.push(ev.text);
+          if (ev.type === "input-ready") {
+            inputReadyEvents.push(ev);
+            for (const waiter of inputReadyWaiters.splice(0)) {
+              if (ev.epoch > waiter.afterEpoch) waiter.resolve(ev);
+            }
+          }
         },
       },
     );

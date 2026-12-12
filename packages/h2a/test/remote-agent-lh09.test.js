@@ -29,6 +29,7 @@ import {
   nativeCatalogueSid,
   openTerminalInputLog,
   setSessionExcluded,
+  setShareOptIn,
   TrunkClient
 } from "../dist/runtime/remote-agent/index.js";
 import {
@@ -448,6 +449,13 @@ function setupStack(iso, host, clock, opts = {}) {
         ...(opts.isKilled ? { isKilled: opts.isKilled } : {}),
         env: iso.env,
         withShareAllowed: projector.withShareAllowed,
+        // This suite is about the LH-09 input log, the lease and the replay,
+        // not about the native authority: `term.ctl`, `term.in`,
+        // `term.in.sync`, `term.resize` and `term.stop` all ask the runner
+        // gate, so the fixture authorizes explicitly and leaves its own
+        // subject as the only thing that can refuse. The deny-by-default
+        // itself is pinned by remote-agent-r4e-runner-authority.test.js.
+        runnerAuthority: () => ({ allowed: true }),
         onAudit: (ev) => inputAudits.push(ev)
       });
   const bridge = createTerminalBridge({
@@ -478,13 +486,28 @@ function setupStack(iso, host, clock, opts = {}) {
   const startRes = client.start();
   assert.equal(startRes.ok, true);
   const conn = peer.allConnections()[0];
-  return { key, contract, peer, projector, scope, input, inputAudits, bridge, client, conn, enrolmentRef };
+  return { iso, key, contract, peer, projector, scope, input, inputAudits, bridge, client, conn, enrolmentRef };
 }
 
-async function openAndAttachSession(stack, clock, nativeId, ch = 2) {
+async function openAndAttachSession(stack, clock, nativeId, ch = 2, generation = "gen-1", incarnation = "inc-1") {
   stack.peer.sendWatchStart(stack.conn);
   await clock.advance(10);
   const sid = nativeCatalogueSid(nativeId);
+  // The share gate is an OPT-IN now, not an exclusion list: `withShareAllowed`
+  // reads the recorded opt-in entry and refuses a session that has none, so
+  // `term.opened` would never be sent and every case below would fail on a
+  // closed channel rather than on its own subject. The session this suite
+  // attaches to is therefore shared, explicitly, with the incarnation the HOST
+  // currently reports -- a case that replaces the incarnation must be re-opted
+  // in, or the entry is stale and the new channel is refused.
+  const opted = setShareOptIn({
+    sid,
+    hostGeneration: generation,
+    incarnation,
+    configDir: stack.iso.configDir,
+    env: stack.iso.env
+  });
+  assert.equal(opted.ok, true, `the fixture must record the opt-in: ${JSON.stringify(opted)}`);
   stack.peer.sendTermOpen(stack.conn, { ch, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(stack.conn, ch, {
     receivedThroughSeq: 0,
@@ -1884,6 +1907,19 @@ test("LH-09a #21: Canal pas encore ouvert — channel-not-ready before term.open
     stack.peer.sendWatchStart(stack.conn);
     await clock.advance(10);
     const sid = nativeCatalogueSid("h2a-nr");
+    // Same precondition as `openAndAttachSession`: the channel cannot be opened
+    // on a session that was never opted in, and this case is about the WINDOW
+    // before `term.opened`, not about the share decision.
+    assert.equal(
+      setShareOptIn({
+        sid,
+        hostGeneration: "gen-1",
+        incarnation: "inc-1",
+        configDir: iso.configDir,
+        env: iso.env
+      }).ok,
+      true
+    );
 
     stack.peer.sendTermOpen(stack.conn, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
     stack.peer.sendCredit(stack.conn, 2, {
@@ -2195,7 +2231,11 @@ test("LH-09a #25: onLinkTerminated fires on all 6 causes after onClose, and flag
         connectNativeClient: host.connectObserverClient,
         input: createTerminalInput({
           root: iso.root, scope: `${MESH}|${TENANT}|enr-lt|${key.nodeId}`, clock,
-          connectControlPort: host.connectControlPort, env: () => envRef, withShareAllowed: projector.withShareAllowed
+          connectControlPort: host.connectControlPort, env: () => envRef, withShareAllowed: projector.withShareAllowed,
+          // Same contract as the suite fixture above: this case is about
+          // `onLinkTerminated`, so the gate authorizes and cannot be the
+          // reason a channel closes.
+          runnerAuthority: () => ({ allowed: true })
         })
       });
       const consumer = {
@@ -2226,7 +2266,14 @@ test("LH-09a #25: onLinkTerminated fires on all 6 causes after onClose, and flag
         const conn = peer.allConnections()[0];
         peer.sendWatchStart(conn);
         await clk.advance(10);
-        peer.sendTermOpen(conn, { ch: 2, sid: nativeCatalogueSid("h2a-lt"), mode: "observe", afterSeq: null, receivedSegBytes: 0 });
+        // The channel has to exist for `onClose` to be observed at all, and a
+        // channel only opens on an opted-in session (see `openAndAttachSession`).
+        const ltSid = nativeCatalogueSid("h2a-lt");
+        assert.equal(
+          setShareOptIn({ sid: ltSid, hostGeneration: "gen-1", incarnation: "inc-1", configDir: iso.configDir, env: iso.env }).ok,
+          true
+        );
+        peer.sendTermOpen(conn, { ch: 2, sid: ltSid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
         await clk.advance(20);
         peer.sendRevoked(conn, "owner-revoke");
         await clk.advance(10);
@@ -3341,7 +3388,7 @@ test("LH-09b fix NB-2: logsByIncarnation purged on incarnation change without ac
     // New incarnation attaches while no lease is held on inc-1 -> stale inc-1 entry removed from memory
     host.setSession("h2a-nb2", { generation: "gen-1", incarnation: "inc-2" });
     await clock.advance(2_100);
-    await openAndAttachSession(stack, clock, "h2a-nb2", 3);
+    await openAndAttachSession(stack, clock, "h2a-nb2", 3, "gen-1", "inc-2");
     assert.equal(stack.input.getLog(sid, "gen-1", "inc-1"), undefined, "stale incarnation log must be evicted from memory");
 
     await acquireLease(stack, clock, sid, 3, "gen-1", "inc-2");

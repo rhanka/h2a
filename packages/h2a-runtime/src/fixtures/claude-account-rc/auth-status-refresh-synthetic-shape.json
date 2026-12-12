@@ -1,0 +1,11 @@
+{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "apiProvider": "firstParty",
+  "email": "alice@example.test",
+  "orgId": "org-fixture-0001",
+  "orgName": "Fixture Org",
+  "subscriptionType": "fixture-plan",
+  "expiresAt": 2000003600000,
+  "loginExpiresAt": 2000003600000
+}

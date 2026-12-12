@@ -1,5 +1,5 @@
 {
-  "description": "Prevents manual H2A MCP bypass and AI attribution trailers in commits/PRs.",
+  "description": "Prevents manual H2A MCP bypass, AI attribution trailers in commits/PRs, and artifact publishes of pages that are not a Focus build.",
   "hooks": {
     "PreToolUse": [
       {
@@ -13,6 +13,16 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/deny-attribution-trailer.mjs\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^(mcp__claude-artifacts__publish_files|mcp__claude-artifacts__publish_version|mcp__claude-artifacts__edit_version)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/deny-non-focus-publish.mjs\"",
             "timeout": 5
           }
         ]

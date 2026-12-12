@@ -6,8 +6,14 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 
 import { isRemoteControlKilledByEnv } from "./flag.js";
+import {
+  askRunnerAuthority,
+  denyAllRunnerAuthority,
+  type RunnerAuthorityCheck
+} from "./runner-authority.js";
 import type { ShareAllowedResult } from "./exclusions.js";
 import { readRemoteControlKillFlag } from "./service.js";
+import type { LeaseDeadlineClock } from "./lease-deadline.js";
 import type { NativeObserverSessionState } from "./terminal-bridge.js";
 import {
   inputLogFilePath,
@@ -36,6 +42,10 @@ export const REMOTE_CONTROL_IDLE_TIMEOUT_MS = 900_000 as const;
 export const REMOTE_CONTROL_GRACE_TIMEOUT_MS = 30_000 as const;
 export const REMOTE_CONTROL_WATCH_INTERVAL_MS = 250 as const;
 export const TERMINAL_CONTROL_PORT_TIMEOUT_MS = 5_000 as const;
+/** BRIEF §7.3: a forwarded acquire below this remaining time is refused. */
+export const MIN_LEASE_MS = 5_000 as const;
+/** BRIEF §7.4: the continuity tick that detects a suspend or a clock step. */
+export const CLOCK_CONTINUITY_TICK_MS = 1_000 as const;
 export const TERMINAL_SIZE_MIN = 1 as const;
 export const TERMINAL_SIZE_MAX = 65_535 as const;
 
@@ -48,6 +58,20 @@ export type TerminalChannelCloseReason =
   | "link";
 
 const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * REVUE PR #691 P1-2: the revision a gate call must present.
+ *
+ * A frame that names its own revision is a peer that has learned one; the
+ * channel's copy is the revision it was OPENED under. Both matter: the frame
+ * catches a peer replaying an old buffer, the channel catches the common case
+ * where the peer sends nothing and only the opt-in moved. When the frame names
+ * none, the channel's revision is authoritative -- never `undefined`, or a
+ * superseded channel would slip through the comparison for lack of an input.
+ */
+function frameRevision(fromFrame?: string, fromChannel?: string): string | undefined {
+  return fromFrame ?? fromChannel;
+}
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 export interface TerminalControlLease {
@@ -105,8 +129,26 @@ export interface TerminalInputOptions {
   readonly connectControlPort?: TerminalControlPortFactory | null;
   readonly isKilled?: () => boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly withShareAllowed: (sid: string, enqueue: () => void) => ShareAllowedResult;
+  readonly withShareAllowed: (
+    sid: string,
+    enqueue: () => void,
+    frame?: { readonly shareRevision?: string }
+  ) => ShareAllowedResult;
+  /**
+   * BRIEF r4 §8: the native host's own authorization, asked at the EFFECT
+   * boundary -- in the same synchronous turn as the PTY dispatch, not at the
+   * remote-agent queue insertion. Absent means "no runner authority check
+   * wired", which DENIES: the interface fails closed until lane B supplies the
+   * real check.
+   */
+  readonly runnerAuthority?: RunnerAuthorityCheck;
   readonly onAudit?: (event: TerminalInputAuditEvent) => void;
+  /**
+   * RA-3b (BRIEF §7.2–§7.4): the per-lease deadline. When present, an
+   * `acquire` must carry `leaseExpiresAtMs` and every PTY mutation is
+   * refused once the conservative server-time estimate reaches it.
+   */
+  readonly deadlineClock?: LeaseDeadlineClock;
 }
 
 export interface TerminalInputChannelAttachment {
@@ -117,6 +159,8 @@ export interface TerminalInputChannelAttachment {
   readonly generation: string;
   readonly incarnation: string;
   readonly ctx: TrunkChannelContext;
+  /** P1-2: the revision named by the `term.open` that created this channel. */
+  readonly shareRevision?: string;
 }
 
 export interface TerminalInputModule {
@@ -129,6 +173,8 @@ export interface TerminalInputModule {
     readonly at: number;
   }): void;
   releaseAll(cause?: string): void;
+  /** RA-3b §7.4: release every lease if the clocks jumped. */
+  checkClockContinuity(): void;
   getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined;
   dispose(): void;
 }
@@ -142,6 +188,12 @@ interface AttachedChannelState {
   readonly incarnation: string;
   readonly ctx: TrunkChannelContext;
   readonly replyFilter: TerminalReplyFilter;
+  /**
+   * REVUE PR #691 P1-2: the share revision this channel was opened under. Kept
+   * with the channel so every effect asks the gate with it and an `off`/`on`
+   * mints a revision that no longer matches.
+   */
+  readonly shareRevision?: string;
   closed: boolean;
 }
 
@@ -152,6 +204,8 @@ interface ActiveLeaseState {
   readonly sid: string;
   readonly generation: string;
   readonly incarnation: string;
+  /** P1-2: the revision the channel opened under, carried into every lease check. */
+  readonly shareRevision?: string;
   boundCh: number | null;
   ctx: TrunkChannelContext | null;
   queue: Promise<void>;
@@ -162,6 +216,10 @@ interface ActiveLeaseState {
   idleTimer: unknown;
   graceTimer: unknown;
   watchTimer: unknown;
+  /** RA-3b: the deadline forwarded by the broker, in server milliseconds. */
+  leaseExpiresAtMs: number | null;
+  /** RA-3b: the local timer that releases the lease at that deadline. */
+  deadlineTimer: unknown;
 }
 
 /**
@@ -264,6 +322,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     options.isKilled ??
     (() => isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(root).kill);
   const withShareAllowed = options.withShareAllowed;
+  // No wired check refuses: an unqualified runner authority never authorizes.
+  const runnerAuthority = options.runnerAuthority ?? denyAllRunnerAuthority;
   const onAudit = options.onAudit;
 
   const channels = new Map<number, AttachedChannelState>();
@@ -329,6 +389,18 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     });
   }
 
+  /**
+   * RA-3b: drop the continuity tick from the event-loop refcount when the
+   * injected clock returns a real Node timer. A test clock that returns an
+   * opaque handle simply has nothing to unref.
+   */
+  function unrefTimer(handle: unknown): void {
+    if (handle !== null && typeof handle === "object" && "unref" in handle) {
+      const candidate = handle as { unref?: () => void };
+      if (typeof candidate.unref === "function") candidate.unref();
+    }
+  }
+
   function sendErr(chState: AttachedChannelState, code: string, retryable = false): void {
     if (chState.closed || disposed) return;
     chState.ctx.sendControl({
@@ -338,9 +410,135 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     });
   }
 
-  function checkLocalControlGuard(sid: string): string | null {
+  /**
+   * RA-3b: is this lease past its deadline? The clock answers `expired` on
+   * uncertainty too, so this is the fail-closed half of the guard.
+   */
+  function leaseExpired(lease: ActiveLeaseState): boolean {
+    if (lease.leaseExpiresAtMs === null) return false;
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return false;
+    return deadlineClock.expired(lease.leaseExpiresAtMs);
+  }
+
+  /**
+   * BRIEF §7.5/§7.10: the authority bounds — the broker generation's deadline
+   * and the absolute hard expiry — are checked with the qualified clock, in
+   * the same synchronous turn as the effect. The earliest bound wins, and a
+   * clock the workstation cannot vouch for counts as expired.
+   */
+  function authorityExpired(): boolean {
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return false;
+    return deadlineClock.earliestExpired() !== null;
+  }
+
+  /**
+   * `lease-deadline-missing` when the broker forwarded no deadline (the
+   * workstation must never invent one) and `lease-too-short` when less than
+   * `MIN_LEASE_MS` would remain. The deadline is in SERVER time, so the
+   * remaining budget is measured with the conservative mapping.
+   */
+  function validateLeaseDeadline(leaseExpiresAtMs: number | undefined): string | null {
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return null;
+    if (leaseExpiresAtMs === undefined || !Number.isFinite(leaseExpiresAtMs)) {
+      return "lease-deadline-missing";
+    }
+    if (!deadlineClock.certain()) return "lease-deadline-missing";
+    if (deadlineClock.estServerNow() + MIN_LEASE_MS > leaseExpiresAtMs) return "lease-too-short";
+    return null;
+  }
+
+  /**
+   * Release the lease locally and stop the epoch. This never waits for the
+   * broker: the deadline is enforced on the workstation (BRIEF §7.3).
+   */
+  function closeLeaseAtDeadline(lease: ActiveLeaseState, reason: "lease-expired" | "clock-jump"): void {
+    if (lease.closing || lease.incarnationEnded) return;
+    if (lease.deadlineTimer !== null) {
+      clock.clearTimeout(lease.deadlineTimer);
+      lease.deadlineTimer = null;
+    }
+    try {
+      void lease.port.release(lease.lease).catch(() => {});
+    } catch {
+      // The host releases the lease when the port closes anyway.
+    }
+    closeEpoch(lease, reason);
+    audit(reason === "clock-jump" ? "control-clock-jump" : "control-deadline", lease.boundCh ?? 0, lease.sid, {
+      reason
+    });
+  }
+
+  function armDeadlineTimer(lease: ActiveLeaseState): void {
+    if (lease.deadlineTimer !== null) {
+      clock.clearTimeout(lease.deadlineTimer);
+      lease.deadlineTimer = null;
+    }
+    if (lease.leaseExpiresAtMs === null) return;
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined) return;
+    const remaining = lease.leaseExpiresAtMs - deadlineClock.estServerNow();
+    if (!(remaining > 0)) {
+      closeLeaseAtDeadline(lease, "lease-expired");
+      return;
+    }
+    lease.deadlineTimer = clock.setTimeout(() => {
+      lease.deadlineTimer = null;
+      if (lease.closing || lease.incarnationEnded || disposed) return;
+      closeLeaseAtDeadline(lease, "lease-expired");
+    }, remaining);
+  }
+
+  /**
+   * BRIEF §7.4: a divergence above the threshold is a suspend or a clock
+   * step. Every remote lease is released at once and the caller re-handshakes,
+   * because no deadline computed across the discontinuity is trustworthy.
+   */
+  function checkClockContinuity(): void {
+    const deadlineClock = options.deadlineClock;
+    if (deadlineClock === undefined || disposed) return;
+    const continuity = deadlineClock.observeContinuity();
+    if (continuity.ok) return;
+    deadlineClock.invalidate(continuity.reason ?? "clock-uncertain");
+    for (const lease of [...leasesBySid.values()]) {
+      if (lease.closing || lease.incarnationEnded) continue;
+      closeLeaseAtDeadline(lease, "clock-jump");
+    }
+    audit("control-clock-continuity", 0, "", { reason: continuity.reason });
+  }
+
+  // RA-3b (BRIEF §7.4): the 1 s tick that detects a suspend or clock step.
+  // Only a module that was given a deadline clock runs it, and `unref` keeps a
+  // short-lived process from being held open by it.
+  let continuityTimer: unknown = null;
+  scheduleContinuityTick();
+
+  function scheduleContinuityTick(): void {
+    if (disposed || options.deadlineClock === undefined) return;
+    continuityTimer = clock.setTimeout(() => {
+      continuityTimer = null;
+      if (disposed) return;
+      checkClockContinuity();
+      scheduleContinuityTick();
+    }, CLOCK_CONTINUITY_TICK_MS);
+    unrefTimer(continuityTimer);
+  }
+
+  function clearContinuityTick(): void {
+    if (continuityTimer === null) return;
+    clock.clearTimeout(continuityTimer);
+    continuityTimer = null;
+  }
+
+  function checkLocalControlGuard(sid: string, shareRevision?: string): string | null {
     if (isKilled()) return "killed";
-    const shareRes = withShareAllowed(sid, () => {});
+    const shareRes = withShareAllowed(
+      sid,
+      () => {},
+      shareRevision !== undefined ? { shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       return shareRes.reason === "excluded" ? "excluded" : shareRes.reason;
     }
@@ -359,6 +557,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     if (lease.watchTimer !== null) {
       clock.clearTimeout(lease.watchTimer);
       lease.watchTimer = null;
+    }
+    if (lease.deadlineTimer !== null) {
+      clock.clearTimeout(lease.deadlineTimer);
+      lease.deadlineTimer = null;
     }
   }
 
@@ -444,7 +646,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       releaseAll("killed");
       return;
     }
-    const shareRes = withShareAllowed(lease.sid, () => {});
+    const shareRes = withShareAllowed(
+      lease.sid,
+      () => {},
+      lease.shareRevision !== undefined ? { shareRevision: lease.shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       try {
         void lease.port.release(lease.lease).catch(() => {});
@@ -581,9 +787,45 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendErr(chState, "killed", false);
       return;
     }
-    const shareRes = withShareAllowed(chState.sid, () => {});
+    const shareRes = withShareAllowed(
+      chState.sid,
+      () => {},
+      chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       sendErr(chState, shareRes.reason === "excluded" ? "excluded" : shareRes.reason, false);
+      return;
+    }
+
+    // REVUE PR #691 P1-1: `acquire` is on the §8 list, and it is the operation
+    // that TAKES the shell. Refusing it only at `term.in` lets a controller hold
+    // a lease it can never use: the peers are blocked out of the session and the
+    // broker believes it is driven. The refusal therefore comes before
+    // `connectControlPort`, so the native host is never contacted for a lease
+    // nobody is allowed to hold.
+    const acquireAuth = askRunnerAuthority(runnerAuthority, {
+      sid: chState.sid,
+      generation: chState.generation,
+      incarnation: chState.incarnation,
+      operation: "acquire",
+      ...(rec.leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs: rec.leaseExpiresAtMs } : {}),
+      ...(frameRevision(rec.shareRevision, chState.shareRevision) !== undefined
+        ? { shareRevision: frameRevision(rec.shareRevision, chState.shareRevision) }
+        : {})
+    });
+    if (!acquireAuth.allowed) {
+      sendErr(chState, acquireAuth.reason, false);
+      audit("control-refused", chState.ch, chState.sid, { reason: acquireAuth.reason });
+      return;
+    }
+
+    // RA-3b (BRIEF §7.3): the deadline is required and must leave room for
+    // at least one input round-trip. Both refusals happen before the native
+    // host is contacted, so a refused acquire takes no lease at all.
+    const deadlineRefusal = validateLeaseDeadline(rec.leaseExpiresAtMs);
+    if (deadlineRefusal !== null) {
+      sendErr(chState, deadlineRefusal, false);
+      audit("control-refused", chState.ch, chState.sid, { reason: deadlineRefusal });
       return;
     }
 
@@ -635,7 +877,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         port.close();
         return;
       }
-      const postConnectGuard = checkLocalControlGuard(chState.sid);
+      const postConnectGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
       if (postConnectGuard !== null) {
         port.close();
         sendErr(chState, postConnectGuard, false);
@@ -667,7 +909,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           port.close();
           return;
         }
-        const postAcquireGuard = checkLocalControlGuard(chState.sid);
+        const postAcquireGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
         if (postAcquireGuard !== null) {
           try {
             await port.release(res.lease);
@@ -687,6 +929,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           sid: chState.sid,
           generation: chState.generation,
           incarnation: chState.incarnation,
+          ...(chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}),
           boundCh: chState.ch,
           ctx: chState.ctx,
           queue: Promise.resolve(),
@@ -696,11 +939,14 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           watchInFlight: false,
           idleTimer: null,
           graceTimer: null,
-          watchTimer: null
+          watchTimer: null,
+          leaseExpiresAtMs: rec.leaseExpiresAtMs ?? null,
+          deadlineTimer: null
         };
         leasesBySid.set(chState.sid, leaseState);
         resetIdleTimer(leaseState);
         scheduleWatch(leaseState);
+        armDeadlineTimer(leaseState);
         chState.ctx.sendControl({
           t: "term.ctl.state",
           sid: chState.sid,
@@ -855,7 +1101,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendTermInAck(chState, rec.inSeq, "refused", "killed");
       return;
     }
-    const shareRes = withShareAllowed(chState.sid, () => {});
+    const shareRes = withShareAllowed(
+      chState.sid,
+      () => {},
+      chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}
+    );
     if (!shareRes.allowed) {
       const reason = shareRes.reason === "excluded" ? "excluded" : shareRes.reason;
       log.recordRefusal(rec.epoch, rec.inSeq, reason);
@@ -863,7 +1113,60 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
-    // 7. Reserve uncertain on disk (fsynced), call host write, settle and ack.
+    // 7. BRIEF §7.5/§7.10: the authority bounds are checked first, then the
+    //    per-lease deadline. Both in the same synchronous turn as the write,
+    //    AFTER the queue hop that may have outlived either.
+    if (authorityExpired()) {
+      log.recordRefusal(rec.epoch, rec.inSeq, "clock-uncertain");
+      sendTermInAck(chState, rec.inSeq, "refused", "clock-uncertain");
+      audit("terminal-input", chState.ch, chState.sid, { result: "refused", reason: "authority-expired" });
+      return;
+    }
+
+    // 8. RA-3b (BRIEF §7.3): the deadline is checked here, in the same
+    //    synchronous turn as the write, AFTER the queue hop that may have
+    //    outlived it. Zero bytes on the PTY once the lease has expired.
+    if (leaseExpired(lease)) {
+      log.recordRefusal(rec.epoch, rec.inSeq, "lease-expired");
+      sendTermInAck(chState, rec.inSeq, "refused", "lease-expired");
+      audit("terminal-input", chState.ch, chState.sid, {
+        result: "refused",
+        reason: "lease-expired"
+      });
+      closeLeaseAtDeadline(lease, "lease-expired");
+      return;
+    }
+
+    // 9. REVUE PR #691 P0-1: the native authority is asked HERE, in the same
+    //    synchronous turn as the write and after every queue hop that may have
+    //    outlived it. This is the most frequent effect of all -- bytes into a
+    //    shell -- and it used to be the one that never asked: a revoked share,
+    //    an expired runner authority, a latched runner or a superseded revision
+    //    all left a still-valid local lease able to type. `withShareAllowed`
+    //    above reads the agent's own allowlist, not the gate's four layers, and
+    //    `authorityExpired` answers "no" when no deadline is wired, so neither
+    //    could stand in for this call.
+    const inputAuth = askRunnerAuthority(runnerAuthority, {
+      sid: chState.sid,
+      generation: chState.generation,
+      incarnation: chState.incarnation,
+      operation: "term.in",
+      epoch: String(lease.lease.epoch),
+      ...(frameRevision(rec.shareRevision, chState.shareRevision) !== undefined
+        ? { shareRevision: frameRevision(rec.shareRevision, chState.shareRevision) }
+        : {})
+    });
+    if (!inputAuth.allowed) {
+      log.recordRefusal(rec.epoch, rec.inSeq, inputAuth.reason);
+      sendTermInAck(chState, rec.inSeq, "refused", inputAuth.reason);
+      audit("terminal-input", chState.ch, chState.sid, {
+        result: "refused",
+        reason: inputAuth.reason
+      });
+      return;
+    }
+
+    // 10. Reserve uncertain on disk (fsynced), call host write, settle and ack.
     log.reserve(rec.epoch, rec.inSeq);
     lease.writeInFlight = true;
     try {
@@ -970,6 +1273,29 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         liveLease.boundCh = chState.ch;
         liveLease.ctx = chState.ctx;
       }
+      // REVUE PR #691 P2-2: a sync does not write to the PTY, but it decides
+      // what the peer REPLAYS, and a replay is a batch of `term.in`. Authorizing
+      // a replay after the share was revoked would launder the very refusal
+      // `term.in` now enforces, one frame later. So the gate is asked here too,
+      // before the log answers, and a refusal leaves the prefix unacknowledged.
+      const syncAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.in",
+        epoch: String(rec.epoch),
+        ...(frameRevision(rec.shareRevision, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(rec.shareRevision, chState.shareRevision) }
+          : {})
+      });
+      if (!syncAuth.allowed) {
+        audit("terminal-input", chState.ch, chState.sid, {
+          result: "refused",
+          reason: syncAuth.reason
+        });
+        sendErr(chState, syncAuth.reason, false);
+        return;
+      }
       const replay = log.replayAfter(rec.epoch, rec.lastAckedInSeq);
       for (const entry of replay.entries) {
         sendTermInAck(chState, entry.inSeq, entry.result, entry.reason);
@@ -1048,7 +1374,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   }
 
   function handleTermResize(chState: AttachedChannelState, rec: TermResize): void {
-    const entryGuard = checkLocalControlGuard(chState.sid);
+    const entryGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
     if (entryGuard !== null) {
       sendErr(chState, entryGuard, false);
       return;
@@ -1083,9 +1409,22 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       if (chState.closed || disposed) {
         return;
       }
-      const queuedGuard = checkLocalControlGuard(chState.sid);
+      const queuedGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
       if (queuedGuard !== null) {
         sendErr(chState, queuedGuard, false);
+        return;
+      }
+      // BRIEF §7.5: the authority bounds bound a resize like every other
+      // effect, in this same turn rather than at the queue hop.
+      if (authorityExpired()) {
+        sendErr(chState, "clock-uncertain", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "authority-expired" });
+        return;
+      }
+      // RA-3b: a resize is a PTY mutation like any other.
+      if (leaseExpired(existing)) {
+        sendErr(chState, "lease-expired", false);
+        closeLeaseAtDeadline(existing, "lease-expired");
         return;
       }
       if (
@@ -1095,6 +1434,23 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         existing.boundCh !== chState.ch
       ) {
         sendErr(chState, "not-controller", false);
+        return;
+      }
+      // BRIEF r4 §8: the native authority is asked in this same turn, right
+      // before the resize, not at the queue hop that may have outlived it.
+      const resizeAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.resize",
+        epoch: String(existing.lease.epoch),
+        ...(frameRevision(undefined, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(undefined, chState.shareRevision) }
+          : {})
+      });
+      if (!resizeAuth.allowed) {
+        sendErr(chState, resizeAuth.reason, false);
+        audit("control-refused", chState.ch, chState.sid, { reason: resizeAuth.reason });
         return;
       }
       try {
@@ -1119,7 +1475,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendErr(chState, "control-unavailable", false);
       return;
     }
-    const entryGuard = checkLocalControlGuard(chState.sid);
+    const entryGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
     if (entryGuard !== null) {
       sendErr(chState, entryGuard, false);
       return;
@@ -1132,6 +1488,38 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       existing.generation === chState.generation &&
       existing.incarnation === chState.incarnation
     ) {
+      // BRIEF r4 §8: stopping a CLI is an effect like any other -- it asks the
+      // native authority in the same turn, immediately before the dispatch.
+      // A valid controller lease is one of the things it requires, and the 1 s
+      // tick is a cleaner, not the guarantee: "Timers accelerate cleanup when
+      // scheduled. The synchronous native check guarantees safety when a timer
+      // was delayed by suspend or scheduling."
+      if (authorityExpired()) {
+        sendErr(chState, "clock-uncertain", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "authority-expired" });
+        return;
+      }
+      if (leaseExpired(existing)) {
+        sendErr(chState, "lease-expired", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "lease-expired" });
+        closeLeaseAtDeadline(existing, "lease-expired");
+        return;
+      }
+      const stopAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.stop",
+        epoch: String(existing.lease.epoch),
+        ...(frameRevision(undefined, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(undefined, chState.shareRevision) }
+          : {})
+      });
+      if (!stopAuth.allowed) {
+        sendErr(chState, stopAuth.reason, false);
+        audit("control-refused", chState.ch, chState.sid, { reason: stopAuth.reason });
+        return;
+      }
       try {
         await existing.port.stopIfIncarnation(chState.nativeId, chState.generation, chState.incarnation);
         audit("terminal-stop", chState.ch, chState.sid, { result: "stopped" });
@@ -1148,9 +1536,28 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     try {
       port = await connectControlPort(chState.socketPath);
       if (chState.closed || disposed) return;
-      const postConnectGuard = checkLocalControlGuard(chState.sid);
+      const postConnectGuard = checkLocalControlGuard(chState.sid, chState.shareRevision);
       if (postConnectGuard !== null) {
         sendErr(chState, postConnectGuard, false);
+        return;
+      }
+      if (authorityExpired()) {
+        sendErr(chState, "clock-uncertain", false);
+        audit("control-refused", chState.ch, chState.sid, { reason: "authority-expired" });
+        return;
+      }
+      const lateStopAuth = askRunnerAuthority(runnerAuthority, {
+        sid: chState.sid,
+        generation: chState.generation,
+        incarnation: chState.incarnation,
+        operation: "term.stop",
+        ...(frameRevision(undefined, chState.shareRevision) !== undefined
+          ? { shareRevision: frameRevision(undefined, chState.shareRevision) }
+          : {})
+      });
+      if (!lateStopAuth.allowed) {
+        sendErr(chState, lateStopAuth.reason, false);
+        audit("control-refused", chState.ch, chState.sid, { reason: lateStopAuth.reason });
         return;
       }
       await port.stopIfIncarnation(chState.nativeId, chState.generation, chState.incarnation);
@@ -1217,6 +1624,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         socketPath: attachment.socketPath,
         generation: attachment.generation,
         incarnation: attachment.incarnation,
+        ...(attachment.shareRevision !== undefined
+          ? { shareRevision: attachment.shareRevision }
+          : {}),
         ctx: attachment.ctx,
         replyFilter: createTerminalReplyFilter(clock),
         closed: false
@@ -1318,9 +1728,15 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return logsByIncarnation.get(incKey(sid, generation, incarnation));
     },
 
+    /** RA-3b: run the continuity check now (the tick does it every second). */
+    checkClockContinuity(): void {
+      checkClockContinuity();
+    },
+
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      clearContinuityTick();
       releaseAll("dispose");
       for (const chState of channels.values()) {
         chState.closed = true;

@@ -199,8 +199,17 @@ function transact(root: string, key: IdentityBindingKey, deps: ReclaimOrMintDeps
   }
   if (!memo.value) throw new BindingCommitIntegrityError('mint candidate unavailable');
   commitBinding(identityDir(root), {...key,instance:memo.value.instance,agentUuid:memo.value.agentUuid,at:new Date(deps.now()).toISOString()},
-    lease.token!, prepared.proof, lease.stillHeld, lease.beginMutation, lease.endMutation);
+    lease.token!, prepared.proof, lease.stillHeld, lease.beginMutation, lease.endMutation, lease.markDurableCommit);
   return memo.value;
+}
+
+/** Retry schedule between preparation attempts (same first step as the fence). */
+const RETRY_BACKOFF = { baseMs: 50, capMs: 500 } as const;
+
+/** Blocking sleep between preparation attempts (sync path). */
+function sleepSync(ms: number): void {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 export function reclaimOrMint(root: string, key: IdentityBindingKey, deps: ReclaimOrMintDeps,
@@ -209,6 +218,7 @@ export function reclaimOrMint(root: string, key: IdentityBindingKey, deps: Recla
   const end = performance.now() + (options.deadlineMs ?? options.timeoutMs ?? 5000);
   const memo: {value?: ReclaimOrMintResult} = {};
   options={...options,bindingKeyHash:bindingKeyHash(key.host,key.providerSessionId),signal:options.signal ?? new AbortController().signal};
+  let round = 0;
   for (;;) {
     try {
       const prepared = prepareTransaction(root, key, deps, options, memo);
@@ -218,6 +228,11 @@ export function reclaimOrMint(root: string, key: IdentityBindingKey, deps: Recla
       // The short registry wait is one preparation attempt within the original deadline.
       const contention = e instanceof LockTimeoutError && e.lockPath === join(root, "registry", ".lock");
       if ((!(e instanceof BindingFenceStaleError) && !contention) || performance.now() >= end) throw e;
+      // Back off between preparation attempts (jittered, capped, reset by a
+      // change of failure): an immediate retry on `registry/.lock` contention
+      // re-parsed the registry as fast as the CPU could, on every worker.
+      sleepSync(reclaimRetryGapMs(round, end - performance.now()));
+      round += 1;
     }
   }
 }
@@ -228,15 +243,34 @@ export async function reclaimOrMintAsync(root: string, key: IdentityBindingKey, 
   const end = performance.now() + (options.deadlineMs ?? options.timeoutMs ?? 5000);
   const memo: {value?: ReclaimOrMintResult} = {};
   options={...options,bindingKeyHash:bindingKeyHash(key.host,key.providerSessionId),signal:options.signal ?? new AbortController().signal};
+  let round = 0;
   for (;;) {
     try {
       const prepared = prepareTransaction(root,key,deps,options,memo);
       return await withIdentityFence(bindingsLock(root), lease => transact(root,key,deps,memo,prepared,lease),
       {...options, timeoutMs:Math.max(0,end-performance.now())}); }
     catch(e) {
+      if (options.signal?.aborted) throw e;
       const contention = e instanceof LockTimeoutError && e.lockPath === join(root, "registry", ".lock");
       if ((!(e instanceof BindingFenceStaleError) && !contention) || performance.now() >= end) throw e;
-      await new Promise(r=>setTimeout(r,0));
+      // `setTimeout(0)` made every worker re-parse the ~17 MB registry as fast as
+      // the event loop allowed. Sleep on the holder instead, bounded and jittered.
+      await new Promise<void>(resolve => setTimeout(resolve, reclaimRetryGapMs(round, end - performance.now())));
+      round += 1;
     }
   }
+}
+
+/**
+ * Gap before the next PREPARATION attempt after a `registry/.lock` contention or
+ * a stale binding fence. Exponential in `round`, jittered over the upper half of
+ * the step so concurrent workers de-synchronize, capped, and bounded by the
+ * remaining deadline (a caller never waits past its own end).
+ */
+function reclaimRetryGapMs(round: number, remainingMs: number): number {
+  const { baseMs, capMs } = RETRY_BACKOFF;
+  const step = Math.min(capMs, baseMs * 2 ** Math.min(Math.max(round, 0), 16));
+  const half = Math.floor(step / 2);
+  const gap = Math.max(baseMs, Math.min(step, step - Math.floor(Math.random() * half)));
+  return Math.max(0, Math.min(gap, remainingMs));
 }

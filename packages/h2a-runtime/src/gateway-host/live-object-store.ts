@@ -16,8 +16,8 @@ import {
   validateLiveScope, validateRetentionReceipt, validateRetentionRequest,
   type LiveScope, type OidAlgorithm, type RetentionReceiptDto,
   type RetentionReceiptQuery, type RetentionRequestDto,
-} from "../vendor/engram-live/contracts.js";
-import type { RetentionPort } from "../vendor/engram-live/retention.js";
+} from "@sentropic/engram-live/contracts";
+import type { RetentionPort } from "@sentropic/engram-live";
 
 export interface LiveObjectStoreOptions {
   /** Existing host-managed directory, outside every observed worktree/git-dir. */

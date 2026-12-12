@@ -83,6 +83,28 @@ export interface TrunkReadyRecord extends TrunkEnvelope {
   readonly bindNonce: string;
   readonly syncGeneration: number;
   readonly stateSync: "full";
+  /**
+   * Generation authority this link is served under (BRIEF §4). Every
+   * generation is a canonical decimal string, and `authorityExpiresAtMs` is an
+   * absolute server-time deadline in epoch milliseconds: the workstation must
+   * refuse a `ready` that omits them rather than assume a permissive default.
+   */
+  readonly brokerGeneration?: string;
+  readonly bootId?: string;
+  readonly stateGeneration?: string;
+  readonly trunkId?: string;
+  readonly authorityExpiresAtMs?: number;
+  /** v1 hard deadline of the session, epoch milliseconds. */
+  readonly hardExpiresAt?: number;
+}
+
+export interface AuthorityRenewRecord extends TrunkEnvelope {
+  readonly t: "authority.renew";
+  readonly brokerGeneration: string;
+  readonly bootId: string;
+  readonly stateGeneration: string;
+  readonly trunkId: string;
+  readonly authorityExpiresAtMs: number;
 }
 
 export interface StateBeginRecord extends TrunkEnvelope {
@@ -172,6 +194,7 @@ export type TrunkLinkRecord =
   | TrunkHelloRecord
   | TrunkAuthRecord
   | TrunkReadyRecord
+  | AuthorityRenewRecord
   | (TrunkEnvelope & { readonly t: "ping"; readonly at: number })
   | (TrunkEnvelope & { readonly t: "pong"; readonly at: number })
   | (TrunkEnvelope & { readonly t: "revoked"; readonly reason?: string })
@@ -203,6 +226,15 @@ export interface CatalogueSessionRow {
   readonly operable: boolean;
   readonly excluded?: boolean;
   readonly operabilityReason?: CatalogueOperabilityReason;
+  /** Native terminal host generation; absent when the host never reported one. */
+  readonly generation?: string;
+  /** Per-PTY incarnation; an opt-in matches on the exact `(sid, generation, incarnation)`. */
+  readonly incarnation?: string;
+  /**
+   * The share revision this row was published under (BRIEF r4 §5, §5.6). A new
+   * revision invalidates every old channel and controller lease for the session.
+   */
+  readonly shareRevision?: string;
 }
 
 export type CatalogueWireRow = Readonly<Record<string, unknown>>;
@@ -266,7 +298,17 @@ export type TrunkCatalogueRecord =
 
 export type TerminalMode = "observe" | "control";
 export type TerminalStatus = "running" | "stopping" | "exited" | string;
-export type ControlState = "granted" | "refused-recent-human" | "refused-held" | "taken-back" | "idle-released" | "lost-link" | "released";
+export type ControlState =
+  | "granted"
+  | "refused-recent-human"
+  | "refused-held"
+  | "taken-back"
+  | "idle-released"
+  | "lost-link"
+  | "released"
+  // RA-3b (BRIEF §7.3, §7.4): the workstation released the lease itself.
+  | "lease-expired"
+  | "clock-jump";
 
 export interface TermOpen {
   readonly v: typeof TRUNK_PROTOCOL_VERSION;
@@ -279,6 +321,15 @@ export interface TermOpen {
   readonly receivedSegBytes: number;
   readonly cols?: number;
   readonly rows?: number;
+  /**
+   * BRIEF r4 §5.6: the share revision the peer opened this channel under. The
+   * channel REMEMBERS it, and every later effect on that channel is judged
+   * against it, so a revision minted by an `off`/`on` invalidates a channel
+   * whose `(sid, generation, incarnation)` never changed. Absent when the peer
+   * has learned no revision yet; the channel's own copy is then absent too and
+   * the boundary falls back to the triple alone.
+   */
+  readonly shareRevision?: string;
 }
 
 export interface TermOpened {
@@ -335,6 +386,14 @@ export interface TermIn {
   readonly ackThrough: number;
   readonly origin: "user" | "terminal-reply";
   readonly dataB64: string;
+  /**
+   * BRIEF r4 §5.6: the share revision this frame was issued under. A new
+   * revision invalidates every channel, lease and frame bound to the previous
+   * one, so the boundary compares it before any PTY write. Absent on a frame
+   * from a peer that has not learned a revision yet; the gate then falls back
+   * to the channel's own revision.
+   */
+  readonly shareRevision?: string;
 }
 
 export interface TermInAck {
@@ -357,6 +416,8 @@ export interface TermInSync {
   readonly incarnation: string;
   readonly epoch: number;
   readonly lastAckedInSeq: number;
+  /** P1-2: the revision the peer expects this sync to be judged under. */
+  readonly shareRevision?: string;
 }
 
 export interface TermInSynced {
@@ -380,6 +441,15 @@ export interface TermCtl {
   readonly incarnation: string;
   readonly action: "acquire" | "release";
   readonly epoch?: number;
+  /**
+   * RA-3b (BRIEF §7.3): the per-lease deadline, in SERVER milliseconds.
+   * Required on `acquire`; the workstation refuses an acquire without it
+   * (`lease-deadline-missing`) and one with less than `MIN_LEASE_MS` left
+   * (`lease-too-short`).
+   */
+  readonly leaseExpiresAtMs?: number;
+  /** P1-2: the share revision this `acquire` is judged under. */
+  readonly shareRevision?: string;
 }
 
 export interface TermCtlState {
@@ -431,6 +501,19 @@ export interface TermClose {
   readonly ch: number;
   readonly s: number;
   readonly sid: string;
+}
+
+/**
+ * Server-side closure announcement for a session whose opt-in was revoked
+ * (BRIEF §6): sent after `cat.delta { removes: [sid] }`, `reason: 'opt-out'`.
+ */
+export interface TermClosedRecord {
+  readonly v: typeof TRUNK_PROTOCOL_VERSION;
+  readonly t: "term.closed";
+  readonly ch: number;
+  readonly s: number;
+  readonly sid: string;
+  readonly reason: string;
 }
 
 // Credit is accounted per allocated channel; the record's own `ch` names it.
@@ -499,6 +582,18 @@ function isSafePosInt(v: unknown): v is number {
 
 function isFiniteNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
+}
+
+const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]*)$/;
+
+/** Wire generations are canonical decimal strings, never JSON numbers. */
+function isGenerationField(v: unknown): v is string {
+  return typeof v === "string" && CANONICAL_DECIMAL.test(v);
+}
+
+/** Absolute deadlines are epoch milliseconds; `0` is never a deadline. */
+function isDeadlineMs(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 }
 
 function isStringArray(v: unknown): v is readonly string[] {
@@ -578,13 +673,31 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isNonEmptyString(rec["signature"])
       );
     case "ready":
+      // BRIEF §4: the generation authority is part of the record's shape. A
+      // `ready` that omits it is not a usable record, so it is rejected at
+      // framing rather than half-read and defaulted later.
       return (
         ch === 0 &&
         isSafePosInt(rec["linkGeneration"]) &&
         isIsoUtc24(rec["serverTime"]) &&
         isBase64Url22(rec["bindNonce"]) &&
         isSafePosInt(rec["syncGeneration"]) &&
-        rec["stateSync"] === "full"
+        rec["stateSync"] === "full" &&
+        isGenerationField(rec["brokerGeneration"]) &&
+        isGenerationField(rec["bootId"]) &&
+        isGenerationField(rec["stateGeneration"]) &&
+        isGenerationField(rec["trunkId"]) &&
+        isDeadlineMs(rec["authorityExpiresAtMs"]) &&
+        isDeadlineMs(rec["hardExpiresAt"])
+      );
+    case "authority.renew":
+      return (
+        ch === 0 &&
+        isGenerationField(rec["brokerGeneration"]) &&
+        isGenerationField(rec["bootId"]) &&
+        isGenerationField(rec["stateGeneration"]) &&
+        isGenerationField(rec["trunkId"]) &&
+        isDeadlineMs(rec["authorityExpiresAtMs"])
       );
     case "state.begin":
       return (
@@ -719,7 +832,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         (rec["afterSeq"] === null || isSafeNonNegInt(rec["afterSeq"])) &&
         isSafeNonNegInt(rec["receivedSegBytes"]) &&
         (rec["cols"] === undefined || isSafePosInt(rec["cols"])) &&
-        (rec["rows"] === undefined || isSafePosInt(rec["rows"]))
+        (rec["rows"] === undefined || isSafePosInt(rec["rows"])) &&
+        (rec["shareRevision"] === undefined || isNonEmptyString(rec["shareRevision"]))
       );
     case "term.opened":
       return (
@@ -769,7 +883,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isNonEmptyString(rec["generation"]) &&
         isNonEmptyString(rec["incarnation"]) &&
         isSafePosInt(rec["epoch"]) &&
-        isSafeNonNegInt(rec["lastAckedInSeq"])
+        isSafeNonNegInt(rec["lastAckedInSeq"]) &&
+        (rec["shareRevision"] === undefined || isNonEmptyString(rec["shareRevision"]))
       );
     case "term.in.synced":
       return (
@@ -788,7 +903,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         (rec["action"] === "acquire" || rec["action"] === "release") &&
         (rec["action"] === "release"
           ? isSafePosInt(rec["epoch"])
-          : rec["epoch"] === undefined || isSafePosInt(rec["epoch"]))
+          : rec["epoch"] === undefined || isSafePosInt(rec["epoch"])) &&
+        (rec["shareRevision"] === undefined || isNonEmptyString(rec["shareRevision"]))
       );
     case "term.ctl.state":
       return (

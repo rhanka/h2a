@@ -1,0 +1,6 @@
+Remote Control
+Session: demo-session
+Status: Connected
+
+❯ Try a prompt
+· ? for shortcuts

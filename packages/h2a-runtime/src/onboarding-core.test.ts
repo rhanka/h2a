@@ -859,3 +859,63 @@ describe("Vibe update modal", () => {
     expect(detectHostModal(modal, "codex")?.code).not.toBe("cli-update-modal-blocking");
   });
 });
+
+describe("Claude account-mismatch prompt on resume (I0b, ACCT1)", () => {
+  // Fictive fixture only (never a live capture): after an account change,
+  // Claude's resume screen is this menu, cursor on Exit, no composer.
+  const ACCOUNT_SCREEN = [
+    "Resuming this session…",
+    "",
+    "This session belongs to another account",
+    "",
+    "❯ Exit",
+    "  Change login",
+    "  Copy to ops@example.invalid and continue",
+    "",
+    "↑/↓ to navigate · esc to cancel",
+  ].join("\n");
+
+  // Same sentence scrolled past in a transcript an agent is merely
+  // discussing: a live composer sits under it, so it must not flag.
+  const ACCOUNT_SCROLLBACK_WITH_COMPOSER = [
+    "● Prior summary of account flows",
+    "  The resume prompt reads: This session belongs to another account",
+    "  Choices listed were Change login / Copy to another account.",
+    "",
+    "❯",
+    "claude · ~/work/demo",
+  ].join("\n");
+
+  it("names the account-mismatch menu with a hint that says h2a sends no key", () => {
+    for (const profile of ["claude", undefined] as const) {
+      const modal = detectHostModal(ACCOUNT_SCREEN, profile);
+      expect(modal?.code).toBe("cli-account-mismatch");
+      expect(modal?.hint).toContain("Exit");
+      expect(modal?.hint).toContain("will not send a key");
+      expect(modal?.hint).not.toContain("ops@example.invalid");
+    }
+    expect(paneIsReady(ACCOUNT_SCREEN, "claude")).toBe(false);
+  });
+
+  it("does not flag the same phrase scrolled past above a live composer", () => {
+    expect(detectHostModal(ACCOUNT_SCROLLBACK_WITH_COMPOSER, "claude")).toBeUndefined();
+  });
+
+  it("needs the exact sentence plus one menu leg, and only for claude", () => {
+    expect(detectHostModal("This session belongs to another account\nsome other log line", "claude")).toBeUndefined();
+    expect(detectHostModal(ACCOUNT_SCREEN, "codex")).toBeUndefined();
+  });
+
+  it("blocks automated input on the menu (the never-a-key guard)", () => {
+    expect(guardPaneBeforeAutomatedInput(ACCOUNT_SCREEN, "claude", "cli-input")).toMatchObject({
+      ok: false,
+      outcome: "blocked",
+      reason: "cli-account-mismatch",
+    });
+    expect(guardPaneBeforeAutomatedInput(ACCOUNT_SCREEN, "claude", "shell-relaunch")).toMatchObject({
+      ok: false,
+      outcome: "blocked",
+      reason: "cli-account-mismatch",
+    });
+  });
+});

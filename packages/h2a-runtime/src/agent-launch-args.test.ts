@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AGENT_LAUNCH_PROMPT_MAX_BYTES,
@@ -8,6 +11,7 @@ import {
   buildAgentLaunchStdin,
   isAgentLaunchEffort,
   isAgentLaunchProfile,
+  resolveCodexGitCommonDir,
 } from "./agent-launch-args.js";
 
 describe("buildAgentLaunchArgs", () => {
@@ -506,5 +510,116 @@ describe("AGY Claude 5.5 models (opus/sonnet via agy)", () => {
         effort: "high",
       }),
     ).toEqual(["--model", "claude-fable-5-2", "--effort", "high"]);
+  });
+});
+
+describe("codex git common dir (#816)", () => {
+  const common = "/srv/main-repo/.git";
+
+  it("adds only the git common dir as a writable root for codex", () => {
+    expect(
+      buildAgentLaunchArgs({ profile: "codex", prompt: "go", gitCommonDir: common }),
+    ).toEqual(["-c", `sandbox_workspace_write.writable_roots=${JSON.stringify([common])}`]);
+    expect(
+      buildAgentLaunchArgs({ profile: "codex", prompt: "go", headless: true, model: "m1", gitCommonDir: common }),
+    ).toEqual(["-m", "m1", "-c", `sandbox_workspace_write.writable_roots=${JSON.stringify([common])}`, "exec", "-"]);
+  });
+
+  it("leaves other profiles untouched", () => {
+    expect(buildAgentLaunchArgs({ profile: "claude", prompt: "go", gitCommonDir: common })).toEqual([]);
+  });
+});
+
+describe("resolveCodexGitCommonDir", () => {
+  let root: string;
+  let repo: string;
+  let lane: string;
+  let home: string;
+  let common: string;
+  let foreign: string;
+
+  function git(cwd: string, args: string[], input?: string): string {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    return execFileSync("git", args, { cwd, encoding: "utf8", env, input }).trimEnd();
+  }
+
+  function addWorktree(repository: string, worktree: string): void {
+    const tree = git(repository, ["mktree"], "");
+    const signature = "Fixture <fixture@example.invalid> 1700000000 +0000";
+    const commit = git(repository, ["hash-object", "-t", "commit", "-w", "--stdin"],
+      `tree ${tree}\nauthor ${signature}\ncommitter ${signature}\n\nFixture\n`);
+    git(repository, ["update-ref", "HEAD", commit]);
+    git(repository, ["worktree", "add", "--quiet", "--detach", worktree, "HEAD"]);
+  }
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "codex-git-dir-")));
+    repo = join(root, "repo");
+    lane = join(root, "lane");
+    home = join(root, "home");
+    common = join(repo, ".git");
+    foreign = join(root, "foreign");
+    mkdirSync(home);
+    git(root, ["init", "--quiet", repo]);
+    git(root, ["init", "--quiet", foreign]);
+    addWorktree(repo, lane);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("allows the exact common dir of a registered worktree and its primary checkout", () => {
+    const alias = join(root, "lane-link");
+    symlinkSync(lane, alias, "dir");
+    expect(resolveCodexGitCommonDir(alias, home)).toBe(common);
+    expect(resolveCodexGitCommonDir(repo, home)).toBe(common);
+  });
+
+  it("ignores inherited Git relocation, discovery and config variables", () => {
+    vi.stubEnv("GIT_DIR", join(foreign, ".git"));
+    vi.stubEnv("GIT_COMMON_DIR", join(foreign, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", foreign);
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", root);
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "core.worktree");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", foreign);
+    expect(resolveCodexGitCommonDir(lane, home)).toBe(common);
+  });
+
+  it("refuses a foreign common dir, including through a symlink", () => {
+    const commondir = join(common, "worktrees", "lane", "commondir");
+    const alias = join(root, "common-link");
+    symlinkSync(common, alias, "dir");
+    writeFileSync(commondir, `${alias}\n`);
+    expect(resolveCodexGitCommonDir(lane, home)).toBe(common);
+
+    const foreignCommon = join(foreign, ".git");
+    writeFileSync(commondir, `${foreignCommon}\n`);
+    expect(resolveCodexGitCommonDir(lane, home)).toBeUndefined();
+
+    const foreignAlias = join(root, "foreign-link");
+    symlinkSync(foreignCommon, foreignAlias, "dir");
+    writeFileSync(commondir, `${foreignAlias}\n`);
+    expect(resolveCodexGitCommonDir(lane, home)).toBeUndefined();
+  });
+
+  it("refuses a lane redirected to a worktree registration belonging to a foreign checkout", () => {
+    addWorktree(foreign, join(root, "other-lane"));
+    const foreignRegistration = join(foreign, ".git", "worktrees", "other-lane");
+    writeFileSync(join(lane, ".git"), `gitdir: ${foreignRegistration}\n`);
+    expect(resolveCodexGitCommonDir(lane, home)).toBeUndefined();
+  });
+
+  it("refuses the canonical home, its ancestors and unresolved paths", () => {
+    const homeAlias = join(root, "home-link");
+    symlinkSync(common, homeAlias, "dir");
+    expect(resolveCodexGitCommonDir(lane, homeAlias)).toBeUndefined();
+    expect(resolveCodexGitCommonDir(lane, join(homeAlias, "objects"))).toBeUndefined();
+    expect(resolveCodexGitCommonDir(lane, join(root, "missing"))).toBeUndefined();
+    expect(resolveCodexGitCommonDir(home, home)).toBeUndefined();
+    writeFileSync(join(common, "worktrees", "lane", "commondir"), "/\n");
+    expect(resolveCodexGitCommonDir(lane, home)).toBeUndefined();
   });
 });
