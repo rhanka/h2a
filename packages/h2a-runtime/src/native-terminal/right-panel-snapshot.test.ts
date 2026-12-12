@@ -6,6 +6,19 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const renameProbe = vi.hoisted(() => ({
+  renames: [] as Array<{ from: string; to: string; at: number }>,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const renameSync = ((...args: Parameters<typeof actual.renameSync>) => {
+    renameProbe.renames.push({ from: String(args[0]), to: String(args[1]), at: Date.now() });
+    actual.renameSync(...args);
+  }) as typeof actual.renameSync;
+  return { ...actual, renameSync };
+});
+
 import type { RemoteCliConfig } from "../config.js";
 import type { RegistryEntry } from "../registry.js";
 import type { NativeInventory } from "./fleet.js";
@@ -258,18 +271,19 @@ describe("station snapshot cache writes", () => {
     vi.useFakeTimers();
     try {
       const { filePath, options, cache } = fixture();
-      let writes = 0;
-      let previousInode: number | undefined;
+      renameProbe.renames.length = 0;
+      const startMs = Date.now();
       for (let i = 1; i <= 10; i++) {
         cache.set(partition, Date.now(), snapshot(`Portfolio ${i}`));
         await vi.advanceTimersByTimeAsync(1_000);
-        const inode = statSync(filePath, { throwIfNoEntry: false })?.ino;
-        if (i < intervalMs / 1_000) expect(inode).toBeUndefined();
-        if (inode !== previousInode) writes++;
-        previousInode = inode;
       }
-      expect(writes).toBeGreaterThan(0);
-      expect(writes).toBeLessThanOrEqual(Math.ceil(10_000 / intervalMs) + 1);
+      const writeTimes = renameProbe.renames
+        .filter(({ to, at }) => to === filePath && at >= startMs && at <= startMs + 10_000)
+        .map(({ at }) => at);
+      expect(writeTimes).toHaveLength(2);
+      for (let i = 1; i < writeTimes.length; i++) {
+        expect(writeTimes[i]! - writeTimes[i - 1]!).toBeGreaterThanOrEqual(intervalMs);
+      }
       await vi.advanceTimersByTimeAsync(intervalMs);
       expect(new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.title)
         .toBe("Portfolio 10");
