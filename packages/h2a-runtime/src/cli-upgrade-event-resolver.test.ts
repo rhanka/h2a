@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { CLI_UPGRADE_POLICY_BASE, parseCliUpgradePolicy, type CliUpgradePolicyDocument } from "./cli-upgrade-policy.js";
+import {
+  CLI_UPGRADE_POLICY_BASE,
+  parseCliUpgradePolicy,
+  type CliUpgradeEventType,
+  type CliUpgradePolicyDocument,
+} from "./cli-upgrade-policy.js";
 import {
   resolveCliUpgradeAct,
   scopeCandidates,
+  type CliUpgradeAnswerRules,
   type CliUpgradeCapabilityFacts,
 } from "./cli-upgrade-event-resolver.js";
 
@@ -132,5 +138,48 @@ describe("cli upgrade event resolver", () => {
 
     expect(act.verdict).toBe("ask-first");
     expect(act.types).toEqual([]);
+  });
+
+  it("exempts only restart.fleet from the capability its type requires", () => {
+    // `*` is a scope, not a demonstrated fact: a fleet act on an install type still needs the fact.
+    const act = resolveCliUpgradeAct(
+      rules({ "install.available": { "*": owner("auto") } }),
+      { cli: "*", eventTypes: ["install.available"] },
+      demonstrated,
+    );
+
+    expect(act.types[0]).toMatchObject({ answer: "auto", verdict: "ask", notice: "auto-not-available" });
+    expect(act.verdict).toBe("ask");
+  });
+
+  it("rejects an event type outside the closed list, unanswered and asked first", () => {
+    // The referential is closed: a type nobody named is not resolvable, let alone answered.
+    const stranger = "restart.everything" as CliUpgradeEventType;
+    const policy = { answers: { [stranger]: { claude: owner("auto") } } } as unknown as CliUpgradeAnswerRules;
+
+    const act = resolveCliUpgradeAct(policy, { cli: "claude", eventTypes: [stranger] }, demonstrated);
+
+    expect(act.types[0]).toMatchObject({ eventType: stranger, answer: "unanswered", verdict: "ask-first" });
+    expect(act.types[0]?.scope).toBeUndefined();
+    expect(act.verdict).toBe("ask-first");
+    expect(act.first).toBe(true);
+  });
+
+  it("reads own keys only: an inherited type, CLI or capability kind decides nothing", () => {
+    // A prototype is neither a rule nor a fact, at any level of the two dictionaries.
+    const inheritedType = {
+      answers: Object.create({ "restart.single": { claude: owner("auto") } }),
+    } as CliUpgradeAnswerRules;
+    const inheritedCli: CliUpgradeCapabilityFacts = { restart: Object.create({ claude: true }) };
+    const inheritedKind = Object.create({ restart: { claude: true } }) as CliUpgradeCapabilityFacts;
+    const recorded = rules({ "restart.single": { claude: owner("auto") } });
+
+    const byType = resolveCliUpgradeAct(inheritedType, { cli: "claude", eventTypes: ["restart.single"] }, demonstrated);
+    const byCli = resolveCliUpgradeAct(recorded, { cli: "claude", eventTypes: ["restart.single"] }, inheritedCli);
+    const byKind = resolveCliUpgradeAct(recorded, { cli: "claude", eventTypes: ["restart.single"] }, inheritedKind);
+
+    expect([byType.verdict, byCli.verdict, byKind.verdict]).toEqual(["ask-first", "ask", "ask"]);
+    expect(byType.types[0]?.answer).toBe("unanswered");
+    expect([byCli.types[0]?.notice, byKind.types[0]?.notice]).toEqual(["auto-not-available", "auto-not-available"]);
   });
 });
