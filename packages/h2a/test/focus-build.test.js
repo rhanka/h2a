@@ -449,7 +449,7 @@ test('FA-H1: writeFocusArtifactFile replaces publishFocusArtifact and build embe
   const { baseDigest, canonicalJson } = await import('@sentropic/focus/editing')
   const { createHash } = await import('node:crypto')
   isolated(root => {
-    const doc = fixture()
+    const doc = withEcosystemDiagram(fixture())
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     const canonical = canonicalJson(doc)
     assert.equal(canonical.endsWith('\n'), false)
@@ -1106,7 +1106,7 @@ test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', as
 })
 
 test('artifact fragment keeps the Focus build provenance inside the body it publishes', () => isolated((root) => {
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
   writeFileSync(input, JSON.stringify(doc))
   assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
