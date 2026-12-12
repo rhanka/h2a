@@ -165,6 +165,15 @@ test('A2: the reserved probe slot demands an authenticated control grant and ref
       assert.equal(fresh.status, 200);
       assert.equal(probeSlots(auth), 1);
     } finally { successor.close(); }
+
+    // Replay memory is not the challenge capacity: a capacity lowered to
+    // saturate ordinary pools must never starve the probe route by itself.
+    const burst = new ConnectionAuthentication(fixtureMarker(), Buffer.alloc(32, 0x52), { capacity: 2 });
+    for (let i = 0; i < 5; i++) {
+      const socket = {};
+      assert.doesNotThrow(() => burst.challenge(socket, `burst-${i}`, 'probe', burst.probeGrant(`burst-${i}`)));
+      burst.forget(socket);
+    }
   } finally {
     holder.close(); other.close();
     server.closeAllConnections();
