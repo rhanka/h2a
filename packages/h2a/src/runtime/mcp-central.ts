@@ -138,7 +138,8 @@ async function centralToolResult(
     ? (result as CallToolResult)
     : {
         content: [{ type: "text", text: JSON.stringify(result) }],
-        isError: Boolean(result && typeof result === "object" && "error" in result)
+        isError: Boolean(result && typeof result === "object" && "error" in result &&
+          !(name === "h2a_run" && "state" in result && result.state === "unknown"))
       };
   // Break up large tool-result serialization from boundCallToolResultAsync frame encoding.
   if (shaped.content.some((item) => item.type === "text" && typeof item.text === "string" && item.text.length > 65_536)) {
@@ -224,9 +225,10 @@ export function createCentralProtocolServer(
           // driver, and leased Chromium state is disposed on generation loss.
           return browser.view.call(name, args ?? {}, authenticated);
         }
+        const preserveResult = name === "h2a_run";
         const invoke = typeof participant.callAsync === "function"
-          ? (fn: () => Promise<CallToolResult>) => participant.callAsync(fn)
-          : (fn: () => Promise<CallToolResult>) => participant.call(fn);
+          ? (fn: () => Promise<CallToolResult>) => participant.callAsync(fn, preserveResult)
+          : (fn: () => Promise<CallToolResult>) => participant.call(fn, preserveResult);
         return await invoke(async () => {
           markActivity();
           // `connection` is the per-connection identity the UI render state is

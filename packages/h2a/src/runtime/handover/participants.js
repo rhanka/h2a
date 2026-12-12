@@ -265,7 +265,7 @@ export class AttachmentParticipant {
     const session = this.mcp?.sessions.list()[0];
     if (session) this.manager.registry.updateIdentity(this.token, session.sessionId, session.instance);
   }
-  call(fn) {
+  call(fn, preserveResult = false) {
     const parent = currentExecution();
     if (parent?.registry === this.manager.registry && parent.operation?.kind === 'call' &&
         parent.operation.attachmentId === this.token.attachmentId) {
@@ -273,7 +273,12 @@ export class AttachmentParticipant {
       return fn();
     }
     const operation = this.begin('call');
-    const finishSync = result => { this.finish(operation, { completed: true }); return result; };
+    const settle = error => this.deferCallFinish(operation, error, preserveResult);
+    const finishSync = result => {
+      try { this.finish(operation, { completed: true }); }
+      catch (error) { settle(error); }
+      return result;
+    };
     const failSync = error => {
       try {
         this.finish(operation, { error: String(error) }, true);
@@ -285,7 +290,8 @@ export class AttachmentParticipant {
       throw error;
     };
     const finishAsync = async result => {
-      await this.finishAsync(operation, { completed: true });
+      try { await this.finishAsync(operation, { completed: true }); }
+      catch (error) { settle(error); }
       return result;
     };
     const failAsync = async error => {
@@ -303,7 +309,7 @@ export class AttachmentParticipant {
       return result?.then ? result.then(finishAsync, failAsync) : finishSync(result);
     } catch (error) { return failSync(error); }
   }
-  async callAsync(fn) {
+  async callAsync(fn, preserveResult = false) {
     const parent = currentExecution();
     if (parent?.registry === this.manager.registry && parent.operation?.kind === 'call' &&
         parent.operation.attachmentId === this.token.attachmentId) {
@@ -313,7 +319,8 @@ export class AttachmentParticipant {
     const operation = await this.beginAsync('call');
     try {
       const result = await withExecution(this.authority(operation), fn);
-      await this.finishAsync(operation, { completed: true });
+      try { await this.finishAsync(operation, { completed: true }); }
+      catch (error) { this.deferCallFinish(operation, error, preserveResult); }
       return result;
     } catch (error) {
       try {
@@ -324,6 +331,14 @@ export class AttachmentParticipant {
         }
       }
       throw error;
+    }
+  }
+  deferCallFinish(operation, error, preserveResult) {
+    if (!preserveResult) throw error;
+    // A launch can outlive this call's ledger entry. Keep the tool result and
+    // let the existing pending-finish queue settle transient contention.
+    if (error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable') {
+      this.manager.enqueuePendingFinish(operation, { completed: true });
     }
   }
   executeLaunch(request, execute) {

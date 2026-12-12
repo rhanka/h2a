@@ -875,9 +875,10 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return state === "identity_ready" || state === "identity_failed" ? callTool(name, args, context) : guardIdentity(name, args) ?? identityPendingError();
       });
     }
+    const preserveResult = name === "h2a_run";
     const invoke = typeof options.participant.callAsync === "function"
-      ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn)
-      : (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.call(fn);
+      ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn, preserveResult)
+      : (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.call(fn, preserveResult);
     return invoke(async () => {
       if (IDENTITY_INDEPENDENT_TOOLS.has(name) || TRACK_READ_TOOL_NAMES.has(name) ||
           (name === "h2a_inbox" && args?.action === "read")) options.identity?.retry();
