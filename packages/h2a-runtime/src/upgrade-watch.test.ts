@@ -13,6 +13,7 @@ import {
   relationToChannel,
   type CliName,
 } from "./upgrade-watch.js";
+import { readRunningIdentity, type RunningIdentityFs } from "./upgrade-watch-identity.js";
 
 // Fictitious version values only.
 describe("upgrade watch source table and comparator (W1, #838)", () => {
@@ -377,5 +378,131 @@ describe("passive installed-version readers (W2, #838)", () => {
         expect(read.detail).toBeTruthy();
       }
     });
+  });
+});
+
+// W4: the running identity of ONE registry session, from the exe link and the
+// Claude session file. Fictitious versions and paths only.
+const SESSION_START = 1_700_000_000_000;
+const CLAUDE_EXE = "/host/.local/share/claude/versions/2.1.346/claude";
+const TARGET = { cli: "claude", pid: 4242, startTime: SESSION_START, sessionsDir: "/claude-sessions" } as const;
+const SESSION_PATH = "/claude-sessions/4242.json";
+
+/** In-memory disk: `/proc/<pid>/exe` symlinks and files. Nothing is written. */
+function identityDisk(
+  links: Readonly<Record<string, string>>,
+  files: Readonly<Record<string, string>>,
+): RunningIdentityFs {
+  const key = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+  const read = (table: Readonly<Record<string, string>>, path: string) => {
+    const hit = table[key(path)];
+    if (hit === undefined) throw new Error(`ENOENT: ${path}`);
+    return hit;
+  };
+  return { readlinkSync: (path) => read(links, path), readFileSync: (path) => read(files, path) };
+}
+
+const sessionFile = (fields: Readonly<Record<string, unknown>> = {}): string =>
+  JSON.stringify({
+    pid: 4242, procStart: SESSION_START, sessionId: "sess-1", cwd: "/work",
+    version: "2.1.346", kind: "interactive", status: "idle", ...fields,
+  });
+
+describe("upgrade watch running identity, fenced (W4, #838)", () => {
+  it("contradictory sources give unknown, never the louder version", () => {
+    const read = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": CLAUDE_EXE },
+      { [SESSION_PATH]: sessionFile({ version: "2.1.339" }) },
+    ));
+    expect(read.status).toBe("unknown");
+    expect(read.version).toBeUndefined();
+    expect(read.evidence).toBeUndefined();
+    expect(read.detail).toContain("2.1.339");
+    // The fence held, so the resume target stands on its own (A1.1 vs A1.4).
+    expect(read.sessionId).toBe("sess-1");
+  });
+
+  it("a procStart mismatch gives unknown, because the pid was reused", () => {
+    const read = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": CLAUDE_EXE },
+      { [SESSION_PATH]: sessionFile({ procStart: SESSION_START + 600_000 }) },
+    ));
+    expect(read.status).toBe("unknown");
+    expect(read.version).toBeUndefined();
+    expect(read.sessionId).toBeUndefined();
+    expect(read.detail).toBeTruthy();
+  });
+
+  it("agrees with the exe path when both sources name the same version", () => {
+    const read = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": CLAUDE_EXE },
+      { [SESSION_PATH]: sessionFile() },
+    ));
+    expect(read).toMatchObject({
+      cli: "claude", pid: 4242, status: "ok", version: "2.1.346",
+      evidence: "exe-path", exePath: CLAUDE_EXE, sessionId: "sess-1", sessionKind: "interactive",
+    });
+  });
+
+  it("reads the session file as the only source when the exe path carries no version", () => {
+    const npmExe = "/host/node_modules/@anthropic-ai/claude-code/cli.js";
+    const read = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": npmExe },
+      { [SESSION_PATH]: sessionFile() },
+    ));
+    expect(read).toMatchObject({ status: "ok", version: "2.1.346", evidence: "session-file", sessionId: "sess-1" });
+  });
+
+  it("keeps a fenced conversation id but no version when the exe link is deleted", () => {
+    const read = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": `${CLAUDE_EXE} (deleted)` },
+      { [SESSION_PATH]: sessionFile() },
+    ));
+    expect(read).toMatchObject({ status: "exe-replaced", exePath: CLAUDE_EXE, sessionId: "sess-1" });
+    expect(read.version).toBeUndefined();
+  });
+
+  it("refuses a session file that describes another pid, and ignores an unusable procStart", () => {
+    const otherPid = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": CLAUDE_EXE },
+      { [SESSION_PATH]: sessionFile({ pid: 4243 }) },
+    ));
+    expect(otherPid).toMatchObject({ status: "unknown" });
+    expect(otherPid.sessionId).toBeUndefined();
+    // An unusable procStart is silence, not a disagreement: the conversation id
+    // is withheld and the exe path keeps the version.
+    const noStart = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": CLAUDE_EXE },
+      { [SESSION_PATH]: sessionFile({ procStart: "not-an-instant" }) },
+    ));
+    expect(noStart).toMatchObject({ status: "ok", version: "2.1.346", evidence: "exe-path" });
+    expect(noStart.sessionId).toBeUndefined();
+    expect(noStart.detail).toBeTruthy();
+  });
+
+  it("stays on the exe path with no conversation id when the session file is missing", () => {
+    const read = readRunningIdentity(TARGET, identityDisk({ "/proc/4242/exe": CLAUDE_EXE }, {}));
+    expect(read).toMatchObject({ status: "ok", version: "2.1.346", evidence: "exe-path" });
+    expect(read.sessionId).toBeUndefined();
+    expect(read.detail).toBeTruthy();
+  });
+
+  it("gives unknown, never a guess, for a vanished link and a versionless cli", () => {
+    const gone = readRunningIdentity(TARGET, identityDisk({}, { [SESSION_PATH]: sessionFile() }));
+    expect(gone).toMatchObject({ status: "unknown" });
+    const broken = readRunningIdentity(TARGET, identityDisk(
+      { "/proc/4242/exe": CLAUDE_EXE },
+      { [SESSION_PATH]: "{not json\n" },
+    ));
+    expect(broken).toMatchObject({ status: "ok", version: "2.1.346" });
+    expect(broken.sessionId).toBeUndefined();
+    const codex = readRunningIdentity(
+      { cli: "codex", pid: 4242, startTime: SESSION_START },
+      identityDisk({ "/proc/4242/exe": "/host/bin/codex" }, {}),
+    );
+    expect(codex).toMatchObject({ status: "unknown" });
+    expect(codex.version).toBeUndefined();
+    const unpinned = readRunningIdentity({ cli: "claude", pid: 0, startTime: SESSION_START }, identityDisk({}, {}));
+    expect(unpinned).toMatchObject({ status: "unknown" });
   });
 });
