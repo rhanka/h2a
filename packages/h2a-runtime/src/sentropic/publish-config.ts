@@ -3,10 +3,10 @@
  * federations in the runtime's user config (`~/.config/sentropic/h2a/config.json`, read-only for
  * agents), plus environment variable overrides and the `--federation <name>` CLI flag.
  *
- * The built-in `preprod` entry uses the registered public PKCE client `h2a-cli` and an
- * ephemeral loopback port (RFC 8252 §7.3). An explicit federation entry can supply its own
+ * The built-in entries use public PKCE clients and an ephemeral loopback port (RFC 8252 §7.3).
+ * `preprod` uses the registered client `h2a-cli`. An explicit federation entry can supply its own
  * client id, and `H2A_SENTROPIC_CLIENT_ID` overrides the selected entry when applicable.
- * `H2A_SENTROPIC_REDIRECT_PORT` applies to declared federations only, never to built-in preprod.
+ * `H2A_SENTROPIC_REDIRECT_PORT` applies only to federations declared by the user.
  * Every declared entry is validated with {@link assertSafeEndpoint} (https, or plain http
  * on loopback only; no credentials, query or fragment) before any network call, and
  * authorization-server discovery checks exact issuer matching, endpoints on the issuer origin,
@@ -35,11 +35,18 @@ export const SENTROPIC_ENVIRONMENTS = {
     issuer: "https://preprod.auth.sent-tech.ca",
     mcpUrl: "https://preprod.sentropic.sent-tech.ca/api/v1/mcp",
   },
+  prod: {
+    issuer: "https://auth.sent-tech.ca",
+    mcpUrl: "https://pages.sent-tech.ca/api/v1/mcp/apps/pages",
+  },
 } as const;
 
 export type SentropicEnvironmentName = keyof typeof SENTROPIC_ENVIRONMENTS;
 
 const SENTROPIC_PREPROD_SCOPES: readonly string[] = Object.freeze(["mcp:discover", "mcp:tools:invoke"]);
+
+const SENTROPIC_PROD_CLIENT_REGISTRATION_CONFIRMED = false;
+const SENTROPIC_PROD_SCOPES: readonly string[] = Object.freeze(["openid", "pages:artifacts:read", "pages:artifacts:write"]);
 
 /** Every environment variable the client reads. */
 export const SENTROPIC_ENV_VARS = {
@@ -88,7 +95,7 @@ export interface SentropicUserConfig {
   readonly federations?: readonly SentropicFederationDeclaration[] | undefined;
 }
 
-/** Validated federation catalog (built-in `preprod` + user-declared federations). */
+/** Validated federation catalog with built-in and user-declared federations. */
 export interface SentropicFederationCatalog {
   readonly defaultFederation: string;
   readonly federations: readonly SentropicFederationEntry[];
@@ -109,7 +116,7 @@ export interface SentropicPublishConfig {
   readonly declaredIssuer: string;
   /** The MCP endpoint declared on the federation entry itself (before env overrides). */
   readonly declaredMcpUrl: string;
-  /** True when the entry is the built-in `preprod` entry (not declared in user config). */
+  /** True when the entry comes from the built-in catalog. */
   readonly builtIn: boolean;
   /** Token-store namespace + anti-exfil key: the resource server origin (serverKey). */
   readonly server: string;
@@ -125,7 +132,7 @@ export interface SentropicPublishConfig {
   readonly clientId: string | undefined;
   /** Fixed loopback redirect port, or 0 for an ephemeral one (RFC 8252 §7.3). */
   readonly redirectPort: number;
-  /** Authorization scopes of the selected entry, when it carries its own (built-in preprod). */
+  /** Authorization scopes of the selected entry, when it carries its own. */
   readonly scopes?: readonly string[] | undefined;
   /** Where the token store and the bindings live (default ~/.sentropic). */
   readonly stateDir: string;
@@ -226,6 +233,20 @@ const BUILTIN_PREPROD_ENTRY: SentropicFederationEntry = Object.freeze({
   builtIn: true,
 });
 
+const BUILTIN_PROD_ENTRY: SentropicFederationEntry = Object.freeze({
+  name: "prod",
+  issuer: SENTROPIC_ENVIRONMENTS.prod.issuer,
+  mcpUrl: SENTROPIC_ENVIRONMENTS.prod.mcpUrl,
+  server: serverKey(SENTROPIC_ENVIRONMENTS.prod.mcpUrl),
+  clientId: "h2a-cli",
+  redirectPort: 0,
+  scopes: SENTROPIC_PROD_SCOPES,
+  label: undefined,
+  builtIn: true,
+});
+
+const BUILTIN_FEDERATIONS = [BUILTIN_PREPROD_ENTRY, BUILTIN_PROD_ENTRY];
+
 /** Validate one federation declaration from user config. */
 export function validateFederationEntry(raw: unknown, index = 0): SentropicFederationEntry {
   const slot = `federations[${index}]`;
@@ -288,12 +309,11 @@ export function validateFederationEntry(raw: unknown, index = 0): SentropicFeder
 /**
  * Parse and validate the declarative federation catalog from the runtime's user config object.
  * Accepts either `{ sentropic: { defaultFederation, federations } }` or top-level
- * `{ defaultFederation, federations }`. Built-in `preprod` remains present unless overridden by
- * an entry named `"preprod"`.
+ * `{ defaultFederation, federations }`. A user entry with the same name replaces a built-in entry.
  */
 export function parseSentropicUserConfig(raw: unknown): SentropicFederationCatalog {
   if (raw === undefined || raw === null) {
-    return { defaultFederation: SENTROPIC_BUILTIN_FEDERATION, federations: [BUILTIN_PREPROD_ENTRY] };
+    return { defaultFederation: SENTROPIC_BUILTIN_FEDERATION, federations: [...BUILTIN_FEDERATIONS] };
   }
   if (!isRecord(raw)) throw configError("the user configuration must be a JSON object");
 
@@ -319,9 +339,7 @@ export function parseSentropicUserConfig(raw: unknown): SentropicFederationCatal
     }
   }
 
-  const federations: SentropicFederationEntry[] = seen.has(SENTROPIC_BUILTIN_FEDERATION)
-    ? declared
-    : [BUILTIN_PREPROD_ENTRY, ...declared];
+  const federations = [...BUILTIN_FEDERATIONS.filter((entry) => !seen.has(entry.name)), ...declared];
 
   let defaultFederation = SENTROPIC_BUILTIN_FEDERATION;
   if (section.defaultFederation !== undefined) {
@@ -404,7 +422,7 @@ function buildConfigForEntry(
   }
   const clientId = envClientId ?? entry.clientId;
 
-  // The built-in preprod entry always uses an ephemeral port; declared federations keep the override.
+  // Built-in entries always use an ephemeral port; user declarations keep the override.
   const envPort = applyEnvOverrides ? parseRedirectPortEnv(nonEmpty(env[SENTROPIC_ENV_VARS.redirectPort])) : undefined;
   const redirectPort = entry.builtIn ? 0 : (envPort ?? entry.redirectPort);
 
@@ -505,9 +523,8 @@ export function resolveAllPublishConfigs(
   // Precedence: flag > env > config default > built-in.
   // When a federation is explicitly selected by `--federation <name>` (or `--preprod`), its
   // declared endpoints/clientId take precedence over env overrides directed at another federation.
-  // Built-in `preprod` still accepts env endpoint/client overrides when env does not target a
-  // different federation (`H2A_SENTROPIC_FEDERATION` / `H2A_SENTROPIC_ENV` unset or `"preprod"`
-  // and `defaultFederation` is `"preprod"`).
+  // Built-in entries still accept env endpoint/client overrides when env targets that entry,
+  // or when no env target is set and the entry is the default.
   const envTargetsSelected =
     envName !== undefined ? envName === selectedEntry.name : catalog.defaultFederation === selectedEntry.name;
   const applyEnvToActive = flagName === undefined || (selectedEntry.builtIn && envTargetsSelected);
@@ -548,8 +565,9 @@ export function assertDeclaredResourceServer(config: SentropicPublishConfig): vo
   } catch {
     // not a URL: refused below
   }
+  const isBuiltInPreprod = config.builtIn && config.federation === SENTROPIC_BUILTIN_FEDERATION;
   const isBuiltInLoopbackTest =
-    config.builtIn &&
+    isBuiltInPreprod &&
     (config.mcpUrl === config.declaredMcpUrl || isLoopbackHostname(mcpHost)) &&
     (config.issuer === config.declaredIssuer || isLoopbackHostname(issuerHost)) &&
     !(config.otherDeclaredServers?.has(config.server) ?? false) &&
@@ -558,7 +576,7 @@ export function assertDeclaredResourceServer(config: SentropicPublishConfig): vo
   throw new SentropicPublishError(
     "usage",
     `the MCP probe for federation "${config.federation}" is limited to its declared resource server (${config.declaredMcpUrl})` +
-      (config.builtIn ? " or a loopback test server" : "") +
+      (isBuiltInPreprod ? " or a loopback test server" : "") +
       `; ${SENTROPIC_ENV_VARS.mcpUrl} names another one`,
   );
 }
@@ -566,8 +584,11 @@ export function assertDeclaredResourceServer(config: SentropicPublishConfig): vo
 /** Backward-compatible alias for {@link assertDeclaredResourceServer}. */
 export const assertPreprodResourceServer = assertDeclaredResourceServer;
 
-/** The configured client id, or a config error naming the variable or federation config to set. */
+/** The configured client id, provided the OAuth client is available. */
 export function requireClientId(config: SentropicPublishConfig): string {
+  if (config.builtIn && config.federation === BUILTIN_PROD_ENTRY.name && !SENTROPIC_PROD_CLIENT_REGISTRATION_CONFIRMED) {
+    throw configError("sentropic prod login is unavailable while public OAuth client registration is pending Sentropic confirmation");
+  }
   if (config.clientId === undefined) {
     throw configError(
       `no OAuth client is configured for sentropic ${config.federation}: set ${SENTROPIC_ENV_VARS.clientId} ` +
