@@ -92,6 +92,7 @@ export type UnmanagedLiveSession = Readonly<{
   startedAt?: number;
   /** Conversation UUID parsed from `--resume` / `-r` / `--session-id` when present. */
   resumeSessionId?: string;
+  remoteControlName?: string;
 }>;
 
 export type UnmanagedScanResult = Readonly<{
@@ -140,10 +141,12 @@ export function scanUnmanagedLiveSessions(args: {
     if (probe.readUid(pid) !== uid) continue;
     const cwd = probe.readCwd(pid);
     const proc = byPid.get(pid)!;
+    if (proc.state === "Z" || proc.state === "X" || proc.state === "x") continue;
     const { startTimeTicks } = proc;
     const model = modelFromArgv(proc.argv, tool);
     const rawResume = extractResumedConvIdFromArgv(proc.argv);
     const resumeSessionId = rawResume && /^[0-9a-f-]{36}$/i.test(rawResume) ? rawResume : undefined;
+    const remoteControlName = tool === "claude" ? namedRemoteControl(proc.argv) : undefined;
     // Linux reports /proc start times in units of 1/100 second.
     const startedAt = bootTimeMs !== undefined && startTimeTicks !== undefined
       ? bootTimeMs + startTimeTicks * 10
@@ -155,10 +158,20 @@ export function scanUnmanagedLiveSessions(args: {
       ...(model ? { model } : {}),
       ...(startedAt !== undefined ? { startedAt } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),
+      ...(remoteControlName !== undefined ? { remoteControlName } : {}),
     });
   }
   sessions.sort((a, b) => a.pid - b.pid);
   return { known: true, sessions };
+}
+
+function namedRemoteControl(argv: readonly string[]): string | undefined {
+  const end = argv.indexOf("--");
+  const args = end === -1 ? argv : argv.slice(0, end);
+  const index = args.findIndex((arg) => arg === "--remote-control" || arg.startsWith("--remote-control="));
+  const flag = args[index];
+  const name = flag === "--remote-control" ? args[index + 1] : flag?.slice("--remote-control=".length);
+  return name && !name.startsWith("-") ? name : undefined;
 }
 
 function modelFromArgv(argv: readonly string[], tool: string): string | undefined {
