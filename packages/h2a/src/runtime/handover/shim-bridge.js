@@ -120,7 +120,7 @@ export async function bridgeCentralMcpStdio(options) {
   const lazy = Boolean(options.attachment?.lazy) && !options.registryTools;
   let transportState = lazy ? 'LAZY' : 'CONNECTING', buffer = '', discarding = false, eventOwner;
   let leasing = false, nextRecovery = 0, failures = 0, recoveryStarted, healthySince, unavailableReason = 'central_unavailable';
-  let relaunch = { generation: null, attempts: 0 };
+  let relaunch = { generation: null, attempts: 0, dead: false };
   // Set when the previous generation ended (or died) and the successor is the
   // same unmanaged installation prefix: its catalogue is adopted as served.
   let adoptSuccessorCatalogue = false;
@@ -318,6 +318,20 @@ export async function bridgeCentralMcpStdio(options) {
       .catch(() => { if (!signal.aborted && current === owner) recover(); })
       .finally(() => { if (eventOwner === owner) eventOwner = undefined; }));
   };
+  const checkDeadOwnerRelaunch = (marker, identity) => {
+    relaunch.dead = true;
+    if (readState(join(marker.stateDirectory, 'operator-stop.json'), 'pause')?.value.paused) throw new Error('deferred_paused');
+    const reservation = readState(join(marker.stateDirectory, 'startup-reservation.json'), 'startupReservation')?.value;
+    if (reservation && ['RESERVED', 'STARTING'].includes(reservation.state) &&
+        ownerLiveness({ processIdentity: reservation.candidateIdentity ?? reservation.starterIdentity }, identity) === 'alive') {
+      throw new Error('startup_reserved');
+    }
+    if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
+  };
+  const ensureReplacement = async () => {
+    relaunch.attempts++;
+    await options.ensure();
+  };
   const connect = () => {
     if (!connecting) healthySince = undefined;
     connecting ??= (async () => {
@@ -327,7 +341,7 @@ export async function bridgeCentralMcpStdio(options) {
       if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
       checkCentralPluginAlignment(marker);
       if (options.endpoint && !current && marker.endpoint !== parseCentralMcpEndpoint(options.endpoint)) throw new Error('central MCP marker does not match requested endpoint');
-      if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0 };
+      if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0, dead: false };
       // A crashed owner (an OOM kill) leaves its marker behind: its process is
       // gone and nothing answers at the endpoint, so neither a resume nor a
       // retained initialize can ever succeed. The first bridge that proves
@@ -338,23 +352,13 @@ export async function bridgeCentralMcpStdio(options) {
       if ([current, pendingOwner].some(owner => owner?.generation === marker.generation) && typeof options.ensure === 'function') {
         const identity = currentIdentity();
         if (ownerLiveness(marker, identity) === 'dead') {
-          // An operator pause is a decision to stay down: never relaunch over it.
-          if (readState(join(marker.stateDirectory, 'operator-stop.json'), 'pause')?.value.paused) throw new Error('deferred_paused');
-          // Another bridge already holds an active startup reservation: wait for
-          // its candidate instead of piling up preclaim work inside ensure().
-          const reservation = readState(join(marker.stateDirectory, 'startup-reservation.json'), 'startupReservation')?.value;
-          if (reservation && ['RESERVED', 'STARTING'].includes(reservation.state) &&
-              ownerLiveness({ processIdentity: reservation.candidateIdentity ?? reservation.starterIdentity }, identity) === 'alive') {
-            throw new Error('startup_reserved');
-          }
-          if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
+          checkDeadOwnerRelaunch(marker, identity);
           if ((await centralMcpPing(marker.endpoint, 500).catch(() => ({ kind: 'ambiguous' }))).kind !== 'generation') {
-            relaunch.attempts++;
-            await options.ensure();
+            await ensureReplacement();
             marker = readCentralClientMarker(markerPath);
             if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
             checkCentralPluginAlignment(marker);
-            if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0 };
+            if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0, dead: false };
           }
         }
       }
@@ -487,7 +491,12 @@ export async function bridgeCentralMcpStdio(options) {
                 }
               } catch { /* ignore unreadable control */ }
               if (liveTransferPublishedOrRetired) throw handshakeError;
-              await options.ensure();
+              // Initialize can lose its reply while the owner is dying. Charge
+              // this replacement request to the same generation even if death
+              // only becomes provable on the next recovery tick.
+              const identity = currentIdentity();
+              if (ownerLiveness(owner.marker, identity) === 'dead') checkDeadOwnerRelaunch(owner.marker, identity);
+              await ensureReplacement();
               marker = readCentralClientMarker(markerPath);
               if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
               checkCentralPluginAlignment(marker);
@@ -545,12 +554,12 @@ export async function bridgeCentralMcpStdio(options) {
       // the served list and tell the host, once per admission.
       admitCatalogue();
       healthySince ??= Date.now(); unavailableReason = 'central_unavailable';
-      relaunch = { generation: null, attempts: 0 }; return owner;
+      relaunch = { generation: null, attempts: 0, dead: false }; return owner;
     }).catch(e => {
       if (e.message === 'legacy_requires_cold_upgrade' || e.message === 'deferred_paused') unavailableReason = e.message;
       else if (unavailableReason === 'deferred_paused') unavailableReason = 'central_unavailable';
       transportState = 'DEGRADED_TRANSPORT'; healthySince = undefined; recoveryStarted ??= Date.now(); failures++;
-      const exhausted = relaunch.generation !== null && relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS;
+      const exhausted = relaunch.dead && relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS;
       const degraded = exhausted || Date.now() - recoveryStarted >= 60000;
       nextRecovery = Date.now() + (degraded ? 30000 * (0.8 + Math.random() * 0.4) : [1000, 2000, 4000, 8000, 15000][Math.min(failures - 1, 4)] * (0.5 + Math.random() / 2));
       throw unavailableReason === 'legacy_requires_cold_upgrade' ? new Error(unavailableReason, { cause: e }) : e;
