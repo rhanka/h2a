@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { fakeSessionTurnServer, fakeTurnOrigin, fakeTurnToken } from "../../test/sentropic/fake-session-turn-server.js";
 import fixture from "./fixtures/session-turn.json" with { type: "json" };
-import { sessionTurnPayloadDigest, submitSessionTurn } from "./session-turn.js";
+import { sessionTurnPayloadDigest, streamSessionTurn, submitSessionTurn } from "./session-turn.js";
 
 // The 64 KiB acknowledgement cap of the wire module, pinned by the regression
 // below: a response without Content-Length must not be buffered in full.
@@ -136,4 +136,53 @@ test("stops on authority refusal without retrying", async () => {
   await expect(submitSessionTurn(address, task, { ...options, fetch: server.fetch })).rejects.toMatchObject({ code: 403 });
   expect(server.requests).toHaveLength(1);
   expect(server.executions).toBe(0);
+});
+
+test("delivers a split UTF-8 and SSE tool result once before advancing the cursor", async () => {
+  const server = fakeSessionTurnServer({ splitUtf8: true, splitFraming: true, repeatFrame: true });
+  const bound = { ...options, fetch: server.fetch };
+  await submitSessionTurn(address, task, bound);
+  const render = vi.fn(async (data: unknown) => {
+    expect(data).toEqual({ tool: "bash", result: "café 🧪" });
+    await Promise.resolve();
+    server.releaseTerminal();
+  });
+  const result = await streamSessionTurn({ ...address, afterSequence: 0 }, async event => {
+    if (event.type === "output") await render(event.data);
+  }, bound);
+  expect(render).toHaveBeenCalledTimes(1);
+  expect(result).toEqual({ status: "terminal", cursor: 2, terminal: fixture.stream.response.events[0] });
+  expect(server.streamRequests.map(raw => JSON.parse(raw))).toEqual([{ ...address, afterSequence: 0 }]);
+});
+
+test.each([
+  fixture.refusals.quota.event,
+  fixture.refusals.budget.event,
+  { ...fixture.refusals.quota.event, code: "fixture_unknown_refusal" },
+])("surfaces the complete terminal meter and refusal $code", async terminal => {
+  const server = fakeSessionTurnServer({ terminal });
+  const post = vi.fn(server.fetch);
+  const bound = { ...options, fetch: post };
+  await submitSessionTurn(address, task, bound);
+  server.releaseTerminal();
+  const deliver = vi.fn();
+  await expect(streamSessionTurn(fixture.stream.request.body, deliver, bound))
+    .resolves.toEqual({ status: "terminal", cursor: 2, terminal });
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(terminal);
+  expect(post).toHaveBeenLastCalledWith(fakeTurnOrigin + fixture.stream.request.path, expect.objectContaining({
+    method: fixture.stream.request.method,
+    redirect: "manual",
+    headers: { Authorization: `Bearer ${fakeTurnToken}`, "Content-Type": "application/json" },
+  }));
+  expect(server.streamRequests.map(raw => JSON.parse(raw))).toEqual([fixture.stream.request.body]);
+});
+
+test("keeps the cursor at the last delivered event when the next frame is malformed", async () => {
+  const server = fakeSessionTurnServer({ malformedFrame: true });
+  const bound = { ...options, fetch: server.fetch };
+  await submitSessionTurn(address, task, bound);
+  const deliver = vi.fn(() => server.releaseTerminal());
+  await expect(streamSessionTurn({ ...address, afterSequence: 0 }, deliver, bound))
+    .resolves.toEqual({ status: "invalid-event", cursor: 1 });
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sequence: 1 }));
 });
