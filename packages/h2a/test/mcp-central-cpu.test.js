@@ -481,8 +481,6 @@ test('#854: cancellation fences a queued call and preserves a completed mutation
     });
   }, { signal: disconnected.signal, deadline: performance.now() + 8_000 });
   assert.equal(fs.readFileSync(result, 'utf8'), 'committed');
-  assert.equal(participants.pendingFinishes.length, 1);
-  await participants.flushPendingFinishesAsync();
   assert.equal(participants.pendingFinishes.length, 0);
   const records = fs.readdirSync(directory).filter(name => name.startsWith('operation-'));
   assert.equal(records.length, 1);
