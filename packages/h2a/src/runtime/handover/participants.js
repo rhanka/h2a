@@ -39,13 +39,13 @@ export class Participants {
       const next = this.pendingFinishes[0];
       try {
         await this.ledger.finishAsync(next.operation, next.result, next.unknown, options);
-        this.pendingFinishes.shift();
+        if (this.pendingFinishes[0] === next) this.pendingFinishes.shift();
       } catch (error) {
         if (error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable') {
           break;
         }
         // Fenced / already settled / conflict: drop so one stale entry does not block the queue.
-        this.pendingFinishes.shift();
+        if (this.pendingFinishes[0] === next) this.pendingFinishes.shift();
       }
     }
   }
@@ -336,7 +336,10 @@ export class AttachmentParticipant {
     try {
       result = await withExecution(this.authority(operation), () => withRequestLockBudget(budget, fn));
     } catch (error) {
-      await finish({ error: String(error) }, true, { timeoutMs: 250 });
+      const cancelled = error?.message === 'handover_call_cancelled';
+      const refused = error?.code === 'mutation_lock_unavailable';
+      await finish(cancelled || refused ? { state: 'unknown', reason: error.message } : { error: String(error) },
+        !cancelled && !refused, { timeoutMs: 250 });
       throw error;
     }
     // An admitted call must settle even after client cancellation or expiry.

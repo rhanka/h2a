@@ -102,6 +102,8 @@ export async function revokeSessionOnRunner(
 
 export interface ProbeRunnerStatusOptions extends RemoteRunnerRecordOptions {
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: () => void;
 }
 
 /** The runner's own answer, or `null` when no runner is reachable. */
