@@ -2038,27 +2038,6 @@ var validateDecisionDossierStructure = (value) => {
   }
   return validateLegacyStructure(value);
 };
-var checkDecisionDossierDiagrams = (sections, issues) => {
-  const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
-  if (firstDiagram === -1) return;
-  if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
-    issues.push(issue(
-      `$.sections[${firstDiagram}]`,
-      "diagram_placement",
-      "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."
-    ));
-  }
-};
-var MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
-var isHistoryMode = (options) => options?.mode === "history";
-var checkDecisionDossierFigures = (doc, issues, options) => {
-  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-  if (diagramIndex !== -1) return;
-  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
-  if (isHistoryMode(options)) return;
-  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
-};
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
@@ -2072,10 +2051,8 @@ var checkState1PseudoStates = (sections, issues) => {
     issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
   });
 };
-var validateDocumentSemantics = (doc, kind, options) => {
+var validateDocumentSemantics = (doc) => {
   const issues = [];
-  if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
-  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
   checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
@@ -2175,15 +2152,15 @@ var validateDocumentSemantics = (doc, kind, options) => {
   }
   return issues;
 };
-var validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
-var validateDocument = (value, kind, options) => {
+var validateDecisionDossierSemantics = (doc, _options) => validateDocumentSemantics(doc);
+var validateDocument = (value) => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value, kind, options);
+  const semantic = validateDocumentSemantics(structural.value);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
-var validateDecisionDossierDocument = (value, options) => validateDocument(value, "decision", options);
+var validateDecisionDossierDocument = (value, _options) => validateDocument(value);
 var assertDecisionDossierDocument = (value) => {
   const result = validateDecisionDossierDocument(value);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
@@ -2205,7 +2182,7 @@ var validateFocusDocument = (value, options) => {
   if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Reports require the evidence envelope schemaVersion: 2.")] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base, "report", options);
+  const result = validateDocument(base);
   if (!result.ok) return result;
   const issues = [];
   result.value.sections.forEach((section, i) => {
@@ -2676,7 +2653,6 @@ export {
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
   FOCUS_STATE1_NAMED_PSEUDO_STATE,
-  MISSING_FIGURE_SECTION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,

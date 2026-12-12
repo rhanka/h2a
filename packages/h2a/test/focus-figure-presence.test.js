@@ -3,20 +3,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as portableValidator from '../focus-kit/validator.mjs'
 
-// Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
-// The ruling names `section.kind === 'table'`, but no such section kind exists in the closed
-// schema (proven: the gate answers `unknown_node_kind`, with a redirect hint to the canonical
-// carrier). The only schema-valid, rendered table figure is an annex block of kind `table`
-// (Evidence.svelte renders it as <table>), and it satisfies P13 under `schemaVersion: 2` only:
-// v1 has no `annexes` envelope, so a v1 dossier must carry a `diagram` section.
 const kit = new URL('../focus-kit/', import.meta.url)
 const template = () => JSON.parse(readFileSync(new URL('dossier.template.json', kit), 'utf8'))
-const MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13)."
 
 const tableOnly = () => {
   const doc = template()
   doc.sections = doc.sections.filter(section => section.kind !== 'diagram')
-  // v1 is a closed schema: a zero-diagram figure needs the v2 evidence envelope.
   doc.schemaVersion = 2
   doc.sources = []
   doc.citations = []
@@ -58,14 +50,12 @@ const refusal = (doc) => {
 
 test('figure-presence case 1: a table-only v2 decision dossier builds with no diagnostic', () => {
   const doc = tableOnly()
-  // P13 as amended: 0 diagrams, 1 annex table block, and the v2 envelope that carries it.
   assert.equal(doc.schemaVersion, 2, 'the annex carrier requires schemaVersion 2')
   assert.equal(doc.sections.filter(section => section.kind === 'diagram').length, 0, 'zero diagrams')
   assert.equal(doc.annexes.flatMap(annex => annex.blocks).filter(block => block.kind === 'table').length, 1, 'one annex table')
-  assert.notEqual(doc.kind, 'report', 'the exemption does not apply: this is a decision dossier')
   assert.equal(portableValidator.validateFocusForPresentation(doc).ok, true, 'the fixture is schema-valid')
   const outcome = buildFocusReleaseBundle(doc, { includeArtifact: true })
-  assert.equal(outcome.warnings.length, 0, 'P13 dossiers draw no warning')
+  assert.equal(outcome.warnings.length, 0)
   assert.ok(outcome.html.includes('data-focus-document'), 'the dossier renders')
   const payload = JSON.parse(outcome.html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
   assert.deepEqual(payload.diagrams, {}, 'zero diagrams is an empty drawing set, not a missing one')
@@ -85,30 +75,28 @@ test('figure-presence case 2: a diagram-only decision dossier still builds', () 
   ).diagrams).length, 1)
 })
 
-test('figure-presence case 3: prose-only refuses with the blocking missing_figure_section code', () => {
-  const error = refusal(proseOnly())
-  assert.ok(error, 'the build is refused')
-  assert.equal(error.code, 'missing_figure_section')
-  assert.equal(error.message, MESSAGE)
-  // The portable validator carries the same rule, so both surfaces refuse for the same reason.
-  const portable = portableValidator.validateFocusForPresentation(proseOnly())
-  assert.equal(portable.ok, false, 'the portable validator refuses too')
-  assert.equal(portable.issues[0].code, 'missing_figure_section')
+test('a v2 decision dossier with prose, questions and options builds and validates without figures', () => {
+  const doc = { ...tableOnly(), annexes: [] }
+  for (const kind of ['prose', 'question', 'optionSet']) {
+    assert.ok(doc.sections.some(section => section.kind === kind), `fixture includes ${kind}`)
+  }
+  const outcome = buildFocusReleaseBundle(doc)
+  assert.equal(outcome.warnings.length, 0)
+  assert.ok(outcome.html.includes('data-focus-document'))
+  const portable = portableValidator.validateFocusForPresentation(doc)
+  assert.equal(portable.ok, true, JSON.stringify(portable.ok ? [] : portable.issues))
 })
 
-test('figure-presence case 3bis: a table with no column and no row never passes as a figure', () => {
+test('an annex table still requires columns and rows', () => {
   const doc = tableOnly()
   doc.annexes[0].blocks[0] = { kind: 'table', columns: [], rows: [] }
-  // The empty table is refused upstream: it can never stand in for a figure.
   assert.equal(portableValidator.validateFocusForPresentation(doc).ok, false)
-  // And the build gate treats it as no figure at all: no column and no row means no rendered <table>.
   const error = refusal(doc)
   assert.ok(error, 'the build is refused: an empty table draws no <table>')
   assert.match(error.message, /invalid_evidence: A table needs columns/)
-  assert.notEqual(error.code, 'missing_figure_section')
 })
 
-test('figure-presence case 4: a report stays exempt from the figure minimum', () => {
+test('a figureless report still builds', () => {
   const doc = JSON.parse(readFileSync(new URL('../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'))
   assert.equal(doc.kind, 'report')
   assert.equal(doc.sections.filter(section => section.kind === 'diagram' || section.kind === 'table').length, 0)
@@ -147,26 +135,15 @@ test('figure-presence case 6: a section-level table is refused with a redirect h
   assert.equal(issue.path, `$.sections[${doc.sections.length - 1}].kind`)
   assert.match(issue.message, /annexes\[\]\.blocks\[\]/, 'the hint names the canonical carrier')
   assert.match(issue.message, /schemaVersion: 2/, 'the hint names the schema version that carries it')
-  // And the build gate refuses on the same code, hint included, rather than on a missing figure.
   const error = refusal(doc)
   assert.ok(error, 'the build is refused')
   assert.match(error.message, /unknown_node_kind: unknown section kind "table"; a table is an annex block/)
   assert.match(error.message, /annexes\[\]\.blocks\[\]/)
 })
 
-test('figure-presence case 7: a v1 prose-only dossier refuses on missing_figure_section', () => {
-  // No annexes envelope in v1 means the only figure carrier is a `diagram` section, so
-  // focus.figure-presence reduces structurally to "at least one diagram" and never to a table.
+test('a v1 decision dossier builds and validates without figures', () => {
   const doc = proseOnlyV1()
-  // The rule lives in the shared validator, so the portable gate refuses exactly as the build does:
-  // one invariant, one verdict, whoever asks.
   const portable = portableValidator.validateFocusForPresentation(doc)
-  assert.equal(portable.ok, false, 'the portable validator refuses the same dossier')
-  assert.equal(portable.issues[0].code, 'missing_figure_section', 'with the same blocking code')
-  assert.equal(portable.issues[0].message, MESSAGE, 'and the same message')
-  const error = refusal(doc)
-  assert.ok(error, 'the build is refused')
-  assert.equal(error.code, 'missing_figure_section')
-  assert.equal(error.message, MESSAGE)
-  assert.match(error.message, /add a 'diagram' section or, in schemaVersion 2/)
+  assert.equal(portable.ok, true, JSON.stringify(portable.ok ? [] : portable.issues))
+  assert.equal(buildFocusReleaseBundle(doc).warnings.length, 0)
 })

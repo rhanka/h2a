@@ -62,24 +62,15 @@ export declare class DecisionDossierValidationError extends Error {
 }
 /** Absence means historical v1; unknown explicit versions always refuse. */
 export declare const validateDecisionDossierStructure: (value: unknown) => ValidationResult<DecisionDossierDocument>;
-/** The contract invariant's single message, shared by every surface (builder, gate, portable). */
-export declare const MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-/**
- * Which side of the seal a document is read from. `authoring` is the default and the only mode that
- * enforces `focus.figure-presence`: it guards the build (`buildFocusReleaseBundle`), `h2a focus
- * check` and the write admission. `history` presents a document that is already recorded in an
- * append-only journal, so it cannot be amended; there the rule is exempt (architect ruling
- * diagram-optional-history, option 1). The exemption is NARROW: only a zero-figure dossier is
- * exempt. Any structure or conformity gate on a figure actually present stays blocking.
- */
+/** Retained for callers that distinguish authored and recorded dossiers. */
 export type ValidationMode = "authoring" | "history";
 export interface ValidationModeOptions {
     readonly mode?: ValidationMode;
 }
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
-export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, options?: ValidationModeOptions) => ValidationIssue[];
-/** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */
-export declare const validateDecisionDossierDocument: (value: unknown, options?: ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
+export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, _options?: ValidationModeOptions) => ValidationIssue[];
+/** Full validation: structure first, then semantics. */
+export declare const validateDecisionDossierDocument: (value: unknown, _options?: ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export declare const assertDecisionDossierDocument: (value: unknown) => DecisionDossierDocument;
 /** Presentation requires the backward-compatible structure AND the readability gate. */

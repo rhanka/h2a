@@ -21,7 +21,6 @@
 import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-import { isEvidenceDossier } from "../model.js";
 import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
@@ -31,7 +30,6 @@ export type { DiagramIntentPayload, DiagramIntentResult, DiagramPurpose } from "
 import type {
   Affordance,
   AmendmentStep,
-  AnnexBlock,
   ComprehensionEvidence,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
@@ -735,67 +733,12 @@ export const validateDecisionDossierStructure = (value: unknown): ValidationResu
   return validateLegacyStructure(value);
 };
 
-const checkDecisionDossierDiagrams = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
-  const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
-  if (firstDiagram === -1) return;
-  if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
-    issues.push(issue(
-      `$.sections[${firstDiagram}]`,
-      "diagram_placement",
-      "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section.",
-    ));
-  }
-};
-
-/** The contract invariant's single message, shared by every surface (builder, gate, portable). */
-export const MISSING_FIGURE_SECTION_MESSAGE =
-  "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-
-/**
- * A table counts only when it renders: the annex table draws its <thead> and <tbody> each from the
- * block arrays, so an empty `columns` or `rows` array draws no figure at all.
- */
-const renderedTable = (block: AnnexBlock): boolean =>
-  block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
-
-/**
- * Which side of the seal a document is read from. `authoring` is the default and the only mode that
- * enforces `focus.figure-presence`: it guards the build (`buildFocusReleaseBundle`), `h2a focus
- * check` and the write admission. `history` presents a document that is already recorded in an
- * append-only journal, so it cannot be amended; there the rule is exempt (architect ruling
- * diagram-optional-history, option 1). The exemption is NARROW: only a zero-figure dossier is
- * exempt. Any structure or conformity gate on a figure actually present stays blocking.
- */
+/** Retained for callers that distinguish authored and recorded dossiers. */
 export type ValidationMode = "authoring" | "history";
 
 export interface ValidationModeOptions {
   readonly mode?: ValidationMode;
 }
-
-/** Only an explicit `history` opts out; every other value stays fail-closed on `authoring`. */
-const isHistoryMode = (options?: ValidationModeOptions): boolean => options?.mode === "history";
-
-/**
- * Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
- * The figure is a `diagram` section or, under `schemaVersion: 2` only, an annex block of kind
- * `table` under `annexes[].blocks[]`. v1 has no annex envelope and is not backported, so there the
- * rule reduces structurally to "at least one diagram". The rule lives here rather than in the build
- * so that `buildFocusReleaseBundle`, `checkFocusArtifact` (`h2a focus check`) and the portable
- * `validateFocusForPresentation` cannot disagree on the same dossier.
- */
-const checkDecisionDossierFigures = (
-  doc: DecisionDossierDocument,
-  issues: ValidationIssue[],
-  options?: ValidationModeOptions,
-): void => {
-  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-  if (diagramIndex !== -1) return;
-  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
-  // A recorded dossier cannot be amended: presentation reads it as written. This suppresses the
-  // absence of a figure and nothing else — an invalid diagram present in history still refuses.
-  if (isHistoryMode(options)) return;
-  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
-};
 
 const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
   // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
@@ -818,12 +761,8 @@ const checkState1PseudoStates = (sections: readonly FocusNode[], issues: Validat
 
 const validateDocumentSemantics = (
   doc: DecisionDossierDocument,
-  kind: "decision" | "report",
-  options?: ValidationModeOptions,
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
-  if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
-  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
   checkState1PseudoStates(doc.sections, issues);
   const seen = new Map<string, string>();
@@ -945,26 +884,24 @@ const validateDocumentSemantics = (
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export const validateDecisionDossierSemantics = (
   doc: DecisionDossierDocument,
-  options?: ValidationModeOptions,
-): ValidationIssue[] => validateDocumentSemantics(doc, "decision", options);
+  _options?: ValidationModeOptions,
+): ValidationIssue[] => validateDocumentSemantics(doc);
 
 const validateDocument = (
   value: unknown,
-  kind: "decision" | "report",
-  options?: ValidationModeOptions,
 ): ValidationResult<DecisionDossierDocument> => {
   const structural = validateDecisionDossierStructure(value);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value, kind, options);
+  const semantic = validateDocumentSemantics(structural.value);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
 
-/** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */
+/** Full validation: structure first, then semantics. */
 export const validateDecisionDossierDocument = (
   value: unknown,
-  options?: ValidationModeOptions,
-): ValidationResult<DecisionDossierDocument> => validateDocument(value, "decision", options);
+  _options?: ValidationModeOptions,
+): ValidationResult<DecisionDossierDocument> => validateDocument(value);
 
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export const assertDecisionDossierDocument = (
@@ -1007,7 +944,7 @@ export const validateFocusDocument = (
   if (!isRecord(value) || value.kind !== 'report') return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Reports require the evidence envelope schemaVersion: 2.')] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base, "report", options);
+  const result = validateDocument(base);
   if (!result.ok) return result;
   const issues: ValidationIssue[] = [];
   result.value.sections.forEach((section, i) => {
