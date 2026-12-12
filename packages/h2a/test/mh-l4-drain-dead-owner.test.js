@@ -157,6 +157,18 @@ function launchFixture(t) {
   return { directory, registry, ledger, token, journal: new LaunchJournal({ registry, token, ledger, root: directory }) };
 }
 
+test('a recorded lock refusal no longer blocks the drain of a live owner', t => {
+  const { directory, ledger, token } = launchFixture(t);
+  const refusal = ledger.begin(token, 'legacy-lock-refusal', 'call');
+  const result = { error: 'MutationLockUnavailableError: mutation_lock_unavailable' };
+  ledger.finish(refusal, result, true);
+  const reopened = open(directory, currentIdentity()).ledger;
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(reopened.drainBlockers(), []);
+  assert.deepEqual(operationOnDisk(reopened, refusal.operationId).result, result);
+  assert.ok(reopened.effects(token.attachmentId).some(effect => effect.operationId === refusal.operationId));
+});
+
 const launchOperations = (f, name) => {
   const memo = f.journal.memos().find(entry => entry.launchName === name);
   return { memo, child: f.journal.operation(memo, 'child'), brief: f.journal.operation(memo, 'brief') };
