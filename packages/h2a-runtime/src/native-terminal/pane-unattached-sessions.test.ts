@@ -116,6 +116,73 @@ describe.each(MODES)("pane lists unattached live sessions — $name", ({ consult
     });
   }
 
+  it.each([false, true])("renders one live root conductor above three native lanes (sub-scope: %s)", async (withSubscope) => {
+    const laneNames = ["Ember", "Clover", "Willow"];
+    const rootLead = "0b000000-0000-4000-8000-00000000a003";
+    const previous = "0b000000-0000-4000-8000-00000000a002";
+    const entries = laneNames.map((label, index) =>
+      freshRunEntry("<HOME>", `ws-alpha-${label.toLowerCase()}`, "ws-alpha/feature", {
+        tool: "muse", label, ...(index === 2 ? { tmuxSession: "opaque-lane" } : {}),
+      }));
+    const liveIds = entries.map((entry) => entry.tmuxSession!);
+    entries.push(freshRunEntry("<HOME>", "previous-lead", "ws-alpha", {
+      convId: previous, endedAt: new Date().toISOString(), restorePolicy: "manual",
+    }));
+    if (withSubscope) {
+      entries.push(freshRunEntry("<HOME>", "feature-lead", "ws-alpha/feature", {
+        tool: "muse", label: "Feature lead",
+      }));
+      liveIds.push("h2a-feature-lead");
+    }
+    const { home, registryPath } = setup(entries);
+    const cwd = join(home, "src", "ws-alpha");
+    mkdirSync(join(cwd, "feature"));
+    const h2aRoot = join(home, "h2a-root");
+    if (withSubscope) {
+      mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+      writeFileSync(join(h2aRoot, "presence", "feature-lead.json"), JSON.stringify({
+        instance: "feature-lead", role: "conductor", heartbeatAt: new Date().toISOString(),
+        launchContext: { nativePty: { session: "h2a-feature-lead" } },
+      }));
+    }
+    const snapshot = await buildLiveRightPanelSnapshot({
+      home, env: {}, registryPath, currentSessionId: "", consultationMode,
+      config: { layout: { groups: [{ title: "Fixture portfolio", open: true,
+        projects: withSubscope ? ["ws-alpha"] : ["ws-alpha", "ws-alpha/feature"],
+        managerConvId: rootLead,
+        pinned: [{ convId: previous, label: "Previous lead", role: "conductor" }],
+      }] } },
+      h2aRoot, trackSources: [],
+      listTmux: async () => ({ known: true, sessions: [] }),
+      activeWriterProbes: { listClaudeSessions: () => [], listProcProcesses: () => [],
+        listTmuxPanes: async () => ({ known: true, panes: [] }) },
+      unmanagedProbe: procTable([
+        { pid: 8102, ppid: 1, cwd, argv: ["claude", "--resume", rootLead, "--remote-control", "ws-alpha"] },
+      ]),
+      collectNative: async () => inventory(liveIds.map((id) => nativeState(id))),
+    });
+    const sessions = snapshot.workspaces.flatMap(({ sessions }) => sessions);
+    expect(sessions.find(({ id }) => id === "unmanaged:8102")).toMatchObject({
+      role: "conductor", status: "idle", workspace: "ws-alpha",
+    });
+    expect(sessions.find(({ id }) => id === "opaque-lane")).toMatchObject({ scope: "ws-alpha/feature" });
+    const chunks: string[] = [];
+    const out = { isTTY: true, columns: 120, rows: 30, write: (chunk: string) => chunks.push(chunk) };
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream, snapshot, consultationMode, width: 60,
+      side: "left", isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const view = chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").split("[Décisions]", 1)[0]!;
+    expect(view.match(/\bws-alpha\b(?!\/)/gu)).toHaveLength(1);
+    expect(view).not.toContain("Previous lead");
+    expect(view.includes("ws-alpha/feature")).toBe(withSubscope);
+    const conductor = withSubscope ? "ws-alpha/feature · Feature lead" : "ws-alpha";
+    expect(view).toContain(conductor);
+    for (const lane of laneNames) expect(view.indexOf(lane)).toBeGreaterThan(view.indexOf(conductor));
+  });
+
   it("shows a fresh --no-attach native session without a conversation id under its workspace", async () => {
     const snap = await snapshotFor([freshRunEntry("<HOME>", "cond-fresh", "ws-alpha")], ["h2a-cond-fresh"]);
     const ws = snap.workspaces.find((w) => w.title === "Fresh portfolio")!;
@@ -272,6 +339,21 @@ function procTable(rows: Array<{ pid: number; ppid: number; argv: string[]; cwd?
 }
 
 const EMPTY_PROCS = procTable([]);
+
+it("keeps an unmanaged lane whose remote-control name matches its scope out of the conductor role", () => {
+  const srcRoot = join(makeHome("same-control-name"), "src");
+  const rows = resolveUnmanagedRows({
+    srcRoot, configuredProjects: new Set(["ws-alpha"]), registryEntries: [],
+    nativeInventory: inventory([]), nowMs: Date.now(),
+    probe: procTable([{
+      pid: 8103, ppid: 1, cwd: join(srcRoot, "ws-alpha"),
+      argv: ["claude", "--remote-control", "ws-alpha"],
+    }]),
+  });
+  expect(rows.map(({ row }) => [row.id, row.workspace, row.role])).toEqual([
+    ["unmanaged:8103", "ws-alpha", undefined],
+  ]);
+});
 
 describe.each(MODES)("#797 L2 pane labels — $name", ({ consultationMode }) => {
   const nowMs = Date.parse("2026-01-01T00:00:00Z");
