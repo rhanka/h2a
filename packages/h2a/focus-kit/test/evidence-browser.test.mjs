@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { withEcosystemDiagram } from './diagram-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { evidenceFixture, source, digest } from './evidence-fixtures.mjs';
@@ -48,7 +49,7 @@ test('opens evidence from a fresh built-package install with no checkout imports
 });
 
 test('consults complete evidence offline with bounded lines, inert text and focus return on keyboard and touch', async () => {
-  const doc = evidenceFixture(20_000, 31);
+  const doc = withEcosystemDiagram(evidenceFixture(20_000, 31));
   doc.sections[0].targetRef = 'reference:contexte';
   const option = doc.sections.find(s => s.kind === 'optionSet').options[0];
   doc.annexes[0].backRefs = ['reference:contexte', option.targetRef, doc.ref];

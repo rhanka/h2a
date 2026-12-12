@@ -39,7 +39,7 @@ test('DS fold-diagram hides children and internal links and restores the expande
     endpoints: [{ role: 'source', target: 'entity:child' }, { role: 'target', target: entity.id }],
     attributes: { label: { kind: 'text', value: 'requests review' } } };
   const profiles = readJson('./fixtures/ds-profiles.sections.json');
-  doc.sections = doc.sections.flatMap(section => section.kind === 'diagram' ? [fold, withInternalLink, ...profiles] : [section]);
+  doc.sections.splice(1, 0, fold, withInternalLink, ...profiles);
   const { artifact } = buildFocusReleaseBundle(doc, { includeArtifact: true, includeHtml: false });
   const views = JSON.parse(artifact.viewsJson).diagrams;
   assert.deepEqual([fold, ...profiles].map(s => views[s.id].scene.profileRefs[0]),
