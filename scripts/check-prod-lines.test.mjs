@@ -26,6 +26,7 @@ const PRODUCTION = [
   '.github/workflows/ci.yml',
   'packages/h2a/bin/cli.js',
   'src\\win\\path.js',
+  'packages/focus/src/index.ts',
 ];
 
 const EXCLUDED = [
@@ -74,6 +75,8 @@ const EXCLUDED = [
   'tsconfig.tsbuildinfo',
   'node_modules/dep/index.js',
   'coverage/lcov.info',
+  // generated focus-vendor copy of packages/focus/src
+  'packages/track/src/focus-vendor/index.ts',
 ];
 
 describe('isProductionPath', () => {
