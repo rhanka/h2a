@@ -24,6 +24,9 @@ figcaption { font-weight: 600; margin-bottom: .5rem; }
 /* Static DS drawings: narrow (DS phone layout) under 900 px, wide from 900 px; expanded by default, folded on demand. */
 .focus-diagram { margin: 1rem 0; }
 .focus-diagram figcaption { margin-block-end: .5rem; color: var(--st-semantic-text-secondary); }
+.focus-diagram-figure { margin: .5rem 0; }
+.focus-diagram-figure img { display: block; max-inline-size: 100%; block-size: auto; }
+.focus-diagram-figure figcaption { font-weight: 400; font-size: .875rem; margin-block-start: .25rem; }
 .focus-diagram-view { overflow-x: auto; }
 .focus-diagram-view svg { display: block; inline-size: 100%; block-size: auto; }
 .focus-diagram-wide { display: none; }
