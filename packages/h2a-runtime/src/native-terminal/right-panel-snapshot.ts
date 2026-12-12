@@ -3222,9 +3222,7 @@ export function resolveUnmanagedRows(args: {
     const customTitle = convId && args.home && s.cwd
       ? readConversationCustomTitle(args.home, s.cwd, convId)
       : undefined;
-    const scopeName = workspaceScopeForCwd(args.srcRoot, s.cwd);
-    const role = (convId ? args.roleByConvId?.get(convId) : undefined) ??
-      (scopeName && s.remoteControlName === scopeName ? "conductor" : undefined);
+    const role = convId ? args.roleByConvId?.get(convId) : undefined;
     const profile = convId ? args.profileByConvId?.get(convId) : undefined;
     const mission = missionText(customTitle) || missionText(title);
     const age = sessionAge(s.startedAt, args.nowMs);
@@ -3590,6 +3588,7 @@ export async function buildLiveRightPanelSnapshot(
             mission: lane.text,
             ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status: "running",
+            scope: workspaceScopeForCwd(srcRootConsult, entry?.cwd),
             ...(role !== undefined ? { role } : {}),
             ...sessionProfile(consultRoles, nativeSessionId, convId),
             displayedHere: nativeSessionId === opts.currentSessionId,
@@ -3710,7 +3709,7 @@ export async function buildLiveRightPanelSnapshot(
             status,
             project: live.project,
             workspace: conductorWorkspace(role, srcRootConsult, entry.cwd) ?? formatWorkspaceRepoName(live.project),
-            scope: workspaceScopeForCwd(srcRootConsult, entry.cwd),
+            scope: entry.kind === "local-native" ? workspaceScopeForCwd(srcRootConsult, entry.cwd) : undefined,
             ...(role !== undefined ? { role } : {}),
             ...sessionProfile(consultRoles, live.id, entry.convId),
             displayedHere: live.id === opts.currentSessionId,
@@ -4291,6 +4290,7 @@ export async function buildLiveRightPanelSnapshot(
       mission?: string | undefined;
       project: string;
       workspace?: string | undefined;
+      scope?: string | undefined;
       cwd: string;
       tool: string;
       role?: string | undefined;
@@ -4359,6 +4359,7 @@ export async function buildLiveRightPanelSnapshot(
         mission: lane.text,
         ...(lane.fallback ? { laneFallback: lane.text } : {}),
         project,
+        scope: session.hostKind === "local-native" ? workspaceScopeForCwd(srcRoot, session.cwd) : undefined,
         cwd: session.cwd,
         tool: session.tool,
         ...(session.hostKind === "local-tmux" ? { readOnlyConversation: registeredConversation(registryEntry) } : {}),
@@ -4440,6 +4441,7 @@ export async function buildLiveRightPanelSnapshot(
         mission: lane.text,
         ...(lane.fallback ? { laneFallback: lane.text } : {}),
         project: live.project,
+        scope: entry.kind === "local-native" ? workspaceScopeForCwd(srcRoot, entry.cwd) : undefined,
         cwd: entry.cwd,
         tool: entry.tool,
         ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
@@ -4750,7 +4752,7 @@ export async function buildLiveRightPanelSnapshot(
           ...(c.mission ? { mission: c.mission } : {}),
           project: c.project,
           workspace: c.workspace ?? conductorWorkspace(c.role, srcRoot, c.cwd),
-          scope: c.id.startsWith("h2a-") ? workspaceScopeForCwd(srcRoot, c.cwd) : undefined,
+          scope: c.scope,
           ...(c.unmanaged === true ? { unmanaged: true } : {}),
           ...(c.unmanagedProcess ? { unmanagedProcess: c.unmanagedProcess } : {}),
           ...(c.readOnlyConversation !== undefined ? { readOnlyConversation: c.readOnlyConversation } : {}),
@@ -4798,6 +4800,7 @@ export async function buildLiveRightPanelSnapshot(
           label: entry.label ?? managedName,
           status: "running",
           ...(proj !== undefined ? { project: proj, workspace: conductorWorkspace(roleMaps.roleByConvId.get(entry.convId), srcRoot, entry.cwd) ?? formatWorkspaceRepoName(proj) } : {}),
+          scope: workspaceScopeForCwd(srcRoot, entry.cwd),
           ...sessionProfile(roleMaps, managedName, entry.convId),
           displayedHere: managedName === opts.currentSessionId,
           controlledElsewhere:
@@ -4817,6 +4820,7 @@ export async function buildLiveRightPanelSnapshot(
           status: s.status,
           project: s.project,
           workspace: s.workspace ?? formatWorkspaceRepoName(s.project),
+          scope: s.scope,
           ...(s.role !== undefined ? { role: s.role } : {}),
           ...(s.profile !== undefined ? { profile: s.profile } : {}),
           displayedHere: s.displayedHere,
