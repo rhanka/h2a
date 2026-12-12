@@ -1,8 +1,9 @@
-/** CLI upgrade watch: source table, pure semver comparator, passive installed readers (#838 W1, W2).
+/** CLI upgrade watch: source table, pure semver comparator, passive installed readers (#838 W1, W2, W3).
  * Readers only read files on disk: no process, no network, no session touched. A CLI
  * with no usable source is `source-gap`, never guessed. */
 import { readFileSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import type { CliUpgradePolicyDocument } from "./cli-upgrade-policy.js";
 
 export type CliName = "claude" | "codex" | "vibe" | "muse" | "agy" | "h2a" | "kiri";
 export type UpgradeSourceKind = "npm" | "pypi" | "apt" | "source-gap";
@@ -277,4 +278,53 @@ export function readInstalledVersion(cli: CliName, locations: InstalledVersionLo
     return installedRead(cli, distInfoVersion(fs, locations.sitePackagesDir));
   }
   return installedRead(cli, dpkgVersion(fs, locations.dpkgStatusPath ?? DPKG_STATUS_PATH, packageName));
+}
+
+/** Installed-channel reads (W3, D1): which channel each install follows, from the policy
+ * fields `default.channel` and `cli.<cli>.channel` (W10). Pure lookup over the parsed policy
+ * and the W1 source table: no file, no process, no network, no session. */
+export type InstalledChannelStatus = "ok" | "source-gap";
+/** `policy`: an explicit configured name, checked against the source. `sole-track`: the
+ * source has one track (PyPI, apt), so `installed` is determined and has no name. */
+export type InstalledChannelOrigin = "policy" | "sole-track";
+export interface InstalledChannelRead {
+  readonly cli: CliName;
+  readonly status: InstalledChannelStatus;
+  /** Effective configured channel: `cli.<cli>.channel` else `default.channel`; "" when unusable. */
+  readonly configuredChannel: string;
+  /** Resolved channel name; absent on `source-gap`, and on a sole-track source (no named channel). */
+  readonly channel?: string;
+  readonly origin?: InstalledChannelOrigin;
+  readonly detail?: string;
+}
+const INSTALLED_CHANNEL = "installed";
+/** Effective configured channel for one CLI, or "" when the policy shape carries no usable name. */
+function configuredChannelOf(policy: unknown, cli: string): string {
+  if (!isRecord(policy)) return "";
+  const cliTable = isRecord(policy.cli) ? policy.cli : undefined;
+  const perCli = cliTable !== undefined && isRecord(cliTable[cli]) ? cliTable[cli].channel : undefined;
+  const fallback = isRecord(policy.default) ? policy.default.channel : undefined;
+  const raw = perCli ?? fallback;
+  return typeof raw === "string" && raw !== "" ? raw : "";
+}
+/** Channel the install of one CLI follows. An explicit policy name must be a channel the W1
+ * source table follows for that CLI; any other name is `source-gap`, never replaced by
+ * another channel. `"installed"` is determined only on a sole-track source: no passive
+ * install-side marker records which npm dist-tag an install used (package.json records
+ * name and version only), and a `source-gap` source (muse, agy) has nothing to follow,
+ * so both give `source-gap` — never a guess of `latest`. */
+export function readInstalledChannel(cli: CliName, policy: CliUpgradePolicyDocument): InstalledChannelRead {
+  const configuredChannel = configuredChannelOf(policy, cli);
+  const gap = (detail: string): InstalledChannelRead => Object.freeze({ cli, status: "source-gap", configuredChannel, detail });
+  const source = cliSource(cli);
+  if (source === undefined) return gap(`unknown CLI: ${cli}`);
+  if (configuredChannel === "") return gap(`no usable channel configured for ${cli}`);
+  if (source.kind === "source-gap") return gap(source.note ?? `${cli} has no update source`);
+  if (configuredChannel !== INSTALLED_CHANNEL) {
+    if (source.kind !== "npm") return gap(`${cli} source ${source.kind} has no named channel ${configuredChannel}`);
+    if (!source.distTags.includes(configuredChannel)) return gap(`${configuredChannel} is not a followed channel of ${cli} (${source.distTags.join(", ")})`);
+    return Object.freeze({ cli, status: "ok" as const, configuredChannel, channel: configuredChannel, origin: "policy" as const });
+  }
+  if (source.kind !== "npm") return Object.freeze({ cli, status: "ok" as const, configuredChannel, origin: "sole-track" as const });
+  return gap(`the channel followed by the ${cli} install cannot be determined passively: its install records no dist-tag`);
 }
