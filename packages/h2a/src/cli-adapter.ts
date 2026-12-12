@@ -7,8 +7,7 @@ export function run(argv: readonly string[]): Promise<number> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [bin, ...argv], { stdio: "inherit" });
     child.once("error", reject);
-    child.once("close", (code, signal) => {
-      resolve(signal ? 128 + constants.signals[signal] : code ?? 1);
-    });
+    child.once("close", (code, signal) =>
+      resolve(signal ? 128 + constants.signals[signal] : code ?? 1));
   });
 }
