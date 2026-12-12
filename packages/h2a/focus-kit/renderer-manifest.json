@@ -38,7 +38,7 @@
     "../../focus/src/editing/digest.ts": "4e3725e2f0e6c9991cc7b41a987f2873e3fca31d39e689721d491d5208a3fa54",
     "../../focus/src/render/presentation.ts": "c03d55184c1652d5147448b73a41460afdb4ade8681da35ac38e6c360c8a564c",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
-    "../../focus/src/render/prose.ts": "8f275deee4733e37e4c0850f06c5edd5d62486fda3bc9a21d71d6216b8de10b4",
+    "../../focus/src/render/prose.ts": "cc7e415a753bd91df479e1c8002818398a4f8c5024da4ea5391032d1f0e9a66c",
     "../../focus-interactive/src/response-line.ts": "8e8b7709b5bb10dba3017fd284d2546086f220a00cb8a5ef745a3c202ab02c1e",
     "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
     "src/App.svelte": "3b5154f1ae710c6b374a0d874dac1fef1ba56a9e61a95ada15fd6fc8ced90121",
@@ -58,8 +58,8 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "a6df37d67730ad696523a02a4bd322304c035f1b64847de46096fbfad370d140",
-  "validator": "ce929820a07d26a632b3070e5d8036de15bca869635aa3111faaee8fdfe49e52",
+  "html": "aaa42f0506dc6efe5ff3f7e4b62693eb7c80235f0ee46edfec63fca85344cfe0",
+  "validator": "c8d16973fe3f97f92c3b784d81cdaef4ffda3d6aa70b8098e24ecac1331e4649",
   "diagramViews": "7a64d4707ff5ce04f0ed95bf1a45991b02fbc3106dcd5e21b2255f965410a6bc",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",

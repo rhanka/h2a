@@ -372,4 +372,28 @@ describe("inline images (data: URIs only)", () => {
     expect(html).toContain('alt="a &quot;b&quot; &lt;c&gt;"');
     expect(html).not.toContain('a "b"');
   });
+  it("validates raster content at render entry: type lies, SVG, huge dimensions and oversize stay alt text", () => {
+    const headerBytes = (head: number[], patch: (b: Buffer) => void, size = 40) => {
+      const b = Buffer.alloc(size); Buffer.from(head).copy(b); patch(b); return b;
+    };
+    const jpeg = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 192, 0, 17, 8, 0, 1, 0, 1, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1]).toString("base64");
+    const hugePng = headerBytes([137, 80, 78, 71, 13, 10, 26, 10], b => {
+      b.writeUInt32BE(13, 8); b.write("IHDR", 12); b.writeUInt32BE(9000, 16); b.writeUInt32BE(9000, 20);
+    }).toString("base64");
+    const oversize = Buffer.concat([Buffer.from(png.split(",")[1]!, "base64"), Buffer.alloc(2 * 1024 * 1024)]).toString("base64");
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString("base64");
+    for (const [src, label] of [
+      [`data:image/png;base64,${jpeg}`, "declared PNG, JPEG bytes"],
+      [`data:image/png;base64,${hugePng}`, "PNG over the pixel cap"],
+      [`data:image/png;base64,${oversize}`, "PNG over the byte cap"],
+      [`data:image/svg+xml;base64,${svg}`, "SVG data URI"],
+    ]) {
+      const html = renderProse(`![Capture écran](${src})`);
+      expect(html).not.toContain("<img", label);
+      expect(html).toContain("Capture écran", label);
+      expect(inlineParts(`![Capture écran](${src})`)).not.toContainEqual({ kind: "image", text: "Capture écran", href: src });
+    }
+    expect(renderProse(`![Photo](${`data:image/jpeg;base64,${jpeg}`})`)).toContain("<img");
+    expect(renderProse(`![Décor](${`data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA`})`)).toContain("<img");
+  });
 });

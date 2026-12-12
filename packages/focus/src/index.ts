@@ -73,6 +73,8 @@ export {
 } from "./render/theme.js";
 /** @internal Host-bridge helper consumed by `@sentropic/h2a`. */
 export { extractRootThemeCustomProperties } from "./render/theme.js";
+/** @internal Inline raster image gate consumed by `@sentropic/h2a` at build time. */
+export { INLINE_IMAGE_MAX_BYTES, inlineRasterImageProblem, sniffInlineImageMime } from "./render/prose.js";
 export { evidenceVolume } from './render/evidence.js';
 export type { FocusEditingManifest, FocusReturn, ParagraphChange, EditTransaction } from './editing/contract.js';
 export {
