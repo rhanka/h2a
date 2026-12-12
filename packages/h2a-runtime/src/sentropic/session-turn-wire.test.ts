@@ -1,0 +1,102 @@
+import { expect, test, vi } from "vitest";
+import { fakeSessionTurnServer, fakeTurnOrigin, fakeTurnToken } from "../../test/sentropic/fake-session-turn-server.js";
+import fixture from "./fixtures/session-turn.json" with { type: "json" };
+import { sessionTurnPayloadDigest, submitSessionTurn } from "./session-turn.js";
+
+const { body, method, path } = fixture.cli.request;
+const { task, payloadDigest, ...address } = body;
+const caller = { tenantId: "fixture-tenant", principalId: "fixture-principal" };
+const configuration = {
+  destination: fakeTurnOrigin,
+  issuer: "https://identity.example",
+  resource: `${fakeTurnOrigin}/api/v1/auth/session/turn/v1`,
+  caller,
+  workspaceId: address.workspaceId,
+  tokenEnv: "FIXTURE_SESSION_BEARER",
+};
+const options = { configuration, caller, destination: fakeTurnOrigin, env: { [configuration.tokenEnv]: fakeTurnToken } };
+
+test("sends the fixture submit request with the digest of the original UTF-8 task", async () => {
+  const server = fakeSessionTurnServer();
+  const post = vi.fn(server.fetch);
+  await expect(submitSessionTurn(address, task, { ...options, fetch: post })).resolves.toEqual(fixture.cli.response.body);
+  expect(post).toHaveBeenCalledExactlyOnceWith(fakeTurnOrigin + path, expect.objectContaining({
+    method,
+    headers: { Authorization: `Bearer ${fakeTurnToken}`, "Content-Type": "application/json" },
+  }));
+  expect(JSON.parse(server.requests[0]!)).toEqual(body);
+  expect(sessionTurnPayloadDigest(task)).toBe(payloadDigest);
+  expect(sessionTurnPayloadDigest("  café e\u0301 🧪\r\n"))
+    .toBe("1159a8880f0da4e7591e833579295b98f9888401c7d738371900922c1b5c2ebc");
+});
+
+test("retries a lost acknowledgement with the same bytes and runs the claim once", async () => {
+  const server = fakeSessionTurnServer({ loseAcknowledgement: true });
+  const submit = () => submitSessionTurn(address, task, { ...options, fetch: server.fetch });
+  const receipt = await submit();
+  expect(receipt).toEqual(fixture.cli.response.body);
+  expect(server.requests).toEqual([JSON.stringify(body), JSON.stringify(body)]);
+  await expect(submit()).resolves.toEqual(receipt);
+  expect(server.executions).toBe(1);
+});
+
+test("surfaces a changed task as a conflict without replacing or retrying the turn", async () => {
+  const server = fakeSessionTurnServer();
+  const bound = { ...options, fetch: server.fetch };
+  await submitSessionTurn(address, task, bound);
+  await expect(submitSessionTurn(address, "Changed task", bound)).rejects.toMatchObject({ code: 409 });
+  expect(server.requests).toHaveLength(2);
+  expect(JSON.parse(server.requests[1]!)).toMatchObject({ turnId: address.turnId, task: "Changed task" });
+  expect(server.executions).toBe(1);
+});
+
+test.each([
+  { configuration: undefined },
+  { caller: { ...caller, tenantId: "other-tenant" } },
+  { caller: { ...caller, principalId: "other-principal" } },
+  { destination: "https://other.example" },
+  { configuration: { ...configuration, workspaceId: "other-workspace" } },
+  { configuration: { ...configuration, issuer: "" } },
+  { configuration: { ...configuration, resource: "" } },
+  { configuration: { ...configuration, tokenEnv: "" } },
+])("rejects an unbound submit before resolving the secret or sending a request (%j)", async override => {
+  const post = vi.fn<typeof fetch>();
+  const resolveSecret = vi.fn(() => fakeTurnToken);
+  const env = { get [configuration.tokenEnv]() { return resolveSecret(); } };
+  await expect(submitSessionTurn(address, task, { ...options, ...override, env, fetch: post })).rejects.toThrow();
+  expect(resolveSecret).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test("requires a configured secret before sending a request", async () => {
+  const post = vi.fn<typeof fetch>();
+  await expect(submitSessionTurn(address, task, { ...options, env: {}, fetch: post })).rejects.toThrow();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test("refuses a redirect without following or retrying it", async () => {
+  const post = vi.fn<typeof fetch>(async (input, init) => {
+    expect(input).toBe(fakeTurnOrigin + path);
+    expect(init?.redirect).toBe("manual");
+    return Response.redirect("https://other.example/receive", 307);
+  });
+  await expect(submitSessionTurn(address, task, { ...options, fetch: post })).rejects.toMatchObject({ code: 307 });
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  [201, fixture.cli.response.body],
+  [200, { ...fixture.cli.response.body, turnId: "other-turn" }],
+  [200, { ...fixture.cli.response.body, streamRef: "" }],
+])("rejects an invalid acknowledgement without retrying (HTTP %i, %j)", async (status, receipt) => {
+  const post = vi.fn<typeof fetch>(async () => Response.json(receipt, { status }));
+  await expect(submitSessionTurn(address, task, { ...options, fetch: post })).rejects.toThrow();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+test("stops on authority refusal without retrying", async () => {
+  const server = fakeSessionTurnServer({ generationId: "other-generation" });
+  await expect(submitSessionTurn(address, task, { ...options, fetch: server.fetch })).rejects.toMatchObject({ code: 403 });
+  expect(server.requests).toHaveLength(1);
+  expect(server.executions).toBe(0);
+});
