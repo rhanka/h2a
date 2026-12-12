@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RemoteCliConfig } from "../config.js";
 import type { RegistryEntry } from "../registry.js";
 import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
-import type { RightPanelSession } from "./right-panel.js";
+import { buildRightPanelSnapshot, type RightPanelSession } from "./right-panel.js";
 import {
+  PartitionedSnapshotCache,
   RightPanelSnapshotRefresher,
   TrackJournalCache,
   TranscriptScanCache,
@@ -201,6 +202,93 @@ afterEach(() => {
     const dir = tempDirs.pop()!;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("station snapshot cache writes", () => {
+  const partition = { ownerKey: "owner", nodeId: "node" };
+  const intervalMs = 3_000;
+  const snapshot = (title: string) => buildRightPanelSnapshot({
+    groups: [{ title, sessions: [] }], decisions: [],
+  });
+
+  function fixture() {
+    const filePath = join(makeTempDir("station-snapshot-cache-"), "station-snapshot-cache.json");
+    const options = { filePath, writeIntervalMs: intervalMs };
+    return { filePath, options, cache: new PartitionedSnapshotCache(options) };
+  }
+
+  it("makes zero disk writes across 60 unchanged refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, options, cache } = fixture();
+      cache.set(partition, Date.now(), snapshot("Portfolio"));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      const warmCache = new PartitionedSnapshotCache(options);
+      // The writer replaces the file atomically, so each replacement changes its inode.
+      const inode = statSync(filePath).ino;
+      const refresher = new RightPanelSnapshotRefresher({
+        initialSnapshot: snapshot("Portfolio"),
+        now: Date.now,
+        load: async () => {
+          const next = snapshot("Portfolio");
+          warmCache.set(partition, Date.now(), next);
+          return next;
+        },
+      });
+      let writes = 0;
+      let previousInode = inode;
+      for (let i = 0; i < 60; i++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await refresher.maybeRefresh();
+        const nextInode = statSync(filePath).ino;
+        if (nextInode !== previousInode) writes++;
+        previousInode = nextInode;
+      }
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(writes + Number(statSync(filePath).ino !== previousInode)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds writes over 10 seconds of changes and persists the latest snapshot", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, options, cache } = fixture();
+      let writes = 0;
+      let previousInode: number | undefined;
+      for (let i = 1; i <= 10; i++) {
+        cache.set(partition, Date.now(), snapshot(`Portfolio ${i}`));
+        await vi.advanceTimersByTimeAsync(1_000);
+        const inode = statSync(filePath, { throwIfNoEntry: false })?.ino;
+        if (inode !== previousInode) writes++;
+        previousInode = inode;
+      }
+      expect(writes).toBeGreaterThan(0);
+      expect(writes).toBeLessThanOrEqual(Math.ceil(10_000 / intervalMs) + 1);
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.title)
+        .toBe("Portfolio 10");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([undefined, "{truncated"])("rebuilds after a cold cache load (%s)", async (contents) => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, options } = fixture();
+      if (contents !== undefined) writeFileSync(filePath, contents);
+      const cache = new PartitionedSnapshotCache(options);
+      expect(cache.get(partition, Date.now())).toBeUndefined();
+      cache.set(partition, Date.now(), snapshot("Rebuilt"));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.title)
+        .toBe("Rebuilt");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function writeRegistry(path: string, entries: RegistryEntry[]): void {
