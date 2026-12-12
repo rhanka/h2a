@@ -411,8 +411,11 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       const previous = lastLaunch(history, state => state.lease === seat.id);
       if (previous) {
         if (previous.digest !== digest) throw new Error("the seat already owns a different launch");
-        return { state: previous.state, launchId: seat.name, workspace: target, retrySafe: false,
+        const receipt = { state: previous.state, launchId: seat.name, workspace: target, retrySafe: false,
           check: "Use h2a_workspace_lanes to check the named lane." };
+        try { apply(previous, previous); }
+        catch { return { ...receipt, bookkeepingWarning: { code: "launch_audit_incomplete" } }; }
+        return receipt;
       }
       if (!trust.conductorFolderTrustSync(seat.profile, target, deps)) throw new Error("native folder trust is required for launch");
       for (const hook of await hooks.list(target)) {

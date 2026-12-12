@@ -117,7 +117,7 @@ export class LaunchJournal {
           return terminal;
         });
       } catch (error) {
-        const warnedTerminal = warned(terminal, spawned, error);
+        const warnedTerminal = spawned && warned(terminal, spawned, error);
         if (warnedTerminal) return warnedTerminal;
         throw error;
       }
