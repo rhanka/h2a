@@ -78,6 +78,7 @@ test("E1 RED: unknown fields and unknown versions refuse", () => {
   const noSchema = { ...VALID };
   delete noSchema.schema;
   refuse(parseRemoteEnrolmentRecord(noSchema), "missing-field", "schema");
+  refuse(parseRemoteEnrolmentRecord(Object.create(VALID)), "missing-field", "schema");
   for (const bad of [null, [], "record", 42]) {
     refuse(parseRemoteEnrolmentRecord(bad), "not-an-object");
   }
@@ -121,18 +122,23 @@ test("E1 RED: invalid usages refuse as invalid scope", () => {
     ["sessions.observe", "sessions.observe"],
     "sessions.observe",
     [42],
+    ["artifacts.publish"],
+    ["sessions.observe", "artifacts.publish"],
     ["sessions.observe", "sessions.operate", "artifacts.publish", "sessions.observe"]
   ]) {
     refuse(parse({ usages: bad }), "invalid-scope", "usages");
   }
   const allUsages = parse({ usages: ["artifacts.publish", "sessions.operate", "sessions.observe"] });
-  assert.equal(allUsages.ok, true);
+  refuse(allUsages, "invalid-scope", "usages");
 });
 
 test("E1 RED: invalid workspace scope refuses", () => {
   for (const bad of [
     null,
+    "personal:user-other",
     "ws-test-0001",
+    { kind: "none" },
+    { kind: "workspaces", workspaceIds: ["ws-test-0001"] },
     {},
     { kind: "all" },
     { kind: "*" },
@@ -168,6 +174,7 @@ test("E1 RED: malformed endpoints and origins refuse", () => {
   for (const bad of [
     "ws://mesh.example.test/trunk/v1",
     "https://mesh.example.test/trunk/v1",
+    "wss://mesh.example.test:99999/trunk/v1",
     "wss://mesh.example.test/trunk/v1?x=1",
     "wss://mesh.example.test/trunk/v1#frag",
     "wss://user@mesh.example.test/trunk/v1",
@@ -205,4 +212,22 @@ test("E1 RED: malformed identifiers, fingerprint, public key and local state ref
   for (const state of ["active", "disabled", "revocation-pending", "revoked"]) {
     assert.equal(parse({ localState: state }).ok, true, state);
   }
+});
+
+test("E1 RED: only canonical base64 for a 32-byte Ed25519 public key parses", () => {
+  for (const publicKey of [
+    "arbitrary-public-key",
+    "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURp=",
+    Buffer.alloc(31).toString("base64")
+  ]) {
+    refuse(parse({ publicKey }), "invalid-field", "publicKey");
+  }
+});
+
+test("E1 RED: the fingerprint and key reference must identify the supplied public key", () => {
+  const publicKey = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+  const fingerprint = "EH7D-DX5B-KSRG-CYTL";
+  refuse(parse({ publicKey, fingerprint: "AAAA-BBBB-CCCC-DDDD", keyRef: "AAAA-BBBB-CCCC-DDDD" }), "invalid-field", "fingerprint");
+  refuse(parse({ publicKey, fingerprint, keyRef: "AAAA-BBBB-CCCC-DDDD" }), "invalid-field", "keyRef");
 });
