@@ -2396,7 +2396,7 @@ export class PartitionedSnapshotCache {
 
   #persistToDisk(): void {
     if (!this.#filePath || !this.#dirty) return;
-    const revision = this.#revision();
+    const revision = this.#contentRevision();
     if (revision === this.#persistedRevision) {
       this.#dirty = false;
       return;
