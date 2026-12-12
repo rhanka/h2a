@@ -411,8 +411,11 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       const previous = lastLaunch(history, state => state.lease === seat.id);
       if (previous) {
         if (previous.digest !== digest) throw new Error("the seat already owns a different launch");
-        apply(previous, previous);
-        return { state: previous.state, launchId: seat.name, retrySafe: false };
+        const receipt = { state: previous.state, launchId: seat.name, workspace: target, retrySafe: false,
+          check: "Use h2a_workspace_lanes to check the named lane." };
+        try { apply(previous, previous); }
+        catch { return { ...receipt, bookkeepingWarning: { code: "launch_audit_incomplete" } }; }
+        return receipt;
       }
       if (!trust.conductorFolderTrustSync(seat.profile, target, deps)) throw new Error("native folder trust is required for launch");
       for (const hook of await hooks.list(target)) {
@@ -447,13 +450,15 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
     return (options.launch ?? executeH2aRun)(delegatedRun) as Record<string, unknown>;
   }
   const { request, state } = launched;
+  const recovery = { launchId: request.name, workspace: request.workspace, retrySafe: false,
+    check: "Use h2a_workspace_lanes to check the named lane." };
   let outcome: Record<string, unknown>;
   try {
     const launch = await (options.launch ?? executeH2aRun)(request);
-    outcome = launch && typeof launch === "object" ? launch as Record<string, unknown> : { state: "unknown" };
+    outcome = launch && typeof launch === "object" ? launch as Record<string, unknown> : { state: "unknown", ...recovery };
     if (outcome.stopped === true) outcome = { ...outcome, state: "stopped" };
   } catch {
-    outcome = { error: "launch outcome could not be verified", state: "unknown", retrySafe: false };
+    outcome = { state: "unknown", ...recovery };
   }
   const final: LaunchState = { ...state, state: typeof outcome.state === "string" ? outcome.state : "unknown" };
   const pid = (outcome.session as { pid?: number } | undefined)?.pid;
@@ -463,8 +468,13 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       if (Number.isSafeInteger(startTime)) final.processIdentity = { ...currentIdentity(), pid, startTime };
     } catch { /* An ambiguous worker keeps its lease. */ }
   }
-  await runWithLock(() => appendOperatorAudit(paths.audit, { ...base, id: randomUUID(), operationId: base.id, at: new Date(now()).toISOString(),
-    phase: final.state === "unknown" ? "uncertain" : "applied", before: state, after: final }));
+  try {
+    await runWithLock(() => appendOperatorAudit(paths.audit, { ...base, id: randomUUID(), operationId: base.id, at: new Date(now()).toISOString(),
+      phase: final.state === "unknown" ? "uncertain" : "applied", before: state, after: final }));
+  } catch {
+    // The admission already prevents another spawn for this seat.
+    return { ...recovery, ...outcome, bookkeepingWarning: { code: "launch_audit_incomplete" } };
+  }
   return outcome;
 }
 
