@@ -64,4 +64,35 @@ describe("upgrade watch source table and comparator (W1, #838)", () => {
       latest: "unknown", next: "unknown",
     });
   });
+
+  it("regression: accepts build metadata and ignores it in comparison", () => {
+    expect(compareSemver("1.2.3+build.42", "1.2.3")).toBe(0);
+    expect(compareSemver("1.2.3+build.42", "1.2.3+other.001-x")).toBe(0);
+    expect(compareSemver("1.2.3-alpha+001", "1.2.3-alpha")).toBe(0);
+    expect(compareSemver("1.2.3+", "1.2.3")).toBeUndefined();
+    expect(compareSemver("1.2.3+build..42", "1.2.3")).toBeUndefined();
+    expect(compareSemver("1.2.3+build_42", "1.2.3")).toBeUndefined();
+    expect(relationToChannel("1.2.3+build.42", "1.2.3")).toBe("current");
+  });
+
+  it("regression: keeps integer precision beyond the safe-integer limit", () => {
+    expect(compareSemver("9007199254740993.0.0", "9007199254740992.0.0")).toBe(1);
+    expect(compareSemver("9007199254740992.0.0", "9007199254740993.0.0")).toBe(-1);
+    expect(compareSemver("1.0.0-9007199254740993", "1.0.0-9007199254740992")).toBe(1);
+    expect(compareSemver("1.0.0-9007199254740992", "1.0.0-9007199254740993")).toBe(-1);
+  });
+
+  it("regression: rejects versions surrounded by spaces", () => {
+    expect(compareSemver(" 1.2.3", "1.2.3")).toBeUndefined();
+    expect(compareSemver("1.2.3 ", "1.2.3")).toBeUndefined();
+    expect(compareSemver("1.2.3", " 1.2.3")).toBeUndefined();
+    expect(relationToChannel(" 1.2.3", "1.2.3")).toBe("unknown");
+  });
+
+  it("regression: cliSource returns undefined for inherited property names", () => {
+    expect(cliSource("constructor")).toBeUndefined();
+    expect(cliSource("toString")).toBeUndefined();
+    expect(cliSource("__proto__")).toBeUndefined();
+    expect(cliSource("hasOwnProperty")).toBeUndefined();
+  });
 });
