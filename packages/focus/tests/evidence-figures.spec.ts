@@ -1,11 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import { crc32, deflateSync } from 'node:zlib';
 import { evidenceFixture, source } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
 import { sectionFigures } from '../src/render/evidence-figures.js';
 
-const png = (w = 8, h = 6, pad = 0) => {
-  const b = Buffer.alloc(33 + pad); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(b);
+const chunk = (type: string, data: Buffer) => {
+  const head = Buffer.alloc(8); head.writeUInt32BE(data.length); head.write(type, 4);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])));
+  return Buffer.concat([head, data, crc]);
+};
+const png = (w = 8, h = 6, pad = 0, depth = 1) => {
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w); ihdr.writeUInt32BE(h, 4); ihdr[8] = depth;
+  const idat = Buffer.concat([deflateSync(Buffer.alloc((Math.ceil(w / 8) + 1) * h)), Buffer.alloc(pad)]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
+    chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]);
+};
+const pngTruncated = (w = 8, h = 6) => {
+  const b = Buffer.alloc(33); Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(b);
   b.writeUInt32BE(13, 8); b.write('IHDR', 12); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b;
 };
+const jpeg = () => Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0, 0xff, 0xd9]);
 const img = (id: string, bytes: Buffer, extra = {}) =>
   ({ ...source(id, bytes, 'image/png'), width: 8, height: 6, alt: `Alt ${id}`, ...extra });
 const docWith = (sources: any[], citationRefs: string[], locator: any = { kind: 'image', caption: 'État observé' }) => {
@@ -39,6 +52,17 @@ describe('diagram section figures', () => {
     const bad = img('bad', png(), { sha256: '0'.repeat(64) });
     const text = { ...source('txt', 'hello'), alt: 'x' };
     const doc = docWith([bad, text], ['c0', 'c1']);
+    expect(sectionFigures(doc, diagram(doc))).toEqual([]);
+  });
+  it('rejects a truncated PNG and an illegal IHDR bit depth', () => {
+    const doc = docWith([img('cut', pngTruncated()), img('deep', png(8, 6, 0, 3))], ['c0', 'c1']);
+    expect(sectionFigures(doc, diagram(doc))).toEqual([]);
+  });
+  it('accepts JPEG only under the exact image/jpeg media type, never inherited property names', () => {
+    const jpg = (id: string, mediaType: string) => ({ ...source(id, jpeg(), mediaType), width: 3, height: 2, alt: `Alt ${id}` });
+    const ok = docWith([jpg('ok', 'image/jpeg')], ['c0']);
+    expect(sectionFigures(ok, diagram(ok))).toMatchObject([{ sourceId: 'ok', width: 3, height: 2 }]);
+    const doc = docWith([jpg('ctor', 'constructor'), jpg('proto', '__proto__')], ['c0', 'c1']);
     expect(sectionFigures(doc, diagram(doc))).toEqual([]);
   });
   it('shows a repeated citation once per section', () => {

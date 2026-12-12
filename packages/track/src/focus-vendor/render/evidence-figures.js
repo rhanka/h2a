@@ -4,14 +4,40 @@ import { imageDimensions } from '../validation/evidence-shape.js';
 import { isEvidenceDossier } from '../model.js';
 /** Inline diagram figures: larger than thumbnails, still bounded per image and per document. */
 export const FIGURE_LIMITS = { bytes: 2 * 1024 * 1024, axis: 8192, pixels: 24_000_000, count: 64 };
-const MEDIA = { 'image/png': 'image/png', 'image/jpeg': 'image/jpeg' };
+const PNG_DEPTHS = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+/** Structural decodability beyond the header dims: PNG chunks fit the buffer, IHDR depth/colour is
+ * legal, an IDAT exists and a final IEND closes the file; JPEG ends with EOI (its SOF dims already
+ * came from imageDimensions). A header-only or truncated carrier is never inserted into the DOM. */
+function decodableImage(bytes, media) {
+    if (media === 'image/jpeg')
+        return bytes.length >= 4 && bytes[0] === 255 && bytes[1] === 216
+            && bytes[bytes.length - 2] === 255 && bytes[bytes.length - 1] === 217;
+    if (bytes.length < 45 || ![137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v))
+        return false;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let off = 8, idat = false;
+    while (off + 8 <= bytes.length) {
+        const len = view.getUint32(off), type = String.fromCharCode(bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]);
+        if (off + 12 + len > bytes.length)
+            return false;
+        if (off === 8 && (type !== 'IHDR' || len !== 13 || !PNG_DEPTHS[bytes[off + 17]]?.includes(bytes[off + 16])))
+            return false;
+        if (type === 'IDAT')
+            idat = true;
+        if (type === 'IEND')
+            return len === 0 && idat && off + 12 === bytes.length;
+        off += 12 + len;
+    }
+    return false;
+}
 /**
  * The one image check shared by thumbnails and diagram figures: embedded PNG/JPEG whose carrier,
  * byte size, SHA-256 and byte-derived dimensions verify (and match any declared dimensions).
  * Anything else returns undefined so the caller keeps the textual citation. No validation path.
  */
 export function verifiedImage(source, limits) {
-    const media = MEDIA[source.mediaType];
+    const media = source.mediaType === 'image/png' ? 'image/png'
+        : source.mediaType === 'image/jpeg' ? 'image/jpeg' : undefined;
     if (!media || source.encoding !== 'base64')
         return undefined;
     try {
@@ -19,7 +45,7 @@ export function verifiedImage(source, limits) {
         if (bytes.length > limits.bytes || bytes.length !== source.size || sha256(bytes) !== source.sha256)
             return undefined;
         const dims = imageDimensions(bytes, media);
-        if (!dims)
+        if (!dims || !decodableImage(bytes, media))
             return undefined;
         const [width, height] = dims;
         if (!width || !height || width > limits.axis || height > limits.axis || width * height > limits.pixels)
