@@ -4,25 +4,82 @@ import fixture from "../../src/sentropic/fixtures/session-turn.json" with { type
 export const fakeTurnOrigin = "https://mesh.example";
 export const fakeTurnToken = "fixture-bearer";
 
-export function fakeSessionTurnServer({ loseAcknowledgement = false, generationId = fixture.cli.request.body.generationId } = {}) {
+const stream = fixture.stream;
+type Terminal = (typeof stream.response.events)[number] & { code?: string };
+const toolResult = { tool: "bash", result: "café 🧪" };
+const encode = new TextEncoder();
+
+export function fakeSessionTurnServer({
+  loseAcknowledgement = false, generationId = fixture.cli.request.body.generationId,
+  splitUtf8 = false, splitFraming = false, repeatFrame = false, malformedFrame = false,
+  terminal = stream.response.events[0]!,
+}: { loseAcknowledgement?: boolean; generationId?: string; splitUtf8?: boolean; splitFraming?: boolean;
+     repeatFrame?: boolean; malformedFrame?: boolean; terminal?: Terminal } = {}) {
   const { request, response } = fixture.cli;
   const claims = new Map<string, {
     generationId: string;
     payloadDigest: string;
     receipt: typeof response.body;
+    journal: Array<Terminal | { turnId: string; sequence: number; type: string; data: typeof toolResult; meter: Terminal["meter"] }>;
   }>();
   const requests: string[] = [];
+  const streamRequests: string[] = [];
+  const readers = new Set<() => void>();
+  let released = false;
+  const tail = (turnId: string) => ({ ...terminal, turnId });
+
+  function read(incoming: Request, claim: NonNullable<ReturnType<typeof claims.get>>, cursor: number) {
+    let stop: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        function emit(frame: string) {
+          const bytes = encode.encode(frame);
+          const cuts = splitFraming ? [2, bytes.length - 1] : [];
+          const accent = bytes.indexOf(0xc3);
+          if (splitUtf8 && accent >= 0) cuts.push(accent + 1);
+          let start = 0;
+          for (const end of [...cuts, bytes.length].sort((a, b) => a - b)) {
+            controller.enqueue(bytes.slice(start, end));
+            start = end;
+          }
+        }
+        function close() { stop(); controller.close(); }
+        function flush() {
+          for (const event of claim.journal) {
+            if (event.sequence <= cursor) continue;
+            const data = malformedFrame && event.type === "terminal" ? "{" : JSON.stringify(event);
+            const frame = `id: ${event.sequence}\r\ndata: ${data}\r\n\r\n`;
+            emit(frame);
+            if (repeatFrame && event.sequence === 1) emit(frame);
+            cursor = event.sequence;
+          }
+          if (released) close();
+        }
+        stop = () => { readers.delete(flush); incoming.signal.removeEventListener("abort", close); };
+        if (incoming.signal.aborted) return close();
+        readers.add(flush);
+        incoming.signal.addEventListener("abort", close, { once: true });
+        flush();
+      },
+      cancel() { stop(); },
+    });
+    return new Response(body, { status: stream.response.status, headers: { "Content-Type": stream.response.contentType } });
+  }
 
   const post: typeof fetch = async (input, init) => {
     const incoming = new Request(input, init);
-    if (incoming.url !== fakeTurnOrigin + request.path || incoming.method !== request.method) {
+    const isStream = incoming.url === fakeTurnOrigin + stream.request.path;
+    const expected = isStream ? stream.request : request;
+    if (incoming.url !== fakeTurnOrigin + expected.path || incoming.method !== expected.method) {
       return new Response(null, { status: 404 });
     }
     const raw = await incoming.text();
-    requests.push(raw);
-    const body = await new Response(raw).json().catch(() => null) as typeof request.body | null;
-    if (!body || Object.keys(body).length !== Object.keys(request.body).length ||
-        !Object.keys(request.body).every(key => typeof body[key as keyof typeof body] === "string" && body[key as keyof typeof body])) {
+    (isStream ? streamRequests : requests).push(raw);
+    const body = await new Response(raw).json().catch(() => null) as (typeof request.body & typeof stream.request.body) | null;
+    if (!body || Object.keys(body).length !== Object.keys(expected.body).length ||
+        !Object.keys(expected.body).every(key => key === "afterSequence"
+          ? Number.isSafeInteger(body.afterSequence) && body.afterSequence >= 0
+          : typeof body[key as keyof typeof body] === "string" && body[key as keyof typeof body])) {
       return Response.json({ error: "invalid_session_turn" }, { status: 400 });
     }
     if (incoming.headers.get("authorization") !== `Bearer ${fakeTurnToken}` ||
@@ -30,12 +87,14 @@ export function fakeSessionTurnServer({ loseAcknowledgement = false, generationI
         body.generationId !== generationId) {
       return Response.json({ error: "session_turn_authority_refused" }, { status: 403 });
     }
+    const key = JSON.stringify(["fixture-tenant", body.workspaceId, body.sessionId, body.turnId]);
+    const claim = claims.get(key);
+    if (isStream) return claim?.generationId === body.generationId ? read(incoming, claim, body.afterSequence)
+      : Response.json({ error: "session_turn_authority_refused" }, { status: 403 });
     const digest = createHash("sha256").update(Buffer.from(body.task, "utf8")).digest("hex");
     if (body.payloadDigest !== digest) {
       return Response.json({ error: "session_turn_payload_mismatch" }, { status: 400 });
     }
-    const key = JSON.stringify(["fixture-tenant", body.workspaceId, body.sessionId, body.turnId]);
-    const claim = claims.get(key);
     if (claim) {
       if (claim.payloadDigest !== digest || claim.generationId !== body.generationId) {
         return Response.json({ error: "session_turn_conflict" }, { status: 409 });
@@ -44,12 +103,22 @@ export function fakeSessionTurnServer({ loseAcknowledgement = false, generationI
     }
 
     const receipt = { ...response.body, turnId: body.turnId };
-    claims.set(key, { generationId: body.generationId, payloadDigest: digest, receipt });
+    const entry = { turnId: body.turnId, sequence: 1, type: "output", data: toolResult, meter: terminal.meter };
+    claims.set(key, { generationId: body.generationId, payloadDigest: digest, receipt,
+      journal: released ? [entry, tail(body.turnId)] : [entry] });
     if (loseAcknowledgement) {
       loseAcknowledgement = false;
       throw new TypeError("Synthetic disconnect after claim");
     }
     return Response.json(receipt, { status: response.status });
   };
-  return { fetch: post, requests, get executions() { return claims.size; } };
+  return {
+    fetch: post, requests, streamRequests, get executions() { return claims.size; },
+    releaseTerminal() {
+      if (released) return;
+      released = true;
+      for (const claim of claims.values()) claim.journal.push(tail(claim.receipt.turnId));
+      for (const flush of readers) flush();
+    },
+  };
 }
