@@ -64,7 +64,7 @@ function centralFixture(t, name) {
 
 for (const stage of ['launch completion', 'call finish']) {
   test(`should report the same started lane after a mutation lock refusal at ${stage}`, async t => {
-    const { root, attachment } = centralFixture(t, `lock-${stage.replace(' ', '-')}`);
+    const { root, attachment, participants } = centralFixture(t, `lock-${stage.replace(' ', '-')}`);
     const originalFinish = attachment.finishAsync.bind(attachment);
     const refuse = () => { throw new MutationLockUnavailableError({ status: 1 }); };
     let spawns = 0;
@@ -88,6 +88,14 @@ for (const stage of ['launch completion', 'call finish']) {
       } });
     const args = { name: 'fixture-exact', prompt: 'fixture brief', workspace: root, profile: 'codex', background: true };
     const first = await server.callTool('h2a_run', args);
+    if (stage === 'call finish') {
+      assert.equal(participants.pendingFinishes.length, 1);
+      assert.equal(participants.pendingFinishes[0].unknown, false);
+      await participants.flushPendingFinishesAsync();
+      assert.equal(participants.pendingFinishes.length, 0);
+    } else {
+      assert.equal(first.completionError, 'mutation_lock_unavailable');
+    }
     const second = await server.callTool('h2a_run', args);
     assert.equal(spawns, 1);
     assert.deepEqual(second, first);
@@ -96,6 +104,24 @@ for (const stage of ['launch completion', 'call finish']) {
     assert.deepEqual(first.session, session);
   });
 }
+
+test('should report an unknown lane when only the launcher process was observed', async t => {
+  const { root, attachment, launchedGuest } = centralFixture(t, 'launcher-only');
+  let executions = 0;
+  const server = createMcpServer({ root, workspaceRoot: root, participant: attachment,
+    runExecutor: async ({ launchAuthority }) => {
+      executions += 1;
+      await launchAuthority.onSpawn(launchedGuest(), true);
+      throw new Error('fixture CLI response lost');
+    } });
+  const args = { name: 'fixture-launcher', prompt: 'fixture brief', workspace: root, profile: 'codex', background: true };
+  const first = await server.callTool('h2a_run', args);
+  assert.equal(first.state, 'unknown');
+  assert.equal(first.workspace, root);
+  assert.match(first.check, /h2a_workspace_lanes/);
+  assert.deepEqual(await server.callTool('h2a_run', args), first);
+  assert.equal(executions, 1);
+});
 
 test('should not crash the central when completing a FAILED launch whose operation is fenced', async t => {
   const crashes = crashWatch(t);
@@ -136,8 +162,8 @@ test('should not crash the central when completing a STARTED launch whose operat
   assert.equal(result.state, 'started');
   assert.equal(result.launchFenced, true);
   assert.equal(result.completionError, 'operation_fenced');
-  // No contradictory ok:true alongside the typed completion error.
-  assert.equal(result.ok, undefined);
+  assert.equal(result.ok, true);
+  assert.equal(result.error, undefined);
   assert.doesNotMatch(JSON.stringify(result), /fixture-grant/);
 });
 

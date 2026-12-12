@@ -46,6 +46,32 @@ test("should accept the typed pre-create refusal through the synchronous CLI bri
   })), capabilityFailure);
 });
 
+test("should recover a started lane from its owned receipt when the runtime reports failure", async t => {
+  const workspace = mkdtempSync(join(tmpdir(), "mcp-run-receipt-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const directory = join(workspace, ".h2a", "runs", request.name);
+  mkdirSync(directory, { recursive: true });
+  let executions = 0;
+  const launch = createH2aRunLauncher(req => executeH2aRunWithAsyncSpawn(req, (_command, _args, options) => {
+    executions++;
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    setImmediate(() => {
+      writeFileSync(join(directory, "launch.json"), JSON.stringify({ state: "started", token: options.env.H2A_RUN_LAUNCH_TOKEN }));
+      child.stderr.end("mutation_lock_unavailable");
+      child.emit("close", 1);
+    });
+    return child;
+  }));
+  const args = { ...request, workspace };
+  const first = await launch(args);
+  assert.equal(first.state, "started");
+  assert.equal(first.launchId, request.name);
+  assert.equal(first.workspace, workspace);
+  assert.equal(first.error, undefined);
+  assert.deepEqual(await launch(args), first);
+  assert.equal(executions, 1);
+});
+
 test("should preserve a pane sidecar failure and the rollback outcome after spawning the launcher", async () => {
   for (const stopped of [true, false]) {
     const failure = { kind: "h2a.run.failure", version: 1, launchId: request.name,

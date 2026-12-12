@@ -20,11 +20,12 @@ function isTerminalResult(result) {
 // `bookkeepingIncomplete` is the settlement fact callers and reconciliation
 // read; the warning stays diagnostic only and is never a predicate.
 function warned(terminal, spawned, error) {
-  if (!spawned) return null;
+  if (!spawned && terminal.state !== 'started') return null;
   const locked = error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable';
   const code = locked ? 'mutation_lock_unavailable'
     : typeof error?.code === 'string' && error.code ? error.code : 'launch_bookkeeping_failed';
-  return { ...terminal, childProcessIdentity: spawned, bookkeepingIncomplete: true, bookkeepingWarning: { code } };
+  return { ...terminal, ...(spawned ? { childProcessIdentity: spawned } : {}),
+    bookkeepingIncomplete: true, bookkeepingWarning: { code } };
 }
 
 // The launcher child is the delegated executor of both launch admissions.
@@ -83,11 +84,12 @@ export class LaunchJournal {
       return { path, memo, secret };
     });
     if (reserved.existing) return this.result(reserved.existing);
-    let spawned = null;
+    let spawned = null, launcherOnly = false;
     // Mirror the async variant: record the spawn BEFORE taking the lock, so a
     // lock failure here cannot hide a child that already runs.
-    const onSpawn = childProcessIdentity => {
+    const onSpawn = (childProcessIdentity, isLauncher = false) => {
       spawned = childProcessIdentity;
+      launcherOnly = isLauncher;
       try {
         return this.registry.withLock(() => {
           const old = readState(reserved.path, 'launchMemo');
@@ -122,7 +124,7 @@ export class LaunchJournal {
     };
     // The launch already spawned: whatever fails later, the caller must see
     // the lane and never an `unknown` that invites a second writer.
-    const fail = error => spawned
+    const fail = error => spawned && !launcherOnly
       ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
       : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
@@ -176,9 +178,10 @@ export class LaunchJournal {
     if (reserved.existing) return this.result(reserved.existing);
     let spawnWrite = Promise.resolve();
     // The memo write below is best effort; the final memo still records the launcher.
-    let spawned = null;
-    const onSpawn = childProcessIdentity => {
+    let spawned = null, launcherOnly = false;
+    const onSpawn = (childProcessIdentity, isLauncher = false) => {
       spawned = childProcessIdentity;
+      launcherOnly = isLauncher;
       const p = this.registry.withLockAsync(() => {
         const old = readState(reserved.path, 'launchMemo');
         if (!old || old.value.state === 'completed') return;
@@ -220,7 +223,7 @@ export class LaunchJournal {
       }
     };
     // Same rule as the sync variant: a proven spawn outranks any later failure.
-    const fail = error => spawned
+    const fail = error => spawned && !launcherOnly
       ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
       : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
