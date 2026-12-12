@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import childProcess, { spawn } from 'node:child_process';
+import childProcess, { fork, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   assertResponsiveUnderContention,
@@ -162,9 +163,10 @@ async function pingOnce(endpoint) {
   return { elapsedMs: performance.now() - t0, status: res.status, body };
 }
 
-async function initDirectSession(central, workspace, extraHeaders = {}) {
+async function initDirectSession(central, workspace, extraHeaders = {}, auth = {}) {
   const marker = readState(central.markerPath, 'marker').value;
   const init = await authenticatedHttpRequest(central.markerPath, marker, central.endpoint, {
+    ...auth,
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -294,6 +296,110 @@ test('T2.1c: quiet sweeps with 20 shim attachments do not read historical operat
 // ============================================================================
 // T2.2 — Boucle libre sous contention .mutation.lock (2 500 ms)
 // ============================================================================
+
+test('#854: status stays available and a mutation waits during identity reconnects', { timeout: 60_000 }, async t => {
+  const f = fixture(t);
+  const central = await f.start();
+  const { marker, sessionId } = await initDirectSession(central, f.dir);
+  const call = async (sid, name, args = {}, auth = {}) => {
+    const response = await authenticatedHttpRequest(central.markerPath, marker, central.endpoint, {
+      ...auth,
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid },
+      body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method: 'tools/call',
+        params: { name, arguments: args } }),
+      signal: AbortSignal.timeout(8_000)
+    });
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.ok(body.result, JSON.stringify(body));
+    assert.notEqual(body.result.isError, true, JSON.stringify(body));
+    return JSON.parse(body.result.content[0].text);
+  };
+  const status = () => call(sessionId, 'h2a_central_status');
+  assert.equal(typeof (await status()).running, 'boolean'); // Warm registry dispatch.
+  await call(sessionId, 'h2a_session_open', { instance: 'claude:lock-starve' });
+
+  const wdir = writerDirectory(f.root);
+  const lanes = 4;
+  const priorInstances = [];
+  for (let round = 0; round < 3; round++) {
+    const connections = await Promise.all(Array.from({ length: lanes }, async (_, lane) => {
+      const attachment = captureCentralAttachment(f.root, f.dir, { host: 'claude', 'auto-open': 'true' }, {
+        CLAUDE_CODE_SESSION_ID: `lock-starve-${lane}`
+      });
+      const auth = { attachmentId: attachment.id, transportEpoch: 1 };
+      const opened = await initDirectSession(central, f.dir, {
+        'x-h2a-attachment': Buffer.from(JSON.stringify(attachment)).toString('base64url')
+      }, auth);
+      return { id: opened.sessionId, auth };
+    }));
+    // A real external FLOCK makes the status/mutation overlap deterministic
+    // even when the identity workers finish quickly on an unloaded runner.
+    const holder = f.trackHolder(await holdFlockInChild(join(wdir, '.mutation.lock')));
+    const started = performance.now();
+    const mutation = call(sessionId, 'h2a_blockage_raise', {
+      instance: 'claude:lock-starve', scope: 'scope:default', reason: `lock-starve-${round}`
+    });
+    void mutation.catch(() => {}); // Observed after releasing the lock, including on assertion failure.
+    // Once the conversations exist, also probe a real reclaim worker while
+    // the writer FLOCK stays held. Presence activation is a separate write.
+    const worker = round === 0 ? undefined : fork(
+      fileURLToPath(new URL('../dist/runtime/identity/worker.js', import.meta.url)), [], {
+        env: { ...process.env, H2A_ROOT: f.root, CLAUDE_CODE_SESSION_ID: 'lock-starve-0' },
+        stdio: ['ignore', 'ignore', 'inherit', 'ipc']
+      });
+    const workerClosed = worker && once(worker, 'close');
+    const reclaim = worker && once(worker, 'message');
+    worker?.send({ kind: 'resolve_identity', v: 1, budgetMs: 5_000,
+      request: { root: f.root, host: 'claude', cwd: f.dir,
+        reclaimOnly: true, expectedInstance: priorInstances[0] } });
+    try {
+      const deadline = performance.now() + 2_000;
+      while (mutationModule.readLockQueueSnapshot(wdir).depth === 0 && performance.now() < deadline) {
+        await delay(10);
+      }
+      assert.ok(mutationModule.readLockQueueSnapshot(wdir).depth > 0, 'mutation must queue for the writer lock');
+      const [reads, message] = await Promise.race([
+        Promise.all([
+          Promise.all(connections.map(({ id, auth }) => call(id, 'h2a_central_status', {}, auth))),
+          reclaim
+        ]),
+        delay(3_500).then(() => assert.fail('central_status or reclaim waited on .mutation.lock'))
+      ]);
+      for (const result of reads) assert.equal(typeof result.running, 'boolean');
+      if (worker) {
+        assert.equal(message?.[0].kind, 'identity_resolved', JSON.stringify(message));
+        assert.equal(message[0].identity.instance, priorInstances[0]);
+      }
+    } finally {
+      await holder.release();
+      if (worker?.exitCode === null && worker.signalCode === null) worker.kill();
+      await workerClosed;
+      assert.equal((await mutation).blockage.instance, 'claude:lock-starve');
+    }
+    assert.ok(performance.now() - started < 8_000, 'mutation completes within its request budget');
+    await Promise.all(connections.map(async ({ id, auth }, lane) => {
+      const deadline = performance.now() + 20_000;
+      let identity;
+      do {
+        const lease = await authenticatedHttpRequest(central.markerPath, marker,
+          new URL('/_h2a-central/lease/' + id, central.endpoint), auth);
+        assert.equal(lease.status, 200);
+        identity = await lease.json();
+        if (identity.state === 'identity_ready') break;
+        await delay(50);
+      } while (performance.now() < deadline);
+      assert.equal(identity.state, 'identity_ready', JSON.stringify(identity));
+      if (round === 0) priorInstances[lane] = identity.instance;
+      else assert.equal(identity.instance, priorInstances[lane]);
+      const closed = await authenticatedHttpRequest(central.markerPath, marker, central.endpoint, {
+        ...auth, method: 'DELETE', headers: { 'mcp-session-id': id }
+      });
+      assert.equal(closed.status, 200);
+    }));
+  }
+});
 
 test('T2.2: event loop stays free (< 100 ms ping and tools/list) while .mutation.lock is held 2500 ms', { timeout: 20_000 }, async t => {
   const f = fixture(t);
