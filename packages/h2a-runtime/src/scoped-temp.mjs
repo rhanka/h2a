@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const TEMP_ENV_KEYS = ["TMPDIR", "TMP", "TEMP"];
@@ -110,6 +110,22 @@ export function scopedLaunchEnv(env, cwd = process.cwd(), scope = "h2a") {
   return { ...temp, HOME: home, H2A_LAUNCH_HOME: home, H2A_LAUNCH_TMPDIR: temp.TMPDIR };
 }
 
+/**
+ * The runtime directory a Unix socket may bind under, or `undefined`.
+ *
+ * `undefined` is a NAMED answer, not a failure: every caller has a scoped
+ * fallback (see `remoteRunnerSocketPath`), so the absence of a system runtime
+ * dir is handled rather than fatal.
+ *
+ * THIS IS A PATH COMPUTATION, NOT A PROBE. It answers "which convention
+ * applies", never "may this process write there": an absolute `XDG_RUNTIME_DIR`
+ * is echoed because it names the directory the caller's environment is expected
+ * to have provisioned. Making it prove a write put the filesystem back into the
+ * answer, and `defaultNativeTerminalSocketPath()` -- a pure function whose
+ * result the native terminal's own test pins -- silently started returning the
+ * scoped temp path wherever the sandbox's `/run` is an empty read-only tmpfs.
+ * A caller that must BIND rather than describe asks `writableSocketRuntimePath`.
+ */
 export function socketRuntimePath(env = process.env) {
   const configured = env.XDG_RUNTIME_DIR;
   if (configured && isAbsolute(configured)) return assertWorkPath(configured);
@@ -117,6 +133,31 @@ export function socketRuntimePath(env = process.env) {
   if (uid === undefined) return undefined;
   const system = join(SYSTEM_SOCKET_ROOTS[0], String(uid));
   return existsSync(system) ? assertWorkPath(system) : undefined;
+}
+
+/**
+ * The runtime directory a socket may bind under, proven to accept a write, or
+ * `undefined` -- for callers that are about to `mkdir` below it and bind.
+ *
+ * A CANDIDATE MUST ACCEPT A WRITE, not merely be absolute or exist. An
+ * inherited `XDG_RUNTIME_DIR` naming a directory that does not exist used to
+ * come back as a usable base: the caller joined onto it, `mkdirSync` failed, and
+ * the detached runner exited 1 before reporting (`socket-dir-unavailable`).
+ * Existence is not enough either: a runtime dir can be mounted READ-ONLY (the
+ * confinement sandbox does this to the host's `/run/user/<uid>`), so the probe
+ * is a real `accessSync(W_OK)`, which is the permission `prepareRemoteRunnerSocketDir`
+ * and a socket bind actually need.
+ */
+export function writableSocketRuntimePath(env = process.env) {
+  const base = socketRuntimePath(env);
+  if (base === undefined) return undefined;
+  try {
+    mkdirSync(base, { recursive: true, mode: 0o700 });
+    accessSync(base, constants.W_OK);
+    return base;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Recognize a qualified fixture after validating its location. */

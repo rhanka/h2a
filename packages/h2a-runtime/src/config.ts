@@ -435,6 +435,8 @@ export type H2aConfig = {
   command?: string;
   /** Render the reserved bottom status bar in native PTY attach (default true). */
   statusBar?: boolean;
+  /** Vibe fleet gate wrapping each Vibe launch; `VIBE_GATE` wins (default none). */
+  vibeGate?: string;
   /**
    * Opt-in one-per-user central MCP service for sessions launched by `h2a run`
    * and `h2a restore`. The endpoint is persisted once so host MCP config never
@@ -534,6 +536,7 @@ function parseH2a(raw: unknown): H2aConfig | undefined {
   if (typeof h.enabled === "boolean") h2a.enabled = h.enabled;
   if (typeof h.command === "string") h2a.command = h.command;
   if (typeof h.statusBar === "boolean") h2a.statusBar = h.statusBar;
+  if (typeof h.vibeGate === "string" && h.vibeGate.trim()) h2a.vibeGate = h.vibeGate.trim();
   if (h.central && typeof h.central === "object") {
     const centralRaw = h.central as Record<string, unknown>;
     const central: NonNullable<H2aConfig["central"]> = {};
@@ -937,14 +940,15 @@ export function setPlugins(plugins: PluginEntry[]): void {
 }
 
 /** h2a config merged with defaults (sidecar and central MCP are opt-in). */
-export function getH2aConfig(): Required<Omit<H2aConfig, "statusBar">> &
-  Pick<H2aConfig, "statusBar"> {
+export function getH2aConfig(): Required<Omit<H2aConfig, "statusBar" | "vibeGate">> &
+  Pick<H2aConfig, "statusBar" | "vibeGate"> {
   const raw = readRemoteConfig().h2a ?? {};
   return {
     enabled: raw.enabled ?? false,
     command: raw.command ?? DEFAULT_H2A_COMMAND,
     central: raw.central ?? { enabled: false },
     ...(typeof raw.statusBar === "boolean" ? { statusBar: raw.statusBar } : {}),
+    ...(raw.vibeGate ? { vibeGate: raw.vibeGate } : {}),
   };
 }
 

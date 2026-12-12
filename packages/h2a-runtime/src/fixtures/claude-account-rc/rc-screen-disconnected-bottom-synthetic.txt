@@ -1,0 +1,6 @@
+Fixture session is idle.
+
+Remote Control disconnected. Reconnecting…
+
+❯ Try a prompt
+· ? for shortcuts

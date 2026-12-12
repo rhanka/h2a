@@ -2059,17 +2059,22 @@ async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<nu
       { workspace, baselineCommit, decisionId },
       new Date().toISOString(),
     )
+    // A recorded decision is presented as it was written: `.track` is append-only, so a sealed
+    // dossier that carries no figure can never acquire one. `mode: 'history'` exempts exactly that
+    // absence (architect ruling diagram-optional-history, option 1) while every other gate — and any
+    // invalid diagram actually present — still refuses.
+    const presentation = { mode: 'history' } as const
     // U-19: the JSON surface has no renderer, so it validates the doc through the SAME presentation
     // gate (readability included) via the vendored union validator (`v1 | v2` — Track's dossier
     // model stores v1 fields today, so the serialized document carries no `schemaVersion`), then
     // emits the validated document verbatim.
     if (format === 'json') {
-      const validated = validation.assertDecisionDossierForPresentation(doc)
+      const validated = validation.assertDecisionDossierForPresentation(doc, presentation)
       io.out(`${JSON.stringify(validated, null, 2)}\n`)
       return 0
     }
     const rendered =
-      format === 'md' ? core.renderMd(doc) : format === 'html' ? core.renderHtml(doc) : core.renderTerminal(doc)
+      format === 'md' ? core.renderMd(doc, presentation) : format === 'html' ? core.renderHtml(doc, undefined, presentation) : core.renderTerminal(doc, presentation)
     io.out(rendered.endsWith('\n') ? rendered : `${rendered}\n`)
     return 0
   } catch (error) {

@@ -9,8 +9,21 @@ export {
   appendConductorClaim,
   listConductorClaims,
   activeConductorClaims,
+  foldActiveClaims,
+  reassertHeldConductorClaim,
+  CLAIM_CONFLICT_CODE,
+  type ClaimReassertResult,
   type ConductorClaimEvent
 } from "./claims.js";
+
+export {
+  reassertAttachment,
+  liveWorkspaceInstances,
+  REASSERT_MAX_ATTEMPTS,
+  type ReassertResult,
+  type ReassertSession,
+  type ReassertPorts
+} from "./reassert.js";
 
 export {
   recommendConductorLaunch,

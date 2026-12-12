@@ -1,0 +1,5 @@
+Remote Control disconnected. Reconnecting…
+Remote Control connected
+
+❯ Try a prompt
+· ? for shortcuts

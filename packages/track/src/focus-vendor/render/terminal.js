@@ -87,7 +87,7 @@ const renderAffordances = (affordances) => {
 };
 /** Render a decision-dossier document to a terminal string. */
 export const renderTerminal = (doc, opts = {}) => {
-    doc = preparePresentation(doc, opts.proseLimits);
+    doc = preparePresentation(doc, opts.proseLimits, { mode: opts.mode });
     const r = doc.readability;
     const width = opts.width ?? 72;
     const blocks = [
@@ -97,7 +97,7 @@ export const renderTerminal = (doc, opts = {}) => {
         `ref: ${doc.ref}  cursor: ${doc.cursor}`,
         rule(width),
     ];
-    blocks.push(`Owner request: “${r.ownerRequestQuote}”`);
+    blocks.push(`${opts.labels?.requestHeading ?? "Owner request"}: “${r.ownerRequestQuote}”`);
     blocks.push(`Stakes: ${r.stakes}\nReading budget: ${r.readingBudgetMinutes} min (${r.stakesLevel} stakes)`);
     if (r.glossary?.length)
         blocks.push("Glossary:\n" + r.glossary.map((entry) => `  ${entry.term}: ${entry.definition}`).join("\n"));

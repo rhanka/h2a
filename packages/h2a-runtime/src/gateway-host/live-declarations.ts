@@ -13,9 +13,8 @@
  *    full local CloneIdentityDto/WorktreeIdentityDto (host-local realpath,
  *    git-dir and paths needed to operate; only the opaque ids cross to
  *    sentropic). Every write is validated with the engram validators — the
- *    runtime keeps no mirror of the contract, it imports the vendored
- *    neutral contracts entry (../vendor/engram-live, see the
- *    core live/contracts.ts header).
+ *    runtime keeps no mirror of the contract, it imports the installed
+ *    neutral contracts entry (@sentropic/engram-live/contracts).
  *  - Writes are atomic (0600, tmp+rename) through a token-owned staging
  *    file; a corrupt store fails EXPLICITLY, it never silently
  *    restarts empty (that would erase desired live registrations). A
@@ -53,12 +52,12 @@ import {
   validateCloneIdentity,
   validateWorkspaceDeclaration,
   validateWorktreeIdentity,
-} from "../vendor/engram-live/contracts.js";
+} from "@sentropic/engram-live/contracts";
 import type {
   CloneIdentityDto,
   WorkspaceDeclarationDto,
   WorktreeIdentityDto,
-} from "../vendor/engram-live/contracts.js";
+} from "@sentropic/engram-live/contracts";
 
 export const LIVE_DECLARATION_KIND = "h2a-live-declaration";
 export const LIVE_DECLARATION_SCHEMA_VERSION = 1;

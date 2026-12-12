@@ -15,7 +15,7 @@ import {
 } from "../drive/index.js";
 import { MutationLockUnavailableError } from "../handover/mutation.js";
 import { createLocalStore } from "../local-files/index.js";
-import { reapDeadInstancePresence, reapDeadInstancePresenceAsync } from "../local-files/presence.js";
+import { reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
 import { agentVersion } from "../version/agent-version.js";
 import { currentCliVersion } from "../upgrade/index.js";
 import { captureHostOperatorNotices } from '../../hosts/operator-notices.js';
@@ -25,9 +25,12 @@ import {
   isMcpTransportResult,
   type McpServer
 } from "./server.js";
+import { sessionOpenRequest } from "./handlers.js";
+import { HEARTBEAT_RECOVERED, type HeartbeatFailureReport } from "./sessions.js";
 import {
   createIdentityController,
   type ActivationResult,
+  type IdentityWorkerGate,
   type McpIdentityController,
   type McpIdentityRequest,
   type ResolvedIdentityMessage
@@ -86,6 +89,15 @@ export interface RunMcpStdioOptions {
   participant?: import('../handover/participants.js').AttachmentParticipant;
   /** True when hosted inside the machine-local central daemon (enforces 0 spawnSync). */
   centralAttachment?: boolean;
+  /**
+   * The AGENT's own pid, resolved by the bridge that knows it (the central
+   * attachment passes the shim process identity). Auto-open stamps it instead
+   * of `process.pid`, which behind a central would be the CENTRAL's pid.
+   * Absent in standalone mode, where this process IS the agent sidecar.
+   */
+  agentPid?: number;
+  /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
+  agentStartTime?: number;
   /** Captured launch environment, never the daemon's environment. */
   sessionEnv?: NodeJS.ProcessEnv;
   /** Internal transport adapter seam; does not change the MCP tool contract. */
@@ -102,6 +114,11 @@ export interface RunMcpStdioOptions {
   runExecutor?: H2aRunExecutor;
   /** Shared central Focus build manager (when hosted behind mcp-central). */
   focusBuildManager?: FocusBuildManager;
+  /**
+   * The shared identity-worker admission gate (when hosted behind mcp-central).
+   * Absent for a standalone stdio server, which then bounds its own single fork.
+   */
+  identityWorkerGate?: IdentityWorkerGate;
   /** Trusted signer resolved by mcp-serve, never from JSON-RPC arguments. */
   sendContext?: H2ASendSigner;
   messageBackend?: H2AMessageBackend;
@@ -183,6 +200,8 @@ export interface RunMcpStdioOptions {
    * with the eager `autoOpen` path (kept for the existing consumers/tests).
    */
   identityRequest?: McpIdentityRequest;
+  /** A1: boot starts neither identity nor the scan; first need activates both. */
+  lazyAutoOpen?: boolean;
   /**
    * L2: how to activate once the worker resolved a valid identity. `buildAutoOpen`
    * turns the resolved identity into the presence-session config (same shape as
@@ -402,6 +421,8 @@ interface StdioConnectionState {
   uiCapability?: UiExtensionCapability;
   /** The `--host` profile; gates tools/list (host-tools.ts). */
   readonly host?: string;
+  /** Client-gone signal: fencing the lock FIFO waiters of this connection. */
+  signal?: AbortSignal;
 }
 
 /** A malformed JSON-RPC params payload for a method that requires arguments. */
@@ -457,7 +478,8 @@ function handleMethod(
       if (isMcpTransportResult(result)) return result;
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
-        isError: Boolean(result && typeof result === "object" && "error" in result),
+        isError: Boolean(result && typeof result === "object" && "error" in result &&
+          !(name === "h2a_run" && "state" in result && result.state === "unknown")),
       };
     };
     const result = server.callTool(name, args, connection);
@@ -542,6 +564,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   setImmediate(refreshNotices);
   const noticeTimer = setInterval(refreshNotices, 60_000);
   noticeTimer.unref();
+  // Without a central this mcp-serve is a janitor candidate (one runner per host).
+  const stopJanitor = options.centralAttachment ? () => {} : startPresenceJanitor(root);
   const server = createMcpServer({
     operatorNotices: () => operatorNotices,
     ...(options.store ? { store: options.store } : {}),
@@ -550,6 +574,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     workspaceRoot: options.workspaceRoot ?? process.cwd(),
     ...(options.runExecutor ? { runExecutor: options.runExecutor } : {}),
     ...(options.focusBuildManager ? { focusBuildManager: options.focusBuildManager } : {}),
+    // A launch whose completion failed (fenced operation included) is logged
+    // here instead of killing the process: bounded cause, never a secret.
+    onCompletionError: info => stderr.write(`h2a mcp-serve: launch completion failed${info.fenced ? ' (operation fenced)' : ''}: ${info.launchId}: ${info.cause}\n`),
     focusEnv: sessionEnv,
     ...(options.sendContext ? { sendContext: options.sendContext } : {}),
     messageBackend: options.messageBackend,
@@ -561,6 +588,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     // L2: with a deferred identity, the store must not write on boot so
     // initialize/tools-list/status answer on a read-only or not-yet-created root.
     ...(options.identityRequest ? { storeInitialize: false } : {}),
+    ...(options.lazyAutoOpen ? { lazyAutoOpen: true } : {}),
     // L2: the live signer is read on each call so post-activation availability
     // (or its absence after a failure) is always reflected honestly.
     getSendContext: () => liveSendContext,
@@ -570,9 +598,28 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     delegationContext: () => delegation,
     sessions: {
       autoHeartbeat: true,
-      onHeartbeatError: (error) => stderr.write(`h2a mcp-serve: presence heartbeat failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
+      // One line per backoff window, not per tick: `suppressed` is how many
+      // consecutive attempts that window folded into this line. `heartbeat_recovered`
+      // closes the window instead of opening another one.
+      onHeartbeatError: (error) => {
+        const report = error as Partial<HeartbeatFailureReport> & { code?: string };
+        if (report?.code === HEARTBEAT_RECOVERED) {
+          stderr.write(`h2a mcp-serve: presence heartbeat recovered after ${report.failures ?? 0} failed attempt(s)\n`);
+          return;
+        }
+        const detail = report?.suppressed !== undefined
+          ? `${report.message ?? report.code}; ${report.suppressed} suppressed attempt(s), retrying in ~${report.windowMs}ms`
+          : `${error instanceof Error ? error.message : String(error)}; retrying next tick`;
+        stderr.write(`h2a mcp-serve: presence heartbeat failed; ${detail}\n`);
+      },
       ...(heartbeatIntervalMs !== undefined ? { heartbeatIntervalMs } : {}),
-      ...(expiryMs !== undefined ? { expiryMs } : {})
+      ...(expiryMs !== undefined ? { expiryMs } : {}),
+      // Tool-call opens (`h2a_session_open` without `pid`) stamp the agent
+      // pid the bridge resolved — never this process, which behind a central
+      // would be the central's pid. With no agent pid known the registry
+      // refuses pid-less opens instead of naming the wrong owner.
+      ...(options.agentPid !== undefined ? { defaultPid: options.agentPid } : {}),
+      ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {})
     },
     notifications: {
       onError: (error) => stderr.write(`h2a mcp-serve: notification scan failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
@@ -724,14 +771,26 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   };
 
   // DEC-052: start the periodic diff scan so subscribed sessions receive
-  // pushed presence/inbox/negotiation notifications.
-  server.notifications.start();
+  // pushed presence/inbox/negotiation notifications. A1: a LAZY bridge owns
+  // no session yet, so it starts the scan with its registration instead.
+  const lazyAutoOpen = options.lazyAutoOpen === true;
+  let didShutdown = false;
+  let lazyStarted: Promise<unknown> | undefined;
+  const startLazyActivation = (): Promise<unknown> => {
+    lazyStarted ??= (async () => {
+      try { await identityController?.ensureReady(); }
+      finally { if (!didShutdown) server.notifications.start(); }
+    })();
+    void lazyStarted.catch(() => {});
+    return lazyStarted;
+  };
+  if (!lazyAutoOpen) server.notifications.start();
 
   let meshTimer: ReturnType<typeof setInterval> | undefined;
-  let didShutdown = false;
   let shutdownPromise: Promise<void> | undefined;
   function shutdown(reason: "transport_closed" | "signal" = "transport_closed"): void {
     clearInterval(noticeTimer);
+    stopJanitor();
     if (didShutdown) return;
     didShutdown = true;
     if (meshTimer) clearInterval(meshTimer);
@@ -763,6 +822,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     }
     shutdownPromise ??= (async () => {
       clearInterval(noticeTimer);
+      stopJanitor();
       if (didShutdown) return;
       didShutdown = true;
       if (meshTimer) clearInterval(meshTimer);
@@ -810,20 +870,50 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     return context;
   }
 
+  // The workspace ref an auto-opened presence must carry: the identity-derived
+  // ref when the caller did not name one, so a booted presence is attributable
+  // to the conductor election exactly like a presence opened over MCP.
+  function autoOpenWorkspaceBinding(cfg: AutoOpenConfig) {
+    if (cfg.workspace !== undefined) return undefined;
+    return {
+      ...(options.workspaceRoot !== undefined ? { workspaceRoot: options.workspaceRoot } : {}),
+      ...(identityController !== undefined ? { instance: cfg.instance } : {})
+    };
+  }
+
+  // The pid the auto-opened presence names: the agent's own. Standalone the
+  // sidecar IS agent-side so `process.pid` is right; behind a central it
+  // would be the CENTRAL's pid (the original bug), so the bridge-resolved
+  // `agentPid` is stamped instead — and when no agent pid is known the pid is
+  // omitted so the registry refuses (`session_pid_required`) rather than
+  // naming the wrong owner.
+  function autoOpenPid(): number | undefined {
+    if (options.agentPid !== undefined) return options.agentPid;
+    return options.centralAttachment ? undefined : process.pid;
+  }
+  function autoOpenStartTime(): number | undefined {
+    return options.agentStartTime;
+  }
   function openAutoOpenSession(cfg: AutoOpenConfig): string {
     const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
+    const binding = autoOpenWorkspaceBinding(cfg);
+    const pid = autoOpenPid();
+    const startTime = autoOpenStartTime();
     const opened = server.sessions.open({
-      instance: cfg.instance,
-      ...(cfg.host !== undefined ? { host: cfg.host } : {}),
-      ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
-      ...(cfg.name !== undefined ? { name: cfg.name } : {}),
-      version: agentVersion(cfg.host),
-      ...(lc ? { launchContext: lc } : {}),
-      interests: {
-        scopes: [...(cfg.scopes ?? ["scope:default"])],
-        negotiations: []
-      }
+      ...sessionOpenRequest({
+        instance: cfg.instance,
+        ...(cfg.host !== undefined ? { host: cfg.host } : {}),
+        ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
+        ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+        ...(pid !== undefined ? { pid } : {}),
+        ...(startTime !== undefined ? { startTime } : {}),
+        interests: {
+          scopes: [...(cfg.scopes ?? ["scope:default"])],
+          negotiations: []
+        }
+      }, binding),
+      ...(lc ? { launchContext: lc } : {})
     });
     trace?.phase("session_open");
     // Spec 2026-07-25-h2a-lane-addressing §D1b: follow the host-native title
@@ -863,17 +953,22 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   async function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
+    const pid = autoOpenPid();
+    const startTime = autoOpenStartTime();
     const opened = await server.sessions.openAsync({
-      instance: cfg.instance,
-      ...(cfg.host !== undefined ? { host: cfg.host } : {}),
-      ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
-      ...(cfg.name !== undefined ? { name: cfg.name } : {}),
-      version: agentVersion(cfg.host),
-      ...(lc ? { launchContext: lc } : {}),
-      interests: {
-        scopes: [...(cfg.scopes ?? ["scope:default"])],
-        negotiations: []
-      }
+      ...sessionOpenRequest({
+        instance: cfg.instance,
+        ...(cfg.host !== undefined ? { host: cfg.host } : {}),
+        ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
+        ...(cfg.name !== undefined ? { name: cfg.name } : {}),
+        ...(pid !== undefined ? { pid } : {}),
+        ...(startTime !== undefined ? { startTime } : {}),
+        interests: {
+          scopes: [...(cfg.scopes ?? ["scope:default"])],
+          negotiations: []
+        }
+      }, autoOpenWorkspaceBinding(cfg)),
+      ...(lc ? { launchContext: lc } : {})
     });
     trace?.phase("session_open");
     if (cfg.refreshDisplayName) {
@@ -1141,6 +1236,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const activate = options.centralAttachment ? activateAsync : activateSync;
     identityController = createIdentityController({
       request: options.identityRequest,
+      ...(options.identityWorkerGate ? { workerGate: options.identityWorkerGate } : {}),
+      env: sessionEnv,
       ...(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS !== undefined ? { retryMinIntervalMs: Number(sessionEnv.H2A_IDENTITY_RETRY_MIN_MS) } : {}),
       activate,
       ...(prepare ? { prepare } : {}),
@@ -1191,7 +1288,16 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   }
 
   // L3: per-connection SEP-1865 negotiation state (written by initialize).
-  const connection: StdioConnectionState = options.host !== undefined ? { host: options.host } : {};
+  // A gone client (transport close, or the shutdown signal from bin.ts) aborts
+  // the connection signal so queued mutation waiters are released at once.
+  const connectionAbort = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) connectionAbort.abort();
+    else options.signal.addEventListener("abort", () => connectionAbort.abort(), { once: true });
+  }
+  const connection: StdioConnectionState = options.host !== undefined
+    ? { host: options.host, signal: connectionAbort.signal }
+    : { signal: connectionAbort.signal };
 
   options.onServer?.(server);
   if (options.autoOpen && options.centralAttachment) {
@@ -1295,6 +1401,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
             ...(requestId !== undefined ? { requestId } : {})
           });
         }
+        if (lazyAutoOpen && !lazyStarted && request.method === "tools/call") {
+          const name = (request.params as { name?: unknown } | undefined)?.name;
+          const args = (request.params as { arguments?: Record<string, unknown> } | undefined)?.arguments;
+          if (typeof name === "string" && server.needsActivation(name, args)) startLazyActivation();
+        }
         const pending = handleMethod(server, request.method, request.params, connection);
         // Drain asynchronous mesh requests at EOF while detached launches stay
         // independent of the client transport's lifetime.
@@ -1387,6 +1498,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     });
 
     rl.on("close", () => {
+      connectionAbort.abort();
       if (identityController?.status().state === "identity_pending") identityController.cancel("transport_closed");
       void Promise.allSettled(inFlight).then(() => {
         void shutdownAsync().finally(() => {
@@ -1398,6 +1510,12 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     rl.on("error", (err) => {
       void shutdownAsync().finally(() => reject(err));
     });
-    identityController?.start();
+    // Started once, at boot. NOT because the transport "might" need identity:
+    // a launched session registers its presence through it, so deferring the
+    // start to the first tool call left such a session invisible. The CPU cost
+    // of a queued worker is the retry SCHEDULE (see identity/backoff.ts), not
+    // the moment it starts.
+    // A1 exception: a LAZY bridge registers in-band on first need instead.
+    if (!lazyAutoOpen) identityController?.start();
   });
 }

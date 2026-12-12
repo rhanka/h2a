@@ -23,7 +23,11 @@ for (const kind of ['expired', 'malformed', 'unreadable']) {
       if (file === path && !replaced) {
         replaced = true;
         writePresence(root, fresh);
-        assert.deepEqual(readPresence(root, fresh.sessionId), fresh, 'fresh publication exists before scan continues');
+        // The writer stamps the boot it runs under, so the STORED record is the
+        // fixture plus that stamp; `fresh` stays the stamp-free input.
+        const published = readPresence(root, fresh.sessionId);
+        assert.deepEqual({ ...published, bootId: undefined }, { ...fresh, bootId: undefined },
+          'fresh publication exists before scan continues');
         if (kind === 'unreadable') throw Object.assign(new Error('injected read EIO'), { code: 'EIO' });
       }
       return old;
@@ -34,8 +38,11 @@ for (const kind of ['expired', 'malformed', 'unreadable']) {
       assert.equal(replaced, true, 'race was exercised');
       assert.deepEqual(scan.sessions, [], 'stale snapshot is never announced as live');
       if (kind !== 'expired') assert.equal(scan.warnings.length, 1);
-      assert.deepEqual(readPresence(root, fresh.sessionId), fresh, 'scan must not delete the newer heartbeat');
-      assert.deepEqual(listPresenceWithDiagnostics(root).sessions, [fresh], 'next scan rediscovers the fresh session');
+      const republished = readPresence(root, fresh.sessionId);
+      assert.deepEqual({ ...republished, bootId: undefined }, { ...fresh, bootId: undefined },
+        'scan must not delete the newer heartbeat');
+      assert.deepEqual(listPresenceWithDiagnostics(root).sessions.map(s => ({ ...s, bootId: undefined })),
+        [{ ...fresh, bootId: undefined }], 'next scan rediscovers the fresh session');
     } finally { fs.readFileSync = read; syncBuiltinESMExports(); }
   });
 }

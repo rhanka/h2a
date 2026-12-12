@@ -28,8 +28,11 @@ import {
   createTerminalBridge,
   createTerminalInput,
   defaultConnectNativeControlPort,
+  enableRemoteControlServing,
   generateNodeKey,
   nativeCatalogueSid,
+  readShareAllowlist,
+  setShareOptIn,
   TrunkClient
 } from "../dist/runtime/remote-agent/index.js";
 import {
@@ -278,6 +281,18 @@ async function runInRealPty(args, env) {
   });
 }
 
+// A refused `off` latches the runner closed on purpose: a deny that could not be
+// acknowledged by a runner leaves nothing else enforcing the revocation, so the
+// latch is the ONLY fail-closed answer (serving-state.ts). This harness runs no
+// runner that could acknowledge the signal, so every `off` here is unconfirmed
+// by construction -- the same position `remote-agent-lh06.test.js` is in, which
+// re-arms the latch the same way before each `on`. The re-arm is the documented
+// return path (the `h2a remote up --confirm up` that `h2a remote status` names),
+// not a bypass: the `on` assertions below stay exactly as strict.
+function liftLatch(env) {
+  enableRemoteControlServing(env.H2A_ROOT);
+}
+
 function logFileFor(root, scope, sid, generation, incarnation) {
   const a = createHash("sha256").update(`${scope}\n${sid}`).digest("hex").slice(0, 32);
   const b = createHash("sha256").update(`${generation}\n${incarnation}`).digest("hex").slice(0, 32);
@@ -349,6 +364,13 @@ function setupRealStack(fx, sockets, opts = {}) {
     ...(opts.connectControlPort !== undefined ? { connectControlPort: opts.connectControlPort } : {}),
     env: fx.env,
     withShareAllowed: projector.withShareAllowed,
+    // `term.ctl`, `term.in.sync`, `term.resize` and `term.stop` all ask the
+    // runner gate, and the default is deny-all (`denyAllRunnerAuthority`), which
+    // answered `no-runner-authority` to every acquire here. This fixture
+    // authorizes explicitly and leaves its own subject as the only thing that
+    // can refuse -- the same contract `remote-agent-lh09.test.js:458` uses. The
+    // deny-by-default is pinned by `remote-agent-r4e-runner-authority.test.js`.
+    runnerAuthority: () => ({ allowed: true }),
     onAudit: (ev) => inputAudits.push(ev)
   });
   const bridge = createTerminalBridge({
@@ -371,7 +393,27 @@ function setupRealStack(fx, sockets, opts = {}) {
   });
   assert.equal(client.start().ok, true);
   const conn = peer.allConnections()[0];
-  return { key, contract, peer, projector, scope, input, inputAudits, bridgeAudits, bridge, client, conn, enrolmentRef };
+  // The bridge's share gate (`withShareAllowed`) serves NOTHING that is not
+  // opted in, and a `sid` with no entry answers `stale-incarnation`. That is the
+  // product's rule (`share-allowlist.ts`), not a harness setting: every sibling
+  // remote suite seeds its opt-in explicitly (lh02, lh06). This suite opened
+  // `term.open` without ever doing so, so every channel was refused before it
+  // could reach the PTY. Opting in on the identity the projector RESOLVED keeps
+  // the three-field match exact -- the generation and incarnation are the host's
+  // own, read from the same source the gate compares against.
+  const optIn = (sid) =>
+    eventually(() => projector.resolveOpen(sid), (r) => r.ok === true, `projector resolves ${sid}`).then((r) => {
+      const seeded = setShareOptIn({
+        sid,
+        hostGeneration: r.generation,
+        incarnation: r.incarnation,
+        configDir: fx.configDir,
+        env: fx.env
+      });
+      assert.equal(seeded.ok, true, `opt-in for ${sid}: ${JSON.stringify(seeded)}`);
+      return r;
+    });
+  return { key, contract, peer, projector, scope, input, inputAudits, bridgeAudits, bridge, client, conn, enrolmentRef, optIn };
 }
 
 // ============================================================================
@@ -390,7 +432,7 @@ test("LH-09b host #1/#3/#4/#5/#6/#7: real PTY acquire, echo 42, size & localSize
   const stack = setupRealStack(fx, () => [socketPath]);
   stack.peer.sendWatchStart(stack.conn);
   const sid = nativeCatalogueSid(id);
-  await eventually(async () => (await stack.projector.resolveOpen(sid)).ok, Boolean, "projector discovers session");
+  await stack.optIn(sid);
 
   // Open ch=2 (controller candidate) and ch=3 (observer)
   const rx2 = new HostReceiver();
@@ -405,7 +447,7 @@ test("LH-09b host #1/#3/#4/#5/#6/#7: real PTY acquire, echo 42, size & localSize
 
   // #1 Prise
   stack.peer.sendRecord(stack.conn, { t: "term.ctl", ch: 2, sid, generation: gen, incarnation: inc, action: "acquire" });
-  await eventually(() => { rx2.drain(stack.conn, 2); return rx2.ctlStateRecords.some((r) => r.state === "granted"); }, Boolean, "acquire granted");
+  await eventually(() => { rx2.drain(stack.conn, 2); return { granted: rx2.ctlStateRecords.some((r) => r.state === "granted"), errs: rx2.errRecords, ctl: rx2.ctlStateRecords, all: stack.conn.decodedClientRecords.filter(r=>r.ch===2).map(r=>({t:r.t,state:r.state,code:r.code})) }; }, (v)=>{ if(v.granted) return true; console.log("PROBE acquire:", JSON.stringify(v).slice(0,700)); return false; }, "acquire granted");
   const epoch1 = rx2.ctlStateRecords.find((r) => r.state === "granted").epoch;
   assert.equal((await witness.state(id)).holderKind, "remote");
 
@@ -527,7 +569,7 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   const stack = setupRealStack(fx, () => [socketPath]);
   stack.peer.sendWatchStart(stack.conn);
   const sidA = nativeCatalogueSid(idA);
-  await eventually(async () => (await stack.projector.resolveOpen(sidA)).ok, Boolean, "projector discovers idA");
+  await stack.optIn(sidA);
 
   const rx = new HostReceiver();
   stack.peer.sendTermOpen(stack.conn, { ch: 2, sid: sidA, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
@@ -553,12 +595,19 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   assert.ok(offDelayMs < 1_000, `off release delay=${offDelayMs}ms must be < 1000ms`);
   await eventually(() => { rx.drain(stack.conn, 2); return rx.closeRecords.length >= 1; }, Boolean, "ch=2 closed after off", 2_000);
 
-  // Verify order: term.ctl.state(released) before err(excluded) before term.close
+  // Verify order: term.ctl.state(released) before the refusal before term.close.
+  //
+  // The refusal CODE is `stale-incarnation`, not `excluded`. On this branch `off`
+  // removes an OPT-IN from `share-allowlist.json`; `exclusions.json` -- the
+  // store that yields `excluded` -- is a separate file that only the exclusion
+  // verbs write. A channel whose opt-in entry is gone fails the three-field
+  // match, so the gate answers `stale-incarnation` (share-allowlist.ts:367).
+  // The ORDER is the property this case has always pinned, and it is unchanged.
   const ch2Ordered = stack.conn.decodedClientRecords.filter((r) => r.ch === 2);
   const idxReleased = ch2Ordered.findIndex((r) => r.t === "term.ctl.state" && r.state === "released");
-  const idxExcluded = ch2Ordered.findIndex((r) => r.t === "err" && r.code === "excluded");
+  const idxRefusal = ch2Ordered.findIndex((r) => r.t === "err" && r.code === "stale-incarnation");
   const idxClose = ch2Ordered.findIndex((r) => r.t === "term.close");
-  assert.ok(idxReleased >= 0 && idxExcluded > idxReleased && idxClose > idxExcluded, `expected released < excluded < term.close, got ${JSON.stringify(ch2Ordered.map((r) => r.t))}`);
+  assert.ok(idxReleased >= 0 && idxRefusal > idxReleased && idxClose > idxRefusal, `expected released < err(stale-incarnation) < term.close, got ${JSON.stringify(ch2Ordered.map((r) => ({ t: r.t, state: r.state, code: r.code })))}`);
   assert.deepEqual(stack.input.getLog(sidA, genA, incA)?.epochStatus(epochA), { status: "ended", reason: "released", maxInSeq: 0 });
 
   // Post-off keystroke must NOT reach the child PTY
@@ -569,6 +618,13 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   await delay(100);
   assert.equal(readChildStatus(childA.statusFile).inputBytes, 0, "post-off term.in must deliver 0 bytes to child");
 
+  // The `off` above ran against a fixture that hosts no RUNNER: nobody could
+  // acknowledge its signal, so it left the workstation latched and `on` answers
+  // `serving-disabled` by design. Take the documented return path before asking
+  // `on` about the opt-in; the `on`-while-latched refusal itself is pinned where
+  // it belongs, in remote-agent-r4g-ack-failclosed.test.js.
+  liftLatch(fx.env);
+
   // Re-enable exclusion via real CLI `h2a remote on <sid> --confirm on` in a real node-pty PTY
   const ptyOn = await runInRealPty(["remote", "on", sidA, "--confirm", "on", "--root", fx.storeDir], fx.env);
   assert.equal(ptyOn.exitCode, 0, `h2a remote on failed: ${ptyOn.output}`);
@@ -577,7 +633,16 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   assert.ok(jsonStart >= 0, `expected JSON output from h2a remote on, got: ${cleanPtyOn}`);
   const ptyOnJson = JSON.parse(cleanPtyOn.slice(jsonStart).trim());
   assert.equal(ptyOnJson.ok, true);
-  assert.equal(ptyOnJson.excluded, false);
+  // `on` records an opt-in; it no longer toggles an exclusion list
+  // (service.ts f1430f6a78), so the store is the property to read back: the
+  // session is listed again, and under the triple the host reported.
+  assert.equal(ptyOnJson.optedIn, true);
+  const reOpted = readShareAllowlist({ root: fx.storeDir, configDir: fx.configDir, env: fx.env }).file.entries;
+  assert.deepEqual(
+    reOpted.map((e) => ({ sid: e.sid, hostGeneration: e.hostGeneration, incarnation: e.incarnation })),
+    [{ sid: sidA, hostGeneration: genA, incarnation: incA }],
+    "`on` must restore exactly the session it re-opted in"
+  );
 
   // If the post-off term.in on closed ch=2 triggered unallocated-channel reconnect, use the fresh ready connection
   let connAfterOn = stack.conn;
@@ -590,7 +655,7 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
     );
     stack.peer.sendWatchStart(connAfterOn);
   }
-  await eventually(async () => (await stack.projector.resolveOpen(sidA)).ok, Boolean, "projector re-enables idA");
+  await stack.optIn(sidA);
   const rxOn = new HostReceiver();
   stack.peer.sendTermOpen(connAfterOn, { ch: 3, sid: sidA, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(connAfterOn, 3, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
@@ -638,7 +703,7 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   });
   stackB.peer.sendWatchStart(stackB.conn);
   const sidB = nativeCatalogueSid(idB);
-  await eventually(async () => (await stackB.projector.resolveOpen(sidB)).ok, Boolean, "projector discovers idB");
+  await stackB.optIn(sidB);
 
   const rxB = new HostReceiver();
   stackB.peer.sendTermOpen(stackB.conn, { ch: 2, sid: sidB, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
@@ -692,6 +757,10 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
     const r = await stackB.projector.resolveOpen(sidB);
     return r.ok && r.incarnation !== incB;
   }, Boolean, "projector sees new incarnation");
+  // A relaunch under the same id is a NEW incarnation, so the entry recorded for
+  // the old one is stale and `withShareAllowed` refuses it by design. Opt the
+  // fresh incarnation in, exactly as the projector reports it.
+  await stackB.optIn(sidB);
 
   const rxB2 = new HostReceiver();
   stackB.peer.sendTermOpen(stackB.conn, { ch: 4, sid: sidB, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
@@ -725,7 +794,7 @@ test("LH-09b host #10: Sortie sous contrôle — log deleted on exit while contr
     const stack = setupRealStack(fx, () => [socketPath], { pollIntervalMs: 100 });
     stack.peer.sendWatchStart(stack.conn);
     const sid = nativeCatalogueSid(id);
-    await eventually(async () => (await stack.projector.resolveOpen(sid)).ok, Boolean, `${mode} projector`);
+    await stack.optIn(sid);
 
     const rx = new HostReceiver();
     stack.peer.sendTermOpen(stack.conn, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
@@ -792,7 +861,7 @@ test("LH-09b host #13/#14/#16: real monotonic clock 20s reconnect, 40s timeout, 
   const stack = setupRealStack(fx, () => [socketPath], { pollIntervalMs: 150 });
   stack.peer.sendWatchStart(stack.conn);
   const sid = nativeCatalogueSid(id);
-  await eventually(async () => (await stack.projector.resolveOpen(sid)).ok, Boolean, "projector discovers");
+  await stack.optIn(sid);
 
   const rx1 = new HostReceiver();
   stack.peer.sendTermOpen(stack.conn, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
@@ -815,6 +884,10 @@ test("LH-09b host #13/#14/#16: real monotonic clock 20s reconnect, 40s timeout, 
   const conn2 = await eventually(() => stack.peer.allConnections().find((c) => c !== stack.conn && !c.closed), Boolean, "reconnected", 15_000);
   const rx2 = new HostReceiver();
   stack.peer.sendWatchStart(conn2);
+  // The watch restarts on the new connection, so the catalogue is re-projected
+  // from scratch; re-record the opt-in on the identity that projection resolves
+  // before opening, or the gate refuses a session it has no entry for.
+  await stack.optIn(sid);
   stack.peer.sendTermOpen(conn2, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(conn2, 2, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await eventually(() => { rx2.drain(conn2, 2); return rx2.openedRecords.length === 1; }, Boolean, "reopened after 20s");
@@ -835,6 +908,8 @@ test("LH-09b host #13/#14/#16: real monotonic clock 20s reconnect, 40s timeout, 
   const conn3 = await eventually(() => stack.peer.allConnections().filter((c) => !c.closed).at(-1), Boolean, "reconnected after 40s", 15_000);
   const rx3 = new HostReceiver();
   stack.peer.sendWatchStart(conn3);
+  // Same re-projection as the 20s cut: record the opt-in again before opening.
+  await stack.optIn(sid);
   stack.peer.sendTermOpen(conn3, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack.peer.sendCredit(conn3, 2, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await eventually(() => { rx3.drain(conn3, 2); return rx3.openedRecords.length === 1; }, Boolean, "reopened after 40s");
@@ -953,12 +1028,14 @@ import {
   createTerminalBridge,
   createTerminalInput,
   defaultConnectNativeControlPort,
+  setShareOptIn,
   TrunkClient
 } from ${JSON.stringify(distIndex)};
 import { createSimulatedTrunkContractProvider } from ${JSON.stringify(peerHelperPath)};
 import { listNativeInventoryForRemote } from ${JSON.stringify(runtimeInv)};
 
-const [root, configDir, socketPath, ipcSock, enrolmentRef, nodeId] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const [root, configDir, socketPath, ipcSock, enrolmentRef, nodeId, workerSid] = argv;
 const clock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => { const h = setTimeout(fn, ms); h.unref?.(); return h; },
@@ -972,6 +1049,9 @@ const projector = createCatalogueProjector({
 const scope = ${JSON.stringify(MESH)} + "|" + ${JSON.stringify(TENANT)} + "|" + enrolmentRef + "|" + nodeId;
 const input = createTerminalInput({
   root, scope, clock, env: process.env, withShareAllowed: projector.withShareAllowed,
+  // Same contract as the in-process fixture: the runner gate authorizes, so the
+  // subject under test is the only thing that can refuse.
+  runnerAuthority: () => ({ allowed: true }),
   connectControlPort: async (sock, opts) => {
     const real = await defaultConnectNativeControlPort(sock, opts);
     return {
@@ -988,6 +1068,15 @@ const input = createTerminalInput({
       close: () => real.close()
     };
   }
+});
+// The bridge serves nothing that is not opted in, and a sid with no entry
+// answers stale-incarnation. This worker is a fresh process over the same
+// store, so it seeds the opt-in itself once the projector has resolved the
+// native identity the gate compares against.
+const seedOptIn = (sid) => projector.resolveOpen(sid).then((r) => {
+  if (!r.ok) return false;
+  const seeded = setShareOptIn({ sid, hostGeneration: r.generation, incarnation: r.incarnation, configDir, env: process.env });
+  return seeded.ok;
 });
 const bridge = createTerminalBridge({ catalogue: projector, clock, rangeIndex: new CoalescedRangeIndex(), input });
 const ipcConnector = {
@@ -1028,13 +1117,21 @@ const client = new TrunkClient({
   terminalConsumer: bridge
 });
 client.start();
+// Seed the opt-in BEFORE the peer opens a channel: the gate reads the store at
+// open time, and term.open would otherwise be refused stale-incarnation.
+const ready = setInterval(() => {
+  seedOptIn(workerSid).then((ok) => {
+    if (ok) { clearInterval(ready); process.stdout.write('OPT_IN_READY\\n'); }
+  });
+}, 100);
+ready.unref?.();
 `,
     "utf8"
   );
 
   const workerProc = spawn(
     process.execPath,
-    [workerScript, fx.storeDir, fx.configDir, socketPath, ipcSock2, enrolmentRef, key.nodeId],
+    [workerScript, fx.storeDir, fx.configDir, socketPath, ipcSock2, enrolmentRef, key.nodeId, nativeCatalogueSid(id)],
     { env: fx.env, cwd: fx.root, stdio: ["pipe", "pipe", "pipe"] }
   );
   fx.children.push(workerProc);
@@ -1057,7 +1154,21 @@ client.start();
   const rx1 = new HostReceiver();
   peer.sendTermOpen(conn1, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   peer.sendCredit(conn1, 2, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-  await eventually(() => { rx1.drain(conn1, 2); return rx1.openedRecords.length === 1; }, Boolean, "worker ch=2 opened");
+  await eventually(
+    () => {
+      rx1.drain(conn1, 2);
+      return {
+        opened: rx1.openedRecords.length === 1,
+        errs: rx1.errRecords.map((r) => r.code),
+        closed: conn1.closed,
+        reason: conn1.closeReason,
+        out: workerOut,
+        code: workerProc.exitCode
+      };
+    },
+    (v) => v.opened,
+    "worker ch=2 opened"
+  );
   const gen = rx1.openedRecords[0].generation;
   const inc = rx1.openedRecords[0].incarnation;
 
@@ -1079,7 +1190,7 @@ client.start();
   const stack2 = setupRealStack(fx, () => [socketPath], { key, enrolmentRef, pollIntervalMs: 100 });
   const conn2 = stack2.conn;
   stack2.peer.sendWatchStart(conn2);
-  await eventually(async () => (await stack2.projector.resolveOpen(sid)).ok, Boolean, "relaunched projector discovers");
+  await stack2.optIn(sid);
   const rx2 = new HostReceiver();
   stack2.peer.sendTermOpen(conn2, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
   stack2.peer.sendCredit(conn2, 2, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });

@@ -53,6 +53,14 @@ command = "other"
 args = ["serve"]
 `;
 
+// Operator-disabled interim entry: `h2a host setup --remove` plus a manual
+// `disabled = true`, which Vibe headless delegation relies on
+// (packages/h2a-runtime/src/vibe-headless.ts). Migration must carry it over.
+const VIBE_DISABLED_CONFIG = VIBE_DIRECT_CONFIG.replace(
+  'args = ["mcp-serve", "--auto-open", "--host", "vibe", "--wake", "auto"]\n',
+  'args = ["mcp-serve", "--auto-open", "--host", "vibe", "--wake", "auto"]\ndisabled = true\n'
+);
+
 test("R5 bootstrap: every host renders exactly one bridge server keyed h2a", async () => {
   const { renderBridgeEntry, BRIDGE_SERVER_KEY, SUPPORTED_HOSTS } = await loadLib();
   assert.equal(BRIDGE_SERVER_KEY, "h2a");
@@ -151,6 +159,50 @@ test("R5 bootstrap: vibe interim direct entry migrates in one transaction", asyn
     const afterUninstall = readFileSync(config, "utf8");
     assert.ok(!afterUninstall.includes('name = "h2a"'));
     assert.ok(afterUninstall.includes('name = "other"'));
+  });
+});
+
+test("R5 bootstrap: a disabled h2a block stays disabled through the migration", async () => {
+  const { installBridgeEntry } = await loadLib();
+  await withTempDir((dir) => {
+    const config = join(dir, "config.toml");
+    const lock = join(dir, "config.toml.h2a-lock.json");
+    writeFileSync(config, VIBE_DISABLED_CONFIG);
+    const result = installBridgeEntry({ host: "vibe", configPath: config, profile: "default", lockPath: lock });
+    assert.equal(result.action, "migrate-direct");
+    const after = readFileSync(config, "utf8");
+    assert.ok(after.includes("registry-bridge"));
+    assert.match(after, /^disabled = true$/m);
+    assert.equal((after.match(/^disabled = true$/gm) ?? []).length, 1);
+    assert.equal((after.match(/\[\[mcp_servers\]\]/g) ?? []).length, 2);
+  });
+});
+
+test("R5 bootstrap: a fresh vibe install keeps the enabled default", async () => {
+  const { installBridgeEntry } = await loadLib();
+  await withTempDir((dir) => {
+    const config = join(dir, "config.toml");
+    const lock = join(dir, "config.toml.h2a-lock.json");
+    writeFileSync(config, 'active_model = "devstral-2"\n');
+    const result = installBridgeEntry({ host: "vibe", configPath: config, profile: "default", lockPath: lock });
+    assert.equal(result.action, "installed");
+    const after = readFileSync(config, "utf8");
+    assert.ok(after.includes('active_model = "devstral-2"'));
+    assert.ok(!after.includes("disabled"));
+  });
+});
+
+test("R5 bootstrap: CRLF vibe config keeps its line endings and disabled state", async () => {
+  const { installBridgeEntry } = await loadLib();
+  await withTempDir((dir) => {
+    const config = join(dir, "config.toml");
+    const lock = join(dir, "config.toml.h2a-lock.json");
+    writeFileSync(config, VIBE_DISABLED_CONFIG.replace(/\n/g, "\r\n"));
+    installBridgeEntry({ host: "vibe", configPath: config, profile: "default", lockPath: lock });
+    const after = readFileSync(config, "utf8");
+    assert.match(after, /^disabled = true\r$/m);
+    assert.equal((after.match(/[^\r]\n/g) ?? []).length, 0, "no bare LF line ending introduced");
+    assert.equal((after.match(/\[\[mcp_servers\]\]/g) ?? []).length, 2);
   });
 });
 

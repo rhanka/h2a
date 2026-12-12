@@ -249,7 +249,7 @@ h2a remote mirror --url <endpoint> --instance <id> --private-key <pem> \
 
 `h2a-mcp-central.service` supervises `h2a mcp-central-serve --supervised` under
 `systemd --user` with `Restart=on-failure`, `RestartPreventExitStatus=2 3`,
-`TimeoutStopSec=15`, `MemoryMax=512M`, and an internal `node:worker_threads`
+`TimeoutStopSec=15`, `MemoryMax=1536M`, and an internal `node:worker_threads`
 loopback watchdog probing `/_h2a-central/ping` every 2 s.
 
 ## Pre-install check (prefix and `H2A_ROOT`)

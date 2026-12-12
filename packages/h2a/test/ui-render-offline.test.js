@@ -125,7 +125,7 @@ test("record: the committed offline measurement matches the vendored build and p
     .digest("hex");
   assert.equal(record.vendored.catalogSha256, catalogDigest);
   assert.equal(record.vendored.sriSha256, sriDigest);
-  assert.equal(record.vendored.catalogSha256, "f2358a8f96cdf28949d1b17f7c29c287201efb53c6b8ba709b4a27165206a36c");
+  assert.equal(record.vendored.catalogSha256, "a08d7534019c1036221d9bcbcb3d1e7c817ca9e19afaa399b4eccc1f93f2bc76");
   assert.equal(record.vendored.sriSha256, "03e5a2fb85181d3ea6fe427c4edd253975974b15a546c6f5d6b271893c694c4b");
   assert.equal(record.budgets.dsRaw, DS_RAW_BUDGET);
   assert.equal(record.budgets.h2aRaw, H2A_RAW_BUDGET);

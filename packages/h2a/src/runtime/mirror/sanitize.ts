@@ -644,6 +644,16 @@ const PRESENCE_PLAN = {
   // — a relauncher on another host could not use them even if it wanted to.
   launchContext: withhold("command-line"),
   pid: withhold("process-identity"),
+  // PROVENANCE, like `pid`: the start-time anchors the LOCAL pid it was read
+  // with (conv-guard epoch). A sender-supplied value would let a row assert
+  // liveness about a process the reader never saw; the reader probes its own
+  // processes, so the sender does not get to make that claim.
+  startTime: withhold("process-identity"),
+  // PROVENANCE, like `pid`: the boot id names the LOCAL epoch the row's pid
+  // belongs to. Shipping it would let a sender assert freshness about a boot
+  // the reader never saw, and the reader's own `bootId` (stamped by
+  // `writePresence`) is the only one that can decide liveness here.
+  bootId: withhold("process-identity"),
   // Not privacy — PROVENANCE. `mirroredAt` is the receiving side's own record of
   // when it ingested a row, and `deriveLiveness` reads it to decide `stale`. A
   // sender-supplied value would be a forged freshness claim feeding a liveness
