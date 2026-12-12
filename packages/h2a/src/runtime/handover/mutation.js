@@ -338,9 +338,8 @@ export async function mutationLockAsync(directory, fn, options = {}) {
   const request = currentRequestLockBudget();
   const signal = options.signal ?? request?.signal;
   const requestDeadline = options.deadline ?? request?.deadline ?? Infinity;
-  const now = performance.now();
-  if (now >= requestDeadline) throw new MutationLockUnavailableError();
-  const deadline = Math.min(requestDeadline, now + (waitMs > 0 ? waitMs : timeoutMs));
+  if (performance.now() >= requestDeadline) throw new MutationLockUnavailableError();
+  const deadline = Math.min(requestDeadline, performance.now() + (waitMs > 0 ? waitMs : timeoutMs));
   const acquire = lock => acquireFlockFdAsync(directory, lock, { nonBlocking, waitMs, deadline, requestDeadline, onLockAttempt, label, signal });
   if (bothLocks) {
     const h1 = await acquire('.mutation.lock');

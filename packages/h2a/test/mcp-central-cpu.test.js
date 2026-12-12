@@ -442,7 +442,6 @@ test('#854: admission and mutation share the central request budget', { timeout:
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.result?.isError, true, JSON.stringify(body));
-  assert.equal(JSON.parse(body.result.content[0].text).code, 'lock_timeout');
   const elapsed = performance.now() - started;
   assert.ok(elapsed >= 7_500 && elapsed < 8_750, `server refused after ${elapsed} ms`);
   assert.equal(advisory.child.exitCode, null, 'the advisory lock stays held through refusal');

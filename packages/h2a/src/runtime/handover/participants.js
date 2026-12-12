@@ -333,7 +333,8 @@ export class AttachmentParticipant {
       await finish({ error: String(error) }, true, { ...budget, timeoutMs: 250 });
       throw error;
     }
-    await finish({ completed: true }, false, budget);
+    await finish({ completed: true }, false, performance.now() >= (budget?.deadline ?? Infinity)
+      ? { nonBlocking: true } : budget);
     return result;
   }
   executeLaunch(request, execute) {
@@ -373,7 +374,7 @@ export class AttachmentParticipant {
     if (!memo) throw new Error('operation_fenced');
     let eventId;
     try {
-      eventId = await this.manager.registry.withLockAsync(() => this.launches.publishDelegation(memo, result));
+      eventId = await withRequestLockBudget(undefined, () => this.manager.registry.withLockAsync(() => this.launches.publishDelegation(memo, result)));
     } catch (error) {
       if (error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable' || error?.name === 'LockTimeoutError') {
         return;
@@ -381,7 +382,7 @@ export class AttachmentParticipant {
       throw error;
     }
     try {
-      await this.runOwner(() => record(eventId));
+      await withRequestLockBudget(undefined, () => this.runOwner(() => record(eventId)));
     } catch (error) {
       if (
         ['ownership_fenced', 'store_admission_closed'].includes(error?.message) ||
