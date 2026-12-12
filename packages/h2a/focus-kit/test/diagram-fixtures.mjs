@@ -5,6 +5,9 @@ const ecosystemSection = new URL('./fixtures/ecosystem.section.json', import.met
 export const ecosystemDiagram = () => JSON.parse(readFileSync(ecosystemSection, 'utf8'));
 
 export function withEcosystemDiagram(doc) {
-  doc.sections.splice(1, 0, ecosystemDiagram());
+  const diagram = ecosystemDiagram();
+  if (!doc.sections.some(section => section.kind === diagram.kind && section.id === diagram.id)) {
+    doc.sections.splice(1, 0, diagram);
+  }
   return doc;
 }
