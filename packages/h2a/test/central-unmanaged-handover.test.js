@@ -699,7 +699,7 @@ test("handover defers while a cancelled wait can still complete", { timeout: EVE
     }));
   } finally {
     work.resolve({ content: [] });
-    await g0?.close().catch(() => {});
+    await g0?.stop().catch(() => {});
     await cleanupWorld(world);
   }
 });
