@@ -1,5 +1,6 @@
 import { Participants } from "./handover/participants.js";
-import { MutationLockUnavailableError, mutationLockAsync, updateWriterControlAsync, writerDirectory } from "./handover/mutation.js";
+import { MutationLockUnavailableError, mutationLockAsync, readLockQueueSnapshot, updateWriterControlAsync, writerDirectory } from "./handover/mutation.js";
+import { createCentralProgress, type CentralProgressSnapshot } from "./central-progress.js";
 import { LockTimeoutError } from "./local-files/locks.js";
 import { startPresenceJanitor } from "./local-files/presence.js";
 /**
@@ -309,13 +310,16 @@ function createCentralApp(
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
   options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
-): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; inFlight(): number; close(): Promise<void> } {
+): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(): Promise<CentralQuiesceDrain>; attachments(): number; inFlight(): number; progress(): CentralProgressSnapshot; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
     setInterval: (fn, ms) => setInterval(fn, ms),
     clearInterval: (handle) => clearInterval(handle)
   };
   const app = new Hono();
+  // A1 (#826): passive progress counters. Observation only — the probe reads
+  // this snapshot instead of taking a lock, so a wedged queue stays readable.
+  const progress = createCentralProgress(() => readLockQueueSnapshot(writerDirectory(root)));
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
   app.use(new URL(endpoint).pathname, bodyLimit({ maxSize: 4 * 1024 * 1024 }));
@@ -538,6 +542,7 @@ function createCentralApp(
       process.stderr.write(`h2a central: sweep_error: ${error instanceof Error ? error.message : String(error)}\n`);
     } finally {
       sweeping = false;
+      progress.sweepCompleted();
     }
   };
   const sweep = clock.setInterval(() => runSweep(), sweepPeriodMs);
@@ -970,7 +975,7 @@ function createCentralApp(
     }
     if (!requestedSessionId && ![...sessions.values()].includes(attachment)) { await closeParticipantResilient(attachment.participant, () => attachment.handle.close()).catch(() => {}); await attachment.transport.close().catch(() => {}); }
     return response ?? context.body(null, 202);
-    } finally { activeCalls--; drainRevision++; }
+    } finally { activeCalls--; drainRevision++; progress.requestCompleted(); }
   });
   return { app, ready(tools) { if (tools) descriptor = describeCatalogue(tools); quietTicks = 0; ready = true; }, inventory: () => ({ ...(participants()?.inventory() ?? { schemaVersion: 1, shims: [], transports: [], operations: [], quarantines: [], launches: [], writerRestrictions: ["precheck_admission_closed"] }),
     shims: [...transports.attachments.values()].flatMap(a => a.advertisement ? [a.advertisement] : []),
@@ -985,8 +990,10 @@ function createCentralApp(
     quiesceDrain,
     attachments: () => sessions.size,
     inFlight: () => activeCalls + refusing,
+    progress: () => progress.snapshot(),
     async close() {
     closing = true;
+    progress.markClosing(clock.now());
     clock.clearInterval(sweep);
     stopPresenceJanitor();
     lag.disable();
@@ -1677,8 +1684,10 @@ export async function startCentralMcpServer(
   };
   return { kind: "started", endpoint: marker.endpoint, generation: marker.generation, markerPath, closed, stop: stopServer,
     handoverCommitted: () => handedOver,
+    progress: () => application!.progress(),
     // Test-only hook (injected-clock suites): lets B-1 indeterminate/pause
     // tests observe and set the in-memory flags without touching prod paths.
     __test: { administration: () => administration, participants: () => participants } } as unknown as
-    { kind: "started"; endpoint: string; generation: string; markerPath: string; closed: Promise<void>; stop: () => Promise<void> };
+    { kind: "started"; endpoint: string; generation: string; markerPath: string; closed: Promise<void>; stop: () => Promise<void>;
+      progress: () => CentralProgressSnapshot };
 }
