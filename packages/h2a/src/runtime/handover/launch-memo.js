@@ -20,11 +20,12 @@ function isTerminalResult(result) {
 // `bookkeepingIncomplete` is the settlement fact callers and reconciliation
 // read; the warning stays diagnostic only and is never a predicate.
 function warned(terminal, spawned, error) {
-  if (!spawned) return null;
+  if (!spawned && terminal.state !== 'started') return null;
   const locked = error instanceof MutationLockUnavailableError || error?.code === 'mutation_lock_unavailable';
   const code = locked ? 'mutation_lock_unavailable'
     : typeof error?.code === 'string' && error.code ? error.code : 'launch_bookkeeping_failed';
-  return { ...terminal, childProcessIdentity: spawned, bookkeepingIncomplete: true, bookkeepingWarning: { code } };
+  return { ...terminal, ...(spawned ? { childProcessIdentity: spawned } : {}),
+    bookkeepingIncomplete: true, bookkeepingWarning: { code } };
 }
 
 // The launcher child is the delegated executor of both launch admissions.
@@ -83,11 +84,12 @@ export class LaunchJournal {
       return { path, memo, secret };
     });
     if (reserved.existing) return this.result(reserved.existing);
-    let spawned = null;
+    let spawned = null, launcherOnly = false;
     // Mirror the async variant: record the spawn BEFORE taking the lock, so a
     // lock failure here cannot hide a child that already runs.
-    const onSpawn = childProcessIdentity => {
+    const onSpawn = (childProcessIdentity, isLauncher = false) => {
       spawned = childProcessIdentity;
+      launcherOnly = isLauncher;
       try {
         return this.registry.withLock(() => {
           const old = readState(reserved.path, 'launchMemo');
@@ -122,8 +124,9 @@ export class LaunchJournal {
     };
     // The launch already spawned: whatever fails later, the caller must see
     // the lane and never an `unknown` that invites a second writer.
-    const fail = error => spawned
-      ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
+    const fail = error => spawned && !launcherOnly
+      ? warned({ state: 'started', launchId: reserved.memo.launchId, launchName: request.name,
+        workspace: request.workspace, retrySafe: false }, spawned, error)
       : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
     try { result = execute({ ...request, launchAuthority: { token: reserved.secret, launchId: reserved.memo.launchId, onSpawn } }); }
@@ -176,9 +179,10 @@ export class LaunchJournal {
     if (reserved.existing) return this.result(reserved.existing);
     let spawnWrite = Promise.resolve();
     // The memo write below is best effort; the final memo still records the launcher.
-    let spawned = null;
-    const onSpawn = childProcessIdentity => {
+    let spawned = null, launcherOnly = false;
+    const onSpawn = (childProcessIdentity, isLauncher = false) => {
       spawned = childProcessIdentity;
+      launcherOnly = isLauncher;
       const p = this.registry.withLockAsync(() => {
         const old = readState(reserved.path, 'launchMemo');
         if (!old || old.value.state === 'completed') return;
@@ -220,8 +224,9 @@ export class LaunchJournal {
       }
     };
     // Same rule as the sync variant: a proven spawn outranks any later failure.
-    const fail = error => spawned
-      ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
+    const fail = error => spawned && !launcherOnly
+      ? warned({ state: 'started', launchId: reserved.memo.launchId, launchName: request.name,
+        workspace: request.workspace, retrySafe: false }, spawned, error)
       : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
     try { result = await execute({ ...request, launchAuthority: { token: reserved.secret, launchId: reserved.memo.launchId, onSpawn } }); }
@@ -254,18 +259,19 @@ export class LaunchJournal {
     let terminalResult = memo.terminalResult;
     if (!isTerminalResult(terminalResult)) {
       const receipt = this.launchReceipt(memo);
-      if (receipt?.state === 'started') {
-        // A started receipt only settles the child admission.
-        this.finishAdmission(memo, 'child', { state: receipt.state, receipt: memo.launchReceiptReference });
-      }
-      // The runtime's post-stop probe can disprove the guard's preliminary receipt.
+      // A preliminary receipt cannot settle a later, unconfirmed rollback.
       const unconfirmedRollback = terminalResult?.kind === 'h2a.run.failure' &&
-        terminalResult.state === 'unknown' && terminalResult.stopped === false;
-      if (receipt?.state !== 'stopped' || unconfirmedRollback) {
+        terminalResult.stopped === false && ['unknown', 'host-modal', 'provider-blocked'].includes(terminalResult.state);
+      if (receipt?.state === 'started' && !unconfirmedRollback) {
+        terminalResult = { state: 'started', ok: true, launchId: memo.launchId, launchName: memo.launchName,
+          workspace: resolve(this.root, memo.launchReceiptReference, '../../../..'), retrySafe: false,
+          bookkeepingIncomplete: true, recoveredFromReceipt: true };
+      } else if (receipt?.state === 'stopped' && !unconfirmedRollback) {
+        terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
+      } else {
         this.closeOrphanedAdmissions(memo);
         return memo;
       }
-      terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
     }
     const path = this.path(memo.launchName);
     // Promote older terminal results while preserving any delivery evidence.
@@ -297,6 +303,13 @@ export class LaunchJournal {
     } catch { return undefined; }
   }
   settleAdmissions(memo) {
+    if (memo.terminalResult?.recoveredFromReceipt === true) {
+      // The receipt proves the child exists. Leave brief delivery for the
+      // executor's final reply or the dead-owner guard.
+      this.finishAdmission(memo, 'child', { state: 'started', receipt: memo.launchReceiptReference });
+      this.closeOrphanedAdmissions(memo);
+      return;
+    }
     // The dead-owner guard owns the settlement of a lane nobody can finish: it
     // closes the admissions or hands them back, and publishing the delegation
     // for them would re-emit a durable effect on every reconciliation.
@@ -343,6 +356,7 @@ export class LaunchJournal {
     if (operation && operation.state !== 'completed') this.ledger.finish(operation, result, unknown);
   }
   publishDelegation(memo, result) {
+    if (result?.recoveredFromReceipt === true) return undefined;
     const location = this.registry.launchLocationsById.get(memo.launchId)
       ?? readState(join(this.registry.directory, `launch-location-${memo.launchId}.json`), 'launchLocation')?.value;
     if (!location || location.attachmentId !== memo.attachmentId) throw new Error('launch_location_missing');
