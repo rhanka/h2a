@@ -6,7 +6,13 @@ export const fakeTurnToken = "fixture-bearer";
 
 const stream = fixture.stream;
 type Terminal = (typeof stream.response.events)[number] & { code?: string };
-const toolResult = { tool: "bash", result: "café 🧪" };
+const toolResult = {
+  name: "bash", tool_call_id: "fixture-call",
+  result: { call: { id: "fixture-call", command: "printf 'café 🧪'", timeoutMs: 100 },
+    stdout: "café 🧪", stderr: "", exitCode: 0, truncated: false },
+};
+const toolMeter = { elapsedMs: 20, contextTokens: 80, inputTokens: 80, outputTokens: 4,
+  estimatedSpendMicros: 1, remainingBudgetMicros: 999 };
 const encode = new TextEncoder();
 
 export function fakeSessionTurnServer({
@@ -20,7 +26,7 @@ export function fakeSessionTurnServer({
     generationId: string;
     payloadDigest: string;
     receipt: typeof response.body;
-    journal: Array<Terminal | { turnId: string; sequence: number; type: string; data: typeof toolResult; meter: Terminal["meter"] }>;
+    journal: Array<Terminal | { turnId: string; sequence: number; type: "output"; data: typeof toolResult; meter: Terminal["meter"] }>;
   }>();
   const requests: string[] = [];
   const streamRequests: string[] = [];
@@ -103,7 +109,7 @@ export function fakeSessionTurnServer({
     }
 
     const receipt = { ...response.body, turnId: body.turnId };
-    const entry = { turnId: body.turnId, sequence: 1, type: "output", data: toolResult, meter: terminal.meter };
+    const entry = { turnId: body.turnId, sequence: 1, type: "output" as const, data: toolResult, meter: toolMeter };
     claims.set(key, { generationId: body.generationId, payloadDigest: digest, receipt,
       journal: released ? [entry, tail(body.turnId)] : [entry] });
     if (loseAcknowledgement) {

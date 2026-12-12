@@ -143,7 +143,7 @@ test("delivers a split UTF-8 and SSE tool result once before advancing the curso
   const bound = { ...options, fetch: server.fetch };
   await submitSessionTurn(address, task, bound);
   const render = vi.fn(async (data: unknown) => {
-    expect(data).toEqual({ tool: "bash", result: "café 🧪" });
+    expect(data).toMatchObject({ name: "bash", tool_call_id: "fixture-call", result: { stdout: "café 🧪" } });
     await Promise.resolve();
     server.releaseTerminal();
   });
@@ -185,4 +185,58 @@ test("keeps the cursor at the last delivered event when the next frame is malfor
   await expect(streamSessionTurn({ ...address, afterSequence: 0 }, deliver, bound))
     .resolves.toEqual({ status: "invalid-event", cursor: 1 });
   expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sequence: 1 }));
+});
+
+test.each([
+  ["2", { ...fixture.stream.response.events[0], turnId: "wrong-turn" }, "invalid-event"],
+  ["3", fixture.stream.response.events[0], "invalid-event"],
+  ["3", { ...fixture.stream.response.events[0], sequence: 3 }, "gap"],
+] as const)("keeps the cursor at 1 for SSE ID %s and event %j", async (id, event, status) => {
+  const post = vi.fn<typeof fetch>(async () => new Response(`id: ${id}\ndata: ${JSON.stringify(event)}\n\n`, {
+    headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+  }));
+  const deliver = vi.fn();
+  await expect(streamSessionTurn(fixture.stream.request.body, deliver, { ...options, fetch: post }))
+    .resolves.toEqual({ status, cursor: 1 });
+  expect(deliver).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+test("bounds UTF-8 bytes in the whole SSE frame, including comments", async () => {
+  const event = fixture.stream.response.events[0];
+  const text = `: ${"é".repeat(32 * 1024)}\nid: 2\ndata: ${JSON.stringify(event)}\n\n`;
+  const bytes = new TextEncoder().encode(text);
+  const cancel = vi.fn();
+  const deliver = vi.fn();
+  const post: typeof fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(bytes); }, cancel,
+  }), { headers: { "Content-Type": fixture.stream.response.contentType } });
+  await expect(streamSessionTurn(fixture.stream.request.body, deliver, { ...options, fetch: post }))
+    .resolves.toEqual({ status: "invalid-event", cursor: 1 });
+  expect(deliver).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+test("refuses a stream against an unbound destination before resolving the secret", async () => {
+  const post = vi.fn<typeof fetch>();
+  const resolveSecret = vi.fn(() => fakeTurnToken);
+  const env = { get [configuration.tokenEnv]() { return resolveSecret(); } };
+  await expect(streamSessionTurn(fixture.stream.request.body, vi.fn(), {
+    ...options, destination: "https://other.example", env, fetch: post,
+  })).rejects.toThrow();
+  expect(resolveSecret).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test.each([
+  [307, () => Response.redirect("https://other.example/receive", 307)],
+  ["content-type", () => new Response("{}", { headers: { "Content-Type": "application/json" } })],
+] as const)("refuses the stream response with code %s", async (code, response) => {
+  const post = vi.fn<typeof fetch>(async () => response());
+  const deliver = vi.fn();
+  await expect(streamSessionTurn(fixture.stream.request.body, deliver, { ...options, fetch: post }))
+    .rejects.toMatchObject({ code });
+  expect(deliver).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledExactlyOnceWith(fakeTurnOrigin + fixture.stream.request.path,
+    expect.objectContaining({ redirect: "manual" }));
 });
