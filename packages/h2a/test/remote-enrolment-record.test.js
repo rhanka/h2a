@@ -20,11 +20,11 @@ const VALID = {
   enrolmentRef: "enrol-test-0001",
   userId: "user-test-0001",
   nodeId: "0123456789abcdef0123456789abcdef",
-  publicKey: "FAKE-ONLY-PUBLIC-KEY-MATERIAL-0000",
-  fingerprint: "ABCD-EFGH-IJKL-MNOP",
-  keyRef: "keyring-test-0001",
+  publicKey: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+  fingerprint: "EH7D-DX5B-KSRG-CYTL",
+  keyRef: "EH7D-DX5B-KSRG-CYTL",
   usages: ["sessions.observe", "sessions.operate"],
-  workspaceScope: { kind: "workspaces", workspaceIds: ["ws-test-0001"] },
+  workspaceScope: "personal",
   approvedAt: "2026-01-01T00:00:00.000Z",
   hardExpiresAt: "2026-04-01T00:00:00.000Z",
   lastRefreshedAt: "2026-01-02T00:00:00.000Z",
@@ -48,23 +48,22 @@ test("E1: a well-formed record parses to a frozen copy", () => {
   assert.deepEqual(result.record, VALID);
   assert.ok(Object.isFrozen(result.record));
   assert.ok(Object.isFrozen(result.record.usages));
-  assert.ok(Object.isFrozen(result.record.workspaceScope));
   input.usages.push("artifacts.publish");
-  input.workspaceScope.workspaceIds.push("ws-other");
+  input.workspaceScope = "personal:user-other";
   assert.deepEqual(result.record.usages, VALID.usages);
   assert.deepEqual(result.record.workspaceScope, VALID.workspaceScope);
 });
 
-test("E1: null refresh deadlines and an explicit none scope parse", () => {
+test("E1: null refresh deadlines and a user-bound personal scope parse", () => {
   const result = parse({
     lastRefreshedAt: null,
     refreshExpiresAt: null,
     linkAuthExpiresAt: null,
-    workspaceScope: { kind: "none" }
+    workspaceScope: `personal:${VALID.userId}`
   });
   assert.equal(result.ok, true);
   assert.equal(result.record.lastRefreshedAt, null);
-  assert.deepEqual(result.record.workspaceScope, { kind: "none" });
+  assert.equal(result.record.workspaceScope, `personal:${VALID.userId}`);
 });
 
 test("E1 RED: unknown fields and unknown versions refuse", () => {
@@ -226,8 +225,6 @@ test("E1 RED: only canonical base64 for a 32-byte Ed25519 public key parses", ()
 });
 
 test("E1 RED: the fingerprint and key reference must identify the supplied public key", () => {
-  const publicKey = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
-  const fingerprint = "EH7D-DX5B-KSRG-CYTL";
-  refuse(parse({ publicKey, fingerprint: "AAAA-BBBB-CCCC-DDDD", keyRef: "AAAA-BBBB-CCCC-DDDD" }), "invalid-field", "fingerprint");
-  refuse(parse({ publicKey, fingerprint, keyRef: "AAAA-BBBB-CCCC-DDDD" }), "invalid-field", "keyRef");
+  refuse(parse({ fingerprint: "AAAA-BBBB-CCCC-DDDD", keyRef: "AAAA-BBBB-CCCC-DDDD" }), "invalid-field", "fingerprint");
+  refuse(parse({ keyRef: "AAAA-BBBB-CCCC-DDDD" }), "invalid-field", "keyRef");
 });
