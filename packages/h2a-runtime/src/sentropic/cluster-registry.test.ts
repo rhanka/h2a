@@ -179,3 +179,99 @@ describe("local cluster registry", () => {
     }
   });
 });
+
+describe("cluster discovery v0.4", () => {
+  const origin = "https://cluster.example.test";
+  const wellKnown = `${origin}/.well-known/sentropic-cluster`;
+  const oidcUrl = `${origin}/.well-known/openid-configuration`;
+  const now = Math.floor(Date.now() / 1000);
+  const service = { endpoint: `${origin}/service`, resource: `${origin}/audience`, scopes: ["fixture:read"] };
+  const discovery = {
+    version: "0.4", clusterId: "538dc9f2-c423-4ae6-ab92-0d42e16c1140", clusterOrigin: origin,
+    issuer: origin, apiBase: `${origin}/api/v1`, authorizedOrigins: [origin],
+    revision: 1, issuedAt: now - 1, expiresAt: now + 600,
+    services: {
+      pages: { ...service, transport: "mcp" },
+      "session-turn": { ...service, transport: "session-turn" },
+    },
+  };
+  const oidc = {
+    issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`,
+    jwks_uri: `${origin}/jwks`,
+  };
+  const json = (document: unknown) => Response.json(document);
+
+  async function validate(
+    cluster = json(discovery),
+    metadata = json(oidc),
+    options: { allowUnsigned?: boolean; timeoutMs?: number } = { allowUnsigned: true },
+  ) {
+    const fetch = async (url: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+      expect(init).toMatchObject({ redirect: "manual", credentials: "omit" });
+      if (url === wellKnown) return cluster;
+      if (url === oidcUrl) return metadata;
+      throw new Error("Unexpected discovery URL");
+    };
+    const { discoverCluster } = await import("./cluster-discovery.js");
+    return discoverCluster(origin, { fetch, ...options });
+  }
+
+  it("returns the validated document and exact OIDC destinations in explicit lax mode", async () => {
+    await expect(validate()).resolves.toMatchObject({
+      discovery, oidc: { ...oidc, revocation_endpoint: null }, discoveryUrl: wellKnown,
+    });
+    await expect(validate(json(discovery), json(oidc), {})).rejects.toThrow(/unsigned|strict/i);
+  });
+
+  it("refuses an exact issuer mismatch", async () => {
+    await expect(validate(json(discovery), json({ ...oidc, issuer: `${origin}/` }))).rejects.toThrow(/issuer/i);
+  });
+
+  it("refuses a cross-origin resource even if present in authorizedOrigins", async () => {
+    const other = "https://other.example.test";
+    await expect(validate(json({
+      ...discovery, authorizedOrigins: [origin, other],
+      services: { ...discovery.services, pages: { ...discovery.services.pages, resource: `${other}/audience` } },
+    }))).rejects.toThrow(/origin/i);
+  });
+
+  it("refuses a redirect to another origin", async () => {
+    await expect(validate(new Response(null, {
+      status: 302, headers: { location: "https://other.example.test/discovery" },
+    }))).rejects.toThrow(/redirect/i);
+  });
+
+  it("refuses an oversized decoded response even without Content-Length", async () => {
+    await expect(validate(new Response(" ".repeat(64 * 1024 + 1)))).rejects.toThrow(/size/i);
+  });
+
+  it("times out a stalled response body", async () => {
+    const body = new ReadableStream<Uint8Array>({ start() {} });
+    await expect(validate(new Response(body), json(oidc), { allowUnsigned: true, timeoutMs: 20 }))
+      .rejects.toThrow(/time/i);
+  });
+
+  it("refuses ambiguous or out-of-contract discovery documents", async () => {
+    const malformed = [
+      new Response(JSON.stringify(discovery).replace('"version":"0.4"', '"version":"0.4","versi\\u006fn":"0.4"')),
+      new Response(Uint8Array.of(0xff)),
+      json({ ...discovery, clusterId: discovery.clusterId.toUpperCase() }),
+      json({ ...discovery, apiBase: `${origin}/a/../api/v1` }),
+      json({ ...discovery, apiBase: `${origin}/api/%76%31` }),
+      json({ ...discovery, expiresAt: now }),
+      json({ ...discovery, unknown: null }),
+    ];
+    for (const response of malformed) await expect(validate(response)).rejects.toThrow();
+  });
+
+  it("refuses sibling OIDC destinations and extra advertised origins", async () => {
+    await expect(validate(json(discovery), json({ ...oidc, jwks_uri: "https://auth.example.test/jwks" })))
+      .rejects.toThrow(/origin/i);
+    await expect(validate(json({ ...discovery, authorizedOrigins: [origin, "https://other.example.test"] })))
+      .rejects.toThrow(/origin/i);
+  });
+
+  it.todo("requires typed confirmation or exact trust configuration before creating a record");
+  it.todo("requires re-validation before replacing a record with a changed issuer");
+  it.todo("removes a cluster's credentials and registry record on unpair");
+});
