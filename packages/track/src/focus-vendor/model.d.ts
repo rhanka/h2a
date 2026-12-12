@@ -308,12 +308,15 @@ export interface DecisionDossierDocumentV2 extends DecisionDossierDocumentV1 {
     readonly evidenceGroups: readonly EvidenceGroup[];
     readonly annexes: readonly EvidenceAnnex[];
 }
-export type DecisionDossierDocument = DecisionDossierDocumentV1 | DecisionDossierDocumentV2;
+export interface DecisionDossierDocumentV2_1 extends Omit<DecisionDossierDocumentV2, 'schemaVersion'> {
+    readonly schemaVersion: 2.1;
+}
+export type DecisionDossierDocument = DecisionDossierDocumentV1 | DecisionDossierDocumentV2 | DecisionDossierDocumentV2_1;
 /** Explicit informational document; decision nodes and interactions are refused at validation. */
 export interface ReportDocument extends DecisionDossierDocumentV2 {
     readonly kind: 'report';
 }
 export type FocusDocument = DecisionDossierDocument | ReportDocument;
 export declare const isReportDocument: (doc: FocusDocument) => doc is ReportDocument;
-export declare const isEvidenceDossier: (doc: FocusDocument) => doc is DecisionDossierDocumentV2 | ReportDocument;
+export declare const isEvidenceDossier: (doc: FocusDocument) => doc is DecisionDossierDocumentV2 | DecisionDossierDocumentV2_1 | ReportDocument;
 export {};
