@@ -47,6 +47,8 @@
     },
     "./schemas/decision-dossier-document.v1": "./schemas/decision-dossier-document.v1.schema.json",
     "./schemas/decision-dossier-document.v2": "./schemas/decision-dossier-document.v2.schema.json",
+    "./schemas/decision-dossier-document.v2.0": "./schemas/decision-dossier-document.v2.0.schema.json",
+    "./schemas/decision-dossier-document.v2.1": "./schemas/decision-dossier-document.v2.1.schema.json",
     "./schemas/report-document.v1": "./schemas/report-document.v1.schema.json"
   },
   "files": [
