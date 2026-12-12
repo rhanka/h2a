@@ -501,10 +501,7 @@ export async function withLock<T>(
       throw new LockCancelledError(lockPath, String(signal.reason ?? "aborted"));
     }
     const remaining = (request?.deadline ?? Infinity) - performance.now();
-    if (remaining <= 0) {
-      notifyObserver(observe, { lock, event: "timeout", waitMs: Date.now() - startedAt, attempts });
-      throw new LockTimeoutError(lockPath, lastSeen, timeoutMs);
-    }
+    if (remaining <= 0) throw new LockTimeoutError(lockPath, lastSeen, timeoutMs);
     attempts++;
     const attempt = acquire(lockPath, selfHostname, options);
     if (attempt.ok) { owned = attempt.owned; break; }

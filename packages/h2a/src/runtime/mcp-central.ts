@@ -1,5 +1,5 @@
 import { Participants } from "./handover/participants.js";
-import { MutationLockUnavailableError, mutationLockAsync, readLockQueueSnapshot, updateWriterControlAsync, writerDirectory } from "./handover/mutation.js";
+import { MutationLockUnavailableError, mutationLockAsync, readLockQueueSnapshot, updateWriterControlAsync, writerDirectory, withRequestLockBudget } from "./handover/mutation.js";
 import { createCentralProgress, type CentralProgressSnapshot } from "./central-progress.js";
 import { LockTimeoutError } from "./local-files/locks.js";
 import { startPresenceJanitor } from "./local-files/presence.js";
@@ -153,13 +153,10 @@ async function centralToolResult(
   }
   // L1 + L2: bound the final SDK frame using non-blocking persistOutputAsync
   // only when the result actually exceeds frameBudget (never wrapping callTool).
-  return (await boundCallToolResultAsync(shaped as never, server.frameBudget, async (j) => {
-    try {
-      return await server.payloadStore.persistOutputAsync(Buffer.from(j, "utf8"), { nonBlocking: lockFreeRead });
-    } catch {
-      return undefined;
-    }
-  })) as CallToolResult;
+  return (await boundCallToolResultAsync(shaped as never, server.frameBudget, j =>
+    withRequestLockBudget(undefined, () =>
+      server.payloadStore.persistOutputAsync(Buffer.from(j, "utf8"), { nonBlocking: lockFreeRead }))
+  )) as CallToolResult;
 }
 
 export function createCentralProtocolServer(
@@ -244,9 +241,7 @@ export function createCentralProtocolServer(
         };
         // The raw read dispatch checks attachment ownership without creating a
         // durable operation. HTTP still counts it for the central drain.
-        if (lockFreeRead && typeof participant.read === "function") {
-          return await participant.read(invoke);
-        }
+        if (lockFreeRead && typeof participant.read === "function") return await participant.read(invoke);
         return typeof participant.callAsync === "function"
           ? await participant.callAsync(invoke, { deadline, signal })
           : await participant.call(invoke);
