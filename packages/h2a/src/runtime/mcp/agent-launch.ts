@@ -69,7 +69,7 @@ export const H2A_RUN_MAX_IDLE_MS = 899_999;
 
 export type H2aRunRequest = {
   /** Private participant seam, never accepted from MCP arguments. */
-  launchAuthority?: { token: string; launchId: string; onSpawn(identity: unknown): void };
+  launchAuthority?: { token: string; launchId: string; onSpawn(identity: unknown, launcherOnly?: boolean): void };
   /** Per-request abort signal forwarded to bookkeeping locks; never from arguments. */
   signal?: AbortSignal;
   profile: H2aRunProfile;
@@ -800,14 +800,28 @@ export async function executeH2aRunWithAsyncSpawn(
     if (request.launchAuthority && child.pid) {
       try {
         const startTime = observeProcess(child.pid).startTime;
-        if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid: child.pid, startTime });
+        if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid: child.pid, startTime }, true);
       } catch { /* A lost identity stays conservatively unresolved in the memo. */ }
     }
 
   });
   if (!result.timedOut) {
     // Share contract validation with the synchronous compatibility/test seam.
-    return executeH2aRunWithSpawn(request, () => result, true) as Record<string, unknown>;
+    try {
+      return executeH2aRunWithSpawn(request, () => result, true) as Record<string, unknown>;
+    } catch (error) {
+      // The CLI process is only the launcher. A token-bound started receipt
+      // can prove the lane even if the CLI's final response was lost.
+      try {
+        const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
+        const receipt = JSON.parse(readFileSync(path, "utf8"));
+        if (receipt.token === launchToken && receipt.state === "started") {
+          return { ok: true, state: "started", launchId: request.name, workspace: request.workspace,
+            retrySafe: false, bookkeepingWarning: { code: "launch_response_lost" } };
+        }
+      } catch { /* The launcher could not prove a start. */ }
+      throw error;
+    }
   }
   const retrySafe = retrySafeAfterTimeout(result.stderr, request.name);
   if (!retrySafe) {
@@ -856,7 +870,7 @@ function headlessRunCompletion(value: Record<string, unknown>): Record<string, u
  * the one the launcher proved — its own failure cause included — so neither a
  * proven start nor a proven failure is rewritten by the bookkeeping error.
  */
-function completionFailure(current: Record<string, unknown>, error: unknown): Record<string, unknown> {
+function completionFailure(current: Record<string, unknown>, error: unknown, launchName: string): Record<string, unknown> {
   // Reading `error.code` runs an arbitrary getter: a throwing cause must still
   // produce a bounded diagnostic and never escape the launcher.
   let cause = "launch completion failed";
@@ -870,8 +884,11 @@ function completionFailure(current: Record<string, unknown>, error: unknown): Re
   const { credential: _credential, ...safe } = current;
   const launchError = typeof safe.error === "string" ? safe.error : undefined;
   const { ok: _ok, ...rest } = safe;
-  // The completion failure is typed on both paths: a proven start keeps its
-  // state but never a contradictory ok:true beside an error.
+  if (current.state === "started") {
+    const { error: _error, ...started } = rest;
+    return { ...started, ok: true, launchId: current.launchId ?? launchName, retrySafe: false,
+      launchCompleted: false, launchFenced: cause.includes("operation_fenced"), completionError: cause };
+  }
   return { ...rest, launchCompleted: false, launchFenced: cause.includes("operation_fenced"),
     completionError: cause,
     ...(launchError !== undefined ? {} : { error: `h2a_run: launch completion failed: ${cause}` }) };
@@ -989,9 +1006,18 @@ export function createH2aRunLauncher(
       catch { /* No previous generation to exclude. */ }
     }
     launches.set(request.name, launching);
+    const unknown = (observation: Record<string, unknown>) => ({
+      ...observation, state: "unknown", launchId: observation.launchId ?? request.name,
+      launchName: request.name, workspace: request.workspace, retrySafe: false,
+      check: `Repeat h2a_run with name ${request.name} or use h2a_workspace_lanes to inspect the workspace.`,
+    });
     const finish = (result: unknown): Record<string, unknown> | Promise<Record<string, unknown>> => {
-      const current = result && typeof result === "object" ? result as Record<string, unknown>
-        : { error: "h2a_run: launcher returned no structured result", state: "unknown", launchId: request.name, retrySafe: false };
+      const observation = result && typeof result === "object" ? result as Record<string, unknown>
+        : { error: "h2a_run: launcher returned no structured result", state: "unknown" };
+      const unconfirmedStop = observation.stopped === false &&
+        (observation.state === "host-modal" || observation.state === "provider-blocked");
+      const current: Record<string, unknown> = unconfirmedStop || observation.state === "unknown"
+        ? unknown(observation) : observation;
       const resultPath = (current.result as { path?: unknown } | undefined)?.path;
       if (runOnceHeadless &&
           current.state === "started" && typeof resultPath === "string" && resultPath !== canonicalResultPath) {
@@ -1002,12 +1028,15 @@ export function createH2aRunLauncher(
         try { previousResults.set(request.name, statSync(resultPath)); }
         catch { /* No previous generation at the custom path. */ }
       }
-      launches.set(request.name, current);
+      const remember = () => {
+        launches.set(request.name, current);
+        return current;
+      };
       // A completion failure is the reported outcome as well as the registry
       // entry: a later idempotent poll reads the typed failure, never the raw
       // receipt that still carries the one-shot credential.
       const report = (error: unknown): Record<string, unknown> => {
-        const reported = completionFailure(current, error);
+        const reported = completionFailure(current, error, request.name);
         launches.set(request.name, reported);
         if (onCompletionError) try {
           onCompletionError({ launchId: request.name, cause: String(reported.completionError),
@@ -1025,9 +1054,9 @@ export function createH2aRunLauncher(
         return report(error);
       }
       if (completed && typeof (completed as Promise<void>).then === "function") {
-        return (completed as Promise<void>).then(() => current, report);
+        return (completed as Promise<void>).then(remember, report);
       }
-      return current;
+      return remember();
     };
     // One outcome per launch, whatever the launcher returns: the completion is
     // server bookkeeping that may throw (operation_fenced on a fenced launch)
@@ -1040,8 +1069,7 @@ export function createH2aRunLauncher(
         const terminal = (error: unknown): Record<string, unknown> => {
           const observed = launches.get(request.name);
           const state = observed && observed.state !== "launching" ? observed
-            : { state: "unknown", launchId: request.name, retrySafe: false, launchCompleted: false,
-              error: `h2a_run: launch completion failed: ${String(error)}` };
+            : unknown({ launchCompleted: false, error: `h2a_run: launch completion failed: ${String(error)}` });
           launches.set(request.name, state);
           return state;
         };
