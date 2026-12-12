@@ -111,6 +111,8 @@ export { bridgeCentralMcpStdio } from "./mcp-central-client.js";
 export type { CentralMcpStdioBridgeOptions } from "./mcp-central-client.js";
 const CENTRAL_PING_PATH = "/_h2a-central/ping";
 const CENTRAL_LIVENESS_TIMEOUT_MS = 1_500;
+const CENTRAL_CALL_LOCK_BUDGET_MS = 8_000;
+const httpLockBudget = new AsyncLocalStorage<{ deadline: number; signal: AbortSignal }>();
 
 export type CentralMcpPingResult = Readonly<{ kind: "generation"; generation: string }> | Readonly<{ kind: "dead" }> | Readonly<{ kind: "ambiguous" }>;
 export async function centralMcpPing(
@@ -132,7 +134,8 @@ async function centralToolResult(
   server: McpServer,
   name: string,
   args: Record<string, unknown>,
-  context: McpCallContext
+  context: McpCallContext,
+  lockFreeRead: boolean
 ): Promise<CallToolResult> {
   const result = await server.callTool(name, args, context);
   const shaped: CallToolResult = isMcpTransportResult(result)
@@ -152,7 +155,7 @@ async function centralToolResult(
   // only when the result actually exceeds frameBudget (never wrapping callTool).
   return (await boundCallToolResultAsync(shaped as never, server.frameBudget, async (j) => {
     try {
-      return await server.payloadStore.persistOutputAsync(Buffer.from(j, "utf8"));
+      return await server.payloadStore.persistOutputAsync(Buffer.from(j, "utf8"), { nonBlocking: lockFreeRead });
     } catch {
       return undefined;
     }
@@ -225,6 +228,10 @@ export function createCentralProtocolServer(
           // driver, and leased Chromium state is disposed on generation loss.
           return browser.view.call(name, args ?? {}, authenticated);
         }
+        const httpBudget = httpLockBudget.getStore();
+        const signal = httpBudget ? AbortSignal.any([extra.signal, httpBudget.signal]) : extra.signal;
+        const deadline = httpBudget?.deadline ?? performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS;
+        const lockFreeRead = isCentralLockFreeRead(name, args);
         const invoke = async () => {
           markActivity();
           // `connection` is the per-connection identity the UI render state is
@@ -232,14 +239,16 @@ export function createCentralProtocolServer(
           // a spread here would hand each request a fresh key and lose the last
           // rendered component. The request signal travels beside it instead,
           // scoped to this handler so concurrent calls never overwrite it.
-          return await requestSignal.run(extra.signal, () =>
-            centralToolResult(mcp, name, args ?? {}, connection));
+          return await requestSignal.run(signal, () =>
+            centralToolResult(mcp, name, args ?? {}, connection, lockFreeRead));
         };
         // The raw read dispatch checks attachment ownership without creating a
         // durable operation. HTTP still counts it for the central drain.
-        if (isCentralLockFreeRead(name) && typeof participant.read === "function") return await invoke();
+        if (lockFreeRead && typeof participant.read === "function") {
+          return await participant.read(invoke);
+        }
         return typeof participant.callAsync === "function"
-          ? await participant.callAsync(invoke)
+          ? await participant.callAsync(invoke, { deadline, signal })
           : await participant.call(invoke);
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
@@ -787,9 +796,10 @@ function createCentralApp(
     try {
     if (options.precheck) return context.json({ error: "precheck_admission_closed" }, 409);
     if (closing) return context.json({ error: "central MCP is stopping" }, 503);
+    const lockBudget = { deadline: performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS, signal: context.req.raw.signal };
     let admissionsOpen: boolean;
     try {
-      admissionsOpen = Boolean(await administration()?.admissionsOpenAsync());
+      admissionsOpen = Boolean(await administration()?.admissionsOpenAsync(lockBudget));
     } catch (error) {
       if (isLockUnavailableError(error)) {
         return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
@@ -952,7 +962,9 @@ function createCentralApp(
       return context.body(null, 200);
     }
     let response;
-    try { response = await attachment.transport.handleRequest(context); }
+    try {
+      response = await httpLockBudget.run(lockBudget, () => attachment!.transport.handleRequest(context));
+    }
     catch (error) {
       if (!requestedSessionId) { await closeParticipantResilient(attachment.participant, () => attachment.handle.close()).catch(() => {}); await attachment.transport.close().catch(() => {}); }
       if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {

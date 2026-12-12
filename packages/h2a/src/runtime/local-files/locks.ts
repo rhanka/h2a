@@ -33,6 +33,7 @@ import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { classifyLiveness, makeLockRec, me, parseLockRec, type LockRec } from "./succession-lock.js";
 import { syncDirectory } from "../identity/durable.js";
+import { currentRequestLockBudget } from "../handover/mutation.js";
 
 /**
  * A passive observation of a lock critical section, for the L0 phase trace.
@@ -485,6 +486,8 @@ export async function withLock<T>(
 
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
+  const request = currentRequestLockBudget();
+  const signal = options.signal ?? request?.signal;
   let lastSeen: LockOwner | undefined;
   let attempts = 0;
   let owned: LockCapture;
@@ -493,9 +496,14 @@ export async function withLock<T>(
   // staging fsync of a free lock for a wait.
   let waited = false;
   while (true) {
-    if (options.signal?.aborted) {
+    if (signal?.aborted) {
       notifyObserver(observe, { lock, event: "timeout", waitMs: Date.now() - startedAt, attempts });
-      throw new LockCancelledError(lockPath, String(options.signal.reason ?? "aborted"));
+      throw new LockCancelledError(lockPath, String(signal.reason ?? "aborted"));
+    }
+    const remaining = (request?.deadline ?? Infinity) - performance.now();
+    if (remaining <= 0) {
+      notifyObserver(observe, { lock, event: "timeout", waitMs: Date.now() - startedAt, attempts });
+      throw new LockTimeoutError(lockPath, lastSeen, timeoutMs);
     }
     attempts++;
     const attempt = acquire(lockPath, selfHostname, options);
@@ -506,7 +514,7 @@ export async function withLock<T>(
       notifyObserver(observe, { lock, event: "timeout", waitMs: Date.now() - startedAt, attempts });
       throw new LockTimeoutError(lockPath, lastSeen, timeoutMs);
     }
-    await delay(pollMs);
+    await delay(Math.min(pollMs, remaining));
   }
   const acquiredAt = Date.now();
   notifyObserver(observe, { lock, event: "acquired", waitMs: acquiredAt - startedAt, attempts });
@@ -539,12 +547,18 @@ export function withLockSync<T>(
 
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
+  const request = currentRequestLockBudget();
   let lastSeen: LockOwner | undefined;
   let attempts = 0;
   let owned: LockCapture;
   // Same lazy `wait` as the async variant above: real contention only.
   let waited = false;
   while (true) {
+    if (request?.signal?.aborted) {
+      throw new LockCancelledError(lockPath, String(request.signal.reason ?? "aborted"));
+    }
+    const remaining = (request?.deadline ?? Infinity) - performance.now();
+    if (remaining <= 0) throw new LockTimeoutError(lockPath, lastSeen, timeoutMs);
     attempts++;
     const attempt = acquire(lockPath, selfHostname, options);
     if (attempt.ok) { owned = attempt.owned; break; }
@@ -554,7 +568,7 @@ export function withLockSync<T>(
       notifyObserver(observe, { lock, event: "timeout", waitMs: Date.now() - startedAt, attempts });
       throw new LockTimeoutError(lockPath, lastSeen, timeoutMs);
     }
-    busyWaitSync(pollMs);
+    busyWaitSync(Math.min(pollMs, remaining));
   }
   const acquiredAt = Date.now();
   notifyObserver(observe, { lock, event: "acquired", waitMs: acquiredAt - startedAt, attempts });

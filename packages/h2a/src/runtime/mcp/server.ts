@@ -308,9 +308,22 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
 
-/** These handlers only read status or validate a workspace file. */
-export function isCentralLockFreeRead(name: string): boolean {
-  return name === "h2a_central_status" || name === "h2a_focus_check";
+// These tools can answer without admitting a business operation. Focus job
+// polling reconciles job state, and subcontractor queries append audit records.
+const CENTRAL_LOCK_FREE_READS = new Set([
+  "h2a_identity_status", "h2a_read_payload", "h2a_discover_instances",
+  "h2a_discover_sessions", "h2a_conflict_posture", "h2a_nhi_report",
+  "h2a_nhi_inventory", "h2a_nhi_export", "h2a_blockage_list", "h2a_conductor",
+  "h2a_loop_list", "h2a_loop_status", "h2a_focus_check", "h2a_focus_template",
+  "h2a_remote_status", "h2a_central_status", "h2a_doctor_no_tmp",
+  "h2a_workspace_lanes", "h2a_drive_consent_status", "list_components", "get_schema"
+]);
+
+export function isCentralLockFreeRead(name: string, args?: Record<string, unknown>): boolean {
+  return TRACK_READ_TOOL_NAMES.has(name) || CENTRAL_LOCK_FREE_READS.has(name) ||
+    (name === "h2a_inbox" && args?.action === "read") ||
+    (name === "h2a_central_handover" && args?.mode === "status") ||
+    (name === "h2a_identity_quarantine" && (args?.apply === undefined || args.apply === false));
 }
 
 /**
@@ -456,7 +469,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     });
   const discoveryPager: DiscoveryPager = createDiscoveryPager(store, {
     budget: frameBudget,
-    payloadStore
+    payloadStore,
+    nonBlockingRecovery: Boolean(options.participant)
   });
 
   // A1: what this server serves BEYOND the h2a catalogue — the ui:// render tools.
@@ -873,7 +887,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
     }
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
-    if (isCentralLockFreeRead(name) && typeof options.participant.read === "function") {
+    if (isCentralLockFreeRead(name, args) && typeof options.participant.read === "function") {
       return options.participant.read(() => callToolUnfenced(name, args, context));
     }
     if (needsActivation(name, args)) {

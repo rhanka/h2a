@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { OwnershipRegistry, OperationLedger } from './ownership.js';
 import { WakeJournal } from './wake.js';
 import { LaunchJournal } from './launch-memo.js';
-import { establishWriterControl, establishWriterControlAsync, readWriterGate, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError } from './mutation.js';
+import { establishWriterControl, establishWriterControlAsync, readWriterGate, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
 import { readState, publishState } from './state.js';
 import { digest } from './wire.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
@@ -310,28 +310,31 @@ export class AttachmentParticipant {
       return result?.then ? result.then(finishAsync, failAsync) : finishSync(result);
     } catch (error) { return failSync(error); }
   }
-  async callAsync(fn) {
+  async callAsync(fn, budget) {
     const parent = currentExecution();
     if (parent?.registry === this.manager.registry && parent.operation?.kind === 'call' &&
         parent.operation.attachmentId === this.token.attachmentId) {
       this.manager.ledger.assertOperation(parent.operation);
       return fn();
     }
-    const operation = await this.beginAsync('call');
-    try {
-      const result = await withExecution(this.authority(operation), fn);
-      await this.finishAsync(operation, { completed: true });
-      return result;
-    } catch (error) {
+    const operation = await this.beginAsync('call', budget);
+    const finish = async (result, unknown, options) => {
       try {
-        await this.finishAsync(operation, { error: String(error) }, true, { timeoutMs: 250 });
-      } catch (finishErr) {
-        if (finishErr instanceof MutationLockUnavailableError || finishErr?.code === 'mutation_lock_unavailable') {
-          this.manager.enqueuePendingFinish(operation, { error: String(error) }, true);
-        }
+        await this.finishAsync(operation, result, unknown, options);
+      } catch (error) {
+        if (error?.code !== 'mutation_lock_unavailable' && error?.code !== 'mutation_lock_aborted') throw error;
+        this.manager.enqueuePendingFinish(operation, result, unknown);
       }
+    };
+    let result;
+    try {
+      result = await withExecution(this.authority(operation), () => withRequestLockBudget(budget, fn));
+    } catch (error) {
+      await finish({ error: String(error) }, true, { ...budget, timeoutMs: 250 });
       throw error;
     }
+    await finish({ completed: true }, false, budget);
+    return result;
   }
   executeLaunch(request, execute) {
     return this.launches.launch(request, enriched => {
