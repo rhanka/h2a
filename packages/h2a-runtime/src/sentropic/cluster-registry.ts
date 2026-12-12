@@ -16,7 +16,6 @@ export interface ClusterRecord {
   trust: "predefined" | "unpaired" | "paired";
   pairedAt: string | null;
 }
-
 export interface ClusterRegistry {
   version: 1;
   defaultAlias: string | null;
@@ -80,7 +79,6 @@ function updateRegistry(path: string, alias?: string): ClusterRegistry {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const lock = `${path}.lock`;
   const temporary = `${path}.${randomUUID()}.tmp`;
-  // Exclusive directory creation. A suspended holder keeps the lock until it releases it.
   try {
     mkdirSync(lock, { mode: 0o700 });
   } catch {
@@ -101,9 +99,7 @@ function updateRegistry(path: string, alias?: string): ClusterRegistry {
     rmSync(temporary, { force: true });
   }
 }
-
 export const loadClusterRegistry = (path: string): ClusterRegistry => readRegistry(path) ?? updateRegistry(path);
-
 function findCluster(registry: ClusterRegistry, alias: string | null): ClusterRecord {
   if (alias === null) throw new SentropicPublishError("usage", "No default cluster. Pass --cluster or run h2a cluster use.");
   const entry = registry.clusters.find((cluster) => cluster.alias === alias);
