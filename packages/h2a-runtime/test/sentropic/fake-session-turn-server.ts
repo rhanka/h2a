@@ -17,10 +17,10 @@ const encode = new TextEncoder();
 
 export function fakeSessionTurnServer({
   loseAcknowledgement = false, generationId = fixture.cli.request.body.generationId,
-  splitUtf8 = false, splitFraming = false, repeatFrame = false, malformedFrame = false,
+  splitUtf8 = false, splitFraming = false, repeatFrame = false, malformedFrame = false, lineEnding = "\r\n",
   terminal = stream.response.events[0]!,
 }: { loseAcknowledgement?: boolean; generationId?: string; splitUtf8?: boolean; splitFraming?: boolean;
-     repeatFrame?: boolean; malformedFrame?: boolean; terminal?: Terminal } = {}) {
+     repeatFrame?: boolean; malformedFrame?: boolean; lineEnding?: "\r\n" | "\r"; terminal?: Terminal } = {}) {
   const { request, response } = fixture.cli;
   const claims = new Map<string, {
     generationId: string;
@@ -54,7 +54,7 @@ export function fakeSessionTurnServer({
           for (const event of claim.journal) {
             if (event.sequence <= cursor) continue;
             const data = malformedFrame && event.type === "terminal" ? "{" : JSON.stringify(event);
-            const frame = `id: ${event.sequence}\r\ndata: ${data}\r\n\r\n`;
+            const frame = [`id: ${event.sequence}`, `data: ${data}`, "", ""].join(lineEnding);
             emit(frame);
             if (repeatFrame && event.sequence === 1) emit(frame);
             cursor = event.sequence;

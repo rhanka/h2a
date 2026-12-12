@@ -138,8 +138,8 @@ test("stops on authority refusal without retrying", async () => {
   expect(server.executions).toBe(0);
 });
 
-test("delivers a split UTF-8 and SSE tool result once before advancing the cursor", async () => {
-  const server = fakeSessionTurnServer({ splitUtf8: true, splitFraming: true, repeatFrame: true });
+test.each(["\r\n", "\r"] as const)("delivers a split UTF-8 and SSE tool result once with line ending %j", async lineEnding => {
+  const server = fakeSessionTurnServer({ splitUtf8: true, splitFraming: true, repeatFrame: lineEnding === "\r\n", lineEnding });
   const bound = { ...options, fetch: server.fetch };
   await submitSessionTurn(address, task, bound);
   const render = vi.fn(async (data: unknown) => {
@@ -185,6 +185,17 @@ test("keeps the cursor at the last delivered event when the next frame is malfor
   await expect(streamSessionTurn({ ...address, afterSequence: 0 }, deliver, bound))
     .resolves.toEqual({ status: "invalid-event", cursor: 1 });
   expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sequence: 1 }));
+});
+
+test("rejects an SSE ID prefixed by a BOM after the start of the stream", async () => {
+  const event = fixture.stream.response.events[0];
+  const post: typeof fetch = async () => new Response(`\uFEFF: ready\n\n\uFEFFid: 2\ndata: ${JSON.stringify(event)}\n\n`, {
+    headers: { "Content-Type": fixture.stream.response.contentType },
+  });
+  const deliver = vi.fn();
+  await expect(streamSessionTurn(fixture.stream.request.body, deliver, { ...options, fetch: post }))
+    .resolves.toEqual({ status: "invalid-event", cursor: 1 });
+  expect(deliver).not.toHaveBeenCalled();
 });
 
 test.each([

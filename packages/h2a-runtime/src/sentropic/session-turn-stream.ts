@@ -17,33 +17,27 @@ export class SessionTurnStreamError extends Error {
 async function* readFrames(reader: ReadableStreamDefaultReader<Uint8Array>) {
   const LF = 10, CR = 13;
   const frame = new Uint8Array(64 * 1024);
-  let size = 0, lineHasData = false, afterCR = false, boundary = false;
+  let size = 0, lineHasData = false, afterCR = false;
   for (;;) {
     const next = await reader.read().catch(() => null);
-    if (!next || next.done) {
-      if (next && boundary) yield frame.subarray(0, size);
-      return;
-    }
+    if (!next || next.done) return;
     for (const byte of next.value) {
-      // A blank line ending in CR may still have a trailing LF in the next chunk.
-      if (boundary && byte !== LF) {
-        yield frame.subarray(0, size);
-        size = 0;
-        boundary = false;
-      }
+      const trailingLF = byte === LF && afterCR;
+      afterCR = byte === CR;
+      // The LF after a CR that closed a frame belongs to that same delimiter.
+      if (trailingLF && size === 0) continue;
       if (size === frame.length) { yield null; return; }
       frame[size++] = byte;
-      if (byte !== CR && byte !== LF) lineHasData = true;
-      else if (byte === CR || !afterCR) {
-        boundary = !lineHasData;
-        lineHasData = false;
+      if (trailingLF) continue;
+      if (byte !== CR && byte !== LF) {
+        lineHasData = true;
+        continue;
       }
-      afterCR = byte === CR;
-      if (boundary && !afterCR) {
+      if (!lineHasData) {
         yield frame.subarray(0, size);
         size = 0;
-        boundary = false;
       }
+      lineHasData = false;
     }
   }
 }
@@ -86,7 +80,8 @@ export async function streamSessionTurn(
   }
 
   const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let atStreamStart = true;
   let cursor = afterSequence;
   let message: EventSourceMessage | undefined;
   const parser = createParser({ onEvent: value => { message = value; } });
@@ -97,7 +92,9 @@ export async function streamSessionTurn(
       let event: SessionTurnEvent | undefined;
       try {
         message = undefined;
-        parser.feed(decoder.decode(frame).replace(/\r\n?/g, "\n"));
+        const text = decoder.decode(frame);
+        parser.feed((atStreamStart ? text.replace(/^\uFEFF/, "") : text).replace(/\r\n?/g, "\n"));
+        atStreamStart = false;
         if (!message) continue; // SSE comments and other frames without data.
         event = readTurnEvent(message, turnId);
       } catch {
