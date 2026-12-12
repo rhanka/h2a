@@ -433,6 +433,7 @@ jobs:
         run: node scripts/test-sandbox.mjs --prepare-ci
       - run: npm ci
       - run: npm run typecheck
+      - run: node scripts/test-sandbox.mjs -- node node_modules/vitest/vitest.mjs run packages/h2a-runtime/src/sentropic/cluster-registry.test.ts
       - name: Verify plugin manifest sync and registry entry digests
         run: |
           node scripts/check-plugin-version.mjs --sync-only
