@@ -432,6 +432,17 @@ describe("installed-channel reader (W3, #838)", () => {
     expect(readInstalledChannel("codex", codexNext).channel).toBeUndefined();
   });
 
+  it("regression: a present but invalid override is source-gap, never replaced by the valid default", () => {
+    const document = { ...w3Policy({ default: { channel: "latest" } }), cli: { claude: { channel: null } } };
+    const forged = document as unknown as CliUpgradePolicyDocument;
+    const read = readInstalledChannel("claude", forged);
+    expect(read).toMatchObject({ cli: "claude", status: "source-gap", configuredChannel: "" });
+    expect(read.channel).toBeUndefined();
+    expect(read.origin).toBeUndefined();
+    expect(read.detail).toBeTruthy();
+    expect(readInstalledChannel("codex", forged)).toMatchObject({ status: "ok", channel: "latest", origin: "policy" });
+  });
+
   it("resolves installed on a sole-track source (pypi, apt) and refuses a name there", () => {
     for (const cli of ["vibe", "kiri"] as const) {
       const read = readInstalledChannel(cli, CLI_UPGRADE_POLICY_BASE);

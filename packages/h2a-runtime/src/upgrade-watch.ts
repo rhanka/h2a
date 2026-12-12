@@ -290,7 +290,7 @@ export type InstalledChannelOrigin = "policy" | "sole-track";
 export interface InstalledChannelRead {
   readonly cli: CliName;
   readonly status: InstalledChannelStatus;
-  /** Effective configured channel: `cli.<cli>.channel` else `default.channel`; "" when unusable. */
+  /** Effective configured channel: `cli.<cli>.channel` when present, else `default.channel`; "" when unusable. */
   readonly configuredChannel: string;
   /** Resolved channel name; absent on `source-gap`, and on a sole-track source (no named channel). */
   readonly channel?: string;
@@ -302,9 +302,11 @@ const INSTALLED_CHANNEL = "installed";
 function configuredChannelOf(policy: unknown, cli: string): string {
   if (!isRecord(policy)) return "";
   const cliTable = isRecord(policy.cli) ? policy.cli : undefined;
-  const perCli = cliTable !== undefined && isRecord(cliTable[cli]) ? cliTable[cli].channel : undefined;
+  const entry = cliTable !== undefined && isRecord(cliTable[cli]) ? cliTable[cli] : undefined;
   const fallback = isRecord(policy.default) ? policy.default.channel : undefined;
-  const raw = perCli ?? fallback;
+  // A present override decides alone: `??` would read an unusable value as an absent one and
+  // silently answer with another channel, so presence is tested on the property itself.
+  const raw = entry !== undefined && Object.hasOwn(entry, "channel") ? entry.channel : fallback;
   return typeof raw === "string" && raw !== "" ? raw : "";
 }
 /** Channel the install of one CLI follows. An explicit policy name must be a channel the W1
