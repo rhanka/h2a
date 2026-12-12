@@ -545,8 +545,10 @@ export class OwnershipRegistry {
   }
 }
 
-function settledLockRefusal(op) {
-  return op.kind === 'call' && op.state === 'unknown' && op.result?.error === 'MutationLockUnavailableError: mutation_lock_unavailable';
+function callSettledWithUnknownEffects(op) {
+  // Calls record an exception after execution ends, even when its effects
+  // are uncertain. Other operation kinds can still require reconciliation.
+  return op.kind === 'call' && op.state === 'unknown' && op.result !== null;
 }
 
 export class OperationLedger {
@@ -1051,7 +1053,7 @@ export class OperationLedger {
   }
 
   drainBlockers() {
-    return [...this.activeById.values()].filter(op => op.state !== 'completed' && !settledLockRefusal(op)).map(op => ({
+    return [...this.activeById.values()].filter(op => op.state !== 'completed' && !callSettledWithUnknownEffects(op)).map(op => ({
       operationId: op.operationId, attachmentId: op.attachmentId, kind: op.kind, state: op.state,
       ...(op.kind === 'brief' || op.kind === 'child' ? { tool: 'h2a_run' } : {}),
       wait: op.state === 'unknown' ? 'settlement' : op.kind === 'child' ? 'child' : 'unclassified',
@@ -1107,8 +1109,7 @@ export class OperationLedger {
         this.activeById.delete(op.operationId);
         continue;
       }
-      // A legacy lock refusal already returned and wrote its owner effect.
-      if (settledLockRefusal(op)) continue;
+      if (callSettledWithUnknownEffects(op)) continue;
       value[keys[op.kind]]++;
       if (op.state === 'unknown' && op.kind !== 'wake') value.effects++;
     }

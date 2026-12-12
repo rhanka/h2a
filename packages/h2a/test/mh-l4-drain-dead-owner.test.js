@@ -169,6 +169,31 @@ test('a recorded lock refusal no longer blocks the drain of a live owner', t => 
   assert.ok(reopened.effects(token.attachmentId).some(effect => effect.operationId === refusal.operationId));
 });
 
+test('a durable call exception releases the drain while an unresolved call still blocks it', async t => {
+  const root = stateDirectory(t, 'call-exception');
+  const directory = join(root, 'state');
+  fs.mkdirSync(directory, { mode: 0o700 });
+  const options = { directory, root, marker: { ...marker(), pid: process.pid, processIdentity: currentIdentity() } };
+  const participants = new Participants(options);
+  const attachmentId = 'fixture-attachment';
+  const attachment = participants.attach(attachmentId, { workspace: root });
+  const error = new Error('fixture call failed after dispatch');
+  await assert.rejects(attachment.callAsync(() => { throw error; }), err => err === error);
+
+  const pending = participants.ledger.begin(attachment.token, 'unresolved-call', 'call');
+  const { ledger: reopened } = new Participants(options);
+  const effects = reopened.effects(attachmentId);
+  const effect = effects.find(effect => effect.result.error === String(error));
+  assert.ok(effect);
+  assert.equal(operationOnDisk(reopened, effect.operationId).state, 'unknown');
+  assert.deepEqual(counts(reopened.drain()), { ...DRAINED, calls: 1, complete: false });
+  assert.deepEqual(reopened.drainBlockers().map(op => op.operationId), [pending.operationId]);
+  participants.ledger.finish(pending, { completed: true });
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(reopened.drainBlockers(), []);
+  assert.ok(reopened.effects(attachmentId).some(effect => effect.result.error === String(error)));
+});
+
 const launchOperations = (f, name) => {
   const memo = f.journal.memos().find(entry => entry.launchName === name);
   return { memo, child: f.journal.operation(memo, 'child'), brief: f.journal.operation(memo, 'brief') };
