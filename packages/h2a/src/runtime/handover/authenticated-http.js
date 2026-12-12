@@ -1,6 +1,6 @@
 import { Agent, request, createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { ConnectionAuthentication, FrameVerifier, isControlRequest } from './authentication.js';
+import { CENTRAL_PROBE_PATH, ConnectionAuthentication, FrameVerifier, isControlRequest } from './authentication.js';
 import { readState } from './state.js';
 import { digest } from './wire.js';
 import { validate } from './formats.js';
@@ -91,21 +91,25 @@ export async function authenticatedHttpRequest(markerPath, marker, url, options 
   try {
     const clientNonce = randomBytes(32).toString('hex');
     const wireBody = { method: options.method ?? 'GET', headers: options.headers ?? {}, body: options.body ?? null };
-    const challengePath = isControlRequest(endpoint.pathname, wireBody) ? 'control-challenge' : 'challenge';
-    const response = await exchange(new URL(`/_h2a-central/${challengePath}/${clientNonce}`, marker.endpoint), 'GET', {}, undefined);
+    const path = endpoint.pathname, probe = path === CENTRAL_PROBE_PATH;
+    const challengePath = probe ? 'probe-challenge' : isControlRequest(path, wireBody) ? 'control-challenge' : 'challenge';
+    // The probe slot is reserved for the authenticated control principal only.
+    const challengeHeaders = probe ? { 'x-h2a-probe-grant': auth.probeGrant(clientNonce) } : {};
+    const response = await exchange(new URL(`/_h2a-central/${challengePath}/${clientNonce}`, marker.endpoint), 'GET', challengeHeaders, undefined);
     const proof = JSON.parse(await bytesOf(response, options.signal));
+    if (probe && response.statusCode === 401) throw Object.assign(new Error(proof.error), { status: 401 });
     if (response.statusCode !== 200 || !auth.verifyChallenge(proof, clientNonce)) throw new Error('readiness_invalid');
     const challengedSocket = socket;
-    const path = endpoint.pathname;
     const attachmentId = options.attachmentId ?? 'control', transportEpoch = options.transportEpoch ?? 1;
     const signed = auth.request(proof, path, wireBody, { attachmentId, transportEpoch, requestUid: options.requestUid, requestNonce: options.requestNonce });
     const body = JSON.stringify(wireBody);
     const incoming = await exchange(endpoint, 'POST', { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)),
       'x-h2a-proof': Buffer.from(JSON.stringify(signed)).toString('base64url') }, body, challengedSocket);
-    const expected = { attachmentId, transportEpoch, requestUid: signed.requestUid };
+    const expected = { attachmentId, transportEpoch, requestUid: signed.requestUid, ...(probe ? { channel: 'probe' } : {}) };
     const type = String(incoming.headers['content-type'] ?? '');
     if (!type.includes('text/event-stream')) {
       const frame = JSON.parse(await bytesOf(incoming, options.signal));
+      if (probe && incoming.statusCode === 401) throw Object.assign(new Error(frame.error), { status: 401 });
       const payload = verifier.accept(frame, expected);
       agent.destroy();
       const serialized = payload.body === null ? '' : JSON.stringify(payload.body);
@@ -152,7 +156,7 @@ export async function authenticatedHttpRequest(markerPath, marker, url, options 
 export function createAuthenticatedServer(auth, fetch, getHealth) {
   const server = createServer(async (incoming, outgoing) => {
     const sendPlain = (status, body) => { outgoing.writeHead(status, { 'content-type': 'application/json' }); outgoing.end(JSON.stringify(body)); };
-    let admitted;
+    let admitted, ownership;
     try {
       const path = new URL(incoming.url, auth.marker.endpoint).pathname;
       if (incoming.method === 'GET' && path === '/_h2a-central/ping') { sendPlain(200, { generation: auth.marker.generation }); return; }
@@ -169,10 +173,10 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
         });
         return;
       }
-      if (incoming.method === 'GET' && (path.startsWith('/_h2a-central/challenge/') || path.startsWith('/_h2a-central/control-challenge/'))) {
+      const challenge = /^\/_h2a-central\/(?:(control|probe)-)?challenge\/([^/]+)$/.exec(path);
+      if (incoming.method === 'GET' && challenge) {
         if (auth.ready === false) throw new Error('readiness_unavailable');
-        const pool = path.startsWith('/_h2a-central/control-challenge/') ? 'control' : 'data';
-        sendPlain(200, auth.challenge(incoming.socket, path.split('/').at(-1), pool)); return;
+        sendPlain(200, auth.challenge(incoming.socket, challenge[2], challenge[1] ?? 'data', incoming.headers['x-h2a-probe-grant'])); return;
       }
       if (incoming.method !== 'POST' || incoming.headers.authorization || !incoming.headers['x-h2a-proof']) throw new Error('authentication_required');
       if (incoming.headers.host !== new URL(auth.marker.endpoint).host) throw new Error('authentication_authority_invalid');
@@ -181,6 +185,8 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
         (envelope.body !== null && typeof envelope.body !== 'string') || !envelope.headers || typeof envelope.headers !== 'object') throw new Error('wire_body_invalid');
       const proof = JSON.parse(Buffer.from(String(incoming.headers['x-h2a-proof']), 'base64url').toString());
       admitted = auth.admit(incoming.socket, proof, path, envelope);
+      ownership = { attachmentId: admitted.attachmentId ?? 'control', transportEpoch: admitted.transportEpoch ?? 1,
+        channel: path === CENTRAL_PROBE_PATH ? 'probe' : 'responses', requestUid: admitted.requestUid };
       const headers = new Headers(envelope.headers);
       headers.delete('authorization'); headers.delete('x-h2a-proof'); headers.delete('content-length');
       headers.set('x-h2a-auth-attachment-id', admitted.attachmentId ?? 'control');
@@ -191,8 +197,6 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
       const response = await fetch(new Request(new URL(path, auth.marker.endpoint), {
         method: envelope.method, headers, ...(envelope.body !== null ? { body: envelope.body } : {}), signal: controller.signal
       }), admitted);
-      const ownership = { attachmentId: admitted.attachmentId ?? 'control', transportEpoch: admitted.transportEpoch ?? 1,
-        channel: 'responses', requestUid: admitted.requestUid };
       const metadata = { status: response.status, headers: headersOf(response.headers) };
       if (!response.headers.get('content-type')?.includes('text/event-stream')) {
         const text = await response.text();
@@ -240,8 +244,7 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
       if (outgoing.headersSent) { outgoing.destroy(error); return; }
       if (admitted) {
         const payload = { status: 409, headers: {}, body: { error: error.message } };
-        const frame = auth.frame(payload, { attachmentId: admitted.attachmentId ?? 'control', transportEpoch: admitted.transportEpoch ?? 1,
-          channel: 'responses', requestUid: admitted.requestUid });
+        const frame = auth.frame(payload, ownership);
         sendPlain(409, frame);
       } else sendPlain(401, { error: error.message });
     }

@@ -20,6 +20,7 @@ export class ColdAdministration {
     this.controlPath = join(this.directory, 'component-control.json');
     this.pausePath = join(this.directory, 'operator-stop.json'); this.indeterminate = false;
     this.closeRequested = false;
+    this.observedTransactionState = options.initialTransactionState ?? null;
     const control = readState(this.controlPath, 'componentControl');
     if (!control) publishState(this.controlPath, { schemaVersion: 1, revision: 1, activeTransaction: null,
       sourceGeneration: this.marker.generation, ownerIdentity: this.marker.processIdentity, ownerState: 'ACTIVE',
@@ -28,7 +29,9 @@ export class ColdAdministration {
   control() { return readState(this.controlPath, 'componentControl'); }
   transaction() {
     const control = this.control();
-    return control.value.activeTransaction ? readState(join(this.directory, control.value.activeTransaction), 'componentTransaction') : undefined;
+    const transaction = control.value.activeTransaction ? readState(join(this.directory, control.value.activeTransaction), 'componentTransaction') : undefined;
+    this.observedTransactionState = transaction?.value.state ?? null;
+    return transaction;
   }
   pause() { return readState(this.pausePath, 'pause')?.value.paused ?? false; }
   status() {
@@ -89,7 +92,11 @@ export class ColdAdministration {
     return this.options.withMutationLock ? this.options.withMutationLock(persist) : persist();
   }
   persist(path, value, schema, observed) {
-    try { return observed ? replaceState(path, value, schema, observed) : publishState(path, value, schema); }
+    try {
+      const stored = observed ? replaceState(path, value, schema, observed) : publishState(path, value, schema);
+      if (schema === 'componentTransaction' && observed) this.observedTransactionState = value.state;
+      return stored;
+    }
     catch (error) { if (error.message.startsWith('persistence_indeterminate')) this.indeterminate = true; throw error; }
   }
   requestClose() {
@@ -211,6 +218,7 @@ export class ColdAdministration {
       if (!pin) this.persist(pinPath, pins, 'imagePin');
       this.persist(this.controlPath, { ...control.value, revision: control.value.revision + 1,
         activeTransaction: ref, transactionEpoch: step.transactionEpoch }, 'componentControl', control);
+      this.observedTransactionState = state;
       return result;
     }
     if (!tx) throw new Error('transaction_missing');
