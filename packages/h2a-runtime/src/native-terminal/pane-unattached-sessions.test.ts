@@ -116,6 +116,45 @@ describe.each(MODES)("pane lists unattached live sessions — $name", ({ consult
     });
   }
 
+  it("renders one live root conductor above three native lanes", async () => {
+    const laneNames = ["Ember", "Clover", "Willow"];
+    const { home, registryPath } = setup(laneNames.map((label) =>
+      freshRunEntry("<HOME>", `ws-alpha-${label.toLowerCase()}`, "ws-alpha/feature", { tool: "muse", label }),
+    ));
+    const cwd = join(home, "src", "ws-alpha");
+    mkdirSync(join(cwd, "feature"));
+    const snapshot = await buildLiveRightPanelSnapshot({
+      home, env: {}, registryPath, currentSessionId: "", consultationMode,
+      config: { layout: { groups: [{ title: "Fixture portfolio", open: true,
+        projects: ["ws-alpha", "ws-alpha/feature"],
+        pinned: [{ convId: "0b000000-0000-4000-8000-00000000a002", label: "Previous lead", role: "conductor" }],
+      }] } },
+      h2aRoot: join(home, "h2a-root"), trackSources: [],
+      listTmux: async () => ({ known: true, sessions: [] }),
+      activeWriterProbes: { listClaudeSessions: () => [], listProcProcesses: () => [],
+        listTmuxPanes: async () => ({ known: true, panes: [] }) },
+      unmanagedProbe: procTable([{ pid: 8102, ppid: 1, cwd, argv: ["claude", "--remote-control", "ws-alpha"] }]),
+      collectNative: async () => inventory(laneNames.map((label) =>
+        nativeState(`h2a-ws-alpha-${label.toLowerCase()}`))),
+    });
+    const sessions = snapshot.workspaces.flatMap(({ sessions }) => sessions);
+    expect(sessions.find(({ id }) => id === "unmanaged:8102")).toMatchObject({
+      role: "conductor", status: "idle", workspace: "ws-alpha",
+    });
+    const chunks: string[] = [];
+    const out = { isTTY: true, columns: 120, rows: 30, write: (chunk: string) => chunks.push(chunk) };
+    const panel = new RightPanelController({
+      stdout: out as unknown as NodeJS.WriteStream, snapshot, consultationMode, width: 60,
+      side: "left", isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const view = chunks.join("").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    expect(view.match(/\bws-alpha\b/gu)).toHaveLength(1);
+    expect(view).not.toContain("Previous lead");
+    for (const lane of laneNames) expect(view.indexOf(lane)).toBeGreaterThan(view.indexOf("ws-alpha"));
+  });
+
   it("shows a fresh --no-attach native session without a conversation id under its workspace", async () => {
     const snap = await snapshotFor([freshRunEntry("<HOME>", "cond-fresh", "ws-alpha")], ["h2a-cond-fresh"]);
     const ws = snap.workspaces.find((w) => w.title === "Fresh portfolio")!;
