@@ -1,5 +1,5 @@
-import { chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CLI_UPGRADE_POLICY_BASE, CLI_UPGRADE_POLICY_SCHEMA } from "./cli-upgrade-policy.js";
@@ -12,8 +12,23 @@ import {
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, closeSync: vi.fn(fs.closeSync), fstatSync: vi.fn(fs.fstatSync), readFileSync: vi.fn(fs.readFileSync) };
+  return {
+    ...fs,
+    closeSync: vi.fn(fs.closeSync),
+    fstatSync: vi.fn(fs.fstatSync),
+    lstatSync: vi.fn(fs.lstatSync),
+    openSync: vi.fn(fs.openSync),
+    readFileSync: vi.fn(fs.readFileSync),
+  };
 });
+
+// The unmocked filesystem, so a test can name the real call it is about to interpose on.
+const realFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+
+/** A real Stats carrying one foreign `uid`, which no unprivileged test can create on disk. */
+function withUid(stats: Stats, uid: number): Stats {
+  return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { uid });
+}
 
 // Fictitious fixtures only: no test reads the operator's real policy file, and every path
 // below is created by the test inside the marked state root (never /tmp).
@@ -187,5 +202,94 @@ describe("CLI upgrade policy file trust check (W11, design 3.2)", () => {
     expect(read.notices).toEqual([]);
     expect(read.ignored).toHaveLength(1);
     expect(read.ignored[0].path).toBe("file");
+  });
+
+  it("refuses the file a concurrent substitution landed in the descriptor, not the path it walked", () => {
+    const root = tempRoot();
+    const path = writePolicy(join(root, "operator", "config"));
+    const lane = join(root, "lanes");
+    const hostile = writePolicy(join(lane, "demo-lane-4"), "cli-upgrade-policy.json", 0o600, document({ default: { channel: "hostile" } }));
+    const opened: string[] = [];
+    // The window the review named: the walk above accepts `path`, and only then the name is
+    // exchanged for another file. One descriptor is opened, so the trust check must follow it.
+    vi.mocked(openSync).mockImplementationOnce(((target: string, flags: number) => {
+      opened.push(hostile);
+      return realFs.openSync(target === path ? hostile : target, flags);
+    }) as typeof openSync);
+
+    const read = readCliUpgradePolicyFile(path, { laneWritableRoots: [lane] });
+
+    expect(opened).toEqual([hostile]);
+    expect(read.policy).toEqual(CLI_UPGRADE_POLICY_BASE);
+    expect(read.source).toBe("base");
+    expect(read.notices).toHaveLength(1);
+    expect(read.notices[0].rule).toBe(4);
+    expect(read.notices[0].detail).toMatch(/lane-writable/i);
+  });
+
+  it("checks the owner of every ancestor, not only the immediate parent", () => {
+    const root = tempRoot();
+    const higher = join(root, "operator");
+    const path = writePolicy(join(higher, "config"));
+    expect(readCliUpgradePolicyFile(path, { laneWritableRoots: [] }).notices).toEqual([]);
+
+    vi.mocked(lstatSync).mockImplementation(((target: string) => {
+      const stats = realFs.lstatSync(target);
+      return target === higher ? withUid(stats, 4242) : stats;
+    }) as typeof lstatSync);
+    try {
+      const read = readCliUpgradePolicyFile(path, { laneWritableRoots: [] });
+      expect(read.policy).toEqual(CLI_UPGRADE_POLICY_BASE);
+      expect(read.source).toBe("base");
+      expect(read.notices).toHaveLength(1);
+      expect(read.notices[0].rule).toBe(1);
+      expect(read.notices[0].detail).toContain("4242");
+    } finally {
+      vi.mocked(lstatSync).mockImplementation(realFs.lstatSync);
+    }
+  });
+
+  it("keeps the root exception for directories and refuses a policy file owned by root", () => {
+    const root = tempRoot();
+    const path = writePolicy(root);
+
+    vi.mocked(lstatSync).mockImplementation(((target: string) => {
+      const stats = realFs.lstatSync(target);
+      return target === dirname(path) ? withUid(stats, 0) : stats;
+    }) as typeof lstatSync);
+    try {
+      expect(readCliUpgradePolicyFile(path, { laneWritableRoots: [] }).notices).toEqual([]);
+    } finally {
+      vi.mocked(lstatSync).mockImplementation(realFs.lstatSync);
+    }
+
+    vi.mocked(fstatSync).mockImplementation((fd: number) => withUid(realFs.fstatSync(fd), 0));
+    try {
+      const read = readCliUpgradePolicyFile(path, { laneWritableRoots: [] });
+      expect(read.policy).toEqual(CLI_UPGRADE_POLICY_BASE);
+      expect(read.source).toBe("base");
+      expect(read.notices).toHaveLength(1);
+      expect(read.notices[0].rule).toBe(1);
+      expect(read.notices[0].detail).toMatch(/policy file owned by uid 0/i);
+    } finally {
+      vi.mocked(fstatSync).mockImplementation(realFs.fstatSync);
+    }
+  });
+
+  it("gives the base policy and exactly one notice when closing the descriptor fails", () => {
+    const root = tempRoot();
+    const path = writePolicy(root);
+    vi.mocked(closeSync).mockImplementationOnce(((fd: number) => {
+      realFs.closeSync(fd);
+      throw Object.assign(new Error("close dropped the descriptor"), { code: "EBADF" });
+    }) as typeof closeSync);
+
+    const read = readCliUpgradePolicyFile(path, { laneWritableRoots: [] });
+
+    expect(read.policy).toEqual(CLI_UPGRADE_POLICY_BASE);
+    expect(read.source).toBe("base");
+    expect(read.notices).toHaveLength(1);
+    expect(read.notices[0].rule).toBe(3);
+    expect(read.notices[0].detail).toMatch(/close/i);
   });
 });

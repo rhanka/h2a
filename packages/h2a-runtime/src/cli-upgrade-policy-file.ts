@@ -1,10 +1,10 @@
 /** CLI upgrade policy file trust check (#838 W11, design 3.2 rules 1 to 5), applied before the
- * W10 parser. Mirrors the hardened reader of `cage-policy-resolver.ts` (#845) rather than
- * inventing another one: the file must be a regular file owned by the workstation user, not
- * group- or other-writable, not a symbolic link, its path and ancestors outside every
- * lane-writable root, and the path comes from the operator-level configuration only. It is
- * checked, read and closed through one descriptor opened `O_NOFOLLOW`. Any failure gives the
- * base policy plus exactly one notice for `swarm`; no session is touched and nothing is written. */
+ * W10 parser. Mirrors the hardened reader of `cage-policy-resolver.ts` (#845): the file must be a
+ * regular file owned by the workstation user, not group- or other-writable, not a symbolic link,
+ * its path and ancestors outside every lane-writable root, and the path comes from the
+ * operator-level configuration only. One descriptor opened `O_NOFOLLOW` is checked, read, closed;
+ * the path it really names is re-checked, so a substitution cannot pass. Any failure gives the
+ * base policy plus exactly one notice for `swarm`; nothing is written. */
 import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, readFileSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { CLI_UPGRADE_POLICY_BASE, parseCliUpgradePolicy, type CliUpgradePolicyRead } from "./cli-upgrade-policy.js";
@@ -28,8 +28,8 @@ export interface CliUpgradePolicyReadOptions {
   /** Lane worktrees, lane scratch and cache directories, and every directory a cage policy
    * binds writable, as the #829 cage compiler lists them. */
   readonly laneWritableRoots: readonly string[];
-  /** Owner tests pass a foreign uid; production uses the workstation user. Root is allowed,
-   * as in the resolver: h2a also runs under a system-owned prefix. */
+  /** Owner tests pass a foreign uid; production uses the workstation user. Root is allowed for
+   * the directories only, as in the resolver: h2a also runs under a system-owned prefix. */
   readonly ownerUid?: number;
 }
 export class CliUpgradePolicyPathError extends Error {
@@ -68,48 +68,83 @@ function ancestorsOf(file: string): string[] {
     if (directory === parse(directory).root) return chain;
   }
 }
+/** Rule 1: a directory may belong to the workstation user or to root, a file to the user only. */
+function ownerRefusal(stats: Stats, owner: number | undefined, what: "policy file" | "policy directory", at: string): CliUpgradePolicyFileRead | undefined {
+  if (owner === undefined || stats.uid === owner || (what === "policy directory" && stats.uid === 0)) return undefined;
+  return untrusted(1, `${what} owned by uid ${stats.uid}: expected ${owner}${what === "policy directory" ? " or root" : ""}: ${at}`);
+}
+/** Rules 3 and 2 over one chain of ancestors, plus rule 1 when an `owner` is expected: each
+ * component is a directory, none is write-shared, none has a foreign owner. The requested chain
+ * refuses symbolic links; the descriptor's resolved chain cannot hold any. Ownership is asked of
+ * the descriptor's chain only: that is the binding the review wants. */
+function chainRefusal(start: string, owner?: number): CliUpgradePolicyFileRead | undefined {
+  let directory = parse(start).root;
+  for (const component of ["", ...relative(directory, dirname(start)).split(sep).filter(Boolean)]) {
+    directory = join(directory, component);
+    const stats = lstatSync(directory);
+    if (!stats.isDirectory() || stats.isSymbolicLink()) return untrusted(3, `policy ancestor must be a directory without symbolic links: ${directory}`);
+    if (stats.mode & 0o022) return untrusted(2, `refusing a write-shared policy directory: ${directory}`);
+    const unowned = ownerRefusal(stats, owner, "policy directory", directory);
+    if (unowned !== undefined) return unowned;
+  }
+  return undefined;
+}
+/** The one path the descriptor really names: `/proc/self/fd` on Linux, else the canonical path
+ * only when it still holds the very dev and ino the descriptor holds. */
+function descriptorPath(fd: number, canonical: string, stats: Stats): string | undefined {
+  try { return realpathSync(`/proc/self/fd/${fd}`); } catch { /* Not Linux: fall back to dev and ino. */ }
+  try {
+    const atPath = lstatSync(canonical);
+    return atPath.dev === stats.dev && atPath.ino === stats.ino ? realpathSync(canonical) : undefined;
+  } catch { return undefined; }
+}
 
 export function readCliUpgradePolicyFile(path: string, options: CliUpgradePolicyReadOptions): CliUpgradePolicyFileRead {
   if (!isAbsolute(path) || path.split(sep).includes("..")) return untrusted(5, `policy path must be absolute and free of parent traversal: ${path}`);
   const file = resolve(path);
   const real = ((): string | undefined => { try { return realpathSync(file); } catch { return undefined; } })();
-  const roots = options.laneWritableRoots.flatMap((root) => {
-    try { return [resolve(root), realpathSync(root)]; } catch { return [resolve(root)]; }
-  });
-  // Rule 4, on the resolved path and on each of its ancestors.
-  const chain = [...new Set([...(real === undefined ? [] : [real]), file, ...ancestorsOf(real ?? file)])];
-  const lane = roots.find((root) => chain.some((candidate) => within(root, candidate)));
+  const roots = options.laneWritableRoots.flatMap((root) => { try { return [resolve(root), realpathSync(root)]; } catch { return [resolve(root)]; } });
+  const laneRoot = (candidate: string): string | undefined => roots.find((root) => within(root, candidate));
+  // Rule 4 on the requested chain, before any descriptor exists, then again on the descriptor's.
+  const lane = [...new Set([...(real === undefined ? [] : [real]), file, ...ancestorsOf(real ?? file)])].map(laneRoot).find((root) => root !== undefined);
   if (lane !== undefined) return untrusted(4, `refusing a policy path inside the lane-writable root ${lane}: ${file}`);
   if (!constants.O_NOFOLLOW) return untrusted(3, "opening the policy file without following symbolic links is unavailable");
   const owner = options.ownerUid ?? process.getuid?.();
-  const owned = (stats: Stats, what: string): CliUpgradePolicyNotice | undefined =>
-    owner !== undefined && stats.uid !== owner && stats.uid !== 0
-      ? { code: "policy-file-untrusted", rule: 1, detail: `${what} owned by uid ${stats.uid}: expected ${owner} or root`, recipient: CLI_UPGRADE_POLICY_BASE.recipient }
-      : undefined;
-  let fd: number | undefined;
-  try {
-    let directory = parse(file).root;
-    let parent: Stats | undefined;
-    for (const component of ["", ...relative(directory, dirname(file)).split(sep).filter(Boolean)]) {
-      directory = join(directory, component);
-      const stats = lstatSync(directory);
-      if (!stats.isDirectory() || stats.isSymbolicLink()) return untrusted(3, `policy ancestor must be a directory without symbolic links: ${directory}`);
-      if (stats.mode & 0o022) return untrusted(2, `refusing a write-shared policy directory: ${directory}`);
-      parent = stats;
-    }
-    const unowned = parent === undefined ? undefined : owned(parent, "policy directory");
-    if (unowned !== undefined) return { ...parseCliUpgradePolicy(undefined), notices: [unowned] };
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stats = fstatSync(fd);
+  /** Rules 3 and 2 on the file the descriptor holds, 1 on its owner, then 4, 3, 2 and 1 on the one
+   * path it really names: the walk below spoke about a name, and a name can be exchanged. Nothing
+   * here returns past the close, so one descriptor stays open. */
+  const inspect = (fd: number, stats: Stats): CliUpgradePolicyFileRead | undefined => {
     if (!stats.isFile()) return untrusted(3, `policy path must be a regular file: ${file}`);
     if (stats.mode & 0o022) return untrusted(2, `refusing a write-shared policy file: ${file}`);
-    const fileUnowned = owned(stats, "policy file");
-    if (fileUnowned !== undefined) return { ...parseCliUpgradePolicy(undefined), notices: [fileUnowned] };
-    return trusted(parseCliUpgradePolicy(readFileSync(fd, "utf8")));
+    const unowned = ownerRefusal(stats, owner, "policy file", file);
+    if (unowned !== undefined) return unowned;
+    const opened = descriptorPath(fd, real ?? file, stats);
+    if (opened === undefined) return untrusted(3, `cannot bind the opened policy descriptor to one path: ${file}`);
+    const openedLane = laneRoot(opened);
+    if (openedLane !== undefined) return untrusted(4, `refusing a policy path inside the lane-writable root ${openedLane}: ${opened}`);
+    return chainRefusal(opened, owner);
+  };
+  let fd: number | undefined, read: CliUpgradePolicyFileRead;
+  try {
+    const linked = chainRefusal(file);
+    if (linked !== undefined) {
+      read = linked;
+    } else {
+      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const stats = fstatSync(fd);
+      read = inspect(fd, stats) ?? trusted(parseCliUpgradePolicy(readFileSync(fd, "utf8")));
+    }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return trusted(parseCliUpgradePolicy(undefined));
-    return untrusted(3, `cannot open the policy file ${file}: ${(error as Error).message}`);
-  } finally {
-    if (fd !== undefined) closeSync(fd);
+    read = (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? trusted(parseCliUpgradePolicy(undefined))
+      : untrusted(3, `cannot open the policy file ${file}: ${(error as Error).message}`);
   }
+  if (fd === undefined) return read;
+  try {
+    closeSync(fd);
+  } catch (error) {
+    // The descriptor is the check, so losing it is a refusal rather than a silent success.
+    return untrusted(3, `cannot close the policy file ${file}: ${(error as Error).message}`);
+  }
+  return read;
 }
