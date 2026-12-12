@@ -8,6 +8,9 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { cageEngineEnvArgs, compileCageEngineSockets, writeCageEngineShims, type CageEngineSocketPlan } from "./cage-compiler.js";
+import { builtinCagePolicy } from "./cage-policies.js";
+
 const BWRAP = "/usr/bin/bwrap";
 const PROBE_TIMEOUT_MS = 3_000;
 export const MUSE_SANDBOX_VIOLATION = "muse-sandbox-violation";
@@ -281,7 +284,7 @@ export function playwrightBrowsersDir(home: string): string | undefined {
  */
 export function museOuterMounts(options: {
   workspace: string; runDir: string; privateState: string; masks: readonly string[];
-  installRoots: readonly string[]; dockerSocket: boolean; scopedHome?: string;
+  installRoots: readonly string[]; engineSockets?: CageEngineSocketPlan; scopedHome?: string;
   systemBusPaths?: readonly string[]; systemBusDirs?: readonly string[]; exposedPaths?: readonly string[]; userBusPaths?: readonly string[]; runtimeDir?: string;
   gitDirs?: readonly string[]; playwrightBrowsers?: string; env?: NodeJS.ProcessEnv;
 }): { isolationBinds: Bind[]; mounts: string[]; setEnv: Record<string, string> } {
@@ -318,11 +321,9 @@ export function museOuterMounts(options: {
       ...exposed(target).map(root => ({ source: root, target: root, mode: "ro" as const })),
     ]), ...runtimeBinds];
   // Parity binds, after the masks: the Git dirs and the Playwright cache stay
-  // visible and writable/read-only as resolved above, and the Docker socket
-  // stays reachable (never masked with /dev/null).
+  // visible and writable/read-only as resolved above.
   for (const dir of gitDirs) isolationBinds.push({ source: dir, target: dir, mode: "rw" });
   if (playwrightBrowsers) isolationBinds.push({ source: playwrightBrowsers, target: playwrightBrowsers, mode: "ro" });
-  if (options.dockerSocket) isolationBinds.push({ source: "/run/docker.sock", target: "/run/docker.sock", mode: "ro" });
   for (const target of options.systemBusPaths ?? []) isolationBinds.push({ source: "/dev/null", target, mode: "ro" });
   const mounts = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--remount-ro", "/tmp",
     "--bind", workspace, workspace, "--ro-bind", runDir, runDir,
@@ -337,11 +338,17 @@ export function museOuterMounts(options: {
     ]),
     ...gitDirs.flatMap(dir => ["--bind", dir, dir]),
     ...(playwrightBrowsers ? ["--ro-bind", playwrightBrowsers, playwrightBrowsers] : []),
-    ...(options.dockerSocket ? ["--ro-bind", "/run/docker.sock", "/run/docker.sock"] : []),
     // System-bus sockets outside every masked directory are masked last, so
     // no earlier bind (workspace or parity) can leave one reachable.
     ...isolationBinds.filter(bind => bind.source === "/dev/null" && !maskDirs.some(mask => contains(mask, bind.target)))
-      .flatMap(bind => ["--ro-bind", bind.source!, bind.target])];
+      .flatMap(bind => ["--ro-bind", bind.source!, bind.target]),
+    // The compiled policy's engine masks come after every bind above, so no
+    // parity bind re-exposes a socket: the directories emptied, then the
+    // sockets outside them bound over /dev/null.
+    ...(options.engineSockets?.dirs ?? []).flatMap(dir => ["--tmpfs", dir, "--remount-ro", dir]),
+    ...(options.engineSockets?.masks ?? []).flatMap(target => ["--ro-bind", "/dev/null", target])];
+  for (const target of options.engineSockets?.dirs ?? []) isolationBinds.push({ target, mode: "tmpfs" });
+  for (const target of options.engineSockets?.masks ?? []) isolationBinds.push({ source: "/dev/null", target, mode: "ro" });
   const setEnv: Record<string, string> = playwrightBrowsers && options.env?.PLAYWRIGHT_BROWSERS_PATH === undefined
     ? { PLAYWRIGHT_BROWSERS_PATH: playwrightBrowsers }
     : {};
@@ -399,10 +406,14 @@ export function prepareMuseOuter(
     const runtime = join(privateState, "runtime");
     const temp = join(privateState, "tmp");
     for (const path of [cache, data, state, runtime, join(runtime, "systemd"), temp]) mkdirSync(path, { mode: 0o700 });
+    // The launcher carries no policy content (r3 1.1): it applies the local
+    // default, and the compiler decides what that means for the engines.
+    const engineSockets = compileCageEngineSockets(builtinCagePolicy("open"), { shimDir: join(privateState, "cage-bin") });
+    writeCageEngineShims(engineSockets);
     const { isolationBinds, mounts, setEnv } = museOuterMounts({
       workspace, runDir, privateState, masks, installRoots, ...(scopedHome ? { scopedHome } : {}),
       gitDirs, env, ...(playwrightBrowsers ? { playwrightBrowsers } : {}),
-      dockerSocket: lstatSync("/run/docker.sock", { throwIfNoEntry: false })?.isSocket() ?? false,
+      engineSockets,
       systemBusPaths, systemBusDirs: systemBusDirectories(), userBusPaths: userBus, runtimeDir: runtime,
       exposedPaths: ["io.systemd.Resolve", "stub-resolv.conf", "resolv.conf"].map(name => `/run/systemd/resolve/${name}`).filter(path => existsSync(path)),
     });
@@ -416,6 +427,7 @@ export function prepareMuseOuter(
       "--setenv", "XDG_CACHE_HOME", cache, "--setenv", "XDG_RUNTIME_DIR", runtime,
       "--setenv", "npm_config_cache", join(cache, "npm"),
       ...systemBusArgs(), ...userBusArgs(env),
+      ...cageEngineEnvArgs(engineSockets, process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"),
       ...Object.entries(setEnv).flatMap(([key, value]) => ["--setenv", key, value]),
       "--unsetenv", "NODE_COMPILE_CACHE", "--unsetenv", "NODE_OPTIONS",
       "--unsetenv", "SSH_AUTH_SOCK",
