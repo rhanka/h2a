@@ -101,7 +101,19 @@ export async function submitSessionTurn(
       await response.body?.cancel().catch(() => {});
       throw new SessionTurnSubmitError(response.status, `Session turn submit refused (HTTP ${response.status})`);
     }
-    return response.text().catch(() => undefined);
+    const reader = response.body?.getReader();
+    if (!reader) return "";
+    const chunks: Uint8Array[] = [];
+    for (let size = 0;;) {
+      const next = await reader.read().catch(() => null);
+      if (next === null) return undefined; // transport failure mid-body: the caller retries
+      if (next.done) return Buffer.concat(chunks).toString("utf8");
+      if ((size += next.value.byteLength) > 64 * 1024) { // the deadline bounds time, never bytes
+        await reader.cancel().catch(() => {});
+        throw new SessionTurnSubmitError("receipt", "Session turn acknowledgement exceeds 64 KiB");
+      }
+      chunks.push(next.value);
+    }
   }
 
   // The server may have claimed the turn before the response was lost.
