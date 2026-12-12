@@ -7,6 +7,38 @@ import { privateDirectory, readState, publishState, replaceState } from './state
 const lockOwnership = new AsyncLocalStorage();
 const execution = new AsyncLocalStorage();
 const localQueues = new Map();
+// #826 A1: passive progress view of the local FIFO. Memory only, never a lock
+// attempt, so a reader outside a wedged critical section still gets an answer.
+// Only a queue a reader asked about keeps its counters for good; every other
+// entry is dropped as soon as its queue goes idle, so the instrumentation
+// retains nothing the FIFO itself would not.
+const localQueueProgress = new Map();
+
+// The counters must describe exactly the FIFO the lock queues on, so they are
+// keyed the way `localQueues` keys them: `join`, never `resolve`. A relative
+// directory and its absolute form are two FIFO keys, hence two counter sets.
+function queueKey(directory, lockFile) { return join(directory, lockFile); }
+
+function queueProgressFor(key) {
+  let entry = localQueueProgress.get(key);
+  if (!entry) localQueueProgress.set(key, (entry = { depth: 0, holderSeq: 0, holderLabel: null, watched: false }));
+  return entry;
+}
+
+/** Frees an idle queue's counters unless a reader asked to watch that queue. */
+function releaseQueueProgress(key, progress) {
+  if (progress.watched || progress.depth > 0) return;
+  if (localQueueProgress.get(key) === progress) localQueueProgress.delete(key);
+}
+
+/** Lock-free read of one lock file's queue; never creates, stats or opens the file. */
+export function readLockQueueSnapshot(directory, lockFile = '.mutation.lock') {
+  // Reading is the watch: pin this queue's counters so holderSeq stays
+  // monotonic across idle periods instead of restarting from zero.
+  const entry = queueProgressFor(queueKey(directory, lockFile));
+  entry.watched = true;
+  return { depth: entry.depth, holderSeq: entry.holderSeq, holderLabel: entry.holderLabel };
+}
 
 export class MutationLockUnavailableError extends Error {
   /** @param {{ status?: number | null, signal?: NodeJS.Signals | null, error?: unknown, holder?: string | null, holderAgeMs?: number | null, source?: string | null }} [result] */
@@ -151,6 +183,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     throw unavailable();
   }
 
+  const progress = queueProgressFor(path);
   let releaseTurn;
   const turn = new Promise(resolveTurn => { releaseTurn = resolveTurn; });
   // The ticket is the predecessor's ARRIVAL, not its departure: a waiter must
@@ -160,6 +193,7 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
   // whose critical section is still running (that would break exclusion).
   const entry = { tail: queueTail, label: entryLabel, startedAt: performance.now() };
   localQueues.set(path, entry);
+  progress.depth += 1;
   // Remove the entry only once the entire chain up to queueTail (including prev)
   // has settled, so a timed-out waiter never clears an active predecessor's slot
   // and lets a subsequent nonBlocking caller bypass the FIFO queue.
@@ -167,13 +201,19 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
     if (localQueues.get(path) === entry) localQueues.delete(path);
   });
   let turnReleased = false;
+  let granted = false;
   const cleanupQueue = () => {
     if (turnReleased) return;
     turnReleased = true;
+    progress.depth = Math.max(0, progress.depth - 1);
+    // Only the turn that was granted owns the label: a waiter that times out
+    // must never clear a live holder.
+    if (granted) progress.holderLabel = null;
     // Departing: drop the slot BEFORE signalling, so a caller that arrives on
     // the same tick as the release never reads a departing turn as an active
     // predecessor (it would wait out its whole budget behind a dead holder).
     if (localQueues.get(path) === entry) localQueues.delete(path);
+    releaseQueueProgress(path, progress);
     releaseTurn();
   };
   let fd;
@@ -261,6 +301,9 @@ async function acquireFlockFdAsync(directory, lockFile, { timeoutMs = 5000, nonB
         holder: entryLabel, holderAgeMs: Math.max(0, Math.round(performance.now() - entry.startedAt)) });
     }
     onLockAttempt?.(lockKind, 'taken');
+    progress.holderSeq += 1;
+    progress.holderLabel = entryLabel;
+    granted = true;
     const acquiredFd = fd;
     fd = undefined;
     let closed = false;
