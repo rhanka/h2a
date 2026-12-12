@@ -21,7 +21,7 @@ const reserved = new Map([
   ["focus", "@sentropic/focus/cli"],
   ["agent-stats", "@sentropic/agent-stats/cli"],
   ["design", "@sentropic/design-system-skills/cli"],
-  ["h2a", "@sentropic/h2a/cli"],
+  ["h2a", new URL("../src/cli-adapter.js", import.meta.url).href],
   ["knowledge", "@sentropic/graphify/cli"],
   ["remote", "sentropic-remote/cli"],
   ["track", "@sentropic/track/cli"],
@@ -81,6 +81,11 @@ test("stp h2a preserves legacy output and exit codes", () => {
     assert.equal(delegated.status, status, delegated.stderr);
     assert.equal(delegated.stdout, legacy.stdout);
     assert.equal(delegated.stderr, legacy.stderr);
+
+    const compatibility = invoke(h2aBin, "stp", "h2a", ...argv);
+    assert.equal(compatibility.status, status, compatibility.stderr);
+    assert.equal(compatibility.stdout, legacy.stdout);
+    assert.equal(compatibility.stderr, legacy.stderr);
   }
 });
 
@@ -96,7 +101,7 @@ test("stp agent-stats preserves nested arguments and Commander exit codes", () =
 
 test("reserved commands pass arguments and exit codes through", async () => {
   for (const [name, specifier] of reserved) {
-    if (specifier === null || name === "h2a" || name === "agent-stats") continue;
+    if (specifier === null || name === "agent-stats") continue;
     const rest = ["--help", "", "fixture argument"];
     const run = args => {
       assert.deepEqual(args, name === "report" ? ["report", ...rest] : rest);

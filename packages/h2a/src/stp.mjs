@@ -6,7 +6,7 @@ const commands = new Map([
   ["focus", "@sentropic/focus/cli"],
   ["agent-stats", "@sentropic/agent-stats/cli"],
   ["design", "@sentropic/design-system-skills/cli"],
-  ["h2a", "@sentropic/h2a/cli"],
+  ["h2a", new URL("./cli-adapter.js", import.meta.url).href],
   ["knowledge", "@sentropic/graphify/cli"],
   ["remote", "sentropic-remote/cli"],
   ["track", "@sentropic/track/cli"],
