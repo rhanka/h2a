@@ -36,7 +36,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import { Command } from "commander";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DamagedAuthFileError, authFilePath, readAuth, serverKey, writeAuth } from "./auth-token.js";
 import { registerSentropicCommand, type SentropicCliDeps } from "./cli.js";
@@ -635,6 +635,17 @@ describe("PKCE S256", () => {
 });
 
 describe("h2a sentropic login", () => {
+  it("refuses built-in prod login before discovery while its public client registration is pending", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const openBrowser = vi.fn(() => false);
+    const run = await runCli(["login", "--federation", "prod"], { env: {}, fetch, openBrowser });
+
+    expect(run.code).toBe(1);
+    expect(run.err).toMatch(/sentropic prod.*public OAuth client registration is pending/i);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(openBrowser).not.toHaveBeenCalled();
+  });
+
   it("signs in through the 127.0.0.1 loopback redirect and stores the token 0600 with its expiry", async () => {
     const f = await fake();
     const dir = freshDir();
@@ -1703,7 +1714,7 @@ describe("no secret ever reaches the output or an error (sentinel)", () => {
 });
 
 describe("configurable OAuth/MCP federations", () => {
-  it("parses declarative federations and defaultFederation from user config while keeping built-in preprod", () => {
+  it("parses declarative federations and defaultFederation from user config alongside the built-ins", () => {
     const empty = parseSentropicUserConfig(undefined);
     expect(empty.defaultFederation).toBe("preprod");
     expect(empty.federations).toEqual([
@@ -1715,6 +1726,17 @@ describe("configurable OAuth/MCP federations", () => {
         clientId: "h2a-cli",
         redirectPort: 0,
         scopes: [...PREPROD_SCOPES],
+        label: undefined,
+        builtIn: true,
+      },
+      {
+        name: "prod",
+        issuer: "https://auth.sent-tech.ca",
+        mcpUrl: "https://pages.sent-tech.ca/api/v1/mcp/apps/pages",
+        server: "https://pages.sent-tech.ca",
+        clientId: "h2a-cli",
+        redirectPort: 0,
+        scopes: ["openid", "pages:artifacts:read", "pages:artifacts:write"],
         label: undefined,
         builtIn: true,
       },
@@ -1742,7 +1764,7 @@ describe("configurable OAuth/MCP federations", () => {
       },
     });
     expect(parsed.defaultFederation).toBe("mesh-alpha");
-    expect(parsed.federations.map((f) => f.name)).toEqual(["preprod", "mesh-alpha", "mesh-beta"]);
+    expect(parsed.federations.map((f) => f.name)).toEqual(["preprod", "prod", "mesh-alpha", "mesh-beta"]);
     const alpha = parsed.federations.find((f) => f.name === "mesh-alpha")!;
     expect(alpha).toEqual({
       name: "mesh-alpha",
@@ -2074,7 +2096,7 @@ describe("configurable OAuth/MCP federations", () => {
     };
     expect(parsed.federation).toBe("alpha");
     expect(parsed.defaultFederation).toBe("alpha");
-    expect(parsed.federations.map((f) => f.federation)).toEqual(["preprod", "alpha", "beta"]);
+    expect(parsed.federations.map((f) => f.federation)).toEqual(["preprod", "prod", "alpha", "beta"]);
     expect(parsed.federations.find((f) => f.federation === "alpha")).toMatchObject({
       loggedIn: true,
       subject: "user-alpha",
@@ -2300,6 +2322,22 @@ describe("configurable OAuth/MCP federations", () => {
       dir,
     );
     expect(() => assertDeclaredResourceServer(preprodStealingAlphaPort)).toThrow(/limited to/);
+  });
+
+  it("refuses loopback endpoint overrides for built-in prod", () => {
+    const config = resolvePublishConfig(
+      {
+        H2A_SENTROPIC_FEDERATION: "prod",
+        H2A_SENTROPIC_MCP_URL: "http://127.0.0.1:12345/mcp",
+        H2A_SENTROPIC_ISSUER: "http://127.0.0.1:12346",
+      },
+      undefined,
+      { userConfig: {} },
+    );
+
+    expect(() => assertDeclaredResourceServer(config)).toThrow(
+      `the MCP probe for federation "prod" is limited to its declared resource server (${config.declaredMcpUrl});`,
+    );
   });
 
   it("enforces flag > env > config > built-in precedence for --federation preprod and --preprod so env overrides never replace an explicitly selected federation (P2-1)", async () => {
