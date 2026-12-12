@@ -205,6 +205,7 @@ import {
 import { recordInjectionBestEffort } from "./injection-ledger.js";
 import { startLaunchGuard, type LaunchGuard, type LaunchOwnership } from "./launch-guard.js";
 import { buildLaunchContext } from "./launch-context.js";
+import { forkNativeClaude } from "./fork-native-claude.js";
 import {
   attachNativeSession,
   driveNativeInstruction,
@@ -2403,8 +2404,14 @@ const REMOTE_CONTROL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export function localResumeArgs(
   profile: string,
   convId?: string,
-  opts: { bare?: boolean; last?: boolean; remoteControlName?: string; manual?: boolean; cwd?: string } = {},
+  opts: { bare?: boolean; last?: boolean; remoteControlName?: string; manual?: boolean; cwd?: string; forkSession?: boolean } = {},
 ): string[] {
+  if (opts.forkSession) {
+    if (localCliCommand(profile) !== "claude") throw new Error("--fork-session requires Claude");
+    if (!convId) throw new Error("--fork-session requires a conversation id");
+    if (!opts.remoteControlName) throw new Error("--fork-session requires an h2a session name");
+    if (opts.bare || opts.manual) throw new Error("--fork-session requires standard direct Claude");
+  }
   switch (profile) {
     case "claude":
     case "claude-code": {
@@ -2416,6 +2423,7 @@ export function localResumeArgs(
         ...(opts.bare ? ["--bare"] : []),
         "--resume",
         ...(convId ? [convId] : []),
+        ...(opts.forkSession ? ["--fork-session"] : []),
         ...(rcName !== undefined ? ["--remote-control", rcName] : []),
         ...(opts.manual ? D2_MANUAL_ARGS : []),
       ];
@@ -10288,14 +10296,45 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option("--all", "force-restart every managed local tmux session")
     .option("--yes", "confirm --all non-interactively (requires --apply)")
+    .option("--fork-session", "fork the conversation of one idle native Claude session, using its h2a name for Remote Control")
     .option(
       "--include-agents",
       "with --all, include claude/codex/agy sessions that are excluded by default",
     )
     .action(async (
       filter: string | undefined,
-      opts: { all?: boolean; apply?: boolean; includeAgents?: boolean; yes?: boolean },
+      opts: { all?: boolean; apply?: boolean; includeAgents?: boolean; yes?: boolean; forkSession?: boolean },
     ) => {
+      if (opts.forkSession) {
+        try {
+          if (!filter || opts.all) throw new Error("--fork-session requires one exact native session name");
+          const read = loadRegistry();
+          if (read.state !== "ok") throw new Error("native session registry is unavailable");
+          const matches = read.entries.filter((entry) => entry.kind === "local-native" && !entry.endedAt &&
+            [entry.id, entry.label, entry.tmuxSession].includes(filter));
+          const [entry] = matches;
+          if (matches.length !== 1 || !entry) throw new Error("expected one recorded native session");
+          const label = entry.label;
+          if (!label) throw new Error("--fork-session requires an h2a session name");
+          const target = resolveManagedHost(entry.tmuxSession ?? entry.id, read);
+          if (target.state !== "recorded" || target.kind !== "local-native") throw new Error("native session ownership is unproven");
+          const mode = resolveResumedGatewayMode(entry.tool, "auto", entry.gatewayMode, entry.gatewayProvenance);
+          const args = (oldId: string) => localResumeArgs(entry.tool, oldId, {
+            forkSession: true, remoteControlName: label, bare: entry.bare === true, manual: mode === "gateway",
+          });
+          if (opts.apply) {
+            const result = await forkNativeClaude(target.name, label, entry.cwd, args, entry.sessionClass);
+            process.stderr.write(`[h2a] ${label} forked: old=${result.oldId} new=${result.newId ?? "unknown"}\n`);
+          } else {
+            args(entry.convId ?? "current");
+            process.stderr.write(`[h2a] would fork native session ${entry.label}. Re-run with --apply.\n`);
+          }
+        } catch (error) {
+          process.stderr.write(`[h2a] fork relaunch: ${(error as Error).message}\n`);
+          process.exitCode = 1;
+        }
+        return;
+      }
       if (filter && opts.all) {
         process.stderr.write(
           "[h2a] relaunch accepts either one exact session name or --all, not both.\n",
