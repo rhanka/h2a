@@ -44,7 +44,7 @@ export function digest(value) {
   return `sha256:${createHash('sha256').update(canonicalBytes(value)).digest('hex')}`;
 }
 
-const domains = new Set(['readiness', 'requests', 'responses', 'notifications', 'admission', 'compatibility']);
+const domains = new Set(['readiness', 'requests', 'responses', 'notifications', 'admission', 'compatibility', 'probe', 'probe-grant']);
 export function deriveKey(root, domain, context) {
   if (!Buffer.isBuffer(root) || root.length < 32 || !domains.has(domain)) throw new Error('invalid_key_domain');
   if (Object.keys(context).sort().join(',') !== 'generation,namespaceId,service' ||
