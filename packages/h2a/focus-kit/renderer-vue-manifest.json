@@ -18,7 +18,7 @@
   "sources": {
     "vue/package.json": "a652e88e0c9b1dc5a772342789a25d64475ebc8f26c73120a29f921480894794",
     "vue/package-lock.json": "d58aa50685f1996329e738b2bc7052125c2cc68176d451222fdbddd9154b009d",
-    "vue/App.vue": "12560e271771b5bfb5ea9f0905cc74da38469c599d7aa2be92a99614a456c6e0",
+    "vue/App.vue": "70c0ba818da95854e952002e81c478274d57f04f1dc3198a4f8c0fb312cb3ce7",
     "vue/Canvas.vue": "f97a98c4ccc306a8e9c1dfeb218b33088a46f1385d2c065300fde5eb880290b0",
     "vue/Citation.vue": "02393524fe0ac9950707c2fafc1e69a0ccbc907ffe2f3fd816de66314de12395",
     "vue/Evidence.vue": "753854700a5debf75700c11467a9839328d7900650dbf0b54428a1d67f7c33b1",
@@ -34,8 +34,9 @@
     "src/takeaway.js": "e50d6ebcbede6f7112d047e6d2978a5096a3675669be26fc8f5c294beb4801bb",
     "../../focus/src/render/prose.ts": "cc7e415a753bd91df479e1c8002818398a4f8c5024da4ea5391032d1f0e9a66c",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
+    "../../focus/src/model.ts": "ac9190e10ce9f3ba7646948b953094b85d988f3caecc9e88cd7ca235353783c3",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
-    "../../focus/src/validation/index.ts": "c18c55ba4e7c209872a489aa13c7e03a20fc53bb07919b990a282a1f7d305503",
+    "../../focus/src/validation/index.ts": "67b21b234683823b5bfc8543b923ea9f652db4ed751a6bd8d394c5079faceee0",
     "../../focus/src/validation/diagram-intent.ts": "2299d9c63fc0163086e48000d3feebe95bd56038aa3e09a68da3b752d03b1ec9",
     "../../focus/src/render/presentation.ts": "c03d55184c1652d5147448b73a41460afdb4ade8681da35ac38e6c360c8a564c",
     "../../focus-interactive/src/response-line.ts": "8e8b7709b5bb10dba3017fd284d2546086f220a00cb8a5ef745a3c202ab02c1e",
@@ -43,10 +44,10 @@
     "../../focus/src/validation/evidence-bytes.ts": "eb3ce3007c91f5b5f0e9d1b9c9dae9d3d3fc68a3b5ec9f1b95448cd76a441f3b",
     "../../focus/src/render/evidence-thumbs.ts": "8e3e0fd7961fc0ef0e29192343981debfdebfe26e42639dcf65cc4971a46a069",
     "../../focus/src/render/evidence-figures.ts": "372f6866b152567d3567f1840fd07b8e03cfc245d5e456ef73fd3fb2a8331b43",
-    "../../../scripts/build-focus-vue.mjs": "68d590f8433ca8217d0c66e34739064649a06b62c8da30adacbb53d0c2a0db64"
+    "../../../scripts/build-focus-vue.mjs": "882d619c29333adeb866c6f907bbebfd777abe0fce74a74baffb4fc406d12f02"
   },
-  "html": "0ded38792e429b93268c08fc9fdef7c48a5ad6ac1ed964bc5efa85526e0176f3",
-  "validator": "6d198ac00a42958a943ed134bd53f589f74e0e288804c7de54232c074e4abcca",
+  "html": "a891ccfb9f226b6c4d633d0f17804c5e6185815673ce3b1de7f864a9c02a047d",
+  "validator": "a35a3dc4058d476ce4e7f3585be2dd3dc85a82a272ceb6137f5a8f8177d18fd7",
   "modules": [
     "\u0000plugin-vue:export-helper",
     "App.vue",

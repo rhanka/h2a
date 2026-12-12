@@ -31,7 +31,7 @@ export declare const DOSSIER_SCHEMA_VERSION = "1.0.0";
 export declare const DOSSIER_V2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.0.0";
 /** Additive v1.1.0 schema ID (diagram by reference, section inputs, completion criterion). */
 export declare const DOSSIER_V1_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
-/** Additive v2.1.0 schema ID (v2 embedded evidence + 1.1.0 section/diagram extensions). */
+/** Explicit v2.1 decision dossier schema ID. */
 export declare const DOSSIER_V2_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
 /** Decision dossier v1 schema ID. */
 export declare const DOSSIER_V1_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.2.0";

@@ -46,7 +46,7 @@ THE SOFTWARE.
 */
 // ../../focus/src/model.ts
 var isReportDocument = (doc) => "kind" in doc && doc.kind === "report";
-var isEvidenceDossier = (doc) => "schemaVersion" in doc && doc.schemaVersion === 2;
+var isEvidenceDossier = (doc) => "schemaVersion" in doc && (doc.schemaVersion === 2 || doc.schemaVersion === 2.1);
 
 // ../../focus/src/render/markdown-table.ts
 function splitMarkdownTableCells(line) {
@@ -2031,9 +2031,27 @@ var validateLegacyStructure = (value) => {
     }
   };
 };
+var validateV21Structure = (value) => {
+  const issues = [];
+  if (Array.isArray(value.sections)) value.sections.forEach((section, index) => {
+    if (!isRecord(section)) return;
+    const path = `$.sections[${index}]`;
+    if (section.kind === "component") {
+      issues.push(issue(`${path}.kind`, "component_not_supported", "Component sections require F1-H2."));
+    }
+    if (section.kind === "diagram" && Object.hasOwn(section, "scene")) {
+      issues.push(issue(`${path}.scene`, "unsupported_scene", "v2.1 diagrams require inline source or a source reference without an embedded scene."));
+    }
+  });
+  if (issues.length) return { ok: false, issues };
+  const result = checkEvidence(value, validateLegacyStructure);
+  if (!result.ok) return result;
+  return { ok: true, value: { ...result.value, schemaVersion: 2.1 } };
+};
 var validateDecisionDossierStructure = (value) => {
   if (isRecord(value) && Object.hasOwn(value, "schemaVersion")) {
-    if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Supported explicit version: 2; omit schemaVersion for legacy v1")] };
+    if (value.schemaVersion === 2.1) return validateV21Structure(value);
+    if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Supported explicit versions: 2 and 2.1; omit schemaVersion for legacy v1")] };
     return checkEvidence(value, validateLegacyStructure);
   }
   return validateLegacyStructure(value);
@@ -2237,7 +2255,7 @@ var digestBytes = (bytes) => `sha256:${bytesToHex(sha2562(bytes))}`;
 var bindingNameForDocumentRef = (ref) => `${FOCUS_BINDING_NAME_PREFIX}${ref}`;
 var resolveDocumentSchemaId = (doc) => {
   if (isReportDocument(doc)) return REPORT_V1_1_SCHEMA_ID;
-  if (isEvidenceDossier(doc)) return DOSSIER_V2_2_SCHEMA_ID;
+  if (isEvidenceDossier(doc)) return doc.schemaVersion === 2.1 ? DOSSIER_V2_1_SCHEMA_ID : DOSSIER_V2_2_SCHEMA_ID;
   return DOSSIER_V1_2_SCHEMA_ID;
 };
 function isSafeBundleRelativePath(path) {

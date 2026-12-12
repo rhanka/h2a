@@ -250,10 +250,11 @@ export function buildFocusReleaseBundle(
   for (const section of diagramSections) {
     sections.set(section.id, { ...section, scene: resolveDiagramScene(section) } as DiagramNode);
   }
-  const document = assertFocusForPresentation({
+  const presentationInput = 'schemaVersion' in inputDocument && inputDocument.schemaVersion === 2.1 ? inputDocument : {
     ...inputDocument,
     sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
-  }, { proseLimits: options.proseLimits });
+  };
+  const document = assertFocusForPresentation(presentationInput, { proseLimits: options.proseLimits });
   // Blocking: a refused or degraded drawing stops the build before any output is written.
   for (const section of diagramSections) {
     const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);

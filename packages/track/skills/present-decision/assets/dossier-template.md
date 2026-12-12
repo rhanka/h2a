@@ -34,12 +34,13 @@ self-contained question within the declared total budget. Explain dependencies b
 
 **Request trace / acceptance:** <each demand → option or criterion; explicit gaps/departures>.
 **Answer needed:** <smallest concrete choice>.
-If you include a diagram, declare `sentropic:diagram-intent@1` with a purpose and a justification for
-peer review. Use `generic@2` or `archimate@2` for architecture on `0.21.0` with R6 repo/package
+Include an ecosystem diagram when it helps explain the decision. For any diagram you include, declare
+`sentropic:diagram-intent@1` with a purpose and a justification for peer review.
+Use `generic@2` or `archimate@2` for architecture on `0.21.0` with R6 repo/package
 origin and R7 zone `kicker` and `subtitle`. Use `engram:archi@2` at L3 (`>= 0.22.x`) with zero
 steps as boxes. For standalone diagrams with zero component boxes, use `sequence@1` for actor
 exchanges, `state@1` for lifecycles, `erd@1` for data models, `dataflow@1` for pipelines and
-`process@1` for step workflows. Present the diagram before calling the native question tool.
+`process@1` for step workflows. Present any included diagram before calling the native question tool.
 Use the exposed native question tool after presenting this dossier; never a bare text question.
 If unavailable, explain the limitation and leave the decision pending.
 

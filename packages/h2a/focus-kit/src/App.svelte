@@ -9,6 +9,7 @@
   import Citation from './Citation.svelte';
   import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
   import { preparePresentation } from '../../../focus/src/render/presentation.ts';
+  import { isEvidenceDossier } from '../../../focus/src/model.ts';
   import { diagramFigures } from '../../../focus/src/render/evidence-figures.ts';
   import InlineProse from './InlineProse.svelte';
   let { document: dossier, diagrams = {}, target = 'document', proseLimits, labels = {} } = $props();
@@ -144,7 +145,7 @@
             {/each}{/if}
           </section>
         {/each}
-        {#if dossier.schemaVersion === 2}<Evidence {dossier} {target} />{/if}
+        {#if isEvidenceDossier(dossier)}<Evidence {dossier} {target} />{/if}
         {#if steps.length}<details><summary>Historique</summary><ul>{#each steps as step}<li>{step.at} · {step.author} : {step.summary}</li>{/each}</ul></details>{/if}
         {#if questions.length}
           <section class="response-summary" aria-label="Récapitulatif des décisions">

@@ -30,7 +30,7 @@ export const DOSSIER_SCHEMA_VERSION = "1.0.0";
 export const DOSSIER_V2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.0.0";
 /** Additive v1.1.0 schema ID (diagram by reference, section inputs, completion criterion). */
 export const DOSSIER_V1_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
-/** Additive v2.1.0 schema ID (v2 embedded evidence + 1.1.0 section/diagram extensions). */
+/** Explicit v2.1 decision dossier schema ID. */
 export const DOSSIER_V2_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
 /** Decision dossier v1 schema ID. */
 export const DOSSIER_V1_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
@@ -541,11 +541,34 @@ const validateLegacyStructure = (value) => {
         },
     };
 };
+const validateV21Structure = (value) => {
+    const issues = [];
+    if (Array.isArray(value.sections))
+        value.sections.forEach((section, index) => {
+            if (!isRecord(section))
+                return;
+            const path = `$.sections[${index}]`;
+            if (section.kind === 'component') {
+                issues.push(issue(`${path}.kind`, 'component_not_supported', 'Component sections require F1-H2.'));
+            }
+            if (section.kind === 'diagram' && Object.hasOwn(section, 'scene')) {
+                issues.push(issue(`${path}.scene`, 'unsupported_scene', 'v2.1 diagrams require inline source or a source reference without an embedded scene.'));
+            }
+        });
+    if (issues.length)
+        return { ok: false, issues };
+    const result = checkEvidence(value, validateLegacyStructure);
+    if (!result.ok)
+        return result;
+    return { ok: true, value: { ...result.value, schemaVersion: 2.1 } };
+};
 /** Absence means historical v1; unknown explicit versions always refuse. */
 export const validateDecisionDossierStructure = (value) => {
     if (isRecord(value) && Object.hasOwn(value, 'schemaVersion')) {
+        if (value.schemaVersion === 2.1)
+            return validateV21Structure(value);
         if (value.schemaVersion !== 2)
-            return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit version: 2; omit schemaVersion for legacy v1')] };
+            return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit versions: 2 and 2.1; omit schemaVersion for legacy v1')] };
         return checkEvidence(value, validateLegacyStructure);
     }
     return validateLegacyStructure(value);
