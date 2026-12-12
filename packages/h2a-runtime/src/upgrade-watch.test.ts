@@ -184,7 +184,7 @@ describe("passive installed-version readers (W2, #838)", () => {
         status: "ok", version: "7.7.7", sourcePath: join(root, "h2a-pkg", "package.json"),
       });
       expect(readInstalledVersion("codex", { packageDir: join(root, "codex-pkg") }).version).toBe("9.9.9");
-      expect(readInstalledVersion("claude", { packageDir: join(root, "codex-pkg") }).status).toBe("unreadable");
+      expect(readInstalledVersion("claude", { packageDir: join(root, "codex-pkg") }).status).toBe("source-gap");
     });
   });
 
@@ -210,21 +210,172 @@ describe("passive installed-version readers (W2, #838)", () => {
     });
   });
 
-  it("reports absence and unreadable metadata instead of guessing a version", () => {
+  it("reports every absence or unreadable metadata as source-gap instead of guessing a version", () => {
     fixture((root) => {
-      expect(readInstalledVersion("codex", {})).toMatchObject({ status: "not-found" });
-      expect(readInstalledVersion("codex", { packageDir: join(root, "missing") }).status).toBe("not-found");
+      expect(readInstalledVersion("codex", {})).toMatchObject({ status: "source-gap" });
+      expect(readInstalledVersion("codex", { packageDir: join(root, "missing") }).status).toBe("source-gap");
       const badJson = join(root, "bad"); mkdirSync(badJson, { recursive: true });
       writeFileSync(join(badJson, "package.json"), "{not json\n");
-      expect(readInstalledVersion("codex", { packageDir: badJson }).status).toBe("unreadable");
+      expect(readInstalledVersion("codex", { packageDir: badJson }).status).toBe("source-gap");
       packageJson(join(root, "badver"), "@openai/codex", "not-a-version");
-      expect(readInstalledVersion("codex", { packageDir: join(root, "badver") }).status).toBe("unreadable");
+      expect(readInstalledVersion("codex", { packageDir: join(root, "badver") }).status).toBe("source-gap");
       mkdirSync(join(root, "empty-site"), { recursive: true });
-      expect(readInstalledVersion("vibe", { sitePackagesDir: join(root, "empty-site") }).status).toBe("not-found");
+      expect(readInstalledVersion("vibe", { sitePackagesDir: join(root, "empty-site") }).status).toBe("source-gap");
       const status = join(root, "dpkg-status");
       writeFileSync(status, "Package: other-tool\nVersion: 1.0.0-1\n");
-      expect(readInstalledVersion("kiri", { dpkgStatusPath: status }).status).toBe("not-found");
-      expect(readInstalledVersion("kiri", { dpkgStatusPath: join(root, "missing") }).status).toBe("not-found");
+      expect(readInstalledVersion("kiri", { dpkgStatusPath: status }).status).toBe("source-gap");
+      expect(readInstalledVersion("kiri", { dpkgStatusPath: join(root, "missing") }).status).toBe("source-gap");
+    });
+  });
+
+  it("regression: claude refuses a broken symlink and an unrelated semver segment, accepts only the documented versions layout", () => {
+    fixture((root) => {
+      const marker = join(root, "executed");
+      const brokenLink = join(root, "bin", "claude-broken");
+      mkdirSync(join(root, "bin"), { recursive: true });
+      symlinkSync(join(root, "versions", "9.9.9", "claude"), brokenLink);
+      const broken = readInstalledVersion("claude", { executablePath: brokenLink });
+      expect(broken.status).toBe("source-gap");
+      expect(broken.version).toBeUndefined();
+      const otherBin = join(root, "othertool", "8.8.8", "bin", "claude");
+      sentinelExecutable(otherBin, marker);
+      const otherLink = join(root, "bin", "claude-other");
+      symlinkSync(otherBin, otherLink);
+      const unrelated = readInstalledVersion("claude", { executablePath: otherLink });
+      expect(unrelated.status).toBe("source-gap");
+      expect(unrelated.version).toBeUndefined();
+      const nativeBin = join(root, "share", "claude", "versions", "7.7.7");
+      sentinelExecutable(nativeBin, marker);
+      const nativeLink = join(root, "bin", "claude-native");
+      symlinkSync(nativeBin, nativeLink);
+      expect(readInstalledVersion("claude", { executablePath: nativeLink })).toMatchObject({
+        status: "ok", version: "7.7.7", sourcePath: nativeBin,
+      });
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
+  it("regression: refuses package.json and METADATA symlinks escaping their installation directory", () => {
+    fixture((root) => {
+      const outsidePkg = join(root, "outside-pkg");
+      packageJson(outsidePkg, "@openai/codex", "5.5.5");
+      const pkgDir = join(root, "codex-pkg");
+      mkdirSync(pkgDir, { recursive: true });
+      symlinkSync(join(outsidePkg, "package.json"), join(pkgDir, "package.json"));
+      const escapedPkg = readInstalledVersion("codex", { packageDir: pkgDir });
+      expect(escapedPkg.status).toBe("source-gap");
+      expect(escapedPkg.version).toBeUndefined();
+      const outsideDist = join(root, "outside-dist", "mistral_vibe-6.6.6.dist-info");
+      mkdirSync(outsideDist, { recursive: true });
+      writeFileSync(join(outsideDist, "METADATA"), "Name: mistral-vibe\nVersion: 6.6.6\n");
+      const site = join(root, "site-packages");
+      mkdirSync(site, { recursive: true });
+      symlinkSync(outsideDist, join(site, "mistral_vibe-6.6.6.dist-info"));
+      const escapedDist = readInstalledVersion("vibe", { sitePackagesDir: site });
+      expect(escapedDist.status).toBe("source-gap");
+      expect(escapedDist.version).toBeUndefined();
+      const outsideMeta = join(root, "outside-meta", "METADATA");
+      mkdirSync(join(root, "outside-meta"), { recursive: true });
+      writeFileSync(outsideMeta, "Name: mistral-vibe\nVersion: 6.6.6\n");
+      const dist2 = join(root, "site2", "mistral_vibe-6.6.6.dist-info");
+      mkdirSync(dist2, { recursive: true });
+      symlinkSync(outsideMeta, join(dist2, "METADATA"));
+      const escapedMeta = readInstalledVersion("vibe", { sitePackagesDir: join(root, "site2") });
+      expect(escapedMeta.status).toBe("source-gap");
+      expect(escapedMeta.version).toBeUndefined();
+    });
+  });
+
+  it("regression: npm ascent stops at the expected package and never continues after a realpath failure", () => {
+    fixture((root) => {
+      const marker = join(root, "executed");
+      const pkg = join(root, "lib", "node_modules", "@openai", "codex");
+      const realBin = join(pkg, "dist", "codex");
+      sentinelExecutable(realBin, marker);
+      packageJson(join(root, "lib", "node_modules"), "@openai/codex", "5.5.5");
+      const link = join(root, "bin", "codex");
+      mkdirSync(join(root, "bin"), { recursive: true });
+      symlinkSync(realBin, link);
+      expect(readInstalledVersion("codex", { executablePath: link }).status).toBe("source-gap");
+      packageJson(root, "@openai/codex", "4.4.4");
+      const brokenDir = join(root, "bin2");
+      mkdirSync(brokenDir, { recursive: true });
+      const broken = join(brokenDir, "codex");
+      symlinkSync(join(root, "missing-target", "codex"), broken);
+      const readBroken = readInstalledVersion("codex", { executablePath: broken });
+      expect(readBroken.status).toBe("source-gap");
+      expect(readBroken.version).toBeUndefined();
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
+  it("regression: vibe never derives a version from the dist-info directory name", () => {
+    fixture((root) => {
+      const site = join(root, "site-packages");
+      const distInfo = join(site, "mistral_vibe-1.0.0-beta.1.dist-info");
+      mkdirSync(distInfo, { recursive: true });
+      const missing = readInstalledVersion("vibe", { sitePackagesDir: site });
+      expect(missing.status).toBe("source-gap");
+      expect(missing.version).toBeUndefined();
+      writeFileSync(join(distInfo, "METADATA"), "Name: mistral-vibe\nVersion: not-a-version\n");
+      const invalid = readInstalledVersion("vibe", { sitePackagesDir: site });
+      expect(invalid.status).toBe("source-gap");
+      expect(invalid.version).toBeUndefined();
+    });
+  });
+
+  it("regression: METADATA parsing stops at the blank line, requires Name and Version, and refuses duplicates", () => {
+    fixture((root) => {
+      const metadataRead = (siteName: string, text: string) => {
+        const distInfo = join(root, siteName, "mistral_vibe-6.6.6.dist-info");
+        mkdirSync(distInfo, { recursive: true });
+        writeFileSync(join(distInfo, "METADATA"), text);
+        return readInstalledVersion("vibe", { sitePackagesDir: join(root, siteName) });
+      };
+      const inBody = metadataRead("site-body", "Metadata-Version: 2.1\n\nName: mistral-vibe\nVersion: 6.6.6\n");
+      expect(inBody.status).toBe("source-gap");
+      expect(inBody.version).toBeUndefined();
+      const versionInBody = metadataRead("site-version-body", "Name: mistral-vibe\n\nVersion: 6.6.6\n");
+      expect(versionInBody.status).toBe("source-gap");
+      expect(versionInBody.version).toBeUndefined();
+      const duplicate = metadataRead("site-duplicate", "Name: mistral-vibe\nVersion: 6.6.6\nVersion: 7.7.7\n");
+      expect(duplicate.status).toBe("source-gap");
+      expect(duplicate.version).toBeUndefined();
+    });
+  });
+
+  it("regression: kiri requires the dpkg status third field to be exactly installed", () => {
+    fixture((root) => {
+      const notInstalled = join(root, "status-not-installed");
+      writeFileSync(notInstalled, "Package: kiri-lite\nStatus: install ok not-installed\nVersion: 6.6.6-4\n");
+      const readNotInstalled = readInstalledVersion("kiri", { dpkgStatusPath: notInstalled });
+      expect(readNotInstalled.status).toBe("source-gap");
+      expect(readNotInstalled.version).toBeUndefined();
+      const noStatus = join(root, "status-absent");
+      writeFileSync(noStatus, "Package: kiri-lite\nVersion: 6.6.6-4\n");
+      const readNoStatus = readInstalledVersion("kiri", { dpkgStatusPath: noStatus });
+      expect(readNoStatus.status).toBe("source-gap");
+      expect(readNoStatus.version).toBeUndefined();
+    });
+  });
+
+  it("regression: every indeterminable version is source-gap with a detail, across all readers", () => {
+    fixture((root) => {
+      const badJson = join(root, "bad");
+      mkdirSync(badJson, { recursive: true });
+      writeFileSync(join(badJson, "package.json"), "{not json\n");
+      const reads = [
+        readInstalledVersion("codex", {}),
+        readInstalledVersion("codex", { packageDir: join(root, "missing") }),
+        readInstalledVersion("codex", { packageDir: badJson }),
+        readInstalledVersion("vibe", { sitePackagesDir: join(root, "missing-site") }),
+        readInstalledVersion("kiri", { dpkgStatusPath: join(root, "missing-status") }),
+      ];
+      for (const read of reads) {
+        expect(read.status).toBe("source-gap");
+        expect(read.version).toBeUndefined();
+        expect(read.detail).toBeTruthy();
+      }
     });
   });
 });
