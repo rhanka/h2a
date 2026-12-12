@@ -6,7 +6,11 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { runMcpStdio } from "../dist/index.js";
+import { createCentralProtocolServer } from "../dist/runtime/mcp-central.js";
+import { createMcpServer } from "../dist/runtime/mcp/server.js";
 import { createH2aRunLauncher, ensureH2aRunEnvPath, executeH2aRunWithAsyncSpawn, executeH2aRunWithSpawn } from "../dist/runtime/mcp/agent-launch.js";
 
 const request = { name: "worker", profile: "codex", workspace: process.cwd(), prompt: "one brief", background: true, gateway: "off", headless: false, h2aSidecar: true };
@@ -221,6 +225,55 @@ test("should expose the typed refusal unchanged through MCP tools/call", async (
     for (const response of responses) assert.deepEqual(JSON.parse(response.result.content[0].text), capabilityFailure);
     assert.equal(launches, 1);
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("should report unconfirmed host and provider rollback as unknown on both MCP transports", async t => {
+  const root = mkdtempSync(join(tmpdir(), "mcp-launch-rollback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runExecutor = req => {
+    const hostModal = req.name.startsWith("host-modal");
+    const failure = { kind: "h2a.run.failure", version: 1, launchId: req.name,
+      code: hostModal ? "cli-auth-required" : "quota", state: hostModal ? "host-modal" : "provider-blocked",
+      stopped: req.name.endsWith("-stopped"), error: "fixture rollback", retrySafe: false,
+      prompt: { delivered: !hostModal } };
+    return executeH2aRunWithSpawn(req, () => ({ status: 1, stdout: JSON.stringify(failure), stderr: "" }));
+  };
+  const options = { root, workspaceRoot: root, runExecutor };
+  const protocol = createCentralProtocolServer(createMcpServer(options), { call: fn => fn() });
+  const client = new Client({ name: "run-rollback-test", version: "1" });
+  t.after(async () => { await client.close(); await protocol.close(); });
+  const [central, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([protocol.connect(central), client.connect(peer)]);
+
+  const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+  let output = "";
+  stdout.on("data", chunk => { output += chunk; });
+  const done = runMcpStdio({ ...options, stdin, stdout, stderr });
+  const calls = ["host-modal", "provider-blocked"].flatMap(state => [false, true].map(stopped => ({
+    state, stopped, params: { name: "h2a_run", arguments: { ...request, workspace: root,
+      name: `${state}-${stopped ? "stopped" : "unconfirmed"}` } },
+  })));
+  for (const [id, { params }] of calls.entries()) {
+    stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params }) + "\n");
+  }
+  stdin.end();
+  await done;
+  const responses = output.trim().split("\n").map(line => JSON.parse(line));
+  for (const [id, { params, state, stopped }] of calls.entries()) {
+    for (const response of [responses.find(reply => reply.id === id).result, await client.callTool(params)]) {
+      assert.equal(response.isError, stopped);
+      const result = JSON.parse(response.content[0].text);
+      assert.equal(result.state, stopped ? state : "unknown");
+      assert.equal(result.launchId, params.arguments.name);
+      assert.equal(result.stopped, stopped);
+      assert.equal(result.retrySafe, false);
+      assert.equal(result.error, "fixture rollback");
+      if (!stopped) {
+        assert.equal(result.launchName, params.arguments.name);
+        assert.equal(result.workspace, root);
+      }
+    }
+  }
 });
 
 test("should keep the event loop responsive while the runtime runs", async () => {

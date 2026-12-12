@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { marker } from './helpers/mh-l0-fixtures.js';
-import { Participants } from '../dist/runtime/handover/participants.js';
+import { AttachmentParticipant, Participants } from '../dist/runtime/handover/participants.js';
 import { createH2aRunLauncher } from '../dist/runtime/mcp/agent-launch.js';
 import { createMcpServer } from '../dist/runtime/mcp/server.js';
 import { currentIdentity } from '../dist/runtime/handover/admission.js';
@@ -104,6 +104,96 @@ for (const stage of ['launch completion', 'call finish']) {
     assert.deepEqual(first.session, session);
   });
 }
+
+test('should preserve a synchronous started result without onSpawn when the finish lock is refused', t => {
+  const { root, attachment, participants, request } = centralFixture(t, 'sync-finish');
+  const args = request('sync-finish', 'fixture brief');
+  const originalLock = participants.registry.withLock.bind(participants.registry);
+  let refused = false;
+  const started = { ok: true, state: 'started', launchName: args.name, workspace: root };
+  const result = attachment.executeLaunch(args, () => {
+    participants.registry.withLock = () => {
+      participants.registry.withLock = originalLock;
+      refused = true;
+      throw new MutationLockUnavailableError({ status: 1 });
+    };
+    return started;
+  });
+  assert.equal(refused, true);
+  assert.deepEqual(result, { ...started, bookkeepingIncomplete: true,
+    bookkeepingWarning: { code: 'mutation_lock_unavailable' } });
+});
+
+test('should execute simultaneous identical calls once and replay after server reconstruction', async t => {
+  const { root, attachment } = centralFixture(t, 'concurrent-replay');
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const args = { name: 'concurrent', prompt: 'fixture brief', workspace: root, profile: 'codex', background: true };
+  const started = { ok: true, state: 'started', session: { pid: process.pid, tmuxSession: 'fixture-concurrent' } };
+  let executions = 0;
+  const options = { root, workspaceRoot: root, participant: attachment, runExecutor: async () => {
+    executions++;
+    entered.resolve();
+    await release.promise;
+    return started;
+  } };
+  const server = createMcpServer(options);
+  const first = server.callTool('h2a_run', args);
+  try {
+    await Promise.race([entered.promise, first.then(result => assert.fail(JSON.stringify(result)))]);
+    assert.deepEqual(await server.callTool('h2a_run', args), {
+      state: 'launching', launchId: args.name, retrySafe: false,
+    });
+    assert.equal(executions, 1);
+  } finally { release.resolve(); }
+  assert.deepEqual(await first, started);
+  assert.deepEqual(await createMcpServer(options).callTool('h2a_run', args), started);
+  assert.equal(executions, 1);
+});
+
+test('should persist a token-bound started receipt on replay after a server loses its terminal memo write', async t => {
+  const { root, state, attachment, participants } = centralFixture(t, 'durable-receipt');
+  const args = { name: 'durable-receipt', prompt: 'fixture brief', workspace: root, profile: 'codex', background: true };
+  const directory = join(root, '.h2a', 'runs', args.name);
+  const receipt = join(directory, 'launch.json');
+  let executions = 0, token;
+  const options = { root, workspaceRoot: root, runExecutor: async ({ launchAuthority }) => {
+    executions++;
+    token = launchAuthority.token;
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(receipt, JSON.stringify({ state: 'started', token }));
+    const originalLock = participants.registry.withLockAsync.bind(participants.registry);
+    participants.registry.withLockAsync = async () => {
+      participants.registry.withLockAsync = originalLock;
+      throw new MutationLockUnavailableError({ status: 1 });
+    };
+    return { ok: true, state: 'started' };
+  } };
+  const first = await createMcpServer({ ...options, participant: attachment }).callTool('h2a_run', args);
+  assert.equal(first.state, 'started');
+  assert.equal(first.bookkeepingWarning.code, 'mutation_lock_unavailable');
+  const reconstruct = () => {
+    const manager = new Participants({ directory: state, root, marker: participants.marker });
+    const participant = new AttachmentParticipant(manager, attachment.token, { workspace: root });
+    return { participant, server: createMcpServer({ ...options, participant }) };
+  };
+  fs.writeFileSync(receipt, JSON.stringify({ state: 'started', token: 'foreign' }));
+  assert.equal((await reconstruct().server.callTool('h2a_run', args)).state, 'launching');
+  fs.writeFileSync(receipt, JSON.stringify({ state: 'started', token }));
+  const restarted = reconstruct();
+  const recovered = await restarted.server.callTool('h2a_run', args);
+  assert.equal(recovered.state, 'started');
+  assert.equal(recovered.launchName, args.name);
+  assert.equal(recovered.workspace, root);
+  assert.equal(recovered.retrySafe, false);
+  const [memo] = restarted.participant.launches.memos();
+  assert.equal(recovered.launchId, memo.launchId);
+  assert.equal(memo.briefReceipt, null);
+  assert.equal(restarted.participant.launches.operation(memo, 'brief').state, 'pending');
+  fs.unlinkSync(receipt);
+  assert.deepEqual(await reconstruct().server.callTool('h2a_run', args), recovered);
+  assert.equal(executions, 1);
+});
 
 test('should report an unknown lane when only the launcher process was observed', async t => {
   const { root, attachment, launchedGuest } = centralFixture(t, 'launcher-only');
