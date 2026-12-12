@@ -1074,7 +1074,6 @@ export function softRespawnNativeSessionIfIncarnation(
     generation: string;
     incarnation: string;
     socketPath?: string;
-    shellRevision?: number;
   }>,
   metadata: NativeLaunchMetadata = {},
 ): NativeSoftRespawnResult {
@@ -1122,7 +1121,6 @@ export function softRespawnNativeSessionIfIncarnation(
         fence.generation,
         "--incarnation",
         fence.incarnation,
-        ...(fence.shellRevision !== undefined ? ["--shell-revision", String(fence.shellRevision)] : []),
         "--cwd",
         cwd,
         "--env-file",

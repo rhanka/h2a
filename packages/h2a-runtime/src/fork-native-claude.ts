@@ -3,18 +3,20 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { nativeAgentPid } from "./native-agent-presence.js";
-import { nativeSessionState, softRespawnNativeSessionIfIncarnation } from "./native-host.js";
+import { ensureH2aBinOnPath, nativeSessionState } from "./native-host.js";
 import { NativeTerminalClient } from "./native-terminal/client.js";
 import { paneHasBlockingActivity, detectHostModal } from "./onboarding-core.js";
 import { readPtyProcess } from "./proc-cpu.js";
-import type { RegistrySessionClass } from "./registry.js";
+import { scopedLaunchEnv } from "./scoped-temp.mjs";
+import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
+import { LOCAL_WRAPPER, localRelaunchCommand, stampDirectRoutingScrub } from "./tmux.js";
 
 export async function forkNativeClaude(
   name: string, label: string, cwd: string, resumeArgs: (oldId: string) => string[],
-  prepare: () => Promise<unknown>, sessionClass?: RegistrySessionClass,
+  sessionClass?: SessionClass,
 ): Promise<{ oldId: string; newId?: string }> {
-  resumeArgs("current");
   const probe = nativeSessionState(name);
   if (probe.state !== "found" || probe.session.status !== "running" || !probe.session.socketPath) {
     throw new Error("expected a running native pane with a proven owner");
@@ -41,10 +43,17 @@ export async function forkNativeClaude(
       throw new Error("Claude is busy or its empty idle prompt is unproven");
     }
     if (!oldId || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(oldId)) throw new Error("Claude conversation id is unproven");
-    const args = resumeArgs(oldId);
+    const args = ["-lc", LOCAL_WRAPPER, localRelaunchCommand("claude", cwd, label), "claude", ...resumeArgs(oldId)];
+    const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    delete env["ANTHROPIC_BASE_URL"];
+    delete env["ANTHROPIC_AUTH_TOKEN"];
+    ensureH2aBinOnPath(env);
+    scrubCallerSessionEnv(env, "claude");
+    stampDirectRoutingScrub(env);
+    if (sessionClass !== undefined) env[SESSION_CLASS_ENV] = sessionClass;
+    Object.assign(env, scopedLaunchEnv(env, cwd, name), { TERM: "xterm-256color", H2A_NATIVE_PTY_SESSION: name });
     const lease = await client.acquireController(name, `fork-session-${process.pid}`, "automation", { takeover: true });
     try {
-      await prepare();
       const fresh = await client.snapshot(name);
       if (!fresh.state || !samePane(fresh.state) || fresh.state.foregroundRevision !== state.foregroundRevision ||
           readClaude().status !== "idle" || screen(fresh) !== text) throw new Error("Claude idle prompt changed before exit");
@@ -64,9 +73,8 @@ export async function forkNativeClaude(
         const shell = await client.state(name);
         if (!samePane(shell) || shell.pid !== state.pid) throw new Error("native pane changed while Claude was exiting");
         if (shell.applicationFacet === "shell" && shell.foregroundRevision !== undefined && readPtyProcess(pid)?.birth !== birth) {
-          softRespawnNativeSessionIfIncarnation("claude", "claude", cwd, args, label,
-            { name, generation, incarnation, socketPath, shellRevision: shell.foregroundRevision },
-            { ...(sessionClass !== undefined ? { sessionClass } : {}) });
+          await client.respawnIfIncarnation({ id: name, generation, incarnation, cwd, args, env,
+            command: "/bin/bash", shellRevision: shell.foregroundRevision });
           const outputDeadline = Date.now() + 2_000;
           do {
             const replay = await client.readOutput(name, shell.latestSeq ?? 0).catch(() => undefined);

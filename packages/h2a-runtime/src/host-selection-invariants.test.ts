@@ -36,7 +36,6 @@ const startNativeSession = vi.hoisted(() => vi.fn());
 const attachNativeSession = vi.hoisted(() => vi.fn());
 const killNativeSessionTree = vi.hoisted(() => vi.fn());
 const listNativeSessions = vi.hoisted(() => vi.fn());
-const softRespawn = vi.hoisted(() => vi.fn());
 const connectNative = vi.hoisted(() => vi.fn());
 const readPtyProcess = vi.hoisted(() => vi.fn());
 
@@ -77,7 +76,6 @@ vi.mock("./native-host.js", async (importOriginal) => {
     attachNativeSession,
     killNativeSessionTree,
     listNativeSessions,
-    softRespawnNativeSessionIfIncarnation: softRespawn,
   };
 });
 
@@ -291,7 +289,7 @@ describe("named Claude fork relaunch (#852)", () => {
   };
 
   function fakePane(screen: string, status = "idle", output = `Session ID: ${newId}`) {
-    writeRegistry([nativeRow(name)]);
+    writeRegistry([nativeRow(name, { cwd: scratch })]);
     const config = join(scratch, "claude");
     vi.stubEnv("CLAUDE_CONFIG_DIR", config);
     mkdirSync(join(config, "sessions"), { recursive: true });
@@ -300,7 +298,6 @@ describe("named Claude fork relaunch (#852)", () => {
     let typed = false;
     let exited = false;
     readPtyProcess.mockReset().mockImplementation(() => exited ? undefined : { birth: "10", state: "S" });
-    softRespawn.mockReset().mockReturnValue({ name: `h2a-${name}`, latestSeq: 10 });
     const client = {
       ping: vi.fn().mockResolvedValue({ shellGuardedRespawn: true }),
       state: vi.fn(async () => exited
@@ -313,6 +310,7 @@ describe("named Claude fork relaunch (#852)", () => {
         if (input === "/exit") typed = true;
         if (input === "\r") exited = true;
       }),
+      respawnIfIncarnation: vi.fn().mockResolvedValue(agent),
       readOutput: vi.fn().mockResolvedValue({ ...agent, chunks: [{ data: output }] }),
       close: vi.fn(),
     };
@@ -348,7 +346,7 @@ describe("named Claude fork relaunch (#852)", () => {
     expect(stderrLines.join("")).toMatch(/idle/i);
     expect(client.acquireController).not.toHaveBeenCalled();
     expect(client.write).not.toHaveBeenCalled();
-    expect(softRespawn).not.toHaveBeenCalled();
+    expect(client.respawnIfIncarnation).not.toHaveBeenCalled();
     expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(startLocalSession).not.toHaveBeenCalled();
   });
@@ -358,9 +356,11 @@ describe("named Claude fork relaunch (#852)", () => {
     expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(0);
     expect(client.write).toHaveBeenNthCalledWith(1, {}, "/exit");
     expect(client.write).toHaveBeenNthCalledWith(2, {}, "\r");
-    expect(client.write.mock.invocationCallOrder[1]).toBeLessThan(softRespawn.mock.invocationCallOrder[0]!);
-    expect(softRespawn).toHaveBeenCalledWith("claude", "claude", nativeRow(name).cwd, argv, name,
-      expect.objectContaining({ generation: "gen", incarnation: "inc", shellRevision: 2 }), { sessionClass: "human" });
+    expect(client.write.mock.invocationCallOrder[1]).toBeLessThan(client.respawnIfIncarnation.mock.invocationCallOrder[0]!);
+    expect(client.respawnIfIncarnation).toHaveBeenCalledWith(expect.objectContaining({
+      id: `h2a-${name}`, command: "/bin/bash", generation: "gen", incarnation: "inc", shellRevision: 2, cwd: scratch,
+    }));
+    expect(client.respawnIfIncarnation.mock.calls[0]?.[0].args.slice(-6)).toEqual(["claude", ...argv]);
     expect(startLocalSession).not.toHaveBeenCalled();
     expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(stderrLines.join("")).toContain(`old=${CONV_ID} new=${reportedId}`);

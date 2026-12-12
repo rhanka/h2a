@@ -10314,17 +10314,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             [entry.id, entry.label, entry.tmuxSession].includes(filter));
           const [entry] = matches;
           if (matches.length !== 1 || !entry) throw new Error("expected one recorded native session");
-          if (!entry.label) throw new Error("--fork-session requires an h2a session name");
+          const label = entry.label;
+          if (!label) throw new Error("--fork-session requires an h2a session name");
           const target = resolveManagedHost(entry.tmuxSession ?? entry.id, read);
           if (target.state !== "recorded" || target.kind !== "local-native") throw new Error("native session ownership is unproven");
           const mode = resolveResumedGatewayMode(entry.tool, "auto", entry.gatewayMode, entry.gatewayProvenance);
           const args = (oldId: string) => localResumeArgs(entry.tool, oldId, {
-            forkSession: true, remoteControlName: entry.label!, bare: entry.bare === true, manual: mode === "gateway",
+            forkSession: true, remoteControlName: label, bare: entry.bare === true, manual: mode === "gateway",
           });
           if (opts.apply) {
-            const result = await forkNativeClaude(target.name, entry.label, entry.cwd, args,
-              () => injectLlmMeshGatewayEnv(mode, true, target.name, entry.tool), entry.sessionClass);
-            process.stderr.write(`[h2a] ${entry.label} forked: old=${result.oldId} new=${result.newId ?? "unknown"}\n`);
+            const result = await forkNativeClaude(target.name, label, entry.cwd, args, entry.sessionClass);
+            process.stderr.write(`[h2a] ${label} forked: old=${result.oldId} new=${result.newId ?? "unknown"}\n`);
           } else {
             args(entry.convId ?? "current");
             process.stderr.write(`[h2a] would fork native session ${entry.label}. Re-run with --apply.\n`);

@@ -3470,10 +3470,6 @@ export async function runNativeTerminalOp(
       const { client } = owner;
       try {
         const ping = await client.ping();
-        const shellRevision = parsed.flags.get("shell-revision");
-        if (shellRevision !== undefined && ping.shellGuardedRespawn !== true) {
-          throw new Error("native host does not support guarded shell respawn");
-        }
         if (ping.softRespawn !== true) {
           appendCrashLog("cli", {
             event: "refusal",
@@ -3509,7 +3505,6 @@ export async function runNativeTerminalOp(
           env,
           signal,
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-          ...(shellRevision !== undefined ? { shellRevision: Number(shellRevision) } : {}),
         });
         emit({ ...after, socketPath: owner.socketPath });
         return 0;
