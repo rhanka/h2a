@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CAGE_CONTROL_NAMES,
@@ -17,6 +17,11 @@ import {
   stampCagePolicy,
   validateCagePolicyAssignment,
 } from "./cage-policy-resolver.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, closeSync: vi.fn(fs.closeSync), fstatSync: vi.fn(fs.fstatSync), readFileSync: vi.fn(fs.readFileSync) };
+});
 
 // Fictitious fixtures only (r3: all sample names and values are fictitious). No test ever
 // reads the operator's real assignment file: every path below is created by the test.
@@ -49,6 +54,104 @@ afterEach(() => {
 });
 
 describe("cage policy resolver (A2)", () => {
+  it("refuses additional relay destinations and accepts a subset", () => {
+    const assigned = validateCagePolicyAssignment(assignment({ default: "paranoid" }));
+    const paranoid = builtinCagePolicy("paranoid");
+    const relayAllow = paranoid.relayAllow!;
+    expect(() => resolveCagePolicy({ assignment: assigned, request: { ...paranoid, relayAllow: [...relayAllow, "extra.example"] } }))
+      .toThrow(/looser/i);
+    expect(resolveCagePolicy({ assignment: assigned, request: { ...paranoid, relayAllow: relayAllow.slice(0, 1) } }).policy.relayAllow)
+      .toEqual(relayAllow.slice(0, 1));
+  });
+
+  it("checks, reads and closes the same assignment descriptor even if JSON parsing fails", () => {
+    const root = tempRoot();
+    const file = join(root, "invalid.json");
+    writeFileSync(file, "{", { mode: 0o600 });
+    for (const fsCall of [fstatSync, readFileSync, closeSync]) vi.mocked(fsCall).mockClear();
+    expect(() => readCagePolicyAssignment(file, { laneWritableRoots: [] })).toThrow(/cannot read/i);
+    const [fd] = vi.mocked(readFileSync).mock.calls[0]!;
+    expect(typeof fd).toBe("number");
+    expect(fstatSync).toHaveBeenCalledWith(fd);
+    expect(closeSync).toHaveBeenCalledWith(fd);
+    const order = (call: typeof fstatSync | typeof readFileSync | typeof closeSync) => vi.mocked(call).mock.invocationCallOrder.at(-1)!;
+    expect(order(fstatSync)).toBeLessThan(order(readFileSync));
+    expect(order(readFileSync)).toBeLessThan(order(closeSync));
+    expect(() => readCagePolicyAssignment(root, { laneWritableRoots: [] })).toThrow(/regular file/i);
+  });
+
+  it("refuses symlink components and write-shared ancestors of an otherwise protected assignment", () => {
+    const root = tempRoot();
+    const safe = writeJson(root, "assignment.json", assignment());
+    const lanes = join(root, "lanes");
+    mkdirSync(lanes);
+    const link = join(lanes, "alias.json");
+    symlinkSync(safe, link);
+    expect(() => readCagePolicyAssignment(link, { laneWritableRoots: [lanes] })).toThrow(/lane-writable/i);
+    expect(() => readCagePolicyAssignment(link, { laneWritableRoots: [] })).toThrow(/symbolic link/i);
+    const parentLink = join(lanes, "parent-link");
+    symlinkSync(root, parentLink);
+    expect(() => readCagePolicyAssignment(join(parentLink, "assignment.json"), { laneWritableRoots: [] })).toThrow(/symbolic link/i);
+    const traversed = assignmentPath({ [CAGE_POLICY_ASSIGNMENT_ENV]: `${parentLink}/../assignment.json` }, {});
+    expect(() => readCagePolicyAssignment(traversed, { laneWritableRoots: [] })).toThrow(/parent traversal/i);
+    chmodSync(lanes, 0o770);
+    const child = join(lanes, "protected");
+    mkdirSync(child, { mode: 0o700 });
+    const nested = writeJson(child, "assignment.json", assignment());
+    expect(() => readCagePolicyAssignment(nested, { laneWritableRoots: [] })).toThrow(/write-shared/i);
+  });
+
+  it("protects built-in names and rejects invalid catalog entries before applying any policy", () => {
+    const open = builtinCagePolicy("open");
+    const assigned = validateCagePolicyAssignment(assignment({ default: "paranoid" }));
+    expect(() => resolveCagePolicy({ assignment: assigned, catalog: { paranoid: open } })).toThrow(/built-in/i);
+    const invalid = { ...open, name: "demo-invalid", controls: { ...open.controls, engineSockets: "exposed" as never } };
+    expect(() => resolveCagePolicy({ assignment: assigned, catalog: { "demo-invalid": invalid } })).toThrow(/floor/i);
+    const incomplete = { ...open, name: "demo-partial", controls: {} };
+    expect(() => resolveCagePolicy({ assignment: assigned, catalog: { "demo-partial": incomplete } })).toThrow(/complete/i);
+  });
+
+  it("refuses unresolved inheritance before comparing policies or applying a request", () => {
+    const inherited = { ...builtinCagePolicy("open"), name: "demo-child", extends: "paranoid", controls: {} };
+    const assigned = validateCagePolicyAssignment(assignment({ default: inherited.name }));
+    expect(() => resolveCagePolicy({ assignment: assigned, catalog: { [inherited.name]: inherited }, request: "open" }))
+      .toThrow(/materialized/i);
+    const open = validateCagePolicyAssignment(assignment());
+    expect(() => resolveCagePolicy({ assignment: open, request: { ...builtinCagePolicy("paranoid"), extends: "paranoid" } }))
+      .toThrow(/materialized/i);
+  });
+
+  it("freezes built-ins and the applied policy without mutating the caller's catalog", () => {
+    const paranoid = builtinCagePolicy("paranoid");
+    expect([paranoid, paranoid.controls, paranoid.relayAllow].every(Object.isFrozen)).toBe(true);
+    const custom = { ...paranoid, name: "demo-custom", controls: { ...paranoid.controls }, relayAllow: [...paranoid.relayAllow!] };
+    const assigned = validateCagePolicyAssignment(assignment({ default: custom.name }));
+    const { policy, stamp } = resolveCagePolicy({ assignment: assigned, catalog: { [custom.name]: custom } });
+    expect([policy, policy.controls, policy.relayAllow].every(Object.isFrozen)).toBe(true);
+    custom.controls.userBus = "shared";
+    custom.relayAllow.push("extra.example");
+    expect(stampCagePolicy(policy)).toEqual(stamp);
+  });
+
+  it("samples only unmatched lanes and keeps the canary assignment stable across resolutions", () => {
+    const assigned = validateCagePolicyAssignment(assignment({
+      rules: [{ match: { conductor: "demo-cond" }, policy: "paranoid" }],
+      canary: { policy: "paranoid", share: 0.5 },
+    }));
+    const mathRandom = vi.spyOn(Math, "random").mockReturnValueOnce(0).mockReturnValueOnce(0.9);
+    try {
+      expect(resolveCagePolicy({ assignment: assigned, conductor: "demo-cond" }).source).toBe("operator-rule");
+      expect(mathRandom).not.toHaveBeenCalled();
+      const lane = { assignment: assigned, laneId: "demo-lane-2" };
+      expect(resolveCagePolicy(lane).source).toBe("canary");
+      expect(resolveCagePolicy({ ...lane, conductor: "other-cond", engine: "other-engine" }).source).toBe("canary");
+      expect(resolveCagePolicy({ ...lane, laneId: "demo-lane-1" }).source).toBe("default");
+      expect(() => resolveCagePolicy({ assignment: assigned })).toThrow(/lane id/i);
+    } finally {
+      mathRandom.mockRestore();
+    }
+  });
+
   // r3 section 6, increment A2 RED test, verbatim: the request must be REFUSED.
   it("a conductor request for a looser policy is honoured", () => {
     const assigned = validateCagePolicyAssignment(
@@ -79,22 +182,22 @@ describe("cage policy resolver (A2)", () => {
         canary: { policy: "paranoid", share: 0.5 },
       }),
     );
-    const ruled = resolveCagePolicy({ assignment: assigned, conductor: "demo-cond", engine: "demo-engine", random: () => 0 });
+    const ruled = resolveCagePolicy({ assignment: assigned, conductor: "demo-cond", engine: "demo-engine" });
     expect(ruled.source).toBe("operator-rule");
     expect(ruled.policy.name).toBe("paranoid");
 
     // Every key a rule names must match, or the rule does not apply.
-    const canaryHit = resolveCagePolicy({ assignment: assigned, conductor: "demo-cond", engine: "other-engine", random: () => 0 });
+    const canaryHit = resolveCagePolicy({ assignment: assigned, conductor: "demo-cond", engine: "other-engine", laneId: "demo-lane-2" });
     expect(canaryHit.source).toBe("canary");
     expect(canaryHit.policy.name).toBe("paranoid");
 
-    const canaryMiss = resolveCagePolicy({ assignment: assigned, engine: "other-engine", random: () => 0.9 });
+    const canaryMiss = resolveCagePolicy({ assignment: assigned, engine: "other-engine", laneId: "demo-lane-1" });
     expect(canaryMiss.source).toBe("default");
     expect(canaryMiss.policy.name).toBe("open");
 
     const noCanary = validateCagePolicyAssignment(assignment({ rules: [{ match: { engine: "demo-engine" }, policy: "paranoid" }] }));
-    expect(resolveCagePolicy({ assignment: noCanary, engine: "demo-engine", random: () => 0 }).source).toBe("operator-rule");
-    expect(resolveCagePolicy({ assignment: noCanary, engine: "unmatched", random: () => 0 }).source).toBe("default");
+    expect(resolveCagePolicy({ assignment: noCanary, engine: "demo-engine" }).source).toBe("operator-rule");
+    expect(resolveCagePolicy({ assignment: noCanary, engine: "unmatched" }).source).toBe("default");
   });
 
   it("ships open as the local default and paranoid as the opt-in ceiling", () => {
@@ -174,7 +277,7 @@ describe("cage policy resolver (A2)", () => {
     // A symlink that resolves into the lane tree is refused too.
     const link = join(root, "assignment-link.json");
     symlinkSync(inside, link);
-    expect(() => readCagePolicyAssignment(link, { laneWritableRoots: [lanes] })).toThrow(/lane-writable/i);
+    expect(() => readCagePolicyAssignment(link, { laneWritableRoots: [lanes] })).toThrow(/symbolic link/i);
 
     // A write bit for group or other is refused wherever the file lives; a read-only 0644 is not.
     const readable = writeJson(root, "readable.json", assignment(), 0o644);

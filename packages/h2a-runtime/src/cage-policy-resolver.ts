@@ -1,10 +1,8 @@
-/** Assignment file `h2a.cage-policy-assignment.v1` and the resolver (r3 section 1.3). Resolution
- * order: operator rule, then canary draw, then default; a conductor request may only be STRICTER. */
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
-import { CagePolicyError, isAtLeastAsStrict, validateCagePolicy, type CagePolicyDocument } from "./cage-policy.js";
-import { CAGE_BUILTIN_POLICIES } from "./cage-policies.js";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { CAGE_CONTROL_NAMES, CagePolicyError, isAtLeastAsStrict, validateCagePolicy, type CagePolicyDocument } from "./cage-policy.js";
+import { CAGE_BUILTIN_POLICIES, freezeCagePolicy } from "./cage-policies.js";
 export const CAGE_POLICY_ASSIGNMENT_SCHEMA = "h2a.cage-policy-assignment.v1" as const;
 export const CAGE_POLICY_ASSIGNMENT_ENV = "H2A_CAGE_POLICY_ASSIGNMENT";
 export const CAGE_POLICY_CONFIG_KEY = "cagePolicy";
@@ -17,23 +15,19 @@ const MATCH_KEYS = ["conductor", "engine"] as const;
 type MatchKey = (typeof MATCH_KEYS)[number];
 const ASSIGNMENT_FIELDS: ReadonlySet<string> = new Set(["schema", "default", "rules", "canary"]);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
-/** Stable content hash: control key order cannot change the stamp, a changed control must. */
 export function stampCagePolicy(policy: CagePolicyDocument): CagePolicyStamp {
   const controls = Object.fromEntries(Object.entries(policy.controls).sort(([a], [b]) => (a < b ? -1 : 1)));
   const canonical = JSON.stringify([policy.schema, policy.name, policy.version, policy.extends ?? null, controls, policy.relayAllow ?? null]);
   return { name: policy.name, version: policy.version, contentHash: createHash("sha256").update(canonical).digest("hex") };
 }
-/** Assignment path: the environment wins, then the config key. There is no built-in location. */
 export function assignmentPath(env: Record<string, string | undefined>, config: unknown): string {
-  const rawSettings = isRecord(config) ? config[CAGE_POLICY_CONFIG_KEY] : undefined;
-  const settings = isRecord(rawSettings) ? rawSettings : undefined;
-  const fromConfig = typeof settings?.assignment === "string" ? settings.assignment : undefined;
+  const settings = isRecord(config) ? config[CAGE_POLICY_CONFIG_KEY] : undefined;
+  const fromConfig = isRecord(settings) && typeof settings.assignment === "string" ? settings.assignment : undefined;
   const configured = env[CAGE_POLICY_ASSIGNMENT_ENV] || fromConfig;
   if (!configured) throw new CagePolicyError([`no cage policy assignment path: set ${CAGE_POLICY_ASSIGNMENT_ENV} or ${CAGE_POLICY_CONFIG_KEY}.assignment`]);
   if (!isAbsolute(configured)) throw new CagePolicyError([`cage policy assignment path must be absolute: ${configured}`]);
-  return resolve(configured);
+  return configured;
 }
-/** Validate the operator assignment: unknown fields, match keys, policies and shares refuse. */
 export function validateCagePolicyAssignment(input: unknown): CagePolicyAssignment {
   if (!isRecord(input)) throw new CagePolicyError(["assignment must be a plain object"]);
   const issues: string[] = [];
@@ -63,40 +57,65 @@ const within = (root: string, candidate: string): boolean => {
   const suffix = relative(root, candidate);
   return suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
 };
-/** Refuse a file a lane could write: inside a lane-writable root, group/other writable, or owned
- * by another account. Symlinks are resolved before every check. */
 export function readCagePolicyAssignment(path: string, options: CagePolicyReadOptions): CagePolicyAssignment {
-  let real: string;
-  try { real = realpathSync(path); } catch (error) { throw new CagePolicyError([`cannot resolve cage policy assignment ${path}: ${(error as Error).message}`]); }
-  for (const root of options.laneWritableRoots) {
-    let realRoot: string;
-    try { realRoot = realpathSync(root); } catch { realRoot = resolve(root); }
-    if (within(realRoot, real)) throw new CagePolicyError([`refusing cage policy assignment inside a lane-writable root: ${real} (a lane can write ${realRoot})`]);
+  if (path.split(sep).includes("..")) throw new CagePolicyError([`parent traversal in cage policy assignment: ${path}`]);
+  const file = resolve(path);
+  const roots = options.laneWritableRoots.flatMap((root) => {
+    try { return [resolve(root), realpathSync(root)]; } catch { return [resolve(root)]; }
+  });
+  if (roots.some((root) => within(root, file))) throw new CagePolicyError([`refusing cage policy assignment inside a lane-writable root: ${file}`]);
+  if (!constants.O_NOFOLLOW) throw new CagePolicyError(["opening cage policy assignments without following symbolic links is unavailable"]);
+  let fd: number | undefined;
+  try {
+    let directory = parse(file).root;
+    for (const component of ["", ...relative(directory, dirname(file)).split(sep).filter(Boolean)]) {
+      directory = join(directory, component);
+      const stats = lstatSync(directory);
+      if (!stats.isDirectory()) throw new CagePolicyError([`assignment ancestor must be a directory without symbolic links: ${directory}`]);
+      if (stats.mode & 0o022) throw new CagePolicyError([`refusing write-shared assignment directory: ${directory}`]);
+    }
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) throw new CagePolicyError([`assignment must be a regular file: ${file}`]);
+    if (stats.mode & 0o022) throw new CagePolicyError([`refusing write-shared cage policy assignment: ${file}`]);
+    const owner = options.ownerUid ?? process.getuid?.();
+    if (owner !== undefined && stats.uid !== owner && stats.uid !== 0) throw new CagePolicyError([`refusing cage policy assignment owned by uid ${stats.uid}: expected ${owner} or root`]);
+    return validateCagePolicyAssignment(JSON.parse(readFileSync(fd, "utf8")));
+  } catch (error) {
+    if (error instanceof CagePolicyError) throw error;
+    throw new CagePolicyError([`cannot ${fd === undefined ? "resolve" : "read"} cage policy assignment ${file}: ${(error as Error).message}`]);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  const stats = statSync(real);
-  if (stats.mode & 0o022) throw new CagePolicyError([`refusing write-shared cage policy assignment ${real}: mode 0o${(stats.mode & 0o777).toString(8)} lets a lane write it`]);
-  const owner = options.ownerUid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
-  if (owner !== undefined && stats.uid !== owner && stats.uid !== 0) throw new CagePolicyError([`refusing cage policy assignment owned by uid ${stats.uid}: expected ${owner} or a root owner`]);
-  let parsed: unknown;
-  try { parsed = JSON.parse(readFileSync(real, "utf8")); } catch (error) { throw new CagePolicyError([`cannot read cage policy assignment ${real}: ${(error as Error).message}`]); }
-  return validateCagePolicyAssignment(parsed);
 }
-/** Resolve a lane policy and stamp it. `request` is a conductor's ask: only a stricter one is honoured. */
-export function resolveCagePolicy(options: { assignment: CagePolicyAssignment; catalog?: CagePolicyCatalog; conductor?: string; engine?: string; request?: string | CagePolicyDocument; random?: () => number }): CagePolicyResolution {
-  const catalog: CagePolicyCatalog = { ...CAGE_BUILTIN_POLICIES, ...(options.catalog ?? {}) };
+function effectivePolicy(input: CagePolicyDocument): CagePolicyDocument {
+  const policy = validateCagePolicy(input);
+  if (policy.extends || CAGE_CONTROL_NAMES.some((control) => !Object.hasOwn(policy.controls, control))) throw new CagePolicyError([`policy ${policy.name} must be complete and materialized`]);
+  return freezeCagePolicy(policy);
+}
+/** The operator mints and retains `laneId` independently of conductor inputs. */
+export function resolveCagePolicy(options: { assignment: CagePolicyAssignment; catalog?: CagePolicyCatalog; conductor?: string; engine?: string; request?: string | CagePolicyDocument; laneId?: string }): CagePolicyResolution {
+  const catalog = new Map(Object.entries(CAGE_BUILTIN_POLICIES));
+  for (const [name, document] of Object.entries(options.catalog ?? {})) {
+    if (catalog.has(name)) throw new CagePolicyError([`catalog cannot override built-in policy: ${name}`]);
+    catalog.set(name, effectivePolicy(document));
+  }
   const policyFor = (name: string): CagePolicyDocument => {
-    const found = catalog[name];
+    const found = catalog.get(name);
     if (!found) throw new CagePolicyError([`unknown cage policy: ${name}`]);
     return found;
   };
   const identity: Record<string, string | undefined> = { conductor: options.conductor, engine: options.engine };
   const rule = options.assignment.rules.find((candidate) => MATCH_KEYS.every((key) => candidate.match[key] === undefined || candidate.match[key] === identity[key]));
   const { canary } = options.assignment;
-  const drawn = canary !== undefined && (options.random ?? Math.random)() < canary.share;
+  if (!rule && canary && !options.laneId) throw new CagePolicyError(["canary requires a trusted lane id"]);
+  const drawn = !rule && canary !== undefined && createHash("sha256").update(options.laneId!).digest().readUInt32BE() / 2 ** 32 < canary.share;
   const assigned = policyFor(rule ? rule.policy : drawn && canary !== undefined ? canary.policy : options.assignment.default);
   const source: CagePolicyResolution["source"] = rule ? "operator-rule" : drawn ? "canary" : "default";
-  const request = options.request === undefined ? undefined : typeof options.request === "string" ? policyFor(options.request) : validateCagePolicy(options.request);
-  if (request && !isAtLeastAsStrict(request.controls, assigned.controls)) throw new CagePolicyError([`refusing a looser policy request: ${request.name}@${request.version} is not at least as strict as the assigned ${assigned.name}@${assigned.version}`]);
+  const request = options.request === undefined ? undefined : typeof options.request === "string" ? policyFor(options.request) : effectivePolicy(options.request);
+  const extendsRelayAllow = request?.controls.network === "relay" && assigned.controls.network === "relay"
+    && request.relayAllow!.some((host) => !assigned.relayAllow!.includes(host));
+  if (request && (extendsRelayAllow || !isAtLeastAsStrict(request.controls, assigned.controls))) throw new CagePolicyError([`refusing a looser policy request: ${request.name}@${request.version} against ${assigned.name}@${assigned.version}`]);
   const applied = request ?? assigned;
   return { source, policy: applied, stamp: stampCagePolicy(applied) };
 }
