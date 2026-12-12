@@ -345,7 +345,7 @@ describe("F1 — the resume kill derives from the RESOLVED host, never the pre-r
     }
   });
 
-  it("RESUME_REPLACE_KILLS_ONLY_THE_RESOLVED_NATIVE_SESSION_NEVER_A_TMUX_TWIN", async () => {
+  it("RESUME_REPLACE_IS_DISABLED_NO_KILL_OF_THE_NATIVE_SESSION_NOR_A_TMUX_TWIN", async () => {
     const slug = `f1-twin-${process.pid}`;
     // The identity is RECORDED native (live)…
     writeRegistry([nativeRow(slug)]);
@@ -365,13 +365,11 @@ describe("F1 — the resume kill derives from the RESOLVED host, never the pre-r
 
     await main(["node", "h2a", "resume", slug, "--replace"]);
 
-    // The kill goes to the RESOLVED host + exact name ONLY; the tmux twin
-    // is untouched, and the resumed session starts on the resolved host.
-    expect(process.exitCode ?? 0).toBe(0);
-    expect(killNativeSessionTree).toHaveBeenCalledTimes(1);
-    expect(killNativeSessionTree).toHaveBeenCalledWith(`h2a-${slug}`);
+    // #784: replacement is disabled — nothing is killed, nothing is started.
+    expect(process.exitCode).toBe(1);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(killLocalSession).not.toHaveBeenCalled();
-    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(startNativeSession).not.toHaveBeenCalled();
     expect(startLocalSession).not.toHaveBeenCalled();
   });
 });

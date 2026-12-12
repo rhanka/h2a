@@ -6,7 +6,11 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { runMcpStdio } from "../dist/index.js";
+import { createCentralProtocolServer } from "../dist/runtime/mcp-central.js";
+import { createMcpServer } from "../dist/runtime/mcp/server.js";
 import { createH2aRunLauncher, ensureH2aRunEnvPath, executeH2aRunWithAsyncSpawn, executeH2aRunWithSpawn } from "../dist/runtime/mcp/agent-launch.js";
 
 const request = { name: "worker", profile: "codex", workspace: process.cwd(), prompt: "one brief", background: true, gateway: "off", headless: false, h2aSidecar: true };
@@ -44,6 +48,99 @@ test("should accept the typed pre-create refusal through the synchronous CLI bri
   assert.deepEqual(executeH2aRunWithSpawn(request, () => ({
     status: 1, stdout: JSON.stringify(capabilityFailure), stderr: "Launch refused before creation",
   })), capabilityFailure);
+});
+
+test("should recover a started lane from its owned receipt when the runtime reports failure", async t => {
+  const workspace = mkdtempSync(join(tmpdir(), "mcp-run-receipt-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const directory = join(workspace, ".h2a", "runs", request.name);
+  mkdirSync(directory, { recursive: true });
+  let executions = 0;
+  const launch = createH2aRunLauncher(req => executeH2aRunWithAsyncSpawn(req, (_command, _args, options) => {
+    executions++;
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    setImmediate(() => {
+      writeFileSync(join(directory, "launch.json"), JSON.stringify({ state: "started", token: options.env.H2A_RUN_LAUNCH_TOKEN }));
+      child.stderr.end("mutation_lock_unavailable");
+      child.emit("close", 1);
+    });
+    return child;
+  }));
+  const args = { ...request, workspace };
+  const first = await launch(args);
+  assert.equal(first.state, "started");
+  assert.equal(first.launchId, request.name);
+  assert.equal(first.workspace, workspace);
+  assert.equal(first.error, undefined);
+  assert.deepEqual(await launch(args), first);
+  assert.equal(executions, 1);
+});
+
+test("should preserve a pane sidecar failure and the rollback outcome after spawning the launcher", async () => {
+  for (const stopped of [true, false]) {
+    const failure = { kind: "h2a.run.failure", version: 1, launchId: request.name,
+      code: "launch-sidecar-unready", state: stopped ? "stopped" : "unknown", stopped,
+      error: "required h2a sidecar did not become ready", retrySafe: false, prompt: { delivered: false } };
+    let spawned;
+    const result = await executeH2aRunWithAsyncSpawn({ ...request, profile: "muse",
+      launchAuthority: { token: "fixture-token", onSpawn: identity => { spawned = identity; } },
+    }, () => {
+      const child = Object.assign(new EventEmitter(), { pid: process.pid,
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+      setImmediate(() => {
+        child.stdout.end(JSON.stringify(failure));
+        child.stderr.end("fixture central timed out; required sidecar did not become ready");
+        child.emit("close", 1);
+      });
+      return child;
+    });
+    assert.equal(spawned?.pid, process.pid);
+    assert.deepEqual(result, failure);
+  }
+});
+
+test("should carry a spontaneous agent death and an unverified pid as their own codes", async () => {
+  for (const [code, delivered, extra] of [
+    ["launch-agent-exited", false, { step: "agent-exited" }],
+    ["launch-pid-unverified", false, {}],
+    ["launch-pid-unverified", true, {}],
+  ]) {
+    for (const stopped of [true, false]) {
+      const failure = { kind: "h2a.run.failure", version: 1, launchId: request.name, code,
+        state: stopped ? "stopped" : "unknown", stopped, ...extra,
+        error: "fixture rollback", retrySafe: false, prompt: { delivered } };
+      let spawned;
+      const result = await executeH2aRunWithAsyncSpawn({ ...request, profile: "muse",
+        launchAuthority: { token: "fixture-token", onSpawn: identity => { spawned = identity; } },
+      }, () => {
+        const child = Object.assign(new EventEmitter(), { pid: process.pid,
+          stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+        setImmediate(() => {
+          child.stdout.end(JSON.stringify(failure));
+          child.stderr.end("fixture rollback");
+          child.emit("close", 1);
+        });
+        return child;
+      });
+      // The MCP caller sees the agent's death as its own typed outcome, never as
+      // a generic bookkeeping warning over a killed agent.
+      assert.equal(spawned?.pid, process.pid);
+      assert.deepEqual(result, failure);
+    }
+  }
+});
+
+test("should preserve the distinction between an agent exit and a failed started receipt", () => {
+  for (const failure of [
+    { state: "exited", prompt: { delivered: false }, exit: { captured: false, output: "" } },
+    { state: "stopped", code: "launch-receipt-failed", prompt: { delivered: true } },
+  ]) {
+    const payload = { kind: "h2a.run.failure", version: 1, launchId: request.name,
+      stopped: true, error: "fixture failure", retrySafe: false, ...failure };
+    assert.deepEqual(executeH2aRunWithSpawn(request, () => ({ status: 1, stdout: JSON.stringify(payload) })), payload);
+    assert.throws(() => executeH2aRunWithSpawn(request, () => ({ status: 1,
+      stdout: JSON.stringify({ ...payload, launchId: "different-launch" }) })), /h2a run failed/);
+  }
 });
 
 test("should preserve certified fleet admission refusals and reject any post-create certificate", () => {
@@ -128,6 +225,55 @@ test("should expose the typed refusal unchanged through MCP tools/call", async (
     for (const response of responses) assert.deepEqual(JSON.parse(response.result.content[0].text), capabilityFailure);
     assert.equal(launches, 1);
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("should report unconfirmed host and provider rollback as unknown on both MCP transports", async t => {
+  const root = mkdtempSync(join(tmpdir(), "mcp-launch-rollback-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const runExecutor = req => {
+    const hostModal = req.name.startsWith("host-modal");
+    const failure = { kind: "h2a.run.failure", version: 1, launchId: req.name,
+      code: hostModal ? "cli-auth-required" : "quota", state: hostModal ? "host-modal" : "provider-blocked",
+      stopped: req.name.endsWith("-stopped"), error: "fixture rollback", retrySafe: false,
+      prompt: { delivered: !hostModal } };
+    return executeH2aRunWithSpawn(req, () => ({ status: 1, stdout: JSON.stringify(failure), stderr: "" }));
+  };
+  const options = { root, workspaceRoot: root, runExecutor };
+  const protocol = createCentralProtocolServer(createMcpServer(options), { call: fn => fn() });
+  const client = new Client({ name: "run-rollback-test", version: "1" });
+  t.after(async () => { await client.close(); await protocol.close(); });
+  const [central, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([protocol.connect(central), client.connect(peer)]);
+
+  const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+  let output = "";
+  stdout.on("data", chunk => { output += chunk; });
+  const done = runMcpStdio({ ...options, stdin, stdout, stderr });
+  const calls = ["host-modal", "provider-blocked"].flatMap(state => [false, true].map(stopped => ({
+    state, stopped, params: { name: "h2a_run", arguments: { ...request, workspace: root,
+      name: `${state}-${stopped ? "stopped" : "unconfirmed"}` } },
+  })));
+  for (const [id, { params }] of calls.entries()) {
+    stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params }) + "\n");
+  }
+  stdin.end();
+  await done;
+  const responses = output.trim().split("\n").map(line => JSON.parse(line));
+  for (const [id, { params, state, stopped }] of calls.entries()) {
+    for (const response of [responses.find(reply => reply.id === id).result, await client.callTool(params)]) {
+      assert.equal(response.isError, stopped);
+      const result = JSON.parse(response.content[0].text);
+      assert.equal(result.state, stopped ? state : "unknown");
+      assert.equal(result.launchId, params.arguments.name);
+      assert.equal(result.stopped, stopped);
+      assert.equal(result.retrySafe, false);
+      assert.equal(result.error, "fixture rollback");
+      if (!stopped) {
+        assert.equal(result.launchName, params.arguments.name);
+        assert.equal(result.workspace, root);
+      }
+    }
+  }
 });
 
 test("should keep the event loop responsive while the runtime runs", async () => {

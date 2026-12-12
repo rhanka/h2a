@@ -1,4 +1,5 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
+import { paneLaneIdentifiers } from "../pane-core/sessions.js";
 import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webjobMappedState } from "./right-panel-webjobs.js";
 import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
@@ -262,6 +263,12 @@ export type RightPanelSession = Readonly<{
   id: string;
   convId?: string | undefined;
   label: string;
+  /**
+   * The raw-hash name this row FELL BACK to when nothing named the lane. The pane
+   * draws the identifier it allocated for the lane instead: that hash names
+   * whichever lane hashed into it first, so it outlives the lane that owned it.
+   */
+  laneFallback?: string | undefined;
   mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
@@ -292,6 +299,8 @@ export type RightPanelSession = Readonly<{
   project?: string;
   /** Explicit workspace display name when provided; derived from `project` otherwise. */
   workspace?: string | undefined;
+  /** Native session's working scope, before grouping under a configured project. */
+  scope?: string | undefined;
   tool?: string;
   identityDetails?: readonly RightPanelExtraRow[];
   /** Declared agent role (`conductor`, `builder`, `archi`, …, fallback `"agent"`; `ARCH.md §3`). */
@@ -1991,8 +2000,25 @@ type RepoBranch = Readonly<{
   agents: readonly UnifiedAgentNode[];
 }>;
 
+/**
+ * True when the lane is still named by the raw-hash fallback the snapshot recorded.
+ * A name someone did choose (a pin label) never matches, so it is never replaced.
+ */
+function fallbackLabel(agent: UnifiedAgentNode): boolean {
+  return agent.session?.laneFallback !== undefined && agent.label === agent.session.laneFallback;
+}
+
 function conductorHasChildren(agent: UnifiedAgentNode, repo: RepoBranch): boolean {
   return repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
+}
+
+function isConductor(agent: UnifiedAgentNode): boolean {
+  return agent.role === "conductor" || agent.role === "control";
+}
+
+function hasLiveSession(agent: UnifiedAgentNode): boolean {
+  return agent.sessionId !== undefined ||
+    (agent.pin?.activeElsewhere !== undefined && agent.pin.activeElsewhere.source !== "unknown");
 }
 
 type TreeEntry =
@@ -2226,6 +2252,8 @@ export function formatStatusRow(args: {
   reserveFold?: boolean | undefined;
   cliMark?: string | undefined;
   title: string;
+  titleIdentifier?: string | undefined;
+  duplicateTitle?: boolean | undefined;
   minTitleCols?: number | undefined;
   countSuffix?: string | undefined;
   tags: readonly string[];
@@ -2242,6 +2270,8 @@ export function formatStatusRow(args: {
     reserveFold,
     cliMark,
     title,
+    titleIdentifier,
+    duplicateTitle,
     minTitleCols = 2,
     countSuffix = "",
     tags,
@@ -2262,8 +2292,7 @@ export function formatStatusRow(args: {
   }));
   const cliMarkWidth = cliMark ? rowMarkColumns(cliMark) : 0;
   const foldStr = foldSymbol ? `${foldSymbol} ` : reserveFold ? "  " : "";
-  const foldEndRelCol = foldSymbol ? indent.length + panelDisplayColumns(foldSymbol) : 0;
-  const prefix = `${indent}${foldStr}`;
+  let prefix = indent + foldStr;
   const tail = `${countSuffix}${labels.length > 0 ? ` [${labels.join(",")}]` : ""}`;
   const minGap = 1;
   const rightWidth = () => {
@@ -2274,9 +2303,21 @@ export function formatStatusRow(args: {
   const availableTitle = (suffix: string) =>
     availableLeft() - panelDisplayColumns(prefix + suffix);
 
-  if (rightIcons.length > 1 && availableTitle("") < 4) rightIcons = rightIcons.slice(0, 1);
-  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= minTitleCols) ?? "";
-  const fittedTitle = truncateFit(title, Math.max(0, availableTitle(suffix)), false);
+  const requiredTitleCols = Math.max(minTitleCols, titleIdentifier?.length ?? 0);
+  if (rightIcons.length > 1 && availableTitle("") < Math.max(4, titleIdentifier?.length ?? 0)) {
+    rightIcons = rightIcons.slice(0, 1);
+  }
+  if (titleIdentifier) prefix = indent.slice(0, Math.max(0, indent.length + availableTitle("") - titleIdentifier.length)) + foldStr;
+  const suffix = [tail, countSuffix].find((candidate) => availableTitle(candidate) >= requiredTitleCols) ?? "";
+  const titleWidth = Math.max(0, availableTitle(suffix));
+  let fittedTitle = truncateFit(title, titleWidth, false);
+  if (titleIdentifier && (duplicateTitle || panelDisplayColumns(title) > titleWidth)) {
+    const identitySuffix = ` · ${titleIdentifier}`;
+    const nameWidth = titleWidth - panelDisplayColumns(identitySuffix);
+    fittedTitle = nameWidth > 0
+      ? truncateFit(title, nameWidth, false) + identitySuffix
+      : titleIdentifier;
+  }
   const leftText = truncateFit(`${prefix}${fittedTitle}${suffix}`, Math.max(0, availableLeft()), false);
   const leftStyle = rowSgr + (elsewhere ? "\x1b[2m" : "");
   const usedCols = panelDisplayColumns(leftText);
@@ -2295,7 +2336,7 @@ export function formatStatusRow(args: {
       rightIcons.map((icon) => `\x1b[${icon.col}G${icon.styled}`).join("") +
       (cliMark ? `\x1b[${markCol}G${cliMark}` : "") +
       `\x1b[${signCol}G${sign?.styled ?? applySgr(" ", rowSgr)}`,
-    foldEndRelCol,
+    foldEndRelCol: foldSymbol ? panelDisplayColumns(prefix) - 1 : 0,
   };
 }
 
@@ -2493,6 +2534,7 @@ export class RightPanelController {
   /** Stable identity of selected tree node so async hydration never shifts/overwrites selection (`ARCH.md §3`). */
   #selectedNodeKey: string | undefined;
   #treeCursor = 0;
+  readonly #laneIdentifiers = new Map<string, string>();
   /** Last painted geometry, used to clear freed columns on shrink/collapse/hide. */
   #lastPaintedGeometry: PanelGeometry | undefined;
   #resizeHitSpans: ResizeHitSpan[] = [];
@@ -3269,12 +3311,26 @@ export class RightPanelController {
 
       const agentsByWs = new Map<string, UnifiedAgentNode[]>();
       const ungroupedAgents: UnifiedAgentNode[] = [];
+      const conductorScopes = new Set(agents.filter(isConductor).flatMap((agent) => agent.workspace ?? []));
+      const attachedLaneScopes = new Set<string>();
       for (const ag of agents) {
         if (ag.workspace) {
-          addProjectMapping(ag.workspace, ag.project);
-          const arr = agentsByWs.get(ag.workspace) ?? [];
-          arr.push(ag);
-          agentsByWs.set(ag.workspace, arr);
+          const workspace = ag.workspace;
+          const workingScope = ag.session?.scope;
+          let scope = workspace;
+          if (workingScope !== undefined && !isConductor(ag)) {
+            let nearest = "";
+            for (const parent of conductorScopes) {
+              if (parent.length > nearest.length &&
+                  (workingScope === parent || workingScope.startsWith(`${parent}/`))) nearest = parent;
+            }
+            scope = nearest || workspace;
+          }
+          if (scope !== workspace) attachedLaneScopes.add(workspace);
+          addProjectMapping(scope, ag.project);
+          const arr = agentsByWs.get(scope) ?? [];
+          arr.push(scope === workspace ? ag : { ...ag, workspace: scope });
+          agentsByWs.set(scope, arr);
         } else {
           ungroupedAgents.push(ag);
         }
@@ -3410,25 +3466,43 @@ export class RightPanelController {
       };
 
       for (const wsName of orderedWsNames) {
+        const agents = agentsByWs.get(wsName) ?? [];
+        if (agents.length === 0 && attachedLaneScopes.has(wsName) && !wsNamesWithTrackActivity.has(wsName)) continue;
+        const candidates = agents.filter(isConductor);
+        const liveCandidates = candidates.filter(hasLiveSession);
+        const eligible = liveCandidates.length > 0 ? liveCandidates : candidates;
+        const projects = projectsByWsName.get(wsName) ?? new Set<string>();
+        let selectedOwner: UnifiedAgentNode | undefined;
+        for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
+          if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !projects.has(targetWorkspaceId))) continue;
+          selectedOwner = eligible.find(({ convId, agentKey }) =>
+            convId === agentRef || convId === assignmentRef || agentKey === agentRef || agentKey === assignmentRef,
+          );
+          if (selectedOwner) break;
+        }
+        selectedOwner ??= eligible[0];
+        const conflictTag = "conflit de conduite";
+        const owner = selectedOwner && liveCandidates.length > 1
+          ? { ...selectedOwner, tags: [...selectedOwner.tags, conflictTag] }
+          : selectedOwner;
         const collapseKey = `${groupKey}\u0000${wsName}`;
         const repo: RepoBranch = {
           name: wsName,
           expanded: !this.#collapsedWorkspaces.has(collapseKey),
-          projects: projectsByWsName.get(wsName) ?? new Set(),
-          agents: agentsByWs.get(wsName) ?? [],
+          projects,
+          agents: agents.flatMap((agent) => {
+            if (agent === selectedOwner && owner) return [owner];
+            if (!isConductor(agent)) return [agent];
+            const live = hasLiveSession(agent);
+            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined) return [];
+            if (agent.role === "control" && !live) return [agent];
+            return [{
+              ...agent,
+              role: DEFAULT_AGENT_ROLE,
+              tags: [...agent.tags, live ? conflictTag : "ancienne conversation"],
+            }];
+          }),
         };
-        const candidates = repo.agents.filter((agent) =>
-          agent.workspace === wsName && (agent.role === "conductor" || agent.role === "control"),
-        );
-        let owner: UnifiedAgentNode | undefined;
-        for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
-          if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !repo.projects.has(targetWorkspaceId))) continue;
-          owner = candidates.find(({ convId, agentKey }) =>
-            convId === agentRef || convId === assignmentRef || agentKey === agentRef || agentKey === assignmentRef,
-          );
-          if (owner) break;
-        }
-        owner ??= candidates[0];
         if (owner) {
           emitAgentNode(owner, true, repo);
         } else {
@@ -3677,6 +3751,14 @@ export class RightPanelController {
           e.kind === "agent" && e.groupKey === groupKey && e.agent.agentKey === targetAgentKey,
       );
       const ag = agEntry?.agent;
+      // The scope names the lane exactly as its row does: a fallback lane is shown
+      // under the identifier allocated for it, never under the hash it fell back to.
+      const laneId = ag !== undefined && fallbackLabel(ag)
+        ? paneLaneIdentifiers(
+            entries.flatMap((e) => e.kind === "agent" ? [e.agent.sessionId ?? e.nodeKey] : []),
+            this.#laneIdentifiers,
+          ).get(ag.sessionId ?? targetAgentKey)
+        : undefined;
       const actorIds = new Set<string>([targetAgentKey]);
       if (ag?.sessionId) actorIds.add(ag.sessionId);
       if (ag?.convId) actorIds.add(ag.convId);
@@ -3689,7 +3771,7 @@ export class RightPanelController {
       return {
         info: {
           kind: "agent",
-          label: ag?.label ?? targetAgentKey,
+          label: laneId ?? ag?.label ?? targetAgentKey,
           groupKey,
           wsIndex: selected.wsIndex,
           ...(ag?.workspace !== undefined ? { workspace: ag.workspace } : {}),
@@ -4243,6 +4325,20 @@ export class RightPanelController {
       return [{ text: truncate("(aucun portefeuille)", width) }];
     }
     const narrow = width <= 34;
+    const agents = entries.filter((entry) => entry.kind === "agent");
+    const identifiers = paneLaneIdentifiers(agents.map((entry) => entry.agent.sessionId ?? entry.nodeKey), this.#laneIdentifiers);
+    const reserved = new Set(identifiers.values());
+    // A lane the snapshot could only name by the raw-hash fallback is drawn under the
+    // identifier allocated for it: that hash names whichever lane hashed into it first,
+    // so it would go on naming THIS lane by the identity of one that has since gone.
+    const titleOf = ({ agent, repo, nodeKey }: (typeof agents)[number]) => {
+      const name = fallbackLabel(agent)
+        ? identifiers.get(agent.sessionId ?? nodeKey) ?? agent.label
+        : agent.label;
+      return repo && name !== repo.name ? `${repo.name} · ${name}` : name;
+    };
+    const labelCounts = new Map<string, number>();
+    for (const title of agents.map(titleOf)) labelCounts.set(title, (labelCounts.get(title) ?? 0) + 1);
     const rows: RenderedListRow[] = [];
     let groupIndent = "";
     const displayed = this.#snapshot.displayedSessionId ?? this.#snapshot.workspaces
@@ -4377,7 +4473,14 @@ export class RightPanelController {
         const state = repo && !repo.expanded
           ? this.#foldedBranchState(repo.agents, this.#scopeForEntry(entry, entries))
           : this.#agentState(ag, !repo && !entry.delegatedExpanded);
-        const title = repo && ag.label !== repo.name ? `${repo.name} · ${ag.label}` : ag.label;
+        const title = titleOf(entry);
+        const id = identifiers.get(ag.sessionId ?? entry.nodeKey)!;
+        // The fallback lane is already drawn under its identifier: naming it twice adds nothing.
+        const fallbackNamed = fallbackLabel(ag);
+        // An identifier can appear alone or at the end of a disambiguated title.
+        const literalId = /(?:^| · )([a-z0-9]{6})$/u.exec(title)?.[1];
+        const duplicateTitle = (labelCounts.get(title) ?? 0) > 1 ||
+          (literalId !== undefined && literalId !== id && reserved.has(literalId));
         const formatted = formatStatusRow({
           panelStartCol,
           width,
@@ -4386,6 +4489,9 @@ export class RightPanelController {
           reserveFold: repo !== undefined || !compactStop,
           cliMark: this.#cliMark(ag.session?.tool ?? ag.pin?.tool),
           title,
+          titleIdentifier: !fallbackNamed &&
+            (duplicateTitle || ag.pin || ag.session?.mission || ag.session?.unmanagedProcess) ? id : undefined,
+          duplicateTitle,
           minTitleCols: repo ? panelDisplayColumns(title) : undefined,
           countSuffix,
           tags: ag.tags,
@@ -4424,7 +4530,7 @@ export class RightPanelController {
                   expanded: !expanded,
                 },
                 foldCols: {
-                  startCol: panelStartCol + indent.length,
+                  startCol: panelStartCol + formatted.foldEndRelCol - 1,
                   endCol: panelStartCol + formatted.foldEndRelCol - (repo ? 1 : 0),
                 },
               }

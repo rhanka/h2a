@@ -112,18 +112,152 @@ function parseProse(markdown) {
   flushParagraph();
   return blocks;
 }
+var INLINE_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+var INLINE_IMAGE_MAX_BASE64 = 4 * Math.ceil(INLINE_IMAGE_MAX_BYTES / 3);
+var INLINE_IMAGE_MAX_DIMENSION = 8192;
+var INLINE_IMAGE_MAX_PIXELS = 25e6;
+var INLINE_IMAGE_MAX_ANIMATED_PIXELS = 1e8;
+var INLINE_IMAGE_MAX_FRAMES = 200;
+var be16 = (b, i) => b[i] << 8 | b[i + 1];
+var be32 = (b, i) => (be16(b, i) << 16 | be16(b, i + 2)) >>> 0;
+var le16 = (b, i) => b[i] | b[i + 1] << 8;
+var le24 = (b, i) => b[i] | b[i + 1] << 8 | b[i + 2] << 16;
+var le32 = (b, i) => (le16(b, i) | le16(b, i + 2) << 16) >>> 0;
+var asciiAt = (b, text2, offset = 0) => b.length >= offset + text2.length && [...text2].every((c, i) => b[offset + i] === c.charCodeAt(0));
+function rasterInfo(b) {
+  if (b.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => b[i] === v)) {
+    const info = { mime: "image/png", frames: 1 };
+    if (b.length >= 24 && asciiAt(b, "IHDR", 12)) {
+      info.width = be32(b, 16);
+      info.height = be32(b, 20);
+      for (let p = 8; p + 8 <= b.length && !asciiAt(b, "IEND", p + 4); p += 12 + be32(b, p))
+        if (asciiAt(b, "acTL", p + 4) && p + 12 <= b.length) info.frames = be32(b, p + 8);
+    }
+    return info;
+  }
+  if (b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255) {
+    const info = { mime: "image/jpeg", frames: 1 };
+    for (let p = 2; p + 1 < b.length; ) {
+      if (b[p] !== 255) {
+        p++;
+        continue;
+      }
+      const marker = b[p + 1];
+      if (marker === 216 || marker === 217 || marker === 1 || marker >= 208 && marker <= 215) {
+        p += 2;
+        continue;
+      }
+      if (marker === 218 || p + 3 >= b.length) break;
+      const len = be16(b, p + 2);
+      if (len < 2) break;
+      if (marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker)) {
+        if (p + 8 < b.length) {
+          info.height = be16(b, p + 5);
+          info.width = be16(b, p + 7);
+        }
+        break;
+      }
+      p += 2 + len;
+    }
+    return info;
+  }
+  if (asciiAt(b, "GIF87a") || asciiAt(b, "GIF89a")) {
+    const info = { mime: "image/gif", frames: 0 };
+    if (b.length >= 10) {
+      info.width = le16(b, 6);
+      info.height = le16(b, 8);
+    }
+    if (b.length >= 13) {
+      let p = 13;
+      if (b[10] & 128) p += 3 * 2 ** ((b[10] & 7) + 1);
+      const blocks = () => {
+        while (p < b.length && b[p] > 0) p += 1 + b[p];
+        p++;
+      };
+      let ok = true;
+      while (p < b.length && ok) {
+        const tag = b[p];
+        if (tag === 59) break;
+        if (tag === 33) {
+          p += 2;
+          blocks();
+        } else if (tag === 44) {
+          info.frames = (info.frames ?? 0) + 1;
+          const packed = b[p + 9] ?? 0;
+          p += 10 + (packed & 128 ? 3 * 2 ** ((packed & 7) + 1) : 0) + 1;
+          blocks();
+        } else ok = false;
+      }
+      if (!ok) info.frames = INLINE_IMAGE_MAX_FRAMES + 1;
+    }
+    return info;
+  }
+  if (asciiAt(b, "RIFF") && asciiAt(b, "WEBP", 8)) {
+    const info = { mime: "image/webp", frames: 1 };
+    if (asciiAt(b, "VP8X", 12)) {
+      if (b.length >= 30) {
+        info.width = le24(b, 24) + 1;
+        info.height = le24(b, 27) + 1;
+        if (b[20] & 2) {
+          info.frames = 0;
+          for (let p = 20 + le32(b, 16); p + 8 <= b.length; p += 8 + le32(b, p + 4) + (le32(b, p + 4) & 1))
+            if (asciiAt(b, "ANMF", p)) info.frames++;
+        }
+      }
+    } else if (asciiAt(b, "VP8L", 12)) {
+      if (b.length >= 25 && b[20] === 47) {
+        const v = le32(b, 21);
+        info.width = (v & 16383) + 1;
+        info.height = (v >>> 14 & 16383) + 1;
+      }
+    } else if (asciiAt(b, "VP8 ", 12)) {
+      if (b.length >= 30 && b[23] === 157 && b[24] === 1 && b[25] === 42) {
+        info.width = le16(b, 26) & 16383;
+        info.height = le16(b, 28) & 16383;
+      }
+    }
+    return info;
+  }
+  return void 0;
+}
+function inlineRasterImageProblem(bytes, expected, source) {
+  if (bytes.length > INLINE_IMAGE_MAX_BYTES) return `"${source}" exceeds the ${INLINE_IMAGE_MAX_BYTES}-byte inline image limit`;
+  const info = rasterInfo(bytes);
+  if (!info) return `"${source}" is not a PNG, JPEG, GIF or WebP image by magic bytes (SVG images are refused)`;
+  if (expected !== "any" && info.mime !== expected) return `"${source}" declares ${expected} but its bytes are ${info.mime}`;
+  if (!info.width || !info.height) return `"${source}" ${info.mime} dimensions cannot be verified and the image is refused`;
+  const pixels = info.width * info.height, frames = info.frames ?? 0;
+  if (info.width > INLINE_IMAGE_MAX_DIMENSION || info.height > INLINE_IMAGE_MAX_DIMENSION || pixels > INLINE_IMAGE_MAX_PIXELS || frames < 1 || frames > INLINE_IMAGE_MAX_FRAMES || pixels * frames > INLINE_IMAGE_MAX_ANIMATED_PIXELS)
+    return `"${source}" ${info.mime} dimensions ${info.width}x${info.height} in ${frames} frame(s) exceed the inline image limits`;
+  return void 0;
+}
+function validInlineImage(href) {
+  const b64 = href.slice(href.indexOf(",") + 1);
+  if (b64.length > INLINE_IMAGE_MAX_BASE64 || b64.length % 4) return false;
+  const decode = globalThis.atob;
+  if (!decode) return false;
+  try {
+    const bytes = Uint8Array.from(decode(b64), (c) => c.charCodeAt(0));
+    return inlineRasterImageProblem(bytes, href.slice(5, href.indexOf(";")), "inline image") === void 0;
+  } catch {
+    return false;
+  }
+}
 function inlineParts(text2) {
   const parts = [];
-  const marks = /\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
+  const marks = /!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+)\)|\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
   let offset = 0;
   for (const match of text2.matchAll(marks)) {
     const start = match.index;
     if (start > offset) parts.push({ kind: "text", text: text2.slice(offset, start) });
-    if (match[4] !== void 0) {
-      const href = match[5];
-      parts.push(/^(?:https?:\/\/|#)/i.test(href) ? { kind: "link", text: match[4], href } : { kind: "text", text: match[4] });
-    } else if (match[3] !== void 0) parts.push({ kind: "code", text: match[3] });
-    else parts.push({ kind: "strong", text: match[1] ?? match[2] });
+    if (match[2] !== void 0) {
+      const alt = match[1];
+      parts.push(alt.trim() && validInlineImage(match[2]) ? { kind: "image", text: alt, href: match[2] } : { kind: "text", text: alt });
+    } else if (match[6] !== void 0) {
+      const href = match[7];
+      parts.push(/^(?:https?:\/\/|#)/i.test(href) ? { kind: "link", text: match[6], href } : { kind: "text", text: match[6] });
+    } else if (match[5] !== void 0) parts.push({ kind: "code", text: match[5] });
+    else parts.push({ kind: "strong", text: match[3] ?? match[4] });
     offset = start + match[0].length;
   }
   if (offset < text2.length) parts.push({ kind: "text", text: text2.slice(offset) });
@@ -588,7 +722,7 @@ function imageDimensions(bytes, media) {
   const u32 = (n) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(n);
   if (media === "image/png") {
     if (bytes.length >= 33 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v) && u32(8) === 13 && u32(12) === 1229472850) return [u32(16), u32(20)];
-  } else if (bytes[0] === 255 && bytes[1] === 216) {
+  } else if (media === "image/jpeg" && bytes[0] === 255 && bytes[1] === 216) {
     let i = 2;
     while (i + 4 < bytes.length && bytes[i] === 255) {
       const marker = bytes[i + 1], size = bytes[i + 2] << 8 | bytes[i + 3];
