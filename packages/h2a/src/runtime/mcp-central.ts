@@ -25,7 +25,7 @@ import {
 } from "./handover/admission.js";
 import { readState, replaceState, publishState } from "./handover/state.js";
 import { digest } from "./handover/wire.js";
-import { ConnectionAuthentication } from "./handover/authentication.js";
+import { CENTRAL_PROBE_PATH, ConnectionAuthentication } from "./handover/authentication.js";
 import { createAuthenticatedServer } from "./handover/authenticated-http.js";
 import { ColdAdministration } from "./handover/administration.js";
 import { PassiveLiveSource } from "./handover/live-source.js";
@@ -330,7 +330,7 @@ function createCentralApp(
   generation: string,
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
-  options: { requestStop(): void; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
+  options: { requestStop(): void; probeState(): { gate: string; authSlots: { used: number; limit: number } }; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
 ): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(cancelExpired?: boolean): Promise<CentralQuiesceDrain>; blockers(): unknown[]; attachments(): number; inFlight(): number; progress(): CentralProgressSnapshot; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
@@ -605,6 +605,12 @@ function createCentralApp(
     await next();
   });
   app.get(CENTRAL_PING_PATH, context => context.json({ generation }));
+  app.post(CENTRAL_PROBE_PATH, context => {
+    const transactionState = administration()?.observedTransactionState;
+    return context.json({ generation, ...progress.snapshot(), ...options.probeState(),
+      loopLagP99Ms: lag.percentile(99) / 1e6, attachments: sessions.size, attachmentLimit: options.maxAttachments,
+      activeTransaction: transactionState && !["ABORTED", "READY"].includes(transactionState) ? transactionState : null });
+  });
   app.get("/_h2a-central/status", context => context.json({ generation, root, pid: process.pid, attachments: sessions.size, attachmentLimit: options.maxAttachments, protocol: 2,
     ledgerMigrationComplete: options.precheck ? true : Boolean(participants()?.ledger.ledgerMigrationComplete),
     ...(context.req.header("x-h2a-auth-attachment-id") === "control" ? { blockers: blockers() } : {}),
@@ -1490,8 +1496,10 @@ export async function startCentralMcpServer(
       checkStartupReservation(stateDirectory, plan.entrypoint, identity);
       // An explicit serve may lift pause only before any committed transaction.
       const control = readState(join(stateDirectory, "component-control.json"), "componentControl");
+      let initialTransactionState: string | undefined;
       if (control?.value.activeTransaction) {
         const tx = readState(join(stateDirectory, control.value.activeTransaction), "componentTransaction");
+        initialTransactionState = tx?.value.state;
         if (tx && !["ABORTED", "READY"].includes(tx.value.state)) {
           if (!options.successor || tx.value.state !== "STARTING" ||
             options.successor.attempt !== tx.value.successorReservation.attempts ||
@@ -1532,6 +1540,7 @@ export async function startCentralMcpServer(
         // Read lazily: authentication is created below, after the app, but the
         // sweep only consults this once the server is ready to serve anyway.
         pendingHandshake: () => authentication?.hasLiveChallenges() ?? false,
+        probeState: () => ({ gate: gate.state, authSlots: { used: authentication!.sequences.size, limit: authentication!.capacity } }),
         ...(options.unmanagedHandover === false ? {} : { handover: { gate, handle: handleHandover, status: handoverStatus } }),
         requestStop() { setImmediate(() => void stopServer()); }
       });
@@ -1581,6 +1590,7 @@ export async function startCentralMcpServer(
         operatorStopCommitted: false, operatorStopped: false }, "componentControl", nowControl);
       const liveSource = installation && participants ? new PassiveLiveSource({ installation, marker, markerPath, rootKey: authority.rootKey, participants }) : undefined;
       administration = new ColdAdministration({ directory: stateDirectory, marker, inventory: application.inventory, drain: application.drain,
+        initialTransactionState,
         ...(liveSource ? { liveSource } : {}),
         ...(installation ? { pinDirectory: join(installation.managedRoot, "state", "pins") } : {}),
         verifyAuthority: (_operation: string, tx: any) => {
