@@ -10,4 +10,4 @@
  * (no live commands). Live drivers (FocusLiveSession) are deferred (L3+).
  */
 export const isReportDocument = (doc) => 'kind' in doc && doc.kind === 'report';
-export const isEvidenceDossier = (doc) => 'schemaVersion' in doc && doc.schemaVersion === 2;
+export const isEvidenceDossier = (doc) => 'schemaVersion' in doc && (doc.schemaVersion === 2 || doc.schemaVersion === 2.1);
