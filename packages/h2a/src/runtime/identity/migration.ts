@@ -137,17 +137,19 @@ export function legacyAliasOwner(root: string, legacyInstance: string, allAliase
     !first || alias.at < first.at ? alias : first, undefined);
 }
 
-function recordIdentityAliasUnfenced(root: string, alias: H2AIdentityAlias): void {
-  mkdirSync(identityDir(root), { recursive: true });
+function hasIdentityAlias(root: string, alias: H2AIdentityAlias): boolean {
   const indexed = lookupLaunchRows<H2AIdentityAlias>(aliasesFile(root), "aliases", launchLookupKey("pair", alias.instance, alias.legacyInstance));
-  const exists = (indexed ?? listIdentityAliases(root)).some(
+  return (indexed ?? listIdentityAliases(root)).some(
     (entry) =>
       entry.instance === alias.instance && entry.legacyInstance === alias.legacyInstance
   );
-  if (exists) return;
-  appendLaunchRow(aliasesFile(root), "aliases", alias);
 }
 
-export function recordIdentityAlias(...args: Parameters<typeof recordIdentityAliasUnfenced>): ReturnType<typeof recordIdentityAliasUnfenced> {
-  return withWriterMutation(args[0], 'registry', () => recordIdentityAliasUnfenced(...args));
+export function recordIdentityAlias(root: string, alias: H2AIdentityAlias): void {
+  if (hasIdentityAlias(root, alias)) return;
+  withWriterMutation(root, 'registry', () => {
+    if (hasIdentityAlias(root, alias)) return;
+    mkdirSync(identityDir(root), { recursive: true });
+    appendLaunchRow(aliasesFile(root), "aliases", alias);
+  });
 }
