@@ -1313,6 +1313,7 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
 describe("repo role profiles", () => {
   it.each([false, true])("keeps one workspace owner and distinguishes the other conversations (conflict: %s)", (conflict) => {
     const out = new FakeOut();
+    out.columns = 180;
     const snapshot = buildRightPanelSnapshot({
       groups: [{
         title: "Example project", members: ["orchard"],
@@ -1321,11 +1322,14 @@ describe("repo role profiles", () => {
           relaunch: { args: ["run", "claude"], env: [], cwd: "/src/orchard" },
         }],
         sessions: [
-          { id: "active-lead", label: "Current lead", project: "orchard", role: "conductor", status: "idle" },
           ...(conflict ? [{
             id: "competing-lead", label: "Competing lead", project: "orchard",
             role: "conductor", status: "running" as const,
           }] : []),
+          { id: "active-lead", label: "Current lead", project: "orchard", role: "conductor", status: "idle" },
+          { id: "feature-lane", label: "Feature lane", project: "orchard", scope: "orchard/feature/lane", status: "idle" },
+          { id: "feature-lead", label: "Feature lead", project: "orchard", workspace: "orchard/feature", role: "conductor", status: "idle" },
+          { id: "root-lane", label: "Root lane", project: "orchard", scope: "orchard/other", status: "idle" },
         ],
         workspaceAssignments: [{
           targetWorkspaceId: "orchard", agentRef: "active-lead", assignmentRef: "example-lead",
@@ -1342,8 +1346,14 @@ describe("repo role profiles", () => {
     const rows = paintedRows(out);
     const owner = rowOf(out, "orchard · Current lead");
     const previous = rowOf(out, "Previous lead");
+    const rootLane = rowOf(out, "Root lane");
+    const featureOwner = rowOf(out, "orchard/feature · Feature lead");
+    expect([...rows.values()].filter((row) => row.includes("orchard · "))).toEqual([rows.get(owner)]);
     expect(previous).toBeGreaterThan(owner);
     expect(rows.get(previous)).toContain("ancienne conversation");
+    expect(rootLane).toBeGreaterThan(owner);
+    expect(featureOwner).toBeGreaterThan(rootLane);
+    expect(rowOf(out, "Feature lane")).toBe(featureOwner + 1);
     expect(rows.get(owner)?.includes("conflit de conduite")).toBe(conflict);
     if (conflict) {
       const competing = rowOf(out, "Competing lead");
