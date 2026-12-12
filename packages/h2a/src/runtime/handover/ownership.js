@@ -1046,6 +1046,15 @@ export class OperationLedger {
     });
   }
 
+  drainBlockers() {
+    return [...this.activeById.values()].filter(op => op.state !== 'completed').map(op => ({
+      operationId: op.operationId, attachmentId: op.attachmentId, kind: op.kind, state: op.state,
+      ...(op.kind === 'brief' || op.kind === 'child' ? { tool: 'h2a_run' } : {}),
+      wait: op.state === 'unknown' ? 'settlement' : op.kind === 'child' ? 'child' : 'unclassified',
+      effectUnknown: op.state === 'unknown'
+    }));
+  }
+
   _drainLocked(scope = undefined) {
     this.registry.syncIfExternalChange();
     const value = { revision: this.registry.revision(), calls: 0, children: 0, briefs: 0, callbacks: 0, effects: 0 };
@@ -1094,6 +1103,9 @@ export class OperationLedger {
         this.activeById.delete(op.operationId);
         continue;
       }
+      // A legacy lock refusal already returned and wrote its owner effect.
+      if (op.kind === 'call' && op.state === 'unknown' &&
+          op.result?.error === 'MutationLockUnavailableError: mutation_lock_unavailable') continue;
       value[keys[op.kind]]++;
       if (op.state === 'unknown' && op.kind !== 'wake') value.effects++;
     }

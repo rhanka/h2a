@@ -10,6 +10,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { runMcpStdio } from "../dist/index.js";
 import { createCentralProtocolServer } from "../dist/runtime/mcp-central.js";
+import { CentralCallDrain } from "../dist/runtime/central-call-drain.js";
+import { AttachmentParticipant } from "../dist/runtime/handover/participants.js";
+
 import { createMcpServer } from "../dist/runtime/mcp/server.js";
 import { createH2aRunLauncher, ensureH2aRunEnvPath, executeH2aRunWithAsyncSpawn, executeH2aRunWithSpawn } from "../dist/runtime/mcp/agent-launch.js";
 
@@ -390,4 +393,61 @@ test("ensureH2aRunEnvPath appends the installed prefix bin dir when PATH lacks h
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("handover reports a blocked tool and cancels only the wait over its own budget", async t => {
+  let now = 0;
+  const calls = new CentralCallDrain(() => now);
+  const stuckEntered = Promise.withResolvers();
+  const firstEntered = Promise.withResolvers();
+  const progressingEntered = Promise.withResolvers();
+  const firstStep = Promise.withResolvers();
+  const secondStep = Promise.withResolvers();
+  const never = new Promise(() => {});
+  const recorded = [];
+  const participant = Object.create(AttachmentParticipant.prototype);
+  Object.assign(participant, {
+    manager: {},
+    token: { attachmentId: "attachment" },
+    beginAsync: async () => ({ kind: "call", attachmentId: "attachment" }),
+    finishAsync: async (_op, result, unknown) => recorded.push({ result, unknown })
+  });
+  const protocol = createCentralProtocolServer({
+    sessions: { list: () => [] },
+    frameBudget: { maxBytes: 4096 },
+    async callTool(name, _args, context) {
+      if (name === "stuck") {
+        return context.waitFor("io", 100, signal => { stuckEntered.resolve(signal); return never; });
+      }
+      await context.waitFor("io", 100, () => { firstEntered.resolve(); return firstStep.promise; });
+      return context.waitFor("io", 100, () => { progressingEntered.resolve(); return secondStep.promise; });
+    }
+  }, participant, undefined, calls);
+  const client = new Client({ name: "drain-test", version: "1" });
+  t.after(async () => { await client.close(); await protocol.close(); });
+  const [central, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([protocol.connect(central), client.connect(peer)]);
+
+  const stuck = client.callTool({ name: "stuck" });
+  const progressing = client.callTool({ name: "progressing" });
+  const signal = await stuckEntered.promise;
+  await firstEntered.promise;
+  now = 90;
+  firstStep.resolve();
+  await progressingEntered.promise;
+  assert.deepEqual(calls.blockers().map(({ tool, attachmentId, wait, startedAt }) =>
+    [tool, attachmentId, wait, Number.isFinite(startedAt)]),
+  [["stuck", "attachment", "io", true], ["progressing", "attachment", "io", true]]);
+
+  now = 101;
+  assert.equal(calls.cancelExpired(), 1);
+  const result = await stuck;
+  assert.equal(result.isError, true);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(recorded, [{ result: { state: "unknown", reason: "handover_call_cancelled" }, unknown: false }]);
+  assert.deepEqual(JSON.parse(result.content[0].text), { error: "handover_call_cancelled", retrySafe: true });
+  assert.deepEqual(calls.blockers().map(call => call.tool), ["progressing"]);
+  secondStep.resolve({ ok: true });
+  assert.equal((await progressing).isError, false);
+  assert.deepEqual(calls.blockers(), []);
 });
