@@ -125,7 +125,8 @@ export class LaunchJournal {
     // The launch already spawned: whatever fails later, the caller must see
     // the lane and never an `unknown` that invites a second writer.
     const fail = error => spawned && !launcherOnly
-      ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
+      ? warned({ state: 'started', launchId: reserved.memo.launchId, launchName: request.name,
+        workspace: request.workspace, retrySafe: false }, spawned, error)
       : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
     try { result = execute({ ...request, launchAuthority: { token: reserved.secret, launchId: reserved.memo.launchId, onSpawn } }); }
@@ -224,7 +225,8 @@ export class LaunchJournal {
     };
     // Same rule as the sync variant: a proven spawn outranks any later failure.
     const fail = error => spawned && !launcherOnly
-      ? warned({ state: 'started', launchId: reserved.memo.launchId, retrySafe: false }, spawned, error)
+      ? warned({ state: 'started', launchId: reserved.memo.launchId, launchName: request.name,
+        workspace: request.workspace, retrySafe: false }, spawned, error)
       : { state: 'unknown', launchId: reserved.memo.launchId, retrySafe: false, error: String(error) };
     let result;
     try { result = await execute({ ...request, launchAuthority: { token: reserved.secret, launchId: reserved.memo.launchId, onSpawn } }); }
