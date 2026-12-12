@@ -215,6 +215,8 @@ export interface McpCallContext {
   readonly uiCapability?: UiExtensionCapability;
   /** Per-request abort signal (HTTP); the server shutdown signal (stdio). */
   readonly signal?: AbortSignal;
+  /** Only use for a retry-safe wait. Each completed step gets a fresh budget. */
+  readonly waitFor?: import("../central-call-drain.js").WaitFor;
 }
 
 export interface McpServer {
@@ -882,7 +884,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     // promise would answer `status` with the transport's own error instead of
     // the state of the workstation.
     if (name === "h2a_remote_kill") return revealRemoteVerb(handleRemoteKillAsync(store.paths.root));
-    if (name === "h2a_remote_status") return revealRemoteVerb(handleRemoteStatusAsync(store.paths.root));
+    if (name === "h2a_remote_status") return handleRemoteStatusAsync(store.paths.root, context?.waitFor);
     if (name === "h2a_remote_off") {
       return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
     }
