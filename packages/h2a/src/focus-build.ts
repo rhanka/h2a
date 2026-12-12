@@ -106,11 +106,7 @@ export interface FocusBuildOptions {
   readonly themeCss?: string;
   /** Optional theme identifier set as `data-theme="<id>"` on the document root. */
   readonly themeId?: string;
-  /**
-   * Directory that relative markdown image files resolve against — the dossier file's own
-   * directory. Local images are inlined as `data:` URIs at build time (alt text required,
-   * magic bytes checked, size-capped); external images are never fetched.
-   */
+  /** Dossier file directory for relative markdown images (inlined at build time, never fetched). */
   readonly imageBaseDir?: string;
 }
 

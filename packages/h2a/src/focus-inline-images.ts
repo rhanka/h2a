@@ -1,116 +1,114 @@
 /**
- * Build-time inlining of local images referenced from dossier body markdown: authors write
- * `![alt text](capture.png)` next to the dossier file; each file is read once, verified by
- * magic bytes (never extension), size-capped and replaced with a `data:` URI so portable
- * HTML stays offline. External URLs are never fetched, absolute paths and escapes are
- * refused, SVG must carry no script/handler/external reference, alt text is required.
+ * Build-time inlining of local raster images from dossier `markdown` fields: each distinct
+ * file is read once through a confined descriptor, checked by magic bytes and header caps
+ * (never extension, never fetched, SVG refused entirely) and replaced with a `data:` URI.
  */
-import { readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import { INLINE_IMAGE_MAX_BYTES, inlineRasterImageProblem, sniffInlineImageMime } from '@sentropic/focus';
 
-/** Maximum size of one inlined local image (2 MiB of original bytes). */
-export const FOCUS_LOCAL_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
-
+export const FOCUS_LOCAL_IMAGE_MAX_BYTES = INLINE_IMAGE_MAX_BYTES;
+const FOCUS_LOCAL_IMAGE_TOTAL_MAX_BYTES = 8 * 1024 * 1024;
+const INLINE_IMAGE_MAX_BASE64 = 4 * Math.ceil(INLINE_IMAGE_MAX_BYTES / 3);
 const IMAGE_REF = /!\[([^\]\n]*)\]\(([^\s)]+)\)/g;
-const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,([A-Za-z0-9+/=]+)$/;
-const SVG_MIME = 'image/svg+xml';
+const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+)$/;
 const fail = (message: string): never => { throw new Error(`Focus dossier image: ${message}`); };
-const asciiAt = (bytes: Uint8Array, text: string, offset = 0): boolean =>
-  bytes.length >= offset + text.length && text.split('').every((c, i) => bytes[offset + i] === c.charCodeAt(0));
-const mustRead = <T>(read: () => T, src: string): T => {
-  try { return read(); } catch { return fail(`local image "${src}" cannot be read next to the dossier`); }
+const confined = (path: string, base: string): boolean => path === base || path.startsWith(base + sep);
+
+interface ImageBudget { total: number; cache: Map<string, Uint8Array> }
+
+const charge = (budget: ImageBudget, key: string, bytes: Uint8Array, source: string): void => {
+  if (budget.cache.has(key)) return;
+  if (budget.total + bytes.length > FOCUS_LOCAL_IMAGE_TOTAL_MAX_BYTES)
+    fail(`cumulative inline images for "${source}" exceed the ${FOCUS_LOCAL_IMAGE_TOTAL_MAX_BYTES}-byte cumulative inline image limit`);
+  budget.total += bytes.length;
+  budget.cache.set(key, bytes);
 };
 
-/** Raster type from magic bytes only; the file extension is never trusted. */
-function sniffRaster(bytes: Uint8Array): string | undefined {
-  if (bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v)) return 'image/png';
-  if (bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
-  if (asciiAt(bytes, 'GIF87a') || asciiAt(bytes, 'GIF89a')) return 'image/gif';
-  if (asciiAt(bytes, 'RIFF') && asciiAt(bytes, 'WEBP', 8)) return 'image/webp';
-  return undefined;
-}
-
-/** Require an `<svg>` root and refuse script, handlers and external references. */
-function svgCheck(bytes: Uint8Array, source: string): void {
-  let text: string;
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { return fail(`"${source}" is not a PNG, JPEG, GIF or WebP image by magic bytes and not valid UTF-8 SVG text`); }
-  const rest = text.replace(/^\uFEFF/, '').trimStart()
-    .replace(/^<\?xml[\s\S]*?\?>/, '').trimStart()
-    .replace(/^<!--[\s\S]*?-->/, '').trimStart()
-    .replace(/^<!doctype[^>]*>/i, '').trimStart()
-    .replace(/^<!--[\s\S]*?-->/, '').trimStart();
-  if (!/^<svg[\s>]/i.test(rest)) fail(`"${source}" is not a PNG, JPEG, GIF or WebP image by magic bytes and not an SVG document rooted at <svg>`);
-  const lower = text.toLowerCase();
-  if (/<\s*(script|iframe|object|embed|foreignobject|form|base|link|meta)\b/.test(lower)
-    || /\son[a-z0-9_-]*\s*=/.test(lower) || lower.includes('javascript:') || lower.includes('<!entity') || lower.includes('@import')) {
-    fail(`SVG "${source}" carries script, handlers or external references and is refused`);
-  }
-  const refs = [...text.matchAll(/\b(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi),
-    ...text.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/gi)]
-    .map(m => (m[1] ?? m[2] ?? m[3] ?? '').trim());
-  for (const ref of refs) {
-    const value = ref.toLowerCase();
-    if (value && !value.startsWith('#') && !value.startsWith('data:image/')) {
-      fail(`SVG "${source}" references an external resource ("${ref.slice(0, 80)}") and is refused`);
-    }
-  }
-}
-
-/** Verify bytes against an expected mime (or sniff any supported type); return the real mime. */
-function checkBytes(bytes: Uint8Array, expected: string, source: string): string {
-  if (bytes.length > FOCUS_LOCAL_IMAGE_MAX_BYTES) fail(`"${source}" exceeds the ${FOCUS_LOCAL_IMAGE_MAX_BYTES}-byte inline image limit`);
-  const sniffed = sniffRaster(bytes);
-  if (sniffed) {
-    if (expected !== 'any' && sniffed !== expected) return fail(`"${source}" declares ${expected} but its bytes are ${sniffed}`);
-    return sniffed;
-  }
-  if (expected !== 'any' && expected !== SVG_MIME) return fail(`"${source}" is not a PNG, JPEG, GIF or WebP image by magic bytes`);
-  svgCheck(bytes, source);
-  return SVG_MIME;
-}
-
-function readLocalImage(src: string, realBase: string): Uint8Array {
+/** Lexical confinement before any access, then one O_NOFOLLOW descriptor verified and read to a hard bound. */
+function readLocalImage(src: string, realBase: string, budget: ImageBudget): Uint8Array {
   let rel = src;
   try { rel = decodeURIComponent(src); } catch { /* Keep the raw reference. */ }
   const target = resolve(realBase, rel);
-  const stat: Stats = mustRead(() => statSync(target), src);
-  if (!stat.isFile()) fail(`local image "${src}" is not a regular file`);
-  if (stat.size > FOCUS_LOCAL_IMAGE_MAX_BYTES) fail(`"${src}" exceeds the ${FOCUS_LOCAL_IMAGE_MAX_BYTES}-byte inline image limit`);
-  const realFile = mustRead(() => realpathSync(target), src);
-  if (realFile !== realBase && !realFile.startsWith(realBase + sep)) fail(`local image "${src}" escapes the dossier directory`);
-  return readFileSync(realFile);
+  if (rel.includes('\0') || !confined(target, realBase)) fail(`local image "${src}" escapes the dossier directory`);
+  const cached = budget.cache.get(target);
+  if (cached) return cached;
+  let fd: number;
+  try { fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch (error) {
+    if ((error as { code?: string }).code === 'ELOOP') fail(`local image "${src}" escapes the dossier directory`);
+    return fail(`local image "${src}" cannot be read next to the dossier`);
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) fail(`local image "${src}" is not a regular file`);
+    let realFile = '';
+    try { realFile = realpathSync(`/proc/self/fd/${fd}`); }
+    catch {
+      try {
+        const candidate = realpathSync(target);
+        if (statSync(candidate).dev === stat.dev && statSync(candidate).ino === stat.ino) realFile = candidate;
+      } catch { /* Unverifiable confinement fails closed below. */ }
+    }
+    if (!confined(realFile, realBase)) fail(`local image "${src}" escapes the dossier directory`);
+    const chunks: Buffer[] = [], chunk = Buffer.alloc(64 * 1024);
+    let total = 0;
+    while (total <= INLINE_IMAGE_MAX_BYTES) {
+      const read = readSync(fd, chunk, 0, chunk.length, total);
+      if (read === 0) break;
+      chunks.push(Buffer.from(chunk.subarray(0, read)));
+      total += read;
+    }
+    const bytes = Buffer.concat(chunks, total);
+    const problem = inlineRasterImageProblem(bytes, 'any', src);
+    if (problem) fail(problem);
+    charge(budget, target, bytes, src);
+    return bytes;
+  } finally { closeSync(fd); }
 }
 
-function rewriteImages(text: string, realBase: string | undefined): string {
+function rewriteImages(text: string, realBase: string | undefined, budget: ImageBudget): string {
   return text.replace(IMAGE_REF, (whole, alt: string, src: string) => {
     if (!alt.trim()) fail(`alt text is required for image "${src.slice(0, 80)}"`);
+    if (/^data:image\/svg/i.test(src)) fail(`SVG images are refused ("${src.slice(0, 80)}"): only PNG, JPEG, GIF or WebP raster images are accepted`);
     const data = DATA_IMAGE.exec(src);
     if (data) {
-      const bytes = Buffer.from(data[2], 'base64');
-      if (bytes.toString('base64') !== data[2]) fail(`inline image "${src.slice(0, 80)}…" is not canonical base64`);
-      checkBytes(bytes, `image/${data[1]}`, 'inline data image');
+      const b64 = data[2]!;
+      if (b64.length > INLINE_IMAGE_MAX_BASE64) fail(`"inline data image" exceeds the ${INLINE_IMAGE_MAX_BYTES}-byte inline image limit`);
+      let bytes = budget.cache.get(b64);
+      if (!bytes) {
+        bytes = Buffer.from(b64, 'base64');
+        if ((bytes as Buffer).toString('base64') !== b64) fail(`inline image "${src.slice(0, 80)}…" is not canonical base64`);
+        const problem = inlineRasterImageProblem(bytes, `image/${data[1]!}`, 'inline data image');
+        if (problem) fail(problem);
+        charge(budget, b64, bytes, 'inline data image');
+      }
       return whole;
     }
-    if (src.startsWith('data:')) fail(`only base64 data:image/png|jpeg|gif|webp|svg+xml images are accepted ("${src.slice(0, 80)}")`);
+    if (src.startsWith('data:')) fail(`only base64 data:image/png|jpeg|gif|webp raster images are accepted ("${src.slice(0, 80)}"), SVG images are refused`);
     if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('//')) fail(`external image "${src.slice(0, 80)}" is refused: images are never fetched`);
     if (src.startsWith('/') || src.startsWith('\\') || /^[a-z]:[\\/]/i.test(src)) fail(`image "${src.slice(0, 80)}" must be a path relative to the dossier file`);
-    if (realBase === undefined) return fail(`local image "${src.slice(0, 80)}" needs the dossier directory to resolve its file at build time`);
-    const bytes = readLocalImage(src, realBase);
-    return `![${alt}](data:${checkBytes(bytes, 'any', src)};base64,${Buffer.from(bytes).toString('base64')})`;
+    if (realBase === undefined) fail(`local image "${src.slice(0, 80)}" needs the dossier directory to resolve its file at build time`);
+    const bytes = readLocalImage(src, realBase!, budget);
+    return `![${alt}](data:${sniffInlineImageMime(bytes)!};base64,${Buffer.from(bytes).toString('base64')})`;
   });
 }
 
 /**
- * Return a copy of the dossier document with every markdown image inlined as a `data:` URI.
- * Throws on the first unsafe or unreadable reference; the input is never mutated.
+ * Return a copy of the dossier document with every markdown-field image inlined as a
+ * `data:` URI. Only `markdown` string fields are transformed; throws on the first unsafe
+ * or unreadable reference; the input is never mutated.
  */
 export function inlineLocalImages(document: unknown, baseDir?: string): unknown {
   const realBase = baseDir !== undefined ? realpathSync(baseDir) : undefined;
+  const budget: ImageBudget = { total: 0, cache: new Map() };
   const walk = (value: unknown): unknown => {
-    if (typeof value === 'string') return value.includes('![') ? rewriteImages(value, realBase) : value;
     if (Array.isArray(value)) return value.map(walk);
-    if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v)]));
+    if (value !== null && typeof value === 'object')
+      return Object.fromEntries(Object.entries(value).map(([key, entry]) =>
+        [key, key === 'markdown' && typeof entry === 'string' && entry.includes('![')
+          ? rewriteImages(entry, realBase, budget)
+          : walk(entry)]));
     return value;
   };
   return walk(document);
