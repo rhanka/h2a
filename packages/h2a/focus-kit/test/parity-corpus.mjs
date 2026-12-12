@@ -11,10 +11,10 @@ const fnv1a64 = (content) => {
 
 /** A fictitious four-zone architecture: no real component of any product appears here. */
 const zones = [
-  { id: 'semis', name: 'Semis', icon: 'api', body: 'Prépare' },
-  { id: 'arrosage', name: 'Arrosage', icon: 'db', body: 'Alimente' },
-  { id: 'recolte', name: 'Récolte', icon: 'web', body: 'Collecte' },
-  { id: 'journal', name: 'Journal', icon: 'identity', body: 'Trace' },
+  { id: 'semis', name: 'Semis', subtitle: 'Préparation des lots', icon: 'api', body: 'Prépare' },
+  { id: 'arrosage', name: 'Arrosage', subtitle: 'Distribution en continu', icon: 'db', body: 'Alimente' },
+  { id: 'recolte', name: 'Récolte', subtitle: 'Collecte des mesures', icon: 'web', body: 'Collecte' },
+  { id: 'journal', name: 'Journal', subtitle: 'Traçabilité des cycles', icon: 'identity', body: 'Trace' },
 ];
 
 const extension = (namespace, source) => ({
@@ -41,8 +41,10 @@ export const parityArchitectureScene = () => {
     relations[`relation:${zone.id}`] = { id: `relation:${zone.id}`, profile: 'archimate@2', type: 'groupingContainment',
       endpoints: [{ role: 'parent', target: group }, { role: 'child', target: component }], attributes: {} };
   }
-  const presentation = JSON.stringify({ anatomy: 'v2', entities: Object.fromEntries(zones.map(zone =>
-    [`entity:${zone.id}-service`, { anatomy: 'v2', icon: zone.icon, text: { kicker: 'Zone', body: zone.body } }])) });
+  const presentation = JSON.stringify({ anatomy: 'v2', entities: Object.fromEntries(zones.flatMap(zone => [
+    [`entity:${zone.id}`, { text: { kicker: 'Zone', title: zone.name, subtitle: zone.subtitle } }],
+    [`entity:${zone.id}-service`, { anatomy: 'v2', icon: zone.icon, text: { kicker: 'Composant', body: zone.body } }],
+  ])) });
   const hints = JSON.stringify({ vocabulary: 'ds-layout-hints@2', mode: 'stage-columns', grids: { root: {
     stage_columns: zones.map(zone => zone.id),
     transverse_bands: [{ id: 'cycle', items: zones.map(zone => `entity:${zone.id}`) }],

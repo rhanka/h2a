@@ -144,6 +144,15 @@ export const accessibleDossierFixture: DecisionDossierDocument = {
         "In short: You asked where to put the shed. The terrace view matters to you, and the mower must stay easy to reach. Permit file PLU already covers all three spots below.",
     },
     {
+      // A decision dossier carries one figure (P13). The host resolves the scripted layout below.
+      kind: "diagram",
+      id: "diag-spots",
+      targetRef: "diag-spots",
+      sourceRef: "engram:diag-garden-spots",
+      renderComponent: "GanttChart",
+      alt: "Garden plan showing the side wall, the back corner and the terrace spot.",
+    },
+    {
       kind: "question",
       id: "q-spot",
       targetRef: "q-spot",

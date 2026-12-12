@@ -514,7 +514,10 @@ export function deliverInitialPrompt(
   const guard = guardPaneBeforeAutomatedInput(rawBefore, options.profile, "cli-input");
   if (!guard.ok) {
     if (guard.outcome === "blocked" && guard.modal) {
-      const redact = guard.modal.code === AGY_AUTH_REQUIRED.code || guard.modal.code === "cli-auth-required";
+      const redact =
+        guard.modal.code === AGY_AUTH_REQUIRED.code ||
+        guard.modal.code === "cli-auth-required" ||
+        guard.modal.code === "cli-account-mismatch";
       return {
         state: "host-modal",
         ...guard.modal,

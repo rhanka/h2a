@@ -26,6 +26,7 @@ export const SHIM_HANDSHAKE_TIMEOUT_MS = 1_500;
 // after a handover or restart) can need several seconds; re-sending with the
 // first 1.5 s budget abandoned each server-side activation and fed the load.
 export const SHIM_HANDSHAKE_RETRY_TIMEOUT_MS = 10_000;
+export const MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS = 3;
 const isHandshakeFailoverError = error => {
   if (!error) return false;
   if (error.name === 'AbortError' || error.name === 'TimeoutError') return true;
@@ -51,7 +52,18 @@ function messages(text, type) {
 // without changing correlation, provenance or business ownership.
 export async function bridgeCentralMcpStdio(options) {
   const markerPath = centralMcpMarkerPath(options), attachmentId = options.attachment?.id ?? randomUUID();
-  const mappings = new RequestMappings(), view = new CatalogueView(describeCatalogue(options.registryTools ?? embeddedTools));
+  const mappings = new RequestMappings();
+  // The ADMITTED catalogue is what a generation proves; it replaces the local
+  // one only once admitted. Serving the admitted list before that would expose
+  // memory tools that could still be refused (or never be reached). Local tools
+  // stay listed throughout: a downstream host that cannot list anything pins
+  // the session to a dead server.
+  const admitted = options.registryTools ? new CatalogueView(describeCatalogue(options.registryTools)) : undefined;
+  const localNames = new Set(embeddedTools.map(tool => tool.name));
+  const localTools = (options.registryTools ?? []).filter(tool => localNames.has(tool.name));
+  // Until admission, registry tools are NOT visible: a request that cannot be
+  // admitted must never be advertised. Local tools stay listed throughout.
+  const view = new CatalogueView(describeCatalogue(options.registryTools ? localTools : embeddedTools));
   const warnedVersionPairs = new Set(options.warnedVersionPair ? [options.warnedVersionPair] : []);
   const effectivePluginVersion = () => {
     const raw = options.pluginVersion ?? process.env.H2A_PLUGIN_VERSION;
@@ -83,7 +95,18 @@ export async function bridgeCentralMcpStdio(options) {
       }
     }
   };
-  let registryAdmitted = !options.registryTools;
+  // A downstream host connects ONCE per session and caches a failed MCP
+  // handshake for ~15 minutes ("Skipping connection (recent failure cached)"),
+  // so failing initialize during a central outage pinned the whole session to a
+  // dead server even after the central returned. The handshake is LOCAL, and it
+  // keeps its answer until a generation PROVES or REFUSES the catalogue:
+  //   pending  — no generation proven yet (outage): the local catalogue serves;
+  //   admitted — a generation proved the catalogue: registry tools serve, and
+  //              the host is told once (tools/list_changed);
+  //   refused  — a reachable central refused admittance (missing binding, lock
+  //              mismatch): the handshake fails and memory is never listed.
+  let admission = options.registryTools ? 'pending' : 'admitted';
+
   const buildInfo = shimBuildInfo();
   const acceptances = new EvidenceAcceptances(), owners = new Set();
   const retireOwners = () => {
@@ -92,10 +115,12 @@ export async function bridgeCentralMcpStdio(options) {
     }
   };
   const controller = new AbortController(), work = new Set();
-  let current, pendingOwner, connecting, initialized, stopped = false, writer = Promise.resolve(), queued = 0;
+  let current, pendingOwner, connecting, initialized, answered = false, stopped = false, writer = Promise.resolve(), queued = 0;
   let viewOrigin = { generation: null, buildId: buildInfo.buildId, profileId: `linux-${process.arch}-node${process.versions.node.split('.')[0]}` };
-  let transportState = 'CONNECTING', buffer = '', discarding = false, eventOwner;
+  const lazy = Boolean(options.attachment?.lazy) && !options.registryTools;
+  let transportState = lazy ? 'LAZY' : 'CONNECTING', buffer = '', discarding = false, eventOwner;
   let leasing = false, nextRecovery = 0, failures = 0, recoveryStarted, healthySince, unavailableReason = 'central_unavailable';
+  let relaunch = { generation: null, attempts: 0, dead: false };
   // Set when the previous generation ended (or died) and the successor is the
   // same unmanaged installation prefix: its catalogue is adopted as served.
   let adoptSuccessorCatalogue = false;
@@ -144,7 +169,12 @@ export async function bridgeCentralMcpStdio(options) {
   const post = async (owner, message, signal, binding) => {
     const response = await request(owner, owner.marker.endpoint, { method: 'POST', headers: headers(owner),
       body: JSON.stringify(message), signal, requestUid: binding?.requestUid, requestNonce: binding?.requestNonce });
-    if (!response.ok) { const e = new Error(`central MCP HTTP ${response.status}`); e.refusal = await response.json(); throw e; }
+    if (!response.ok) {
+      const e = new Error(`central MCP HTTP ${response.status}`);
+      e.refusal = await response.json();
+      if (response.reachedCentral) e.reachedCentral = true;
+      throw e;
+    }
     return { response, frames: response.status === 202 || response.status === 204 ? [] : messages(await response.text(), response.headers.get('content-type')) };
   };
   const probeExpectedInstance = async owner => {
@@ -192,6 +222,13 @@ export async function bridgeCentralMcpStdio(options) {
     catalogueRefresh = { owner, promise };
     return promise;
   };
+  const admitCatalogue = () => {
+    if (admitted && admission === 'pending' && view.upstream?.contractDigest === admitted.served.contractDigest) {
+      admission = 'admitted';
+      view.adopt(admitted.served);
+      write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    }
+  };
   const refreshCatalogue = async owner => {
     // Until this generation/revision is complete, no individual upstream tool
     // contract is demonstrated. Keep the served list, close tool dispatch.
@@ -204,6 +241,7 @@ export async function bridgeCentralMcpStdio(options) {
     adoptSuccessorCatalogue = false;
     if (adopted || view.install(next)) viewOrigin = { ...viewOrigin, generation: owner.marker.generation, buildId: owner.marker.buildId };
     if (view.served.descriptorDigest !== before) write({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+    admitCatalogue();
   };
   const finishAcceptance = async owner => {
     const { offer, receipt } = owner.pendingAcceptance;
@@ -280,6 +318,21 @@ export async function bridgeCentralMcpStdio(options) {
       .catch(() => { if (!signal.aborted && current === owner) recover(); })
       .finally(() => { if (eventOwner === owner) eventOwner = undefined; }));
   };
+  const checkDeadOwnerRelaunch = (marker, identity) => {
+    relaunch.dead = true;
+    if (readState(join(marker.stateDirectory, 'operator-stop.json'), 'pause')?.value.paused) throw new Error('deferred_paused');
+    const reservation = readState(join(marker.stateDirectory, 'startup-reservation.json'), 'startupReservation')?.value;
+    if (reservation && ['RESERVED', 'STARTING'].includes(reservation.state) &&
+        ownerLiveness({ processIdentity: reservation.candidateIdentity ?? reservation.starterIdentity }, identity) === 'alive') {
+      throw new Error('startup_reserved');
+    }
+    if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
+  };
+  const ensureReplacement = async () => {
+    if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
+    relaunch.attempts++;
+    await options.ensure();
+  };
   const connect = () => {
     if (!connecting) healthySince = undefined;
     connecting ??= (async () => {
@@ -289,6 +342,27 @@ export async function bridgeCentralMcpStdio(options) {
       if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
       checkCentralPluginAlignment(marker);
       if (options.endpoint && !current && marker.endpoint !== parseCentralMcpEndpoint(options.endpoint)) throw new Error('central MCP marker does not match requested endpoint');
+      if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0, dead: false };
+      // A crashed owner (an OOM kill) leaves its marker behind: its process is
+      // gone and nothing answers at the endpoint, so neither a resume nor a
+      // retained initialize can ever succeed. The first bridge that proves
+      // both asks ensure() for a successor. An operator pause and any active
+      // startup reservation refuse ensure() before pinging; failed relaunches
+      // are capped per dead generation before falling back to a passive 30 s
+      // watch of marker.json.
+      if ([current, pendingOwner].some(owner => owner?.generation === marker.generation) && typeof options.ensure === 'function') {
+        const identity = currentIdentity();
+        if (ownerLiveness(marker, identity) === 'dead') {
+          checkDeadOwnerRelaunch(marker, identity);
+          if ((await centralMcpPing(marker.endpoint, 500).catch(() => ({ kind: 'ambiguous' }))).kind !== 'generation') {
+            await ensureReplacement();
+            marker = readCentralClientMarker(markerPath);
+            if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
+            checkCentralPluginAlignment(marker);
+            if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0, dead: false };
+          }
+        }
+      }
       if (current?.pendingAcceptance) await finishAcceptance(current);
       if (!current && pendingOwner && pendingOwner.generation !== marker.generation && ownerLiveness(pendingOwner.marker, currentIdentity()) !== 'dead' &&
           !generationEnded(pendingOwner.marker, readAuthenticationKey(markerPath, pendingOwner.marker))) throw new Error('live_transfer_acceptance_required');
@@ -418,7 +492,12 @@ export async function bridgeCentralMcpStdio(options) {
                 }
               } catch { /* ignore unreadable control */ }
               if (liveTransferPublishedOrRetired) throw handshakeError;
-              await options.ensure();
+              // Initialize can lose its reply while the owner is dying. Charge
+              // this replacement request to the same generation even if death
+              // only becomes provable on the next recovery tick.
+              const identity = currentIdentity();
+              if (ownerLiveness(owner.marker, identity) === 'dead') checkDeadOwnerRelaunch(owner.marker, identity);
+              await ensureReplacement();
               marker = readCentralClientMarker(markerPath);
               if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
               checkCentralPluginAlignment(marker);
@@ -471,10 +550,18 @@ export async function bridgeCentralMcpStdio(options) {
         if (registered.ok) current.registration = await registered.json();
       }
       notifications(current); return current;
-    })().then(owner => { healthySince ??= Date.now(); unavailableReason = 'central_unavailable'; return owner; }).catch(e => {
-      if (e.message === 'legacy_requires_cold_upgrade') unavailableReason = e.message;
+    })().then(owner => {
+      // A generation that proved its catalogue admits the registry tools: swap
+      // the served list and tell the host, once per admission.
+      admitCatalogue();
+      healthySince ??= Date.now(); unavailableReason = 'central_unavailable';
+      relaunch = { generation: null, attempts: 0, dead: false }; return owner;
+    }).catch(e => {
+      if (e.message === 'legacy_requires_cold_upgrade' || e.message === 'deferred_paused') unavailableReason = e.message;
+      else if (unavailableReason === 'deferred_paused') unavailableReason = 'central_unavailable';
       transportState = 'DEGRADED_TRANSPORT'; healthySince = undefined; recoveryStarted ??= Date.now(); failures++;
-      const degraded = Date.now() - recoveryStarted >= 60000;
+      const exhausted = relaunch.dead && relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS;
+      const degraded = exhausted || Date.now() - recoveryStarted >= 60000;
       nextRecovery = Date.now() + (degraded ? 30000 * (0.8 + Math.random() * 0.4) : [1000, 2000, 4000, 8000, 15000][Math.min(failures - 1, 4)] * (0.5 + Math.random() / 2));
       throw unavailableReason === 'legacy_requires_cold_upgrade' ? new Error(unavailableReason, { cause: e }) : e;
     }).finally(() => { connecting = undefined; });
@@ -483,7 +570,7 @@ export async function bridgeCentralMcpStdio(options) {
   const available = async () => {
     if (connecting) return connecting;
     if (current && transportState === 'READY') return current;
-    if (Date.now() < nextRecovery) throw new Error(unavailableReason);
+    if (transportState !== 'LAZY' && Date.now() < nextRecovery) throw new Error(unavailableReason);
     return connect();
   };
   // A not_started refusal carrying a handover hint (unmanaged quiesce-and-swap)
@@ -499,10 +586,35 @@ export async function bridgeCentralMcpStdio(options) {
     if (entry.terminalState !== null || stopped) return;
     return dispatch(message, entry);
   };
+  // A1: answer Track reads locally (pure `.track` projections); dynamic load.
+  let trackReadModule, trackReadNames;
+  const localRead = (message, entry) => {
+    if (message.method !== 'tools/call' || !lazy || transportState !== 'LAZY') return false;
+    const name = message.params?.name, args = message.params?.arguments ?? {};
+    if (name === 'h2a_identity_status') {
+      const refused = { content: [{ type: 'text', text: JSON.stringify({ state: 'identity_disabled', lazy: true, root: options.attachment.root, workspaceRoot: options.workspaceRoot ?? process.cwd(), reason: 'a lazy bridge registers on its first identity-requiring call' }) }] };
+      if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: refused });
+      return true;
+    }
+    if (typeof name !== 'string' || !name.startsWith('track_') || (trackReadNames && !trackReadNames.has(name))) return false;
+    trackReadModule ??= import('@sentropic/track/mcp');
+    void trackReadModule.then(({ TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool }) => {
+      trackReadNames ??= new Set(TRACK_READ_TOOL_DESCRIPTORS.map(tool => tool.name));
+      if (!trackReadNames.has(name)) { track(dispatch(message, entry)); return; }
+      try {
+        const result = callTrackReadTool({ cwd: options.workspaceRoot ?? process.cwd() }, name, args);
+        if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: { content: [{ type: 'text', text: result.text }, ...(result.hint !== undefined ? [{ type: 'text', text: result.hint }] : [])] } });
+      } catch (failure) {
+        if (mappings.settle(entry)) write({ jsonrpc: '2.0', id: entry.downstreamId, result: { content: [{ type: 'text', text: failure instanceof Error ? failure.message : String(failure) }], isError: true } });
+      }
+    }, () => { trackReadNames ??= new Set(); track(dispatch(message, entry)); });
+    return true;
+  };
   const dispatch = async (message, entry) => {
+    if (localRead(message, entry)) return;
     try {
       const owner = await Promise.race([available(), new Promise((_, reject) => {
-        const timer = setTimeout(() => reject(new Error(Date.now() >= entry.originalDeadline ? 'deadline_exceeded' : 'central_unavailable')), Math.min(2000, Math.max(0, entry.originalDeadline - Date.now())));
+        const timer = setTimeout(() => reject(new Error(Date.now() >= entry.originalDeadline ? 'deadline_exceeded' : 'central_unavailable')), Math.min(transportState === 'LAZY' ? 10_000 : 2000, Math.max(0, entry.originalDeadline - Date.now())));
         timer.unref(); entry.waitTimer = timer;
         const cancelled = () => reject(new Error('cancelled'));
         entry.controller.signal.addEventListener('abort', cancelled, { once: true });
@@ -559,7 +671,9 @@ export async function bridgeCentralMcpStdio(options) {
         return redispatch(message, entry, 250);
       }
       if (entry.dispatchState === 'possible') { recover(); if (e.applicationDispatched === false) entry.dispatchState = 'not-sent'; }
-      if (mappings.settle(entry, 'error')) error(entry.downstreamId, entry.dispatchState === 'possible' ? 'outcome_unknown' : ['deadline_exceeded', 'legacy_requires_cold_upgrade'].includes(e.message) ? e.message : 'central_unavailable', e.message);
+      // A request that never reached the central answers retrySafe: replaying
+      // it cannot double-dispatch. Only 'possible' means it may have run.
+      if (mappings.settle(entry, 'error')) error(entry.downstreamId, entry.dispatchState === 'possible' ? 'outcome_unknown' : ['deadline_exceeded', 'legacy_requires_cold_upgrade'].includes(e.message) ? e.message : 'central_unavailable', e.message, entry.dispatchState !== 'possible');
     } finally { retireOwners(); }
   };
   const onMessage = message => {
@@ -577,19 +691,54 @@ export async function bridgeCentralMcpStdio(options) {
     if (message.method === 'initialize') {
       if (initialized) { error(message.id, 'already_initialized'); return; }
       const protocolVersion = PROTOCOLS.includes(message.params?.protocolVersion) ? message.params.protocolVersion : PROTOCOLS[0];
-      initialized = { protocolVersion };
+      const handshake = { protocolVersion };
+      initialized = handshake;
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
-      if (options.registryTools) {
-        // Memory is never advertised until the central admits this pinned
-        // selection and proves the selected catalogue on its generation.
-        track(connect().then(() => {
-          if (view.state !== 'CURRENT') throw new Error('catalogue_unavailable');
-          registryAdmitted = true; reply();
-        }).catch(e => { error(message.id, e?.code ?? 'central_unavailable', e.message); }));
-      } else { reply(); track(connect().catch(() => {})); }
+      if (!options.registryTools) {
+        answered = true;
+        reply();
+        if (!lazy) track(connect().catch(() => {}));
+        return;
+      }
+      // Answer the handshake locally on a central OUTAGE: a downstream host
+      // caches a failed handshake for ~15 minutes and pins itself to a dead
+      // server. A central that ANSWERED and refused admittance (no memory
+      // binding, a lock mismatch, a signed non-admission proof) still fails
+      // it, so a real misconfiguration is reported instead of hiding behind an
+      // unadmitted catalogue. Wait for this initial connect() attempt to settle
+      // (every network call inside connect() is timeout-bounded, and ensure()
+      // may legitimately need several seconds to evict a frozen central and
+      // launch its successor before answering).
+      const answerLocal = () => { if (initialized === handshake && !answered) { answered = true; reply(); } };
+      // A TYPED non-admission the central ANSWERED (an unconfigured central
+      // trips no memory binding, a reachable one refuses a bad lock digest) is
+      // a refusal, not an outage: `post` stamps `reachedCentral` on the error
+      // directly from the verified response. A transport death carries no
+      // verified response, so it stays a local acknowledgement.
+      const refused = e => nonAdmissionMatches(e.refusal, handshake, message) ||
+        (e?.reachedCentral === true && typeof e.refusal?.error === 'string');
+      track(connect().then(() => false, e => refused(e))
+        .then(isRefusal => {
+          if (!isRefusal) { answerLocal(); return; }
+          // The central refused admittance: the handshake fails and the
+          // admitted catalogue never becomes visible to this session.
+          admission = 'refused'; initialized = undefined;
+          error(message.id, 'central_unavailable', 'the central refused this attachment admission');
+        }));
       return;
     }
-    if (!initialized || !registryAdmitted) { if (message.id !== undefined) error(message.id, 'initialize_required'); return; }
+    // Registry tools are only served once a generation admits them; the local
+    // catalogue is served as soon as the handshake is answered.
+    if (!initialized || (admitted && admission !== 'admitted')) {
+      // Nothing was dispatched: a request refused here is always retry-safe.
+      // An unadmitted catalogue is the OUTAGE case the client must retry, so it
+      // answers the typed outage error (a distinct `admission_pending` would
+      // force every client to learn a second, private error name); only a
+      // missing handshake stays `initialize_required`.
+      if (message.id !== undefined) error(message.id,
+        initialized ? 'central_unavailable' : 'initialize_required', undefined, true);
+      return;
+    }
     if (message.method === 'notifications/initialized') return;
     if (message.method === 'tools/list') {
       if (message.id !== undefined) {
@@ -628,7 +777,7 @@ export async function bridgeCentralMcpStdio(options) {
   options.stdin.on('data', onData); options.stdin.once('end', stop); options.stdin.once('close', stop);
   options.signal?.addEventListener('abort', stop, { once: true }); if (options.signal?.aborted) stop();
   const supervision = setInterval(() => {
-    if (stopped || !initialized || leasing) return; leasing = true;
+    if (stopped || !initialized || leasing || transportState === 'LAZY') return; leasing = true;
     track((async () => {
       if (transportState !== 'READY') {
         if (Date.now() < nextRecovery) return;

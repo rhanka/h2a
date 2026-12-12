@@ -20,6 +20,8 @@
 import type { ReadabilityOptions } from "./readability.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
+export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
+export type { DiagramIntentPayload, DiagramIntentResult, DiagramPurpose } from "./diagram-intent.js";
 import type { DecisionDossierDocument, FocusDocument } from "../model.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
 export declare const DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
@@ -60,20 +62,34 @@ export declare class DecisionDossierValidationError extends Error {
 }
 /** Absence means historical v1; unknown explicit versions always refuse. */
 export declare const validateDecisionDossierStructure: (value: unknown) => ValidationResult<DecisionDossierDocument>;
+/** The contract invariant's single message, shared by every surface (builder, gate, portable). */
+export declare const MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
+/**
+ * Which side of the seal a document is read from. `authoring` is the default and the only mode that
+ * enforces `focus.figure-presence`: it guards the build (`buildFocusReleaseBundle`), `h2a focus
+ * check` and the write admission. `history` presents a document that is already recorded in an
+ * append-only journal, so it cannot be amended; there the rule is exempt (architect ruling
+ * diagram-optional-history, option 1). The exemption is NARROW: only a zero-figure dossier is
+ * exempt. Any structure or conformity gate on a figure actually present stays blocking.
+ */
+export type ValidationMode = "authoring" | "history";
+export interface ValidationModeOptions {
+    readonly mode?: ValidationMode;
+}
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
-export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument) => ValidationIssue[];
-/** Full validation: structure first, then semantics. */
-export declare const validateDecisionDossierDocument: (value: unknown) => ValidationResult<DecisionDossierDocument>;
+export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, options?: ValidationModeOptions) => ValidationIssue[];
+/** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */
+export declare const validateDecisionDossierDocument: (value: unknown, options?: ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export declare const assertDecisionDossierDocument: (value: unknown) => DecisionDossierDocument;
 /** Presentation requires the backward-compatible structure AND the readability gate. */
-export declare const validateDecisionDossierForPresentation: (value: unknown, options?: ReadabilityOptions) => ValidationResult<DecisionDossierDocument>;
+export declare const validateDecisionDossierForPresentation: (value: unknown, options?: ReadabilityOptions & ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
 /** Refuse before any presentation or host rendering hook runs. */
-export declare const assertDecisionDossierForPresentation: (value: unknown, options?: ReadabilityOptions) => DecisionDossierDocument;
+export declare const assertDecisionDossierForPresentation: (value: unknown, options?: ReadabilityOptions & ValidationModeOptions) => DecisionDossierDocument;
 /** A separate schema identity: the four published decision schemas remain frozen. */
 export declare const REPORT_SCHEMA_ID = "urn:sentropic:focus:ReportDocument:1.0.0";
 /** Explicit dispatch; legacy decision APIs deliberately remain decision-only (including N3). */
-export declare const validateFocusDocument: (value: unknown) => ValidationResult<FocusDocument>;
+export declare const validateFocusDocument: (value: unknown, options?: ValidationModeOptions) => ValidationResult<FocusDocument>;
 export declare const assertFocusDocument: (value: unknown) => FocusDocument;
-export declare const validateFocusForPresentation: (value: unknown, options?: ReadabilityOptions) => ValidationResult<FocusDocument>;
-export declare const assertFocusForPresentation: (value: unknown, options?: ReadabilityOptions) => FocusDocument;
+export declare const validateFocusForPresentation: (value: unknown, options?: ReadabilityOptions & ValidationModeOptions) => ValidationResult<FocusDocument>;
+export declare const assertFocusForPresentation: (value: unknown, options?: ReadabilityOptions & ValidationModeOptions) => FocusDocument;

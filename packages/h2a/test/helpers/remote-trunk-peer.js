@@ -17,12 +17,10 @@ import {
   CATALOGUE_SNAPSHOT_MAX_BYTES,
   CATALOGUE_SNAPSHOT_MAX_PARTS,
   TRUNK_PROTOCOL_VERSION,
-  TRUNK_RECORD_MAX_BYTES,
-  TRUNK_TERMINAL_TEXT_MAX_BYTES,
-  canonicalTrunkJson,
   isTrunkRecord,
   verifyTrunkAuthPayload
 } from "../../dist/runtime/remote-agent/types.js";
+import { createStaticTrunkContractProvider } from "../../dist/runtime/remote-agent/trunk-contract.js";
 import { isWireInstanceId, wireInstanceId } from "../../dist/runtime/remote-agent/wire-ids.js";
 import { FakeTrunkEndpoint, WET2_TEXT_HASH } from "./remote-trunk-fakes.js";
 
@@ -153,335 +151,24 @@ export function provisionalWireRow(row) {
   return out;
 }
 
+/**
+ * RULING H2A-RA §1: this fixture no longer carries its own copy of the wire
+ * codec. The static v1 provider is PRODUCTION code now
+ * (`dist/runtime/remote-agent/trunk-contract.js`), and the peer decodes the
+ * client frames with exactly the implementation the client encoded them with.
+ * A fixture that was also the only implementation could pass while production
+ * refused the same bytes, which is the drift the ruling closes.
+ *
+ * The WET-2 text hash stays here: it belongs to the sealed fake endpoint
+ * (`remote-trunk-fakes.js`), not to the wire format.
+ */
 export function createSimulatedTrunkContractProvider(options = {}) {
-  const maxCatalogueRecordBytes = options.maxCatalogueRecordBytes ?? 8192;
-  const maxSignallingRecordBytes = options.maxSignallingRecordBytes ?? 8192;
-  const maxTermOutRawBytes = options.maxTermOutRawBytes ?? TRUNK_TERMINAL_TEXT_MAX_BYTES;
-  const maxRecordBytes = options.maxRecordBytes ?? TRUNK_RECORD_MAX_BYTES;
   const wet2TextHash = options.wet2TextHash ?? PINNED_WET2_TEXT_HASH;
   if (wet2TextHash !== PINNED_WET2_TEXT_HASH) {
     throw new Error(`wet2TextHash-mismatch: expected ${PINNED_WET2_TEXT_HASH}, got ${wet2TextHash}`);
   }
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-
-  function measureJcsBytes(record) {
-    return Buffer.byteLength(canonicalTrunkJson(record), "utf8");
-  }
-
-  function validateRecordLimits(record, bodyByteLength) {
-    if (bodyByteLength < 1 || bodyByteLength > maxRecordBytes) {
-      return { ok: false, code: "record-size-out-of-bounds" };
-    }
-    if (record.t === "cat.snapshot") {
-      if (bodyByteLength > maxCatalogueRecordBytes) {
-        return { ok: false, code: "catalogue-record-too-large" };
-      }
-      return { ok: false, code: "legacy-monolithic-snapshot" };
-    }
-    if (
-      record.t === "cat.snapshot.part" ||
-      record.t === "cat.snapshot.end" ||
-      record.t === "cat.delta"
-    ) {
-      if (bodyByteLength > maxCatalogueRecordBytes) {
-        return { ok: false, code: "catalogue-record-too-large" };
-      }
-    } else if (record.t === "term.out") {
-      if (typeof record.dataB64 !== "string") {
-        return { ok: false, code: "invalid-term-out" };
-      }
-      const rawBytes = Buffer.from(record.dataB64, "base64").byteLength;
-      if (rawBytes > maxTermOutRawBytes) {
-        return { ok: false, code: "term-out-too-large" };
-      }
-    } else {
-      if (bodyByteLength > maxSignallingRecordBytes) {
-        return { ok: false, code: "signalling-record-too-large" };
-      }
-    }
-    return { ok: true };
-  }
-
-  function encodeFrame(record) {
-    const bodyStr = canonicalTrunkJson(record);
-    const body = Buffer.from(bodyStr, "utf8");
-    const limitCheck = validateRecordLimits(record, body.byteLength);
-    if (!limitCheck.ok) {
-      throw new Error(`encodeFrame rejected: ${limitCheck.code}`);
-    }
-    const frame = Buffer.allocUnsafe(4 + body.byteLength);
-    frame.writeUInt32BE(body.byteLength, 0);
-    body.copy(frame, 4);
-    return frame;
-  }
-
-  function decodeFrame(frame) {
-    if (!(frame instanceof Uint8Array)) {
-      return { ok: false, code: "text-frame-not-allowed" };
-    }
-    if (frame.byteLength < 4) {
-      return { ok: false, code: "truncated-frame" };
-    }
-    const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-    const declaredLen = view.getUint32(0, false);
-    if (declaredLen < 1 || declaredLen > maxRecordBytes) {
-      return { ok: false, code: "invalid-frame-length" };
-    }
-    if (declaredLen !== frame.byteLength - 4) {
-      return { ok: false, code: declaredLen > frame.byteLength - 4 ? "truncated-frame" : "multiple-records-in-frame" };
-    }
-    let text;
-    try {
-      text = decoder.decode(frame.subarray(4));
-    } catch {
-      return { ok: false, code: "invalid-utf8" };
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return { ok: false, code: "invalid-json" };
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { ok: false, code: "invalid-record-object" };
-    }
-    const limitCheck = validateRecordLimits(parsed, declaredLen);
-    if (!limitCheck.ok) return limitCheck;
-    return { ok: true, record: parsed, encodedBodyBytes: declaredLen };
-  }
-
-  function canonicalAuthBytes(payload) {
-    const obj = {
-      nonce: payload.nonce,
-      meshId: payload.meshId,
-      endpoint: payload.endpoint,
-      tenantId: payload.tenantId,
-      serverTime: payload.serverTime,
-      nodeId: payload.nodeId,
-      enrolmentRef: payload.enrolmentRef,
-      protocolVersions: payload.protocolVersions,
-      clientTime: payload.clientTime
-    };
-    return Buffer.from(canonicalTrunkJson(obj), "utf8");
-  }
-
-  function canonicalInstanceBindBytes(payload) {
-    const obj = {
-      meshId: payload.meshId,
-      endpoint: payload.endpoint,
-      tenantId: payload.tenantId,
-      enrolmentRef: payload.enrolmentRef,
-      nodeId: payload.nodeId,
-      instanceId: payload.instanceId,
-      instancePublicKey: payload.instancePublicKey,
-      bindNonce: payload.bindNonce
-    };
-    return Buffer.from(canonicalTrunkJson(obj), "utf8");
-  }
-
-  function canonicalStateRecordBytes(record) {
-    return Buffer.from(canonicalTrunkJson(record), "utf8");
-  }
-
-  function buildSnapshotPages(wireRows) {
-    const pages = [];
-    let offset = 0;
-    while (offset < wireRows.length) {
-      const batch = [];
-      while (offset < wireRows.length && batch.length < CATALOGUE_PART_MAX_ROWS) {
-        const candidate = {
-          v: TRUNK_PROTOCOL_VERSION,
-          t: "cat.snapshot.part",
-          ch: 1,
-          s: 1,
-          catSeq: 1,
-          nodeId: "node",
-          snapId: "snap",
-          part: pages.length,
-          rows: [...batch, wireRows[offset]]
-        };
-        if (batch.length > 0 && measureJcsBytes(candidate) > maxCatalogueRecordBytes) {
-          break;
-        }
-        batch.push(wireRows[offset]);
-        offset += 1;
-      }
-      pages.push(batch);
-    }
-    return pages;
-  }
-
-  function planCatalogueSnapshot(request) {
-    const wireRows = (request.rows ?? []).map((r) => provisionalWireRow(r));
-    const truncatedRows = request.truncatedRows ?? 0;
-    const pages = buildSnapshotPages(wireRows);
-    let totalEncodedBytes = 0;
-    for (let i = 0; i < pages.length; i += 1) {
-      const partRec = {
-        v: TRUNK_PROTOCOL_VERSION,
-        t: "cat.snapshot.part",
-        ch: 1,
-        s: i + 1,
-        catSeq: i + 1,
-        nodeId: request.nodeId,
-        snapId: request.snapId,
-        part: i,
-        rows: pages[i]
-      };
-      totalEncodedBytes += measureJcsBytes(partRec);
-    }
-    const endRec = {
-      v: TRUNK_PROTOCOL_VERSION,
-      t: "cat.snapshot.end",
-      ch: 1,
-      s: pages.length + 1,
-      catSeq: pages.length + 1,
-      nodeId: request.nodeId,
-      snapId: request.snapId,
-      partCount: pages.length,
-      totalRows: wireRows.length,
-      truncatedRows
-    };
-    totalEncodedBytes += measureJcsBytes(endRec);
-    return { partCount: pages.length, totalEncodedBytes };
-  }
-
-  function prepareNextCatalogueRecord(request) {
-    const { mode, nodeId, nextCatSeq, nextSeq, cursor } = request;
-    if (mode === "snapshot") {
-      if (cursor?.phase === "done") return null;
-      const wireRows = cursor?.wireRows ?? (request.rows ?? []).map((r) => provisionalWireRow(r));
-      const pages = cursor?.pages ?? buildSnapshotPages(wireRows);
-      const partIndex = cursor?.partIndex ?? 0;
-
-      if (partIndex < pages.length) {
-        const record = {
-          v: TRUNK_PROTOCOL_VERSION,
-          t: "cat.snapshot.part",
-          ch: 1,
-          s: nextSeq,
-          catSeq: nextCatSeq,
-          nodeId,
-          snapId: request.snapId,
-          part: partIndex,
-          rows: pages[partIndex]
-        };
-        const encodedBytes = measureJcsBytes(record);
-        if (encodedBytes > maxCatalogueRecordBytes) {
-          throw new Error(`catalogue-record-too-large: ${encodedBytes}`);
-        }
-        return {
-          record,
-          encodedBytes,
-          nextCursor: {
-            phase: partIndex + 1 < pages.length ? "part" : "end",
-            partIndex: partIndex + 1,
-            wireRows,
-            pages
-          }
-        };
-      }
-
-      const endRecord = {
-        v: TRUNK_PROTOCOL_VERSION,
-        t: "cat.snapshot.end",
-        ch: 1,
-        s: nextSeq,
-        catSeq: nextCatSeq,
-        nodeId,
-        snapId: request.snapId,
-        partCount: pages.length,
-        totalRows: wireRows.length,
-        truncatedRows: request.truncatedRows ?? 0
-      };
-      const encodedBytes = measureJcsBytes(endRecord);
-      if (encodedBytes > maxCatalogueRecordBytes) {
-        throw new Error(`catalogue-record-too-large: ${encodedBytes}`);
-      }
-      return {
-        record: endRecord,
-        encodedBytes,
-        nextCursor: null
-      };
-    }
-
-    // mode === "delta": removes BEFORE upserts, <= 16 total entries and <= maxCatalogueRecordBytes
-    const removesLeft = cursor ? [...cursor.removesLeft] : [...(request.removes ?? [])];
-    const upsertsLeft = cursor
-      ? [...cursor.upsertsLeft]
-      : (request.upserts ?? []).map((r) => provisionalWireRow(r));
-    if (removesLeft.length === 0 && upsertsLeft.length === 0) {
-      return null;
-    }
-
-    const chosenRemoves = [];
-    const chosenUpserts = [];
-    const buildDeltaCandidate = (r, u) => ({
-      v: TRUNK_PROTOCOL_VERSION,
-      t: "cat.delta",
-      ch: 1,
-      s: nextSeq,
-      catSeq: nextCatSeq,
-      nodeId,
-      upserts: u,
-      removes: r
-    });
-
-    while (
-      removesLeft.length > 0 &&
-      chosenRemoves.length + chosenUpserts.length < CATALOGUE_DELTA_MAX_ENTRIES
-    ) {
-      const next = removesLeft[0];
-      if (measureJcsBytes(buildDeltaCandidate([...chosenRemoves, next], chosenUpserts)) <= maxCatalogueRecordBytes) {
-        chosenRemoves.push(removesLeft.shift());
-      } else {
-        break;
-      }
-    }
-    if (removesLeft.length === 0) {
-      while (
-        upsertsLeft.length > 0 &&
-        chosenRemoves.length + chosenUpserts.length < CATALOGUE_DELTA_MAX_ENTRIES
-      ) {
-        const next = upsertsLeft[0];
-        if (
-          (chosenRemoves.length === 0 && chosenUpserts.length === 0) ||
-          measureJcsBytes(buildDeltaCandidate(chosenRemoves, [...chosenUpserts, next])) <= maxCatalogueRecordBytes
-        ) {
-          chosenUpserts.push(upsertsLeft.shift());
-        } else {
-          break;
-        }
-      }
-    }
-    const record = buildDeltaCandidate(chosenRemoves, chosenUpserts);
-    const encodedBytes = measureJcsBytes(record);
-    if (encodedBytes > maxCatalogueRecordBytes) {
-      throw new Error(`catalogue-record-too-large: ${encodedBytes}`);
-    }
-    const hasMore = removesLeft.length > 0 || upsertsLeft.length > 0;
-    return {
-      record,
-      encodedBytes,
-      nextCursor: hasMore ? { removesLeft, upsertsLeft } : null
-    };
-  }
-
-  return {
-    wet2TextHash,
-    maxCatalogueRecordBytes,
-    maxSignallingRecordBytes,
-    maxTermOutRawBytes,
-    maxRecordBytes,
-    encodeFrame,
-    decodeFrame,
-    canonicalAuthBytes,
-    canonicalInstanceBindBytes,
-    canonicalStateRecordBytes,
-    measureJcsBytes,
-    planCatalogueSnapshot,
-    prepareNextCatalogueRecord
-  };
+  const { wet2TextHash: _unused, ...bounds } = options;
+  return { ...createStaticTrunkContractProvider(bounds), wet2TextHash };
 }
 
 export class CatalogueSliceStager {
@@ -758,6 +445,8 @@ export class FakeBinaryTrunkPeer {
   #nextConnId = 1;
   #autoPong = true;
   #manualAuthoritySync = false;
+  #readyGeneration = null;
+  #pendingHandshakes = [];
 
   constructor(options = {}) {
     this.#meshId = options.meshId ?? "mesh-test";
@@ -789,6 +478,56 @@ export class FakeBinaryTrunkPeer {
 
   setManualAuthoritySync(enabled) {
     this.#manualAuthoritySync = Boolean(enabled);
+  }
+
+  /**
+   * Override the generation authority carried by `ready` (BRIEF §4). `null`
+   * restores the default: every field present, canonical and live. The
+   * envelope keys (`t`, `ch`, `s`, ...) are stripped: `s` is the server stream
+   * counter, which only `sendRecord` may stamp.
+   */
+  setReadyGeneration(fields) {
+    if (fields === null) {
+      this.#readyGeneration = null;
+      return;
+    }
+    const { t: _t, ch: _ch, s: _s, v: _v, ...authority } = fields;
+    this.#readyGeneration = authority;
+  }
+
+  /**
+   * The `ready` authority: canonical decimal generations plus an absolute
+   * `authorityExpiresAtMs` deadline. A test may drop or corrupt one field to
+   * check that the workstation refuses instead of falling back.
+   */
+  #readyAuthorityFields() {
+    // The default deadlines are measured against the clock this peer STAMPS
+    // `hello`/`ready` with, which is the same clock the workstation extrapolates
+    // server time from. Using `Date.now()` here would be wrong: the peer may
+    // serve a virtual time far from the wall clock, and the record would then
+    // arrive already expired. A test that drives time supplies its own absolute
+    // deadlines instead.
+    const nowMs = this.#clock.now();
+    // The authority window is measured on the SAME virtual clock the suite
+    // advances. `authorityExpiresAtMs` therefore outlasts any advance a fixture
+    // drives for a reason other than the deadline itself: LH-09b fast-forwards
+    // 15 minutes of idle time in one call, and a 900 s default expired the
+    // authority in the middle of a test about the input log -- the link closed
+    // as `authority-expired` and the case failed on a closed channel instead of
+    // its own subject. Renewal is the SITE's move (this peer never sends
+    // `authority.renew`), so a peer that cannot renew must not hand out a
+    // window shorter than the fixture's own simulated time. `hardExpiresAt`
+    // stays the outer ceiling, and a test that wants the deadline to bite
+    // passes its own absolute values through `setReadyGeneration`.
+    const defaults = {
+      brokerGeneration: "18446744073709551617",
+      bootId: "1",
+      stateGeneration: "1",
+      trunkId: "1",
+      authorityExpiresAtMs: nowMs + 86_400_000,
+      hardExpiresAt: nowMs + 172_800_000
+    };
+    return { ...defaults, ...(this.#readyGeneration ?? {}) };
   }
 
   registerEnrolment(input) {
@@ -868,7 +607,20 @@ export class FakeBinaryTrunkPeer {
     return this.liveConnections().length;
   }
 
-  createConnector(clientTag = "default") {
+  /**
+   * Deliver the `hello` of every connection opened with
+   * `createConnector(tag, { holdHandshake: true })`. Until this runs the client
+   * is still in `awaiting-hello`, which is the only way to observe the state a
+   * runner holds before `ready` binds it.
+   */
+  releaseHandshakes() {
+    for (const release of this.#pendingHandshakes.splice(0)) release();
+  }
+
+  createConnector(clientTag = "default", options = {}) {
+    // `holdHandshake`: keep `hello` queued until the test releases it, so a test
+    // can inspect the state a runner holds BEFORE it is bound to a `ready`.
+    const holdHandshake = options.holdHandshake === true;
     return {
       open: (endpoint, handlers) => {
         this.#attemptsByClient.set(clientTag, (this.#attemptsByClient.get(clientTag) ?? 0) + 1);
@@ -879,7 +631,7 @@ export class FakeBinaryTrunkPeer {
         if (endpoint !== this.#endpoint) {
           throw new Error(`unexpected-endpoint:${endpoint}`);
         }
-        const conn = this.#openConnection(clientTag, handlers);
+        const conn = this.#openConnection(clientTag, handlers, { holdHandshake });
         return {
           send: (frame) => this.#handleClientFrame(conn, frame),
           close: (reason) => {
@@ -898,7 +650,7 @@ export class FakeBinaryTrunkPeer {
     };
   }
 
-  #openConnection(clientTag, handlers) {
+  #openConnection(clientTag, handlers, { holdHandshake = false } = {}) {
     const nonce = this.#nonceGenerator();
     const serverTime = this.#clock.now();
     const conn = {
@@ -938,6 +690,12 @@ export class FakeBinaryTrunkPeer {
       tenantId: this.#tenantId,
       serverTime
     };
+    if (holdHandshake) {
+      // Queued, not dropped: the client stays in `awaiting-hello` until the
+      // test releases the handshake, so the pre-`ready` state is observable.
+      this.#pendingHandshakes.push(() => this.#sendToClient(conn, hello));
+      return conn;
+    }
     this.#sendToClient(conn, hello);
     return conn;
   }
@@ -1418,7 +1176,8 @@ export class FakeBinaryTrunkPeer {
       serverTime: new Date(this.#clock.now()).toISOString(),
       bindNonce: conn.currentBindNonce,
       syncGeneration: 1,
-      stateSync: "full"
+      stateSync: "full",
+      ...this.#readyAuthorityFields()
     });
     if (!this.#manualAuthoritySync) {
       this.#sendFullAuthorityImage(conn, 1, enrolment);

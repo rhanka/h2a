@@ -25,7 +25,7 @@ export function isAnchorableId(value) {
  * - R4 (`focus-anchor-reused`) against cumulative `previousManifest.retiredRefs`
  */
 export function checkFocusArtifact(input, options = {}) {
-    const structural = validateFocusDocument(input);
+    const structural = validateFocusDocument(input, { mode: options.mode });
     if (!structural.ok)
         return { ok: false, issues: structural.issues };
     const doc = structural.value;

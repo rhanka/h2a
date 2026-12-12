@@ -22,7 +22,7 @@
  * every relaunch goes through the `execH2a` effect port of its runtime
  * (`nt/op.ts`), one call at a time, as detached `h2a` tokens.
  */
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -158,6 +158,7 @@ import {
   PROVENANCE_INDETERMINATE_LABEL,
   SubagentRegistryProjector,
   checkSubagentRevocationFresh,
+  registryRowFromAnotherBoot,
   resolvePanelH2aRoot,
 } from "./subagent-projection.js";
 import { readMcpAttestationsFromStore } from "../status-projection.js";
@@ -177,10 +178,10 @@ import {
   type SessionSelection,
 } from "./session-selection.js";
 import { TerminalUndoRegistry } from "./attach-recovery.js";
-import { TransitionKeystrokeFilter } from "./transition-input.js";
 import { isUnmanagedSessionId } from "./unmanaged-sessions.js";
 import { UnmanagedTranscript, type TranscriptTarget } from "./unmanaged-transcript.js";
 import { UnmanagedTranscriptView } from "./unmanaged-transcript-view.js";
+import { decisionTargetOf, runDecisionAction, type DecisionRunV1 } from "../pane-core/decisions.js";
 import {
   createBoundedSttySpawn,
   enterRawOutputTty,
@@ -470,6 +471,8 @@ export type StationEvent =
   | { type: "notice"; key: string }
   | { type: "input-dropped"; bytes: number; reason: "transition" | "no-session" | "closed" }
   | { type: "input-purged"; bytes: number; reason: "transition" | "queue-full" }
+  /** #793: the activation gate actually opened for `epoch` (input may flow again). */
+  | { type: "input-ready"; epoch: number; sessionId: string | undefined }
   | { type: "sentinel"; outcome: "answered" | "timeout" | "skipped" | "late-swallowed" }
   | {
       type: "guard";
@@ -499,6 +502,8 @@ export type StationEvent =
   | { type: "history"; sessionId: string; action: "open" | "close" | "pour"; lines?: number }
   /** Pane link fix: a Ctrl+click on a link of the session (the URL is never in the event). */
   | { type: "link"; outcome: "opened" | "refused" }
+  /** A decision row was run: shown, opened, focused, or refused with its reason. */
+  | ({ type: "decision-action" } & DecisionRunV1)
   | { type: "closed"; reason: "detach" | "stdin-end" | "terminate" };
 
 export type StationPanelOptions = {
@@ -678,7 +683,7 @@ type Displayed = {
   incarnation: string;
 };
 
-type Request = { type: "activate"; sessionId: string; takeover: boolean };
+type Request = { type: "activate"; sessionId: string; takeover: boolean; epoch: number };
 
 type HoldResult =
   | { ok: true; lease: NativeTerminalControllerLease; wasGuard: boolean }
@@ -719,6 +724,15 @@ function isStaleLease(error: unknown): boolean {
 /** A remote refusal is an answer of a live host; anything else is transport. */
 function isHostAnswer(error: unknown): boolean {
   return error instanceof NativeTerminalRemoteError;
+}
+
+/** A sanctioned markdown file as viewer text: regular file under 512 KiB, control characters dropped. */
+function readMarkdownDocument(path: string): string | undefined {
+  try {
+    const stat = statSync(path);
+    // eslint-disable-next-line no-control-regex
+    return !stat.isFile() || stat.size > 512 * 1024 ? undefined : readFileSync(path, "utf8").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+  } catch { return undefined; }
 }
 
 function singleLine(text: string, max = 96): string {
@@ -862,21 +876,20 @@ class Station {
   #outerFocus: "unknown" | "gained" | "lost" = "unknown";
   #sentinelWaiter: (() => void) | undefined;
   #sentinelCarry: Buffer = Buffer.alloc(0);
-  #sentinelSatisfied = false;
-  #postSentinelInput: Buffer[] = [];
-  /**
-   * inc5-5 (gap 6): B is painted and the input is about to open. Keystrokes
-   * typed in this window are kept for B (terminal replies are filtered out)
-   * instead of being dropped.
-   */
-  #typingWindow = false;
   /** inc5-5: the permanent P0 group was queued (ordinary pins never go first). */
   #l5P0Handled = false;
-  #typingFilter = new TransitionKeystrokeFilter();
-  #typingBytes = 0;
   #lateSentinels = 0;
   #lateTail: Buffer = Buffer.alloc(0);
-  #lateTailGeneration = 0;
+  #lateTailStaleBytes: (() => number) | undefined;
+  /** #793: only the current activation epoch may open the gate. */
+  #activationEpoch = 0;
+  #activationInFlight = false;
+  #activationDropped = false;
+  /** Bumped at every card presentation: earlier-received input must not confirm it. */
+  #interactionEpoch = 0;
+  /** Panel-header text currently owned by the activation status (undefined when none). */
+  #statusText: string | undefined;
+  #discardedStatusText: string | undefined;
   #pendingEscapeAt: number | undefined;
   #idlePollMs = IDLE_POLL_MIN_MS;
   #statePollMs = STATE_POLL_MS;
@@ -3008,15 +3021,16 @@ class Station {
       // B-9: every automatic switch goes through the loop. The request is
       // posed here and consumed there, never applied around the loop, so a
       // human gesture and two pendings can never drive two overlapping
-      // switches. A pending human request wins; the automatic one waits
-      // for the next snapshot. Nothing here touches the live view: a hard
+      // switches. A human request wins; the automatic one is re-offered
+      // when the loop takes it. Nothing here touches the live view: a hard
       // relaunch under the displayed session is taken by the full switch,
       // which leaves the old view through the t3 protocol (B-3).
       if (this.#request !== undefined) {
         remaining.push(pending);
         continue;
       }
-      this.#request = { type: "activate", sessionId: target.id, takeover: false };
+      const epoch = this.#beginActivation();
+      this.#request = { type: "activate", sessionId: target.id, takeover: false, epoch };
       this.#wakeLoop();
     }
     this.#pendingDisplay = remaining;
@@ -3062,9 +3076,15 @@ class Station {
 
   /** A late sentinel reply is swallowed, even split across chunks (S1.5). */
   #swallowLateSentinel(chunk: Buffer): Buffer {
+    const stale = this.#lateTailStaleBytes?.() ?? 0;
     let data = this.#lateTail.length > 0 ? Buffer.concat([this.#lateTail, chunk]) : chunk;
+    const window = data;
     this.#lateTail = Buffer.alloc(0);
-    this.#lateTailGeneration += 1;
+    this.#lateTailStaleBytes = undefined;
+    if (stale > 0 && !SENTINEL_REPLY_BYTES.subarray(0, data.length).equals(data.subarray(0, SENTINEL_REPLY_BYTES.length))) {
+      this.#dropDuringActivation(stale);
+      data = data.subarray(stale);
+    }
     while (this.#lateSentinels > 0) {
       const at = data.indexOf(SENTINEL_REPLY_BYTES);
       if (at < 0) break;
@@ -3077,75 +3097,40 @@ class Station {
     const prefix = this.#trailingSentinelReplyPrefix(data);
     if (prefix.length === 0) return data;
     this.#lateTail = prefix;
-    const generation = this.#lateTailGeneration;
+    const carriedStale = data === window && prefix.length === data.length ? stale : 0;
+    const epoch = this.#activationEpoch, interaction = this.#interactionEpoch, duringActivation = this.#activationInFlight;
+    const guard = () => duringActivation || epoch !== this.#activationEpoch || interaction !== this.#interactionEpoch
+      ? prefix.length : carriedStale;
+    this.#lateTailStaleBytes = guard;
     void this.#runtime.delay(LATE_TAIL_FLUSH_MS).then(() => {
-      if (generation !== this.#lateTailGeneration || this.#lateTail.length === 0) return;
-      // Not a reply after all (a lone Esc): deliver what was held.
-      const held = this.#lateTail;
+      if (this.#lateTail !== prefix) return;
       this.#lateTail = Buffer.alloc(0);
-      if (!this.#ended && this.#gate === "open") this.#dispatch(held);
+      this.#lateTailStaleBytes = undefined;
+      if (this.#ended) return;
+      const dropped = guard();
+      this.#dropDuringActivation(dropped);
+      if (this.#gate === "open" && dropped < prefix.length) this.#dispatch(prefix.subarray(dropped));
     });
     return data.subarray(0, data.length - prefix.length);
   }
 
   /**
-   * Consume input during t6 sentinel wait: drop everything up to and including
-   * `ESC[0n` (even if split across chunks), and return any trailing bytes that
-   * arrived after the terminal replied.
+   * Drop everything up to and including the sentinel reply (#793: zero
+   * activation capacity). `userDropped` separates user bytes from the reply.
    */
-  #consumeSentinelChunk(chunk: Buffer): {
-    matched: boolean;
-    tail: Buffer;
-    droppedBytes: number;
-  } {
-    const window =
-      this.#sentinelCarry.length > 0 ? Buffer.concat([this.#sentinelCarry, chunk]) : chunk;
+  #consumeSentinelChunk(chunk: Buffer): { matched: boolean; tail: Buffer; droppedBytes: number; userDropped: boolean } {
+    const carryLen = this.#sentinelCarry.length;
+    const window = carryLen > 0 ? Buffer.concat([this.#sentinelCarry, chunk]) : chunk;
     const at = window.indexOf(SENTINEL_REPLY_BYTES);
     if (at >= 0) {
       const consumed = at + SENTINEL_REPLY_BYTES.length;
-      // inc5-5 (gap 6): what the owner typed before the reply is kept for B.
-      const kept = this.#keepTyped(window.subarray(0, at));
-      const droppedBytes = Math.max(0, consumed - this.#sentinelCarry.length - kept);
       const tail = Buffer.from(window.subarray(consumed));
       this.#sentinelCarry = Buffer.alloc(0);
-      return { matched: true, tail, droppedBytes };
+      return { matched: true, tail, droppedBytes: Math.max(0, consumed - carryLen), userDropped: at > carryLen || tail.length > 0 };
     }
     const carry = this.#trailingSentinelReplyPrefix(window);
-    const kept = this.#keepTyped(window.subarray(0, window.length - carry.length));
     this.#sentinelCarry = carry;
-    return { matched: false, tail: Buffer.alloc(0), droppedBytes: Math.max(0, chunk.length - kept) };
-  }
-
-  /**
-   * inc5-5 (gap 6): keep the keystrokes of a byte run received once B is on
-   * screen (terminal replies filtered out, bounded); returns the bytes kept.
-   */
-  #keepTyped(bytes: Buffer): number {
-    if (!this.#typingWindow || bytes.length === 0) return 0;
-    const typed = this.#typingFilter.feed(Buffer.from(bytes));
-    if (typed.length === 0) return 0;
-    if (this.#typingBytes + typed.length > ATTACH_PENDING_INPUT_MAX_BYTES) return 0;
-    this.#typingBytes += typed.length;
-    this.#postSentinelInput.push(typed);
-    return typed.length;
-  }
-
-  #flushPostSentinelInput(): void {
-    if (this.#postSentinelInput.length === 0) return;
-    const buffered = this.#postSentinelInput.splice(0);
-    for (const chunk of buffered) {
-      if (this.#ended) continue;
-      if (this.#gate === "frozen") {
-        this.#emit({ type: "input-dropped", bytes: chunk.length, reason: "transition" });
-        continue;
-      }
-      let next = chunk;
-      if (this.#lateSentinels > 0 || this.#lateTail.length > 0) {
-        next = this.#swallowLateSentinel(next);
-        if (next.length === 0) continue;
-      }
-      this.#dispatch(next);
-    }
+    return { matched: false, tail: Buffer.alloc(0), droppedBytes: chunk.length, userDropped: window.length - carry.length > carryLen };
   }
 
   #onInput = (value: Buffer | string): void => {
@@ -3157,30 +3142,18 @@ class Station {
     }
     this.#observeOuterFocus(chunk);
     if (this.#sentinelWaiter) {
-      // Everything up to and including the sentinel reply is dropped; bytes
-      // arriving after it wait for the transition epilogue to open the gate.
-      const { matched, tail, droppedBytes } = this.#consumeSentinelChunk(chunk);
-      if (droppedBytes > 0) {
-        this.#emit({ type: "input-dropped", bytes: droppedBytes, reason: "transition" });
+      // Everything up to and including the sentinel reply is dropped, and so
+      // is the tail behind it: it arrived during activation (#793).
+      const { matched, tail, droppedBytes, userDropped } = this.#consumeSentinelChunk(chunk);
+      const dropped = droppedBytes + tail.length;
+      if (dropped > 0) {
+        this.#emit({ type: "input-dropped", bytes: dropped, reason: "transition" });
       }
+      if (userDropped) this.#activationDropped = true;
       if (matched) {
         const waiter = this.#sentinelWaiter;
         this.#sentinelWaiter = undefined;
-        this.#sentinelSatisfied = true;
-        if (tail.length > 0) this.#postSentinelInput.push(tail);
         waiter();
-      }
-      return;
-    }
-    if (this.#gate === "frozen") {
-      if (this.#sentinelSatisfied && !this.#request) {
-        this.#postSentinelInput.push(chunk);
-        return;
-      }
-      // inc5-5 (gap 6): B is already painted, keep what is typed for it.
-      const kept = this.#request ? 0 : this.#keepTyped(chunk);
-      if (kept < chunk.length) {
-        this.#emit({ type: "input-dropped", bytes: chunk.length - kept, reason: "transition" });
       }
       return;
     }
@@ -3188,10 +3161,21 @@ class Station {
       chunk = this.#swallowLateSentinel(chunk);
       if (chunk.length === 0) return;
     }
+    if (this.#gate === "frozen") {
+      this.#dropDuringActivation(chunk.length);
+      return;
+    }
     this.#dispatch(chunk);
   };
 
   #dispatch(chunk: Buffer): void {
+    // Fresh input after settlement makes the retained discarded notice obsolete.
+    if (this.#discardedStatusText !== undefined && this.#discardedStatusText === this.#statusText) {
+      this.#discardedStatusText = undefined;
+      this.#statusText = undefined;
+      this.#panel.setPortfolioWriteError(undefined);
+      this.#panel.paint();
+    }
     if (this.#history !== undefined) {
       const rest = this.#historyInput(chunk);
       if (rest === undefined || rest.length === 0) return;
@@ -3329,6 +3313,11 @@ class Station {
       } else if (action.type === "activate-restorable-row") {
         this.#humanActivatedLine = true;
         this.#relaunchFromRow(action.key);
+      } else if (action.type === "open-link" || action.type === "activate-decision") {
+        const rows = this.#rawSnapshot?.decisions ?? [];
+        this.#runDecision(action.type === "open-link"
+          ? rows.find((row) => row.dossierLink === action.target) ?? { dossierLink: action.target }
+          : rows.find((row) => row.id === action.decisionId) ?? {});
       }
     }
     for (const mouse of handled.forwardedMouse ?? []) {
@@ -3479,6 +3468,8 @@ class Station {
   // --- cards and gestures -----------------------------------------------------
 
   #showCard(text: readonly string[], prompt: string, onConfirm?: () => void): void {
+    // #793: input received before this presentation must never confirm it.
+    this.#interactionEpoch += 1;
     this.#recoveryView = undefined;
     this.#panel.setOverlay(
       new StationCardOverlay({
@@ -4230,6 +4221,7 @@ class Station {
       this.#showTranscript(childId, child.transcriptTarget);
       return;
     }
+    const epoch = this.#beginActivation();
     void this.#activateDelegatedChildAsync(
       parentSessionId,
       childId,
@@ -4238,7 +4230,7 @@ class Station {
       parentReason,
       hintSessionId,
       version,
-    );
+    ).finally(() => this.#settleActivation(epoch));
   }
 
   async #activateDelegatedChildAsync(
@@ -4324,7 +4316,8 @@ class Station {
         regEntry.tmuxSession !== binding.sessionId ||
         (regEntry.ownerHostSocketPath !== undefined &&
           regEntry.ownerHostSocketPath.length > 0 &&
-          regEntry.ownerHostSocketPath !== binding.socketPath)
+          regEntry.ownerHostSocketPath !== binding.socketPath &&
+          !registryRowFromAnotherBoot(regEntry))
       ) {
         const cardText = `${label}: lien natif non vérifié ou révoqué (${childId})`;
         this.#emit({ type: "card", kind: "absent", sessionId: childId, text: cardText });
@@ -4436,8 +4429,10 @@ class Station {
     }
     const version = ++this.#activationVersion;
     this.#pinnedActivationInFlight.add(convId);
+    const epoch = this.#beginActivation();
     void this.#activatePinnedSessionAsync(tab, convId, label, groupKey, version).finally(() => {
       this.#pinnedActivationInFlight.delete(convId);
+      this.#settleActivation(epoch);
     });
   }
 
@@ -4978,8 +4973,8 @@ class Station {
       this.#emit({ type: "same-session", sessionId });
       return;
     }
-    this.#freeze();
-    this.#request = { type: "activate", sessionId, takeover };
+    const epoch = this.#beginActivation();
+    this.#request = { type: "activate", sessionId, takeover, epoch };
     this.#wakeLoop();
   }
 
@@ -4988,6 +4983,62 @@ class Station {
     this.#gate = "frozen";
     const dropped = this.#view?.purgePendingInput() ?? 0;
     if (dropped > 0) this.#emit({ type: "input-purged", bytes: dropped, reason: "transition" });
+  }
+
+  /** #793: close the gate before publishing; only this epoch may reopen it. */
+  #beginActivation(): number {
+    const epoch = ++this.#activationEpoch;
+    this.#activationInFlight = true;
+    this.#activationDropped = false;
+    this.#freeze();
+    this.#showActivationStatus("station.notice.switchingInputPaused");
+    return epoch;
+  }
+
+  /** Settlement of `epoch`: open the gate, then signal readiness and retention. */
+  #settleActivation(epoch: number): void {
+    if (epoch !== this.#activationEpoch) return;
+    this.#activationInFlight = false;
+    if (this.#ended) return;
+    this.#gate = "open";
+    this.#emit({ type: "input-ready", epoch, sessionId: this.#displayed?.id });
+    if (this.#activationDropped) {
+      this.#activationDropped = false;
+      this.#showActivationStatus("station.notice.inputDiscarded");
+      this.#discardedStatusText = this.#statusText;
+    } else {
+      this.#clearActivationStatus();
+    }
+  }
+
+  /** Drop user bytes received while the gate is closed; never buffered, never dispatched. */
+  #dropDuringActivation(bytes: number): void {
+    if (bytes <= 0) return;
+    this.#emit({ type: "input-dropped", bytes, reason: "transition" });
+    if (this.#activationInFlight) this.#activationDropped = true;
+  }
+
+  #showActivationStatus(key: string): void {
+    const text = this.#t(key);
+    this.#emit({ type: "notice", key });
+    this.#statusText = text;
+    this.#panel.setPortfolioWriteError(text);
+    this.#panel.paint();
+  }
+
+  #clearActivationStatus(): void {
+    if (this.#statusText === undefined) return;
+    this.#statusText = undefined;
+    this.#discardedStatusText = undefined;
+    this.#panel.setPortfolioWriteError(undefined);
+    this.#panel.paint();
+  }
+
+  /** Startup opens the gate only when no activation is pending or in flight. */
+  #openGateAtStartup(): void {
+    if (this.#ended || this.#activationInFlight || this.#request !== undefined) return;
+    this.#gate = "open";
+    this.#clearActivationStatus();
   }
 
   /** t2 — hold B before leaving A. */
@@ -5277,7 +5328,7 @@ class Station {
 
   async #switchTo(
     sessionId: string,
-    options: { initial?: boolean; takeover?: boolean } = {},
+    options: { initial?: boolean; takeover?: boolean; epoch?: number } = {},
   ): Promise<"displayed" | "refused" | "same"> {
     const from = this.#view;
     const fromLive = this.#liveView();
@@ -5300,6 +5351,7 @@ class Station {
       ) {
         this.#panel.focusCli();
         this.#emit({ type: "same-session", sessionId });
+        if (options.epoch !== undefined) this.#settleActivation(options.epoch);
         return "same";
       }
     }
@@ -5307,6 +5359,9 @@ class Station {
     if (!deferFreeze) {
       this.#freeze();
     }
+    // #793: direct calls begin here; request-driven calls carry their epoch.
+    const epoch = options.epoch ?? this.#beginActivation();
+    let activationFailed = false;
     try {
       // t1 — read B at its owner.
       const owner = await this.#resolveOwner(sessionId);
@@ -5387,11 +5442,6 @@ class Station {
         // painting precedes the query.
         this.#panel.selectSessionById(sessionId);
         this.#panel.focusCli();
-        this.#sentinelSatisfied = false;
-        this.#postSentinelInput.length = 0;
-        this.#typingFilter.reset();
-        this.#typingBytes = 0;
-        this.#typingWindow = true;
         await this.#sentinel();
         if (view.modes.isFocusReportingEnabled() && this.#outerFocus !== "lost") {
           const active = view.active;
@@ -5409,14 +5459,15 @@ class Station {
         });
       }
       return "displayed";
+    } catch (error) {
+      activationFailed = true; // #793: fail closed, but propagate as before.
+      throw error;
     } finally {
       this.#sentinelWaiter = undefined;
       this.#sentinelCarry = Buffer.alloc(0);
-      this.#sentinelSatisfied = false;
-      this.#typingWindow = false;
       // Refused: the station is back on A, unchanged. Displayed: B is open.
-      this.#gate = "open";
-      this.#flushPostSentinelInput();
+      // Only the current epoch settles; a stale epilogue reopens nothing.
+      if (!activationFailed) this.#settleActivation(epoch);
     }
   }
 
@@ -5878,7 +5929,37 @@ class Station {
     return { tool: "claude", cwd: parent.cwd, conversationId: childId, parentConversationId: parent.convId };
   }
 
-  #showTranscript(id: string, target: TranscriptTarget | undefined): void {
+  /** A decision row's action, typed by pane-core, run through the host ports; a refusal says why nothing opened. */
+  #runDecision(row: Partial<RightPanelSnapshot["decisions"][number]>): void {
+    const real = (path: string): string | undefined => { try { return realpathSync(path); } catch { return undefined; } };
+    const root = row.journalOfRecord ? real(dirname(row.journalOfRecord)) : undefined;
+    // Checked again at the click: a row of a failed or unknown session is no live asker.
+    const live = this.#rawSnapshot?.workspaces.some((ws) => ws.sessions.some((session) =>
+      session.id === row.sessionId && session.status !== "failed" && session.status !== "unknown"));
+    const hosts = ((this.#options.panel?.env ?? process.env).H2A_PANE_DOSSIER_HOSTS ?? "").split(",")
+      .map((host) => host.trim().toLowerCase()).filter(Boolean);
+    // A question keeps its asker as the target: `chat:` is a link the pane cannot
+    // open, so reading it first would answer a question with `unresolved-ref`.
+    const run = runDecisionAction(decisionTargetOf(
+      { ref: row.kind === "question" ? undefined : row.dossierLink, question: row.kind === "question", liveAsker: live ? row.sessionId : undefined },
+      { roots: root ? [root] : [], hosts: ["claude.ai", ...hosts], realpath: real },
+    ), {
+      view: (path) => {
+        const text = readMarkdownDocument(path);
+        if (text !== undefined) this.#showTranscript(`markdown:${path}`, undefined, text);
+        return text !== undefined;
+      },
+      open: (url) => { try { return this.#runtime.openLink?.(url) ?? false; } catch { return false; } },
+      focus: (sessionRef) => this.#requestActivation(sessionRef, false),
+    });
+    this.#emit({ type: "decision-action", ...run });
+    if (run.outcome !== "refused") return;
+    const fr = this.#locale.startsWith("fr");
+    this.#showCard([run.reason === "no-target" ? (fr ? "Rien à ouvrir pour cette ligne" : "Nothing to open for this row")
+      : `${fr ? "Refusé" : "Refused"}: ${run.reason} · ${singleLine(row.dossierLink ?? row.title ?? "")}`], this.#t("station.card.dismiss"));
+  }
+
+  #showTranscript(id: string, target: TranscriptTarget | undefined, document?: string): void {
     if (this.#ended) return;
     this.#clearSessionSelection();
     if (this.#transcript?.id === id && (!target || !("process" in target) ||
@@ -5890,16 +5971,19 @@ class Station {
     this.#panel.setOverlay(undefined);
     const options = this.#options.panel?.snapshotOptions;
     const fr = this.#locale.startsWith("fr");
+    const messages = document !== undefined ? [document] : undefined;
     this.#transcript = new UnmanagedTranscriptView(
       id,
-      target ? new UnmanagedTranscript(target, {
+      messages ? { refresh: () => ({ messages, reason: "" }) } : target ? new UnmanagedTranscript(target, {
         home: options?.home ?? homedir(),
         env: options?.env ?? this.#options.panel?.env ?? process.env,
         peers: this.#rawSnapshot?.workspaces.flatMap((workspace) => workspace.sessions.flatMap((row) => row.unmanagedProcess ? [row.unmanagedProcess] : [])) ?? [],
       }) : undefined,
       "no verified process or conversation for this row",
-      fr ? "Lecture seule · aucun terminal géré par h2a" : "Read-only · no h2a-managed terminal",
-      fr ? "PgUp / molette haut : anciens · Échap : retour" : "PgUp / wheel up: older · Esc: back",
+      messages ? `${fr ? "Lecture seule" : "Read-only"} · ${id.slice("markdown:".length)}`
+        : fr ? "Lecture seule · aucun terminal géré par h2a" : "Read-only · no h2a-managed terminal",
+      messages ? (fr ? "PgDn / molette bas : suite · Échap : retour" : "PgDn / wheel down: next · Esc: back")
+        : fr ? "PgUp / molette haut : anciens · Échap : retour" : "PgUp / wheel up: older · Esc: back",
       (frame) => { if (!this.#ended) this.#stdout.write(frame); },
     );
     this.#redecorate();
@@ -5921,7 +6005,8 @@ class Station {
   #scrollTranscript(lines: number): void {
     if (!this.#transcript) return;
     this.#clearSessionSelection();
-    this.#transcript.scroll(lines);
+    // A document reads top-down: the wheel and the page keys are not reversed as for a transcript.
+    this.#transcript.scroll(this.#transcript.id.startsWith("markdown:") ? -lines : lines);
     this.#refreshTranscript(true);
   }
 
@@ -6290,6 +6375,8 @@ class Station {
   #end(reason: "detach" | "stdin-end" | "terminate"): void {
     if (this.#ended) return;
     this.#ended = reason;
+    // #793: fail closed — a later settlement must not reopen the station.
+    this.#gate = "frozen";
     for (const waiter of [...this.#endWaiters]) waiter();
     this.#endWaiters.clear();
     this.#sentinelWaiter?.();
@@ -6384,7 +6471,10 @@ class Station {
       options?.snapshotOptions?.snapshotCache ??
       new PartitionedSnapshotCache(
         this.#options.statePath !== undefined
-          ? { filePath: join(dirname(this.#options.statePath), "station-snapshot-cache.json") }
+          ? {
+              filePath: join(dirname(this.#options.statePath), "station-snapshot-cache.json"),
+              writeIntervalMs: Number(env.H2A_STATION_SNAPSHOT_CACHE_WRITE_INTERVAL_MS),
+            }
           : {},
       );
     const panelSide = options?.side ?? resolvePanelSide(config);
@@ -6425,6 +6515,11 @@ class Station {
       showPortfolios: true,
       consultationMode: this.#consultationMode,
       env,
+      /* QA-5 inc 8: the pane sweeps the root its own snapshots read. */
+      webjobsRoot: resolvePanelH2aRoot(
+        options?.snapshotOptions?.home ?? homedir(),
+        options?.snapshotOptions?.h2aRoot ?? env.H2A_ROOT,
+      ),
       labels: {
         hints: [
           this.#t("station.hint.session"),
@@ -6553,6 +6648,7 @@ class Station {
         this.#closing = true;
         this.#refresher.dispose();
         for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
+        this.#snapshotCache.close();
         return 1;
       }
       // S6 step 4: after the first inventory, say which other terminal holds
@@ -6708,7 +6804,7 @@ class Station {
         } else {
           this.#panel.paint();
         }
-        this.#gate = "open";
+        this.#openGateAtStartup();
         void initialRefresh.catch(() => {});
       } else {
         // The panel opens at launch when the width allows it, focus on the CLI.
@@ -6737,7 +6833,7 @@ class Station {
           if (opened) {
             this.#stdout.write(H2A_OUTER_MOUSE_ENABLE);
             this.#panel.paint();
-            this.#gate = "open";
+            this.#openGateAtStartup();
           }
           const endSub = this.#subscribeEnd();
           try {
@@ -6818,9 +6914,9 @@ class Station {
           );
           this.#panel.setOpen(true, { focus: true });
           this.#panel.paint();
-          this.#gate = "open";
+          this.#openGateAtStartup();
         } else if (!this.#ended) {
-          this.#gate = "open";
+          this.#openGateAtStartup();
         }
         // L5: bounded legacy-tmux probe AFTER the first paint (fire-and-forget,
         // never on the critical path, never blocking input or detach).
@@ -6831,7 +6927,11 @@ class Station {
         const request = this.#request;
         if (request !== undefined) {
           this.#request = undefined;
-          await this.#switchTo(request.sessionId, { takeover: request.takeover });
+          // The slot is free: re-offer deferred pendings now, not at the next
+          // snapshot — a switch held below suspends loop-driven refresh, so
+          // a newer automatic epoch must begin here to supersede this one.
+          void this.#maybePendingDisplay();
+          await this.#switchTo(request.sessionId, { takeover: request.takeover, epoch: request.epoch });
           continue;
         }
         const lost = this.#view;
@@ -6931,6 +7031,7 @@ class Station {
             /* already closed */
           }
         }
+        this.#snapshotCache.close();
         this.#emit({ type: "closed", reason });
       }
     }

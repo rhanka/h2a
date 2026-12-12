@@ -8,13 +8,57 @@ import { spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { renderHtml } from '../../../track/src/focus-vendor/render/html.js';
 
+test('the comment field uses informal French and lines up with its label in the body font', async () => {
+  const { buildFocusDossier } = await import('../../dist/focus-build.js');
+  const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, offline: true });
+    await page.setContent(buildFocusDossier(doc));
+    const field = page.getByRole('textbox', { name: /Commentaire pour/ }).first();
+    assert.equal(await field.getAttribute('placeholder'), 'Précise ta réponse en une phrase.');
+    await field.fill('Une précision');
+    assert.match(await page.locator('.comment-pending').innerText(), /^Sélectionne une option/);
+    const { label, fieldBox, placeholderFont, bodyFont } = await field.evaluate(el => {
+      const range = document.createRange();
+      range.selectNode(el.labels[0].firstChild);
+      return {
+        label: range.getBoundingClientRect().toJSON(),
+        fieldBox: el.getBoundingClientRect().toJSON(),
+        placeholderFont: getComputedStyle(el, '::placeholder').fontFamily,
+        bodyFont: getComputedStyle(document.body).fontFamily,
+      };
+    });
+    assert.ok(Math.abs(label.left - fieldBox.left) < 1);
+    assert.ok(fieldBox.top >= label.bottom);
+    assert.equal(placeholderFont, bodyFont);
+  } finally { await browser.close(); }
+});
+
 for (const renderer of ['portable', 'generic']) {
   test(`${renderer} glossary stays folded with 47 terms, supports keyboard, search, anchors and print`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'focus-glossary-browser-'));
     let browser;
     try {
       const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+      // A decision dossier carries at least one figure (P13). The template diagram is removed so the
+      // glossary is the only folded block the test navigates, and the figure becomes a v2 annex table.
       doc.sections = doc.sections.filter(s => s.kind !== 'diagram');
+      doc.schemaVersion = 2;
+      doc.sources = [];
+      doc.citations = [];
+      doc.evidenceGroups = [];
+      doc.annexes = [{
+        id: 't-reperes',
+        title: 'Repères de lecture',
+        summary: 'Deux repères de lecture pour ce glossaire étendu.',
+        backRefs: [],
+        blocks: [{
+          kind: 'table',
+          columns: ['Repère', 'Lecture'],
+          rows: [['aa', 'Une explication pour la lecture.'], ['ab', 'Une explication pour la lecture.']],
+        }],
+      }];
       doc.readability.glossary.push(...Array.from({ length: 46 }, (_, i) => ({
         term: `Repère ${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + i % 26)}`,
         definition: 'Une explication pour la lecture.',
@@ -172,7 +216,7 @@ test('presents all option sets with their question and resolves labels across se
         for (const id of ['formats', 'other-formats']) {
           assert.match(await page.locator(`#${id} .selection`).innerText(), new RegExp(`Sélection locale : ${label}\\.`));
         }
-        assert.match(await page.locator('#timing-options .selection').innerText(), /Sélectionnez une option/);
+        assert.equal(await page.locator('#timing-options .selection').innerText(), 'Sélectionne une option pour préparer ta réponse.');
       }
     });
     await t.test('linked sets follow their question once regardless of input order', async () => {

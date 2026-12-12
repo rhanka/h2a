@@ -111,7 +111,8 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
     description:
       "Report this MCP server's identity readiness. A live MCP connection does NOT mean the " +
       "identity is ready: initialize / tools/list answer immediately while the shared identity is " +
-      "acquired asynchronously. Returns one of { state:'identity_disabled' } | " +
+      "acquired asynchronously. Returns one of { state:'identity_disabled' } (with " +
+      "reason:'identity_worker_off' when H2A_IDENTITY_WORKER=off switched the worker off) | " +
       "{ state:'identity_pending', attemptId, elapsedMs, timeoutMs:20000 } | " +
       "{ state:'identity_ready', attemptId, instance, sessionId, signingAvailable } | " +
       "{ state:'identity_failed', attemptId, cause, message, retryable, elapsedMs }. " +
@@ -407,6 +408,19 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         sessionId: {
           type: "string",
           description: "Optional explicit session id (UUID-like). Generated if absent."
+        },
+        workspace: {
+          type: "object",
+          description:
+            "Workspace this presence belongs to. Defaults to the identity's workspace root; a path outside it is refused. Reopening the owner's sessionId repairs a presence that was swept, so a conductor stays attributable.",
+          properties: {
+            id: { type: "string", description: "Workspace id in ws:<uuid> form." },
+            path: { type: "string", description: "Filesystem path of the workspace." },
+            host: { type: "string", description: "Host CLI that owns the path ('codex', 'claude', ...)." },
+            label: { type: "string", description: "Human label for the workspace." },
+            repo: { type: "string", description: "Optional repository the workspace belongs to." }
+          },
+          required: ["id", "host", "label"]
         }
       },
       required: ["instance"]

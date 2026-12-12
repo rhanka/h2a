@@ -73,7 +73,7 @@ import {
  * shapes it returns may only GROW (new methods / new optional fields); nothing is removed or
  * repurposed without a major bump. Consumers gate on `reader.contractVersion`.
  */
-export const READ_CONTRACT_VERSION = '1.25.0' // B1 readers: report stages grow review/published (writers stay gated until Lot L5)
+export const READ_CONTRACT_VERSION = '1.26.0' // foldedState() direct folded read, no report computation (additive)
 
 /** Provenance of the last `branch.imported` for a locator (drawn from the raw event log). */
 export interface BranchProvenance {
@@ -689,6 +689,15 @@ export class TrackReader {
       cursor: { head: last?.contentHash ?? null, count: events.length },
       events,
     }
+  }
+
+  /**
+   * Direct folded-state read: ONE `readAll()` + `fold`, with NO report computation (no buckets, no
+   * baseline commit). For consumers that must decide from raw state alone, so no report precedence
+   * rule can leak into their verdict.
+   */
+  foldedState(): State {
+    return fold(this.events())
   }
 
   /**

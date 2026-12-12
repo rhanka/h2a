@@ -415,7 +415,13 @@ export {
   isEngagement,
   isMandate,
   isPolicy,
-  isSignature
+  isSignature,
+  validateMandate
+} from "./artifacts.js";
+export type {
+  H2AMandateRejection,
+  H2AMandateValidation,
+  H2AMandateValidationOptions
 } from "./artifacts.js";
 export {
   H2A_AUTHORITY_MATRIX,
@@ -1034,6 +1040,11 @@ export {
   withIdentityFence,
   withIdentityFenceSync,
   breakIdentityLockAsOperator,
+  IDENTITY_LOCK_BUSY,
+  IDENTITY_WAIT_BACKOFF,
+  identityLockBusyMessage,
+  identityWaitBackoffDelayMs,
+  IdentityLockBusyError,
   IdentityLockTimeoutError,
   type IdentityFenceLease,
   type IdentityFenceOptions,
@@ -1057,6 +1068,8 @@ export {
 export {
   resolveProviderSession,
   identityKeyPaths,
+  IDENTITY_WORKER_BACKOFF,
+  identityWorkerBackoffDelayMs,
   defaultProviderSessionReaders,
   readHostSessionName,
   createHostSessionNameRefresher,
@@ -1134,6 +1147,8 @@ export {
   appendConductorClaim,
   listConductorClaims,
   activeConductorClaims,
+  reassertHeldConductorClaim,
+  CLAIM_CONFLICT_CODE,
   recommendConductorLaunch,
   conductorLaunchCheck,
   recordSpawnRequest,

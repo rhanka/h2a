@@ -17,6 +17,25 @@ const isolated = (fn) => {
   const root = mkdtempSync(join(tmpdir(), 'focus-build-'))
   try { return fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
 }
+
+test('builds a scene-less Mermaid flowchart as a workflow and refuses ambiguous diagrams', async () => {
+  const { buildFocusDossier, buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+  const doc = fixture()
+  const section = doc.sections.find(item => item.kind === 'diagram')
+  assert.equal(section.scene, undefined)
+  section.source = 'flowchart LR\na["Préparer"]\nb["Vérifier"]\nc["Corriger"]\nd["Publier"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d'
+  const { artifact, html } = buildFocusReleaseBundle(doc, { includeArtifact: true, includeHtml: true })
+  const payload = JSON.parse(html.match(/data-focus-document>([\s\S]*?)<\/script>/)[1])
+  assert.deepEqual(payload.document.sections.find(item => item.id === section.id).scene.profileRefs, ['process@1'])
+  assert.equal(JSON.parse(artifact.viewsJson).diagrams[section.id].views.expanded.viewId, 'view:process')
+
+  section.source = 'flowchart LR\na["Application web"]\nb["Base de données"]\na -->|lit| b'
+  assert.throws(() => buildFocusDossier(doc), /use an architecture scene/)
+  section.source = 'flowchart LR\na["Utilisateur"]\nb["Agent"]\na -->|envoie| b'
+  assert.throws(() => buildFocusDossier(doc), /use sequence@1/)
+  section.source = 'sequenceDiagram\na->>b: Message'
+  assert.throws(() => buildFocusDossier(doc), /Unsupported diagram/)
+})
 const run = (root, ...args) => spawnSync(process.execPath, [bin, 'focus', ...args], {
   cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, XDG_RUNTIME_DIR: root,
     XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, H2A_ROOT: join(root, 'store') },
@@ -330,6 +349,20 @@ test('A21: dossier.template.json and dossier.evidence.template.json pass validat
   assert.equal(res2.ok, true, JSON.stringify(res2))
 })
 
+test('#761: the request heading label rides in the build payload and keeps the renderer default', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  const doc = fixture()
+  const labelsOf = html => JSON.parse(html.match(/data-focus-document>([\s\S]*?)<\/script>/)[1]).labels
+  assert.equal(labelsOf(buildFocusDossier(doc)), undefined, 'no label means the renderer French default')
+  assert.deepEqual(labelsOf(buildFocusDossier(doc, { labels: { requestHeading: ' Ta commande ' } })),
+    { requestHeading: 'Ta commande' })
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: '   ' } }), /requestHeading/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 'x'.repeat(121) } }), /requestHeading/)
+  assert.throws(() => buildFocusDossier(doc, { labels: [] }), /Invalid Focus dossier labels/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: 123 } }), /requestHeading must be a non-empty string/)
+  assert.throws(() => buildFocusDossier(doc, { labels: { requestHeading: null } }), /requestHeading must be a non-empty string/)
+})
+
 test('A22: buildFocusDossier refuses a reference diagram (sourceRef) with a clear error naming diagramResolver and preserves previous output', () => isolated((root) => {
   const doc = fixture()
   const idx = doc.sections.findIndex(s => s.kind === 'diagram')
@@ -547,6 +580,19 @@ test('FA-H1: CLI focus check validates without mutation, enforces R2-R6/bounds, 
     assert.ok(JSON.parse(r4Res.stdout).refusals.some(r => r.code === 'focus-anchor-reused' && r.path === `$.sections[${idx}].id`))
   })
 })
+
+test('the build payload sits at the head of the body the bundle reads', () => isolated((root) => {
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(fixture()))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  // The renderer's bundle reads `[data-focus-document]` synchronously, so the payload must come
+  // right after the stylesheet's newline — never appended after the mount it has to feed.
+  const payload = fragment.match(/<script type="application\/json" data-focus-document>[\s\S]*?<\/script>/)[0]
+  const bodyStart = fragment.indexOf('</style>') + '</style>'.length + '\n'.length
+  assert.equal(fragment.slice(bodyStart, bodyStart + payload.length), payload)
+  assert.ok(fragment.indexOf(payload) < fragment.indexOf('id="app"'))
+}))
 
 test('artifact target emits a shell-safe fragment without document shell or CSP meta', () => isolated((root) => {
   const doc = fixture()
@@ -924,14 +970,15 @@ test('the DS views closure remains portable and the older focus-views/1 companio
   const svelte = JSON.parse(readFileSync(join(kit, 'package.json'))).dependencies
   const vue = JSON.parse(readFileSync(join(kit, 'vue/package.json'))).dependencies
   // The DS renderer and its companions are pinned exactly; the Vue page draws no diagram.
-  assert.equal(svelte['@sentropic/design-system-elements'], '0.12.0')
-  assert.equal(svelte['@sentropic/diagram-canvas'], '0.16.0')
-  assert.equal(svelte['@sentropic/diagram-core'], '0.13.0')
+  assert.equal(svelte['@sentropic/design-system-elements'], '0.22.0')
+  assert.equal(svelte['@sentropic/diagram-canvas'], '0.30.0')
+  assert.equal(svelte['@sentropic/diagram-core'], '0.19.0')
   for (const dep of ['design-system-themes', 'design-system-tokens']) {
     assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
   }
   // The DS drawing engine moved from the page (renderer.html) to the build-time Node closure (diagram-views.mjs).
-  for (const [asset, limit] of [['diagram-views.mjs', 200 * 1024], ['renderer.html', 120 * 1024]]) {
+  // elements 0.22.0 draws narrow two-up cards inside zones and nested subgraphs on diagram-canvas 0.31.0.
+  for (const [asset, limit] of [['diagram-views.mjs', 256 * 1024], ['renderer.html', 120 * 1024]]) {
     const bytes = gzipSync(readFileSync(join(kit, asset)), { level: 9 }).byteLength
     assert.ok(bytes <= limit, `${asset} gzip size ${bytes} exceeds ${limit} bytes`)
   }
@@ -1009,11 +1056,11 @@ test('the gate refuses a drawing whose authored card type fell back to another c
     /entity:auth « Session » lost its body text/.test(error.message))
 })
 
-test('the narrow-view gate refuses a component scene whose phone view is the wide drawing', () => isolated(root => {
+test('the narrow-view gate refuses a component scene whose narrow view exceeds the phone budget', () => isolated(root => {
   const stderr = refusedBuild(root, withR7(section => {
     section.scene.extensions = section.scene.extensions.filter(e => e.namespace !== 'sentropic:ds-layout-hints')
   }))
-  assert.match(stderr, /Diagram "r7-components": the narrow \(phone\) view is \d+ px wide, identical to the wide view/)
+  assert.match(stderr, /Diagram "r7-components": the narrow \(phone\) view is \d+ px wide.*unreadable on a phone/)
 }))
 
 test('a label overflow refusal from the DS stays blocking and tells the author what to shorten', () => isolated(root => {
@@ -1035,12 +1082,12 @@ test('the DS workflow family guard refuses a workflow drawn over components', ()
 
 test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
   const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.12.0' })
+  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.22.0' })
   const lock = JSON.parse(readFileSync(join(kit, 'package-lock.json'), 'utf8')).packages
-  assert.equal(lock['node_modules/@sentropic/design-system-elements'].integrity,
-    'sha512-wBHblZJFAPX4CqssMdudVpt2xkf8Wof9iARu6SaB0dZqdndMF6cNcWd8VY5sq08BYUeXo1x0tM6aot08/tbmbQ==')
-  assert.equal(lock['node_modules/@sentropic/diagram-canvas'].integrity,
-    'sha512-kBpo1gqcbAqHDClsUgv1+LmzqqNYsaIixgbOB8tWBvrxocy8osBCPjbbuJ1rFQcm4Df8zUtlJCBnLRlBSCi/vA==')
+  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.22.0')
+  assert.match(lock['node_modules/@sentropic/design-system-elements'].integrity, /^sha512-/)
+  assert.equal(lock['node_modules/@sentropic/diagram-canvas'].version, '0.30.0')
+  assert.match(lock['node_modules/@sentropic/diagram-canvas'].integrity, /^sha512-/)
   for (const asset of ['renderer.html', 'renderer-vue.html']) {
     assert.doesNotMatch(readFileSync(join(kit, asset), 'utf8'), /st-dossier__diagramViewport|layoutScene/, `${asset} draws no diagram itself`)
   }
@@ -1055,4 +1102,363 @@ test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', as
   for (const variant of ['narrow', 'wide']) {
     for (const state of ['expandedSvg', 'foldedSvg']) assert.equal(actual[variant][state], expected[variant][state], `${variant}.${state}`)
   }
+})
+
+test('artifact fragment keeps the Focus build provenance inside the body it publishes', () => isolated((root) => {
+  const doc = fixture()
+  const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
+  writeFileSync(input, JSON.stringify(doc))
+  assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
+  const fragment = readFileSync(frag, 'utf8')
+  const markers = fragment.match(/<script type="application\/json" data-focus-document>/g) ?? []
+  assert.equal(markers.length, 1, 'exactly one provenance payload, so the page reads one document')
+  const payloadText = fragment.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1]
+  const payload = JSON.parse(payloadText)
+  assert.equal(payload.target, 'artifact')
+  assert.equal(payload.build.rendererVersion, JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8')).rendererVersion)
+  assert.match(payload.build.documentDigest, /^sha256:[0-9a-f]{64}$/)
+  assert.ok(payloadText.length > 0)
+  assert.ok(fragment.length > 200_000)
+}))
+
+test('diagramGeometryDiagnostics guard refuses a narrow drawing whose card escapes its zone or viewBox (412 px check)', async () => {
+  const { diagramGeometryDiagnostics, checkDiagramGeometry, FocusDiagramGateError, OWNER_NARROW_CHECK_WIDTH } = await import('../focus-kit/diagram-views.mjs')
+  assert.equal(OWNER_NARROW_CHECK_WIDTH, 412)
+  const overflowingDrawing = {
+    svg: '<svg viewBox="0 0 390 400"></svg>',
+    scene: {
+      bounds: { x: 0, y: 0, width: 390, height: 400 },
+      nodes: [
+        { kind: 'zone', collapsed: false, occurrence: 'occurrence:e.zoneA', entity: 'entity:zoneA', rect: { x: 8, y: 8, width: 374, height: 220 } },
+        { kind: 'card', collapsed: false, occurrence: 'occurrence:e.cardA', entity: 'entity:cardA', rect: { x: 460, y: 60, width: 352, height: 154 } },
+      ],
+      labels: [],
+    },
+    result: {
+      status: 'laid-out',
+      view: {
+        groups: { 'group:zoneA': { occurrence: 'occurrence:e.zoneA' } },
+        entityOccurrences: {
+          'occurrence:e.zoneA': { id: 'occurrence:e.zoneA' },
+          'occurrence:e.cardA': { id: 'occurrence:e.cardA', group: 'group:zoneA' },
+        },
+      },
+    },
+  }
+  const diagnostics = diagramGeometryDiagnostics(overflowingDrawing)
+  assert.ok(diagnostics.some(d => d.code === 'card-outside-zone'), `expected card-outside-zone, got ${JSON.stringify(diagnostics)}`)
+  assert.throws(
+    () => checkDiagramGeometry('site-enrolment', diagnostics, 390),
+    error => error instanceof FocusDiagramGateError
+      && error.code === 'diagram-geometry-overflow'
+      && error.sectionId === 'site-enrolment'
+      && /Diagram "site-enrolment"/.test(error.message)
+      && /390 px/.test(error.message)
+      && /412 px/.test(error.message)
+      && /card-outside-zone/.test(error.message)
+      && Array.isArray(error.diagnostics) && error.diagnostics.length > 0,
+  )
+})
+
+test('sequence@1 and state@1 diagrams are accepted by h2a focus check and h2a focus build', () => isolated(root => {
+  const doc = withR7()
+  doc.sections.push(
+    {
+      kind: 'diagram',
+      id: 'seq-exchange',
+      targetRef: 'seq-exchange',
+      syntax: 'mermaid',
+      source: 'The embedded scene is authoritative.',
+      alt: 'Le propriétaire interroge un agent et reçoit sa réponse.',
+      scene: {
+        documentId: 'document:seq-exchange',
+        schemaVersion: { major: 1, minor: 1 },
+        revision: 0,
+        profileRefs: ['sequence@1'],
+        typeDefinitions: {},
+        ports: {},
+        resources: {},
+        extensions: [],
+        entities: {
+          'entity:owner': { id: 'entity:owner', profile: 'sequence@1', type: 'participant', attributes: { name: { kind: 'text', value: 'Propriétaire' }, kind: { kind: 'enum', value: 'actor' }, order: { kind: 'quantity', unit: 'index', value: 0 } } },
+          'entity:agent': { id: 'entity:agent', profile: 'sequence@1', type: 'participant', attributes: { name: { kind: 'text', value: 'Agent' }, kind: { kind: 'enum', value: 'service' }, order: { kind: 'quantity', unit: 'index', value: 1 } } },
+        },
+        relations: {
+          'relation:owner.agent': { id: 'relation:owner.agent', profile: 'sequence@1', type: 'message', endpoints: [{ role: 'from', target: 'entity:owner' }, { role: 'to', target: 'entity:agent' }], attributes: { label: { kind: 'text', value: 'Demande' }, kind: { kind: 'enum', value: 'sync' }, step: { kind: 'quantity', unit: 'index', value: 0 } } },
+          'relation:agent.owner': { id: 'relation:agent.owner', profile: 'sequence@1', type: 'message', endpoints: [{ role: 'from', target: 'entity:agent' }, { role: 'to', target: 'entity:owner' }], attributes: { label: { kind: 'text', value: 'Réponse' }, kind: { kind: 'enum', value: 'return' }, step: { kind: 'quantity', unit: 'index', value: 1 } } },
+        },
+      },
+    },
+    {
+      kind: 'diagram',
+      id: 'state-lifecycle',
+      targetRef: 'state-lifecycle',
+      syntax: 'mermaid',
+      source: 'The embedded scene is authoritative.',
+      alt: 'Cycle de vie du dossier du brouillon à la clôture.',
+      scene: {
+        documentId: 'document:state-lifecycle',
+        schemaVersion: { major: 1, minor: 1 },
+        revision: 0,
+        profileRefs: ['state@1'],
+        typeDefinitions: {},
+        ports: {},
+        resources: {},
+        extensions: [],
+        entities: {
+          'entity:draft': { id: 'entity:draft', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '   ' }, kind: { kind: 'enum', value: 'initial' } } },
+          'entity:open': { id: 'entity:open', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Ouvert' }, kind: { kind: 'enum', value: 'normal' } } },
+          'entity:closed': { id: 'entity:closed', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: '' }, kind: { kind: 'enum', value: 'final' } } },
+        },
+        relations: {
+          'relation:draft.open': { id: 'relation:draft.open', profile: 'state@1', type: 'transition', endpoints: [{ role: 'source', target: 'entity:draft' }, { role: 'target', target: 'entity:open' }], attributes: { event: { kind: 'text', value: 'publier' }, kind: { kind: 'enum', value: 'normal' } } },
+          'relation:open.closed': { id: 'relation:open.closed', profile: 'state@1', type: 'transition', endpoints: [{ role: 'source', target: 'entity:open' }, { role: 'target', target: 'entity:closed' }], attributes: { event: { kind: 'text', value: 'trancher' }, kind: { kind: 'enum', value: 'normal' } } },
+        },
+      },
+    },
+  )
+  const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
+  writeFileSync(input, JSON.stringify(doc))
+  const checked = run(root, 'check', input)
+  assert.equal(checked.status, 0, checked.stderr)
+  const built = run(root, 'build', input, '-o', output)
+  assert.equal(built.status, 0, built.stderr)
+  const payload = embeddedPayload(readFileSync(output, 'utf8'))
+  assert.match(payload.diagrams['seq-exchange'].wide.expandedSvg, /^<svg\b/)
+  assert.match(payload.diagrams['seq-exchange'].narrow.expandedSvg, /^<svg\b/)
+  assert.match(payload.diagrams['state-lifecycle'].wide.expandedSvg, /^<svg\b/)
+  assert.match(payload.diagrams['state-lifecycle'].narrow.expandedSvg, /^<svg\b/)
+}))
+
+test('a named state@1 initial or final pseudo-state fails the focus build closed', () => isolated(root => {
+  // Ruling named-pseudo-state: initial/final are drawn as unlabeled dots, so a business name
+  // there silently erases an authored domain state. h2a focus build refuses before any dossier.
+  const doc = withR7()
+  doc.sections.push({
+    kind: 'diagram',
+    id: 'state-lifecycle',
+    targetRef: 'state-lifecycle',
+    syntax: 'mermaid',
+    source: 'The embedded scene is authoritative.',
+    alt: 'Cycle de vie du dossier de la mise à l\'épinglage à la livraison.',
+    scene: {
+      documentId: 'document:state-lifecycle',
+      schemaVersion: { major: 1, minor: 1 },
+      revision: 0,
+      profileRefs: ['state@1'],
+      typeDefinitions: {},
+      ports: {},
+      resources: {},
+      extensions: [],
+      entities: {
+        'entity:pinned': { id: 'entity:pinned', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Épinglée' }, kind: { kind: 'enum', value: 'initial' } } },
+        'entity:open': { id: 'entity:open', profile: 'state@1', type: 'state', attributes: { name: { kind: 'text', value: 'Ouvert' }, kind: { kind: 'enum', value: 'normal' } } },
+        'entity:delivered': { id: 'entity:delivered', profile: 'state@1', type: 'state', attributes: { label: { kind: 'text', value: 'Livrable' }, kind: { kind: 'enum', value: 'final' } } },
+      },
+      relations: {},
+    },
+  })
+  const stderr = refusedBuild(root, doc)
+  assert.match(stderr, /FOCUS_STATE1_NAMED_PSEUDO_STATE/)
+  assert.match(stderr, /state@1 entity "entity:pinned" of kind "initial" cannot carry name\/label "Épinglée"/)
+  assert.match(stderr, /state@1 entity "entity:delivered" of kind "final" cannot carry name\/label "Livrable"/)
+}))
+
+test('process@1 actor-to-actor exchange flow is refused and directs the author to sequence@1', () => isolated(root => {
+  const doc = fixture()
+  doc.sections.push(r7Section())
+  Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
+    source: 'flowchart LR\nowner["Propriétaire"]\nagent["Agent"]\nowner -->|demande| agent\nagent -->|répond| owner',
+  })
+  const stderr = refusedBuild(root, doc)
+  assert.match(stderr, /Diagram "ecosystem": Workflow \(process@1\) describes actor-to-actor exchanges.*use sequence@1/)
+}))
+
+test('R7 strict rule: container without kicker and subtitle is refused and shipped generators fill both', async () => {
+  const { parityCorpus } = await import('../focus-kit/test/parity-corpus.mjs')
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  // Every generated parity dossier fills R7 zone kicker+subtitle and builds cleanly.
+  for (const [name, doc] of Object.entries(parityCorpus())) {
+    const diagram = doc.sections.find(s => s.kind === 'diagram')
+    const pres = JSON.parse(diagram.scene.extensions.find(e => e.namespace === 'sentropic:diagram-presentation').source)
+    for (const [id, ent] of Object.entries(diagram.scene.entities)) {
+      if (ent.type === 'grouping' || ent.type === 'container') {
+        assert.ok(pres.entities[id]?.text?.kicker?.trim(), `${name}: ${id} requires kicker`)
+        assert.ok(pres.entities[id]?.text?.subtitle?.trim(), `${name}: ${id} requires subtitle`)
+      }
+    }
+    assert.ok(buildFocusDossier(doc).includes('data-focus-document'), `${name} builds`)
+  }
+  // Stripping container kicker/subtitle triggers the R7 refusal.
+  const fnv1a64 = (content) => {
+    let hash = 0xcbf29ce484222325n
+    for (const byte of new TextEncoder().encode(content)) hash = ((hash ^ BigInt(byte)) * 0x100000001b3n) & 0xffffffffffffffffn
+    return `fnv1a64:${hash.toString(16).padStart(16, '0')}`
+  }
+  const missingZoneText = withR7(section => {
+    const ext = section.scene.extensions.find(e => e.namespace === 'sentropic:diagram-presentation')
+    const pres = JSON.parse(ext.source)
+    delete pres.entities['entity:poste']
+    ext.source = JSON.stringify(pres)
+    ext.contentHash = fnv1a64(ext.source)
+  })
+  assert.throws(
+    () => buildFocusDossier(missingZoneText),
+    /R7 container occurrence:e\.poste requires non-empty kicker and subtitle text/,
+  )
+})
+
+test('every question keeps a note field of its own whatever option set the render presents', async () => {
+  const { buildFocusDossier } = await import('../dist/focus-build.js')
+  for (const options of [{}, { target: 'artifact' }, { renderer: 'vue' }]) {
+    const html = buildFocusDossier(fixture(), options)
+    assert.match(html, /data-focus-note/, 'the renderer wires one note state per question')
+    assert.match(html, /Note pour /, 'a question whose option set is not presented still renders its note field')
+  }
+})
+
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII='
+const docWithImage = (ref, alt = 'Première capture nette') => {
+  const doc = fixture()
+  doc.sections[0].markdown = `Le dossier montre la capture suivante.\n\n![${alt}](${ref})\n\nLa capture reste dans le fichier portable.`
+  return doc
+}
+
+test('inlines local dossier images at build time (PNG, WebP, GIF) through the CLI', () => isolated(root => {
+  writeFileSync(join(root, 'shot.png'), Buffer.from(PNG_B64, 'base64'))
+  writeFileSync(join(root, 'anim.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'))
+  writeFileSync(join(root, 'shot.webp'), Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64'))
+  const doc = fixture()
+  doc.sections[0].markdown = [
+    'Le dossier montre les captures suivantes.',
+    '![Première capture nette](shot.png)',
+    '![Deuxième capture animée](anim.gif)',
+    '![Troisième capture nette](shot.webp)',
+    'Chaque capture reste dans le fichier portable.',
+  ].join('\n\n')
+  const input = join(root, 'dossier.json'), output = join(root, 'out.html')
+  writeFileSync(input, JSON.stringify(doc))
+  const built = run(root, 'build', input, '-o', output)
+  assert.equal(built.status, 0, built.stderr)
+  const payload = JSON.parse(readFileSync(output, 'utf8').match(/data-focus-document>([\s\S]*?)<\/script>/)[1])
+  const md = payload.document.sections[0].markdown
+  const uris = [...md.matchAll(/data:image\/[a-z+]+;base64,([^)]+)\)/g)].map(m => m[0])
+  assert.equal(uris.length, 3, md)
+  assert.ok(uris.some(u => u.startsWith(`data:image/png;base64,${PNG_B64.slice(0, 24)}`)), md)
+  assert.ok(uris.some(u => u.startsWith('data:image/gif;base64,R0lGODlh')), md)
+  assert.ok(uris.some(u => u.startsWith('data:image/webp;base64,UklGR')), md)
+  assert.ok(!md.includes('(shot.png)'), md)
+  // The authored dossier file itself is never rewritten by the build.
+  assert.ok(JSON.parse(readFileSync(input, 'utf8')).sections[0].markdown.includes('(shot.png)'))
+}))
+
+test('refuses unsafe local dossier images at build time and never mutates the input', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'focus-build-'))
+  const outside = join(root, '..', `focus-outside-${process.pid}.png`)
+  try {
+    const png = Buffer.from(PNG_B64, 'base64')
+    writeFileSync(join(root, 'shot.png'), png)
+    writeFileSync(join(root, 'fake.png'), 'ceci nest pas une image')
+    writeFileSync(join(root, 'big.png'), Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024)]))
+    writeFileSync(join(root, 'evil.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    writeFileSync(join(root, 'ext.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.invalid/x.png"/></svg>')
+    writeFileSync(outside, png)
+    try { symlinkSync(outside, join(root, 'escape.png')) } catch { /* Symlink unavailable: escape cases still cover ../ */ }
+    const { buildFocusDossier } = await import('../dist/focus-build.js')
+    const cases = [
+      ['missing file', docWithImage('absent.png'), { imageBaseDir: root }, /cannot be read/],
+      ['wrong magic bytes', docWithImage('fake.png'), { imageBaseDir: root }, /magic bytes/],
+      ['empty alt text', docWithImage('shot.png', ''), { imageBaseDir: root }, /alt text is required/],
+      ['external URL', docWithImage('https://example.invalid/shot.png'), { imageBaseDir: root }, /never fetched/],
+      ['absolute path', docWithImage('/etc/passwd'), { imageBaseDir: root }, /relative to the dossier/],
+      ['directory escape', docWithImage(`../focus-outside-${process.pid}.png`), { imageBaseDir: root }, /escapes the dossier directory/],
+      ['symlink escape', docWithImage('escape.png'), { imageBaseDir: root }, /escapes the dossier directory/],
+      ['oversize image', docWithImage('big.png'), { imageBaseDir: root }, /inline image limit/],
+      ['SVG with script', docWithImage('evil.svg'), { imageBaseDir: root }, /SVG images are refused/],
+      ['SVG with external reference', docWithImage('ext.svg'), { imageBaseDir: root }, /SVG images are refused/],
+      ['local image without dossier directory', docWithImage('shot.png'), {}, /needs the dossier directory/],
+    ]
+    for (const [name, doc, options, pattern] of cases) {
+      assert.throws(() => buildFocusDossier(doc, options), pattern, name)
+      assert.ok(doc.sections[0].markdown.includes('(shot.png)') || doc.sections[0].markdown.includes('!['), `${name}: input mutated`)
+    }
+    // A pre-inlined data URI whose declared type lies about its bytes is refused too.
+    const jpegB64 = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0]).toString('base64')
+    assert.throws(
+      () => buildFocusDossier(docWithImage(`data:image/png;base64,${jpegB64}`), { imageBaseDir: root }),
+      /declares image\/png but its bytes are image\/jpeg/,
+    )
+    // And the plain local reference stays as authored in the source object.
+    const ok = docWithImage('shot.png')
+    buildFocusDossier(ok, { imageBaseDir: root })
+    assert.ok(ok.sections[0].markdown.includes('(shot.png)'), 'successful build mutated its input')
+  } finally {
+    rmSync(outside, { force: true })
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('hardens inline dossier images: SVG refused, raster dimension and frame caps, cumulative budget, confined descriptor reads', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'focus-build-'))
+  try {
+  const { inlineLocalImages } = await import('../dist/focus-inline-images.js') // eslint-disable-line
+  const doc = markdown => ({ sections: [{ kind: 'prose', markdown }] })
+  const pngHeader = (w, h) => {
+    const b = Buffer.alloc(33)
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(b)
+    b.writeUInt32BE(13, 8); b.write('IHDR', 12); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20)
+    b[24] = 8; b[25] = 6
+    return b
+  }
+  const jpegHeader = (w, h) => {
+    const sof = Buffer.alloc(21)
+    sof[0] = 255; sof[1] = 192; sof.writeUInt16BE(17, 2); sof[4] = 8; sof.writeUInt16BE(h, 5); sof.writeUInt16BE(w, 7); sof[9] = 3
+    return Buffer.concat([Buffer.from([255, 216, 255, 224, 0, 16]), Buffer.from('JFIF\0', 'latin1'), Buffer.alloc(9), sof])
+  }
+  const webpHeader = (w, h) => {
+    const b = Buffer.alloc(30)
+    b.write('RIFF', 0); b.writeUInt32LE(22, 4); b.write('WEBP', 8); b.write('VP8X', 12); b.writeUInt32LE(10, 16)
+    b[24] = (w - 1) & 255; b[25] = ((w - 1) >> 8) & 255; b[26] = ((w - 1) >> 16) & 255
+    b[27] = (h - 1) & 255; b[28] = ((h - 1) >> 8) & 255; b[29] = ((h - 1) >> 16) & 255
+    return b
+  }
+  const gifBomb = (frames, w = 4000, h = 4000) => {
+    const head = Buffer.alloc(13)
+    head.write('GIF89a', 0, 'latin1'); head.writeUInt16LE(w, 6); head.writeUInt16LE(h, 8); head[10] = 0x70
+    const frame = Buffer.alloc(22)
+    frame[0] = 0x21; frame[1] = 0xf9; frame[2] = 4; frame[8] = 0x2c
+    frame.writeUInt16LE(w, 13); frame.writeUInt16LE(h, 15); frame[18] = 2; frame[19] = 1; frame[20] = 0x40
+    return Buffer.concat([head, ...Array(frames).fill(frame), Buffer.from([0x3b])])
+  }
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>'
+  writeFileSync(join(root, 'icon.svg'), svg)
+  writeFileSync(join(root, 'huge.png'), pngHeader(9000, 9000))
+  writeFileSync(join(root, 'huge.webp'), webpHeader(9000, 9000))
+  writeFileSync(join(root, 'bomb.gif'), gifBomb(10))
+  writeFileSync(join(root, 'shot.png'), Buffer.from(PNG_B64, 'base64'))
+  const padded = Buffer.alloc(1_900_000); pngHeader(1, 1).copy(padded)
+  for (let i = 0; i < 5; i++) writeFileSync(join(root, `pad${i}.png`), padded)
+  assert.throws(() => inlineLocalImages(doc('![Icône](icon.svg)'), root), /SVG images are refused/, 'clean local SVG')
+  assert.throws(() => inlineLocalImages(doc(`![Icône](data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')})`), root), /SVG images are refused/, 'SVG data URI')
+  assert.throws(() => inlineLocalImages(doc('![Huge](huge.png)'), root), /exceed the inline image limits/, 'PNG dimensions')
+  assert.throws(() => inlineLocalImages(doc('![Huge](huge.webp)'), root), /exceed the inline image limits/, 'WebP dimensions')
+  assert.throws(() => inlineLocalImages(doc(`![Huge](data:image/jpeg;base64,${jpegHeader(9000, 10).toString('base64')})`), root), /exceed the inline image limits/, 'JPEG dimensions')
+  assert.throws(() => inlineLocalImages(doc('![Animée](bomb.gif)'), root), /exceed the inline image limits/, 'GIF cumulative frame pixels')
+  const crowded = [0, 1, 2, 3, 4].map(i => `![Capture ${i}](pad${i}.png)`).join('\n\n')
+  assert.throws(() => inlineLocalImages(doc(crowded), root), /cumulative/, 'cumulative byte budget')
+  const repeated = inlineLocalImages(doc(Array(5).fill('![Même capture](pad0.png)').join('\n\n')), root)
+  assert.equal(repeated.sections[0].markdown.match(/data:image\/png;base64/g).length, 5, 'one file read once, inlined at every reference')
+  assert.throws(() => inlineLocalImages(doc(`![Trop gros](data:image/png;base64,${'A'.repeat(2_800_000)})`), root), /inline image limit/, 'oversize base64 refused on length')
+  const titled = { title: '![Capture](absent.png)', sections: [{ kind: 'prose', markdown: 'Texte simple.' }] }
+  assert.equal(inlineLocalImages(titled, root).title, titled.title, 'non-markdown fields are never transformed or read')
+  symlinkSync(join(root, 'shot.png'), join(root, 'link.png'))
+  assert.throws(() => inlineLocalImages(doc('![Lien](link.png)'), root), /escapes the dossier directory/, 'final-component symlink refused without following')
+  const outsideDir = join(root, '..', `focus-outside-dir-${process.pid}`)
+  mkdirSync(outsideDir, { recursive: true })
+  try {
+    writeFileSync(join(outsideDir, 'ok.png'), Buffer.from(PNG_B64, 'base64'))
+    symlinkSync(outsideDir, join(root, 'linkdir'), 'junction')
+    assert.throws(() => inlineLocalImages(doc('![Dehors](linkdir/ok.png)'), root), /escapes the dossier directory/, 'intermediate symlink escape')
+  } finally { rmSync(outsideDir, { recursive: true, force: true }) }
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

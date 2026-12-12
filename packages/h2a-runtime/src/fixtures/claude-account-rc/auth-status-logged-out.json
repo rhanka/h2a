@@ -1,0 +1,10 @@
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/fixture/claude-config/projects",
+  "configDirectory": "/fixture/claude-config",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true
+}
