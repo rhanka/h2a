@@ -142,7 +142,8 @@ async function centralToolResult(
     ? (result as CallToolResult)
     : {
         content: [{ type: "text", text: JSON.stringify(result) }],
-        isError: Boolean(result && typeof result === "object" && "error" in result)
+        isError: Boolean(result && typeof result === "object" && "error" in result &&
+          !(name === "h2a_run" && "state" in result && result.state === "unknown"))
       };
   // Break up large tool-result serialization from boundCallToolResultAsync frame encoding.
   if (shaped.content.some((item) => item.type === "text" && typeof item.text === "string" && item.text.length > 65_536)) {
@@ -242,9 +243,10 @@ export function createCentralProtocolServer(
         // The raw read dispatch checks attachment ownership without creating a
         // durable operation. HTTP still counts it for the central drain.
         if (lockFreeRead && typeof participant.read === "function") return await participant.read(invoke);
+        const preserveResult = name === "h2a_run";
         return typeof participant.callAsync === "function"
-          ? await participant.callAsync(invoke, { deadline, signal })
-          : await participant.call(invoke);
+          ? await participant.callAsync(invoke, { deadline, signal }, preserveResult)
+          : await participant.call(invoke, preserveResult);
       } catch (error) {
         if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
           return {
