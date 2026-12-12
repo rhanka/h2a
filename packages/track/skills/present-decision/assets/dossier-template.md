@@ -1,8 +1,7 @@
 # Decision <subject> — <decision object>
 
 Default delivery: a Focus artifact on the bound surface or a standalone portable Focus HTML file, never a claude.ai artifact.
-Author `dossier.json` from the Focus schema (v1 or v2 embedded evidence), replacing every example, validate against the Focus gate, and deliver through the host's decision-dossier workflow. Include a relevant ecosystem diagram
-(`ecosystem:overview`, `ecosystem:models`, `ecosystem:knowledge`, `ecosystem:interfaces`).
+Author `dossier.json` from the Focus schema (v1 or v2 embedded evidence), replacing every example, validate against the Focus gate, and deliver through the host's decision-dossier workflow.
 Use the following as the content checklist for the document sections, not an alternative renderer.
 
 > Title: one short line, plain words, no slogan/thesis. HTML `<title>` identical to visible title;
@@ -18,8 +17,6 @@ Use the following as the content checklist for the document sections, not an alt
 
 **Context:** <current behavior and representative problem/scenario; affected people and constraints>.
 **Facts [FACT]:** <decisive evidence with source>. **Assumptions / unknowns:** <what remains uncertain>.
-
-**Diagram:** <declare `sentropic:diagram-intent@1` (`purpose`, `justification` audited in peer review); show architecture with `generic@2`/`archimate@2` on `0.21.0` (R6 repo/package origin, R7 zone `kicker`+`subtitle`) — transitioning to `engram:archi@2` (`0` steps-as-boxes) at L3 (`>= 0.22.x`) — or standalone non-architecture diagrams (`0` component boxes): actor exchanges (`sequence@1`, never `process@1`), lifecycle (`state@1`), data (`erd@1`), pipelines (`dataflow@1`), or step workflows (`process@1`), placed before calling the native question tool>.
 
 | Option | Choice | Owner consequence: main benefit and drawback | Cost / rollback |
 | --- | --- | --- | --- |
@@ -37,6 +34,12 @@ self-contained question within the declared total budget. Explain dependencies b
 
 **Request trace / acceptance:** <each demand → option or criterion; explicit gaps/departures>.
 **Answer needed:** <smallest concrete choice>.
+If you include a diagram, declare `sentropic:diagram-intent@1` with a purpose and a justification for
+peer review. Use `generic@2` or `archimate@2` for architecture on `0.21.0` with R6 repo/package
+origin and R7 zone `kicker` and `subtitle`. Use `engram:archi@2` at L3 (`>= 0.22.x`) with zero
+steps as boxes. For standalone diagrams with zero component boxes, use `sequence@1` for actor
+exchanges, `state@1` for lifecycles, `erd@1` for data models, `dataflow@1` for pipelines and
+`process@1` for step workflows. Present the diagram before calling the native question tool.
 Use the exposed native question tool after presenting this dossier; never a bare text question.
 If unavailable, explain the limitation and leave the decision pending.
 

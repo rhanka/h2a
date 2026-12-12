@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { ecosystemDiagram } from './diagram-fixtures.mjs';
 import { evidenceFixture, digest } from './evidence-fixtures.mjs';
 import { portable, isolatedEnvironment } from './evidence-harness.mjs';
 
@@ -17,7 +18,7 @@ test('bibliography anchors and decision response work through CDP, clipboard and
     const question = doc.sections.find(s => s.kind === 'question');
     const options = doc.sections.find(s => s.kind === 'optionSet');
     const rationale = doc.sections.find(s => s.id === 'rationale');
-    doc.sections = [doc.sections[0], doc.sections.find(s => s.kind === 'diagram'), ...Array.from({ length: 3 }, (_, i) => {
+    doc.sections = [doc.sections[0], ecosystemDiagram(), ...Array.from({ length: 3 }, (_, i) => {
       const q = structuredClone(question), o = structuredClone(options), r = structuredClone(rationale);
       for (const section of [q, o, r]) { section.id += i; section.targetRef += i; section.questionId = q.id; }
       delete q.questionId;

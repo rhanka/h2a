@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { ecosystemDiagram, withEcosystemDiagram } from '../focus-kit/test/diagram-fixtures.mjs'
 import * as portableValidator from '../focus-kit/validator.mjs'
 
 const kit = new URL('../focus-kit/', import.meta.url)
@@ -8,7 +9,6 @@ const template = () => JSON.parse(readFileSync(new URL('dossier.template.json', 
 
 const tableOnly = () => {
   const doc = template()
-  doc.sections = doc.sections.filter(section => section.kind !== 'diagram')
   doc.schemaVersion = 2
   doc.sources = []
   doc.citations = []
@@ -27,15 +27,9 @@ const tableOnly = () => {
   return doc
 }
 
-const proseOnly = () => {
-  const doc = template()
-  doc.sections = doc.sections.filter(section => section.kind !== 'diagram')
-  return doc
-}
-
 // v1 is the implicit legacy shape: no `schemaVersion`, hence no `annexes` envelope either.
 const proseOnlyV1 = () => {
-  const doc = proseOnly()
+  const doc = template()
   assert.equal(doc.schemaVersion, undefined, 'the v1 fixture carries no explicit schemaVersion')
   assert.equal('annexes' in doc, false, 'v1 has no annexes envelope')
   return doc
@@ -66,7 +60,7 @@ test('figure-presence case 1: a table-only v2 decision dossier builds with no di
 })
 
 test('figure-presence case 2: a diagram-only decision dossier still builds', () => {
-  const doc = template()
+  const doc = withEcosystemDiagram(template())
   assert.equal(doc.sections.filter(section => section.kind === 'table').length, 0)
   const outcome = buildFocusReleaseBundle(doc, { includeArtifact: true })
   assert.equal(outcome.warnings.length, 0)
@@ -114,7 +108,7 @@ test('figure-presence case 5: a table does not shield an invalid diagram', () =>
     .filter(extension => extension.namespace !== 'sentropic:diagram-presentation')
   const error = refusal({
     ...doc,
-    sections: [{ ...template().sections.find(section => section.kind === 'diagram'), ...generic2 }, ...doc.sections],
+    sections: [{ ...ecosystemDiagram(), ...generic2 }, ...doc.sections],
   })
   assert.ok(error, 'the invalid diagram is refused even with a table present')
   // Strict equality on the diagram gate: the table must not shield it, and no other code stands in.

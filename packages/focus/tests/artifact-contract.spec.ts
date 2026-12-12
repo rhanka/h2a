@@ -53,6 +53,9 @@ const v1Fixture = (): DecisionDossierDocumentV1 =>
 const v2Fixture = (): DecisionDossierDocumentV2 =>
   loadJson<DecisionDossierDocumentV2>("../../h2a/focus-kit/dossier.evidence.template.json");
 
+const ecosystemDiagram = () =>
+  loadJson<DecisionDossierDocumentV1["sections"][number]>("../../h2a/focus-kit/test/fixtures/ecosystem.section.json");
+
 const reportFixture = (): ReportDocument =>
   loadJson<ReportDocument>("./fixtures/benchmark-report.json");
 
@@ -388,6 +391,7 @@ describe("FA-H1 artifact contract: gate R2-R6, bounds, canonicalization and mani
 
   it("exports focus-dossier/1 and focus-views/1 contracts with documented derived field and strict validation", () => {
     const doc = v2Fixture();
+    doc.sections.splice(1, 0, ecosystemDiagram());
     const renderer = sampleRenderer("0.3.0");
     const docDigest = documentDigest(doc);
 
@@ -461,6 +465,7 @@ describe("FA-H1 artifact contract: gate R2-R6, bounds, canonicalization and mani
 
   it("produces identical canonical bytes and sha256: digest across Node, browser bundle, and file bytes without section enrichment", () => {
     const doc = v1Fixture();
+    doc.sections.splice(1, 0, ecosystemDiagram());
     // Source-only diagram has no `scene` in canonical bytes.
     expect(doc.sections.find((s) => s.kind === "diagram")?.scene).toBeUndefined();
 

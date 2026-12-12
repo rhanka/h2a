@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
+import { withEcosystemDiagram } from './diagram-fixtures.mjs';
 import { renderHtml } from '../../../track/src/focus-vendor/render/html.js';
 
 test('the comment field uses informal French and lines up with its label in the body font', async () => {
@@ -41,9 +42,6 @@ for (const renderer of ['portable', 'generic']) {
     let browser;
     try {
       const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
-      // A decision dossier carries at least one figure (P13). The template diagram is removed so the
-      // glossary is the only folded block the test navigates, and the figure becomes a v2 annex table.
-      doc.sections = doc.sections.filter(s => s.kind !== 'diagram');
       doc.schemaVersion = 2;
       doc.sources = [];
       doc.citations = [];
@@ -128,7 +126,7 @@ test('portable Focus works offline on desktop and phone with responsive DS diagr
   const root = mkdtempSync(join(tmpdir(), 'focus-browser-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     doc.sections.find(s => s.kind === 'question').id = '__proto__';
     for (const section of doc.sections) if (section.questionId === 'format') section.questionId = '__proto__';
     doc.sections.find(s => s.kind === 'prose').markdown += '\n\n</script><img src=x onerror=alert(1)>';
@@ -184,7 +182,7 @@ test('presents all option sets with their question and resolves labels across se
   const root = mkdtempSync(join(tmpdir(), 'focus-options-browser-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     const question = doc.sections.find(s => s.kind === 'question');
     const set = doc.sections.find(s => s.kind === 'optionSet');
     question.recommendedAnswer = 'Ce choix facilite le partage et la lecture hors connexion.';
@@ -239,7 +237,7 @@ test('the browser shows the build-time DS drawing of an embedded scene and never
   const root = mkdtempSync(join(tmpdir(), 'focus-no-views-browser-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     const semantic = JSON.parse(readFileSync(new URL('../../../focus/tests/diagram-core-generic.fixture.json', import.meta.url), 'utf8'));
     doc.sections.find(s => s.kind === 'diagram').scene = semantic;
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html');
@@ -290,7 +288,7 @@ test('artifact fragment renders at 390 and 800 px inside an artifact shell with 
   const root = mkdtempSync(join(tmpdir(), 'focus-artifact-shell-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     const { buildFocusDossier } = await import('../../dist/focus-build.js');
     const fragment = buildFocusDossier(doc, { target: 'artifact' });
     assert.doesNotMatch(fragment.replace(/(<script\b[^>]*>)[\s\S]*?<\/script>/gi, '$1</script>'), /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]/i);
