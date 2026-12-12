@@ -138,6 +138,8 @@ const { applicationForeground } = await import(
 );
 const { nativeAgentPresence } = await import("./native-agent-presence.js");
 const { readLaunchConfig } = await import("./launch-config-capture.js");
+// The D2 manual-permission suffix a PROXIED Claude launch carries (#783).
+const { D2_MANUAL_ARGS } = await import("./d2-manual-permissions.js");
 
 /** Unwrap the 3-state registry read (must be "ok" in these fixtures). */
 function loadEntries(): import("./registry.js").RegistryEntry[] {
@@ -728,7 +730,12 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
     expect(code).toBe(0);
     expect(startNativeSession).toHaveBeenCalledTimes(1);
     const argv = startNativeSession.mock.calls[0]?.[3] as string[];
-    expect(argv).toEqual(["--resume", CONV_ID, "--remote-control", requestedName]);
+    // This resume is PROXIED (`--gw`), so the argv carries #783's D2 manual
+    // permission suffix exactly as every other proxied Claude launch does; the
+    // gateway's classifier guard refuses auto-mode requests (#787), so a
+    // proxied session without it cannot run. What this test pins is unchanged:
+    // the explicit name is honoured VERBATIM (never the workspace-derived one).
+    expect(argv).toEqual(["--resume", CONV_ID, "--remote-control", requestedName, ...D2_MANUAL_ARGS]);
     expect(argv).not.toContain(workspaceName);
     expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(killLocalSession).not.toHaveBeenCalled();
