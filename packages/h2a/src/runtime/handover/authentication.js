@@ -8,6 +8,11 @@ const context = m => ({ service: m.service, namespaceId: m.namespaceId, generati
 export const CENTRAL_PROBE_PATH = '/_h2a-central/probe';
 const probeIdentity = (attachmentId, transportEpoch) => attachmentId === 'control' && transportEpoch === 1;
 const probeGrantKeys = 'clientNonce,generation,grantNonce,mac,namespaceId,publicationEpoch,schemaVersion,service';
+// Replay memory for consumed probe grants. Bounded on its own so the probe route
+// keeps working when the challenge capacity is small: the A2 fixture lowers it
+// to saturate the ordinary pools, which says nothing about how many grants a
+// 30 s window may hold.
+const probeGrantReplayCapacity = 128;
 export function isControlRequest(path, wireBody) {
   if (path.startsWith('/_h2a-central/')) return true;
   try {
@@ -62,7 +67,7 @@ export class ConnectionAuthentication {
       value.generation !== this.marker.generation || digest(value.publicationEpoch) !== digest(this.marker.publicationEpoch) ||
       !verify(this.key, 'probe-grant', context(this.marker), unsigned(value), value.mac)) throw new Error('probe_grant_required');
     if (this.#probeGrants.has(value.grantNonce)) throw new Error('probe_grant_replayed');
-    if (this.#probeGrants.size >= this.capacity) throw new Error('probe_grant_capacity');
+    if (this.#probeGrants.size >= probeGrantReplayCapacity) throw new Error('probe_grant_capacity');
     this.#probeGrants.set(value.grantNonce, this.now() + this.validityMs);
     return value;
   }
