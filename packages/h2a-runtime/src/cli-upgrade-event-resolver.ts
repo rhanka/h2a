@@ -61,15 +61,25 @@ const STRICTNESS: readonly CliUpgradeVerdict[] = ["auto", "ask", "ask-first", "n
 const strictest = (a: CliUpgradeVerdict, b: CliUpgradeVerdict): CliUpgradeVerdict =>
   STRICTNESS.indexOf(a) >= STRICTNESS.indexOf(b) ? a : b;
 
-/** Is the act's capability a fact h2a can point at? `*` carries no per-CLI fact: a fleet run's
- * sessions are re-evaluated one by one (R17), so the fleet answer alone decides its own type. */
+/** The capability a type needs, read through the closed list only: a stranger needs none h2a names. */
+function capabilityOf(eventType: string): CliUpgradeCapabilityKind | "none" | undefined {
+  return Object.hasOwn(CAPABILITY, eventType) ? CAPABILITY[eventType as CliUpgradeEventType] : undefined;
+}
+
+/** Is the act's capability a fact h2a can point at? Only `restart.fleet` is exempt from a per-CLI
+ * fact: a fleet run's sessions are re-evaluated one by one (R17), so the fleet answer alone decides
+ * its own type. Every other required capability is demonstrated by its own key, `*` included. */
 export function demonstratedCapability(
-  kind: CliUpgradeCapabilityKind,
+  eventType: CliUpgradeEventType,
   facts: CliUpgradeCapabilityFacts,
   cli: string,
 ): boolean {
-  if (cli === "*") return true;
-  return facts[kind]?.[cli] === true;
+  if (eventType === "restart.fleet") return true;
+  const kind = capabilityOf(eventType);
+  if (kind === undefined) return false;
+  if (kind === "none") return true;
+  const byCli = Object.hasOwn(facts, kind) ? facts[kind] : undefined;
+  return byCli !== undefined && Object.hasOwn(byCli, cli) && byCli[cli] === true;
 }
 
 /** Scopes a type is looked up at, in order: the exact CLI first, then `*` (1.1); a fleet run is
@@ -79,13 +89,14 @@ export function scopeCandidates(eventType: CliUpgradeEventType, cli: string): re
   return cli === "*" ? ["*"] : [cli, "*"];
 }
 
-/** The rule recorded for one type, at the first scope that carries one. A dictionary built
- * without a prototype is still read through its own keys only, so `*` cannot be forged. */
+/** The rule recorded for one type, at the first scope that carries one. Each dictionary is read
+ * through its own keys only, so neither an inherited type nor an inherited scope can be forged. */
 export function lookupCliUpgradeAnswer(
   policy: CliUpgradeAnswerRules,
   eventType: CliUpgradeEventType,
   cli: string,
 ): { scope: string; answer: CliUpgradeAnswer } | undefined {
+  if (!Object.hasOwn(policy.answers, eventType)) return undefined;
   const byScope = policy.answers[eventType];
   if (!byScope) return undefined;
   for (const scope of scopeCandidates(eventType, cli)) {
@@ -102,11 +113,13 @@ function verdictForType(
   policy: CliUpgradeAnswerRules,
   facts: CliUpgradeCapabilityFacts,
 ): CliUpgradeTypeVerdict {
+  const capability = capabilityOf(eventType);
+  // A type outside the closed list is not resolvable at all, so it is never a go-ahead.
+  if (capability === undefined) return { eventType, answer: "unanswered", verdict: "ask-first" };
   const found = lookupCliUpgradeAnswer(policy, eventType, cli);
   if (!found) return { eventType, answer: "unanswered", verdict: "ask-first" };
   const { scope, answer } = found;
-  const capability = CAPABILITY[eventType];
-  if (answer.decision !== "auto" || capability === "none" || demonstratedCapability(capability, facts, cli)) {
+  if (answer.decision !== "auto" || capability === "none" || demonstratedCapability(eventType, facts, cli)) {
     return { eventType, answer: answer.decision, scope, verdict: answer.decision };
   }
   return { eventType, answer: "auto", scope, verdict: "ask", notice: "auto-not-available" };
