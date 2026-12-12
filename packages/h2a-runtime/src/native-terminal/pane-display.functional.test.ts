@@ -362,7 +362,10 @@ describe.skipIf(process.platform !== "linux")("pane display — real host, real 
     for (const s of sessions) {
       await until(() => true);
       const deadline = Date.now() + 30_000;
-      while (!(await f.client.readOutput(s.id, 0, 30_000)).chunks.some((c) => c.data.includes("PRÊT>"))) {
+      while (true) {
+        const { chunks } = await f.client.readOutput(s.id, 0, 30_000);
+        // A PTY can split the prompt across output chunks.
+        if (chunks.map((chunk) => chunk.data).join("").includes("PRÊT>")) break;
         if (Date.now() > deadline) throw new Error(`${s.id} never printed its prompt`);
         await sleep(50);
       }

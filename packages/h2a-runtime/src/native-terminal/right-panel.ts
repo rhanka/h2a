@@ -299,6 +299,8 @@ export type RightPanelSession = Readonly<{
   project?: string;
   /** Explicit workspace display name when provided; derived from `project` otherwise. */
   workspace?: string | undefined;
+  /** Native session's working scope, before grouping under a configured project. */
+  scope?: string | undefined;
   tool?: string;
   identityDetails?: readonly RightPanelExtraRow[];
   /** Declared agent role (`conductor`, `builder`, `archi`, …, fallback `"agent"`; `ARCH.md §3`). */
@@ -2010,6 +2012,15 @@ function conductorHasChildren(agent: UnifiedAgentNode, repo: RepoBranch): boolea
   return repo.agents.length > 1 || agent.delegatedChildren.length > 0 || agent.extraRows.length > 0;
 }
 
+function isConductor(agent: UnifiedAgentNode): boolean {
+  return agent.role === "conductor" || agent.role === "control";
+}
+
+function hasLiveSession(agent: UnifiedAgentNode): boolean {
+  return agent.sessionId !== undefined ||
+    (agent.pin?.activeElsewhere !== undefined && agent.pin.activeElsewhere.source !== "unknown");
+}
+
 type TreeEntry =
   | Readonly<{
       nodeKey: string;
@@ -3300,12 +3311,26 @@ export class RightPanelController {
 
       const agentsByWs = new Map<string, UnifiedAgentNode[]>();
       const ungroupedAgents: UnifiedAgentNode[] = [];
+      const conductorScopes = new Set(agents.filter(isConductor).flatMap((agent) => agent.workspace ?? []));
+      const attachedLaneScopes = new Set<string>();
       for (const ag of agents) {
         if (ag.workspace) {
-          addProjectMapping(ag.workspace, ag.project);
-          const arr = agentsByWs.get(ag.workspace) ?? [];
-          arr.push(ag);
-          agentsByWs.set(ag.workspace, arr);
+          const workspace = ag.workspace;
+          const workingScope = ag.session?.scope;
+          let scope = workspace;
+          if (workingScope !== undefined && !isConductor(ag)) {
+            let nearest = "";
+            for (const parent of conductorScopes) {
+              if (parent.length > nearest.length &&
+                  (workingScope === parent || workingScope.startsWith(`${parent}/`))) nearest = parent;
+            }
+            scope = nearest || workspace;
+          }
+          if (scope !== workspace) attachedLaneScopes.add(workspace);
+          addProjectMapping(scope, ag.project);
+          const arr = agentsByWs.get(scope) ?? [];
+          arr.push(scope === workspace ? ag : { ...ag, workspace: scope });
+          agentsByWs.set(scope, arr);
         } else {
           ungroupedAgents.push(ag);
         }
@@ -3441,25 +3466,43 @@ export class RightPanelController {
       };
 
       for (const wsName of orderedWsNames) {
+        const agents = agentsByWs.get(wsName) ?? [];
+        if (agents.length === 0 && attachedLaneScopes.has(wsName) && !wsNamesWithTrackActivity.has(wsName)) continue;
+        const candidates = agents.filter(isConductor);
+        const liveCandidates = candidates.filter(hasLiveSession);
+        const eligible = liveCandidates.length > 0 ? liveCandidates : candidates;
+        const projects = projectsByWsName.get(wsName) ?? new Set<string>();
+        let selectedOwner: UnifiedAgentNode | undefined;
+        for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
+          if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !projects.has(targetWorkspaceId))) continue;
+          selectedOwner = eligible.find(({ convId, agentKey }) =>
+            convId === agentRef || convId === assignmentRef || agentKey === agentRef || agentKey === assignmentRef,
+          );
+          if (selectedOwner) break;
+        }
+        selectedOwner ??= eligible[0];
+        const conflictTag = "conflit de conduite";
+        const owner = selectedOwner && liveCandidates.length > 1
+          ? { ...selectedOwner, tags: [...selectedOwner.tags, conflictTag] }
+          : selectedOwner;
         const collapseKey = `${groupKey}\u0000${wsName}`;
         const repo: RepoBranch = {
           name: wsName,
           expanded: !this.#collapsedWorkspaces.has(collapseKey),
-          projects: projectsByWsName.get(wsName) ?? new Set(),
-          agents: agentsByWs.get(wsName) ?? [],
+          projects,
+          agents: agents.flatMap((agent) => {
+            if (agent === selectedOwner && owner) return [owner];
+            if (!isConductor(agent)) return [agent];
+            const live = hasLiveSession(agent);
+            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined) return [];
+            if (agent.role === "control" && !live) return [agent];
+            return [{
+              ...agent,
+              role: DEFAULT_AGENT_ROLE,
+              tags: [...agent.tags, live ? conflictTag : "ancienne conversation"],
+            }];
+          }),
         };
-        const candidates = repo.agents.filter((agent) =>
-          agent.workspace === wsName && (agent.role === "conductor" || agent.role === "control"),
-        );
-        let owner: UnifiedAgentNode | undefined;
-        for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
-          if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !repo.projects.has(targetWorkspaceId))) continue;
-          owner = candidates.find(({ convId, agentKey }) =>
-            convId === agentRef || convId === assignmentRef || agentKey === agentRef || agentKey === assignmentRef,
-          );
-          if (owner) break;
-        }
-        owner ??= candidates[0];
         if (owner) {
           emitAgentNode(owner, true, repo);
         } else {

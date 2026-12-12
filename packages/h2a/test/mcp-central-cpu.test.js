@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess, { fork, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -357,7 +357,15 @@ test('#854: reads stay available and a mutation waits during identity reconnects
         stdio: ['ignore', 'ignore', 'inherit', 'ipc']
       });
     const workerClosed = worker && once(worker, 'close');
-    const reclaim = worker && once(worker, 'message');
+    const reclaim = worker && (async () => {
+      // Other reconnects can briefly hold registry/.lock. The worker can
+      // report that phase before it sends its terminal reply.
+      for await (const [message] of on(worker, 'message', { close: ['close'] })) {
+        if (message.kind === 'identity_resolved' || message.kind === 'identity_error') return message;
+      }
+      assert.fail('reclaim worker closed without a terminal reply');
+    })();
+    void reclaim?.catch(() => {}); // The queue assertion runs before awaiting the reply.
     worker?.send({ kind: 'resolve_identity', v: 1, budgetMs: 5_000,
       request: { root: f.root, host: 'claude', cwd: f.dir,
         reclaimOnly: true, expectedInstance: priorInstances[0] } });
@@ -384,8 +392,8 @@ test('#854: reads stay available and a mutation waits during identity reconnects
       assert.ok(Array.isArray(blockages.blockages));
       assert.deepEqual(Buffer.from(recovered.data, 'base64'), payload);
       if (worker) {
-        assert.equal(message?.[0].kind, 'identity_resolved', JSON.stringify(message));
-        assert.equal(message[0].identity.instance, priorInstances[0]);
+        assert.equal(message.kind, 'identity_resolved', JSON.stringify(message));
+        assert.equal(message.identity.instance, priorInstances[0]);
       }
     } finally {
       await holder.release();
