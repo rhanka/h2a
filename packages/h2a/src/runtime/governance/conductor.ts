@@ -111,7 +111,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const rolesMap = new Map<string, string[]>();
   if (inWorkspace.length > 0) {
     try {
-      const store = createLocalStore({ root, allowVersionMismatch: true });
+      const store = createLocalStore({ root, initialize: false, allowVersionMismatch: true });
       for (const reg of store.listInstances()) {
         rolesMap.set(canonicalAddress(reg.id), reg.roles ?? []);
       }
