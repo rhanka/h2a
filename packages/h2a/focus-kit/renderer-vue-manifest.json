@@ -22,7 +22,7 @@
     "vue/Canvas.vue": "f97a98c4ccc306a8e9c1dfeb218b33088a46f1385d2c065300fde5eb880290b0",
     "vue/Citation.vue": "02393524fe0ac9950707c2fafc1e69a0ccbc907ffe2f3fd816de66314de12395",
     "vue/Evidence.vue": "753854700a5debf75700c11467a9839328d7900650dbf0b54428a1d67f7c33b1",
-    "vue/InlineProse.vue": "8000a508bc10986af87bbd453eb42087236a733cff14ad6fc105cf44f54976f4",
+    "vue/InlineProse.vue": "ba86bd83083f3b88c1a26c0ef4e0e3e753d3c9a8b1bb1859e4c5127c38d7c8f3",
     "vue/Prose.vue": "48d56914df86ddee09548ffdc3c62b04dc66d2ab159e444c70e6e6b78d5b4f2d",
     "vue/SourceViewer.vue": "a19fdba491be299dedc5497d5a752c2999528105e83eac87b51242989315c845",
     "vue/citation-callers.js": "34fc1f9f39bf1279a47616e46a2512ecdfce9f4481f37260e20baf0755dedbd6",
@@ -32,7 +32,7 @@
     "src/style.css": "6e03b19aa796408e34fc4132166fdb2bd42cf3f7bf346f0423de66055436460d",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/takeaway.js": "e50d6ebcbede6f7112d047e6d2978a5096a3675669be26fc8f5c294beb4801bb",
-    "../../focus/src/render/prose.ts": "541afabb4e5911104f058cf214d22b464466fe3903a19ea23ac43becec4c6421",
+    "../../focus/src/render/prose.ts": "cc7e415a753bd91df479e1c8002818398a4f8c5024da4ea5391032d1f0e9a66c",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/validation/index.ts": "52eafb9a9fc3e0a62d1c75341e6baaeb969e7f64c921665b17e45dc9436c5912",
@@ -45,8 +45,8 @@
     "../../focus/src/render/evidence-figures.ts": "80014569087261735001a4bda4573be47b02f3b2b699fd6bffc15dc8297c51ba",
     "../../../scripts/build-focus-vue.mjs": "68d590f8433ca8217d0c66e34739064649a06b62c8da30adacbb53d0c2a0db64"
   },
-  "html": "a6f4051e9bccc2f4b24f356850b9e9223667fc0a1b1eaf2833bbe4678cfdc008",
-  "validator": "b36436c3dc1e198f18e9a3b0b82baa9ed4dfc5b0b969bf549f542d9c7c07fbbe",
+  "html": "6df6b7ddf5f702b48a1118d9e2147fdfea802810fc98814c4e93ef7458e49fee",
+  "validator": "c8d16973fe3f97f92c3b784d81cdaef4ffda3d6aa70b8098e24ecac1331e4649",
   "modules": [
     "\u0000plugin-vue:export-helper",
     "App.vue",
