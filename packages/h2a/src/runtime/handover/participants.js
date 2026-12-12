@@ -320,7 +320,7 @@ export class AttachmentParticipant {
     const operation = await this.beginAsync('call', budget);
     const finish = async (result, unknown, options) => {
       try {
-        await this.finishAsync(operation, result, unknown, options);
+        await withRequestLockBudget(undefined, () => this.finishAsync(operation, result, unknown, options));
       } catch (error) {
         if (error?.code !== 'mutation_lock_unavailable' && error?.code !== 'mutation_lock_aborted') throw error;
         this.manager.enqueuePendingFinish(operation, result, unknown);
@@ -330,11 +330,12 @@ export class AttachmentParticipant {
     try {
       result = await withExecution(this.authority(operation), () => withRequestLockBudget(budget, fn));
     } catch (error) {
-      await finish({ error: String(error) }, true, { ...budget, timeoutMs: 250 });
+      await finish({ error: String(error) }, true, { timeoutMs: 250 });
       throw error;
     }
-    await finish({ completed: true }, false, performance.now() >= (budget?.deadline ?? Infinity)
-      ? { nonBlocking: true } : budget);
+    // Settlement is owed once the call is admitted, including after client
+    // cancellation or expiry. Wait for the ledger before returning the result.
+    await finish({ completed: true }, false);
     return result;
   }
   executeLaunch(request, execute) {
