@@ -4,6 +4,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
   modelProfiles,
+  resolveRequestedTargets,
   type ModelProfile,
   type ReasoningEffort,
 } from "@sentropic/cluster-mesh/llm-mesh";
@@ -51,6 +52,7 @@ export interface LlmMeshConfig {
    * llm-mesh routing. Absent or empty keeps the previous behaviour.
    */
   modelRewrites?: readonly GatewayModelRewrite[];
+  classifierModelIds?: readonly string[];
 }
 
 export function sentropicDir(): string {
@@ -189,6 +191,15 @@ export function validateModelRewrites(
         + (supportedEfforts && supportedEfforts.length > 0
           ? ` (allowed: ${supportedEfforts.join(", ")})`
           : ""),
+      );
+    }
+    // A catalog profile alone does not prove the pinned mesh can route the
+    // requested model (the planner refuses unknown-model targets at request
+    // time); refuse such targets at load instead of failing every request.
+    if (resolveRequestedTargets({ requestedModel: entry.target.model }).kind !== "known") {
+      throw new Error(
+        `invalid ${label}: target model "${entry.target.model}" cannot be routed`
+        + " by the pinned llm-mesh catalog (unknown-model)",
       );
     }
     // Normalized key: `x-medium` and `x` + effort `medium` are the same match.

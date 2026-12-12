@@ -83,6 +83,28 @@ jobs:
           # Absolute hook path: the test cd's into a temp dir before exec'ing it.
           node scripts/test-sandbox.mjs -- bash packages/track/.claude/hooks/test-git-dogfood-guard.sh "$GITHUB_WORKSPACE/packages/track/.claude/hooks/pre-bash-git-dogfood-guard.sh"
 
+  prod-lines:
+    # Increment A0 (rhanka/h2a#826, design section 6): fail a PR adding more
+    # than 150 production lines. Tests, fixtures, docs and generated bundles
+    # are excluded by scripts/check-prod-lines.mjs. PR-only by design.
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Prepare D16 confinement barrier
+        run: node scripts/test-sandbox.mjs --prepare-ci
+      - name: Fail above 150 added production lines
+        run: node scripts/check-prod-lines.mjs --base ${{ github.event.pull_request.base.sha }} --head ${{ github.event.pull_request.head.sha }}
+      - name: Guard self-tests
+        run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test scripts/check-prod-lines.test.mjs
+
   host-oracle:
     # The two independent review legs of PR #94 converged on this: configuration tests
     # cannot prove what the HOST serves. Both of that PR's real defects — codex still
@@ -487,6 +509,7 @@ jobs:
           packages/h2a-runtime/src/native-terminal/session-view.test.ts
           packages/h2a-runtime/src/native-terminal/op.test.ts
           packages/h2a-runtime/src/native-terminal/pane-links.test.ts
+          packages/h2a-runtime/src/native-terminal/claude-account-rc-observe.test.ts
       # The suites that exercise the llm-mesh / llm-gateway dependency ranges live in
       # h2a-runtime, which `npm test` (packages/h2a + track, plus the
       # native-terminal leg above) does NOT cover. Without this step a range bump would

@@ -43,7 +43,11 @@ describe("decision dossier diagram rules", () => {
   });
 
   it("refuses the first diagram after a question or after two prose sections", () => {
-    const [intro, question, ...remaining] = accessibleDossierFixture.sections;
+    // The figure is removed here so the placement refusal is the only issue; otherwise the
+    // fixture's own opening diagram would also trip `diagram_placement` at index 2.
+    const [intro, question, ...remaining] = accessibleDossierFixture.sections.filter(
+      (section) => section.kind !== "diagram",
+    );
     for (const sections of [
       [intro, question, architecture, ...remaining],
       [intro, { ...intro, id: "second-intro", targetRef: "second-intro" }, architecture, question, ...remaining],
@@ -55,24 +59,13 @@ describe("decision dossier diagram rules", () => {
     }
   });
 
-  it("refuses a workflow without a component, architecture or deployment diagram", () => {
-    const processWithUnusedProfile = {
-      ...process,
-      scene: { ...process.scene, profileRefs: ["process@1", "archimate@2"] },
-    };
-    for (const workflow of [process, processWithUnusedProfile]) {
-      const sections = [workflow, ...accessibleDossierFixture.sections];
-      expect(checkFocusArtifact({ ...accessibleDossierFixture, sections })).toMatchObject({
-        ok: false,
-        issues: [{ path: "$.sections[0].scene.profileRefs", code: "diagram_architecture_required" }],
-      });
-    }
+  it("accepts a standalone workflow without requiring an architecture diagram (R6)", () => {
+    const sections = [process, ...accessibleDossierFixture.sections];
+    const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
   });
 
-  it("refuses a scene-less Mermaid flow at check time, as the build does", () => {
-    // A fictitious flow: two process steps and a transition, no scene. The diagram-core
-    // DSL lowers it to process@1, so the check must refuse it instead of accepting it
-    // and leaving the refusal to the build.
+  it("accepts a scene-less Mermaid flow at check time when placed before questions (R6)", () => {
     const flow = {
       kind: "diagram" as const,
       id: "semer-arroser",
@@ -81,21 +74,15 @@ describe("decision dossier diagram rules", () => {
       source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
       alt: "Semer, puis arroser.",
     };
-    for (const sections of [
-      [flow, ...accessibleDossierFixture.sections],
-      [...accessibleDossierFixture.sections, flow],
-    ]) {
-      const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });
-      const index = sections.indexOf(flow);
-      expect(result.ok).toBe(false);
-      if (result.ok) return;
-      expect(result.issues).toContainEqual(
-        expect.objectContaining({
-          path: `$.sections[${index}].scene.profileRefs`,
-          code: "diagram_architecture_required",
-        }),
-      );
-    }
+    const placed = checkFocusArtifact({ ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] });
+    expect(placed.ok, JSON.stringify(placed)).toBe(true);
+    // Appended after a copy without its figure, so the only first diagram is the misplaced flow.
+    const figureless = accessibleDossierFixture.sections.filter((section) => section.kind !== "diagram");
+    const misplaced = checkFocusArtifact({ ...accessibleDossierFixture, sections: [...figureless, flow] });
+    expect(misplaced).toMatchObject({
+      ok: false,
+      issues: [{ path: `$.sections[${figureless.length}]`, code: "diagram_placement" }],
+    });
   });
 
   it("accepts the same scene-less flow once an architecture diagram is present", () => {

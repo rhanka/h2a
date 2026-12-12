@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 
 import { FOCUS_THEME_MAX_CSS_BYTES, renderHtml, renderMd, renderTerminal } from "../src/index.js";
+import { inlineParts, renderProse, visibleInlineText } from "../src/render/prose.js";
 import type { HtmlRenderHooks } from "../src/index.js";
 import { decisionDossierFixture } from "./fixture.data.js";
 import { evidenceFixture } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
@@ -266,6 +267,16 @@ describe("1.1.0 / 2.1.0 reference diagram, inputs[], completionCriterion & escap
 const EXPECTED_MAIN_RENDER_HTML =
   "<!--sanitized--><article class=\"focus-document\" data-ref=\"decision:focus-render-core\"><header class=\"focus-header\"><h1>Should focus ship a private render-core first?</h1><p class=\"focus-meta\">subject: Focus-M1 L1 render-core packaging · ref: <code>decision:focus-render-core</code> · cursor: <code>v7</code></p></header><section class=\"focus-readability\"><h2>Owner request</h2><blockquote>Keep the renderer private until a real consumer needs a public package.</blockquote><h2>Stakes</h2><p>Publishing early commits us to supporting an interface before a user has tried it.</p><p>Reading budget: 4 min (medium stakes)</p><style>@media print { .focus-glossary { color: #000; background: #fff; } .focus-glossary::details-content { display: block; content-visibility: visible; } }</style><details class=\"focus-glossary\"><summary>Glossary (3 terms)</summary><dl><dt id=\"glossary-M1\">M1</dt><dd>First delivery stage: a reusable document renderer.</dd><dt id=\"glossary-L1\">L1</dt><dd>First step: render fixed example documents.</dd><dt id=\"glossary-L4\">L4</dt><dd>Fourth step: add authorized live changes.</dd></dl></details></section><section class=\"focus-prose\"><md>## Context\n\nIn short: The decision-dossier is the **first** focus type. This stage is fixture-driven with no track dependency.</md></section><figure class=\"focus-diagram\" data-syntax=\"mermaid\"><figcaption>Read track, build FocusDocument, render to a surface.</figcaption><pre><code class=\"language-mermaid\">flowchart LR\n  track --&gt; focus --&gt; render</code></pre></figure><section class=\"focus-question\"><p class=\"focus-q\"><strong>Q:</strong> Publish @sentropic/focus at L1? <em>(validated)</em></p><div class=\"focus-context\"><p>A private package lets us try the interface before making a public support commitment.</p></div><p class=\"focus-reading-time\">Reading time: 2 min</p><p class=\"focus-preco\">préco: Private app-local package — No — keep it private until a real consumer wires it.</p><p class=\"focus-answer\">answer: No.</p></section><section class=\"focus-optionset\"><h3>Options — Packaging strategy</h3><ul><li class=\"focus-option\" data-annotation=\"accept\"><strong>Private app-local package</strong><p class=\"focus-consequence\">Try the interface without a public support commitment.</p><div class=\"focus-option-body\">private: true, extract later</div></li><li class=\"focus-option\" data-annotation=\"reject\"><strong>Publish immediately</strong><p class=\"focus-consequence\">Commit to supporting a public interface now.</p> <span class=\"focus-option-comment\">— Violates the real-consumption rule.</span></li><li class=\"focus-option\" data-annotation=\"comment\"><strong>Inline in @sentropic/cli</strong><p class=\"focus-consequence\">Keep one copy inside the application, making reuse harder.</p> <span class=\"focus-option-comment\">— Loses the reusable boundary.</span></li></ul></section><section class=\"focus-outcome\" data-modality=\"decision\"><h3>Outcome (decision)</h3><p>Ship a private @sentropic/focus render-core first: publish only after a real consumer wires it.</p></section><section class=\"focus-amendment-trace\"><h3>Amendment trace</h3><ol><li><code>2026-06-20T10:00:00Z</code> <strong>owner</strong> — Reframed decision-dossier as the first focus type.</li><li><code>2026-06-21T09:00:00Z</code> <strong>conductor</strong> — Split M1 into L1..L4; L1 is the fixture-driven render-core.</li></ol></section><section class=\"focus-affordances\"><h3>Affordances (read-only snapshot)</h3><ul><li class=\"focus-affordance\" data-affordance=\"ratifyOutcome\" data-target=\"decision:focus-render-core:outcome\" aria-disabled=\"true\"><del>Ratify the decision</del> <span class=\"focus-affordance-meta\">ratifyOutcome → decision:focus-render-core:outcome (disabled)</span></li><li class=\"focus-affordance\" data-affordance=\"amendSpec\" data-target=\"decision:focus-render-core\" aria-disabled=\"true\"><del>Amend the spec</del> <span class=\"focus-affordance-meta\">amendSpec → decision:focus-render-core (disabled)</span></li></ul></section></article>";
 
+describe("dossier labels", () => {
+  it("configures the owner-request heading on every static renderer, keeping the default when omitted", () => {
+    expect(renderHtml(doc, hooks)).toContain("<h2>Owner request</h2>");
+    expect(renderHtml(doc, hooks, { labels: { requestHeading: "Ta commande" } })).toContain("<h2>Ta commande</h2>");
+    expect(renderHtml(doc, hooks, { labels: { requestHeading: "Ta commande" } })).not.toContain("<h2>Owner request</h2>");
+    expect(renderMd(doc, { labels: { requestHeading: "Ta commande" } })).toContain("### Ta commande");
+    expect(renderTerminal(doc, { labels: { requestHeading: "Ta commande" } })).toContain("Ta commande: ");
+  });
+});
+
 describe("renderHtml theme CSS options", () => {
   it("produces byte-identical HTML to main 581c63eede when theme options are omitted", () => {
     const withoutOptions = renderHtml(doc, hooks);
@@ -334,5 +345,55 @@ describe("renderHtml theme CSS options", () => {
       expect(() => renderHtml(doc, hooks, { themeCss: css })).toThrow();
     }
     expect(() => renderHtml(doc, hooks, { themeCss: ":root{}", themeId: 'bad"id' })).toThrow();
+  });
+});
+
+describe("inline images (data: URIs only)", () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  it("renders an inline data image with its alt text", () => {
+    const md = `Avant.\n\n![Capture de la fenêtre](${png})\n\nAprès.`;
+    expect(renderProse(md)).toContain(`<img src="${png}" alt="Capture de la fenêtre">`);
+    expect(inlineParts(md)).toContainEqual({ kind: "image", text: "Capture de la fenêtre", href: png });
+    expect(visibleInlineText(md)).toContain("Capture de la fenêtre");
+  });
+  it("never renders local or external sources as images, and keeps alt text visible", () => {
+    for (const src of ["shot.png", "./images/shot.png", "https://example.invalid/shot.png", "//example.invalid/shot.png"]) {
+      const html = renderProse(`![Capture écran](${src})`);
+      expect(html).not.toContain("<img");
+      expect(html).toContain("Capture écran");
+    }
+  });
+  it("requires alt text: an empty alt renders no image", () => {
+    const html = renderProse(`![](${png})`);
+    expect(html).not.toContain("<img");
+  });
+  it("escapes quotes in alt text and data URIs", () => {
+    const html = renderProse(`![a "b" <c>](${png})`);
+    expect(html).toContain('alt="a &quot;b&quot; &lt;c&gt;"');
+    expect(html).not.toContain('a "b"');
+  });
+  it("validates raster content at render entry: type lies, SVG, huge dimensions and oversize stay alt text", () => {
+    const headerBytes = (head: number[], patch: (b: Buffer) => void, size = 40) => {
+      const b = Buffer.alloc(size); Buffer.from(head).copy(b); patch(b); return b;
+    };
+    const jpeg = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 192, 0, 17, 8, 0, 1, 0, 1, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1]).toString("base64");
+    const hugePng = headerBytes([137, 80, 78, 71, 13, 10, 26, 10], b => {
+      b.writeUInt32BE(13, 8); b.write("IHDR", 12); b.writeUInt32BE(9000, 16); b.writeUInt32BE(9000, 20);
+    }).toString("base64");
+    const oversize = Buffer.concat([Buffer.from(png.split(",")[1]!, "base64"), Buffer.alloc(2 * 1024 * 1024)]).toString("base64");
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString("base64");
+    for (const [src, label] of [
+      [`data:image/png;base64,${jpeg}`, "declared PNG, JPEG bytes"],
+      [`data:image/png;base64,${hugePng}`, "PNG over the pixel cap"],
+      [`data:image/png;base64,${oversize}`, "PNG over the byte cap"],
+      [`data:image/svg+xml;base64,${svg}`, "SVG data URI"],
+    ]) {
+      const html = renderProse(`![Capture écran](${src})`);
+      expect(html).not.toContain("<img", label);
+      expect(html).toContain("Capture écran", label);
+      expect(inlineParts(`![Capture écran](${src})`)).not.toContainEqual({ kind: "image", text: "Capture écran", href: src });
+    }
+    expect(renderProse(`![Photo](${`data:image/jpeg;base64,${jpeg}`})`)).toContain("<img");
+    expect(renderProse(`![Décor](${`data:image/webp;base64,UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA`})`)).toContain("<img");
   });
 });

@@ -29,14 +29,19 @@ import { accessibleDossierFixture, technocraticDossierFixture } from "./readabil
 
 describe("readability gate refuses the technocratic dossier with clear messages", () => {
   it("the technocratic dossier is structurally valid (schema stays backward compatible)", () => {
-    expect(validateDecisionDossierDocument(clone(technocraticDossierFixture)).ok).toBe(true);
+    // Structural validation stops before the semantic layer, so the frozen fixture still parses; the
+    // figure invariant and the readability gate are the layers a presentation must satisfy.
+    const structural = validateDecisionDossierStructure(clone(technocraticDossierFixture));
+    expect(structural.ok).toBe(true);
+    const refused = validateDecisionDossierDocument(clone(technocraticDossierFixture));
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.issues.map((issue) => issue.code)).toEqual(["missing_figure_section"]);
   });
 
   it("refuses with one actionable message per rule", () => {
-    const validated = validateDecisionDossierDocument(clone(technocraticDossierFixture));
-    expect(validated.ok).toBe(true);
-    if (!validated.ok) return;
-    const issues = validateDecisionDossierReadability(validated.value);
+    // The readability gate reads the frozen document shape directly: it predates the figure rule.
+    const issues = validateDecisionDossierReadability(clone(technocraticDossierFixture) as never);
     const codes = new Set(issues.map((issue) => issue.code));
     for (const expected of [
       "missing_owner_request",
@@ -60,10 +65,7 @@ describe("readability gate refuses the technocratic dossier with clear messages"
   });
 
   it("names the offending codes and the glossary fix", () => {
-    const validated = validateDecisionDossierDocument(clone(technocraticDossierFixture));
-    expect(validated.ok).toBe(true);
-    if (!validated.ok) return;
-    const issues = validateDecisionDossierReadability(validated.value).filter(
+    const issues = validateDecisionDossierReadability(clone(technocraticDossierFixture) as never).filter(
       (issue) => issue.code === "undefined_code",
     );
     const messages = issues.map((issue) => issue.message).join("\n");
@@ -144,14 +146,29 @@ const mutate = (change: (doc: any) => void): DecisionDossierDocument => {
   change(doc);
   return doc;
 };
+// The accessible fixture opens with its figure (P13), so mutations address the decision nodes by
+// index offset and keep the diagram in place instead of shifting the whole section list.
+const CONTEXT = 0;
+const DIAGRAM = 1;
+const QUESTION = 2;
+const OPTIONS = 3;
+const OUTCOME = 4;
 const refusalCodes = (doc: DecisionDossierDocument): string[] =>
   validateDecisionDossierReadability(doc).map((issue) => issue.code);
+// The technocratic fixture predates the figure rule and carries no figure, so the authoring gate
+// stops on `missing_figure_section` before any readability diagnostic is reached. These cases pin
+// the READABILITY codes, so they read the fixture in `history` mode: the recorded-dossier mode in
+// which the figure absence is exempt and readability is again the first refuser.
+const refusalCodesHistory = (doc: DecisionDossierDocument): string[] => {
+  const result = validateDecisionDossierForPresentation(doc, { mode: "history" });
+  return result.ok ? [] : result.issues.map((issue) => issue.code);
+};
 
 describe("semantic diagram reading budget", () => {
   const withDiagram = () => mutate((d) => {
     d.readability.stakesLevel = "low";
     d.readability.readingBudgetMinutes = 2;
-    d.sections[1].readingTimeMinutes = 0.8;
+    d.sections[QUESTION].readingTimeMinutes = 0.8;
     d.sections.push({ kind: "diagram", id: "diagram", targetRef: "diagram", syntax: "mermaid", alt: "Workflow",
       source: 'flowchart LR\nnode["Clear name"]\n%% ' + "Invisible fallback syntax ".repeat(200),
       scene: { entities: { "entity:node": { attributes: { name: { kind: "text", value: "Clear name" } } } }, relations: {} },
@@ -188,7 +205,10 @@ describe("presentation cannot bypass the public readability gate", () => {
   it.each(surfaces)("$name blocks an unrequested dossier", ({ render }) => {
     const doc = mutate((d) => { d.readability.noOwnerRequest = true; delete d.readability.ownerRequestQuote; });
     expect(() => render(doc)).toThrow(/literal request/);
-    expect(() => render(technocraticDossierFixture)).toThrow(/owner request/);
+    // The technocratic fixture carries no figure, so on the authoring surface it is refused for the
+    // absence of a figure; the readability diagnostic it was written for is pinned in history mode.
+    expect(() => render(technocraticDossierFixture)).toThrow();
+    expect(refusalCodesHistory(clone(technocraticDossierFixture))).toContain("missing_owner_request");
   });
   it.each(surfaces)("$name shows the information needed to decide", ({ render }) => {
     const text = render(accessibleDossierFixture);
@@ -200,18 +220,18 @@ describe("presentation cannot bypass the public readability gate", () => {
     expect(text).toMatch(/2 min/);
   });
   it.each(surfaces)("$name names the recommended option even when the reason does not", ({ render }) => {
-    const doc = mutate((d) => { d.sections[1].recommendedAnswer = "This best protects your comfort and the terrace view."; });
+    const doc = mutate((d) => { d.sections[QUESTION].recommendedAnswer = "This best protects your comfort and the terrace view."; });
     expect(render(doc)).toMatch(/préco: Along the side wall/);
   });
   it.each(surfaces)("$name groups linked options with their question regardless of source order", ({ render }) => {
     const doc = mutate((d) => {
-      const question = { ...d.sections[1], id: "q-visit", targetRef: "q-visit", question: "When should we visit the possible spots?", recommendedOptionId: "visit-now" };
-      const options = { ...d.sections[2], id: "visit-options", targetRef: "visit-options", questionId: "q-visit", options: [
-        { ...d.sections[2].options[0], id: "visit-now", targetRef: "visit-now", label: "Visit this week" },
-        { ...d.sections[2].options[1], id: "visit-later", targetRef: "visit-later", label: "Visit next week" },
+      const question = { ...d.sections[QUESTION], id: "q-visit", targetRef: "q-visit", question: "When should we visit the possible spots?", recommendedOptionId: "visit-now" };
+      const options = { ...d.sections[OPTIONS], id: "visit-options", targetRef: "visit-options", questionId: "q-visit", options: [
+        { ...d.sections[OPTIONS].options[0], id: "visit-now", targetRef: "visit-now", label: "Visit this week" },
+        { ...d.sections[OPTIONS].options[1], id: "visit-later", targetRef: "visit-later", label: "Visit next week" },
       ] };
       d.readability.readingBudgetMinutes = 8;
-      d.sections = [d.sections[0], d.sections[1], question, options, d.sections[2], d.sections[3]];
+      d.sections = [d.sections[CONTEXT], d.sections[DIAGRAM], d.sections[QUESTION], question, options, d.sections[OPTIONS], d.sections[OUTCOME]];
     });
     const before = JSON.stringify(doc);
     const text = render(doc);
@@ -232,18 +252,18 @@ describe("readability checks resist understated effort and hidden choices", () =
   it.each([
     { name: "missing stakes level", change: (d: any) => { delete d.readability.stakesLevel; }, code: "missing_stakes_level" },
     { name: "low stakes with a long budget", change: (d: any) => { d.readability.stakesLevel = "low"; }, code: "reading_budget_disproportionate" },
-    { name: "understated reading time", change: (d: any) => { d.sections[1].readingTimeMinutes = 0.01; }, code: "reading_time_underestimated" },
-    { name: "long question", change: (d: any) => { d.sections[1].context = "A representative explanation takes time to read. ".repeat(70); }, code: "reading_time_underestimated" },
-    { name: "unbudgeted shared prose", change: (d: any) => { d.sections[0].markdown = "More history to read. ".repeat(400); }, code: "reading_budget_exceeded" },
-    { name: "missing recommendation target", change: (d: any) => { d.sections[1].recommendedOptionId = "absent"; }, code: "unknown_recommended_option" },
-    { name: "hidden outcome", change: (d: any) => { delete d.sections[3].questionId; d.sections[3].statement = "Also enable telemetry by default."; }, code: "hidden_decision" },
-    { name: "unknown outcome question", change: (d: any) => { d.sections[3].questionId = "absent"; }, code: "unknown_question_ref" },
-    { name: "no explicit questions", change: (d: any) => { d.sections = [d.sections[0]]; d.interactions = []; }, code: "missing_question" },
-    { name: "inline suboptions", change: (d: any) => { d.sections[2].options[0].body = "Choose (a) paint or (b) metal."; }, code: "nested_suboptions" },
-    { name: "one nested bullet", change: (d: any) => { d.sections[2].options[0].body = "- Optional paid insulation"; }, code: "nested_suboptions" },
-    { name: "nested consequence", change: (d: any) => { d.sections[2].options[0].consequence = "Choose either paint or metal."; }, code: "nested_suboptions" },
-    { name: "CR line break", change: (d: any) => { d.sections[2].options[0].label = "Side wall\rWith fence"; }, code: "option_too_long" },
-    { name: "more than two minutes", change: (d: any) => { d.sections[1].readingTimeMinutes = 3; }, code: "reading_time_exceeded" },
+    { name: "understated reading time", change: (d: any) => { d.sections[QUESTION].readingTimeMinutes = 0.01; }, code: "reading_time_underestimated" },
+    { name: "long question", change: (d: any) => { d.sections[QUESTION].context = "A representative explanation takes time to read. ".repeat(70); }, code: "reading_time_underestimated" },
+    { name: "unbudgeted shared prose", change: (d: any) => { d.sections[CONTEXT].markdown = "More history to read. ".repeat(400); }, code: "reading_budget_exceeded" },
+    { name: "missing recommendation target", change: (d: any) => { d.sections[QUESTION].recommendedOptionId = "absent"; }, code: "unknown_recommended_option" },
+    { name: "hidden outcome", change: (d: any) => { delete d.sections[OUTCOME].questionId; d.sections[OUTCOME].statement = "Also enable telemetry by default."; }, code: "hidden_decision" },
+    { name: "unknown outcome question", change: (d: any) => { d.sections[OUTCOME].questionId = "absent"; }, code: "unknown_question_ref" },
+    { name: "no explicit questions", change: (d: any) => { d.sections = [d.sections[CONTEXT], d.sections[DIAGRAM]]; d.interactions = []; }, code: "missing_question" },
+    { name: "inline suboptions", change: (d: any) => { d.sections[OPTIONS].options[0].body = "Choose (a) paint or (b) metal."; }, code: "nested_suboptions" },
+    { name: "one nested bullet", change: (d: any) => { d.sections[OPTIONS].options[0].body = "- Optional paid insulation"; }, code: "nested_suboptions" },
+    { name: "nested consequence", change: (d: any) => { d.sections[OPTIONS].options[0].consequence = "Choose either paint or metal."; }, code: "nested_suboptions" },
+    { name: "CR line break", change: (d: any) => { d.sections[OPTIONS].options[0].label = "Side wall\rWith fence"; }, code: "option_too_long" },
+    { name: "more than two minutes", change: (d: any) => { d.sections[QUESTION].readingTimeMinutes = 3; }, code: "reading_time_exceeded" },
     { name: "invalid budget", change: (d: any) => { d.readability.readingBudgetMinutes = NaN; }, code: "reading_budget_out_of_range" },
     { name: "undefined acronym", change: (d: any) => { d.title += " with SSO"; }, code: "undefined_code" },
     { name: "undefined code in diagram", change: (d: any) => { d.sections.push({ kind: "diagram", id: "diagram", targetRef: "diagram", syntax: "mermaid", alt: "Workflow", source: "flowchart LR; MH-L3 --> R5" }); }, code: "undefined_code" },
@@ -256,14 +276,14 @@ describe("readability checks resist understated effort and hidden choices", () =
 
   it("accepts explanatory comparisons linked to an explicit question", () => {
     const doc = mutate((d) => {
-      d.sections[0].markdown = "Choose the side wall rather than the terrace if the view matters most.";
-      d.sections[0].questionId = "q-spot";
+      d.sections[CONTEXT].markdown = "Choose the side wall rather than the terrace if the view matters most.";
+      d.sections[CONTEXT].questionId = "q-spot";
     });
     expect(refusalCodes(doc)).toEqual([]);
     expect(validateDecisionDossierDocument(doc).ok).toBe(true);
   });
   it("requires the same comparison to identify its question", () => {
-    const doc = mutate((d) => { d.sections[0].markdown = "En bref : either the side wall or the terrace changes the view."; });
+    const doc = mutate((d) => { d.sections[CONTEXT].markdown = "En bref : either the side wall or the terrace changes the view."; });
     expect(refusalCodes(doc)).toContain("hidden_decision");
   });
   it("accepts expanded acronyms and preserves the document without mutation", () => {
@@ -279,7 +299,7 @@ describe("published schema keeps additions optional", () => {
     for (const value of [NaN, Infinity, -Infinity]) {
       const doc = mutate((d) => {
         if (field === "readingBudgetMinutes") d.readability[field] = value;
-        else d.sections[1][field] = value;
+        else d.sections[QUESTION][field] = value;
       });
       expect(validateDecisionDossierDocument(doc).ok).toBe(false);
     }
@@ -315,17 +335,17 @@ describe("reviewed presentation boundaries", () => {
     }
   });
   it.each(["L06B", "M1L1", "R5A", "H2A", "S3B"])("refuses unexpanded %s", (code) => {
-    expect(refusalCodes(mutate((d) => { d.sections[1].context += " Ratify " + code; }))).toContain("undefined_code");
+    expect(refusalCodes(mutate((d) => { d.sections[QUESTION].context += " Ratify " + code; }))).toContain("undefined_code");
   });
   it("accepts an alphanumeric code explained independently in plain words under both legacy and strict profiles", () => {
     const doc = mutate((d) => {
-      d.sections[1].context += " Permit L06B covers both spots.";
+      d.sections[QUESTION].context += " Permit L06B covers both spots.";
       d.readability.glossary.push({ term: "L06B", definition: "The city permit for the garden shed." });
     });
     expect(validateDecisionDossierForPresentation(doc, { profile: "legacy" }).ok).toBe(true);
     expect(validateDecisionDossierForPresentation(doc).ok).toBe(true);
     const strictDoc = mutate((d) => {
-      d.sections[1].context += " Permit MH-L covers both spots.";
+      d.sections[QUESTION].context += " Permit MH-L covers both spots.";
       d.readability.glossary.push({ term: "MH-L", definition: "The city permit for the garden shed." });
     });
     expect(validateDecisionDossierForPresentation(strictDoc).ok).toBe(true);
@@ -340,7 +360,7 @@ describe("reviewed presentation boundaries", () => {
   });
   it.each(["question", "recommendedAnswer", "title"])("keeps %s on one short line without subchoices", (field) => {
     for (const text of ["First\nsecond", "First\rsecond", "First\u2028second", "First\u2029second", "Choose (a) today (b) later", "- Optional paid work", "x".repeat(field === "title" ? 101 : 301)]) {
-      const doc = mutate((d) => { d.sections[field === "title" ? 2 : 1][field] = text; });
+      const doc = mutate((d) => { d.sections[field === "title" ? OPTIONS : QUESTION][field] = text; });
       expect(validateDecisionDossierForPresentation(doc).ok, text).toBe(false);
     }
   });
@@ -348,7 +368,7 @@ describe("reviewed presentation boundaries", () => {
     { name: "terminal", render: renderTerminal }, { name: "markdown", render: renderMd },
     { name: "html", render: (doc: DecisionDossierDocument) => renderHtml(doc, { renderMarkdown: (s) => s, sanitizeHtml: (s) => s }) },
   ])("$name names an already named recommendation once", ({ render }) => {
-    const doc = mutate((d) => { d.sections[1].recommendedAnswer = "Along the side wall, because it keeps the view clear."; });
+    const doc = mutate((d) => { d.sections[QUESTION].recommendedAnswer = "Along the side wall, because it keeps the view clear."; });
     const text = render(doc);
     expect(text).toContain("préco: Along the side wall, because it keeps the view clear.");
     expect(text).not.toContain("Along the side wall — Along the side wall");
@@ -374,40 +394,40 @@ it('should check supporting explanations while keeping raw source volume outside
 describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (A8, A16–A20)", () => {
   it("A8 & A16: reference diagram (source undefined), inputs[].label and completionCriterion do not crash, scan for undefined_code, and count in shared and per-question reading budgets", () => {
     const doc = mutate((d) => {
-      d.sections[0].inputs = [{ ref: "spec-s0", kind: "artifact", label: "Validated garden sketch" }];
-      d.sections[0].completionCriterion = "Spot approved and staked on site.";
-      d.sections[1].inputs = [{ ref: "quote-q1", kind: "artifact", label: "Builder quote ready" }];
-      d.sections[1].completionCriterion = "Spot confirmed with the builder.";
-      d.sections.push({
+      d.sections[CONTEXT].inputs = [{ ref: "spec-s0", kind: "artifact", label: "Validated garden sketch" }];
+      d.sections[CONTEXT].completionCriterion = "Spot approved and staked on site.";
+      d.sections[QUESTION].inputs = [{ ref: "quote-q1", kind: "artifact", label: "Builder quote ready" }];
+      d.sections[QUESTION].completionCriterion = "Spot confirmed with the builder.";
+      d.sections[DIAGRAM] = {
         kind: "diagram",
         id: "diag-ref",
         targetRef: "diag-ref",
         alt: "Garden layout diagram.",
         sourceRef: "engram:diag-lot-map",
         renderComponent: "GanttChart",
-      });
+      };
     });
     expect(refusalCodes(doc)).toEqual([]);
 
     // Opaque code in inputs[0].label or completionCriterion -> undefined_code
     const withCodeInInput = mutate((d) => {
-      d.sections[0].inputs = [{ ref: "spec-s0", kind: "artifact", label: "Apply L06b sketch" }];
+      d.sections[CONTEXT].inputs = [{ ref: "spec-s0", kind: "artifact", label: "Apply L06b sketch" }];
     });
     expect(refusalCodes(withCodeInInput)).toContain("undefined_code");
 
     const withCodeInCriterion = mutate((d) => {
-      d.sections[1].completionCriterion = "Validated under MH-L3.";
+      d.sections[QUESTION].completionCriterion = "Validated under MH-L3.";
     });
     expect(refusalCodes(withCodeInCriterion)).toContain("undefined_code");
 
     // Per-question readingTimeMinutes accounts for question inputs[].label and completionCriterion
     const understatedQuestion = mutate((d) => {
-      d.sections[1].readingTimeMinutes = 0.25;
-      d.sections[1].inputs = [
+      d.sections[QUESTION].readingTimeMinutes = 0.25;
+      d.sections[QUESTION].inputs = [
         { ref: "i-a", kind: "artifact", label: "First long prerequisite document for the garden shed spot" },
         { ref: "i-b", kind: "artifact", label: "Second long prerequisite document for the garden shed spot" },
       ];
-      d.sections[1].completionCriterion =
+      d.sections[QUESTION].completionCriterion =
         "The chosen garden shed location is staked on the ground and confirmed with the neighbour before work begins.";
     });
     expect(refusalCodes(understatedQuestion)).toContain("reading_time_underestimated");
@@ -416,13 +436,13 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     const overBudgetShared = mutate((d) => {
       d.readability.stakesLevel = "low";
       d.readability.readingBudgetMinutes = 1;
-      d.sections[1].readingTimeMinutes = 0.7;
-      d.sections[0].inputs = Array.from({ length: 12 }, (_, idx) => ({
+      d.sections[QUESTION].readingTimeMinutes = 0.7;
+      d.sections[CONTEXT].inputs = Array.from({ length: 12 }, (_, idx) => ({
         ref: `in-${idx}`,
         kind: "artifact",
         label: "Detailed garden survey and boundary check with the neighbour",
       }));
-      d.sections[0].completionCriterion =
+      d.sections[CONTEXT].completionCriterion =
         "The garden spot is verified on site and confirmed with the builder before ordering materials.";
     });
     expect(refusalCodes(overBudgetShared)).toContain("reading_budget_exceeded");
@@ -430,7 +450,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 
   it("bounds each paragraph and keeps structured inputs and completion criteria concise", () => {
     const doc = mutate(d => {
-      d.sections[0].markdown = "The side wall is close. ".repeat(13);
+      d.sections[CONTEXT].markdown = "The side wall is close. ".repeat(13);
     });
     expect(refusalCodes(doc)).toContain("block_word_limit");
 
@@ -438,10 +458,10 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     const leadAndBullets = ["The wrong corner adds work. Moving the base costs money.",
       ...Array(5).fill("- " + item)].join("\n");
     expect(refusalCodes(mutate(d => { d.readability.stakes = leadAndBullets; }))).toEqual([]);
-    expect(refusalCodes(mutate(d => { d.sections[3].statement = leadAndBullets; }))).toEqual([]);
+    expect(refusalCodes(mutate(d => { d.sections[OUTCOME].statement = leadAndBullets; }))).toEqual([]);
 
     const longInputLabel = mutate((d) => {
-      d.sections[0].inputs = [
+      d.sections[CONTEXT].inputs = [
         {
           ref: "spec-s0",
           kind: "artifact",
@@ -452,7 +472,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(refusalCodes(longInputLabel)).toContain("input_label_too_long");
 
     const longCharsInputLabel = mutate((d) => {
-      d.sections[0].inputs = [
+      d.sections[CONTEXT].inputs = [
         {
           ref: "spec-s0",
           kind: "artifact",
@@ -465,18 +485,18 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(refusalCodes(longCharsInputLabel)).toContain("input_label_too_long");
 
     const twoSentenceCriterion = mutate((d) => {
-      d.sections[0].completionCriterion = "First sentence is short. Second sentence is forbidden.";
+      d.sections[CONTEXT].completionCriterion = "First sentence is short. Second sentence is forbidden.";
     });
     expect(refusalCodes(twoSentenceCriterion)).toContain("completion_criterion_too_long");
 
     const twentyOneWordCriterion = mutate((d) => {
-      d.sections[0].completionCriterion =
+      d.sections[CONTEXT].completionCriterion =
         "The chosen garden shed location must be staked on the ground and approved by the neighbour before the builder arrives tomorrow.";
     });
     expect(refusalCodes(twentyOneWordCriterion)).toContain("completion_criterion_too_long");
 
     const over160CharCriterion = mutate((d) => {
-      d.sections[0].completionCriterion =
+      d.sections[CONTEXT].completionCriterion =
         "Comprehensivearchitecturalverification " +
         "municipalpermitboundaryconfirmation " +
         "neighbourlandscapealignmentapproval " +
@@ -488,7 +508,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 
   it("applies independent limits per sentence, paragraph and continued list item", () => {
     const sentence = (n: number) => Array(n).fill("mot").join(" ") + ".";
-    const check = (markdown: string) => refusalCodes(mutate(d => { d.sections[0].markdown = markdown; }));
+    const check = (markdown: string) => refusalCodes(mutate(d => { d.sections[CONTEXT].markdown = markdown; }));
     expect(check("### 2. Mesures\n\nVoir [le relevé](https://example.org/WP1). Il compte 12 sites.")).toEqual([]);
     expect(check(sentence(20))).toEqual([]);
     expect(check(Array(20).fill("mot").join(" ") + " ?")).toEqual([]);
@@ -508,7 +528,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 
   it("renders real headings, connected paragraphs, list items and emphasis with the default HTML hooks", () => {
     const doc = mutate(d => {
-      d.sections[0].markdown = "## Mesure\n\n### Portée\n\n**Résultat.** Le tri avance.\nIl reste local.\n\n1. Contrôler <b>le nombre</b>.\n2. Lire le relevé.";
+      d.sections[CONTEXT].markdown = "## Mesure\n\n### Portée\n\n**Résultat.** Le tri avance.\nIl reste local.\n\n1. Contrôler <b>le nombre</b>.\n2. Lire le relevé.";
     });
     const html = renderHtml(doc);
     expect(html).toContain("<h2>Mesure</h2>");
@@ -521,7 +541,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     for (const markdown of ["Le tri avance (en local).", "Le tri avance; le coût baisse.",
       "Le relevé mentionne le toit, la porte, le sol, la peinture.",
       "Fenêtre : 10:30 à 11:30. Le tri dure 60 minutes."]) {
-      expect(refusalCodes(mutate(d => { d.sections[0].markdown = markdown; }))).toEqual([]);
+      expect(refusalCodes(mutate(d => { d.sections[CONTEXT].markdown = markdown; }))).toEqual([]);
     }
   });
 
@@ -531,7 +551,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
         term: "01KM92J996B2938P895G3N3K3R",
         definition: "The tracking identifier for the garden shed request.",
       });
-      d.sections[0].markdown = "En bref : tracked under 01KM92J996B2938P895G3N3K3R in the backlog.";
+      d.sections[CONTEXT].markdown = "En bref : tracked under 01KM92J996B2938P895G3N3K3R in the backlog.";
     });
     expect(refusalCodes(ulidDoc)).toContain("no_ulid_in_prose");
 
@@ -540,32 +560,32 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
         term: "a3f9c02d",
         definition: "The revision identifier of the roof plan.",
       });
-      d.sections[0].markdown = "En bref : commit a3f9c02d changed the shed roof plan.";
+      d.sections[CONTEXT].markdown = "En bref : commit a3f9c02d changed the shed roof plan.";
     });
     expect(refusalCodes(shaDoc)).toContain("no_hash_or_sha_in_prose");
 
     const lotDoc = mutate((d) => {
       d.readability.glossary.push({ term: "WP1", definition: "The first work package." });
-      d.sections[0].markdown = "En bref : this work belongs to WP1 in the plan.";
+      d.sections[CONTEXT].markdown = "En bref : this work belongs to WP1 in the plan.";
     });
     expect(refusalCodes(lotDoc)).toContain("no_internal_id_or_lot_code_in_prose");
 
     // Same three bans apply in completionCriterion and inputs[].label even when listed in glossary
     const criterionAndInputBans = mutate((d) => {
       d.readability.glossary.push({ term: "WP1", definition: "The first work package." });
-      d.sections[0].inputs = [
+      d.sections[CONTEXT].inputs = [
         { ref: "in-ulid", kind: "artifact", label: "Note 01KM92J996B2938P895G3N3K3R" },
         { ref: "in-sha", kind: "artifact", label: "Commit a3f9c02d verified" },
         { ref: "in-lot", kind: "artifact", label: "Package WP1 signed" },
       ];
-      d.sections[0].completionCriterion = "Package WP1 approved under a3f9c02d and 01KM92J996B2938P895G3N3K3R.";
+      d.sections[CONTEXT].completionCriterion = "Package WP1 approved under a3f9c02d and 01KM92J996B2938P895G3N3K3R.";
     });
     const banIssues = validateDecisionDossierReadability(criterionAndInputBans);
     for (const targetPath of [
-      "$.sections[0].inputs[0].label",
-      "$.sections[0].inputs[1].label",
-      "$.sections[0].inputs[2].label",
-      "$.sections[0].completionCriterion",
+      `$.sections[${CONTEXT}].inputs[0].label`,
+      `$.sections[${CONTEXT}].inputs[1].label`,
+      `$.sections[${CONTEXT}].inputs[2].label`,
+      `$.sections[${CONTEXT}].completionCriterion`,
     ]) {
       expect(banIssues.some((i) => i.path === targetPath), `expected refusal on ${targetPath}`).toBe(true);
     }
@@ -574,9 +594,9 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     const quoteExemptDoc = mutate((d) => {
       d.readability.ownerRequestQuote =
         "Please fix WP1 (12 fichiers; commit a3f9c02d / 01KM92J996B2938P895G3N3K3R).";
-      d.sections[0].markdown =
+      d.sections[CONTEXT].markdown =
         "In short: You asked where to put the shed. The h2a export stays in UTF-8 and permit PLU covers all spots.";
-      d.sections[0].inputs = [{ ref: "engram:01KM92J996B2938P895G3N3K3R", kind: "engram", label: "Owner note" }];
+      d.sections[CONTEXT].inputs = [{ ref: "engram:01KM92J996B2938P895G3N3K3R", kind: "engram", label: "Owner note" }];
       d.sections.push({
         kind: "diagram",
         id: "diag-ref",
@@ -598,7 +618,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
       "Seuls 3 sur 66 cas demandent une reprise.",
     ]) {
       const doc = mutate((d) => {
-        d.sections[0].markdown = sentence;
+        d.sections[CONTEXT].markdown = sentence;
       });
       expect(refusalCodes(doc), sentence).toEqual([]);
       expect(validateDecisionDossierForPresentation(doc).ok, sentence).toBe(true);
@@ -607,23 +627,23 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     const combinedDigitsDoc = mutate((d) => {
       d.readability.stakes =
         "Le 25 novembre, le gain atteint 46 % en 48 s. Nous retenons 3 cas sur 66.";
-      d.sections[0].markdown =
+      d.sections[CONTEXT].markdown =
         "Le 25 novembre, 46 % du lot passe en 48 s. Nous retenons 3 cas sur 66.";
-      d.sections[0].inputs = [
+      d.sections[CONTEXT].inputs = [
         { ref: "in-digits", kind: "artifact", label: "Bilan du 25 novembre : 46 % en 48 s" },
       ];
-      d.sections[0].completionCriterion =
+      d.sections[CONTEXT].completionCriterion =
         "Valider les 3 sur 66 cas mesurés en 48 s le 25 novembre.";
       d.readability.glossary.push(
         { term: "L06B", definition: "The sixth garden shed sub-lot." },
         { term: "CI-4821", definition: "The continuous integration build job." },
       );
-      d.sections[1].context =
+      d.sections[QUESTION].context =
         "Le 25 novembre, L06B et CI-4821 passent 46 % des cas en 48 s.";
     });
     expect(refusalCodes(mutate(d => {
-      d.sections[1].recommendedAnswer = "Lire le [guide](https://example.org/PDF).";
-      d.sections[2].options[0].consequence = "Consulter le [plan](https://example.org/CI).";
+      d.sections[QUESTION].recommendedAnswer = "Lire le [guide](https://example.org/PDF).";
+      d.sections[OPTIONS].options[0].consequence = "Consulter le [plan](https://example.org/CI).";
     }))).toEqual([]);
     expect(refusalCodes(combinedDigitsDoc)).toEqual([]);
     expect(validateDecisionDossierForPresentation(combinedDigitsDoc).ok).toBe(true);
@@ -631,7 +651,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 
   it("A20: multi-sentence block without an imposed takeaway label passes in strict mode (essential-first stays guidance only)", () => {
     const noTakeaway = mutate((d) => {
-      d.sections[0].markdown =
+      d.sections[CONTEXT].markdown =
         "The new shed needs a dry level base before winter. Both garden corners stay dry all year.";
     });
     expect(refusalCodes(noTakeaway)).not.toContain("missing_en_bref_takeaway");

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 
 import {
   H2A_ACTIVITY_WINDOW_DEFAULT_MS,
@@ -65,6 +66,12 @@ import type { McpTransportResult } from "./server.js";
 import { MutationLockUnavailableError } from "../handover/mutation.js";
 import { LockTimeoutError } from "../local-files/locks.js";
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent/service.js";
+import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
+import {
+  reachDetachedRunnerOff,
+  reachDetachedRunnerStatus,
+  reachDetachedRunnerStop
+} from "../remote-agent/runner-verbs.js";
 import {
   createObjectiveLoop,
   declareObjectiveLoopDone,
@@ -99,10 +106,14 @@ function safeError(reason: unknown): McpErrorResult {
     reason instanceof MutationLockUnavailableError ||
     (reason as { code?: string } | undefined)?.code === "mutation_lock_unavailable"
   ) {
+    const lock = reason as { holder?: unknown; holderAgeMs?: unknown; source?: unknown };
     return {
       error: reason instanceof Error ? reason.message : String(reason),
       code: "mutation_lock_unavailable",
-      retryable: true
+      retryable: true,
+      ...(lock.holder != null ? { holder: lock.holder } : {}),
+      ...(lock.holderAgeMs != null ? { holderAgeMs: lock.holderAgeMs } : {}),
+      ...(lock.source != null ? { source: lock.source } : {})
     };
   }
   if (reason instanceof Error) return { error: reason.message };
@@ -815,20 +826,88 @@ export function handleEscalate(
   }
 }
 
+/**
+ * The caller identity as `h2a_session_open` may see it: the workspace root the
+ * MCP server was started for, and the instance it resolved (absent while the
+ * identity is disabled — the explicit tool-only mode).
+ */
+export interface SessionOpenBinding {
+  readonly workspaceRoot?: string | undefined;
+  readonly instance?: string | undefined;
+}
+
+export interface SessionOpenArgs {
+  instance?: string;
+  host?: string;
+  workspace?: H2AWorkspaceRef;
+  name?: string;
+  pid?: number;
+  /** Agent process start-time (conv-guard epoch); stamped when the bridge knows it. */
+  startTime?: number;
+  interests?: Partial<H2ASessionInterests>;
+  subscribedTopics?: readonly string[];
+  sessionId?: string;
+}
+
+/**
+ * Derive the workspace ref a session presence must carry from the caller's
+ * IDENTITY, never from an arbitrary `workspace.path` argument. Delegates to
+ * `resolveLocalWorkspace(workspaceRoot)`: the same derivation `h2a_conductor
+ * workspacePath` and the auto-open path use, so presence, claims and the
+ * conductor election agree on one id. The host/label fields come from the
+ * identity the caller resolved when it is this instance's, otherwise from the
+ * request.
+ */
+export function sessionOpenWorkspaceRef(
+  binding: SessionOpenBinding | undefined,
+  args: { readonly instance: string; readonly host?: string | undefined; readonly workspace?: H2AWorkspaceRef | undefined }
+): H2AWorkspaceRef | undefined {
+  if (binding?.workspaceRoot === undefined) return undefined;
+  if (binding.instance !== undefined && canonicalAddress(binding.instance) !== canonicalAddress(args.instance)) return undefined;
+  const resolved = resolveLocalWorkspace(binding.workspaceRoot);
+  const supplied = args.workspace;
+  const host = args.host ?? (supplied?.id === resolved.id ? supplied.host : undefined) ?? "agent";
+  const label = supplied?.id === resolved.id && supplied.label ? supplied.label : basename(resolved.path);
+  return {
+    id: resolved.id,
+    path: resolved.path,
+    host,
+    label,
+    ...(supplied?.id === resolved.id && supplied.repo !== undefined ? { repo: supplied.repo } : {})
+  };
+}
+
+export function sessionOpenRequest(args: SessionOpenArgs, binding: SessionOpenBinding | undefined) {
+  // The identity ref is BOTH the binding (authority) and the default workspace;
+  // a caller-supplied workspace is passed through so the registry can refuse a
+  // ref that names another path instead of silently publishing it.
+  const identityRef = sessionOpenWorkspaceRef(binding, {
+    instance: args.instance!,
+    ...(args.host !== undefined ? { host: args.host } : {}),
+    ...(args.workspace !== undefined ? { workspace: args.workspace } : {})
+  });
+  const workspace = args.workspace ?? identityRef;
+  return {
+    instance: args.instance!,
+    ...(args.host !== undefined ? { host: args.host } : {}),
+    ...(workspace !== undefined ? { workspace } : {}),
+    ...(identityRef !== undefined ? { workspaceBinding: identityRef } : {}),
+    ...(args.name !== undefined ? { name: args.name } : {}),
+    version: agentVersion(typeof args.host === "string" ? args.host : undefined),
+    ...(args.pid !== undefined ? { pid: args.pid } : {}),
+    ...(args.startTime !== undefined ? { startTime: args.startTime } : {}),
+    ...(args.interests !== undefined ? { interests: args.interests } : {}),
+    ...(args.subscribedTopics !== undefined
+      ? { subscribedTopics: args.subscribedTopics as readonly H2ASessionNotificationTopic[] }
+      : {}),
+    ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {})
+  };
+}
+
 export function handleSessionOpen(
   sessions: SessionRegistry,
-  args:
-    | {
-        instance?: string;
-        host?: string;
-        workspace?: H2AWorkspaceRef;
-        name?: string;
-        pid?: number;
-        interests?: Partial<H2ASessionInterests>;
-        subscribedTopics?: readonly string[];
-        sessionId?: string;
-      }
-    | undefined
+  args: SessionOpenArgs | undefined,
+  binding?: SessionOpenBinding
 ): McpToolResult | McpErrorResult {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
     return { error: "h2a_session_open: missing 'instance'" };
@@ -848,21 +927,7 @@ export function handleSessionOpen(
     };
   }
   try {
-    const session = sessions.open({
-      instance: args.instance,
-      ...(args.host !== undefined ? { host: args.host } : {}),
-      ...(args.workspace !== undefined ? { workspace: args.workspace } : {}),
-      ...(args.name !== undefined ? { name: args.name } : {}),
-      version: agentVersion(typeof args.host === "string" ? args.host : undefined),
-      ...(args.pid !== undefined ? { pid: args.pid } : {}),
-      ...(args.interests !== undefined ? { interests: args.interests } : {}),
-      ...(args.subscribedTopics !== undefined
-        ? {
-            subscribedTopics: args.subscribedTopics as readonly H2ASessionNotificationTopic[]
-          }
-        : {}),
-      ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {})
-    });
+    const session = sessions.open(sessionOpenRequest(args, binding));
     const peers = sessions
       .scanFresh()
       .filter((peer) => peer.sessionId !== session.sessionId);
@@ -897,7 +962,8 @@ export function handleSessionClose(
 
 export async function handleSessionOpenAsync(
   sessions: SessionRegistry,
-  args: Parameters<typeof handleSessionOpen>[1]
+  args: SessionOpenArgs | undefined,
+  binding?: SessionOpenBinding
 ): Promise<McpToolResult | McpErrorResult> {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
     return { error: "h2a_session_open: missing 'instance'" };
@@ -917,21 +983,7 @@ export async function handleSessionOpenAsync(
     };
   }
   try {
-    const session = await sessions.openAsync({
-      instance: args.instance,
-      ...(args.host !== undefined ? { host: args.host } : {}),
-      ...(args.workspace !== undefined ? { workspace: args.workspace } : {}),
-      ...(args.name !== undefined ? { name: args.name } : {}),
-      version: agentVersion(typeof args.host === "string" ? args.host : undefined),
-      ...(args.pid !== undefined ? { pid: args.pid } : {}),
-      ...(args.interests !== undefined ? { interests: args.interests } : {}),
-      ...(args.subscribedTopics !== undefined
-        ? {
-            subscribedTopics: args.subscribedTopics as readonly H2ASessionNotificationTopic[]
-          }
-        : {}),
-      ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {})
-    });
+    const session = await sessions.openAsync(sessionOpenRequest(args, binding));
     const peers = sessions
       .scanFresh()
       .filter((peer) => peer.sessionId !== session.sessionId);
@@ -1719,14 +1771,31 @@ export function handleLoopStatus(
 // calls the same LH-02 service as the matching CLI verb, against the same
 // store root. The gated verbs enrol, up, on (and revoke) have no tool here
 // by construction: they stay terminal-only for the human at the terminal.
+//
+// RULING H2A-RA §2.3/§6 (revue delta D2): "`down` and `kill` (CLI and local MCP
+// tools)", "`off {sid}` (CLI and MCP)". The durable half is the service below;
+// the LIVE half -- the control socket -- is `runner-verbs.ts`, shared with the
+// CLI so the two surfaces cannot drift apart again.
+//
+// The address is resolved ONCE, from the environment this process was given:
+// letting the keyring fall back to `homedir()` while the CLI resolved
+// `XDG_CONFIG_HOME` had the two surfaces acting on two different opt-in stores.
+function remoteToolAddress(root: string): { root: string; configDir: string; env: NodeJS.ProcessEnv } {
+  const env = process.env;
+  return { root, configDir: resolveNodeKeyDir({ env }), env };
+}
+
 function handleRemoteServiceAction(
   tool: string,
   root: string,
   extra: { readonly session?: string } = {}
 ): McpToolResult | McpErrorResult {
   try {
+    const address = remoteToolAddress(root);
     const result = runRemoteControlVerb(tool, {
       root,
+      configDir: address.configDir,
+      env: address.env,
       isInteractive: false,
       ...(extra.session !== undefined ? { session: extra.session } : {})
     });
@@ -1734,6 +1803,33 @@ function handleRemoteServiceAction(
       return { error: result.message };
     }
     return { ...result };
+  } catch (err) {
+    return safeError(err);
+  }
+}
+
+/**
+ * `h2a_remote_status`: the durable store PLUS what the live runner answers.
+ *
+ * A runner that does not answer is `{ response: null }`, never an error: this is
+ * the tool an operator calls when something has gone wrong.
+ */
+export async function handleRemoteStatusAsync(
+  root: string
+): Promise<McpToolResult | McpErrorResult> {
+  try {
+    const address = remoteToolAddress(root);
+    const result = await runRemoteControlVerbAsync("status", {
+      root,
+      configDir: address.configDir,
+      env: address.env,
+      isInteractive: false
+    });
+    if (!result.ok) {
+      return { error: result.message };
+    }
+    const runner = await reachDetachedRunnerStatus(address);
+    return { ...result, runner };
   } catch (err) {
     return safeError(err);
   }
@@ -1753,21 +1849,64 @@ export function handleRemoteOff(
   return handleRemoteServiceAction("off", root, { session });
 }
 
+/**
+ * `h2a_remote_off {sid}`: the durable removal, then the runner.
+ *
+ * The store entry is retired by the service; the runner is told through the
+ * control socket so it stops publishing a session that is already closed
+ * (§2.3, §6). An unacknowledged revoke fails closed inside
+ * `revokeSessionOnRunner`, and `runnerRevoke` reports it.
+ */
 export async function handleRemoteOffAsync(
   root: string,
   args: { session?: unknown } | undefined
 ): Promise<McpToolResult | McpErrorResult> {
   const session = typeof args?.session === "string" ? args.session : undefined;
   try {
+    const address = remoteToolAddress(root);
     const result = await runRemoteControlVerbAsync("off", {
       root,
+      configDir: address.configDir,
+      env: address.env,
       isInteractive: false,
       ...(session !== undefined ? { session } : {})
     });
     if (!result.ok) {
       return { error: result.message };
     }
-    return { ...result };
+    const sid = typeof result.sessionId === "string" ? result.sessionId : session;
+    if (sid === undefined || sid.length === 0) return { ...result };
+    const reached = await reachDetachedRunnerOff({ ...address, sid });
+    return { ...result, runnerRevoke: reached.runnerRevoke };
+  } catch (err) {
+    return safeError(err);
+  }
+}
+
+/**
+ * `h2a_remote_kill`: the latch FIRST, then the detached runner.
+ *
+ * The latch alone stopped the next effect but left the trunk link and the socket
+ * alive until `REMOTE_RUNNER_MAX_LIFETIME_MS` (two hours). `runner.via` says how
+ * the runner was actually reached -- `socket`, the bounded `signal` fallback, or
+ * `none`.
+ */
+export async function handleRemoteKillAsync(
+  root: string
+): Promise<McpToolResult | McpErrorResult> {
+  try {
+    const address = remoteToolAddress(root);
+    const result = runRemoteControlVerb("kill", {
+      root,
+      configDir: address.configDir,
+      env: address.env,
+      isInteractive: false
+    });
+    if (!result.ok) {
+      return { error: result.message };
+    }
+    const runner = await reachDetachedRunnerStop("kill", address);
+    return { ...result, runner };
   } catch (err) {
     return safeError(err);
   }

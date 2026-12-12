@@ -35,9 +35,15 @@ import {
   applyModelRewrite,
   matchModelRewrite,
   readLlmMeshConfig,
+  requestedEffortOf,
   validateModelRewrites,
   type GatewayModelRewrite,
+  type ModelRewriteEffort,
 } from "./config-file.js";
+import {
+  claudeGatewaySlotFor,
+  MUSE_EMBER_1_1,
+} from "../gateway-model-catalog/model-catalog.js";
 import {
   createCliLlmMeshFacade,
   llmMeshOwnerScopeRef,
@@ -57,7 +63,7 @@ import {
   type SessionLedgerEntry,
 } from "./ledger.js";
 import {
-  acquireSession,
+  acquireSession, GATEWAY_PROFILE_MINT_HEADER, gatewayProfileMintAuthorized,
   lookupSessionById,
   lookupToken,
   listPublicSessions,
@@ -82,6 +88,7 @@ import {
   formatCloudCodeRetryLogLine,
   type CloudCodeRetryPolicy,
 } from "./cloud-code-retry.js";
+import { classifyGatewayRequest } from "./classifier-guard.js";
 
 /** Pending upstream U3: legacy config ports are inert on the planner-routed path. */
 const legacyPortReached = (): never => { throw new Error("Inert legacy gateway port reached (pending upstream U3)"); };
@@ -414,6 +421,7 @@ export interface LocalGatewayAppOptions {
    * config file list applies; absent or empty everywhere changes nothing.
    */
   readonly modelRewrites?: readonly GatewayModelRewrite[];
+  readonly classifierModelIds?: readonly string[];
   /** Composition injection for readiness and fail-before-bind qualification. */
   readonly prepareNamespace?: typeof createGatewayNamespaceModule;
   /**
@@ -466,7 +474,7 @@ async function rewriteRequestIfMatched(
   raw: Request,
   rewrites: readonly GatewayModelRewrite[],
 ): Promise<RoutedRewrite> {
-  if (rewrites.length === 0 || raw.method !== "POST") return { request: raw };
+  if (raw.method !== "POST") return { request: raw };
   let pathname: string;
   try {
     pathname = new URL(raw.url).pathname;
@@ -488,9 +496,31 @@ async function rewriteRequestIfMatched(
     return { request: raw };
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return { request: raw };
-  const matched = matchModelRewrite(rewrites, body as Record<string, unknown>);
-  if (!matched) return { request: raw };
-  const rewritten = applyModelRewrite(body as Record<string, unknown>, matched.entry);
+  const record = body as Record<string, unknown>;
+  const matched = matchModelRewrite(rewrites, record);
+  let entry = matched?.entry;
+  let fromModel = matched?.fromModel;
+  let requestedEffort = matched?.requestedEffort;
+  if (!entry && typeof record.model === "string") {
+    // Default slot routing (owner 09/12): when no configured rewrite
+    // matches, the one intentional divergence from the mesh canonical
+    // muse leg — Opus 5.5 high -> muse-ember-1.1 max — is applied from the
+    // slot map, using the effort carried separately from the bare
+    // model id. Every other slot mirrors the mesh routes, so those stay
+    // with the mesh planner and its multi-provider preferences. A
+    // matching configured rewrite always wins over this default.
+    const slot = claudeGatewaySlotFor(record.model, requestedEffortOf(record));
+    if (slot && slot.muse === MUSE_EMBER_1_1) {
+      entry = {
+        match: { model: record.model },
+        target: { model: slot.muse, effort: slot.museEffort as ModelRewriteEffort },
+      };
+      fromModel = record.model;
+      requestedEffort = requestedEffortOf(record);
+    }
+  }
+  if (!entry || !fromModel) return { request: raw };
+  const rewritten = applyModelRewrite(record, entry);
   // The rewritten body has a different size: never forward a stale length.
   const headers = new Headers(raw.headers);
   headers.delete("content-length");
@@ -502,10 +532,10 @@ async function rewriteRequestIfMatched(
   });
   return {
     request,
-    fromModel: matched.fromModel,
-    toModel: matched.entry.target.model,
-    logLine: `[gateway-host] model rewrite: ${matched.fromModel} -> ${matched.entry.target.model}`
-      + ` (effort ${matched.requestedEffort ?? "none"} -> ${matched.entry.target.effort})\n`,
+    fromModel,
+    toModel: entry.target.model,
+    logLine: `[gateway-host] model rewrite: ${fromModel} -> ${entry.target.model}`
+      + ` (effort ${requestedEffort ?? "none"} -> ${entry.target.effort})\n`,
   };
 }
 
@@ -609,6 +639,7 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
   const modelRewrites = validateModelRewrites(
     options.modelRewrites ?? readLlmMeshConfig()?.modelRewrites,
   );
+  const classifierModelIds = options.classifierModelIds ?? readLlmMeshConfig()?.classifierModelIds;
   const cloudCodeRetryPolicy: CloudCodeRetryPolicy = {
     onLog: (event) => writeLog(formatCloudCodeRetryLogLine(event)),
     ...options.cloudCodeRetry,
@@ -702,14 +733,20 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
     if (typeof body.sessionId !== "string" || !body.sessionId.trim()) {
       return c.json({ error: "sessionId (string) required" }, 400);
     }
-    const session = await acquireSession(body.sessionId, {
-      ...(typeof body.clientSessionId === "string"
-        ? { clientSessionId: body.clientSessionId }
-        : {}),
-      ...(typeof body.workspaceId === "string" ? { workspaceId: body.workspaceId } : {}),
-      ...(typeof body.profile === "string" ? { profile: body.profile } : {}),
-    });
-    return c.json(session, 201);
+    if (typeof body.profile === "string" && body.profile.trim() && !gatewayProfileMintAuthorized(c.req.header(GATEWAY_PROFILE_MINT_HEADER))) return c.json({ error: "session profile claim refused: profile requires the server-issued gateway mint secret" }, 403);
+    try {
+      const session = await acquireSession(body.sessionId, {
+        ...(typeof body.clientSessionId === "string"
+          ? { clientSessionId: body.clientSessionId }
+          : {}),
+        ...(typeof body.workspaceId === "string" ? { workspaceId: body.workspaceId } : {}),
+        ...(typeof body.profile === "string" ? { profile: body.profile } : {}),
+      });
+      return c.json(session, 201);
+    } catch (error) {
+      // B4: a contradictory profile claim is refused, never re-minted.
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    }
   });
   app.get("/v1/sessions", (c) => c.json({ data: publicSessionLedger() }));
   app.get("/v1/sessions/:id", (c) => {
@@ -734,6 +771,24 @@ export function createGatewayHost(options: LocalGatewayAppOptions = {}): { app: 
     }
     const trace = createRequestTrace(c.req.raw.method, pathname);
     return requestTraceStorage.run(trace, async () => {
+      if (c.req.raw.method === "POST" && INFERENCE_ROUTES.has(pathname)) {
+        const hdrs: Record<string, string> = {}, az = c.req.raw.headers.get("authorization"), xk = c.req.raw.headers.get("x-api-key");
+        if (az) hdrs.authorization = az; if (xk) hdrs["x-api-key"] = xk;
+        const tok = bearerFromHeaders(hdrs);
+        const sess = tok ? await lookupToken(tok) : undefined;
+        if (sess) {
+          let txt = ""; try { txt = await c.req.raw.clone().text(); } catch { txt = ""; }
+          const verdict = classifyGatewayRequest(c.req.raw.headers, txt, {
+            d2: sess.profile === "claude" || sess.profile === "claude-code",
+            modelRewrites,
+            ...(classifierModelIds ? { classifierModelIds } : {}),
+          });
+          if (verdict.refuse) {
+            writeLog(`[gateway-host] classifier refusal: reason=${verdict.reason} model=${verdict.model ?? "unknown"} status=${verdict.status}\n`);
+            return new Response(JSON.stringify(verdict.body), { status: verdict.status, headers: { "content-type": "application/json" } });
+          }
+        }
+      }
       const routed = await rewriteRequestIfMatched(c.req.raw, modelRewrites);
       if (routed.fromModel && routed.toModel) {
         trace.requestedModel = routed.fromModel;

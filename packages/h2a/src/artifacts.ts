@@ -1,3 +1,4 @@
+import { H2A_DEFAULT_MAX_SKEW_MS } from "./replay.js";
 import {
   H2A_ARTIFACT_KINDS,
   H2A_AUTHORITY_KINDS,
@@ -108,16 +109,112 @@ export function isAmendment(value: unknown): value is H2AAmendment {
   return isArrayOf(value.signatures, isSignature);
 }
 
-export function isMandate(value: unknown): value is H2AMandate {
+export interface H2AMandateValidationOptions {
+  /** Reference time (ms epoch). Defaults to `Date.now()`. */
+  now?: number;
+  /** Fail-closed clock-skew margin (ms). Defaults to `H2A_DEFAULT_MAX_SKEW_MS`. */
+  maxSkewMs?: number;
+}
+
+export type H2AMandateRejection =
+  | "invalid-mandate"
+  | "invalid-expires-at"
+  | "invalid-clock"
+  | "expired";
+
+export type H2AMandateValidation =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: H2AMandateRejection };
+
+const RFC3339_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+
+function parseRfc3339Ms(value: unknown): number {
+  if (typeof value !== "string") return Number.NaN;
+  const match = RFC3339_RE.exec(value);
+  if (!match) return Number.NaN;
+  const [, y, mo, d, h, mi, s, , sign, oh, om] = match;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  if (
+    month < 1 || month > 12 || day < 1 || day > 31 ||
+    Number(h) > 23 || Number(mi) > 59 || Number(s) > 59
+  ) {
+    return Number.NaN;
+  }
+  const cal = new Date(0);
+  cal.setUTCFullYear(year, month - 1, day);
+  if (
+    cal.getUTCFullYear() !== year ||
+    cal.getUTCMonth() !== month - 1 ||
+    cal.getUTCDate() !== day
+  ) {
+    return Number.NaN;
+  }
+  if (sign && (Number(oh) > 23 || Number(om) > 59)) return Number.NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
+/** A required identifier field, present and non-empty. */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function hasMandateShape(value: unknown): value is H2AMandate {
   if (!isRecord(value)) return false;
   return (
     value.kind === "MANDATE" &&
-    typeof value.id === "string" &&
-    typeof value.instance === "string" &&
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.instance) &&
     isRole(value.role) &&
-    typeof value.scope === "string" &&
+    isNonEmptyString(value.scope) &&
     isStringArray(value.rights)
   );
+}
+
+/**
+ * Validate a mandate structurally and temporally (fail-closed).
+ *
+ * Absence contract: `expiresAt` is optional on {@link H2AMandate}; when omitted
+ * (`undefined`), the mandate has no expiry and is accepted. When present,
+ * `expiresAt` must be a valid RFC 3339 timestamp and is refused as `"expired"`
+ * when `now + maxSkewMs >= expiresAt` (default `H2A_DEFAULT_MAX_SKEW_MS`, so
+ * `now >= expiresAt` is always refused).
+ *
+ * Asymmetry with {@link checkEnvelopeFreshness} in `replay.ts`: an envelope is
+ * rejected on BOTH sides of the accepted window (`"future"` when its timestamp
+ * runs ahead of `now + maxSkewMs`, `"expired"` when it falls behind
+ * `now - maxAgeMs`), whereas a mandate is only bounded above. That is
+ * deliberate: `expiresAt` is the end of a grant, not a check-in time, so a
+ * mandate with a distant expiry is valid and there is no lower bound to miss.
+ * Only the upper bound borrows the replay skew.
+ */
+export function validateMandate(
+  value: unknown,
+  options: H2AMandateValidationOptions = {}
+): H2AMandateValidation {
+  if (!hasMandateShape(value)) return { ok: false, reason: "invalid-mandate" };
+  // The clock is validated BEFORE the absent-expiry shortcut: an unusable
+  // reference time must never be reported as an accepted mandate.
+  const now = options.now ?? Date.now();
+  const maxSkewMs = options.maxSkewMs ?? H2A_DEFAULT_MAX_SKEW_MS;
+  if (!Number.isFinite(now) || !Number.isFinite(maxSkewMs) || maxSkewMs < 0) {
+    return { ok: false, reason: "invalid-clock" };
+  }
+  if (value.expiresAt === undefined) return { ok: true };
+  const expiresAtMs = parseRfc3339Ms(value.expiresAt);
+  if (!Number.isFinite(expiresAtMs)) return { ok: false, reason: "invalid-expires-at" };
+  if (now + maxSkewMs >= expiresAtMs) return { ok: false, reason: "expired" };
+  return { ok: true };
+}
+
+export function isMandate(
+  value: unknown,
+  options?: H2AMandateValidationOptions
+): value is H2AMandate {
+  return validateMandate(value, options).ok;
 }
 
 export function isAuthority(value: unknown): value is H2AAuthority {
