@@ -1006,13 +1006,15 @@ export function createH2aRunLauncher(
       catch { /* No previous generation to exclude. */ }
     }
     launches.set(request.name, launching);
+    const unknown = (observation: Record<string, unknown>) => ({
+      ...observation, state: "unknown", launchId: observation.launchId ?? request.name,
+      workspace: request.workspace, retrySafe: false,
+      check: `Repeat h2a_run with name ${request.name} or use h2a_workspace_lanes to inspect the workspace.`,
+    });
     const finish = (result: unknown): Record<string, unknown> | Promise<Record<string, unknown>> => {
       const observation = result && typeof result === "object" ? result as Record<string, unknown>
-        : { error: "h2a_run: launcher returned no structured result", state: "unknown", launchId: request.name, retrySafe: false };
-      const current: Record<string, unknown> = observation.state === "unknown" ? {
-        ...observation, launchId: observation.launchId ?? request.name, workspace: request.workspace, retrySafe: false,
-        check: `Repeat h2a_run with name ${request.name} or use h2a_workspace_lanes to inspect the workspace.`,
-      } : observation;
+        : { error: "h2a_run: launcher returned no structured result", state: "unknown" };
+      const current: Record<string, unknown> = observation.state === "unknown" ? unknown(observation) : observation;
       const resultPath = (current.result as { path?: unknown } | undefined)?.path;
       if (runOnceHeadless &&
           current.state === "started" && typeof resultPath === "string" && resultPath !== canonicalResultPath) {
@@ -1064,8 +1066,7 @@ export function createH2aRunLauncher(
         const terminal = (error: unknown): Record<string, unknown> => {
           const observed = launches.get(request.name);
           const state = observed && observed.state !== "launching" ? observed
-            : { state: "unknown", launchId: request.name, retrySafe: false, launchCompleted: false,
-              error: `h2a_run: launch completion failed: ${String(error)}` };
+            : unknown({ launchCompleted: false, error: `h2a_run: launch completion failed: ${String(error)}` });
           launches.set(request.name, state);
           return state;
         };

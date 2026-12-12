@@ -276,6 +276,9 @@ test('should survive a fenced failed launch through createMcpServer and stay ans
   // The launcher spawned before it failed, so the proven lane outranks the
   // error: reporting `unknown` here invited a second writer for a live child.
   assert.equal(fenced.state, 'started');
+  assert.equal(fenced.launchName, 'fixture-fenced');
+  assert.equal(fenced.workspace, fs.realpathSync(root));
+  assert.equal(fenced.error, undefined);
   assert.ok(fenced.bookkeepingWarning ?? fenced.error, 'the failure stays visible beside the lane');
   assert.equal(fenced.completionError, 'operation_fenced');
   assert.equal(fenced.launchFenced, true);
