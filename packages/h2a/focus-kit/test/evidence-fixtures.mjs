@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { withEcosystemDiagram } from './diagram-fixtures.mjs';
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 export const source = (id, bytes, mediaType = 'text/plain') => ({ id, title: `Source ${id}`,
   origin: { uri: `urn:fixture:${id}` }, mediaType, encoding: 'base64',
   data: Buffer.from(bytes).toString('base64'), sha256: digest(bytes), size: Buffer.byteLength(bytes) });
 export function evidenceFixture(lines = 12, count = 3) {
   const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+  withEcosystemDiagram(doc);
   const text = Array.from({ length: lines }, (_, i) => `Ligne ${i + 1} café — ${i === lines - 1 ? 'fin distante' : 'preuve'}`).join('\r\n') + '\r\n';
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPioAAAAASUVORK5CYII=', 'base64');
   doc.schemaVersion = 2;
