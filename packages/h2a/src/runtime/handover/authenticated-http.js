@@ -93,7 +93,9 @@ export async function authenticatedHttpRequest(markerPath, marker, url, options 
     const wireBody = { method: options.method ?? 'GET', headers: options.headers ?? {}, body: options.body ?? null };
     const path = endpoint.pathname, probe = path === CENTRAL_PROBE_PATH;
     const challengePath = probe ? 'probe-challenge' : isControlRequest(path, wireBody) ? 'control-challenge' : 'challenge';
-    const response = await exchange(new URL(`/_h2a-central/${challengePath}/${clientNonce}`, marker.endpoint), 'GET', {}, undefined);
+    // The probe slot is reserved for the authenticated control principal only.
+    const challengeHeaders = probe ? { 'x-h2a-probe-grant': auth.probeGrant(clientNonce) } : {};
+    const response = await exchange(new URL(`/_h2a-central/${challengePath}/${clientNonce}`, marker.endpoint), 'GET', challengeHeaders, undefined);
     const proof = JSON.parse(await bytesOf(response, options.signal));
     if (probe && response.statusCode === 401) throw Object.assign(new Error(proof.error), { status: 401 });
     if (response.statusCode !== 200 || !auth.verifyChallenge(proof, clientNonce)) throw new Error('readiness_invalid');
@@ -174,7 +176,7 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
       const challenge = /^\/_h2a-central\/(?:(control|probe)-)?challenge\/([^/]+)$/.exec(path);
       if (incoming.method === 'GET' && challenge) {
         if (auth.ready === false) throw new Error('readiness_unavailable');
-        sendPlain(200, auth.challenge(incoming.socket, challenge[2], challenge[1] ?? 'data')); return;
+        sendPlain(200, auth.challenge(incoming.socket, challenge[2], challenge[1] ?? 'data', incoming.headers['x-h2a-probe-grant'])); return;
       }
       if (incoming.method !== 'POST' || incoming.headers.authorization || !incoming.headers['x-h2a-proof']) throw new Error('authentication_required');
       if (incoming.headers.host !== new URL(auth.marker.endpoint).host) throw new Error('authentication_authority_invalid');

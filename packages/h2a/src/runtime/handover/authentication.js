@@ -7,6 +7,7 @@ const unsigned = ({ mac, ...payload }) => payload;
 const context = m => ({ service: m.service, namespaceId: m.namespaceId, generation: m.generation });
 export const CENTRAL_PROBE_PATH = '/_h2a-central/probe';
 const probeIdentity = (attachmentId, transportEpoch) => attachmentId === 'control' && transportEpoch === 1;
+const probeGrantKeys = 'clientNonce,generation,grantNonce,mac,namespaceId,publicationEpoch,schemaVersion,service';
 export function isControlRequest(path, wireBody) {
   if (path.startsWith('/_h2a-central/')) return true;
   try {
@@ -20,6 +21,7 @@ export function isControlRequest(path, wireBody) {
 // Socket keys are server-owned objects, never a client-supplied connection ID.
 export class ConnectionAuthentication {
   #probeSequence = 0;
+  #probeGrants = new Map();
 
   constructor(marker, rootKey, { now = Date.now, capacity = 4096, validityMs = 30_000 } = {}) {
     validate('marker', marker);
@@ -33,6 +35,7 @@ export class ConnectionAuthentication {
     for (const [socket, proof] of this.connections) if (proof.expiresAt <= now) this.connections.delete(socket);
     for (const [key, expires] of this.nonces) if (expires <= now) this.nonces.delete(key);
     for (const [key, expires] of this.controlNonces) if (expires <= now) this.controlNonces.delete(key);
+    for (const [key, expires] of this.#probeGrants) if (expires <= now) this.#probeGrants.delete(key);
   }
   forget(socket) { this.connections.delete(socket); }
   hasLiveChallenges() {
@@ -40,10 +43,37 @@ export class ConnectionAuthentication {
     for (const proof of this.connections.values()) if (proof.pool !== 'probe' && proof.expiresAt > now) return true;
     return false;
   }
-  challenge(socket, clientNonce, pool = 'data') {
+  // The probe slot is a single shared reservation, so only the holder of the
+  // control key may ask for it. The grant is signed in its own domain, bound to
+  // the client nonce it authorises, and carries one single-use grant nonce: a
+  // captured grant buys at most the one reservation it already paid for.
+  probeGrant(clientNonce) {
+    const m = this.marker;
+    const payload = { schemaVersion: 1, clientNonce, grantNonce: nonce(), service: m.service,
+      namespaceId: m.namespaceId, generation: m.generation, publicationEpoch: m.publicationEpoch };
+    return Buffer.from(JSON.stringify({ ...payload, mac: sign(this.key, 'probe-grant', context(m), payload) })).toString('base64url');
+  }
+  #admitProbeGrant(grant, clientNonce) {
+    this.prune();
+    let value;
+    try { value = JSON.parse(Buffer.from(String(grant ?? ''), 'base64url').toString()); } catch { value = null; }
+    if (!value || Object.keys(value).sort().join(',') !== probeGrantKeys || value.schemaVersion !== 1 ||
+      value.clientNonce !== clientNonce || value.service !== this.marker.service || value.namespaceId !== this.marker.namespaceId ||
+      value.generation !== this.marker.generation || digest(value.publicationEpoch) !== digest(this.marker.publicationEpoch) ||
+      !verify(this.key, 'probe-grant', context(this.marker), unsigned(value), value.mac)) throw new Error('probe_grant_required');
+    if (this.#probeGrants.has(value.grantNonce)) throw new Error('probe_grant_replayed');
+    if (this.#probeGrants.size >= this.capacity) throw new Error('probe_grant_capacity');
+    this.#probeGrants.set(value.grantNonce, this.now() + this.validityMs);
+    return value;
+  }
+  challenge(socket, clientNonce, pool = 'data', grant = undefined) {
     this.prune();
     if (typeof clientNonce !== 'string' || clientNonce.length < 1 || clientNonce.length > 256) throw new Error('challenge_invalid');
     if (!['data', 'control', 'probe'].includes(pool)) throw new Error('challenge_pool_invalid');
+    // Authenticate the control principal BEFORE any slot is reserved: an
+    // unauthenticated caller can never occupy the single probe slot, and a
+    // replayed grant never reaches the reservation either.
+    if (pool === 'probe') this.#admitProbeGrant(grant, clientNonce);
     const limit = pool === 'probe' ? 1 : this.capacity;
     if (this.connections.get(socket)?.pool !== pool && [...this.connections.values()].filter(p => p.pool === pool).length >= limit) throw new Error('challenge_capacity');
     const m = this.marker;

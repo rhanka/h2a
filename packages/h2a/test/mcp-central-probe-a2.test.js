@@ -1,15 +1,33 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { Agent, request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 import { ConnectionAuthentication } from '../dist/runtime/handover/authentication.js';
-import { authenticatedHttpRequest } from '../dist/runtime/handover/authenticated-http.js';
+import { authenticatedHttpRequest, createAuthenticatedServer } from '../dist/runtime/handover/authenticated-http.js';
 import { readLockQueueSnapshot, resolveMutationFlock, writerDirectory } from '../dist/runtime/handover/mutation.js';
 import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
+import { marker as fixtureMarker } from './helpers/mh-l0-fixtures.js';
 import { holdWriterLock } from './helpers/writer-lock-churn.mjs';
+
+// Each connection owns its socket, so a reservation stays observable while the
+// client that took it is still around and disappears only when it leaves.
+function connection() {
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const get = (endpoint, path, headers = {}) => new Promise((resolve, reject) => {
+    const request = httpRequest(new URL(path, endpoint), { method: 'GET', agent, headers }, response => {
+      let text = ''; response.setEncoding('utf8');
+      response.on('data', chunk => { text += chunk; });
+      response.on('end', () => resolve({ status: response.statusCode, body: text ? JSON.parse(text) : null }));
+    });
+    request.on('error', reject); request.end();
+  });
+  return { get, close: () => agent.destroy() };
+}
+const probeSlots = auth => [...auth.connections.values()].filter(proof => proof.pool === 'probe').length;
 
 test('A2: the authenticated probe answers while work admission is full and the mutation lock is held', { timeout: 30_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'central-probe-a2-'));
@@ -63,6 +81,19 @@ test('A2: the authenticated probe answers while work admission is full and the m
   for (const pool of ['data', 'control']) assert.throws(() => auth.challenge({}, 'overflow', pool), /challenge_capacity/);
   assert.throws(() => auth.frame({}, { attachmentId: 'overflow', transportEpoch: 1, channel: 'responses' }), /sequence_capacity/);
 
+  // Negative isolation under saturation: neither an anonymous client nor
+  // ordinary authenticated traffic may take the single reserved probe slot.
+  assert.equal(probeSlots(auth), 0, 'ordinary traffic already consumed the reserved probe slot');
+  const anonymous = connection();
+  try {
+    for (let i = 0; i < 3; i++) {
+      const attempt = await anonymous.get(central.endpoint, `/_h2a-central/probe-challenge/anonymous-${i}`);
+      assert.equal(attempt.status, 401);
+      assert.equal(attempt.body.error, 'probe_grant_required');
+    }
+    assert.equal(probeSlots(auth), 0, 'an unauthenticated challenge reserved the probe slot');
+  } finally { anonymous.close(); }
+
   for (let i = 0; i < 3; i++) {
     const budgetMs = 1_000;
     const started = performance.now();
@@ -87,4 +118,56 @@ test('A2: the authenticated probe answers while work admission is full and the m
   }
   assert.equal(auth.sequences.size, 2);
   assert.equal(auth.controlNonces.size, 2);
+});
+
+test('A2: the reserved probe slot demands an authenticated control grant and refuses replay', { timeout: 20_000 }, async () => {
+  const m = fixtureMarker(), key = Buffer.alloc(32, 0x51);
+  const auth = new ConnectionAuthentication(m, key, { capacity: 2 });
+  const server = createAuthenticatedServer(auth, () => new Response('{}', { headers: { 'content-type': 'application/json' } }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  m.endpoint = `http://127.0.0.1:${server.address().port}/mcp`;
+  const holder = connection(), other = connection();
+  try {
+    const anonymous = await holder.get(m.endpoint, '/_h2a-central/probe-challenge/a1');
+    assert.equal(anonymous.status, 401);
+    assert.equal(anonymous.body.error, 'probe_grant_required');
+    assert.equal(probeSlots(auth), 0, 'an unauthenticated client reserved the probe slot');
+
+    // Full ordinary capacity is not a reason to hand over the reserved slot.
+    for (const [pool, nonce] of [['control', 'ordinary-1'], ['control', 'ordinary-2'], ['data', 'ordinary-3'], ['data', 'ordinary-4']]) {
+      auth.challenge({}, nonce, pool);
+    }
+    for (const pool of ['control', 'data']) assert.throws(() => auth.challenge({}, `saturated-${pool}`, pool), /challenge_capacity/);
+    assert.equal(probeSlots(auth), 0, 'ordinary traffic consumed the reserved probe slot');
+
+    const grant = auth.probeGrant('a2');
+    const reserved = await holder.get(m.endpoint, '/_h2a-central/probe-challenge/a2', { 'x-h2a-probe-grant': grant });
+    assert.equal(reserved.status, 200);
+    assert.equal(probeSlots(auth), 1, 'the authenticated grant must reserve the slot');
+
+    // The grant is bound to the nonce it authorises and cannot be replayed.
+    const foreign = await other.get(m.endpoint, '/_h2a-central/probe-challenge/a3', { 'x-h2a-probe-grant': grant });
+    assert.equal(foreign.status, 401);
+    assert.equal(foreign.body.error, 'probe_grant_required');
+    const replayed = await other.get(m.endpoint, '/_h2a-central/probe-challenge/a2', { 'x-h2a-probe-grant': grant });
+    assert.equal(replayed.status, 401);
+    assert.equal(replayed.body.error, 'probe_grant_replayed');
+    assert.equal(probeSlots(auth), 1, 'a refused grant must not take or release the probe slot');
+
+    // The slot survives refused attempts and stays usable by the next real probe.
+    holder.close();
+    await delay(50);
+    assert.equal(probeSlots(auth), 0, 'a closed client must release the reserved probe slot');
+    const successor = connection();
+    try {
+      const fresh = await successor.get(m.endpoint, '/_h2a-central/probe-challenge/a4',
+        { 'x-h2a-probe-grant': auth.probeGrant('a4') });
+      assert.equal(fresh.status, 200);
+      assert.equal(probeSlots(auth), 1);
+    } finally { successor.close(); }
+  } finally {
+    holder.close(); other.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
