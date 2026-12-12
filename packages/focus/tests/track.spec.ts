@@ -136,7 +136,16 @@ describe("readDecisionDossier (real @sentropic/track/read binding)", () => {
   it("preserves legacy data but blocks its presentation until readability information exists", () => {
     expect(doc.title).toContain("Should focus bind");
     expect(doc.readability).toBeUndefined();
-    for (const render of [renderTerminal, renderMd, (value: typeof doc) => renderHtml(value, hooks)]) {
+    // The frozen log carries no figure, so the authoring gate stops there first.
+    expect(() => renderTerminal(doc)).toThrow(/missing_figure_section/);
+    // In `history` mode the figure absence is exempt, and the readability gate is what refuses: this
+    // is the assertion that proves the binding PROPAGATES `dossier.readability` (absent here) all the
+    // way to the gate, rather than being refused by the figure rule.
+    for (const render of [
+      (value: typeof doc) => renderTerminal(value, { mode: "history" }),
+      (value: typeof doc) => renderMd(value, { mode: "history" }),
+      (value: typeof doc) => renderHtml(value, hooks, { mode: "history" }),
+    ]) {
       expect(() => render(doc)).toThrow(/owner request/);
     }
   });
@@ -181,7 +190,13 @@ describe("readable Track projection", () => {
     expect(doc.subject).toBe(dossier.subject);
     expect(doc.readability).toEqual(dossier.readability);
     expect(doc.sections).toContainEqual(expect.objectContaining({ kind: "question", ...dossier.qa[0] }));
-    for (const render of [renderTerminal, renderMd, (value: typeof doc) => renderHtml(value, hooks)]) {
+    // The projection presents a RECORDED decision: `.track` is append-only, so the fixture cannot
+    // gain the figure the authoring gate demands. Render it from the history side of the seal.
+    for (const render of [
+      (value: typeof doc) => renderTerminal(value, { mode: "history" }),
+      (value: typeof doc) => renderMd(value, { mode: "history" }),
+      (value: typeof doc) => renderHtml(value, hooks, { mode: "history" }),
+    ]) {
       expect(render(doc)).toContain("A short walk and a clear terrace view.");
     }
   });
@@ -204,7 +219,8 @@ describe("readable Track projection", () => {
     );
     expect(doc.sections.filter((s) => s.kind === "optionSet").map((s) => [s.questionId, s.options.map((o) => o.id)]))
       .toEqual([["q-spot", ["a", "b"]], ["q-visit", ["visit-now", "visit-later"]]]);
-    const text = renderMd(doc);
+    // Same side of the seal as above: a recorded decision is presented as it was written.
+    const text = renderMd(doc, { mode: "history" });
     expect(text.indexOf("Back of the garden")).toBeLessThan(text.indexOf("When should we visit"));
     expect(text).toContain("préco: Visit this week, so the work can start sooner.");
   });

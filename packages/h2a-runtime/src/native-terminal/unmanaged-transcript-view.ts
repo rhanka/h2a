@@ -40,7 +40,7 @@ export class UnmanagedTranscriptView {
 
   constructor(
     readonly id: string,
-    readonly reader: UnmanagedTranscript | undefined,
+    readonly reader: (Pick<UnmanagedTranscript, "refresh"> & Partial<Pick<UnmanagedTranscript, "target">>) | undefined,
     readonly fallback: string,
     readonly banner: string,
     readonly help: string,

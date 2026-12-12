@@ -17,7 +17,11 @@ export interface HtmlRenderHooks {
 }
 /** Hooks the MD renderer needs from the host. */
 export interface MdRenderHooks {
+    /** Optional labels replacing the renderer's owner-request heading default. */
+    readonly labels?: import("./presentation.js").FocusDossierLabels;
     readonly proseLimits?: import("../validation/index.js").ProseLengthOptions;
+    /** Which side of the seal the document is read from; defaults to `authoring`. */
+    readonly mode?: import("../validation/index.js").ValidationMode;
     /**
      * MD output is markdown; prose nodes already carry markdown verbatim, so a renderMarkdown
      * hook is OPTIONAL for MD (used only if the host wants to normalize/transform the prose).

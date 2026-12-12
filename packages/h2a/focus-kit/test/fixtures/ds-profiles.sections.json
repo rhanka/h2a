@@ -295,8 +295,8 @@
             "kind": "document"
           },
           "validation": "validated",
-          "contentHash": "fnv1a64:0715d30bc0456c7a",
-          "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:nav\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"body\":\"Lecture\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"body\":\"Route les appels\",\"footer\":\"repo: h2a\"}},\"entity:auth\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Service\",\"body\":\"Jeton\"}},\"entity:store\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"body\":\"Fichiers\"}}}}"
+          "contentHash": "fnv1a64:045f5c3b4aa89614",
+          "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:poste\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Poste\",\"subtitle\":\"Accès utilisateur\"}},\"entity:plateforme\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Plateforme\",\"subtitle\":\"Routage des appels\"}},\"entity:identite\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Identité\",\"subtitle\":\"Contrôle des sessions\"}},\"entity:donnees\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Données\",\"subtitle\":\"Stockage des dossiers\"}},\"entity:nav\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"body\":\"Lecture\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"body\":\"Route les appels\",\"footer\":\"repo: h2a\"}},\"entity:auth\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Service\",\"body\":\"Jeton\"}},\"entity:store\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"body\":\"Fichiers\"}}}}"
         },
         {
           "namespace": "sentropic:ds-layout-hints",
@@ -558,8 +558,8 @@
             "kind": "document"
           },
           "validation": "validated",
-          "contentHash": "fnv1a64:0715d30bc0456c7a",
-          "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:nav\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"body\":\"Lecture\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"body\":\"Route les appels\",\"footer\":\"repo: h2a\"}},\"entity:auth\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Service\",\"body\":\"Jeton\"}},\"entity:store\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"body\":\"Fichiers\"}}}}"
+          "contentHash": "fnv1a64:045f5c3b4aa89614",
+          "source": "{\"anatomy\":\"v2\",\"entities\":{\"entity:poste\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Poste\",\"subtitle\":\"Accès utilisateur\"}},\"entity:plateforme\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Plateforme\",\"subtitle\":\"Routage des appels\"}},\"entity:identite\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Identité\",\"subtitle\":\"Contrôle des sessions\"}},\"entity:donnees\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Données\",\"subtitle\":\"Stockage des dossiers\"}},\"entity:nav\":{\"anatomy\":\"v2\",\"icon\":\"web\",\"text\":{\"kicker\":\"Interface\",\"body\":\"Lecture\"}},\"entity:api\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Composant\",\"body\":\"Route les appels\",\"footer\":\"repo: h2a\"}},\"entity:auth\":{\"anatomy\":\"v2\",\"icon\":\"identity\",\"text\":{\"kicker\":\"Service\",\"body\":\"Jeton\"}},\"entity:store\":{\"anatomy\":\"v2\",\"icon\":\"db\",\"text\":{\"kicker\":\"Données\",\"body\":\"Fichiers\"}}}}"
         },
         {
           "namespace": "sentropic:ds-layout-hints",

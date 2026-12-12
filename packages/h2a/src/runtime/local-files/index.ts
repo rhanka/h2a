@@ -54,6 +54,8 @@ export {
 
 export {
   IDENTITY_BINDING_FENCE_PROTOCOL,
+  IDENTITY_LOCK_BUSY,
+  IDENTITY_WAIT_BACKOFF,
   PREVIOUS_BOOT_CHAIN_RECOVERY_KIND,
   attestBindingsTailDurable,
   identityFsQualified,
@@ -65,6 +67,10 @@ export {
   withIdentityFence,
   withIdentityFenceSync,
   breakIdentityLockAsOperator,
+  identityLockBusyMessage,
+  identityWaitBackoffDelayMs,
+  diagnosticMessage,
+  IdentityLockBusyError,
   IdentityLockTimeoutError,
   type IdentityFenceLease,
   type IdentityFenceOptions,

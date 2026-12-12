@@ -249,7 +249,7 @@ function cleanupOrphanKeypairUnfenced(root: string, instance: string): void {
 }
 
 function provesLocalKey(root: string, instance: string): boolean {
-  const store = createLocalStore({ root });
+  const store = createLocalStore({ root, initialize: false, readOnly: true, deferConsentHistoryVerification: true });
   const keypair = readKeypair(root, instance);
   if (!keypair) return false;
   const activeKeys = store.listInstanceKeys(instance);
@@ -289,9 +289,18 @@ function ensureRegistered(input: {
    * The registry parse then runs at most once, only when the lock is acquired.
    */
   readonly skipExistingCheck?: boolean;
+  readonly reclaim?: boolean;
 }): void {
+  if (input.reclaim) {
+    const existing = createLocalStore({
+      root: input.root, initialize: false, readOnly: true, deferConsentHistoryVerification: true
+    });
+    if (existing.findInstance(input.instance) &&
+        existing.listInstanceKeys(input.instance).includes(input.publicKeyPem)) return;
+  }
   const store = createLocalStore({
     root: input.root,
+    deferConsentHistoryVerification: true,
     ...(input.lockTimeoutMs !== undefined ? { lockTimeoutMs: input.lockTimeoutMs } : {})
   });
   const buildRegistration = (): H2AActorRegistration => ({
@@ -680,6 +689,12 @@ async function resolveLiveIdentityAsyncInternal(
   ): { publicKeyPem: string; privateKeyPath: string; publicKeyPath: string } => {
     const adoptedFrom = action === "mint" && P.legacyDecision?.adopt ? P.legacyInstance : undefined;
     const keypair = step("identity_keys", () => {
+      // The successful possession transaction already synced and verified these
+      // files. Only a missing keypair needs the writer-gated publication path.
+      if (action === "reclaim") {
+        const existing = readKeypair(input.root, resolvedInstance);
+        if (existing) return existing;
+      }
       const previous = cache.durableKeypair;
       if (previous?.root === input.root && previous.instance === resolvedInstance) {
         try {
@@ -706,6 +721,7 @@ async function resolveLiveIdentityAsyncInternal(
         scopes: P.scopes,
         declaredCapabilities: P.declared,
         now,
+        reclaim: action === "reclaim",
         ...(options.registryLockTimeoutMs !== undefined
           ? { lockTimeoutMs: options.registryLockTimeoutMs }
           : {}),

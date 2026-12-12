@@ -5,6 +5,18 @@ Packaged Claude/Codex hooks keep the manual h2a CLI refusal, but do not register
 the scope guard. Plugin rendering, Codex scaffolding, native installers, doctor
 and upgrade convergence do not activate it without an explicit selection.
 
+Beside `deny-manual-h2a-cli`, the packaged Claude plugin ships a second
+unconditional PreToolUse guard, `hooks/deny-non-focus-publish.mjs`, matched on
+`mcp__claude-artifacts__publish_files`, `mcp__claude-artifacts__publish_version`
+and `mcp__claude-artifacts__edit_version`. Owner decision dossiers and reports
+are published only from a Focus build: the guard refuses a publish whose HTML
+lacks the `data-focus-document` provenance payload that `h2a focus build` /
+`h2a_focus_build` emits (`build.rendererVersion` plus `build.documentDigest`),
+and fails closed when a published `.html` file cannot be read. It inspects only
+the published HTML (head-capped read), never blocks another tool, and the fix
+is always to build the page from the decision-dossier skill instead of hand
+writing it.
+
 **Before any enablement on the owner's machine, qualify it in an isolated lab
 against real workflows: lot worktrees, merges and releases.** Use disposable
 repositories, host profiles and state, exercise ordinary work and recovery from
@@ -215,3 +227,80 @@ configuration. Agy's global-cwd/startup contract and Muse's project installation
 are tested in disposable profiles; this does not qualify full native sessions.
 An external OS trust boundary remains uncovered. No package version is changed
 by this feature.
+
+## Command rewrite without permission bypass (rtk)
+
+`rtk hook claude` rewrites Bash commands to its own token-saving front ends
+(`git push` becomes `rtk git push`) but also answers
+`hookSpecificOutput.permissionDecision: "allow"` for every command it rewrites,
+which short-circuits the host rules, the auto-mode classifier and the owner
+prompt. `packages/h2a/hooks/rtk-safe-rewrite.mjs` is the drop-in replacement: it
+reads the `PreToolUse` payload on stdin, ignores it unless
+`tool_name` is `Bash`, feeds it unchanged to `rtk hook claude`
+(`node:child_process` `spawn`, argv form, `shell: false`, 2 s timeout), and
+emits only
+
+```json
+{ "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": { "command": "rtk git push" } } }
+```
+
+It never emits `permissionDecision` or `permissionDecisionReason`, whatever rtk
+returns — an `allow`, `ask` or `deny` from rtk is dropped, not translated. The
+`updatedInput` is rebuilt from the host payload: only `command` is replaced, and
+no other key from rtk's stdout (`permissionDecision`, `dangerouslyDisableSandbox`,
+`timeout`, `run_in_background`, `__proto__`, …) ever reaches the output. A
+rewrite is accepted only when it is exactly `rtk ` followed by the original
+command, so it cannot widen the approved command. It fails open to empty output
+(exit 0, original command runs through the normal flow) when rtk is missing,
+times out, exceeds 1 MiB, exits non-zero or answers invalid JSON, and stays
+silent when a non-`Bash` payload, a malformed payload or an unaccepted rewrite
+leaves nothing to emit. Environment: `H2A_RTK_SAFE_REWRITE_BIN` (default `rtk`
+on `PATH`) and `H2A_RTK_SAFE_REWRITE_TIMEOUT_MS` (default 2000, bounded to
+1..10000 ms).
+
+> **Host-side permission caveat.** Dropping rtk's `allow` does not restore the
+> evaluation of the original command: the host evaluates the **rewritten**
+> command (`rtk git push`). Consequently any `allow`-style rule that is not
+> path-scoped will no longer pattern-match as written
+> (`Bash(git push*)` **never matches** `rtk git push`). Therefore:
+> **never add `Bash(rtk *)` to `allow` rules** (it would auto-approve every
+> command rtk can front), and any `deny`/`ask` rule written against a command
+> prefix **must also cover the `rtk` form** (`Bash(rtk git push*)` next to
+> `Bash(git push*)`). Prefix rules written for the original command alone are
+> bypassed by the rewrite.
+
+Wire it in place of the native command in an owner-controlled Claude `PreToolUse`
+group — do not add `rtk hook claude` next to it, since the native hook still
+approves:
+
+```json
+{ "matcher": "Bash",
+  "hooks": [ { "type": "command",
+               "command": "node /path/to/h2a/packages/h2a/hooks/rtk-safe-rewrite.mjs",
+               "timeout": 5 } ] }
+```
+
+This document changes no installed configuration. Tests:
+`packages/h2a/test/rtk-safe-rewrite.test.js` (allow+`updatedInput` passthrough,
+absence of any decision key for `allow`/`ask`/`deny`, hostile rtk stdout — root
+`decision`/`continue`/`suppressOutput`, nested `permissionDecision` and
+`dangerouslyDisableSandbox` inside `updatedInput`, non-object JSON, duplicated
+keys, output over 1 MiB —, rewrites that are not `rtk <original>` ignored,
+non-`Bash` payloads ignored, fail-open on missing/timeout/garbage/crash, no shell
+interpretation of `$(…)` commands).
+
+### Host qualification for pre-shell rewrite
+
+Hook capability as documented by each vendor and as rendered by h2a. Installed
+versions read with `<cli> --version` on 2026-12-05 without login; adapter
+locations are on `origin/main`. `unverified` means no source or no live probe —
+it is not a claim of absence.
+
+| Host | Upstream pre-shell hook capability (documented) | Installed | h2a adapter today (origin/main) | Experimentally verified |
+|---|---|---|---|---|
+| Claude Code | `PreToolUse` supports `updatedInput` rewrite and `permissionDecision` (`allow`/`deny`/`ask`); exit 2 blocks | `2.1.337` | `packages/h2a/hooks/hooks.json:4` (Bash group), guards `hooks/deny-manual-h2a-cli.mjs:1`, `hooks/deny-attribution-trailer.mjs`; rewrite adapter `hooks/rtk-safe-rewrite.mjs:1` (this PR) | Hook payload/output shape exercised by tests only (`test/rtk-safe-rewrite.test.js`, `test/trailer-guard.test.js`); live `updatedInput` acceptance by the 2.1.337 binary: unverified |
+| Gemini | `gemini hooks` (yaml hooks); pre-tool block surface documented, rewrite semantics unverified | `0.71.1` | `packages/h2a/src/hosts/plugin.ts:22-36` (`renderWorkspaceScope`, gemini listed at `:26`) renders the scope guard command; `hooks/workspace-scope-guard.mjs` | Only `BeforeAgent` capture qualified at 0.67.0 (`fixtures/capture-qualification.json`); pre-tool rewrite: unverified |
+| Codex | `PreToolUse` in `.codex/hooks.json` with persisted hook trust; rewrite converges to `permissionDecision: "allow"` | `codex-cli 0.171.0` | `packages/h2a/src/hosts/plugin.ts:26` (codex is in the supported hosts list), `src/hosts/codex.ts` (plugin manifest + local marketplace) | `UserPromptSubmit` capture qualified at 0.163.0; pre-tool rewrite unsuitable — Codex requires `allow` to rewrite, so it cannot preserve the prompt flow |
+| agy | Named `SessionStart`/`PreToolUse` in `~/.gemini/config/hooks.json`, `decision: allow\|deny` (Google hook contract) | `1.5.25` | `packages/h2a/src/hosts/plugin.ts:39-43` (named-hook schema), wiring `docs/workspace-scope-guard.md:66` | `PreInvocation` capture qualified at 1.5.13; pre-tool command rewrite: unverified |
+| Vibe | `pre_tool` hook in `~/.vibe/hooks.toml`, explicit allow/deny JSON; no documented `updatedInput` | `vibe 3.2.1` | `packages/h2a/src/hosts/vibe-equipment.ts:132` → `packages/h2a/hooks/vibe-pre-tool.mjs:1` | Guard/deny paths covered by fixture tests incl. opt-in pilot; command rewrite: unverified (no rewrite field documented) |
+| Muse | `SessionStart`/`PreToolUse` in `WORKSPACE/.muse/hooks.json`, refusals via `permissionDecision: deny` | `Muse Code 1.4.25` | `packages/h2a/src/hosts/plugin.ts:26` (muse is in the supported hosts list) + `src/hosts/native-convergence.ts:52-83` (project `.muse/hooks.json` install, `install-skills --host muse`) | Startup and plugin hook dispatch verified at 1.4.10-R6427.1 in a disposable profile; command rewrite: unverified |

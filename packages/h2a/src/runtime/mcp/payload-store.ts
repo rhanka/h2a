@@ -100,9 +100,9 @@ export interface PayloadStore {
   /** The scope (store-root) every ref of this store is bound to. */
   readonly scope: string;
   /** Persist output bytes and return the recovery ref, or throw PayloadStoreError. */
-  persistOutput(bytes: Buffer): PayloadRecoveryRef;
+  persistOutput(bytes: Buffer, options?: { nonBlocking?: boolean }): PayloadRecoveryRef;
   /** L2: non-blocking async persistence with incremental quota counter and sliced sweep. */
-  persistOutputAsync(bytes: Buffer): Promise<PayloadRecoveryRef>;
+  persistOutputAsync(bytes: Buffer, options?: { nonBlocking?: boolean }): Promise<PayloadRecoveryRef>;
   /** Read a budget-sized chunk of a ref, or a typed read error. */
   readPayload(
     ref: string,
@@ -500,7 +500,7 @@ export function createPayloadStore(root: string, scope: string = root): PayloadS
     });
   }
 
-  function persistOutput(bytes: Buffer): PayloadRecoveryRef {
+  function persistOutput(bytes: Buffer, options?: { nonBlocking?: boolean }): PayloadRecoveryRef {
     // Read-only pre-scan outside the global writer mutation lock. Combined
     // with the monotonic written-bytes watermark updated under the lock,
     // preUsed + (w1 - w0) is a proven upper bound on current directory size
@@ -617,10 +617,10 @@ export function createPayloadStore(root: string, scope: string = root): PayloadS
         cachedWatermark = undefined;
       }
       return { ref, sha256, totalBytes: bytes.length, expiresAt: meta.expiresAt };
-    });
+    }, options);
   }
 
-  async function persistOutputAsync(bytes: Buffer): Promise<PayloadRecoveryRef> {
+  async function persistOutputAsync(bytes: Buffer, options?: { nonBlocking?: boolean }): Promise<PayloadRecoveryRef> {
     try {
       await ensureDirAsync();
     } catch (err) {
@@ -729,7 +729,7 @@ export function createPayloadStore(root: string, scope: string = root): PayloadS
         cachedUsedBytes = used + writtenBytes;
         cachedWatermark = nextWatermark;
         return { ref, sha256, totalBytes: bytes.length, expiresAt: meta.expiresAt };
-      });
+      }, options);
       // Schedule periodic expiry sweep in the background after the foreground write settles.
       if (performance.now() - lastSweepAt >= AUTO_SWEEP_INTERVAL_MS && !sweepInFlight) {
         const t = setTimeout(() => {
