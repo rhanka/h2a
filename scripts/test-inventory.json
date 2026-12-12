@@ -390,6 +390,7 @@
   "packages/h2a-runtime/src/throttle-signatures.test.ts": [],
   "packages/h2a-runtime/src/tmux-auditor.test.ts": [],
   "packages/h2a-runtime/src/tmux.test.ts": [],
+  "packages/h2a-runtime/src/upgrade-watch.test.ts": [],
   "packages/h2a-runtime/src/wake-request.test.ts": [],
   "packages/h2a-runtime/src/workspace-merge.test.ts": [],
   "packages/h2a-runtime/src/workspace-sync-incremental.test.ts": [],
