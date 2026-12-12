@@ -6471,7 +6471,10 @@ class Station {
       options?.snapshotOptions?.snapshotCache ??
       new PartitionedSnapshotCache(
         this.#options.statePath !== undefined
-          ? { filePath: join(dirname(this.#options.statePath), "station-snapshot-cache.json") }
+          ? {
+              filePath: join(dirname(this.#options.statePath), "station-snapshot-cache.json"),
+              writeIntervalMs: Number(env.H2A_STATION_SNAPSHOT_CACHE_WRITE_INTERVAL_MS),
+            }
           : {},
       );
     const panelSide = options?.side ?? resolvePanelSide(config);
@@ -6645,6 +6648,7 @@ class Station {
         this.#closing = true;
         this.#refresher.dispose();
         for (const socketPath of [...this.#links.keys()]) this.#dropLink(socketPath);
+        this.#snapshotCache.close();
         return 1;
       }
       // S6 step 4: after the first inventory, say which other terminal holds
@@ -7027,6 +7031,7 @@ class Station {
             /* already closed */
           }
         }
+        this.#snapshotCache.close();
         this.#emit({ type: "closed", reason });
       }
     }
