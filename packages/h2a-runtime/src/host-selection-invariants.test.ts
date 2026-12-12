@@ -36,6 +36,18 @@ const startNativeSession = vi.hoisted(() => vi.fn());
 const attachNativeSession = vi.hoisted(() => vi.fn());
 const killNativeSessionTree = vi.hoisted(() => vi.fn());
 const listNativeSessions = vi.hoisted(() => vi.fn());
+const softRespawn = vi.hoisted(() => vi.fn());
+const connectNative = vi.hoisted(() => vi.fn());
+const readPtyProcess = vi.hoisted(() => vi.fn());
+
+vi.mock("./native-terminal/client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./native-terminal/client.js")>()),
+  NativeTerminalClient: { connect: connectNative },
+}));
+vi.mock("./proc-cpu.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./proc-cpu.js")>()),
+  readPtyProcess,
+}));
 
 vi.mock("./tmux.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./tmux.js")>();
@@ -65,6 +77,7 @@ vi.mock("./native-host.js", async (importOriginal) => {
     attachNativeSession,
     killNativeSessionTree,
     listNativeSessions,
+    softRespawnNativeSessionIfIncarnation: softRespawn,
   };
 });
 
@@ -125,7 +138,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-const { main, prepareNativeRestart } = await import("./index.js");
+const { main, prepareNativeRestart, localResumeArgs } = await import("./index.js");
 const { slugify } = await import("./tmux.js");
 const { enrollFromRun, loadRegistry, resolveManagedHost } = await import(
   "./registry.js"
@@ -265,6 +278,93 @@ afterEach(() => {
   process.exitCode = undefined;
   rmSync(scratch, { recursive: true, force: true });
   expect(unexpectedNativeSpawns).not.toHaveBeenCalled();
+});
+
+describe("named Claude fork relaunch (#852)", () => {
+  const name = "fork-fixture";
+  const newId = "7c06292a-618e-4a40-861c-723ccf130b32";
+  const argv = ["--resume", CONV_ID, "--fork-session", "--remote-control", name];
+  const agent = {
+    status: "running", pid: 70, generation: "gen", incarnation: "inc",
+    applicationFacet: "cli", applicationIncarnation: "agent",
+    foregroundProcessGroup: 71, foregroundRevision: 1, socketPath: "/fake/native.sock",
+  };
+
+  function fakePane(screen: string, status = "idle", output = `Session ID: ${newId}`) {
+    writeRegistry([nativeRow(name)]);
+    const config = join(scratch, "claude");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", config);
+    mkdirSync(join(config, "sessions"), { recursive: true });
+    writeFileSync(join(config, "sessions", "71.json"), JSON.stringify({ sessionId: CONV_ID, status }));
+    nativeSessionState.mockReturnValue({ state: "found", session: agent });
+    let typed = false;
+    let exited = false;
+    readPtyProcess.mockReset().mockImplementation(() => exited ? undefined : { birth: "10", state: "S" });
+    softRespawn.mockReset().mockReturnValue({ name: `h2a-${name}`, latestSeq: 10 });
+    const client = {
+      ping: vi.fn().mockResolvedValue({ shellGuardedRespawn: true }),
+      state: vi.fn(async () => exited
+        ? { ...agent, applicationFacet: "shell", foregroundRevision: 2 }
+        : agent),
+      snapshot: vi.fn(async () => ({ state: agent, frame: { normal: [typed ? "❯ /exit" : screen] } })),
+      acquireController: vi.fn().mockResolvedValue({}),
+      releaseController: vi.fn().mockResolvedValue({}),
+      write: vi.fn(async (_lease, input) => {
+        if (input === "/exit") typed = true;
+        if (input === "\r") exited = true;
+      }),
+      readOutput: vi.fn().mockResolvedValue({ ...agent, chunks: [{ data: output }] }),
+      close: vi.fn(),
+    };
+    connectNative.mockReset().mockResolvedValue(client);
+    return client;
+  }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("builds the exact named Claude fork argv", () => {
+    expect(localResumeArgs("claude", CONV_ID, { forkSession: true, remoteControlName: name })).toEqual(argv);
+  });
+
+  it("refuses to fork without an explicit h2a name", () => {
+    expect(() => localResumeArgs("claude", CONV_ID, { forkSession: true })).toThrow(/name/i);
+  });
+
+  it("refuses an unnamed registry row before connecting to the pane", async () => {
+    connectNative.mockClear();
+    writeRegistry([nativeRow(name, { label: undefined })]);
+    expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(1);
+    expect(stderrLines.join("")).toMatch(/requires an h2a session name/);
+    expect(connectNative).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["❯ ", "working"],
+    ["❯ \nesc to interrupt", "idle"],
+    ["❯ unsent draft", "idle"],
+  ])("refuses a busy or occupied pane (%s, %s)", async (screen, status) => {
+    const client = fakePane(screen, status);
+    expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(1);
+    expect(stderrLines.join("")).toMatch(/idle/i);
+    expect(client.acquireController).not.toHaveBeenCalled();
+    expect(client.write).not.toHaveBeenCalled();
+    expect(softRespawn).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(startLocalSession).not.toHaveBeenCalled();
+  });
+
+  it.each([newId, "unknown"])("relaunches in the native pane and reports %s", async (reportedId) => {
+    const client = fakePane("❯ ", "idle", reportedId === "unknown" ? "Claude is ready" : `Session ID: ${newId}`);
+    expect(await main(["node", "h2a", "relaunch", name, "--apply", "--fork-session"])).toBe(0);
+    expect(client.write).toHaveBeenNthCalledWith(1, {}, "/exit");
+    expect(client.write).toHaveBeenNthCalledWith(2, {}, "\r");
+    expect(client.write.mock.invocationCallOrder[1]).toBeLessThan(softRespawn.mock.invocationCallOrder[0]!);
+    expect(softRespawn).toHaveBeenCalledWith("claude", "claude", nativeRow(name).cwd, argv, name,
+      expect.objectContaining({ generation: "gen", incarnation: "inc", shellRevision: 2 }), { sessionClass: "human" });
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+    expect(stderrLines.join("")).toContain(`old=${CONV_ID} new=${reportedId}`);
+  });
 });
 
 describe("F1 — resume host precedence", () => {

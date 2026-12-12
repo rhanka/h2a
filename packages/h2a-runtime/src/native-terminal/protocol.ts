@@ -149,6 +149,7 @@ export type NativeTerminalPing = Readonly<{
   applicationFacetVersion?: typeof APPLICATION_FACET_VERSION;
   launchFence?: boolean;
   softRespawn?: boolean;
+  shellGuardedRespawn?: boolean;
   hostIsolated?: boolean;
   /** Pane display: the host serves `snapshot` and `read-history`. */
   screenSnapshot?: boolean;
@@ -167,6 +168,7 @@ export type NativeTerminalRespawnOptions = Readonly<{
   env: Readonly<Record<string, string>>;
   signal?: NativeTerminalStopSignal;
   timeoutMs?: number;
+  shellRevision?: number;
 }>;
 
 export type NativeTerminalCreateParams = NativeTerminalCreateOptions;

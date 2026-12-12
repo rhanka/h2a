@@ -240,6 +240,7 @@ function respawnOptions(params: unknown): NativeTerminalRespawnOptions {
     env: environment as Record<string, string>,
     ...(options.signal !== undefined ? { signal: options.signal } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(options.shellRevision !== undefined ? { shellRevision: requiredInteger(options.shellRevision, "shell revision") } : {}),
   };
 }
 
@@ -262,6 +263,7 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
         applicationFacetVersion: APPLICATION_FACET_VERSION,
         launchFence: true,
         softRespawn: true,
+        shellGuardedRespawn: true,
         hostIsolated: host.hostIsolated,
         screenSnapshot: true,
         generation: host.generation,
