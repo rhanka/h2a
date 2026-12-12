@@ -8,6 +8,7 @@ import { Participants } from '../dist/runtime/handover/participants.js';
 import { createH2aRunLauncher } from '../dist/runtime/mcp/agent-launch.js';
 import { createMcpServer } from '../dist/runtime/mcp/server.js';
 import { currentIdentity } from '../dist/runtime/handover/admission.js';
+import { MutationLockUnavailableError } from '../dist/runtime/handover/mutation.js';
 
 // The live central died of an operation_fenced thrown by the launch-completion
 // callback on the FAILURE path of a launch whose operation was fenced meanwhile:
@@ -59,6 +60,41 @@ function centralFixture(t, name) {
   // recorded identity is this process's own (a complete frame, pid included).
   const launchedGuest = () => ({ ...currentIdentity(), startTime: currentIdentity().startTime ?? 0 });
   return { root, state, participants, attachment, fence, request, launchedGuest };
+}
+
+for (const stage of ['launch completion', 'call finish']) {
+  test(`should report the same started lane after a mutation lock refusal at ${stage}`, async t => {
+    const { root, attachment } = centralFixture(t, `lock-${stage.replace(' ', '-')}`);
+    const originalFinish = attachment.finishAsync.bind(attachment);
+    const refuse = () => { throw new MutationLockUnavailableError({ status: 1 }); };
+    let spawns = 0;
+    let refused = false;
+    if (stage === 'call finish') {
+      attachment.finishAsync = async (...args) => {
+        if (spawns === 1 && !refused) {
+          refused = true;
+          refuse();
+        }
+        return originalFinish(...args);
+      };
+    } else {
+      attachment.completeLaunchAsync = async () => refuse();
+    }
+    const session = { pid: process.pid, tmuxSession: 'fixture-exact' };
+    const server = createMcpServer({ root, workspaceRoot: root, participant: attachment,
+      runExecutor: async () => {
+        spawns += 1;
+        return { ok: true, state: 'started', session };
+      } });
+    const args = { name: 'fixture-exact', prompt: 'fixture brief', workspace: root, profile: 'codex', background: true };
+    const first = await server.callTool('h2a_run', args);
+    const second = await server.callTool('h2a_run', args);
+    assert.equal(spawns, 1);
+    assert.deepEqual(second, first);
+    assert.equal(first.state, 'started');
+    assert.equal(first.error, undefined);
+    assert.deepEqual(first.session, session);
+  });
 }
 
 test('should not crash the central when completing a FAILED launch whose operation is fenced', async t => {
