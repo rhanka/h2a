@@ -117,7 +117,7 @@ export class LaunchJournal {
           return terminal;
         });
       } catch (error) {
-        const warnedTerminal = spawned && warned(terminal, spawned, error);
+        const warnedTerminal = warned(terminal, spawned, error);
         if (warnedTerminal) return warnedTerminal;
         throw error;
       }
@@ -259,18 +259,19 @@ export class LaunchJournal {
     let terminalResult = memo.terminalResult;
     if (!isTerminalResult(terminalResult)) {
       const receipt = this.launchReceipt(memo);
-      if (receipt?.state === 'started') {
-        // A started receipt only settles the child admission.
-        this.finishAdmission(memo, 'child', { state: receipt.state, receipt: memo.launchReceiptReference });
-      }
-      // The runtime's post-stop probe can disprove the guard's preliminary receipt.
+      // A preliminary receipt cannot settle a later, unconfirmed rollback.
       const unconfirmedRollback = terminalResult?.kind === 'h2a.run.failure' &&
-        terminalResult.state === 'unknown' && terminalResult.stopped === false;
-      if (receipt?.state !== 'stopped' || unconfirmedRollback) {
+        terminalResult.stopped === false && ['unknown', 'host-modal', 'provider-blocked'].includes(terminalResult.state);
+      if (receipt?.state === 'started' && !unconfirmedRollback) {
+        terminalResult = { state: 'started', ok: true, launchId: memo.launchId, launchName: memo.launchName,
+          workspace: resolve(this.root, memo.launchReceiptReference, '../../../..'), retrySafe: false,
+          bookkeepingIncomplete: true, recoveredFromReceipt: true };
+      } else if (receipt?.state === 'stopped' && !unconfirmedRollback) {
+        terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
+      } else {
         this.closeOrphanedAdmissions(memo);
         return memo;
       }
-      terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
     }
     const path = this.path(memo.launchName);
     // Promote older terminal results while preserving any delivery evidence.
@@ -302,6 +303,13 @@ export class LaunchJournal {
     } catch { return undefined; }
   }
   settleAdmissions(memo) {
+    if (memo.terminalResult?.recoveredFromReceipt === true) {
+      // The receipt proves the child exists. Leave brief delivery for the
+      // executor's final reply or the dead-owner guard.
+      this.finishAdmission(memo, 'child', { state: 'started', receipt: memo.launchReceiptReference });
+      this.closeOrphanedAdmissions(memo);
+      return;
+    }
     // The dead-owner guard owns the settlement of a lane nobody can finish: it
     // closes the admissions or hands them back, and publishing the delegation
     // for them would re-emit a durable effect on every reconciliation.
@@ -348,6 +356,7 @@ export class LaunchJournal {
     if (operation && operation.state !== 'completed') this.ledger.finish(operation, result, unknown);
   }
   publishDelegation(memo, result) {
+    if (result?.recoveredFromReceipt === true) return undefined;
     const location = this.registry.launchLocationsById.get(memo.launchId)
       ?? readState(join(this.registry.directory, `launch-location-${memo.launchId}.json`), 'launchLocation')?.value;
     if (!location || location.attachmentId !== memo.attachmentId) throw new Error('launch_location_missing');
