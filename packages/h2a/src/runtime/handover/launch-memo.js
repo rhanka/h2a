@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
-import { MutationLockUnavailableError } from './mutation.js';
+import { MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
 
 function isTerminalResult(result) {
   return ['started', 'stopped', 'not-started'].includes(result?.state) ||
@@ -199,7 +199,7 @@ export class LaunchJournal {
       const terminal = result && typeof result === 'object' ? result : { state: 'unknown', retrySafe: false };
       let persistedTerminal = false;
       try {
-        return await this.registry.withLockAsync(() => {
+        return await withRequestLockBudget(undefined, () => this.registry.withLockAsync(() => {
           const old = readState(reserved.path, 'launchMemo');
           const memo = { ...old.value, state: isTerminalResult(terminal) ? 'completed' : 'unknown',
             childProcessIdentity: old.value.childProcessIdentity ?? spawned,
@@ -215,7 +215,7 @@ export class LaunchJournal {
             // Terminal memo is already durable; reconciliation closes remaining ledger entries.
           }
           return terminal;
-        });
+        }));
       } catch (error) {
         if (persistedTerminal) return terminal;
         const warnedTerminal = warned(terminal, spawned, error);
