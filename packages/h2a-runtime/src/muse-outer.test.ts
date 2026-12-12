@@ -76,7 +76,7 @@ function planFor(base: string, home: string, guard: string, options: {
   chmodSync(runtimeDir, 0o700);
   const masks = maskedDirectories(home, options.env ?? {});
   const plan = museOuterMounts({
-    workspace, runDir, privateState, masks, installRoots: ownInstallRoots(guard), dockerSocket: false,
+    workspace, runDir, privateState, masks, installRoots: ownInstallRoots(guard),
     systemBusPaths: options.systemBusPaths ?? [],
     systemBusDirs: options.systemBusDirs ?? [],
     exposedPaths: options.exposedPaths ?? [],
@@ -252,7 +252,7 @@ describe("muse outer isolation removes the system bus and systemd's system manag
       mkdirSync(privateState, { recursive: true });
       const bus = join(base, "system_bus_socket");
       writeFileSync(bus, "");
-      const options = { workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false };
+      const options = { workspace, runDir, privateState, masks: [], installRoots: [] };
       const plan = museOuterMounts({ ...options, systemBusPaths: [bus] });
       expect(plan.isolationBinds).toContainEqual({ source: "/dev/null", target: bus, mode: "ro" });
       // bwrap applies mounts in argv order: the mask must land after the workspace bind.
@@ -375,7 +375,7 @@ describe("muse outer isolation removes the system bus and systemd's system manag
       const runtimeDir = join(privateState, "runtime");
       mkdirSync(join(runtimeDir, "systemd"), { recursive: true });
       const plan = museOuterMounts({
-        workspace, runDir, privateState, masks: [runtime], installRoots: [], dockerSocket: false,
+        workspace, runDir, privateState, masks: [runtime], installRoots: [],
         systemBusPaths: [systemSocket], systemBusDirs: [systemdDir], userBusPaths: [userBus, userManager], runtimeDir,
       });
       const at = (...tokens: string[]) => plan.mounts.findIndex((_, index) =>
@@ -545,18 +545,23 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
   const at = (mounts: string[], ...tokens: string[]) => mounts.findIndex((_, index) =>
     tokens.every((token, offset) => mounts[index + offset] === token));
 
-  it("keeps /run/docker.sock reachable instead of masking it with /dev/null", () => {
+  it("masks /run/docker.sock with /dev/null once the policy compiles it", () => {
+    // The parity of 09/12 kept the Docker socket reachable; #829 A3 removes it
+    // through the compiler, so this leg now asserts the mask instead.
+    const engineSockets = {
+      engineSockets: "masked" as const, dirs: [], masks: ["/run/docker.sock"],
+      setEnv: { DOCKER_HOST: "unix:///nonexistent/lane-has-no-engine" }, unsetEnv: ["DOCKER_CONTEXT"], shims: [],
+    };
     const { mounts, isolationBinds } = museOuterMounts({
-      workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: true,
+      workspace, runDir, privateState, masks: [], installRoots: [], engineSockets,
     });
     expect(isolationBinds).toContainEqual({
-      source: "/run/docker.sock", target: "/run/docker.sock", mode: "ro",
+      source: "/dev/null", target: "/run/docker.sock", mode: "ro",
     });
-    expect(isolationBinds.some(bind => bind.source === "/dev/null")).toBe(false);
-    expect(mounts).not.toContain("/dev/null");
-    expect(at(mounts, "--ro-bind", "/run/docker.sock", "/run/docker.sock")).toBeGreaterThanOrEqual(0);
+    expect(at(mounts, "--ro-bind", "/dev/null", "/run/docker.sock")).toBe(mounts.length - 3);
+    expect(at(mounts, "--ro-bind", "/run/docker.sock", "/run/docker.sock")).toBe(-1);
     const without = museOuterMounts({
-      workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+      workspace, runDir, privateState, masks: [], installRoots: [],
     });
     expect(without.isolationBinds.some(bind => bind.target === "/run/docker.sock")).toBe(false);
   });
@@ -566,7 +571,7 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
     const commonDir = "/main/.git";
     const mask = "/w/mask";
     const { mounts, isolationBinds } = museOuterMounts({
-      workspace, runDir, privateState, masks: [mask], installRoots: [], dockerSocket: false,
+      workspace, runDir, privateState, masks: [mask], installRoots: [],
       gitDirs: [gitDir, commonDir],
     });
     expect(isolationBinds).toEqual(expect.arrayContaining([
@@ -628,7 +633,7 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
   });
 
   it("refuses Git and Playwright binds covering protected roots or mask mounts", () => {
-    const base = { workspace, runDir, privateState, installRoots: [], dockerSocket: false };
+    const base = { workspace, runDir, privateState, installRoots: [] };
     expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/"] })).toThrow(/Git bind/);
     expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/tmp"] })).toThrow(/Git bind/);
     expect(() => museOuterMounts({ ...base, masks: [], gitDirs: ["/proc"] })).toThrow(/Git bind/);
@@ -646,17 +651,22 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
   });
 
   it("refuses parity binds overlapping system-bus masks and keeps disjoint parity and system-bus binds", () => {
-    const base = { workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false };
+    const base = { workspace, runDir, privateState, masks: [], installRoots: [] };
     // The parity binds land after every mask, so overlapping a system-bus
     // directory or socket would re-expose it behind the cut.
     expect(() => museOuterMounts({ ...base, systemBusDirs: ["/w/sys"], gitDirs: ["/w/sys/repo/.git"] })).toThrow(/Git bind/);
     expect(() => museOuterMounts({ ...base, systemBusPaths: ["/w/sys/private"], gitDirs: ["/w"] })).toThrow(/Git bind/);
     expect(() => museOuterMounts({ ...base, systemBusDirs: ["/w/sys"], playwrightBrowsers: "/w/sys/cache" })).toThrow(/Playwright bind/);
     // Disjoint, the two behaviours compose: the system socket is masked
-    // inside its directory before the read-only remount, while the Git dir,
-    // Playwright cache and Docker socket stay bound after the masks.
+    // inside its directory before the read-only remount, while the Git dir and
+    // the Playwright cache stay bound after the masks, and the compiled policy
+    // masks the Docker socket last.
     const plan = museOuterMounts({
-      ...base, dockerSocket: true,
+      ...base,
+      engineSockets: {
+        engineSockets: "masked" as const, dirs: [], masks: ["/run/docker.sock"],
+        setEnv: { DOCKER_HOST: "unix:///nonexistent/lane-has-no-engine" }, unsetEnv: ["DOCKER_CONTEXT"], shims: [],
+      },
       systemBusDirs: ["/w/sys"], systemBusPaths: ["/w/sys/private"],
       gitDirs: ["/main/.git"], playwrightBrowsers: "/home/u/.cache/ms-playwright", env: {},
     });
@@ -665,7 +675,7 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
       { source: "/dev/null", target: "/w/sys/private", mode: "ro" },
       { source: "/main/.git", target: "/main/.git", mode: "rw" },
       { source: "/home/u/.cache/ms-playwright", target: "/home/u/.cache/ms-playwright", mode: "ro" },
-      { source: "/run/docker.sock", target: "/run/docker.sock", mode: "ro" },
+      { source: "/dev/null", target: "/run/docker.sock", mode: "ro" },
     ]));
     expect(at(plan.mounts, "--ro-bind", "/dev/null", "/w/sys/private")).toBeLessThan(at(plan.mounts, "--remount-ro", "/w/sys"));
     expect(at(plan.mounts, "--bind", "/main/.git", "/main/.git")).toBeGreaterThan(at(plan.mounts, "--remount-ro", "/w/sys"));
@@ -790,20 +800,20 @@ describe("Muse outer isolation parity with the other hosts (owner 09/12)", () =>
       expect(playwrightBrowsersDir(join(base, "no-such-home"))).toBeUndefined();
       const mask = "/w/mask";
       const plan = museOuterMounts({
-        workspace, runDir, privateState, masks: [mask], installRoots: [], dockerSocket: false,
+        workspace, runDir, privateState, masks: [mask], installRoots: [],
         playwrightBrowsers: browsers, env: {},
       });
       expect(plan.isolationBinds).toContainEqual({ source: browsers, target: browsers, mode: "ro" });
       expect(at(plan.mounts, "--ro-bind", browsers, browsers)).toBeGreaterThan(at(plan.mounts, "--tmpfs", mask));
       expect(plan.setEnv).toEqual({ PLAYWRIGHT_BROWSERS_PATH: browsers });
       const preset = museOuterMounts({
-        workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+        workspace, runDir, privateState, masks: [], installRoots: [],
         playwrightBrowsers: browsers, env: { PLAYWRIGHT_BROWSERS_PATH: "/preset/browsers" },
       });
       expect(preset.setEnv).toEqual({});
       expect(preset.isolationBinds).toContainEqual({ source: browsers, target: browsers, mode: "ro" });
       const emptyPreset = museOuterMounts({
-        workspace, runDir, privateState, masks: [], installRoots: [], dockerSocket: false,
+        workspace, runDir, privateState, masks: [], installRoots: [],
         playwrightBrowsers: browsers, env: { PLAYWRIGHT_BROWSERS_PATH: "" },
       });
       expect(emptyPreset.setEnv).toEqual({});

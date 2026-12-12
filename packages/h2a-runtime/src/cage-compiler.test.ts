@@ -77,7 +77,7 @@ describe("cage compiler turns the open policy into masks, environment and shims"
         sockets: [dockerSocket, join(base, "var-run/docker.sock"), kiriSocket, join(run, "absent.sock")],
         shimDir,
       });
-      expect(built.dirs).toEqual([kiri, docker]);
+      expect(built.dirs).toEqual([docker, kiri]);
       expect(built.masks).toEqual([realpathSync(dockerSocket)]);
       expect(built.setEnv).toEqual({ DOCKER_HOST: CAGE_NO_ENGINE_HOST });
       expect(built.unsetEnv).toEqual(["DOCKER_CONTEXT"]);
