@@ -188,4 +188,42 @@ describe("CLI upgrade policy schema h2a.cli-upgrade-policy.v1 (W10)", () => {
       "default.channel",
     ]);
   });
+
+  it("falls back to the base when the schema value cannot be turned into text", () => {
+    // JSON.parse keeps `toString` as an own, non-callable property: any String() call throws.
+    const read = parseCliUpgradePolicy('{"schema": {"toString": "not callable"}}');
+    expect(read.source).toBe("base");
+    expect(read.policy).toEqual(CLI_UPGRADE_POLICY_BASE);
+    expect(read.ignored.map((entry) => entry.path)).toEqual(["schema"]);
+    expect(read.ignored[0].reason).toMatch(/cli-upgrade-policy\.v1/);
+  });
+
+  it("ignores a grant whose eventType cannot be turned into text, keeping its valid neighbours", () => {
+    const read = mergeCliUpgradePolicyDocument(
+      policy({
+        grants: [
+          { id: "g-0007", eventType: "restart.single", scope: "claude", subject: "demo-lane-3", questionId: "q-1", by: "owner", at: "2027-01-15T14:30:00Z", expiresAt: "2027-01-15T15:00:00Z" },
+          { id: "g-0008", eventType: { toString: "not callable" }, scope: "claude", subject: "demo-lane-4", questionId: "q-2", by: "owner", at: "2027-01-15T14:30:00Z", expiresAt: "2027-01-15T15:00:00Z" },
+          { id: "g-0009", eventType: "restart.single", scope: "claude", subject: "demo-lane-5", questionId: "q-3", by: "owner", at: "2027-01-15T14:30:00Z", expiresAt: "2027-01-15T15:00:00Z" },
+        ],
+      }),
+    );
+    expect(read.source).toBe("file");
+    expect(read.policy.grants.map((grant) => grant.id)).toEqual(["g-0007", "g-0009"]);
+    expect(read.policy.grants.map((grant) => grant.eventType)).toEqual(["restart.single", "restart.single"]);
+    expect(read.ignored.map((entry) => entry.path)).toEqual(["grants[1]"]);
+    expect(read.ignored[0].reason).toMatch(/event type/i);
+  });
+
+  it("ignores a __proto__ CLI key instead of mutating the dictionary prototype", () => {
+    // JSON.parse makes `__proto__` an own property, so Object.entries lists it.
+    const cli = JSON.parse('{"codex": {"channel": "latest"}, "__proto__": {"channel": "next"}}');
+    const read = mergeCliUpgradePolicyDocument(policy({ cli }));
+    expect(read.source).toBe("file");
+    expect(read.policy.cli).toEqual({ codex: { channel: "latest" } });
+    expect(Object.keys(read.policy.cli)).toEqual(["codex"]);
+    expect(Object.getPrototypeOf(read.policy.cli)).toBeNull();
+    expect(Object.getPrototypeOf(read.policy.answers)).toBeNull();
+    expect(read.ignored.map((entry) => entry.path)).toEqual(["cli.__proto__"]);
+  });
 });

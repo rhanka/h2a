@@ -36,8 +36,8 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const KNOWN_TYPES: ReadonlySet<string> = new Set(CLI_UPGRADE_POLICY_EVENT_TYPES);
 /** The base h2a ships: no answer, so with no operator file every type is asked first. */
 const baseDocument = (): CliUpgradePolicyDocument => ({
-  schema: CLI_UPGRADE_POLICY_SCHEMA, recipient: "swarm", default: { channel: "installed" }, cli: {},
-  restart: { cooldownHours: CLI_UPGRADE_POLICY_COOLDOWN_HOURS }, answers: {}, grants: [],
+  schema: CLI_UPGRADE_POLICY_SCHEMA, recipient: "swarm", default: { channel: "installed" }, cli: Object.create(null),
+  restart: { cooldownHours: CLI_UPGRADE_POLICY_COOLDOWN_HOURS }, answers: Object.create(null), grants: [],
 });
 function deepFreeze<T>(value: T): T {
   if (typeof value === "object" && value !== null) {
@@ -82,7 +82,7 @@ function grantOrReason(value: unknown, seen: Set<string>): CliUpgradeGrant | str
   const { id, eventType, scope, subject, questionId, by, at, expiresAt } = value;
   if (!isName(id)) return "grant id must be a non-empty string";
   if (seen.has(id)) return `duplicate grant id: ${id}`;
-  if (typeof eventType !== "string" || !KNOWN_TYPES.has(eventType)) return `unknown event type: ${String(eventType)}`;
+  if (typeof eventType !== "string" || !KNOWN_TYPES.has(eventType)) return "unknown event type";
   if (typeof scope !== "string" || !scopeAccepts(eventType as CliUpgradeEventType, scope)) return "scope must be a CLI name, or * for restart.fleet";
   if (!isName(subject)) return "subject must be an exact session name or version";
   if (!isName(questionId)) return "questionId must be a non-empty string";
@@ -98,9 +98,7 @@ const baseRead = (ignored: readonly CliUpgradePolicyIssue[]): CliUpgradePolicyRe
  * compatibility; every other unusable part is dropped alone and listed by its path. */
 export function mergeCliUpgradePolicyDocument(input: unknown): CliUpgradePolicyRead {
   if (!isRecord(input)) return baseRead([{ path: "document", reason: "policy must be a plain object" }]);
-  if (input.schema !== CLI_UPGRADE_POLICY_SCHEMA) {
-    return baseRead([{ path: "schema", reason: `unsupported schema: ${String(input.schema)} (expected ${CLI_UPGRADE_POLICY_SCHEMA})` }]);
-  }
+  if (input.schema !== CLI_UPGRADE_POLICY_SCHEMA) return baseRead([{ path: "schema", reason: `unsupported schema (expected ${CLI_UPGRADE_POLICY_SCHEMA})` }]);
   const policy = baseDocument();
   const ignored: CliUpgradePolicyIssue[] = [];
   const drop = (path: string, reason: string): void => { ignored.push({ path, reason }); };
@@ -110,7 +108,7 @@ export function mergeCliUpgradePolicyDocument(input: unknown): CliUpgradePolicyR
   else drop("default.channel", "channel must be \"installed\" or a channel name");
   if (!isRecord(input.cli)) drop("cli", "cli must be an object of per-CLI channels");
   else for (const [cli, entry] of Object.entries(input.cli)) {
-    if (isRecord(entry) && isName(entry.channel)) policy.cli[cli] = { channel: entry.channel };
+    if (isName(cli) && isRecord(entry) && isName(entry.channel)) policy.cli[cli] = { channel: entry.channel };
     else drop(`cli.${cli}`, "each CLI entry must be an object with a channel name");
   }
   const cooldown = isRecord(input.restart) ? input.restart.cooldownHours : undefined;
@@ -123,7 +121,7 @@ export function mergeCliUpgradePolicyDocument(input: unknown): CliUpgradePolicyR
     for (const [scope, value] of Object.entries(scopes)) {
       const answer = scopeAccepts(type as CliUpgradeEventType, scope) ? answerOrReason(value, type as CliUpgradeEventType) : "scope must be a CLI name, or * for restart.fleet";
       if (typeof answer === "string") drop(`answers.${type}.${scope}`, answer);
-      else (policy.answers[type] ??= {})[scope] = answer;
+      else (policy.answers[type] ??= Object.create(null))[scope] = answer;
     }
   }
   const grants = Array.isArray(input.grants) ? input.grants : [];
