@@ -89,6 +89,11 @@ function parseSemver(value: string): ParsedSemver | undefined {
   };
 }
 
+/** True for a strict semver string; anything else is never treated as a version. */
+export function isStrictSemver(value: string): boolean {
+  return parseSemver(value) !== undefined;
+}
+
 function comparePrerelease(
   a: readonly (string | bigint)[],
   b: readonly (string | bigint)[],
