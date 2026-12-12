@@ -140,6 +140,7 @@ export function scanUnmanagedLiveSessions(args: {
     if (probe.readUid(pid) !== uid) continue;
     const cwd = probe.readCwd(pid);
     const proc = byPid.get(pid)!;
+    if (proc.state === "Z" || proc.state === "X" || proc.state === "x") continue;
     const { startTimeTicks } = proc;
     const model = modelFromArgv(proc.argv, tool);
     const rawResume = extractResumedConvIdFromArgv(proc.argv);
