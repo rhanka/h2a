@@ -39,7 +39,7 @@ export type SessionTurnEvent = {
   readonly sequence: number;
   readonly meter: SessionTurnMeter;
 } & ({ readonly type: "output"; readonly data: unknown } |
-     { readonly type: "terminal"; readonly reason: SessionTurnTerminal });
+     { readonly type: "terminal"; readonly reason: SessionTurnTerminal; readonly code?: string });
 
 export const sessionTurnPayloadDigest = (task: string): string =>
   createHash("sha256").update(task, "utf8").digest("hex");
@@ -73,6 +73,10 @@ export interface SessionTurnSubmitOptions {
   readonly fetch?: typeof fetch;
 }
 
+export function isSessionTurnRedirect(response: Response): boolean {
+  return response.redirected || response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400);
+}
+
 export async function submitSessionTurn(
   { sessionId, workspaceId, generationId, turnId }: SessionTurnAddress,
   task: string,
@@ -93,7 +97,7 @@ export async function submitSessionTurn(
     } catch {
       return undefined;
     }
-    if (response.redirected || response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    if (isSessionTurnRedirect(response)) {
       await response.body?.cancel().catch(() => {});
       throw new SessionTurnSubmitError(response.status, "Session turn submit redirect refused");
     }
