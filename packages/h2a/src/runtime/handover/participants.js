@@ -333,8 +333,7 @@ export class AttachmentParticipant {
       await finish({ error: String(error) }, true, { timeoutMs: 250 });
       throw error;
     }
-    // Settlement is owed once the call is admitted, including after client
-    // cancellation or expiry. Wait for the ledger before returning the result.
+    // An admitted call must settle even after client cancellation or expiry.
     await finish({ completed: true }, false);
     return result;
   }
