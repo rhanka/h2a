@@ -23,7 +23,7 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
 - **R2 — The owner must be able to answer.** The delivered version offers selectable option cards and a copyable answer line (`Réponse : D1 A · D2 B`). A script-free static export is for reading only and never replaces the interactive Focus version: deliver both, and say which one records nothing.
 - **R3 — Ask natively too.** Every question is also asked through the host's native question tool (for example `AskUserQuestion` in Claude Code), recommended option first and labelled as recommended, so the owner answers in one gesture; the answer is recorded in track.
 - **R4 — Zoom check before delivery.** Inspect every diagram zoomed at 412 px width as well as in the overview: zones contain their cards and no text is clipped. A narrow-view overflow or geometry diagnostic blocks delivery.
-- **R5 — Focus publication with DS diagrams, selectable options and commentable anchored blocks.** A dossier published as an artifact must be a Focus publication (`h2a_focus_publish` / `h2a_focus_submit_build` with `publish`) with DS diagrams, selectable options and COMMENTABLE anchored blocks — never a hand-made artifact page.
+- **R5 — Focus publication with selectable options and commentable anchored blocks.** A dossier published as an artifact must be a Focus publication (`h2a_focus_publish` / `h2a_focus_submit_build` with `publish`) with selectable options and COMMENTABLE anchored blocks. Use the design system for any diagram included.
 - **R6 — Card origin on every architecture card.** Every architecture card names its repository and package (`origin {repo, path}`, reflected in the card origin / footer).
 - **R7 — Non-empty kicker and subtitle/body on every R7 zone and card.** Every R7 card and zone requires non-empty `kicker` AND `subtitle`/`body` — for every zone container, `presentation.entities["entity:<zone>"].text = { kicker, title, subtitle }` (and `kicker`, `title`, `body` on every card) — else the build refuses with « R7 container occurrence:e.<zone> requires non-empty kicker and subtitle text ».
 
@@ -98,8 +98,8 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   artefacts with unique `ref` values (including across a linked `prose` and
   `question` sharing `prose.questionId === question.id`), and optional
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
-- Put the first diagram before the first question. Place it first in `sections`
-  or immediately after a single opening prose section.
+- A diagram is optional. Add one only when it genuinely helps explain a
+  workflow, a sequence, or a data model. Never add an architecture diagram by default.
 - Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
   `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
   validated whenever declared, required immediately on `archi@2`, and mandatory
