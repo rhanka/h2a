@@ -3,6 +3,10 @@ import { fakeSessionTurnServer, fakeTurnOrigin, fakeTurnToken } from "../../test
 import fixture from "./fixtures/session-turn.json" with { type: "json" };
 import { sessionTurnPayloadDigest, submitSessionTurn } from "./session-turn.js";
 
+// The 64 KiB acknowledgement cap of the wire module, pinned by the regression
+// below: a response without Content-Length must not be buffered in full.
+const acknowledgementLimit = 64 * 1024;
+
 const { body, method, path } = fixture.cli.request;
 const { task, payloadDigest, ...address } = body;
 const caller = { tenantId: "fixture-tenant", principalId: "fixture-principal" };
@@ -38,6 +42,39 @@ test("retries a lost acknowledgement with the same bytes and runs the claim once
   expect(server.requests).toEqual([JSON.stringify(body), JSON.stringify(body)]);
   await expect(submit()).resolves.toEqual(receipt);
   expect(server.executions).toBe(1);
+});
+
+test("refuses an oversized acknowledgement without Content-Length, cancels the read and never retries", async () => {
+  const oversized = new TextEncoder().encode(JSON.stringify({
+    ...fixture.cli.response.body,
+    padding: "x".repeat(1024 * 1024),
+  }));
+  expect(oversized.byteLength).toBeGreaterThan(acknowledgementLimit);
+  const cancel = vi.fn<(reason?: unknown) => void>();
+  let delivered = 0;
+  let contentLength: string | null | undefined;
+  const post = vi.fn<typeof fetch>(async () => {
+    let offset = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= oversized.byteLength) return controller.close();
+        const chunk = oversized.slice(offset, offset + 8192);
+        offset += chunk.byteLength;
+        delivered += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      cancel,
+    });
+    const response = new Response(stream, { status: 200 });
+    contentLength = response.headers.get("content-length");
+    return response;
+  });
+  await expect(submitSessionTurn(address, task, { ...options, fetch: post }))
+    .rejects.toMatchObject({ code: "receipt" });
+  expect(contentLength).toBeNull();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(delivered).toBeLessThan(oversized.byteLength);
 });
 
 test("surfaces a changed task as a conflict without replacing or retrying the turn", async () => {
