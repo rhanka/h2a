@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { registerClusterCommand } from "./cluster-cli.js";
-import { loadClusterRegistry, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
+import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
 import { requireClientId, resolvePublishConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 
 function paired(alias: string): ClusterRecord {
