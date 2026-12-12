@@ -9,6 +9,7 @@
   import Citation from './Citation.svelte';
   import { decisionCodes, decisionsYaml, localIsoTimestamp, optionCode, responseLine } from '../../../focus-interactive/src/response-line.ts';
   import { preparePresentation } from '../../../focus/src/render/presentation.ts';
+  import { diagramFigures } from '../../../focus/src/render/evidence-figures.ts';
   import InlineProse from './InlineProse.svelte';
   let { document: dossier, diagrams = {}, target = 'document', proseLimits, labels = {} } = $props();
   let dark = $state(matchMedia('(prefers-color-scheme: dark)').matches);
@@ -49,6 +50,7 @@
   let questions = $derived(dossier.sections.filter(s => s.kind === 'question'));
   let codes = $derived(decisionCodes(questions));
   let sections = $derived(preparePresentation(dossier, proseLimits).sections);
+  let figuresBySection = $derived(diagramFigures(dossier));
   let optionSets = $derived(sections.filter(s => s.kind === 'optionSet'));
   const optionLabel = (questionId, optionId) => optionSets.filter(s => s.questionId === questionId)
     .flatMap(s => s.options).find(o => o.id === optionId)?.label;
@@ -132,7 +134,7 @@
                 {/if}
               {/if}
             {:else if section.kind === 'diagram'}
-              <Canvas {section} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
+              <Canvas {section} figures={figuresBySection.get(section.id) ?? []} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
             {:else if section.kind === 'outcome'}
               <Card><h3>Conclusion proposée</h3><ReportProse markdown={section.statement} /></Card>
             {/if}
