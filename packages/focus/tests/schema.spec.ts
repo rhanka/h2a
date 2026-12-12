@@ -11,7 +11,7 @@
 import { createRequire } from "node:module";
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { evidenceFixture } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
+import { evidenceDiagramFixture as evidenceFixture } from '../../h2a/focus-kit/test/diagram-fixtures.mjs';
 
 import { describe, expect, it } from "vitest";
 
