@@ -546,9 +546,8 @@ export class OwnershipRegistry {
 }
 
 function callSettledWithUnknownEffects(op) {
-  // Calls record an exception after execution ends, even when its effects
-  // are uncertain. Other operation kinds can still require reconciliation.
-  return op.kind === 'call' && op.state === 'unknown' && op.result !== null;
+  // Older call handlers recorded terminal exceptions as unknown operations.
+  return op.kind === 'call' && op.state === 'unknown' && typeof op.result?.error === 'string';
 }
 
 export class OperationLedger {

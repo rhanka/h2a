@@ -338,8 +338,8 @@ export class AttachmentParticipant {
     } catch (error) {
       const cancelled = error?.message === 'handover_call_cancelled';
       const refused = error?.code === 'mutation_lock_unavailable';
-      await finish(cancelled || refused ? { state: 'unknown', reason: error.message } : { error: String(error) },
-        !cancelled && !refused, { timeoutMs: 250 });
+      const effect = cancelled || refused ? { reason: error.message } : { error: String(error) };
+      await finish({ state: 'unknown', ...effect }, false, { timeoutMs: 250 });
       throw error;
     }
     // An admitted call must settle even after client cancellation or expiry.

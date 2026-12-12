@@ -157,16 +157,20 @@ function launchFixture(t) {
   return { directory, registry, ledger, token, journal: new LaunchJournal({ registry, token, ledger, root: directory }) };
 }
 
-test('a recorded lock refusal no longer blocks the drain of a live owner', t => {
+test('recorded legacy call exceptions no longer block the drain of a live owner', t => {
   const { directory, ledger, token } = launchFixture(t);
-  const refusal = ledger.begin(token, 'legacy-lock-refusal', 'call');
-  const result = { error: 'MutationLockUnavailableError: mutation_lock_unavailable' };
-  ledger.finish(refusal, result, true);
+  const errors = ['MutationLockUnavailableError: mutation_lock_unavailable', 'Error: legacy call failed'];
+  for (const error of errors) {
+    const operation = ledger.begin(token, error, 'call');
+    ledger.finish(operation, { error }, true);
+  }
   const reopened = open(directory, currentIdentity()).ledger;
   assert.deepEqual(counts(reopened.drain()), DRAINED);
   assert.deepEqual(reopened.drainBlockers(), []);
-  assert.deepEqual(operationOnDisk(reopened, refusal.operationId).result, result);
-  assert.ok(reopened.effects(token.attachmentId).some(effect => effect.operationId === refusal.operationId));
+  for (const error of errors) {
+    assert.deepEqual(operationOnDisk(reopened, error).result, { error });
+    assert.ok(reopened.effects(token.attachmentId).some(effect => effect.operationId === error));
+  }
 });
 
 test('a durable call exception releases the drain while an unresolved call still blocks it', async t => {
@@ -185,7 +189,8 @@ test('a durable call exception releases the drain while an unresolved call still
   const effects = reopened.effects(attachmentId);
   const effect = effects.find(effect => effect.result.error === String(error));
   assert.ok(effect);
-  assert.equal(operationOnDisk(reopened, effect.operationId).state, 'unknown');
+  assert.equal(operationOnDisk(reopened, effect.operationId).state, 'completed');
+  assert.equal(effect.result.state, 'unknown');
   assert.deepEqual(counts(reopened.drain()), { ...DRAINED, calls: 1, complete: false });
   assert.deepEqual(reopened.drainBlockers().map(op => op.operationId), [pending.operationId]);
   participants.ledger.finish(pending, { completed: true });
