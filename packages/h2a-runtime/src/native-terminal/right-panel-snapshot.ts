@@ -1250,6 +1250,8 @@ export type PanelLiveSession = Readonly<{
   label: string;
   mission?: string | undefined;
   project: string;
+  workspace?: string | undefined;
+  scope?: string | undefined;
   cwd: string;
   tool: string;
   role?: string | undefined;
@@ -1317,7 +1319,8 @@ export function groupPanelSessions(
       ? { delegatedDegradedReason: s.delegatedDegradedReason }
       : {}),
     project: s.project,
-    ...(s.project ? { workspace: formatWorkspaceRepoName(s.project) } : {}),
+    ...(s.project ? { workspace: s.workspace ?? formatWorkspaceRepoName(s.project) } : {}),
+    ...(s.scope !== undefined ? { scope: s.scope } : {}),
     tool: s.tool,
     ...(s.unmanaged === true ? { unmanaged: true } : {}),
     ...(s.unmanagedProcess ? { unmanagedProcess: s.unmanagedProcess } : {}),
@@ -1812,7 +1815,9 @@ export function resolvePinnedRowsForGroup(args: {
       uniqueGroupWorkspace ??
       firstProject ??
       live?.project;
-    const baseWorkspace = baseProject ? formatWorkspaceRepoName(baseProject) : undefined;
+    const baseWorkspace = baseProject
+      ? (baseProject === liveProject ? live?.workspace : undefined) ?? formatWorkspaceRepoName(baseProject)
+      : undefined;
     const workspaceRole =
       baseWorkspace !== undefined
         ? (managerRoleByWorkspace.get(baseWorkspace.toLowerCase()) ??
@@ -3232,7 +3237,7 @@ export function resolveUnmanagedRows(args: {
         ...(lane.fallback ? { laneFallback: lane.text } : {}),
         status: "idle",
         project,
-        workspace: formatWorkspaceRepoName(project),
+        workspace: conductorWorkspace(role, args.srcRoot, s.cwd) ?? formatWorkspaceRepoName(project),
         ...(role !== undefined ? { role } : {}),
         ...(profile !== undefined ? { profile } : {}),
         tool: s.tool,
@@ -3299,6 +3304,17 @@ type LaneName = Readonly<{ text: string; fallback: boolean }>;
 function laneName(id: string, entry?: RegistryEntry, project?: string): LaneName {
   const named = missionText(entry?.label) || missionText(formatWorkspaceRepoName(project ?? ""));
   return named ? { text: named, fallback: false } : { text: paneLaneIdentifier(id), fallback: true };
+}
+
+function conductorWorkspace(role: string | undefined, srcRoot: string, cwd: string | undefined): string | undefined {
+  return role === "conductor" ? workspaceScopeForCwd(srcRoot, cwd) : undefined;
+}
+
+function workspaceScopeForCwd(srcRoot: string, cwd: string | undefined): string | undefined {
+  // Active projects are under the pane's src root. Keep the full working
+  // scope available for selecting a conductor within the project.
+  const scope = cwd === undefined ? undefined : projectForCwd(srcRoot, cwd);
+  return scope === undefined ? undefined : formatWorkspaceRepoName(scope);
 }
 
 /** Read HEAD from the checkout itself, including the private gitdir of a linked worktree. */
@@ -3527,7 +3543,8 @@ export async function buildLiveRightPanelSnapshot(
             mission: lane.text,
             ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status: "running",
-            ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
+            ...(proj !== undefined ? { project: proj, workspace: conductorWorkspace(role, srcRootConsult, entry.cwd) ?? formatWorkspaceRepoName(proj) } : {}),
+            scope: workspaceScopeForCwd(srcRootConsult, entry.cwd),
             ...(role !== undefined ? { role } : {}),
             ...sessionProfile(consultRoles, managedName, entry.convId),
             displayedHere: managedName === opts.currentSessionId,
@@ -3571,6 +3588,7 @@ export async function buildLiveRightPanelSnapshot(
             mission: lane.text,
             ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status: "running",
+            scope: workspaceScopeForCwd(srcRootConsult, entry?.cwd),
             ...(role !== undefined ? { role } : {}),
             ...sessionProfile(consultRoles, nativeSessionId, convId),
             displayedHere: nativeSessionId === opts.currentSessionId,
@@ -3690,7 +3708,8 @@ export async function buildLiveRightPanelSnapshot(
             ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status,
             project: live.project,
-            workspace: formatWorkspaceRepoName(live.project),
+            workspace: conductorWorkspace(role, srcRootConsult, entry.cwd) ?? formatWorkspaceRepoName(live.project),
+            scope: entry.kind === "local-native" ? workspaceScopeForCwd(srcRootConsult, entry.cwd) : undefined,
             ...(role !== undefined ? { role } : {}),
             ...sessionProfile(consultRoles, live.id, entry.convId),
             displayedHere: live.id === opts.currentSessionId,
@@ -4270,6 +4289,8 @@ export async function buildLiveRightPanelSnapshot(
       laneFallback?: string | undefined;
       mission?: string | undefined;
       project: string;
+      workspace?: string | undefined;
+      scope?: string | undefined;
       cwd: string;
       tool: string;
       role?: string | undefined;
@@ -4338,6 +4359,7 @@ export async function buildLiveRightPanelSnapshot(
         mission: lane.text,
         ...(lane.fallback ? { laneFallback: lane.text } : {}),
         project,
+        scope: session.hostKind === "local-native" ? workspaceScopeForCwd(srcRoot, session.cwd) : undefined,
         cwd: session.cwd,
         tool: session.tool,
         ...(session.hostKind === "local-tmux" ? { readOnlyConversation: registeredConversation(registryEntry) } : {}),
@@ -4419,6 +4441,7 @@ export async function buildLiveRightPanelSnapshot(
         mission: lane.text,
         ...(lane.fallback ? { laneFallback: lane.text } : {}),
         project: live.project,
+        scope: entry.kind === "local-native" ? workspaceScopeForCwd(srcRoot, entry.cwd) : undefined,
         cwd: entry.cwd,
         tool: entry.tool,
         ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
@@ -4462,6 +4485,7 @@ export async function buildLiveRightPanelSnapshot(
         label: u.row.label,
         ...(u.row.laneFallback !== undefined ? { laneFallback: u.row.laneFallback } : {}),
         project: u.project,
+        workspace: u.row.workspace,
         cwd: u.row.unmanagedProcess?.cwd ?? join(srcRoot, u.project),
         tool: u.row.tool ?? "unknown",
         ...(u.row.role !== undefined ? { role: u.row.role } : {}),
@@ -4714,7 +4738,7 @@ export async function buildLiveRightPanelSnapshot(
           status = "paused";
         } else if (c.workStatus === "working") {
           status = "running";
-        } else if (presence.degraded) {
+        } else if (presence.degraded && !c.unmanaged) {
           status = "unknown";
         } else {
           status = "idle";
@@ -4727,6 +4751,8 @@ export async function buildLiveRightPanelSnapshot(
           ...(c.laneFallback !== undefined ? { laneFallback: c.laneFallback } : {}),
           ...(c.mission ? { mission: c.mission } : {}),
           project: c.project,
+          workspace: c.workspace ?? conductorWorkspace(c.role, srcRoot, c.cwd),
+          scope: c.scope,
           ...(c.unmanaged === true ? { unmanaged: true } : {}),
           ...(c.unmanagedProcess ? { unmanagedProcess: c.unmanagedProcess } : {}),
           ...(c.readOnlyConversation !== undefined ? { readOnlyConversation: c.readOnlyConversation } : {}),
@@ -4773,7 +4799,8 @@ export async function buildLiveRightPanelSnapshot(
           id: managedName,
           label: entry.label ?? managedName,
           status: "running",
-          ...(proj !== undefined ? { project: proj, workspace: formatWorkspaceRepoName(proj) } : {}),
+          ...(proj !== undefined ? { project: proj, workspace: conductorWorkspace(roleMaps.roleByConvId.get(entry.convId), srcRoot, entry.cwd) ?? formatWorkspaceRepoName(proj) } : {}),
+          scope: workspaceScopeForCwd(srcRoot, entry.cwd),
           ...sessionProfile(roleMaps, managedName, entry.convId),
           displayedHere: managedName === opts.currentSessionId,
           controlledElsewhere:
@@ -4792,7 +4819,8 @@ export async function buildLiveRightPanelSnapshot(
           label: s.label,
           status: s.status,
           project: s.project,
-          workspace: formatWorkspaceRepoName(s.project),
+          workspace: s.workspace ?? formatWorkspaceRepoName(s.project),
+          scope: s.scope,
           ...(s.role !== undefined ? { role: s.role } : {}),
           ...(s.profile !== undefined ? { profile: s.profile } : {}),
           displayedHere: s.displayedHere,

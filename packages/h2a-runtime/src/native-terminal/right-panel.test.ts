@@ -1311,6 +1311,60 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
 });
 
 describe("repo role profiles", () => {
+  it.each([false, true])("keeps one workspace owner and distinguishes the other conversations (conflict: %s)", (conflict) => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Example project", members: ["orchard"],
+        pinned: [{
+          convId: "retired-lead", label: "Previous lead", project: "orchard", role: "conductor",
+          relaunch: { args: ["run", "claude"], env: [], cwd: "/src/orchard" },
+        }],
+        sessions: [
+          ...(conflict ? [{
+            id: "competing-lead", label: "Competing lead", project: "orchard",
+            role: "conductor", status: "running" as const,
+          }] : []),
+          { id: "active-lead", label: "Current lead", project: "orchard", role: "conductor", status: "idle" },
+          { id: "feature-lane", label: "Feature lane", project: "orchard", scope: "orchard/feature/lane", status: "idle" },
+          { id: "feature-lead", label: "Feature lead", project: "orchard", workspace: "orchard/feature", role: "conductor", status: "idle" },
+          { id: "root-lane", label: "Root lane", project: "orchard", scope: "orchard/other", status: "idle" },
+        ],
+        workspaceAssignments: [{
+          targetWorkspaceId: "orchard", agentRef: "active-lead", assignmentRef: "example-lead",
+        }],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true,
+      clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const rows = paintedRows(out);
+    const owner = rowOf(out, "orchard · Current lead");
+    const previous = rowOf(out, "Previous lead");
+    const rootLane = rowOf(out, "Root lane");
+    const featureOwner = rowOf(out, "orchard/feature · Feature lead");
+    expect([...rows.values()].filter((row) => row.includes("orchard · "))).toEqual([rows.get(owner)]);
+    expect(previous).toBeGreaterThan(owner);
+    expect(rows.get(previous)).toContain("ancienne conversation");
+    expect(rootLane).toBeGreaterThan(owner);
+    expect(featureOwner).toBeGreaterThan(rootLane);
+    expect(rowOf(out, "Feature lane")).toBe(featureOwner + 1);
+    expect(rows.get(owner)?.includes("conflit de conduite")).toBe(conflict);
+    if (conflict) {
+      const competing = rowOf(out, "Competing lead");
+      expect(competing).toBeGreaterThan(owner);
+      expect(rows.get(competing)).toContain("conflit de conduite");
+    }
+    expect(panel.handleInput(click(25, previous), INPUT).actions).toContainEqual(
+      expect.objectContaining({ type: "activate-pinned-session", convId: "retired-lead" }),
+    );
+  });
+
   it("should put the explicit workspace assignee on the repo row in either pin order", () => {
     const control = { convId: "fixture-control", label: "post control", project: "orchard", role: "CONTROL" };
     const conductor = { convId: "fixture-conductor", label: "project lead", project: "orchard", role: "CONDUCTOR" };
