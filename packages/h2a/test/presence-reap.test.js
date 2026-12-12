@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { reapDeadPresenceBatch, runPresenceJanitorPass } from "../dist/runtime/local-files/presence.js";
 import {
   reapAllDeadPresence,
   reapDeadInstancePresence,
@@ -176,6 +177,49 @@ test("cmdPresenceReap (CLI): --instance scopes the reap label", () => {
     const report = JSON.parse(out);
     assert.equal(report.scope, "claude:z");
     assert.equal(report.count, 0); // live pid kept
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const leftIds = (root) => presenceInstances(root).map((s) => s.sessionId).sort();
+
+test("presence janitor: bounded slices, local dead pids only, one runner per period slot", async () => {
+  const root = mkdtempSync(join(tmpdir(), "h2a-janitor-"));
+  try {
+    for (let i = 0; i < 5; i += 1) writePresence(root, sess(`sess:dead-${i}`, "claude:x", 40000 + i));
+    writePresence(root, sess("sess:live", "claude:x", LIVE));
+    writePresence(root, sess("sess:nopid", "claude:y", undefined));
+    writePresence(root, { ...sess("sess:mirror", "claude:m", 40010), mirroredAt: "2026-06-10T00:00:00.000Z" });
+    const probed = [];
+    const isAlive = (pid) => (probed.push(pid), pid === LIVE);
+    const batch = await reapDeadPresenceBatch(root, { limit: 3, budgetMs: 1e9, isAlive }); // the bound holds
+    assert.deepEqual([probed, batch.reaped.length, batch.next], [[40000, 40001, 40002], 3, "sess__dead-2"]);
+    // A spent time budget ends the slice after one delete; the pass still drains everything.
+    const options = { limit: 9, budgetMs: -1, periodMs: 1000, now: () => 5000, isAlive };
+    const runs = await Promise.all([runPresenceJanitorPass(root, options), runPresenceJanitorPass(root, options)]);
+    assert.deepEqual(runs, [2, undefined]); // the second claimant of the slot does not run
+    assert.deepEqual(leftIds(root), ["sess:live", "sess:mirror", "sess:nopid"]);
+    writePresence(root, sess("sess:late-dead", "claude:x", 40009));
+    assert.equal(await runPresenceJanitorPass(root, options), undefined); // same slot: still claimed
+    assert.equal(await runPresenceJanitorPass(root, { ...options, now: () => 6000 }), 1);
+    assert.deepEqual(readdirSync(join(root, "presence")).filter((f) => f.startsWith(".janitor-")), [".janitor-6"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cmdPresenceReap (CLI): --dry-run prints the would-be reaped set and deletes nothing", () => {
+  const root = mkdtempSync(join(tmpdir(), "h2a-reap-cli-dry-"));
+  try {
+    writePresence(root, sess("sess:live", "claude:z", LIVE));
+    writePresence(root, sess("sess:dead", "claude:z", 2147483646)); // above any pid_max: provably dead
+    let out = "";
+    const streams = { stdout: { write: (c) => void (out += c) }, stderr: { write: () => {} } };
+    assert.equal(runCli(["presence-reap", "--root", root, "--dry-run"], streams), 0);
+    const report = JSON.parse(out);
+    assert.deepEqual([report.dryRun, report.count, report.reaped[0].sessionId], [true, 1, "sess:dead"]);
+    assert.deepEqual(leftIds(root), ["sess:dead", "sess:live"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

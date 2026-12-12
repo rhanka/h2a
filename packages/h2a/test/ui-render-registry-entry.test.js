@@ -98,7 +98,7 @@ test("registry entry: the pinned asset digests match the vendored build on disk"
     mediaType: "application/schema+json",
     sha256: envelopeDigest
   });
-  assert.equal(catalogDigest, "f2358a8f96cdf28949d1b17f7c29c287201efb53c6b8ba709b4a27165206a36c");
+  assert.equal(catalogDigest, "a08d7534019c1036221d9bcbcb3d1e7c817ca9e19afaa399b4eccc1f93f2bc76");
   assert.equal(envelopeDigest, "6bf3351ba45c90a0dd3b40a7e7eddf019e72379a4551acc07a89f4436fc6cf2e");
 });
 

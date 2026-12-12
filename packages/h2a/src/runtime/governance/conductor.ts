@@ -64,6 +64,10 @@ export interface ConductorForOptions {
   readonly expiryMs?: number;
   /** Optional: reference instant for freshness (default Date.now()). */
   readonly now?: number;
+  /** Optional: reader kernel boot id (forwarded to listPresence). */
+  readonly bootId?: string | null | undefined;
+  /** Optional: system boot time in ms epoch (forwarded to listPresence). */
+  readonly bootTimeMs?: number | null | undefined;
 }
 
 /**
@@ -85,13 +89,15 @@ export interface ConductorForOptions {
  * 7. live = candidates.length > 0.
  */
 export function conductorFor(opts: ConductorForOptions): ConductorResolution {
-  const { root, expiryMs, now } = opts;
+  const { root, expiryMs, now, bootId, bootTimeMs } = opts;
   const targetId = canonicalAddress(opts.workspaceId);
 
   // Read live sessions
   const sessions = listPresence(root, {
     ...(expiryMs !== undefined ? { expiryMs } : {}),
-    ...(now !== undefined ? { now } : {})
+    ...(now !== undefined ? { now } : {}),
+    ...(bootId !== undefined ? { bootId } : {}),
+    ...(bootTimeMs !== undefined ? { bootTimeMs } : {})
   });
 
   // Filter to sessions in the target workspace
@@ -105,7 +111,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const rolesMap = new Map<string, string[]>();
   if (inWorkspace.length > 0) {
     try {
-      const store = createLocalStore({ root, allowVersionMismatch: true });
+      const store = createLocalStore({ root, initialize: false, allowVersionMismatch: true });
       for (const reg of store.listInstances()) {
         rolesMap.set(canonicalAddress(reg.id), reg.roles ?? []);
       }

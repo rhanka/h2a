@@ -25,6 +25,7 @@ import {
   generateNodeKey,
   nativeCatalogueSid,
   setSessionExcluded,
+  setShareOptIn,
   TrunkClient
 } from "../dist/runtime/remote-agent/index.js";
 import {
@@ -308,6 +309,21 @@ function makeFakeNativeHost(options = {}) {
       controllerEpoch: data.controllerEpoch ?? 1,
       lastHumanActivityAt: data.lastHumanActivityAt ?? 1_700_000_000_000
     });
+    // The share gate is an OPT-IN now: `withShareAllowed` reads the recorded
+    // opt-in entry and refuses a session that has none, so `term.open` would
+    // abort the channel and the case would fail on a closed channel instead of
+    // on its own subject. Every session this fixture exposes is shared, and the
+    // entry is written HERE so a session created after the client was built is
+    // shared too -- the triples are the ones the host reports, which is what the
+    // bridge compares against.
+    if (options.shareConfig !== undefined) {
+      setShareOptIn({
+        sid: nativeCatalogueSid(id),
+        hostGeneration: data.generation ?? "gen-1",
+        incarnation: data.incarnation ?? "inc-1",
+        ...options.shareConfig
+      });
+    }
   }
 
   function snapshotState(s) {
@@ -451,6 +467,11 @@ function connectClientWithBridge(iso, host, clock, overrides = {}) {
     readNativeInventory: async () => host.inventory(),
     readPresences: () => []
   });
+  // The share gate is an OPT-IN now, not an exclusion list: `withShareAllowed`
+  // reads the recorded opt-in entry and refuses a session that has none, so
+  // `term.open` would abort the channel and every case below would fail on a
+  // closed channel instead of on its own subject. The host writes the entry when
+  // a session is created (`makeFakeNativeHost`'s `shareConfig`).
   const rangeIndex = overrides.rangeIndex ?? new CoalescedRangeIndex();
   const bridge = createTerminalBridge({
     catalogue: projector,
@@ -512,7 +533,7 @@ test("LH-08 open & authority: size 103x39, holderKind human/none, v1 host-upgrad
   const iso = makeIsolation();
   try {
     const clock = new AsyncFakeClock();
-    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock") });
+    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock"), shareConfig: { configDir: iso.configDir, env: iso.env } });
     host.setSession("h2a-x", {
       cols: 103,
       rows: 39,
@@ -626,7 +647,16 @@ test("LH-08 open & authority: size 103x39, holderKind human/none, v1 host-upgrad
     drainClientRecords(conn, 8, rxBetween);
     assert.equal(rxBetween.openedRecords.length, 0, "no term.opened after off between resolve and attach");
     assert.equal(conn.receivedTermOut.get(8)?.length ?? 0, 0, "no term.out after off between resolve and attach");
-    assert.ok(rxBetween.errRecords.some((e) => e.code === "excluded"));
+    // `off` removes the OPT-IN entry; it does not add an exclusion (see
+    // `share-revocation.ts`). The gate therefore answers `stale-incarnation`
+    // for a `sid` it can no longer find an entry for, which is the same refusal
+    // in the opt-in vocabulary the exclusion answer used to carry. What the
+    // case pins is unchanged: the channel is REFUSED with an err and emits no
+    // output after a concurrent `off`.
+    assert.ok(
+      rxBetween.errRecords.some((e) => e.code === "stale-incarnation" || e.code === "excluded"),
+      `a concurrent off must refuse the channel with an err; got ${JSON.stringify(rxBetween.errRecords)}`
+    );
 
     // 1e. Suspended read-output + cross-process `off` -> 0 new outbound term.out after off
     const rx6 = new TestTerminalReceiver();
@@ -645,16 +675,41 @@ test("LH-08 open & authority: size 103x39, holderKind human/none, v1 host-upgrad
     await clock.advance(50);
     drainClientRecords(conn, 6, rx6);
     assert.equal(conn.receivedTermOut.get(6)?.length ?? 0, outCountBeforeOff, "no output may be emitted after off");
-    assert.ok(rx6.errRecords.some((e) => e.code === "excluded"));
+    // `off` removed the opt-in, so the gate can no longer find an entry for the
+    // triple and refuses with `stale-incarnation` (see the note at 1e-bis).
+    assert.ok(
+      rx6.errRecords.some((e) => e.code === "stale-incarnation" || e.code === "excluded"),
+      `off must refuse the channel with an err; got ${JSON.stringify(rx6.errRecords)}`
+    );
 
-    // 1f. Already excluded session -> 0 socket connects on open
-    const connectsBeforeExcl = host.calls.connects.length;
+    // 1f. Already UN-SHARED session (`off` above cleared its opt-in) -> refused.
+    //
+    // The socket count and the observer attach are NO LONGER the invariants
+    // here. `resolveOpen` refuses on the exclusion list before dialling, and
+    // `off` does not write an exclusion any more -- it removes the OPT-IN entry,
+    // which the share gate reads later, at `term.opened`. The channel is
+    // therefore dialled and attached and THEN refused. What must still hold is
+    // what the case is really about: nothing is ever emitted to the peer for a
+    // session nobody shares -- no `term.opened`, no `term.out` -- and the peer
+    // is told why with an err.
+    //
+    // `sidX`'s native session has one chunk beyond seq 0, so an open at
+    // `afterSeq: null` lands on the replay branch and only reaches the share
+    // gate once the first read comes back. Credit is therefore required for the
+    // refusal to be observable at all; without it the open stays parked in
+    // `awaitingInitialReplay` and no frame of any kind is emitted.
     const rx7 = new TestTerminalReceiver();
     peer.sendTermOpen(conn, { ch: 7, sid: sidX, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
+    grantChannelCredit(peer, conn, 7, 0, 0);
     await clock.flushMicrotasks();
+    await clock.advance(20);
     drainClientRecords(conn, 7, rx7);
-    assert.equal(host.calls.connects.length, connectsBeforeExcl);
-    assert.ok(rx7.errRecords.some((e) => e.code === "excluded"));
+    assert.equal(rx7.openedRecords.length, 0, "an un-shared session must never emit term.opened");
+    assert.equal(conn.receivedTermOut.get(7)?.length ?? 0, 0, "an un-shared session must emit no term.out");
+    assert.ok(
+      rx7.errRecords.some((e) => e.code === "stale-incarnation" || e.code === "excluded"),
+      `an un-shared session must be refused with an err; got ${JSON.stringify(rx7.errRecords)}`
+    );
 
     bridge.dispose();
     projector.stopWatch();
@@ -747,7 +802,7 @@ test("LH-08 atomic coalesced cut, duplicate stability, agent restart empty index
   const iso = makeIsolation();
   try {
     const clock = new AsyncFakeClock();
-    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock") });
+    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock"), shareConfig: { configDir: iso.configDir, env: iso.env } });
     const sid = nativeCatalogueSid("h2a-flow");
 
     // Seed 3 consecutive small chunks -> coalesced [1..3]
@@ -921,7 +976,7 @@ test("LH-08 credit independence, term.exit signal number vs omitted on stopSigna
   const iso = makeIsolation();
   try {
     const clock = new AsyncFakeClock();
-    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock") });
+    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock"), shareConfig: { configDir: iso.configDir, env: iso.env } });
     const sid = nativeCatalogueSid("h2a-exit");
     host.setSession("h2a-exit", {
       cols: 80,
@@ -1022,7 +1077,7 @@ test("LH-08 R11 inc-0: term.open requires receivedSegBytes and rejects legacy fi
   const iso = makeIsolation();
   try {
     const clock = new AsyncFakeClock();
-    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock") });
+    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock"), shareConfig: { configDir: iso.configDir, env: iso.env } });
     host.setSession("h2a-r11", {
       cols: 80,
       rows: 24,

@@ -52,13 +52,36 @@ export function readDeclaredNonTests(root) {
   return manifest.entries
 }
 
+export function readSkipExceptions(root) {
+  const entries = JSON.parse(readFileSync(join(root, 'scripts/test-skip-exceptions.json'), 'utf8'))
+  if (!Array.isArray(entries)) throw new Error('invalid skip exceptions manifest: entries must be an array')
+  const today = new Date().toISOString().slice(0, 10)
+  for (const entry of entries) {
+    const identity = `${entry?.file ?? '<missing file>'} :: ${entry?.fullName ?? '<missing test>'}`
+    if (typeof entry?.file !== 'string' || !entry.file
+      || typeof entry?.fullName !== 'string' || !entry.fullName.trim()
+      || typeof entry?.status !== 'string' || !['skipped', 'todo'].includes(entry.status)
+      || typeof entry?.reason !== 'string' || !entry.reason.trim()
+      || typeof entry?.owner !== 'string' || !entry.owner.trim()
+      || typeof entry?.ticket !== 'string' || !entry.ticket.trim()
+      || typeof entry?.expiry !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.expiry)) {
+      throw new Error(`invalid skip exception identity, status, reason, owner, ticket or expiry: ${identity}`)
+    }
+    if (entry.expiry < today) throw new Error(`expired skip exception: ${identity} (expired ${entry.expiry})`)
+  }
+  return entries
+}
+
 export function policyFor(root, inventory, scope) {
   return {
     requiredTests: Object.fromEntries(Object.entries(inventory).map(([file, names]) => [identityPath(join(root, file)), names])),
     requiredTitles: readTrainRequirements(root).titles.filter((entry) => scope === undefined || entry.scope === scope).map((entry) => entry.anyOf),
     // Existing nonnormative, explicitly tracked debt. Each exception names
     // one assertion and status; no source marker can grant an exception.
-    allowedSkips: JSON.parse(readFileSync(join(root, 'scripts/test-skip-exceptions.json'), 'utf8'))
+    // Every exception must carry its tracking metadata (owner, ticket, expiry)
+    // and must not be expired: an untracked or expired entry throws here so the
+    // gate fails closed instead of silently keeping the quarantine past expiry.
+    allowedSkips: readSkipExceptions(root)
       .map((entry) => ({ ...entry, file: join(root, entry.file) })),
     // Owner decision for this RC only. These are declarations, not coverage;
     // the execution proof must also detect activation or disappearance.

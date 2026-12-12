@@ -185,6 +185,47 @@ test("h2a_focus_build returns all builder refusal messages verbatim and preserve
   });
 });
 
+test("h2a_focus_build fails closed on a named state@1 initial or final pseudo-state", async () => {
+  await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
+    const server = createMcpServer({ root: storeRoot, workspaceRoot });
+
+    // Ruling named-pseudo-state: initial/final render as unlabeled dots, so a business name
+    // there silently erases an authored domain state. The portable kit refuses verbatim.
+    const named = readFixture("dossier.template.json");
+    const diagram = named.sections.find((s) => s.kind === "diagram");
+    diagram.source = "The embedded scene is authoritative.";
+    diagram.scene = {
+      documentId: "document:state-lifecycle",
+      schemaVersion: { major: 1, minor: 1 },
+      revision: 0,
+      profileRefs: ["state@1"],
+      typeDefinitions: {},
+      ports: {},
+      resources: {},
+      extensions: [],
+      entities: {
+        "entity:pinned": { id: "entity:pinned", profile: "state@1", type: "state", attributes: { name: { kind: "text", value: "Épinglée" }, kind: { kind: "enum", value: "initial" } } },
+        "entity:open": { id: "entity:open", profile: "state@1", type: "state", attributes: { name: { kind: "text", value: "Ouvert" }, kind: { kind: "enum", value: "normal" } } },
+        "entity:delivered": { id: "entity:delivered", profile: "state@1", type: "state", attributes: { label: { kind: "text", value: "Livrable" }, kind: { kind: "enum", value: "final" } } },
+      },
+      relations: {},
+    };
+
+    const input = join(workspace, "named-pseudo.json");
+    const output = join(workspace, "never-created.html");
+    writeFileSync(input, JSON.stringify(named), "utf8");
+
+    const result = await server.callTool("h2a_focus_build", { input, output });
+    assert.equal(result.ok, false);
+    assert.equal(typeof result.error, "string");
+    assert.match(result.error, /FOCUS_STATE1_NAMED_PSEUDO_STATE/);
+    assert.match(result.error, /state@1 entity "entity:pinned" of kind "initial" cannot carry name\/label "Épinglée"/);
+    assert.ok(Array.isArray(result.refusals));
+    assert.ok(result.refusals.some((r) => r.code === "FOCUS_STATE1_NAMED_PSEUDO_STATE"));
+    assert.equal(existsSync(output), false);
+  });
+});
+
 test("h2a_focus_build path policy enforces workspace containment, refuses /tmp, symlinks out, and non-.html targets", async () => {
   await withWorkspaceAsync(async ({ workspaceRoot, workspace, outsideDir }) => {
     const validInput = join(workspace, "dossier.json");
@@ -579,10 +620,45 @@ test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagno
     const wfInput = join(workspace, "workflow.json");
     const wfOutput = join(workspace, "workflow.html");
     writeFileSync(wfInput, JSON.stringify(wfDoc), "utf8");
-    // A workflow alone is refused by the check, exactly as the build refuses it.
+    // R6: a standalone workflow is accepted without forcing an architecture diagram.
     const wfChecked = await server.callTool("h2a_focus_check", { input: wfInput });
-    assert.equal(wfChecked.ok, false, JSON.stringify(wfChecked));
-    assert.ok(wfChecked.refusals.some((r) => r.code === "diagram_architecture_required"));
+    assert.equal(wfChecked.ok, true, JSON.stringify(wfChecked));
+
+    // R6 through MCP: missing intent on archi@2 and tampered intent on process@1 refuse; valid intent on process@1 builds on 0.21.0.
+    const archiNoIntent = structuredClone(base);
+    archiNoIntent.sections.find((s) => s.kind === "diagram").scene = {
+      documentId: "document:a2-no-intent", schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ["archi@2"],
+      entities: { "entity:a": { id: "entity:a", profile: "archi@2", type: "component", attributes: { name: { kind: "text", value: "Comp" } } } },
+      relations: {}, ports: {}, typeDefinitions: {}, resources: {}, extensions: []
+    };
+    const archiNoIntentPath = join(workspace, "archi-no-intent.json");
+    writeFileSync(archiNoIntentPath, JSON.stringify(archiNoIntent), "utf8");
+    const archiNoIntentRes = await server.callTool("h2a_focus_check", { input: archiNoIntentPath });
+    assert.equal(archiNoIntentRes.ok, false);
+    assert.match(archiNoIntentRes.error, /archi_intent_invalid/);
+
+    const procIntentSrc = "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Flux métier séquentiel autonome vérifié par empreinte JCS.\",\"purpose\":\"process-flow\"}";
+    const procIntentDoc = structuredClone(base);
+    procIntentDoc.sections.find((s) => s.kind === "diagram").scene = {
+      documentId: "document:proc-intent", schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ["process@1"],
+      entities: { "entity:s1": { id: "entity:s1", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Réception" } } }, "entity:s2": { id: "entity:s2", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Tri" } } } },
+      relations: { "relation:r1": { id: "relation:r1", profile: "process@1", type: "transition", endpoints: [{ role: "source", target: "entity:s1" }, { role: "target", target: "entity:s2" }], attributes: { label: { kind: "text", value: "puis" } } } },
+      ports: {}, typeDefinitions: {}, resources: {},
+      extensions: [{ namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: "fnv1a64:0000000000000000", source: procIntentSrc }]
+    };
+    const procTamperedPath = join(workspace, "proc-tampered.json");
+    writeFileSync(procTamperedPath, JSON.stringify(procIntentDoc), "utf8");
+    const procTamperedRes = await server.callTool("h2a_focus_check", { input: procTamperedPath });
+    assert.equal(procTamperedRes.ok, false);
+    assert.match(procTamperedRes.error, /archi_intent_invalid/);
+
+    const { fnv1a64Hex } = await import("@sentropic/focus/validate");
+    procIntentDoc.sections.find((s) => s.kind === "diagram").scene.extensions[0].contentHash = fnv1a64Hex(procIntentSrc);
+    const procValidPath = join(workspace, "proc-valid.json");
+    const procValidHtml = join(workspace, "proc-valid.html");
+    writeFileSync(procValidPath, JSON.stringify(procIntentDoc), "utf8");
+    const procBuildRes = await server.callTool("h2a_focus_build", { input: procValidPath, output: procValidHtml });
+    assert.equal(procBuildRes.ok, true, JSON.stringify(procBuildRes));
 
     // The same workflow is accepted once a component diagram carries the architecture.
     const wfWithArchitecture = structuredClone(wfDoc);

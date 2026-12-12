@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { ConductorTrustContext } from "@sentropic/h2a-runtime/conductor-trust";
 import { canonicalize } from "../../canonical.js";
@@ -13,14 +13,21 @@ import { appendSignedOperatorEvent, operatorKeyId, ownerOperatorKeyId, readSigne
 export const CONDUCTOR_CAPABILITIES = [
   "folder.trust", "hook.review", "hook.activate", "seat.read", "seat.request", "seat.release",
   "quota.reserve", "agent.launch", "audit.read", "publish.page", "publish.artifact",
-  "publish.external", "budget.spend",
+  "publish.external", "budget.spend", "webjob.report",
 ] as const;
 export const SWARM_CAPABILITIES = ["seat.assign", "audit.workstation"] as const;
-export type Capability = typeof CONDUCTOR_CAPABILITIES[number] | typeof SWARM_CAPABILITIES[number];
-export const ALL_CAPABILITIES = [...CONDUCTOR_CAPABILITIES, ...SWARM_CAPABILITIES];
-export function isGrantableCapability(capability: unknown): capability is Capability {
+/* AD-1 §7: a proxy runner reports for one conductor, so the scope it exercises is
+   `webjob.report:<targetUuid>`. It is a declarable capability — the journal must
+   carry the scope a registration records — but no owner terminal issues it yet. */
+export type WebjobReportScope = `webjob.report:${string}`;
+export type Capability = typeof CONDUCTOR_CAPABILITIES[number] | typeof SWARM_CAPABILITIES[number] | WebjobReportScope;
+export type ExercisableCapability = typeof CONDUCTOR_CAPABILITIES[number] | typeof SWARM_CAPABILITIES[number];
+export const ALL_CAPABILITIES: readonly Capability[] = [...CONDUCTOR_CAPABILITIES, ...SWARM_CAPABILITIES];
+export function isGrantableCapability(capability: unknown): capability is ExercisableCapability {
   return ALL_CAPABILITIES.some(id => id === capability && id !== "budget.spend" && !id.startsWith("publish."));
 }
+/** The scope a grant exercises for a web-job reporter: self, or one target conductor. */
+export const webjobReportCapability = (targetConductorUuid: string): WebjobReportScope => `webjob.report:${targetConductorUuid}`;
 const policy = digestBytes("subcontractor-harness/v1:exact-workspaces:explicit-hook-activation:owner-capped-reserve");
 
 interface Grant {
@@ -57,7 +64,10 @@ export function hasSubcontractorJournal(store: LocalStore): boolean {
 }
 
 export function subcontractorPaths(store: LocalStore) {
-  const root = realpathSync(store.paths.root);
+  /* A root that does not exist yet is not a failure to resolve: the caller's
+     `mkdir` is the store's own business, and a missing root simply has no
+     grants journal to read (the door then refuses `77`). */
+  const root = existsSync(store.paths.root) ? realpathSync(store.paths.root) : store.paths.root;
   const dir = join(root, "subcontractors");
   return { root, dir, lock: join(dir, ".lock"), audit: auditPath(root), grants: join(dir, "grants.jsonl"),
     pin: join(root, "identity", "quarantine-grants", "owner.pub.pem") };

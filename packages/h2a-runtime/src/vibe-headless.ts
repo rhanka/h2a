@@ -1,15 +1,20 @@
 import { randomBytes } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseEnv } from "node:util";
 import { assertAgentLaunchModel, assertAgentLaunchPrompt } from "./agent-launch-args.js";
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { canDelegateAtDepth, childDepthEnvValue, DEPTH_ENV, inheritedDepthBudget } from "./delegate.js";
 import { readProcessTreeCpuMs } from "./proc-cpu.js";
 import { procReaderDeps } from "./tmux.js";
 import { recordLane } from "./lane-journal.js";
+import {
+  readyVibeGate, resolveVibeGate, vibeGateCommand, VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE, VIBE_GATE_TIMEOUT_EXIT,
+} from "./vibe-gate.js";
 
 const DEFAULT_IDLE_MS = 120_000;
 /**
@@ -28,6 +33,7 @@ const MAX_DURATION_MS = 180 * 60_000;
  */
 const KILL_GRACE_MS = 2_000;
 const FAILURE_CODE = "vibe-headless-refused";
+const VIBE_KEY_VAR = "MISTRAL_API_KEY";
 
 export type VibeDelegationCheck = (lane: string, main: string) => void;
 
@@ -60,6 +66,8 @@ type VibeRun = {
   h2aSidecar: boolean;
   delegation?: { delegatorInstance: string };
   delegationEnv?: Readonly<NodeJS.ProcessEnv>;
+  /** Workstation .env that supplies MISTRAL_API_KEY (only that variable) when the launch env has none. */
+  envFile?: string;
   /** Live-session probe used by the exclusive reservation; defaults to no occupant. */
   liveSessions?: (lane: string) => readonly string[];
 };
@@ -88,13 +96,18 @@ function vibeMaxDuration(value: number = DEFAULT_BUILD_DURATION_MS): number {
   return value;
 }
 
-function dedicatedWorktree(workspace: string): { lane: string; main: string } {
+/**
+ * The lane/main pair a headless Vibe run is confined to. Exported so a caller
+ * can compute the delegation verdict (which is per lane) BEFORE reserving
+ * anything: the launcher and the supervisor both re-derive it, never trust it.
+ */
+export function dedicatedRunWorktree(workspace: string): { lane: string; main: string } {
   const refusal = "Vibe headless requires the root of a dedicated linked Git worktree outside the home directory itself and system temporary directories";
   try {
     const lane = realpathSync(workspace);
     if (!lstatSync(join(lane, ".git")).isFile() || lane === realpathSync(homedir()) ||
         /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(lane)) throw new Error(refusal);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") && key.toUpperCase() !== VIBE_KEY_VAR));
     const listing = execFileSync("git", ["-C", lane, "worktree", "list", "--porcelain", "-z"], {
       env, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"],
     });
@@ -123,10 +136,140 @@ function buildEnvironment(lane: string, temp: string, depth: number): NodeJS.Pro
   // Vibe's environment layer is case-insensitive. Replace inherited variants.
   for (const key of Object.keys(env)) {
     if (/^VIBE_(?:ENABLE_MCP|MCP_SERVERS)(?:$|__)/i.test(key)) delete env[key];
+    // The API key never travels in a supervisor environment; the supervisor
+    // receives it through a private file (see supervise()).
+    if (key.toUpperCase() === VIBE_KEY_VAR) delete env[key];
   }
   return { ...env, PWD: lane, TMPDIR: temp, TMP: temp, TEMP: temp,
     H2A_SESSION_CLASS: "background", [DEPTH_ENV]: childDepthEnvValue(depth), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" };
 }
+
+export const VIBE_ENV_FILE_ENV = "H2A_VIBE_ENV_FILE";
+
+/** Remove every occurrence of a secret from text that may reach a log or an error. */
+export function scrubSecret(text: string, secret: string | undefined): string {
+  return secret ? text.split(secret).join("[REDACTED]") : text;
+}
+
+/** Refuse malformed credentials by name only, before spawn can echo a NUL-containing value. */
+function validApiKey(value: string): string {
+  const key = value.trim();
+  if (!key || /[\0\r\n]/.test(key)) throw new Error(`${VIBE_KEY_VAR} is malformed`);
+  return key;
+}
+
+/**
+ * Accepted shapes for the value of one `.env` assignment. `parseEnv` follows
+ * dotenv and silently accepts a quote that is never closed, taking the rest of
+ * the file as the value: a truncated or hand-edited `.env` then yields a
+ * plausible-looking secret instead of a refusal. Every shape is anchored, so a
+ * closed value may only be followed by an inline comment.
+ */
+const ENV_VALUE_SHAPES = [
+  /^\s*(?:#.*)?$/, // An empty value is a missing key, not a malformed one.
+  /^\s*[^'"`#\s][^'"`#]*(?:\s+#.*)?\s*$/,
+  /^\s*'[^']*'\s*(?:#.*)?$/,
+  /^\s*"(?:[^"\\]|\\.)*"\s*(?:#.*)?$/,
+  /^\s*`(?:[^`\\]|\\.)*`\s*(?:#.*)?$/,
+];
+
+const KEY_ASSIGNMENT = new RegExp(`^(?:\\s*export\\s+)?${VIBE_KEY_VAR}\\s*=(.*)$`);
+
+/**
+ * Refuse a `.env` whose assignment of the key is syntactically broken. Reported
+ * by name only: a credential that cannot be used is never echoed either. A key
+ * lives on one line, so a value that opens a quote without closing it on the
+ * same line can only be a broken file, whatever dotenv makes of the rest.
+ */
+function assertApiKeySyntax(text: string): void {
+  for (const line of text.split("\n")) {
+    const value = KEY_ASSIGNMENT.exec(line.replace(/\r$/, ""))?.[1];
+    if (value !== undefined && !ENV_VALUE_SHAPES.some(shape => shape.test(value))) {
+      throw new Error(`${VIBE_KEY_VAR} is malformed`);
+    }
+  }
+}
+
+/**
+ * Vibe routes DeepSeek through the mistral provider and exits silently when
+ * MISTRAL_API_KEY is empty and no keyring is reachable. Resolve that one
+ * variable, by name, from the configured workstation .env; refuse the launch
+ * when none is found. The value is never logged, put in argv or in an error.
+ * `parseEnv` gives full dotenv semantics (quotes, inline comments,
+ * multi-line values) without modifying `process.env`.
+ */
+export function resolveVibeApiKey(launchEnv: Readonly<NodeJS.ProcessEnv>, configEnv: Readonly<NodeJS.ProcessEnv>,
+  envFile?: string): string {
+  const present = launchEnv[VIBE_KEY_VAR]?.trim();
+  if (present) return validApiKey(present);
+  const path = envFile ?? configEnv[VIBE_ENV_FILE_ENV];
+  if (!path || !path.trim()) {
+    throw new Error(`${VIBE_KEY_VAR} is missing and no workstation .env is configured (set ${VIBE_ENV_FILE_ENV})`);
+  }
+  let text: string;
+  try { text = readFileSync(path, "utf8"); }
+  catch (error) {
+    // An absent file and an unreadable one need different remedies, so only a
+    // real absence is reported as a missing credential.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new Error(`${VIBE_KEY_VAR} is unreadable from the configured workstation .env`);
+    }
+    throw new Error(`${VIBE_KEY_VAR} is missing: the configured workstation .env does not exist`);
+  }
+  assertApiKeySyntax(text);
+  const value = parseEnv(text)[VIBE_KEY_VAR];
+  if (!value || !value.trim()) {
+    throw new Error(`${VIBE_KEY_VAR} is missing from the configured workstation .env`);
+  }
+  return validApiKey(value);
+}
+
+/** The launcher hands the key to the supervisor through this private file, never its environment or argv. */
+function readKeyFile(path: string): string | undefined {
+  try { return readFileSync(path, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`${VIBE_KEY_VAR} is unreadable from the private handoff file`);
+  }
+}
+
+/**
+ * Forwards a child stream to `fd`, expurging the key before anything reaches
+ * disk, including a key split across chunks (held back until decided).
+ */
+function scrubbedWriter(fd: number, secret: string | undefined) {
+  const decoder = new StringDecoder("utf8");
+  let held = "";
+  let flushed = false;
+  const emit = (text: string) => { if (text) writeSync(fd, scrubSecret(text, secret)); };
+  return {
+    write(chunk: Buffer): void {
+      if (!secret) { writeSync(fd, chunk); return; }
+      const pending = held + decoder.write(chunk);
+      let hold = 0;
+      for (let n = Math.min(secret.length - 1, pending.length); n > 0; n--) if (secret.startsWith(pending.slice(-n))) { hold = n; break; }
+      held = hold > 0 ? pending.slice(-hold) : "";
+      emit(pending.slice(0, pending.length - hold));
+    },
+    flush(): void {
+      if (flushed) return;
+      flushed = true;
+      if (secret) emit(held + decoder.end());
+      held = "";
+    },
+  };
+}
+
+function executableOnPath(name: string, pathValue: string | undefined): string | undefined {
+  for (const dir of (pathValue ?? "/usr/bin:/bin").split(delimiter)) {
+    const candidate = resolve(dir, name);
+    // Vibe installed by uv is commonly a symlink. Keep its invocation path.
+    try { if (statSync(candidate).isFile()) { accessSync(candidate, constants.X_OK); return candidate; } } catch { /* Keep looking. */ }
+  }
+  return undefined;
+}
+
+const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 const MCP_REFUSAL = "Vibe headless cannot auto-approve while a Vibe config layer still enables MCP servers";
 
@@ -245,6 +388,7 @@ export function buildVibeHeadlessArgs(promptFile: string, workspace: string, mod
 }
 
 export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegationCheck, onSpawn?: (pid: number) => void) {
+  let apiKey: string | undefined;
   let runDir: string | undefined;
   let reserved: string | undefined;
   try {
@@ -257,7 +401,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     assertAgentLaunchPrompt(run.prompt);
     const idleMs = vibeIdleTimeout(run.idleTimeoutMs);
     const maxDurationMs = vibeMaxDuration(run.maxDurationMs);
-    const { lane, main } = dedicatedWorktree(run.workspace);
+    const { lane, main } = dedicatedRunWorktree(run.workspace);
     authorize(lane, main);
     // An occupied worktree and a re-enabled MCP layer are both refused before
     // anything is created, so a refusal leaves no partial run tree behind.
@@ -265,6 +409,14 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     // Auto-approval is only safe when no Vibe layer above our environment can
     // re-attach an MCP server.
     assertNoEffectiveMcpConfig(lane, run.delegationEnv ?? process.env);
+    // A gate configured but not executable refuses here, before anything exists.
+    // Only the validated absolute path travels: the supervisor resolves its own
+    // env against the lane's cwd, not the launcher's.
+    const configured = resolveVibeGate(run.delegationEnv ?? process.env);
+    const gate = configured === undefined ? undefined : readyVibeGate(configured);
+    if (gate?.reason) throw new Error(gate.reason);
+    const gatePath = gate?.path;
+    apiKey = resolveVibeApiKey(process.env, run.delegationEnv ?? process.env, run.envFile);
     const temp = localDirectory(lane, ".tmp");
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
@@ -276,10 +428,13 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     mkdirSync(directory, { mode: 0o700 });
     runDir = directory;
     writeFileSync(promptFile, run.prompt, { mode: 0o600, flag: "wx" });
+    // The key reaches the supervisor through this private file only.
+    writeFileSync(join(directory, "api-key"), apiKey, { mode: 0o600, flag: "wx" });
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
       String(maxDurationMs), JSON.stringify(reservation), ...args], {
       cwd: lane, detached: true, stdio: "ignore",
-      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR },
+      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
+        ...(gatePath === undefined ? {} : { [VIBE_GATE_ENV]: gatePath }) },
     });
     const pid = await new Promise<number>((resolvePid, reject) => {
       child.once("error", reject);
@@ -299,8 +454,10 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
   } catch (error) {
     if (reserved) rmSync(reserved, { recursive: true, force: true });
     if (runDir) rmSync(runDir, { recursive: true, force: true });
-    const message = (error as NodeJS.ErrnoException).code === "EEXIST"
+    const raw = (error as NodeJS.ErrnoException).code === "EEXIST"
       ? "Vibe headless name already exists in this worktree; choose a new name" : (error as Error).message;
+    // A spawn failure can echo the rejected value; the key never rides along.
+    const message = scrubSecret(raw, apiKey);
     return { kind: "h2a.run.failure", version: 1, state: "not-started", code: FAILURE_CODE,
       launchId: run.name, error: message, retrySafe: false } as const;
   }
@@ -335,7 +492,7 @@ function proveReservation(directory: string, serialized: string): { lane: string
   const lane = realpathSync(process.cwd());
   if (reservation.lane !== lane || !/^[0-9a-f]{32}$/.test(reservation.token ?? "") ||
       !Number.isSafeInteger(reservation.holder) || reservation.holder <= 1) throw new Error(refusal);
-  const { lane: provenLane, main } = dedicatedWorktree(lane);
+  const { lane: provenLane, main } = dedicatedRunWorktree(lane);
   if (provenLane !== lane || main !== reservation.main) throw new Error(refusal);
   const active = join(lane, ".tmp", "vibe-active");
   let claim: VibeReservation & { claimedAt?: number };
@@ -362,12 +519,27 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   let exitCode: number | null = null;
   let signal: NodeJS.Signals | null = null;
   let error: string | undefined;
+  let gateRebuffed = false;
+  const keyFile = join(directory, "api-key");
+  let apiKey: string | undefined;
+  let shimDir: string | undefined;
   let stdoutFd: number | undefined;
   let stderrFd: number | undefined;
   let active: string | undefined;
   try {
+    // Scrub the key from this environment before any auxiliary command can inherit it.
+    const fromEnvironment = Object.keys(process.env).filter(key => key.toUpperCase() === VIBE_KEY_VAR)
+      .map(key => { const value = process.env[key]; delete process.env[key]; return value; }).find(value => value !== undefined);
     const proven = proveReservation(directory, serialized);
     active = proven.active;
+    const key = readKeyFile(keyFile) ?? fromEnvironment;
+    if (key === undefined) throw new Error(`${VIBE_KEY_VAR} is missing from the private handoff file`);
+    apiKey = validApiKey(key);
+    // The gate's shim can only inject the key from this private file, so a key
+    // inherited from the environment is materialized here before the gate
+    // starts; `wx` leaves a file the launcher already wrote untouched.
+    try { writeFileSync(keyFile, apiKey, { mode: 0o600, flag: "wx" }); }
+    catch (writeError) { if ((writeError as NodeJS.ErrnoException).code !== "EEXIST") throw writeError; }
     recordLane({ id: basename(directory), cwd: proven.lane, scope: proven.main });
     const temp = join(proven.lane, ".tmp");
     if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp) ||
@@ -375,10 +547,31 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       throw new Error("Vibe headless requires worktree-local temporary storage and MCP disabled");
     }
     assertNoEffectiveMcpConfig(proven.lane, process.env);
-    // The supervisor is the only writer of this run's private files.
+    // The gate wraps the exact Vibe argv but never receives the key: a private
+    // `vibe` shim, first on its PATH, injects it as the gate execs Vibe.
+    const gate = resolveVibeGate(process.env);
+    const wrapped = vibeGateCommand(gate, "vibe", args);
+    let childEnv: NodeJS.ProcessEnv = { ...process.env, [VIBE_KEY_VAR]: apiKey };
+    if (gate !== undefined) {
+      const realVibe = executableOnPath("vibe", process.env.PATH);
+      if (realVibe === undefined) throw new Error("Vibe executable was not found on PATH for the fleet gate");
+      shimDir = join(directory, "vibe-shim");
+      mkdirSync(shimDir, { mode: 0o700 });
+      writeFileSync(join(shimDir, "vibe"),
+        `#!/bin/sh\n${VIBE_KEY_VAR}="$(/bin/cat ${shellQuote(keyFile)} 2>/dev/null)" || { printf '%s\\n' '${VIBE_KEY_VAR} private handoff file cannot be read' >&2; exit 1; }\nexport ${VIBE_KEY_VAR}\nexec ${shellQuote(realVibe)} "$@"\n`,
+        { mode: 0o700 });
+      childEnv = { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+    }
+    // The supervisor is the only writer of this run's private files, and the
+    // only reader of the child's streams: both are expurged before writing.
     stdoutFd = openSync(stdout, "wx", 0o600);
     stderrFd = openSync(stderr, "wx", 0o600);
-    const child = spawn("vibe", args, { detached: true, stdio: ["ignore", stdoutFd, stderrFd] });
+    const outWriter = scrubbedWriter(stdoutFd, apiKey);
+    const errWriter = scrubbedWriter(stderrFd, apiKey);
+    if (gate === undefined) rmSync(keyFile, { force: true });
+    const child = spawn(wrapped.command, [...wrapped.args], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
+    child.stdout!.on("data", (chunk: Buffer) => outWriter.write(chunk));
+    child.stderr!.on("data", (chunk: Buffer) => errWriter.write(chunk));
     const killGroup = (sig: NodeJS.Signals) => {
       if (!child.pid) return;
       try { process.kill(-child.pid, sig); }
@@ -411,6 +604,8 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
         child.once("close", (code, sig) => resolveExit([code, sig]));
       });
     } finally {
+      outWriter.flush();
+      errWriter.flush();
       clearInterval(watchdog);
       clearTimeout(wallTimer);
       clearTimeout(escalation);
@@ -428,21 +623,31 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       state = "stalled";
       error = `Vibe stalled for ${idleMs} ms with no CPU or output progress`;
     } else if (stopReason) error = `Vibe stopped: ${stopReason}`;
-    else if (exitCode !== 0) error = `Vibe exited with ${signal ?? `code ${exitCode}`}`;
+    // Exit 75 is the gate's wait timeout: Vibe never started, so the run is
+    // refused with a typed code and is never retried. A bare Vibe exits 75 too
+    // (a provider failure), which is only a process failure.
+    else if (gate !== undefined && exitCode === VIBE_GATE_TIMEOUT_EXIT) {
+      gateRebuffed = true;
+      error = `the Vibe fleet gate waited past its timeout (exit ${exitCode}); Vibe was not started, wait for a lane to finish and launch again`;
+    } else if (exitCode !== 0) error = `Vibe exited with ${signal ?? `code ${exitCode}`}`;
     else if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
     else state = "done";
   } catch (cause) {
-    error = (cause as Error).message;
+    error = scrubSecret((cause as Error).message, apiKey);
   } finally {
     if (stdoutFd !== undefined) closeSync(stdoutFd);
     if (stderrFd !== undefined) closeSync(stderrFd);
     rmSync(join(directory, "prompt"), { force: true });
+    try { rmSync(keyFile, { force: true }); }
+    catch { error ??= `${VIBE_KEY_VAR} private handoff file could not be removed`; state = "failed"; }
+    if (shimDir !== undefined) rmSync(shimDir, { recursive: true, force: true });
   }
   const final = join(directory, "result.json");
   const temporary = `${final}.pending`;
   writeFileSync(temporary, `${JSON.stringify({ kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
     version: 1, state, exitCode, signal, maxDurationMs, idleTimeoutMs: idleMs,
-    ...(error ? { error, code: state === "stalled" ? "vibe-stalled" : "vibe-process-failed", retrySafe: false } : {}) })}\n`,
+    ...(error ? { error, code: gateRebuffed ? VIBE_GATE_TIMEOUT_CODE : state === "stalled" ? "vibe-stalled" : "vibe-process-failed",
+      retrySafe: false } : {}) })}\n`,
   { mode: 0o600, flag: "wx" });
   renameSync(temporary, final);
   if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: state });

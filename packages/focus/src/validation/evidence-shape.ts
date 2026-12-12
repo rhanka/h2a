@@ -26,7 +26,7 @@ export function imageDimensions(bytes: Uint8Array, media: string): [number, numb
   if (media === 'image/png') {
     if (bytes.length >= 33 && [137,80,78,71,13,10,26,10].every((v, i) => bytes[i] === v)
       && u32(8) === 13 && u32(12) === 0x49484452) return [u32(16), u32(20)];
-  } else if (bytes[0] === 255 && bytes[1] === 216) {
+  } else if (media === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216) {
     let i = 2;
     while (i + 4 < bytes.length && bytes[i] === 255) {
       const marker = bytes[i + 1], size = (bytes[i + 2] << 8) | bytes[i + 3];
