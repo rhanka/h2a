@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +24,9 @@ vi.mock("node:fs", async (importOriginal) => {
 
 // The unmocked filesystem, so a test can name the real call it is about to interpose on.
 const realFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+
+/** The binding the reader uses, so a test states what it can prove on this platform. */
+const PROC_FD = existsSync("/proc/self/fd");
 
 /** A real Stats carrying one foreign `uid`, which no unprivileged test can create on disk. */
 function withUid(stats: Stats, uid: number): Stats {
@@ -223,8 +226,10 @@ describe("CLI upgrade policy file trust check (W11, design 3.2)", () => {
     expect(read.policy).toEqual(CLI_UPGRADE_POLICY_BASE);
     expect(read.source).toBe("base");
     expect(read.notices).toHaveLength(1);
-    expect(read.notices[0].rule).toBe(4);
-    expect(read.notices[0].detail).toMatch(/lane-writable/i);
+    // Without /proc/self/fd the dev and ino cannot match the substituted inode, so the bind itself
+    // is the refusal; either way the descriptor, never the walked name, decides.
+    expect(read.notices[0].rule).toBe(PROC_FD ? 4 : 3);
+    expect(read.notices[0].detail).toMatch(PROC_FD ? /lane-writable/i : /bind the opened policy descriptor/i);
   });
 
   it("checks the owner of every ancestor, not only the immediate parent", () => {
@@ -244,6 +249,8 @@ describe("CLI upgrade policy file trust check (W11, design 3.2)", () => {
       expect(read.notices).toHaveLength(1);
       expect(read.notices[0].rule).toBe(1);
       expect(read.notices[0].detail).toContain("4242");
+      // Ownership must be decided on the descriptor's chain, i.e. after the one open.
+      expect(vi.mocked(lstatSync).mock.invocationCallOrder.at(-1)!).toBeGreaterThan(vi.mocked(openSync).mock.invocationCallOrder.at(-1)!);
     } finally {
       vi.mocked(lstatSync).mockImplementation(realFs.lstatSync);
     }

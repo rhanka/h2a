@@ -90,12 +90,12 @@ function chainRefusal(start: string, owner?: number): CliUpgradePolicyFileRead |
   return undefined;
 }
 /** The one path the descriptor really names: `/proc/self/fd` on Linux, else the canonical path
- * only when it still holds the very dev and ino the descriptor holds. */
+ * only when both it and its resolution still hold the very dev and ino the descriptor holds. */
 function descriptorPath(fd: number, canonical: string, stats: Stats): string | undefined {
   try { return realpathSync(`/proc/self/fd/${fd}`); } catch { /* Not Linux: fall back to dev and ino. */ }
   try {
-    const atPath = lstatSync(canonical);
-    return atPath.dev === stats.dev && atPath.ino === stats.ino ? realpathSync(canonical) : undefined;
+    const resolved = realpathSync(canonical), atResolved = lstatSync(resolved);
+    return atResolved.dev === stats.dev && atResolved.ino === stats.ino ? resolved : undefined;
   } catch { return undefined; }
 }
 
@@ -111,8 +111,7 @@ export function readCliUpgradePolicyFile(path: string, options: CliUpgradePolicy
   if (!constants.O_NOFOLLOW) return untrusted(3, "opening the policy file without following symbolic links is unavailable");
   const owner = options.ownerUid ?? process.getuid?.();
   /** Rules 3 and 2 on the file the descriptor holds, 1 on its owner, then 4, 3, 2 and 1 on the one
-   * path it really names: the walk below spoke about a name, and a name can be exchanged. Nothing
-   * here returns past the close, so one descriptor stays open. */
+   * path it names: a name can be exchanged. Nothing returns past the close; one descriptor stays open. */
   const inspect = (fd: number, stats: Stats): CliUpgradePolicyFileRead | undefined => {
     if (!stats.isFile()) return untrusted(3, `policy path must be a regular file: ${file}`);
     if (stats.mode & 0o022) return untrusted(2, `refusing a write-shared policy file: ${file}`);
@@ -135,9 +134,10 @@ export function readCliUpgradePolicyFile(path: string, options: CliUpgradePolicy
       read = inspect(fd, stats) ?? trusted(parseCliUpgradePolicy(readFileSync(fd, "utf8")));
     }
   } catch (error) {
-    read = (error as NodeJS.ErrnoException).code === "ENOENT"
+    // Only a file missing before any open is the operator saying nothing: a later ENOENT keeps a notice.
+    read = fd === undefined && (error as NodeJS.ErrnoException).code === "ENOENT"
       ? trusted(parseCliUpgradePolicy(undefined))
-      : untrusted(3, `cannot open the policy file ${file}: ${(error as Error).message}`);
+      : untrusted(3, `cannot ${fd === undefined ? "open" : "read"} the policy file ${file}: ${(error as Error).message}`);
   }
   if (fd === undefined) return read;
   try {
