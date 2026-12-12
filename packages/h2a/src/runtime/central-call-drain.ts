@@ -1,13 +1,15 @@
 export const HANDOVER_CALL_CANCELLED = "handover_call_cancelled";
 
 type Wait = "lock" | "io" | "child";
+// Work must settle only after it can no longer produce effects. Rejecting with
+// signal.reason acknowledges that the cancellation is safe to retry.
 export type WaitFor = <T>(wait: Wait, budgetMs: number, run: (signal: AbortSignal, progress: () => void) => Promise<T>) => Promise<T>;
 type Call = {
   tool: string;
   attachmentId: string;
   startedAt: number;
   phase: "lock" | "unclassified";
-  waiting?: { kind: Wait; deadline: number; cancel(): void };
+  waiting?: { kind: Wait; deadline: number; controller: AbortController };
 };
 
 export class CentralCallDrain {
@@ -19,16 +21,10 @@ export class CentralCallDrain {
     this.active.add(call);
     const waitFor: WaitFor = async (kind, budgetMs, work) => {
       const controller = new AbortController();
-      let rejectWait!: (error: Error) => void;
-      const cancelled = new Promise<never>((_, reject) => { rejectWait = reject; });
-      const waiting = { kind, deadline: this.now() + budgetMs, cancel() {
-        const error = new Error(HANDOVER_CALL_CANCELLED);
-        rejectWait(error);
-        controller.abort(error);
-      } };
+      const waiting = { kind, deadline: this.now() + budgetMs, controller };
       call.waiting = waiting;
       const progress = () => { waiting.deadline = this.now() + budgetMs; };
-      try { return await Promise.race([cancelled, Promise.resolve().then(() => work(controller.signal, progress))]); }
+      try { return await work(controller.signal, progress); }
       finally { if (call.waiting === waiting) delete call.waiting; }
     };
     return { waitFor, dispatch: () => { call.phase = "unclassified"; }, finish: () => this.active.delete(call) };
@@ -42,9 +38,8 @@ export class CentralCallDrain {
     let cancelled = 0;
     for (const call of this.active) {
       const wait = call.waiting;
-      if (!wait || this.now() <= wait.deadline) continue;
-      delete call.waiting;
-      wait.cancel();
+      if (!wait || wait.controller.signal.aborted || this.now() <= wait.deadline) continue;
+      wait.controller.abort(new Error(HANDOVER_CALL_CANCELLED));
       cancelled++;
     }
     return cancelled;

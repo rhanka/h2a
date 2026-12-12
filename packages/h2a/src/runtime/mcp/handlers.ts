@@ -1831,8 +1831,12 @@ export async function handleRemoteStatusAsync(
       return { error: result.message };
     }
     const runner = waitFor
-      ? await waitFor("io", REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS,
-        (signal, onProgress) => reachDetachedRunnerStatus({ ...address, signal, onProgress }))
+      ? await waitFor("io", REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS, async (signal, onProgress) => {
+        const status = await reachDetachedRunnerStatus({ ...address, signal, onProgress });
+        // The status probe is read-only and its local wait has finished.
+        signal.throwIfAborted();
+        return status;
+      })
       : await reachDetachedRunnerStatus(address);
     return { ...result, runner };
   } catch (err) {

@@ -403,7 +403,7 @@ test("handover reports a blocked tool and cancels only the wait over its own bud
   const progressingEntered = Promise.withResolvers();
   const firstStep = Promise.withResolvers();
   const secondStep = Promise.withResolvers();
-  const never = new Promise(() => {});
+  const stopped = Promise.withResolvers();
   const recorded = [];
   const participant = Object.create(AttachmentParticipant.prototype);
   Object.assign(participant, {
@@ -417,7 +417,11 @@ test("handover reports a blocked tool and cancels only the wait over its own bud
     frameBudget: { maxBytes: 4096 },
     async callTool(name, _args, context) {
       if (name === "stuck") {
-        return context.waitFor("io", 100, signal => { stuckEntered.resolve(signal); return never; });
+        return context.waitFor("io", 100, async signal => {
+          stuckEntered.resolve(signal);
+          await stopped.promise;
+          signal.throwIfAborted();
+        });
       }
       await context.waitFor("io", 100, () => { firstEntered.resolve(); return firstStep.promise; });
       return context.waitFor("io", 100, () => { progressingEntered.resolve(); return secondStep.promise; });
@@ -441,9 +445,13 @@ test("handover reports a blocked tool and cancels only the wait over its own bud
 
   now = 101;
   assert.equal(calls.cancelExpired(), 1);
+  assert.equal(signal.aborted, true);
+  assert.equal(calls.cancelExpired(), 0);
+  assert.deepEqual(calls.blockers().map(({ tool, wait }) => [tool, wait]), [["stuck", "io"], ["progressing", "io"]]);
+  assert.deepEqual(recorded, []);
+  stopped.resolve();
   const result = await stuck;
   assert.equal(result.isError, true);
-  assert.equal(signal.aborted, true);
   assert.deepEqual(recorded, [{ result: { state: "unknown", reason: "handover_call_cancelled" }, unknown: false }]);
   assert.deepEqual(JSON.parse(result.content[0].text), { error: "handover_call_cancelled", retrySafe: true });
   assert.deepEqual(calls.blockers().map(call => call.tool), ["progressing"]);
