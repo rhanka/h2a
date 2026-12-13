@@ -61,17 +61,24 @@ import { loadClaudeAccountOwnerPolicy } from "./claude-account-owner-policy-file
 import {
   LOT0_CAPABILITIES,
   accountIdentityKey,
+  bindClaudeAccountObservation,
+  claudeAccountEnvironmentKey,
+  computeClaudeAccountBindingDigest,
   createClaudeAccountGenerationTracker,
   isClaudeAccountInOwnerPolicy,
   isClaudeAccountTransitionInOwnerPolicy,
   isClaudeSessionInOwnerPolicyScope,
   observeAccountSwitchDialog,
+  observeBoundClaudeAccount,
   observeRemoteControlScreen,
   parseClaudeAuthStatus,
   resolveCanonicalRcName,
   sameClaudeAccount,
   validateClaudeAccountOwnerPolicy,
+  verifyBoundClaudeAccountEvidence,
+  type ClaudeAccountEnvironmentBinding,
   type ClaudeAccountOwnerPolicy,
+  type ClaudeAccountSourceSession,
   type ClaudeAuthStatusParse,
 } from "./claude-account-rc-observe.js";
 
@@ -1303,5 +1310,325 @@ describe("Lot 1 — owner policy schema and validation (RULING R2)", () => {
       ...validInput(),
       sessionScope: { mode: "listed", sessions: [{ ...sessions[0]! }, { ...sessions[0]! }] },
     }, "duplicate-session");
+  });
+});
+
+describe("Step 3 — bind Lot 3 account evidence to source session and fork environment", () => {
+  const SESSION_A: ClaudeAccountSourceSession = {
+    sessionId: "fixture-conv-a",
+    host: "fixture-host-1",
+    workspace: "/fixture/workspace-a",
+  };
+  const SESSION_B: ClaudeAccountSourceSession = {
+    sessionId: "fixture-conv-b",
+    host: "fixture-host-1",
+    workspace: "/fixture/workspace-a",
+  };
+  const ENV_X: ClaudeAccountEnvironmentBinding = {
+    claudeConfigDir: "/fixture/claude-profile-x",
+    effectiveHome: "/fixture/home-x",
+    commandContext: "claude --resume fixture-conv-a --fork-session --remote-control alpha-fixture",
+  };
+  const ENV_HOST_GLOBAL: ClaudeAccountEnvironmentBinding = {
+    claudeConfigDir: null,
+    effectiveHome: "/fixture/host-global-home",
+    commandContext: "claude auth status --json",
+  };
+
+  function fictitiousStatusJson(email: string, orgId: string, expiresAt = 2000000000000): string {
+    return JSON.stringify({
+      loggedIn: true,
+      email,
+      orgId,
+      expiresAt,
+      loginExpiresAt: expiresAt,
+    });
+  }
+
+  it("Current login alone fails to establish the source", () => {
+    const currentLogin = parseClaudeAuthStatus(fixture("auth-status-logged-in-verified-shape.json"));
+    expect(verifyBoundClaudeAccountEvidence(currentLogin, SESSION_A, ENV_X)).toEqual({
+      ok: false,
+      reason: "unbound-evidence",
+    });
+
+    const tracker = createClaudeAccountGenerationTracker();
+    const unboundObservation = tracker.observe("host-global", currentLogin);
+    expect(verifyBoundClaudeAccountEvidence(unboundObservation, SESSION_A, ENV_X)).toEqual({
+      ok: false,
+      reason: "unbound-evidence",
+    });
+    expect(bindClaudeAccountObservation({
+      session: SESSION_A,
+      environment: ENV_X,
+      observation: unboundObservation,
+    })).toEqual({
+      ok: false,
+      reason: "environment-mismatch",
+    });
+
+    // An injected runner that actually executes in the host-global context
+    // instead of the target fork environment cannot establish the source.
+    expect(observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => ({
+        stdout: fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
+        environment: ENV_HOST_GLOBAL,
+      }),
+    })).toEqual({
+      ok: false,
+      reason: "environment-mismatch",
+    });
+  });
+
+  it("evidence for session A cannot be used for session B", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    const bound = observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
+    });
+    expect(bound.ok).toBe(true);
+    if (!bound.ok) throw new Error(`expected bound evidence, got ${bound.reason}`);
+
+    expect(verifyBoundClaudeAccountEvidence(bound.evidence, SESSION_B, ENV_X)).toEqual({
+      ok: false,
+      reason: "session-mismatch",
+    });
+    expect(verifyBoundClaudeAccountEvidence(bound.evidence, { ...SESSION_A, host: "fixture-host-2" }, ENV_X)).toEqual({
+      ok: false,
+      reason: "session-mismatch",
+    });
+    expect(verifyBoundClaudeAccountEvidence(bound.evidence, { ...SESSION_A, workspace: "/fixture/workspace-b" }, ENV_X)).toEqual({
+      ok: false,
+      reason: "session-mismatch",
+    });
+  });
+
+  it("evidence collected in environment X cannot authorize a fork in environment Y", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    const bound = observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
+    });
+    expect(bound.ok).toBe(true);
+    if (!bound.ok) throw new Error(`expected bound evidence, got ${bound.reason}`);
+
+    const envVariants: readonly ClaudeAccountEnvironmentBinding[] = [
+      { ...ENV_X, claudeConfigDir: "/fixture/claude-profile-y" },
+      { ...ENV_X, claudeConfigDir: null },
+      { ...ENV_X, effectiveHome: "/fixture/home-y" },
+      { ...ENV_X, commandContext: "claude --resume fixture-conv-a --fork-session --remote-control beta-fixture" },
+    ];
+    for (const envY of envVariants) {
+      expect(claudeAccountEnvironmentKey(envY)).not.toBe(claudeAccountEnvironmentKey(ENV_X));
+      expect(verifyBoundClaudeAccountEvidence(bound.evidence, SESSION_A, envY)).toEqual({
+        ok: false,
+        reason: "environment-mismatch",
+      });
+    }
+  });
+
+  it("a refresh with the same identity is not a switch", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    const responses = [
+      fixture("auth-status-logged-in-synthetic-shape.json"),
+      fixture("auth-status-refresh-synthetic-shape.json"),
+    ];
+    let call = 0;
+    const runner = (env: ClaudeAccountEnvironmentBinding) => {
+      expect(env).toEqual(ENV_X);
+      const out = responses[call];
+      call += 1;
+      if (!out) throw new Error("unexpected runner call");
+      return out;
+    };
+
+    const initial = observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: runner,
+    });
+    expect(initial.ok).toBe(true);
+    if (!initial.ok) throw new Error(`expected initial evidence, got ${initial.reason}`);
+    expect(initial.evidence).toMatchObject({
+      generation: 1,
+      identity: { email: "alice@example.test", organizationId: "org-fixture-0001" },
+      previousIdentity: null,
+      outcome: "initial",
+      switched: false,
+    });
+
+    const refreshed = observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: runner,
+    });
+    expect(refreshed.ok).toBe(true);
+    if (!refreshed.ok) throw new Error(`expected refreshed evidence, got ${refreshed.reason}`);
+    expect(refreshed.evidence).toMatchObject({
+      generation: 1,
+      identity: { email: "alice@example.test", organizationId: "org-fixture-0001" },
+      previousIdentity: null,
+      outcome: "unchanged",
+      switched: false,
+    });
+    expect(verifyBoundClaudeAccountEvidence(refreshed.evidence, SESSION_A, ENV_X)).toMatchObject({
+      ok: true,
+      generation: 1,
+      identity: { email: "alice@example.test", organizationId: "org-fixture-0001" },
+      outcome: "unchanged",
+      switched: false,
+    });
+
+    const switched = observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => fictitiousStatusJson("other@example.invalid", "org-fixture-0002"),
+    });
+    expect(switched.ok).toBe(true);
+    if (!switched.ok) throw new Error(`expected switched evidence, got ${switched.reason}`);
+    expect(switched.evidence).toMatchObject({
+      generation: 2,
+      identity: { email: "other@example.invalid", organizationId: "org-fixture-0002" },
+      previousIdentity: { email: "alice@example.test", organizationId: "org-fixture-0001" },
+      outcome: "switched",
+      switched: true,
+    });
+  });
+
+  it("well-bound evidence establishes the source", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    const runner = vi.fn((env: ClaudeAccountEnvironmentBinding) => {
+      expect(env).toEqual(ENV_X);
+      return fictitiousStatusJson("user@example.invalid", "org-fixture-0001");
+    });
+
+    const bound = observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: runner,
+    });
+    expect(runner).toHaveBeenCalledTimes(1);
+    expect(bound.ok).toBe(true);
+    if (!bound.ok) throw new Error(`expected bound evidence, got ${bound.reason}`);
+    expect(bound.evidence.bindingVersion).toBe(1);
+    expect(bound.evidence.bindingDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(bound.evidence.bindingDigest).toBe(computeClaudeAccountBindingDigest({
+      session: SESSION_A,
+      environment: ENV_X,
+      contextKey: bound.evidence.contextKey,
+      generation: 1,
+      identity: { email: "user@example.invalid", organizationId: "org-fixture-0001" },
+      previousIdentity: null,
+      outcome: "initial",
+      switched: false,
+    }));
+    expect(Object.isFrozen(bound.evidence)).toBe(true);
+    expect(Object.isFrozen(bound.evidence.session)).toBe(true);
+    expect(Object.isFrozen(bound.evidence.environment)).toBe(true);
+    expect(Object.isFrozen(bound.evidence.identity)).toBe(true);
+
+    const verified = verifyBoundClaudeAccountEvidence(bound.evidence, SESSION_A, ENV_X);
+    expect(verified).toEqual({
+      ok: true,
+      identity: { email: "user@example.invalid", organizationId: "org-fixture-0001" },
+      generation: 1,
+      previousIdentity: null,
+      outcome: "initial",
+      switched: false,
+      session: SESSION_A,
+      environment: ENV_X,
+      bindingDigest: bound.evidence.bindingDigest,
+    });
+    expect(Object.isFrozen(verified)).toBe(true);
+  });
+
+  it("tampered digests, malformed bindings, and unverified observations fail closed", () => {
+    const tracker = createClaudeAccountGenerationTracker();
+    const bound = observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
+    });
+    if (!bound.ok) throw new Error(`expected bound evidence, got ${bound.reason}`);
+
+    expect(verifyBoundClaudeAccountEvidence({
+      ...bound.evidence,
+      session: { ...SESSION_B },
+    }, SESSION_B, ENV_X)).toEqual({ ok: false, reason: "digest-mismatch" });
+
+    expect(verifyBoundClaudeAccountEvidence({
+      ...bound.evidence,
+      environment: { ...ENV_X, claudeConfigDir: "/fixture/claude-profile-y" },
+    }, SESSION_A, { ...ENV_X, claudeConfigDir: "/fixture/claude-profile-y" })).toEqual({
+      ok: false,
+      reason: "digest-mismatch",
+    });
+
+    expect(verifyBoundClaudeAccountEvidence({
+      ...bound.evidence,
+      identity: { email: "spoof@example.invalid", organizationId: "org-fixture-9999" },
+    }, SESSION_A, ENV_X)).toEqual({ ok: false, reason: "digest-mismatch" });
+
+    expect(verifyBoundClaudeAccountEvidence({
+      ...bound.evidence,
+      bindingDigest: "0".repeat(64),
+    }, SESSION_A, ENV_X)).toEqual({ ok: false, reason: "digest-mismatch" });
+
+    // Even after a valid initial observation in tracker, logged-out / missing-org /
+    // invalid / throwing runs cannot produce new bound evidence.
+    expect(observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => fixture("auth-status-logged-out.json"),
+    })).toEqual({ ok: false, reason: "unverified-identity" });
+
+    expect(observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => fixture("auth-status-identity-missing-synthetic-shape.json"),
+    })).toEqual({ ok: false, reason: "unverified-identity" });
+
+    expect(observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: ENV_X,
+      statusOrRunner: () => { throw new Error("runner failed"); },
+    })).toEqual({ ok: false, reason: "unverified-identity" });
+
+    // Blank or edge-whitespace session/environment bindings fail closed.
+    expect(observeBoundClaudeAccount({
+      tracker,
+      session: { ...SESSION_A, sessionId: ` ${SESSION_A.sessionId}` },
+      environment: ENV_X,
+      statusOrRunner: () => fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
+    })).toEqual({ ok: false, reason: "invalid-session-binding" });
+
+    expect(observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: { ...ENV_X, effectiveHome: "" },
+      statusOrRunner: () => fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
+    })).toEqual({ ok: false, reason: "invalid-environment-binding" });
+
+    expect(observeBoundClaudeAccount({
+      tracker,
+      session: SESSION_A,
+      environment: { ...ENV_X, claudeConfigDir: "" },
+      statusOrRunner: () => fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
+    })).toEqual({ ok: false, reason: "invalid-environment-binding" });
   });
 });
