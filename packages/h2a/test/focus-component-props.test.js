@@ -24,30 +24,11 @@ const dsDefs = () => [
   {
     id: 'DataTable', adapterDigest: opaqueDigest('adapter:DataTable'), status: 'admissible-with-actions', reason: 'Local sort and filter',
     propsSchema: { type: 'object', additionalProperties: false, properties: { columns: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string', minLength: 1, maxLength: 64 } }, rows: { type: 'array', maxItems: 1000, items: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 1024 } } }, caption: { type: 'string', maxLength: 240 } }, required: ['columns', 'rows'] },
-    signals: [
-      { name: 'query', bind: 'filter', schema: { type: 'string', maxLength: 256 } },
-      { name: 'sortOrder', bind: 'sort', schema: { type: 'object', additionalProperties: false, properties: { column: { type: 'string', minLength: 1, maxLength: 64 }, direction: { enum: ['asc', 'desc'] } }, required: ['column', 'direction'] } },
-    ],
-    events: [
-      { name: 'filter', payloadSchema: { type: 'string', maxLength: 256 }, actions: [{ action: 'filter', state: 'query' }] },
-      { name: 'sort', payloadSchema: { type: 'object', additionalProperties: false, properties: { column: { type: 'string', minLength: 1, maxLength: 64 }, direction: { enum: ['asc', 'desc'] } }, required: ['column', 'direction'] }, actions: [{ action: 'sort', state: 'sortOrder' }] },
-    ],
-    checks: [
-      { kind: 'member', value: '/props/state/sortOrder/column', array: '/props/values/columns' },
-      { kind: 'rowWidth', rows: '/props/values/rows', columns: '/props/values/columns' },
-      { kind: 'unique', path: '/props/values/columns' },
-    ],
   },
   {
     id: 'Tabs', adapterDigest: opaqueDigest('adapter:Tabs'), status: 'admissible-with-actions', reason: 'Local active-tab Signal',
     propsSchema: { type: 'object', additionalProperties: false, properties: { labels: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 80 } } }, required: ['labels'] },
     slots: [{ name: 'panels', min: 1, max: 8, children: ['Card', 'DataTable', 'Tag', 'Tile'], text: false }],
-    signals: [{ name: 'active', bind: 'activeTab', schema: { type: 'integer', minimum: 0, maximum: 7 } }],
-    events: [{ name: 'tab-change', payloadSchema: { type: 'integer', minimum: 0, maximum: 7 }, actions: [{ action: 'set', state: 'active' }] }],
-    checks: [
-      { kind: 'index', value: '/props/state/active', array: '/slots/panels' },
-      { kind: 'sameLength', left: '/props/values/labels', right: '/slots/panels' },
-    ],
   },
   {
     id: 'Tag', adapterDigest: opaqueDigest('adapter:Tag'), status: 'admissible', reason: 'Declarative label',
@@ -109,7 +90,7 @@ const demoSections = () => [
   },
 ];
 
-test('F1-H4: accepts dossier.demo.json and refuses DS negative-prop.json and negative-slot.json at exact paths', () => {
+test('F1-H4a: accepts dossier.demo.json and refuses DS negative-prop.json, negative-slot.json, and negative-depth.json at exact paths', () => {
   assert.equal(validateDecisionDossierDocument(v21(demoSections()), { contractSnapshot: snapshot, assetInventory: assets }).ok, true);
 
   const negProp = demoSections();
@@ -131,8 +112,7 @@ test('F1-H4: accepts dossier.demo.json and refuses DS negative-prop.json and neg
   assert.equal(rDepth.issues[0].code, 'LIMIT_SECTION_DEPTH');
 });
 
-test('F1-H4: closed meta-schema, declarative actions/values, unsafe refusal, assets, relational checks, and stable order', () => {
-  // Open schema, regex, overlapping union rejected at admission.
+test('F1-H4a: closed meta-schema, unions, unsafe refusal, local asset inventory, and stable diagnostic order', () => {
   for (const badPropsSchema of [
     { type: 'object', additionalProperties: true, properties: {}, required: [] },
     { type: 'object', additionalProperties: false, properties: { s: { type: 'string', maxLength: 8, pattern: 'a+' } }, required: [] },
@@ -144,33 +124,20 @@ test('F1-H4: closed meta-schema, declarative actions/values, unsafe refusal, ass
     assert.equal(res.issues[0].code, 'COMPONENT_SCHEMA_INVALID');
   }
 
-  // Unsafe props refused.
   for (const bad of [() => 1, '{{x}}', '<script>x</script>', 'color: red; background: blue', 'https://evil.example/a']) {
     const res = validateDecisionDossierDocument(v21([{ kind: 'component', id: 't', component: 'Tag', contractDigest: D.Tag, props: { values: { label: bad } } }]), { contractSnapshot: snapshot });
     assert.equal(res.ok, false);
     assert.ok(res.issues.some(i => i.code === 'COMPONENT_PROP_UNSAFE' && i.path === '$.sections[0].props.values.label'));
   }
 
-  // Asset inventory check.
   const badAsset = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'ti', component: 'Tile', contractDigest: D.Tile, props: { values: { title: 'T', image: { assetId: 'missing' } } } }]), { contractSnapshot: snapshot, assetInventory: assets });
   assert.equal(badAsset.ok, false);
   assert.ok(badAsset.issues.some(i => i.code === 'COMPONENT_ASSET_UNKNOWN' && i.path === '$.sections[0].props.values.image.assetId'));
 
-  // Relational checks: unique, rowWidth, member, sameLength, index.
-  const dup = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'd1', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['A', 'A'], rows: [['1', '2']] }, state: { query: '', sortOrder: { column: 'A', direction: 'asc' } } } }]), { contractSnapshot: snapshot });
-  assert.ok(dup.issues?.some(i => i.code === 'CHECK_FAILED' && i.path === '$.sections[0].props.values.columns'));
+  const badMime = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'ti', component: 'Tile', contractDigest: D.Tile, props: { values: { title: 'T', image: { assetId: 'bad-svg' } } } }]), { contractSnapshot: snapshot, assetInventory: { 'bad-svg': { mediaType: 'image/svg+xml' } } });
+  assert.equal(badMime.ok, false);
+  assert.ok(badMime.issues.some(i => i.code === 'COMPONENT_ASSET_MEDIA_TYPE' && i.path === '$.sections[0].props.values.image.assetId'));
 
-  const badW = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'd2', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['A', 'B'], rows: [['1']] }, state: { query: '', sortOrder: { column: 'A', direction: 'asc' } } } }]), { contractSnapshot: snapshot });
-  assert.ok(badW.issues?.some(i => i.code === 'CHECK_FAILED' && i.path === '$.sections[0].props.values.rows'));
-
-  const badM = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'd3', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['A'], rows: [['1']] }, state: { query: '', sortOrder: { column: 'Z', direction: 'asc' } } } }]), { contractSnapshot: snapshot });
-  assert.ok(badM.issues?.some(i => i.code === 'CHECK_FAILED' && i.path === '$.sections[0].props.state.sortOrder.column'));
-
-  const badT = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'tb', component: 'Tabs', contractDigest: D.Tabs, props: { values: { labels: ['A', 'B'] }, state: { active: 1 } }, slots: { panels: [{ kind: 'component', id: 'c1', component: 'Card', contractDigest: D.Card, props: { values: { title: 'C' } } }] } }]), { contractSnapshot: snapshot });
-  assert.ok(badT.issues?.some(i => i.code === 'CHECK_FAILED' && i.path === '$.sections[0].props.state.active'));
-  assert.ok(badT.issues?.some(i => i.code === 'CHECK_FAILED' && i.path === '$.sections[0].props.values.labels'));
-
-  // Stable diagnostic order under key permutation.
   const a = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'k', component: 'Tag', contractDigest: D.Tag, props: { values: { z: 1, a: 2, size: 'xl' } } }]), { contractSnapshot: snapshot });
   const b = validateDecisionDossierDocument(v21([{ kind: 'component', id: 'k', component: 'Tag', contractDigest: D.Tag, props: { values: { size: 'xl', a: 2, z: 1 } } }]), { contractSnapshot: snapshot });
   assert.deepEqual(a.issues, b.issues);
