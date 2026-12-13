@@ -491,7 +491,7 @@ export function isClaudeSessionInOwnerPolicyScope(policy: ClaudeAccountOwnerPoli
 }
 
 // --- Step 3: bind Lot 3 evidence to source session and fork environment. ---
-export type ClaudeAccountSourceSession = Readonly<{ sessionId: string; host: string; workspace: string }>;
+export type ClaudeAccountSourceSession = Readonly<{ sessionId: string; hostGeneration: string; incarnation: string; host: string; workspace: string }>;
 export type ClaudeAccountEnvironmentBinding = Readonly<{ claudeConfigDir: string | null; effectiveHome: string; commandContext: string }>;
 export type ClaudeAccountBindingRefusal =
   | "unbound-evidence" | "invalid-evidence" | "invalid-session-binding" | "invalid-environment-binding"
@@ -518,9 +518,9 @@ const hasExactKeys = (rec: Readonly<Record<string, unknown>>, keys: readonly str
   Object.keys(rec).length === keys.length && keys.every((k) => Object.hasOwn(rec, k));
 function parseSourceSession(value: unknown): ClaudeAccountSourceSession | null {
   const rec = asRecord(value);
-  if (!rec || !hasExactKeys(rec, ["sessionId", "host", "workspace"])) return null;
-  if (!isExactStr(rec.sessionId) || !isExactStr(rec.host) || !isExactStr(rec.workspace)) return null;
-  return { sessionId: rec.sessionId, host: rec.host, workspace: rec.workspace };
+  if (!rec || !hasExactKeys(rec, ["sessionId", "hostGeneration", "incarnation", "host", "workspace"])) return null;
+  if (!isExactStr(rec.sessionId) || !isExactStr(rec.hostGeneration) || !isExactStr(rec.incarnation) || !isExactStr(rec.host) || !isExactStr(rec.workspace)) return null;
+  return { sessionId: rec.sessionId, hostGeneration: rec.hostGeneration, incarnation: rec.incarnation, host: rec.host, workspace: rec.workspace };
 }
 function parseEnvironmentBinding(value: unknown): ClaudeAccountEnvironmentBinding | null {
   const rec = asRecord(value);
@@ -532,6 +532,12 @@ function parseBoundIdentity(value: unknown): ClaudeAccountIdentity | null {
   const rec = asRecord(value);
   if (!rec || !hasExactKeys(rec, ["email", "organizationId"]) || !isExactStr(rec.email) || rec.email !== rec.email.toLowerCase() || !EMAIL_RE.test(rec.email) || !isExactStr(rec.organizationId)) return null;
   return { email: rec.email, organizationId: rec.organizationId };
+}
+function parseBoundAuthStatus(value: unknown): ClaudeAuthStatusParse | null {
+  const rec = asRecord(value);
+  if (!rec || !hasExactKeys(rec, ["ok", "loggedIn", "identity"]) || rec.ok !== true || rec.loggedIn !== true) return null;
+  const identity = parseBoundIdentity(rec.identity);
+  return identity ? { ok: true, loggedIn: true, identity } : null;
 }
 function parseObservationPayload(raw: Readonly<Record<string, unknown>>): ObservationPayload | null {
   if (typeof raw.contextKey !== "string" || typeof raw.switched !== "boolean") return null;
@@ -551,7 +557,7 @@ export function claudeAccountEnvironmentKey(environment: ClaudeAccountEnvironmen
 /** SHA-256 digest binding a Lot 3 observation to its source session and fork environment. */
 export function computeClaudeAccountBindingDigest(input: ObservationPayload & Readonly<{ session: ClaudeAccountSourceSession; environment: ClaudeAccountEnvironmentBinding }>): string {
   return createHash("sha256").update(JSON.stringify([
-    "h2a.claude-account-binding.v1", input.session.sessionId, input.session.host, input.session.workspace,
+    "h2a.claude-account-binding.v1", input.session.sessionId, input.session.hostGeneration, input.session.incarnation, input.session.host, input.session.workspace,
     input.environment.claudeConfigDir, input.environment.effectiveHome, input.environment.commandContext,
     input.contextKey, input.generation, input.outcome, input.switched,
     input.identity.email, input.identity.organizationId, input.previousIdentity?.email ?? null, input.previousIdentity?.organizationId ?? null,
@@ -573,40 +579,33 @@ export function bindClaudeAccountObservation(params: Readonly<{
   freezePolicyValue(evidence);
   return { ok: true, evidence };
 }
-/** Observe `claude auth status` in `environment` via Lot 3's tracker and bind the result. */
+/** Observe `claude auth status` in `environment` via an environment-scoped runner and bind the result. */
 export function observeBoundClaudeAccount(params: Readonly<{
-  tracker: ClaudeAccountGenerationTracker; session: ClaudeAccountSourceSession; environment: ClaudeAccountEnvironmentBinding; statusOrRunner: ClaudeAuthStatusParse | ClaudeAuthStatusRunner;
+  tracker: ClaudeAccountGenerationTracker; session: ClaudeAccountSourceSession; environment: ClaudeAccountEnvironmentBinding; runner: ClaudeAuthStatusRunner;
 }>): ClaudeBoundAccountBindResult {
   const session = parseSourceSession(params?.session);
   if (!session) return { ok: false, reason: "invalid-session-binding" };
   const environment = parseEnvironmentBinding(params?.environment);
   if (!environment) return { ok: false, reason: "invalid-environment-binding" };
+  if (typeof params?.runner !== "function") return { ok: false, reason: "unbound-evidence" };
   const contextKey = claudeAccountEnvironmentKey(environment)!;
-  let status: ClaudeAuthStatusParse;
-  if (typeof params.statusOrRunner === "function") {
-    const envArg = { ...environment };
-    freezePolicyValue(envArg);
-    let raw: ClaudeAuthStatusRunnerResult;
-    try { raw = params.statusOrRunner(envArg); } catch { return { ok: false, reason: "unverified-identity" }; }
-    if (typeof raw === "string") status = parseClaudeAuthStatus(raw);
-    else {
-      const rec = asRecord(raw);
-      if (rec && "stdout" in rec) {
-        if (typeof rec.stdout !== "string") return { ok: false, reason: "unverified-identity" };
-        if (rec.environment !== undefined) {
-          const actualEnv = parseEnvironmentBinding(rec.environment);
-          if (!actualEnv) return { ok: false, reason: "invalid-environment-binding" };
-          if (claudeAccountEnvironmentKey(actualEnv) !== contextKey) return { ok: false, reason: "environment-mismatch" };
-        }
-        status = parseClaudeAuthStatus(rec.stdout);
-      } else if (rec && typeof rec.ok === "boolean") status = raw as ClaudeAuthStatusParse;
-      else return { ok: false, reason: "unverified-identity" };
-    }
-  } else {
-    const rec = asRecord(params?.statusOrRunner);
-    if (!rec || typeof rec.ok !== "boolean") return { ok: false, reason: "unverified-identity" };
-    status = params.statusOrRunner;
+  let raw: ClaudeAuthStatusRunnerResult;
+  try { raw = params.runner(Object.freeze({ ...environment })); } catch { return { ok: false, reason: "unverified-identity" }; }
+  let status: ClaudeAuthStatusParse | null;
+  if (typeof raw === "string") status = parseBoundAuthStatus(parseClaudeAuthStatus(raw));
+  else {
+    const rec = asRecord(raw);
+    if (rec && Object.hasOwn(rec, "stdout")) {
+      if (!Object.keys(rec).every((k) => k === "stdout" || k === "environment") || typeof rec.stdout !== "string") return { ok: false, reason: "unverified-identity" };
+      if (Object.hasOwn(rec, "environment")) {
+        const actualEnv = parseEnvironmentBinding(rec.environment);
+        if (!actualEnv) return { ok: false, reason: "invalid-environment-binding" };
+        if (claudeAccountEnvironmentKey(actualEnv) !== contextKey) return { ok: false, reason: "environment-mismatch" };
+      }
+      status = parseBoundAuthStatus(parseClaudeAuthStatus(rec.stdout));
+    } else status = parseBoundAuthStatus(raw);
   }
+  if (!status) return { ok: false, reason: "unverified-identity" };
   return bindClaudeAccountObservation({ session, environment, observation: params.tracker.observe(contextKey, status) });
 }
 /** Verify bound evidence against the target source session and fork environment. Fails closed. */
@@ -629,7 +628,7 @@ export function verifyBoundClaudeAccountEvidence(
   const expectedKey = claudeAccountEnvironmentKey(boundEnv);
   const expectedDigest = expectedKey ? computeClaudeAccountBindingDigest({ session: boundSession, environment: boundEnv, ...obs }) : null;
   if (!expectedKey || obs.contextKey !== expectedKey || rec.bindingDigest !== expectedDigest) return { ok: false, reason: "digest-mismatch" };
-  if (boundSession.sessionId !== wantSession.sessionId || boundSession.host !== wantSession.host || boundSession.workspace !== wantSession.workspace) return { ok: false, reason: "session-mismatch" };
+  if (boundSession.sessionId !== wantSession.sessionId || boundSession.hostGeneration !== wantSession.hostGeneration || boundSession.incarnation !== wantSession.incarnation || boundSession.host !== wantSession.host || boundSession.workspace !== wantSession.workspace) return { ok: false, reason: "session-mismatch" };
   if (boundEnv.claudeConfigDir !== wantEnv.claudeConfigDir || boundEnv.effectiveHome !== wantEnv.effectiveHome || boundEnv.commandContext !== wantEnv.commandContext) return { ok: false, reason: "environment-mismatch" };
   const verified: ClaudeBoundAccountVerification = {
     ok: true, identity: obs.identity, generation: obs.generation, previousIdentity: obs.previousIdentity,
