@@ -60,12 +60,32 @@ export declare class DecisionDossierValidationError extends Error {
     readonly issues: readonly ValidationIssue[];
     constructor(issues: readonly ValidationIssue[]);
 }
-export declare const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512;
+export declare const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512, COMPONENT_BUDGETS: {
+    readonly maxDepth: 8;
+    readonly maxNodes: 512;
+    readonly maxJsonNodes: 1000000;
+    readonly maxPropsDepth: 8;
+    readonly maxPropsBytes: 262144;
+    readonly maxDataItems: 1000;
+    readonly maxSlotChildren: 64;
+    readonly maxSlotText: 4096;
+    readonly maxInstantiatedChecks: 65536;
+};
 export type AssetInventory = Readonly<Record<string, string | {
     readonly mediaType: string;
+    readonly digest?: string;
 }>> | ReadonlyMap<string, string | {
     readonly mediaType: string;
-}>;
+    readonly digest?: string;
+}> | {
+    readonly format: 'focus-asset-inventory/v1';
+    readonly assets: readonly {
+        readonly id: string;
+        readonly mediaType: string;
+        readonly file?: string;
+        readonly digest?: string;
+    }[];
+};
 export interface ApprovedContract {
     readonly id: string;
     readonly contractDigest: string;

@@ -47,6 +47,8 @@ export function verifyContractSnapshot(snapshotBytes, documentBytes, manifestByt
     const embedded = ['contract', 'contracts', 'approvedSnapshots', 'policy', 'runtimeDigest', 'adapterDigest'];
     if (embedded.some(key => Object.hasOwn(document, key) || Object.hasOwn(manifest, key)))
         refuse('EMBEDDED_CONTRACTS');
+    if (Object.keys(manifest).length !== 2 || !Array.isArray(manifest.components))
+        refuse('MANIFEST_RECORD_INVALID');
     const { id, version, contracts, runtimeDigest, format } = snapshot;
     if (Object.keys(snapshot).length !== 5 || format !== 'ds-contract-snapshot/v1' ||
         !matches(snapshotId, id) || id.length > 128 || !matches(versionPattern, version) ||
@@ -55,12 +57,14 @@ export function verifyContractSnapshot(snapshotBytes, documentBytes, manifestByt
         return refuse('INVALID_SNAPSHOT');
     if (contracts.length > 1024)
         refuse('CONTRACT_LIMIT');
+    const nameRe = /^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/u, contractDigests = new Map();
     for (const item of contracts) {
-        const { id, contractDigest, adapterDigest } = record(item);
-        if (!matches(/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/u, id) ||
-            ![contractDigest, adapterDigest].every(digest => matches(digestPattern, digest)))
+        const { id: cid, contractDigest, adapterDigest } = record(item);
+        if (!matches(nameRe, cid) || ![contractDigest, adapterDigest].every(d => matches(digestPattern, d)))
             refuse('INVALID_CONTRACT');
+        contractDigests.set(cid, contractDigest);
     }
+    const mComps = manifest.components.map(i => ((r) => Object.keys(r).length === 2 && matches(nameRe, r.id) && matches(digestPattern, r.contractDigest) ? { id: r.id, contractDigest: r.contractDigest } : refuse('MANIFEST_RECORD_INVALID'))(record(i)));
     checkOrder({ contracts, components: manifest.components });
     const digest = baseDigest(snapshot);
     if (digest !== snapshotDigest)
@@ -78,5 +82,20 @@ export function verifyContractSnapshot(snapshotBytes, documentBytes, manifestByt
         refuse('SNAPSHOT_REF_MISMATCH');
     if (!policy.approvedSnapshots.some(exactRef))
         refuse('SNAPSHOT_NOT_APPROVED');
+    const expected = new Map(), stack = Array.isArray(document.sections) ? [...document.sections] : [], rId = (v) => typeof v === 'string' ? (nameRe.test(v) ? v : v.startsWith('ui://sentropic/components/') && nameRe.test(v.slice(26)) ? v.slice(26) : undefined) : undefined;
+    for (let cur = stack.pop(); cur !== undefined; cur = stack.pop())
+        if (cur && typeof cur === 'object' && !Array.isArray(cur) && cur.kind === 'component') {
+            const n = cur, cid = rId(n.component), cd = cid ? contractDigests.get(cid) : undefined;
+            if (!cd)
+                refuse('COMPONENT_UNKNOWN');
+            if (n.contractDigest !== cd)
+                refuse('COMPONENT_CONTRACT_MISMATCH');
+            expected.set(cid, cd);
+            if (n.slots && typeof n.slots === 'object' && !Array.isArray(n.slots))
+                Object.values(n.slots).forEach(xs => Array.isArray(xs) && stack.push(...xs));
+        }
+    mComps.forEach(({ id: cid, contractDigest }) => expected.get(cid) === undefined ? refuse('MANIFEST_COMPONENT_EXTRA') : expected.get(cid) !== contractDigest && refuse('MANIFEST_DIGEST_MISMATCH'));
+    if (mComps.length !== expected.size)
+        refuse('MANIFEST_COMPONENT_MISSING');
     return { id, version, digest };
 }
