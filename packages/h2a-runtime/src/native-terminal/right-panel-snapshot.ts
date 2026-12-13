@@ -2033,7 +2033,8 @@ export function resolveLocalSnapshotPartition(args: {
 }
 
 export const SNAPSHOT_CACHE_TTL_MS = 60_000;
-const SNAPSHOT_CACHE_WRITE_INTERVAL_MS = 3_000;
+const SNAPSHOT_CACHE_WRITE_INTERVAL_MS = 15_000;
+const SNAPSHOT_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 
 type ScanCacheSlot = {
   completedAtMs: number;
@@ -2273,9 +2274,60 @@ type PersistedPartitionEntry = {
   snapshot: RightPanelSnapshot;
 };
 
+/** Persist the portfolio and its visible lanes and pins for the first paint. */
+function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
+  return {
+    cached: true,
+    partition: snapshot.partition,
+    workspaces: snapshot.workspaces.map((workspace) => {
+      const {
+        restorable: _restorable,
+        restorableHeader: _restorableHeader,
+        sessionCount: _sessionCount,
+        unavailableReason: _unavailableReason,
+        sessions,
+        pinned,
+        ...portfolio
+      } = workspace;
+      return {
+        ...portfolio,
+        sessions: sessions.map((session) => {
+          const {
+            mtimeMs: _mtimeMs,
+            identityDetails: _identityDetails,
+            delegatedChildren: _delegatedChildren,
+            delegatedNames: _delegatedNames,
+            delegatedDegraded: _delegatedDegraded,
+            delegatedDegradedReason: _delegatedDegradedReason,
+            unmanagedProcess: _unmanagedProcess,
+            ...lane
+          } = session;
+          return lane;
+        }),
+        ...(pinned === undefined ? {} : {
+          pinned: pinned.map((pin) => {
+            const {
+              delegatedChildren: _delegatedChildren,
+              delegatedDegraded: _delegatedDegraded,
+              delegatedDegradedReason: _delegatedDegradedReason,
+              ...row
+            } = pin;
+            return row;
+          }),
+        }),
+      };
+    }),
+    // Track outputs and attention indicators are rebuilt by the live refresh.
+    decisions: [],
+    attentionCount: 0,
+    collapsedLit: false,
+    degraded: false,
+  };
+}
+
 function snapshotCacheDigest(entry: PersistedPartitionEntry): string {
-  // Refreshing the in-memory TTL alone is not a content change.
-  const { savedAtMs: _savedAtMs, ...content } = entry;
+  const { savedAtMs: _savedAtMs, snapshot, ...partition } = entry;
+  const content = { ...partition, snapshot: diskSnapshot(snapshot) };
   return createHash("sha256").update(JSON.stringify(content)).digest("hex");
 }
 
@@ -2359,7 +2411,7 @@ export class PartitionedSnapshotCache {
   #loadFromDisk(filePath: string): void {
     try {
       const st = lstatSync(filePath);
-      if (!st.isFile() || st.isSymbolicLink() || st.size > 4 * 1024 * 1024) return;
+      if (!st.isFile() || st.isSymbolicLink() || st.size > SNAPSHOT_CACHE_MAX_BYTES) return;
       const parsed = JSON.parse(readFileSync(filePath, "utf8")) as {
         version?: unknown;
         partitions?: Record<string, PersistedPartitionEntry>;
@@ -2376,7 +2428,8 @@ export class PartitionedSnapshotCache {
           entry.snapshot &&
           Array.isArray(entry.snapshot.workspaces)
         ) {
-          this.#entries.set(k, { entry, digest: snapshotCacheDigest(entry) });
+          const sanitized = { ...entry, snapshot: sanitizeCachedSnapshot(entry.snapshot) };
+          this.#entries.set(k, { entry: sanitized, digest: snapshotCacheDigest(sanitized) });
         }
       }
     } catch {
@@ -2409,11 +2462,14 @@ export class PartitionedSnapshotCache {
     const dir = dirname(this.#filePath);
     const tmp = `${this.#filePath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
     try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
       const payload = JSON.stringify({
         version: 1,
-        partitions: Object.fromEntries([...this.#entries].map(([key, { entry }]) => [key, entry])),
+        partitions: Object.fromEntries([...this.#entries].map(([key, { entry }]) => [
+          key, { ...entry, snapshot: diskSnapshot(entry.snapshot) },
+        ])),
       });
+      if (Buffer.byteLength(payload) > SNAPSHOT_CACHE_MAX_BYTES) return;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeFileSync(tmp, payload, { flag: "wx", mode: 0o600, flush: false });
       renameSync(tmp, this.#filePath);
       this.#persistedRevision = revision;
