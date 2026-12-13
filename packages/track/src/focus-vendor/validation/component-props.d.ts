@@ -1,8 +1,13 @@
 import type { ApprovedContract, AssetInventory, ValidationIssue } from './index.js';
 type Rec = Record<string, unknown>;
+export interface ComponentValidationCtx {
+    readonly assets: ReadonlyMap<string, string>;
+    readonly anchors: ReadonlySet<string>;
+}
 export declare const admitApprovedSnapshot: (contracts: readonly ApprovedContract[], out: ValidationIssue[], b?: {
     n: number;
+    ck: number;
 }) => void;
-export declare const validateComponentProps: (node: Rec, path: string, contract: ApprovedContract, assets: ReadonlyMap<string, string>, out: ValidationIssue[]) => void;
-export declare const buildAssetMap: (inv: AssetInventory | undefined, sources: unknown) => ReadonlyMap<string, string>;
+export declare const validateComponentProps: (node: Rec, path: string, contract: ApprovedContract, ctx: ComponentValidationCtx, out: ValidationIssue[]) => void;
+export declare const buildValidationCtx: (inv: AssetInventory | undefined, doc: Rec) => ComponentValidationCtx;
 export {};

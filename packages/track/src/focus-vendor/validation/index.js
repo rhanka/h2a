@@ -19,7 +19,7 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-import { admitApprovedSnapshot, buildAssetMap, validateComponentProps } from './component-props.js';
+import { admitApprovedSnapshot, buildValidationCtx, validateComponentProps } from './component-props.js';
 import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
@@ -547,7 +547,7 @@ const validateLegacyStructure = (value, onComponent) => {
 export const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512;
 const COMP_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/, SNAP_ID = /^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/, resolveComponentId = (ref) => COMP_NAME.test(ref) ? ref : ref.startsWith('ui://sentropic/components/') && COMP_NAME.test(ref.slice(26)) ? ref.slice(26) : undefined;
 export const collectComponentAnchors = (section, path, out = []) => (out.push({ id: section.id, family: 'section', kind: `component:${resolveComponentId(section.component) ?? section.component}`, path: `${path}.id` }), section.slots && Object.entries(section.slots).forEach(([slot, items]) => items.forEach((c, i) => typeof c !== 'string' && c.kind === 'component' && collectComponentAnchors(c, `${path}.slots.${slot}[${i}]`, out))), out);
-const checkComponentSection = (value, path, contracts, assets, out) => {
+const checkComponentSection = (value, path, contracts, ctx, out) => {
     const n = out.length, node = checkClosedObject(value, path, ['kind', 'id', 'component', 'contractDigest', 'props', 'slots', 'caption', 'alt', 'accessibleName'], ['kind', 'id', 'component', 'contractDigest', 'props'], ['id', 'component', 'contractDigest', 'caption', 'alt', 'accessibleName'], out);
     if (!node)
         return undefined;
@@ -561,7 +561,7 @@ const checkComponentSection = (value, path, contracts, assets, out) => {
     const props = checkClosedObject(node.props, `${path}.props`, ['values', 'state', 'on'], ['values'], [], out);
     props && ['values', 'state', 'on'].forEach(k => props[k] !== undefined && !isRecord(props[k]) && out.push(issue(`${path}.props.${k}`, 'invalid_type', 'expected an object')));
     if (contract && contract.status !== 'needs-work' && node.contractDigest === contract.contractDigest && props)
-        validateComponentProps(node, path, contract, assets, out);
+        validateComponentProps(node, path, contract, ctx, out);
     node.slots !== undefined && !isRecord(node.slots) ? out.push(issue(`${path}.slots`, 'invalid_type', 'expected an object'))
         : isRecord(node.slots) && Object.keys(node.slots).sort().forEach((name) => {
             const list = node.slots[name], sp = `${path}.slots.${name}`, decl = contract?.slots?.find(s => s.name === name);
@@ -569,7 +569,7 @@ const checkComponentSection = (value, path, contracts, assets, out) => {
                 out.push(issue(sp, 'COMPONENT_SLOT_UNKNOWN', `undeclared slot "${name}"`));
             Array.isArray(list) ? list.forEach((c, i) => typeof c === 'string' ? ([...c].length > 16384 && out.push(issue(`${sp}[${i}]`, 'LIMIT_STRING_LENGTH', 'slot text exceeds 16384 characters')), decl && !decl.text && out.push(issue(`${sp}[${i}]`, 'COMPONENT_SLOT_TEXT_FORBIDDEN', `slot "${name}" forbids text`)))
                 : !isRecord(c) ? out.push(issue(`${sp}[${i}]`, 'invalid_type', 'expected component object or string'))
-                    : c.kind === 'component' ? (checkComponentSection(c, `${sp}[${i}]`, contracts, assets, out), decl?.children && typeof c.component === 'string' && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)) && !decl.children.includes(resolveComponentId(c.component)) && out.push(issue(`${sp}[${i}].component`, 'COMPONENT_SLOT_CHILD_UNKNOWN', `slot "${name}" forbids child`)))
+                    : c.kind === 'component' ? (checkComponentSection(c, `${sp}[${i}]`, contracts, ctx, out), decl?.children && typeof c.component === 'string' && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)) && !decl.children.includes(resolveComponentId(c.component)) && out.push(issue(`${sp}[${i}].component`, 'COMPONENT_SLOT_CHILD_UNKNOWN', `slot "${name}" forbids child`)))
                         : out.push(issue(`${sp}[${i}].kind`, 'SECTION_KIND_INVALID', 'expected "component" or plain string'))) : out.push(issue(sp, 'invalid_type', 'expected an array'));
         });
     contract?.slots && (node.slots === undefined || isRecord(node.slots)) && contract.slots.forEach(d => ((raw) => (raw === undefined || Array.isArray(raw)) && ((cnt) => ((d.min !== undefined && cnt < d.min) || (d.max !== undefined && cnt > d.max)) && out.push(issue(`${path}.slots.${d.name}`, 'COMPONENT_SLOT_CARDINALITY', `slot "${d.name}" cardinality ${cnt} outside [${d.min ?? 0},${d.max ?? 'inf'}]`)))(raw ? raw.length : 0))(isRecord(node.slots) && Object.hasOwn(node.slots, d.name) ? node.slots[d.name] : undefined));
@@ -595,8 +595,8 @@ const validateV21Structure = (value, options) => {
     }
     if (issues.length)
         return { ok: false, issues };
-    const assets = buildAssetMap(options?.assetInventory, rest.sources);
-    const result = checkEvidence(rest, (base) => validateLegacyStructure(base, (v, p, out) => checkComponentSection(v, p, contracts, assets, out)));
+    const ctx = buildValidationCtx(options?.assetInventory, rest);
+    const result = checkEvidence(rest, (base) => validateLegacyStructure(base, (v, p, out) => checkComponentSection(v, p, contracts, ctx, out)));
     return result.ok ? { ok: true, value: { ...result.value, schemaVersion: 2.1, ...(snap ? { contractSnapshot: snap } : {}) } } : result;
 };
 /** Absence means historical v1; unknown explicit versions always refuse. */
