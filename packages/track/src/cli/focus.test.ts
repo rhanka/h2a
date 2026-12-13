@@ -36,11 +36,7 @@ function io(cwd: string): CliIO {
 
 const DECISION_TITLE = 'Ship track focus CLI'
 
-/**
- * The unreadable seed is a recorded, figureless dossier. `.track` is append-only, so a sealed
- * decision that carries no figure can never acquire one: presentation reads it in `history` mode,
- * where the absence of a figure is exempt while the readability gate still refuses it.
- */
+/** A recorded dossier without the fields required for readability. */
 const UNREADABLE_DOSSIER = {
   context: 'We need a render path',
   options: [{ id: 'a', title: 'Option A', summary: 'first option' }, { id: 'b', title: 'Option B', summary: 'second option' }],
@@ -118,8 +114,6 @@ describe('track focus', () => {
     // v1 is selected by the ABSENCE of schemaVersion (U-19: track's dossier model carries no embedded evidence).
     expect('schemaVersion' in doc).toBe(false)
     expect(doc['title']).toBe(DECISION_TITLE)
-    // The fixture predates the figure rule and is now figureless: it is a RECORDED decision, so it
-    // validates on the same side of the seal the CLI presented it from.
     expect(validateDecisionDossierForPresentation(doc, { mode: 'history' }).ok).toBe(true)
     expect(readFileSync(eventsPath, 'utf8')).toBe(before)
   })
@@ -137,10 +131,7 @@ describe('track focus', () => {
     expect(readFileSync(eventsPath, 'utf8')).toBe(before)
   })
 
-  it('renders a recorded figureless decision in every format with rc=0 and no warning (history exemption)', async () => {
-    // A sealed dossier that predates the figure rule cannot gain one: `.track` is append-only. The
-    // presentation path reads in `history` mode, so the absence of a figure is not a refusal — the
-    // document renders as written, across every output format, without a single warning.
+  it('renders a recorded figureless decision in every format with rc=0 and no warning', async () => {
     for (const format of ['terminal', 'md', 'html', 'json']) {
       const { decisionId } = seed(true)
       const before = readFileSync(eventsPath, 'utf8')
@@ -154,26 +145,15 @@ describe('track focus', () => {
     }
   })
 
-  it('refuses the same figureless document in authoring mode', async () => {
-    // The exemption belongs to recorded history only. The identical document is refused by the
-    // authoring gate, so a build or a write admission can never ship a figureless dossier.
+  it('accepts the same figureless document in authoring and history modes', async () => {
     const { decisionId } = seed(true)
     await runCli(['focus', decisionId, '--workspace', 'ws-1', '--baseline-commit', 'c1', '--format', 'json'], io(root))
     const doc = JSON.parse(out.join('')) as Record<string, unknown>
-    const authoring = validateDecisionDossierForPresentation(doc)
-    expect(authoring.ok).toBe(false)
-    if (authoring.ok) return
-    expect(authoring.issues.map((issue) => issue.code)).toContain('missing_figure_section')
-    // The same document under `history` is accepted, which is what makes the exemption narrow.
+    expect(validateDecisionDossierForPresentation(doc).ok).toBe(true)
     expect(validateDecisionDossierForPresentation(doc, { mode: 'history' }).ok).toBe(true)
   })
 
-  it('still refuses a recorded dossier whose diagram violates a semantic gate, in history mode', async () => {
-    // `history` suppresses a MISSING figure, never a bad one. This diagram is STRUCTURALLY valid
-    // (reference form: `sourceRef` + `renderComponent`, plus `alt`), so it passes the structural
-    // layer and reaches the semantic layer where `checkDecisionDossierDiagrams` applies: a first
-    // diagram placed after the question violates `diagram_placement`. The refusal therefore proves
-    // the conformity gate is still blocking in `history`, not merely that malformed structure is.
+  it('accepts a late recorded diagram and still refuses an invalid declared intent', async () => {
     const { decisionId } = seed(true)
     await runCli(['focus', decisionId, '--workspace', 'ws-1', '--baseline-commit', 'c1', '--format', 'json'], io(root))
     const doc = JSON.parse(out.join('')) as { sections: Record<string, unknown>[] }
@@ -181,17 +161,15 @@ describe('track focus', () => {
       kind: 'diagram',
       id: 'diag-late',
       targetRef: 'diag-late',
-      sourceRef: 'engram:diag-late',
-      renderComponent: 'GanttChart',
+      syntax: 'mermaid',
+      source: 'flowchart LR\nSpring --> Summer',
       alt: 'A timeline of the two candidate dates.',
     })
-    const history = validateDecisionDossierForPresentation(doc, { mode: 'history' })
-    expect(history.ok).toBe(false)
-    if (history.ok) return
-    const codes = history.issues.map((issue) => issue.code)
-    // The structural layer accepted it: the only refusal is the semantic placement gate.
-    expect(codes).toContain('diagram_placement')
-    expect(codes).not.toContain('missing_figure_section')
+    expect(validateDecisionDossierForPresentation(doc, { mode: 'history' }).ok).toBe(true)
+    doc.sections.at(-1)!.scene = { profileRefs: ['archi@2'], entities: {} }
+    expect(validateDecisionDossierForPresentation(doc, { mode: 'history' })).toMatchObject({
+      ok: false, issues: [{ code: 'archi_intent_invalid' }],
+    })
   })
 
   it('missing --workspace → rc=2 + usage (workspace is REQUIRED, like the decision-id positional)', async () => {

@@ -25,7 +25,7 @@ function dossier() {
   const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
   const fold = JSON.parse(readFileSync(new URL('./fixtures/fold-diagram.section.json', import.meta.url), 'utf8'));
   fold.citationRefs = ['pic'];
-  doc.sections = doc.sections.map(s => (s.kind === 'diagram' ? fold : s));
+  doc.sections.splice(1, 0, fold);
   doc.schemaVersion = 2;
   doc.sources = [{ ...source('shot', png(800, 600), 'image/png'), width: 800, height: 600, alt: 'Capture du diagramme' }];
   doc.citations = [{ id: 'pic', sourceId: 'shot', label: 'Capture', locator: { kind: 'image', caption: 'État observé' } }];

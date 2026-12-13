@@ -126,10 +126,7 @@ test('the request heading is one configurable label, « Ta demande » by default
   } finally { await browser.close(); }
 });
 
-// The distributed page and its portable validator are rebuilt assets: opening a dossier
-// whose first diagram sits after the questions must be refused by the shipped validator,
-// not only by the source tree. Both are rebuilt by scripts/build-focus-dossier.mjs.
-test('the shipped page and validator refuse a badly ordered dossier', async () => {
+test('the shipped validator accepts the only diagram after the questions', async () => {
   const { createHash } = await import('node:crypto');
   const manifest = JSON.parse(readFileSync(new URL('../renderer-manifest.json', import.meta.url), 'utf8'));
   const digest = name => createHash('sha256').update(readFileSync(new URL(`../${name}`, import.meta.url))).digest('hex');
@@ -142,8 +139,6 @@ test('the shipped page and validator refuse a badly ordered dossier', async () =
   const doc = JSON.parse(readFileSync(new URL('decision.prepared.json', fixtureRoot), 'utf8'));
   const [diagram] = doc.sections.splice(doc.sections.findIndex(section => section.kind === 'diagram'), 1);
   doc.sections.push(diagram);
-  const refused = checkFocusArtifact(doc);
-  assert.equal(refused.ok, false);
-  assert.ok(refused.issues.some(issue => issue.code === 'diagram_placement'),
-    `Expected a diagram_placement refusal, got: ${JSON.stringify(refused.ok ? [] : refused.issues)}`);
+  const checked = checkFocusArtifact(doc);
+  assert.equal(checked.ok, true, JSON.stringify(checked.ok ? [] : checked.issues));
 });

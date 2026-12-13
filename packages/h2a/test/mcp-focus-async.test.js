@@ -162,7 +162,7 @@ function buildHeavyDossier({ sceneCount = 3, nodesPerScene = 30, edgesPerScene =
     ref,
     title: "Asynchronous Off-Loop Dossier Generation",
     subject: "Render dense architecture diagrams cleanly in dedicated worker processes.",
-    sections: base.sections.flatMap((section) => (section.kind === "diagram" ? diagramSections : [section]))
+    sections: [base.sections[0], ...diagramSections, ...base.sections.slice(1)]
   };
 }
 
@@ -207,7 +207,7 @@ function buildTwoLevelDossier(linkCount, ref = `dec-two-level-${linkCount}`) {
     ref,
     title: "Two-Level Synthetic Architecture Curve",
     subject: "Verify bounded routing across 0/6/12/20/45 links on 2-level nested containers.",
-    sections: base.sections.map((section) => (section.kind === "diagram" ? diagramSection : section))
+    sections: [base.sections[0], diagramSection, ...base.sections.slice(1)]
   };
 }
 

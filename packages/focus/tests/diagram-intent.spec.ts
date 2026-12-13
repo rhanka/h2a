@@ -80,7 +80,7 @@ describe("R6 diagram-intent router and JCS/fnv1a64 verification", () => {
       expect(checkFocusArtifact({ ...accessibleDossierFixture, sections: [bad, ...accessibleDossierFixture.sections] })).toMatchObject({ ok: false, issues: [{ code: "archi_intent_invalid" }] });
     }
   });
-  it("enforces validateDiagramIntent on ReportDocument while keeping diagram_placement decision-only", () => {
+  it("enforces diagram intent on late diagrams in a report", () => {
     const baseReport = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8"));
     const p = { contract: "engram-diagram-intents-1", purpose: "process-flow", justification: "Flux autonome vérifié dans un rapport." };
     const nonJcs = `{ "purpose": "process-flow", "contract": "engram-diagram-intents-1", "justification": "Flux autonome vérifié dans un rapport." }`;
