@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -9,6 +9,7 @@ import { createLocalStore, runCli } from '../dist/index.js';
 import { identityKeyPaths } from '../dist/runtime/identity/live.js';
 import { ensureDurableDirectory } from '../dist/runtime/identity/durable.js';
 import { readOperatorJournal } from '../dist/runtime/identity/operator-grant.js';
+import { durableWorkspaceId, resolveLocalWorkspace } from '../dist/runtime/identity/workspace-id.js';
 import { createMcpServer } from '../dist/runtime/mcp/server.js';
 import { deriveTrustWorkspaceId } from '../dist/runtime/onboarding-core.js';
 import { resolveConductorTrustContextSync } from '@sentropic/h2a-runtime/conductor-trust';
@@ -353,4 +354,130 @@ test('the CLI and MCP share the evaluator with a fictitious machine identity', a
   const audit = await server.callTool('h2a_subcontractor_audit', { reason: REASON });
   assert.ok(audit.events.some(event => event.channel === 'cli' && event.phase === 'applied'));
   assert.ok(audit.events.some(event => event.channel === 'mcp' && event.phase === 'denied'));
+});
+
+test('issue #911: conductor presence using presence-form workspace id is verified, keeps grant scope, and enforces worktree scope', async t => {
+  const stage = process.env.H2A_TEST_STATE_ROOT ?? resolve(import.meta.dirname, '../../../.tmp/subcontractor-tests');
+  mkdirSync(stage, { recursive: true });
+  const dir = mkdtempSync(join(stage, 'subcontractor-911-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'store');
+  const home = join(dir, 'home');
+  const workspace = join(dir, 'repo-w');
+  const otherRepo = join(dir, 'repo-other');
+  const wtInternal = join(workspace, 'tmp', 'wt-internal');
+  const wtExternal = join(dir, 'wt-external');
+  const rogueNested = join(workspace, 'rogue-nested');
+  for (const repo of [workspace, otherRepo, rogueNested]) {
+    mkdirSync(repo, { recursive: true });
+    assert.equal(spawnSync('git', ['init', '--quiet', repo], { encoding: 'utf8' }).status, 0);
+    assert.equal(
+      spawnSync('git', ['-C', repo, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
+        'commit', '--allow-empty', '-qm', `init-${repo}`], { encoding: 'utf8' }).status,
+      0,
+    );
+  }
+  assert.equal(spawnSync('git', ['-C', workspace, 'worktree', 'add', '--detach', wtInternal, 'HEAD'], { encoding: 'utf8' }).status, 0);
+  assert.equal(spawnSync('git', ['-C', workspace, 'worktree', 'add', '--detach', wtExternal, 'HEAD'], { encoding: 'utf8' }).status, 0);
+
+  mkdirSync(home, { recursive: true });
+  const env = { HOME: home, CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(dir, 'config'),
+    XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: join(dir, 'run'), H2A_ROOT: root, H2A_SESSION_CLASS: 'agent' };
+  mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+
+  const store = createLocalStore({ root });
+  const paths = subcontractorPaths(store);
+  ensureDurableDirectory(paths.dir);
+  const owner = privateKey();
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+  const expiresAt = new Date(now + 86400000).toISOString();
+  const wsReal = realpathSync(workspace);
+  const wtInternalReal = realpathSync(wtInternal);
+  const presenceIdW = resolveLocalWorkspace(workspace).id;
+  const presenceIdOther = resolveLocalWorkspace(otherRepo).id;
+  const presenceIdWt = resolveLocalWorkspace(wtInternal).id;
+  const trustScopeW = deriveTrustWorkspaceId(machine, wsReal);
+
+  assert.equal(presenceIdW, durableWorkspaceId(workspace));
+  assert.match(presenceIdW, /^ws:[0-9a-f]{64}$/);
+  assert.notEqual(presenceIdW, trustScopeW);
+  assert.notEqual(presenceIdW, presenceIdOther);
+  assert.notEqual(presenceIdW, presenceIdWt);
+
+  fixtureIdentity(root, HOLDER, 'uuid-911-conductor');
+  const signer = { instance: HOLDER, privateKeyPem: readFileSync(identityKeyPaths(root, HOLDER).privateKeyPath, 'utf8') };
+  const sessionId = 'session-911-conductor';
+  const sessionFile = join(root, 'presence', `${sessionId}.json`);
+  const writeConductorPresence = (wsId) => {
+    mkdirSync(join(root, 'presence'), { recursive: true });
+    writeFileSync(sessionFile, JSON.stringify({
+      instance: HOLDER, name: NAME, state: 'live', sessionId, heartbeatAt: at, startedAt: at,
+      interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+      workspace: { id: wsId, path: workspace, host: 'codex', label: NAME },
+    }), { mode: 0o600 });
+  };
+
+  // 1) Presence carrying presence-form id for W is ACCEPTED by id check; grant scope stays deriveTrustWorkspaceId.
+  writeConductorPresence(presenceIdW);
+  const ctx = resolveConductorTrustContextSync(env, HOLDER, now, root, machine, false);
+  assert.equal(ctx.instance, HOLDER);
+  assert.equal(ctx.workspaceReal, wsReal);
+  assert.equal(ctx.workspaceId, trustScopeW);
+  assert.equal(ctx.conductorName, NAME);
+  assert.equal(ctx.sessionId, sessionId);
+  // Existing trust-conductors grant rule still applies unchanged when requireTrustGrant=true.
+  assert.throws(
+    () => resolveConductorTrustContextSync(env, HOLDER, now, root, machine, true),
+    (err) => err?.code === 'trust-caller-not-conductor' && err.message === `instance ${HOLDER} holds no active CONDUCTOR grant for ${wsReal}`,
+  );
+
+  // Existing signed grant keyed on deriveTrustWorkspaceId works with the presence-form id.
+  writeHarnessGrant(store, paths, owner, at, { identity: ctx, capability: 'folder.trust', expiresAt });
+  const trustDeps = { env, machineId: machine, now: () => now, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') };
+  const callTrust = (target, profile = 'codex') =>
+    runSubcontractorOperation({ store, channel: 'mcp', trustDeps, caller: () => ({ signer, sessionId }) },
+      { action: 'trust', workspace: target, profile, reason: REASON });
+
+  assert.deepEqual(await callTrust(workspace, 'codex'), { profile: 'codex', trust: 'trusted' });
+  assert.deepEqual(await callTrust(workspace, 'agy'), { profile: 'agy', trust: 'trusted' });
+
+  // 2) Linked internal worktree target goes through the unchanged registered-worktree scope check.
+  assert.deepEqual(await callTrust(wtInternal, 'codex'), { profile: 'codex', trust: 'trusted' });
+  assert.deepEqual(await callTrust(wtInternal, 'agy'), { profile: 'agy', trust: 'trusted' });
+  assert.ok(readFileSync(join(env.CODEX_HOME, 'config.toml'), 'utf8').includes(`[projects."${wtInternalReal}"]`));
+  await assertDenied(callTrust(rogueNested, 'codex'), /neither .* nor a registered worktree/);
+  await assertDenied(callTrust(wtExternal, 'codex'), /outside/);
+
+  // 3) Presence whose id belongs to another workspace (or worktree or mismatched uuid) is REFUSED.
+  for (const wrongId of [presenceIdOther, presenceIdWt, trustScopeW]) {
+    writeConductorPresence(wrongId);
+    assert.throws(
+      () => resolveConductorTrustContextSync(env, HOLDER, now, root, machine, false),
+      (err) => err?.code === 'trust-caller-not-conductor' &&
+        err.message === `conductor workspace id mismatch for ${HOLDER} (presence ${wrongId} !== derived ${presenceIdW})`,
+    );
+    const denied = await callTrust(workspace, 'codex');
+    assert.equal(denied.error, `conductor workspace id mismatch for ${HOLDER} (presence ${wrongId} !== derived ${presenceIdW})`);
+  }
+
+  // 4) Fail closed if derivation fails (missing machine id, unresolvable workspace path, or durable id without git history).
+  writeConductorPresence(presenceIdW);
+  assert.throws(
+    () => resolveConductorTrustContextSync(env, HOLDER, now, root, null, false),
+    (err) => err?.code === 'trust-caller-not-conductor' && err.message.includes('machine identity is unavailable'),
+  );
+  const emptyRepo = join(dir, 'empty-repo');
+  assert.equal(spawnSync('git', ['init', '--quiet', emptyRepo], { encoding: 'utf8' }).status, 0);
+  const emptyRepoReal = realpathSync(emptyRepo);
+  writeFileSync(sessionFile, JSON.stringify({
+    instance: HOLDER, name: NAME, state: 'live', sessionId, heartbeatAt: at, startedAt: at,
+    interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+    workspace: { id: presenceIdW, path: emptyRepo, host: 'codex', label: NAME },
+  }), { mode: 0o600 });
+  assert.throws(
+    () => resolveConductorTrustContextSync(env, HOLDER, now, root, machine, false),
+    (err) => err?.code === 'trust-caller-not-conductor' &&
+      err.message === `conductor workspace id mismatch for ${HOLDER} (presence ${presenceIdW} !== derived ${deriveTrustWorkspaceId(machine, emptyRepoReal)})`,
+  );
 });

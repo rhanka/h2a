@@ -27,6 +27,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { durableWorkspaceId } from "@sentropic/track";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -41,6 +42,7 @@ import {
   trustConductorsPath,
 } from "./onboarding-core.js";
 import {
+  resolveConductorTrustContextSync,
   runTrustCodexCommand,
   runTrustGrantConductorCommand,
   runTrustMuseCommand,
@@ -165,7 +167,7 @@ function writePresence(
 ): void {
   const instance = input.instance ?? CONDUCTOR_INSTANCE;
   const workspaceReal = realpathSync(resolve(input.workspacePath));
-  const workspaceId = input.workspaceId ?? deriveTrustWorkspaceId(T0_MACHINE_ID, workspaceReal);
+  const workspaceId = input.workspaceId ?? durableWorkspaceId(workspaceReal) ?? deriveTrustWorkspaceId(T0_MACHINE_ID, workspaceReal);
   mkdirSync(join(box.store, "presence"), { recursive: true, mode: 0o700 });
   const record = {
     sessionId: `sess-t0-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
@@ -745,5 +747,81 @@ describe("lot T0 — délégation grant-conductor / revoke-conductor", () => {
       ),
     ).rejects.toMatchObject({ code: "trust-scope-foreign-repo" });
     expect(snapshotConfigs(box)).toEqual(before);
+  });
+});
+
+describe("issue #911 — presence workspace id derivation", () => {
+  it("accepts presence-form ws:<64-hex> id for W, keeps deriveTrustWorkspaceId for grants, and enforces grant rules", async () => {
+    const box = makeBox();
+    const ws = join(box.home, "ws-911");
+    gitInitRepo(ws);
+    const wsReal = realpathSync(ws);
+    const presenceId = durableWorkspaceId(wsReal);
+    expect(presenceId).toBeDefined();
+    expect(presenceId).toMatch(/^ws:[0-9a-f]{64}$/);
+    const trustScopeId = deriveTrustWorkspaceId(T0_MACHINE_ID, wsReal);
+    expect(presenceId).not.toBe(trustScopeId);
+
+    writePresence(box, { workspacePath: ws, workspaceId: presenceId });
+    // Id check accepts W, then existing grant check refuses when no CONDUCTOR grant exists.
+    expect(() =>
+      resolveConductorTrustContextSync(box.env, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, true),
+    ).toThrow(`instance ${CONDUCTOR_INSTANCE} holds no active CONDUCTOR grant for ${wsReal}`);
+
+    await grantConductor(box, CONDUCTOR_INSTANCE, ws);
+    const ctx = resolveConductorTrustContextSync(box.env, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, true);
+    expect(ctx.workspaceReal).toBe(wsReal);
+    expect(ctx.workspaceId).toBe(trustScopeId);
+
+    expect(await runTrustMuseCommand(ws, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box))).toBe(0);
+    expect(await runTrustCodexCommand(ws, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box))).toBe(0);
+  });
+
+  it("refuses presence carrying another workspace id or uuid form for a committed git repo", async () => {
+    const box = makeBox();
+    const wsA = join(box.home, "ws-911-a");
+    const wsB = join(box.home, "ws-911-b");
+    gitInitRepo(wsA);
+    gitInitRepo(wsB);
+    const wsAReal = realpathSync(wsA);
+    const idA = durableWorkspaceId(wsAReal)!;
+    const idB = durableWorkspaceId(realpathSync(wsB))!;
+    const trustScopeA = deriveTrustWorkspaceId(T0_MACHINE_ID, wsAReal);
+    expect(idA).not.toBe(idB);
+    await grantConductor(box, CONDUCTOR_INSTANCE, wsA);
+
+    for (const wrongId of [idB, trustScopeA]) {
+      clearPresence(box);
+      writePresence(box, { workspacePath: wsA, workspaceId: wrongId });
+      const before = snapshotConfigs(box);
+      await expect(
+        runTrustCodexCommand(wsA, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box)),
+      ).rejects.toMatchObject({
+        code: "trust-caller-not-conductor",
+        message: `conductor workspace id mismatch for ${CONDUCTOR_INSTANCE} (presence ${wrongId} !== derived ${idA})`,
+      });
+      expect(snapshotConfigs(box)).toEqual(before);
+    }
+  });
+
+  it("keeps the registered-worktree scope check unchanged for linked internal worktrees", async () => {
+    const box = makeBox();
+    const ws = join(box.home, "ws-911-wt");
+    gitInitRepo(ws);
+    const wtInternal = join(ws, "tmp", "wt-911");
+    const wtExternal = join(box.home, "wt-911-external");
+    const rogue = join(ws, "rogue-911");
+    gitWorktreeAdd(ws, wtInternal);
+    gitWorktreeAdd(ws, wtExternal);
+    gitInitRepo(rogue);
+
+    const presenceId = durableWorkspaceId(realpathSync(ws))!;
+    writePresence(box, { workspacePath: ws, workspaceId: presenceId });
+    await grantConductor(box, CONDUCTOR_INSTANCE, ws);
+
+    expect(await runTrustCodexCommand(wtInternal, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box))).toBe(0);
+    expect(readFileSync(codexConfigPath(box.env), "utf8")).toContain(`[projects."${realpathSync(wtInternal)}"]`);
+    await expectConductorRefusal(box, "codex", rogue, {}, "trust-scope-foreign-workspace");
+    await expectConductorRefusal(box, "codex", wtExternal, {}, "trust-scope-foreign-workspace");
   });
 });
