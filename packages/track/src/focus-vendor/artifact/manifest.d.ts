@@ -73,7 +73,6 @@ export type FocusManifestComponentRef = {
 };
 export type FocusManifestValidationOptions = {
     readonly document?: FocusDocument;
-    readonly serializedBytes?: number;
 };
 /** Contract focus-dossier/1 (SPEC-r3 §2.4 & Annexe A). */
 export interface FocusArtifactManifest {
@@ -151,13 +150,12 @@ export declare function computeNextRevisionAndRetiredRefs(currentDigest: string,
 };
 export declare function buildDerivedFileEntry(path: string, value: unknown, mimeType: string): FocusDerivedFileEntry;
 export declare function buildFocusViewsDocument(input: BuildFocusViewsDocumentInput): FocusViewsDocument;
-export declare function extractDocumentComponents(doc: FocusDocument): FocusManifestComponentRef[];
+export declare const extractDocumentComponents: (doc: FocusDocument) => FocusManifestComponentRef[];
 export declare function buildFocusArtifactManifest(input: BuildFocusArtifactManifestInput): FocusArtifactManifest;
 /** Closed validation for focus-views/1 companion JSON (SPEC-r3 §2.4.1). */
 export declare function validateFocusViewsDocument(value: unknown, expected?: {
     readonly documentDigest?: string;
     readonly rendererDigest?: string;
 }): ValidationResult<FocusViewsDocument>;
-/** Closed validation for focus-dossier/1 manifest (SPEC-r3 Annexe A). */
-export declare function validateFocusArtifactManifest(value: unknown, options?: FocusManifestValidationOptions): ValidationResult<FocusArtifactManifest>;
+export declare const validateFocusArtifactManifest: (value: unknown, options?: FocusManifestValidationOptions) => ValidationResult<FocusArtifactManifest>, validatePreviousFocusManifest: (value: unknown) => ValidationResult<FocusArtifactManifest>;
 export {};

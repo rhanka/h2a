@@ -12,6 +12,7 @@ export declare const validateComponentProps: (node: Rec, path: string, contract:
 export declare const checkComponentBudgets: (node: Rec, path: string, contract: ApprovedContract | undefined, st: {
     json: number;
     checks: number;
+    bytes: number;
 }, out: ValidationIssue[]) => void;
 export declare const buildValidationCtx: (inv: AssetInventory | undefined, doc: Rec) => ComponentValidationCtx;
 export {};
