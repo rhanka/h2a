@@ -2283,7 +2283,6 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
       const {
         restorable: _restorable,
         restorableHeader: _restorableHeader,
-        sessionCount: _sessionCount,
         unavailableReason: _unavailableReason,
         sessions,
         pinned,
@@ -2468,7 +2467,12 @@ export class PartitionedSnapshotCache {
           key, { ...entry, snapshot: diskSnapshot(entry.snapshot) },
         ])),
       });
-      if (Buffer.byteLength(payload) > SNAPSHOT_CACHE_MAX_BYTES) return;
+      if (Buffer.byteLength(payload) > SNAPSHOT_CACHE_MAX_BYTES) {
+        rmSync(this.#filePath, { force: true });
+        this.#persistedRevision = revision;
+        this.#dirty = false;
+        return;
+      }
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeFileSync(tmp, payload, { flag: "wx", mode: 0o600, flush: false });
       renameSync(tmp, this.#filePath);

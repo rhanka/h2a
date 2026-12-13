@@ -407,6 +407,69 @@ describe("station snapshot cache writes", () => {
       vi.useRealTimers();
     }
   });
+
+  it("removes the stale cache file when the persisted projection exceeds 4 MiB", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, options, cache } = fixture();
+      cache.set(partition, Date.now(), snapshot("Stale before overflow"));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(existsSync(filePath)).toBe(true);
+
+      const oversizedSessions = Array.from({ length: 90 }, (_, i): RightPanelSession => ({
+        id: `oversized-${i}`,
+        label: `Lane ${i} ${"x".repeat(50_000)}`,
+        status: "idle",
+      }));
+      cache.set(partition, Date.now(), buildRightPanelSnapshot({
+        groups: [{ title: "Oversized portfolio", sessions: oversizedSessions }],
+        decisions: [],
+      }));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(existsSync(filePath)).toBe(false);
+      expect(new PartitionedSnapshotCache(options).get(partition, Date.now())).toBeUndefined();
+
+      cache.set(partition, Date.now(), snapshot("Recovered"));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.title)
+        .toBe("Recovered");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("persists sessionCount across restart and writes on an isolated sessionCount change", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, options, cache } = fixture();
+      const snapshotWithCount = (sessionCount: number) => buildRightPanelSnapshot({
+        groups: [{
+          title: "Portfolio",
+          sessionCount,
+          sessions: [{ id: "live-1", label: "Live", status: "idle" }],
+          restorable: [
+            { id: "restorable-1", label: "Stopped", detail: "stopped", reason: "stopped" },
+          ],
+        }],
+        decisions: [],
+      });
+      cache.set(partition, Date.now(), snapshotWithCount(3));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      const firstInode = statSync(filePath).ino;
+      expect(
+        new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.sessionCount,
+      ).toBe(3);
+
+      cache.set(partition, Date.now(), snapshotWithCount(4));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(statSync(filePath).ino).not.toBe(firstInode);
+      expect(
+        new PartitionedSnapshotCache(options).get(partition, Date.now())?.workspaces[0]?.sessionCount,
+      ).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 function writeRegistry(path: string, entries: RegistryEntry[]): void {
