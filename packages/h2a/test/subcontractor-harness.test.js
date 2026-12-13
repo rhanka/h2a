@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -480,4 +481,220 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
     (err) => err?.code === 'trust-caller-not-conductor' &&
       err.message === `conductor workspace id mismatch for ${HOLDER} (presence ${presenceIdW} !== derived ${deriveTrustWorkspaceId(machine, emptyRepoReal)})`,
   );
+});
+
+test('issue #911 review fixes: fail closed on git failure/damaged .git and scrub env/GIT_*', async t => {
+  const stage = process.env.H2A_TEST_STATE_ROOT ?? resolve(import.meta.dirname, '../../../.tmp/subcontractor-tests');
+  mkdirSync(stage, { recursive: true });
+  const dir = mkdtempSync(join(stage, 'subcontractor-911b-'));
+  const plainDir = mkdtempSync(join(tmpdir(), 'h2a-911b-nongit-'));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(plainDir, { recursive: true, force: true });
+  });
+  const root = join(dir, 'store');
+  const home = join(dir, 'home');
+  const repoA = join(dir, 'repo-a');
+  const repoB = join(dir, 'repo-b');
+  const damagedHeadRepo = join(dir, 'damaged-head');
+  const damagedGitFileRepo = join(dir, 'damaged-gitfile');
+  const damagedObjectsRepo = join(dir, 'damaged-objects');
+  const emptyBin = join(dir, 'empty-bin');
+  const failingBin = join(dir, 'failing-bin');
+  const unexecBin = join(dir, 'unexec-bin');
+  const signalBin = join(dir, 'signal-bin');
+  for (const d of [home, emptyBin, failingBin, unexecBin, signalBin, damagedGitFileRepo]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(failingBin, 'git'), '#!/bin/sh\nexit 2\n', { mode: 0o700 });
+  writeFileSync(join(unexecBin, 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o600 });
+  chmodSync(join(unexecBin, 'git'), 0o600);
+  writeFileSync(join(signalBin, 'git'), '#!/bin/sh\nkill -TERM $$\n', { mode: 0o700 });
+
+  for (const repo of [repoA, repoB, damagedHeadRepo, damagedObjectsRepo]) {
+    mkdirSync(repo, { recursive: true });
+    assert.equal(spawnSync('git', ['init', '--quiet', repo], { encoding: 'utf8' }).status, 0);
+    assert.equal(
+      spawnSync('git', ['-C', repo, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
+        'commit', '--allow-empty', '-qm', `init-${repo}`], { encoding: 'utf8' }).status,
+      0,
+    );
+  }
+  writeFileSync(join(damagedHeadRepo, '.git', 'HEAD'), 'corrupt-head\n');
+  writeFileSync(join(damagedGitFileRepo, '.git'), `gitdir: ${join(dir, 'missing-gitdir')}\n`);
+  for (const entry of readdirSync(join(damagedObjectsRepo, '.git', 'objects'))) {
+    if (entry !== 'info' && entry !== 'pack') {
+      rmSync(join(damagedObjectsRepo, '.git', 'objects', entry), { recursive: true, force: true });
+    }
+  }
+
+  const env = { HOME: home, CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(dir, 'config'),
+    XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: join(dir, 'run'), H2A_ROOT: root, H2A_SESSION_CLASS: 'agent' };
+  mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+
+  const store = createLocalStore({ root });
+  const paths = subcontractorPaths(store);
+  ensureDurableDirectory(paths.dir);
+  const owner = privateKey();
+  const ownerFile = join(dir, 'owner.pem');
+  writeFileSync(ownerFile, owner, { mode: 0o600 });
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+  const expiresAt = new Date(now + 86400000).toISOString();
+  const repoAReal = realpathSync(repoA);
+  const repoBReal = realpathSync(repoB);
+  const idA = durableWorkspaceId(repoAReal);
+  const idB = durableWorkspaceId(repoBReal);
+  const uuidA = deriveTrustWorkspaceId(machine, repoAReal);
+  assert.match(idA ?? '', /^ws:[0-9a-f]{64}$/);
+  assert.match(idB ?? '', /^ws:[0-9a-f]{64}$/);
+  assert.notEqual(idA, idB);
+
+  fixtureIdentity(root, HOLDER, 'uuid-911b-conductor');
+  const signer = { instance: HOLDER, privateKeyPem: readFileSync(identityKeyPaths(root, HOLDER).privateKeyPath, 'utf8') };
+  const sessionId = 'session-911b-conductor';
+  const sessionFile = join(root, 'presence', `${sessionId}.json`);
+  const writePresenceRecord = (wsPath, wsId) => {
+    mkdirSync(join(root, 'presence'), { recursive: true });
+    writeFileSync(sessionFile, JSON.stringify({
+      instance: HOLDER, name: NAME, state: 'live', sessionId, heartbeatAt: at, startedAt: at,
+      interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+      workspace: { id: wsId, path: wsPath, host: 'codex', label: NAME },
+    }), { mode: 0o600 });
+  };
+
+  // Seed a valid audit.workstation grant while git works so we can verify the bypass path fails closed.
+  writePresenceRecord(repoA, idA);
+  const validCtx = resolveConductorTrustContextSync(env, HOLDER, now, root, machine, false);
+  writeHarnessGrant(store, paths, owner, at, { identity: validCtx, capability: 'audit.workstation', expiresAt });
+
+  // Finding 1: missing git (env.PATH without git), failing git, unexecutable git, signaled git
+  // must FAIL CLOSED even when presence carries the legacy UUID form.
+  writePresenceRecord(repoA, uuidA);
+  const restrictedPaths = process.platform === 'win32' ? [emptyBin, ''] : [emptyBin, '', failingBin, unexecBin, signalBin];
+  for (const restrictedPath of restrictedPaths) {
+    const restrictedEnv = { ...env, PATH: restrictedPath };
+    assert.throws(
+      () => resolveConductorTrustContextSync(restrictedEnv, HOLDER, now, root, machine, false),
+      (err) => err?.code === 'trust-caller-not-conductor' && /cannot verify conductor workspace id/.test(err.message),
+    );
+  }
+  // Callers that skip checkConductorTargetScopeSync (audit.workstation and owner `subcontractor grant`)
+  // must also fail closed when env.PATH lacks git and presence carries the UUID fallback id.
+  const noGitEnv = { ...env, PATH: emptyBin };
+  await assertDenied(
+    runSubcontractorOperation(
+      { store, channel: 'mcp', trustDeps: { env: noGitEnv, machineId: machine, now: () => now, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') },
+        caller: () => ({ signer, sessionId }) },
+      { action: 'audit.workstation', reason: REASON },
+    ),
+    /cannot verify conductor workspace id/,
+  );
+  let grantOut = '';
+  let grantErr = '';
+  const grantCode = await runCli(
+    ['subcontractor', 'grant', '--as', HOLDER, '--capability', 'folder.trust', '--expires', expiresAt, '--owner-key', ownerFile, '--root', root, '--reason', REASON],
+    { cwd: () => repoA, stdout: { write: s => { grantOut += s; } }, stderr: { write: s => { grantErr += s; } } },
+    { env: { ...noGitEnv, H2A_SESSION_CLASS: undefined }, subcontractorMachineId: machine, ttys: { stdin: true, stdout: true } },
+  );
+  assert.equal(grantCode, 1, grantOut || grantErr);
+  assert.match(grantErr, /cannot verify conductor workspace id/);
+
+  // Finding 1: damaged .git (corrupt HEAD, broken gitdir file, corrupt objects) must FAIL CLOSED,
+  // never falling back to the legacy UUID id.
+  for (const damagedRepo of [damagedHeadRepo, damagedGitFileRepo, damagedObjectsRepo]) {
+    const damagedReal = realpathSync(damagedRepo);
+    writePresenceRecord(damagedRepo, deriveTrustWorkspaceId(machine, damagedReal));
+    assert.throws(
+      () => resolveConductorTrustContextSync(env, HOLDER, now, root, machine, false),
+      (err) => err?.code === 'trust-caller-not-conductor' && /cannot verify conductor workspace id/.test(err.message),
+    );
+  }
+
+  // Finding 1: genuinely non-git directory may use the legacy path id in resolveConductorTrustContextSync
+  // when git is available, while checkConductorTargetScopeSync refuses non-git targets; if git is absent
+  // in env.PATH, even a non-git directory fails closed.
+  const plainReal = realpathSync(plainDir);
+  const plainUuid = deriveTrustWorkspaceId(machine, plainReal);
+  writePresenceRecord(plainDir, plainUuid);
+  const plainCtx = resolveConductorTrustContextSync(env, HOLDER, now, root, machine, false);
+  assert.equal(plainCtx.workspaceReal, plainReal);
+  assert.equal(plainCtx.workspaceId, plainUuid);
+  writeHarnessGrant(store, paths, owner, at, { identity: plainCtx, capability: 'folder.trust', expiresAt });
+  await assertDenied(
+    runSubcontractorOperation(
+      { store, channel: 'mcp', trustDeps: { env, machineId: machine, now: () => now, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') },
+        caller: () => ({ signer, sessionId }) },
+      { action: 'trust', workspace: plainDir, profile: 'codex', reason: REASON },
+    ),
+    /non-git workspaces are not supported/,
+  );
+  assert.throws(
+    () => resolveConductorTrustContextSync(noGitEnv, HOLDER, now, root, machine, false),
+    (err) => err?.code === 'trust-caller-not-conductor' && /cannot verify conductor workspace id/.test(err.message),
+  );
+});
+
+test('issue #911 review fix 2: GIT_DIR and GIT_WORK_TREE in process.env or env do not alter derived workspace id', async t => {
+  const stage = process.env.H2A_TEST_STATE_ROOT ?? resolve(import.meta.dirname, '../../../.tmp/subcontractor-tests');
+  mkdirSync(stage, { recursive: true });
+  const dir = mkdtempSync(join(stage, 'subcontractor-911b-env-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'store');
+  const home = join(dir, 'home');
+  const repoA = join(dir, 'repo-a');
+  const repoB = join(dir, 'repo-b');
+  mkdirSync(home, { recursive: true });
+  for (const repo of [repoA, repoB]) {
+    mkdirSync(repo, { recursive: true });
+    assert.equal(spawnSync('git', ['init', '--quiet', repo], { encoding: 'utf8' }).status, 0);
+    assert.equal(
+      spawnSync('git', ['-C', repo, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
+        'commit', '--allow-empty', '-qm', `init-${repo}`], { encoding: 'utf8' }).status,
+      0,
+    );
+  }
+  const env = { HOME: home, CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(dir, 'config'),
+    XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: join(dir, 'run'), H2A_ROOT: root, H2A_SESSION_CLASS: 'agent' };
+  mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+  const repoAReal = realpathSync(repoA);
+  const repoBReal = realpathSync(repoB);
+  const idA = durableWorkspaceId(repoAReal);
+  const idB = durableWorkspaceId(repoBReal);
+  assert.notEqual(idA, idB);
+
+  const sessionId = 'session-911b-env';
+  const sessionFile = join(root, 'presence', `${sessionId}.json`);
+  const writePresenceRecord = (wsPath, wsId) => {
+    mkdirSync(join(root, 'presence'), { recursive: true });
+    writeFileSync(sessionFile, JSON.stringify({
+      instance: HOLDER, name: NAME, state: 'live', sessionId, heartbeatAt: at, startedAt: at,
+      interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+      workspace: { id: wsId, path: wsPath, host: 'codex', label: NAME },
+    }), { mode: 0o600 });
+  };
+
+  const prevGitDir = process.env.GIT_DIR;
+  const prevGitWorkTree = process.env.GIT_WORK_TREE;
+  try {
+    process.env.GIT_DIR = join(repoAReal, '.git');
+    process.env.GIT_WORK_TREE = repoAReal;
+    const poisonedEnv = { ...env, GIT_DIR: join(repoAReal, '.git'), GIT_WORK_TREE: repoAReal };
+    for (const testEnv of [env, poisonedEnv]) {
+      writePresenceRecord(repoB, idA);
+      assert.throws(
+        () => resolveConductorTrustContextSync(testEnv, HOLDER, now, root, machine, false),
+        (err) => err?.code === 'trust-caller-not-conductor' &&
+          err.message === `conductor workspace id mismatch for ${HOLDER} (presence ${idA} !== derived ${idB})`,
+      );
+      writePresenceRecord(repoB, idB);
+      const ctxB = resolveConductorTrustContextSync(testEnv, HOLDER, now, root, machine, false);
+      assert.equal(ctxB.workspaceReal, repoBReal);
+    }
+  } finally {
+    if (prevGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = prevGitDir;
+    if (prevGitWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+    else process.env.GIT_WORK_TREE = prevGitWorkTree;
+  }
 });
