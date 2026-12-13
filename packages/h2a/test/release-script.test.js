@@ -194,6 +194,35 @@ test("bumpPackageLockContent updates root and workspace package versions", () =>
   assert.ok(out.endsWith("\n"));
 });
 
+test("release bumps the private CLI pins in its manifest and lockfile", () => {
+  const version = "0.2.0-rc.1";
+  const cli = {
+    name: "@sentropic/cli",
+    version: "0.1.0",
+    private: true,
+    dependencies: {
+      "@sentropic/build-cli": "0.2.0",
+      "@sentropic/h2a": "0.1.0",
+      "@sentropic/h2a-runtime": "0.1.0"
+    }
+  };
+  const manifest = JSON.parse(bumpPackageJsonContent(JSON.stringify(cli), version, { bumpVersion: false }));
+  assert.deepEqual(manifest, {
+    ...cli,
+    dependencies: {
+      ...cli.dependencies,
+      "@sentropic/h2a": version,
+      "@sentropic/h2a-runtime": version
+    }
+  });
+
+  const lockEntry = { name: cli.name, version: cli.version, dependencies: cli.dependencies };
+  const lock = JSON.parse(bumpPackageLockContent(JSON.stringify({ packages: { "packages/cli": lockEntry } }), version));
+  assert.deepEqual(lock.packages["packages/cli"], { ...lockEntry, dependencies: manifest.dependencies });
+  const { steps } = planReleaseGitSteps({ version, currentBranch: "main" });
+  assert.ok(steps[1].args.includes("packages/cli/package.json"));
+});
+
 test("bumpPackageLockContent bumps packages/track and pins its exact version in packages/h2a", () => {
   const input = `${JSON.stringify(
     {
