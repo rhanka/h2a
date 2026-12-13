@@ -1406,14 +1406,25 @@ var validateComponentProps = (node, path, contract, ctx, out) => {
   isRec(props.values) && isRec(contract.propsSchema) && validateVal(props.values, contract.propsSchema, `${path}.props.values`, out);
   !sigs.size ? props.state !== void 0 && out.push({ path: `${path}.props.state`, code: "STATE_UNKNOWN", message: `${contract.id} declares no signals` }) : !isRec(props.state) ? props.state === void 0 && [...sigs.keys()].sort().forEach((n) => out.push({ path: propPath(`${path}.props.state`, n), code: "STATE_MISSING", message: `missing initial state "${n}"` })) : (ownKeys(props.state).sort().forEach((k) => !sigs.has(k) && out.push({ path: propPath(`${path}.props.state`, k), code: "STATE_UNKNOWN", message: `undeclared signal "${k}"` })), [...sigs.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).forEach(([n, sig]) => !Object.hasOwn(props.state, n) ? out.push({ path: propPath(`${path}.props.state`, n), code: "STATE_MISSING", message: `missing initial state "${n}"` }) : validateVal(props.state[n], sig.schema, propPath(`${path}.props.state`, n), out, 0, "STATE_INVALID")));
   isRec(props.on) && ownKeys(props.on).sort().forEach((en) => checkAction(en, props.on[en], propPath(`${path}.props.on`, en), sigs, evs, ctx.anchors, out));
-  (contract.assetProps ?? []).forEach((ap) => ((segs, cur) => cur.ok && isRec(cur.v) && typeof cur.v.assetId === "string" && ((apPath, id) => ((media) => media === void 0 ? out.push({ path: apPath, code: "COMPONENT_ASSET_UNKNOWN", message: `unknown local asset "${id}"` }) : !ap.mediaTypes.includes(media) && out.push({ path: apPath, code: "COMPONENT_ASSET_MEDIA_TYPE", message: `asset "${id}" mediaType "${media}" not allowed` }))(RE.asset.test(id) ? ctx.assets.get(id) : void 0))(propPath(segs.slice(2).reduce(propPath, `${path}.props.values`), "assetId"), cur.v.assetId))(parsePtr(ap.path), readPtr(node, ap.path)));
+  (contract.assetProps ?? []).forEach((ap) => ((segs, cur) => cur.ok && isRec(cur.v) && exactKeys(cur.v, ["assetId"]) && typeof cur.v.assetId === "string" && ((apPath, id) => ((media) => media === void 0 ? out.push({ path: apPath, code: "COMPONENT_ASSET_UNKNOWN", message: `unknown local asset "${id}"` }) : !ap.mediaTypes.includes(media) && out.push({ path: apPath, code: "COMPONENT_ASSET_MEDIA_TYPE", message: `asset "${id}" mediaType "${media}" not allowed` }))(RE.asset.test(id) ? ctx.assets.get(id) : void 0))(propPath(segs.slice(2).reduce(propPath, `${path}.props.values`), "assetId"), cur.v.assetId))(parsePtr(ap.path), readPtr(node, ap.path)));
   (contract.checks ?? []).forEach((ck, idx) => ((cp, k, rd, psh) => k === "unique" ? ((r) => r.ok && ((ks) => !ks || ks.some((x) => x === void 0) ? psh("CHECK_TYPE_MISMATCH", "unique expects array") : new Set(ks).size !== ks.length && psh("CHECK_FAILED", "duplicate item"))(Array.isArray(r.v) ? r.v.map(jcs) : void 0))(rd(ck.path)) : k === "rowWidth" ? ((rs, cs) => rs.ok && cs.ok && (!Array.isArray(rs.v) || !Array.isArray(cs.v) || !rs.v.every(Array.isArray) ? psh("CHECK_TYPE_MISMATCH", "rowWidth expects table and array") : rs.v.some((r) => r.length !== cs.v.length) && psh("CHECK_FAILED", "row width mismatch")))(rd(ck.rows), rd(ck.columns)) : k === "member" ? ((rv, ra) => rv.ok && ra.ok && ((vk, ks) => vk === void 0 || !ks || ks.some((x) => x === void 0) ? psh("CHECK_TYPE_MISMATCH", "member expects value and array") : !ks.includes(vk) && psh("CHECK_FAILED", "value not in array"))(jcs(rv.v), Array.isArray(ra.v) ? ra.v.map(jcs) : void 0))(rd(ck.value), rd(ck.array)) : k === "sameLength" ? ((rl, rr2) => rl.ok && rr2.ok && (!Array.isArray(rl.v) || !Array.isArray(rr2.v) ? psh("CHECK_TYPE_MISMATCH", "sameLength expects two arrays") : rl.v.length !== rr2.v.length && psh("CHECK_FAILED", "array length mismatch")))(rd(ck.left), rd(ck.right)) : k === "index" && ((rv, ra) => rv.ok && ra.ok && (!safeNum(rv.v, true) || !Array.isArray(ra.v) ? psh("CHECK_TYPE_MISMATCH", "index expects integer and array") : (rv.v < 0 || rv.v >= ra.v.length) && psh("CHECK_FAILED", "index out of range")))(rd(ck.value), rd(ck.array)))(`${path}.checks[${idx}]`, ck.kind, (p) => ((r) => (r.ok || out.push({ path: `${path}.checks[${idx}]`, code: "CHECK_VALUE_ABSENT", message: `pointer ${p} absent` }), r))(readPtr(node, p)), (code, message) => void out.push({ path: `${path}.checks[${idx}]`, code, message })));
 };
+var enc = new TextEncoder();
+var shaRe = /^sha256:[0-9a-f]{64}$/;
+var checkComponentBudgets = (node, path, contract, st, out) => {
+  if (contract?.checks && (st.checks += contract.checks.length) > 65536) out.push({ path, code: "LIMIT_INSTANTIATED_CHECKS", message: "instantiated checks exceed 65536" });
+  if (!isRec(node.props) || st.bytes > 262144) return;
+  for (const stack = ownKeys(node.props).reverse().map((k) => (st.bytes += enc.encode(k).byteLength + 4, { v: node.props[k], d: 0, p: propPath(`${path}.props`, k) })); stack.length; ) {
+    const cur = stack.pop();
+    if (++st.json > 1e6 || cur.d > 8 || Array.isArray(cur.v) && cur.v.length > 1e3) return void out.push(st.json > 1e6 ? { path: cur.p, code: "LIMIT_NODES", message: "JSON nodes exceed 1000000" } : cur.d > 8 ? { path: cur.p, code: "LIMIT_DATA_DEPTH", message: "props nesting depth exceeded" } : { path: cur.p, code: "LIMIT_DATA_ITEMS", message: "array exceeds 1000 items" });
+    if (typeof cur.v === "string" ? st.bytes += enc.encode(cur.v).byteLength + 3 : Array.isArray(cur.v) ? (st.bytes += 2, cur.v.slice().reverse().forEach((x, i, a) => stack.push({ v: x, d: cur.d + 1, p: `${cur.p}[${a.length - 1 - i}]` }))) : isRec(cur.v) ? (st.bytes += 2, ownKeys(cur.v).every((k) => ++st.json <= 1e6 ? (st.bytes += enc.encode(k).byteLength + 4) <= 262144 && (stack.push({ v: cur.v[k], d: cur.d + 1, p: propPath(cur.p, k) }), true) : (out.push({ path: propPath(cur.p, k), code: "LIMIT_NODES", message: "JSON nodes exceed 1000000" }), false))) : st.bytes += String(cur.v).length + 1, st.json > 1e6 || st.bytes > 262144) return void (st.bytes > 262144 && out.push({ path: cur.p, code: "LIMIT_PROPS_VOLUME", message: "props volume exceeds 262144 bytes" }));
+  }
+};
 var buildValidationCtx = (inv, doc) => {
-  const assets = /* @__PURE__ */ new Map(), anchors = /* @__PURE__ */ new Set(), addA = (k, v) => ((m) => !RE.proto.test(k) && typeof m === "string" && m.length && assets.set(k, m))(typeof v === "string" ? v : isRec(v) ? v.mediaType : void 0), walk = (n) => {
+  const assets = /* @__PURE__ */ new Map(), anchors = /* @__PURE__ */ new Set(), addA = (k, v) => ((m, d) => !RE.proto.test(k) && RE.asset.test(k) && typeof m === "string" && m.length && (d === void 0 || typeof d === "string" && shaRe.test(d)) && !assets.has(k) && assets.set(k, m))(typeof v === "string" ? v : isRec(v) ? v.mediaType : void 0, isRec(v) ? v.digest : void 0), walk = (n) => {
     isRec(n) && (typeof n.id === "string" && anchors.add(n.id), Array.isArray(n.options) && n.options.forEach(walk), isRec(n.slots) && Object.values(n.slots).forEach((xs) => Array.isArray(xs) && xs.forEach(walk)));
   };
-  return inv instanceof Map ? inv.forEach((v, k) => addA(k, v)) : isRec(inv) && ownKeys(inv).forEach((k) => addA(k, inv[k])), typeof doc.ref === "string" && anchors.add(doc.ref), ["sections", "sources", "citations", "evidenceGroups", "annexes"].forEach((f) => Array.isArray(doc[f]) && doc[f].forEach(walk)), { assets, anchors };
+  return inv instanceof Map ? inv.forEach((v, k) => addA(k, v)) : isRec(inv) && inv.format === "focus-asset-inventory/v1" && Array.isArray(inv.assets) ? inv.assets.forEach((a) => isRec(a) && typeof a.id === "string" && addA(a.id, a)) : isRec(inv) && ownKeys(inv).forEach((k) => addA(k, inv[k])), typeof doc.ref === "string" && anchors.add(doc.ref), ["sections", "sources", "citations", "evidenceGroups", "annexes"].forEach((f) => Array.isArray(doc[f]) && doc[f].forEach(walk)), { assets, anchors };
 };
 
 // ../../focus/src/validation/diagram-intent.ts
@@ -2084,6 +2095,7 @@ var validateLegacyStructure = (value, onComponent) => {
 };
 var COMPONENT_MAX_DEPTH = 8;
 var COMPONENT_MAX_NODES = 512;
+var COMPONENT_BUDGETS = { maxDepth: 8, maxNodes: 512, maxJsonNodes: 1e6, maxPropsDepth: 8, maxPropsBytes: 262144, maxDataItems: 1e3, maxSlotChildren: 64, maxSlotText: 4096, maxInstantiatedChecks: 65536 };
 var COMP_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/;
 var SNAP_ID = /^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/;
 var resolveComponentId = (ref) => COMP_NAME.test(ref) ? ref : ref.startsWith("ui://sentropic/components/") && COMP_NAME.test(ref.slice(26)) ? ref.slice(26) : void 0;
@@ -2100,7 +2112,7 @@ var checkComponentSection = (value, path, contracts, ctx, out) => {
   node.slots !== void 0 && !isRecord(node.slots) ? out.push(issue(`${path}.slots`, "invalid_type", "expected an object")) : isRecord(node.slots) && Object.keys(node.slots).sort().forEach((name) => {
     const list = node.slots[name], sp = `${path}.slots.${name}`, decl = contract?.slots?.find((s) => s.name === name);
     if (contract && !decl) out.push(issue(sp, "COMPONENT_SLOT_UNKNOWN", `undeclared slot "${name}"`));
-    Array.isArray(list) ? list.forEach((c, i) => typeof c === "string" ? ([...c].length > 16384 && out.push(issue(`${sp}[${i}]`, "LIMIT_STRING_LENGTH", "slot text exceeds 16384 characters")), decl && !decl.text && out.push(issue(`${sp}[${i}]`, "COMPONENT_SLOT_TEXT_FORBIDDEN", `slot "${name}" forbids text`))) : !isRecord(c) ? out.push(issue(`${sp}[${i}]`, "invalid_type", "expected component object or string")) : c.kind === "component" ? (checkComponentSection(c, `${sp}[${i}]`, contracts, ctx, out), decl?.children && typeof c.component === "string" && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)) && !decl.children.includes(resolveComponentId(c.component)) && out.push(issue(`${sp}[${i}].component`, "COMPONENT_SLOT_CHILD_UNKNOWN", `slot "${name}" forbids child`))) : out.push(issue(`${sp}[${i}].kind`, "SECTION_KIND_INVALID", 'expected "component" or plain string'))) : out.push(issue(sp, "invalid_type", "expected an array"));
+    Array.isArray(list) ? list.forEach((c, i) => typeof c === "string" ? ([...c].length > COMPONENT_BUDGETS.maxSlotText && out.push(issue(`${sp}[${i}]`, "LIMIT_SLOT_TEXT", "slot text exceeds 4096 characters")), decl && !decl.text && out.push(issue(`${sp}[${i}]`, "COMPONENT_SLOT_TEXT_FORBIDDEN", `slot "${name}" forbids text`))) : !isRecord(c) ? out.push(issue(`${sp}[${i}]`, "invalid_type", "expected component object or string")) : c.kind === "component" ? (checkComponentSection(c, `${sp}[${i}]`, contracts, ctx, out), decl?.children && typeof c.component === "string" && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)) && !decl.children.includes(resolveComponentId(c.component)) && out.push(issue(`${sp}[${i}].component`, "COMPONENT_SLOT_CHILD_UNKNOWN", `slot "${name}" forbids child`))) : out.push(issue(`${sp}[${i}].kind`, "SECTION_KIND_INVALID", 'expected "component" or plain string'))) : out.push(issue(sp, "invalid_type", "expected an array"));
   });
   contract?.slots && (node.slots === void 0 || isRecord(node.slots)) && contract.slots.forEach((d) => ((raw) => (raw === void 0 || Array.isArray(raw)) && ((cnt) => (d.min !== void 0 && cnt < d.min || d.max !== void 0 && cnt > d.max) && out.push(issue(`${path}.slots.${d.name}`, "COMPONENT_SLOT_CARDINALITY", `slot "${d.name}" cardinality ${cnt} outside [${d.min ?? 0},${d.max ?? "inf"}]`)))(raw ? raw.length : 0))(isRecord(node.slots) && Object.hasOwn(node.slots, d.name) ? node.slots[d.name] : void 0));
   return out.length === n ? node : void 0;
@@ -2111,10 +2123,11 @@ var validateV21Structure = (value, options) => {
   if (hasComp && rawSnap === void 0 || snap && !issues.length && (snap.id.length > 128 || !SNAP_ID.test(snap.id) || !snap.version.trim() || !/^sha256:[0-9a-f]{64}$/.test(snap.digest) || approved && (snap.id !== approved.id || snap.version !== approved.version || snap.digest !== approved.snapshotDigest))) issues.push(issue("$.contractSnapshot", "SNAPSHOT_REF_MISMATCH", "missing, invalid or mismatched contractSnapshot"));
   if (!issues.length && approved && (hasComp || rawSnap !== void 0)) admitApprovedSnapshot(approved.contracts, issues);
   if (Array.isArray(rest.sections)) {
-    const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter((e) => isRecord(e.node) && e.node.kind === "component").reverse();
+    const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter((e) => isRecord(e.node) && e.node.kind === "component").reverse(), bState = { json: 0, checks: 0, bytes: 0 };
     for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
       if (++n > COMPONENT_MAX_NODES) return { ok: false, issues: [...issues, issue(cur.path, "LIMIT_NODES", "component tree exceeds 512 nodes")] };
-      else if (isRecord(cur.node) && cur.node.kind === "component") cur.depth > COMPONENT_MAX_DEPTH ? issues.push(issue(cur.path, "LIMIT_SECTION_DEPTH", "component nesting depth exceeds 8")) : isRecord(cur.node.slots) && Object.entries(cur.node.slots).reverse().forEach(([slot, items]) => Array.isArray(items) && items.slice().reverse().forEach((c, k) => stack.push({ node: c, path: `${cur.path}.slots.${slot}[${items.length - 1 - k}]`, depth: isRecord(c) && c.kind === "component" ? cur.depth + 1 : cur.depth })));
+      else if (typeof cur.node === "string") [...cur.node].length > COMPONENT_BUDGETS.maxSlotText && issues.push(issue(cur.path, "LIMIT_SLOT_TEXT", "slot text exceeds 4096 characters"));
+      else if (isRecord(cur.node) && cur.node.kind === "component") cur.depth > COMPONENT_MAX_DEPTH ? issues.push(issue(cur.path, "LIMIT_SECTION_DEPTH", "component nesting depth exceeds 8")) : (checkComponentBudgets(cur.node, cur.path, typeof cur.node.component === "string" && resolveComponentId(cur.node.component) ? contracts.get(resolveComponentId(cur.node.component)) : void 0, bState, issues), isRecord(cur.node.slots) && Object.entries(cur.node.slots).reverse().forEach(([slot, items]) => Array.isArray(items) && (items.length > COMPONENT_BUDGETS.maxSlotChildren ? issues.push(issue(`${cur.path}.slots.${slot}`, "LIMIT_CHILDREN_PER_SLOT", "slot exceeds 64 children")) : items.slice().reverse().forEach((c, k) => stack.push({ node: c, path: `${cur.path}.slots.${slot}[${items.length - 1 - k}]`, depth: isRecord(c) && c.kind === "component" ? cur.depth + 1 : cur.depth })))));
     if (!issues.length) rest.sections.forEach((s, i) => isRecord(s) && s.kind === "diagram" && Object.hasOwn(s, "scene") && issues.push(issue(`$.sections[${i}].scene`, "unsupported_scene", "v2.1 diagrams require inline source or a source reference without an embedded scene.")));
   }
   if (issues.length) return { ok: false, issues };
@@ -2307,6 +2320,8 @@ var assertFocusForPresentation = (value, options) => {
 // ../../focus/src/artifact/manifest.ts
 var FOCUS_ARTIFACT_TYPE = "focus-dossier";
 var FOCUS_DOSSIER_CONTRACT = "focus-dossier/1";
+var FOCUS_DOSSIER_COMPONENTS_CONTRACT = "focus-dossier/1.1";
+var FOCUS_MAX_MANIFEST_BYTES = 1048576;
 var FOCUS_TEMPLATE_ID = "focus-dossier";
 var FOCUS_DOCUMENT_PATH = "dossier.json";
 var FOCUS_BINDING_NAME_PREFIX = "focus:";
@@ -2326,6 +2341,8 @@ var isRecord2 = (value) => typeof value === "object" && value !== null && !Array
 var compareUtf16 = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var uniqueSorted = (values) => [...new Set(values)].sort(compareUtf16);
 var canonicalJsonString = (value) => canonicalJson(value);
+var canonicalJsonBytes = (value) => new TextEncoder().encode(canonicalJson(value));
+var canonicalByteLength = (value) => canonicalJsonBytes(value).byteLength;
 var digestBytes = (bytes) => `sha256:${bytesToHex(sha2562(bytes))}`;
 var bindingNameForDocumentRef = (ref) => `${FOCUS_BINDING_NAME_PREFIX}${ref}`;
 var resolveDocumentSchemaId = (doc) => {
@@ -2420,6 +2437,12 @@ function computeNextRevisionAndRetiredRefs(currentDigest, currentAnchors, previo
     retiredRefs: uniqueSorted([...previousManifest.retiredRefs, ...newlyRetired])
   };
 }
+var extractDocumentComponents = (doc) => ((map) => {
+  for (const stack = [...doc.sections]; stack.length; ) ((cur) => isRecord2(cur) && cur.kind === "component" && typeof cur.component === "string" && typeof cur.contractDigest === "string" && ((id) => (map.has(id) && map.get(id) !== cur.contractDigest && (() => {
+    throw new Error(`Inconsistent contractDigest for "${id}"`);
+  })(), map.set(id, cur.contractDigest), isRecord2(cur.slots) && Object.values(cur.slots).forEach((xs) => Array.isArray(xs) && stack.push(...xs))))(cur.component.startsWith("ui://sentropic/components/") ? cur.component.slice(26) : cur.component))(stack.pop());
+  return [...map.entries()].sort(([a], [b]) => compareUtf16(a, b)).map(([id, contractDigest]) => ({ id, contractDigest }));
+})(/* @__PURE__ */ new Map());
 var pushIssue = (issues, path, code, message) => {
   issues.push({ path, code, message });
 };
@@ -2464,8 +2487,18 @@ var checkNonNegInt = (value, path, issues) => {
   }
   return true;
 };
-function validateFocusArtifactManifest(value) {
+function validateManifestCore(value, options, historical = false) {
   const issues = [];
+  let rawBytes;
+  if (typeof value === "string" || value instanceof Uint8Array) {
+    const raw = typeof value === "string" ? new TextEncoder().encode(value) : value;
+    if ((rawBytes = raw.byteLength) > FOCUS_MAX_MANIFEST_BYTES) return { ok: false, issues: [{ path: "$", code: "MANIFEST_SIZE_EXCEEDED", message: `manifest ${rawBytes} bytes exceed ${FOCUS_MAX_MANIFEST_BYTES}` }] };
+    try {
+      value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
+    } catch {
+      return { ok: false, issues: [{ path: "$", code: "invalid_json", message: "invalid UTF-8 or JSON manifest" }] };
+    }
+  }
   if (!isRecord2(value)) {
     return { ok: false, issues: [{ path: "$", code: "invalid_type", message: "expected a manifest object" }] };
   }
@@ -2482,12 +2515,14 @@ function validateFocusArtifactManifest(value) {
     "retiredRefs",
     "generator"
   ];
-  checkClosedKeys(value, "$", topKeys, topKeys, issues);
+  const isV11 = value.contract === FOCUS_DOSSIER_COMPONENTS_CONTRACT, allowedTop = isV11 ? [...topKeys, "contractSnapshot", "components"] : topKeys;
+  checkClosedKeys(value, "$", allowedTop, allowedTop, issues);
   if (value.artifactType !== FOCUS_ARTIFACT_TYPE) {
     pushIssue(issues, "$.artifactType", "invalid_manifest", `expected "${FOCUS_ARTIFACT_TYPE}"`);
   }
-  if (value.contract !== FOCUS_DOSSIER_CONTRACT) {
-    pushIssue(issues, "$.contract", "invalid_contract", `expected "${FOCUS_DOSSIER_CONTRACT}"`);
+  const docSnap = options?.document && isEvidenceDossier(options.document) && options.document.schemaVersion === 2.1 ? options.document.contractSnapshot : void 0;
+  if (value.contract !== FOCUS_DOSSIER_CONTRACT && !isV11 || docSnap !== void 0 && !isV11) {
+    pushIssue(issues, "$.contract", "invalid_contract", `expected "${docSnap ? FOCUS_DOSSIER_COMPONENTS_CONTRACT : FOCUS_DOSSIER_CONTRACT}"`);
   }
   if (value.templateId !== FOCUS_TEMPLATE_ID) {
     pushIssue(issues, "$.templateId", "invalid_manifest", `expected "${FOCUS_TEMPLATE_ID}"`);
@@ -2611,9 +2646,16 @@ function validateFocusArtifactManifest(value) {
     checkNonEmptyString(value.generator.name, "$.generator.name", issues);
     checkNonEmptyString(value.generator.version, "$.generator.version", issues);
   }
+  isV11 && (!historical && !docSnap && pushIssue(issues, "$", "MANIFEST_DOCUMENT_REQUIRED", "focus-dossier/1.1 manifest requires v2.1 document with contractSnapshot"), !isRecord2(value.contractSnapshot) ? pushIssue(issues, "$.contractSnapshot", "invalid_type", "expected an object") : ((s) => (checkClosedKeys(s, "$.contractSnapshot", ["id", "version", "digest"], ["id", "version", "digest"], issues), (typeof s.id !== "string" || s.id.length > 128 || !/^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/.test(s.id)) && pushIssue(issues, "$.contractSnapshot.id", "invalid_type", "invalid snapshot id"), checkNonEmptyString(s.version, "$.contractSnapshot.version", issues), checkDigest(s.digest, "$.contractSnapshot.digest", issues), docSnap && (s.id !== docSnap.id || s.version !== docSnap.version || s.digest !== docSnap.digest) && pushIssue(issues, "$.contractSnapshot", "SNAPSHOT_REF_MISMATCH", "contractSnapshot mismatch")))(value.contractSnapshot), !Array.isArray(value.components) ? pushIssue(issues, "$.components", "invalid_type", "expected an array") : ((seenC, wanted, prev) => (value.components.forEach((c, idx) => ((cp) => !isRecord2(c) ? pushIssue(issues, cp, "invalid_type", "expected an object") : (checkClosedKeys(c, cp, ["id", "contractDigest"], ["id", "contractDigest"], issues), ((okId, okDig) => !okId ? pushIssue(issues, `${cp}.id`, "invalid_type", "invalid ComponentId") : seenC.has(c.id) ? pushIssue(issues, `${cp}.id`, "MANIFEST_DUPLICATE", `duplicate "${c.id}"`) : (prev.id && compareUtf16(c.id, prev.id) <= 0 && pushIssue(issues, `${cp}.id`, "CONTRACT_ORDER", "unsorted components"), seenC.add(c.id), prev.id = c.id, wanted && okDig && ((w) => w === void 0 ? pushIssue(issues, cp, "MANIFEST_COMPONENT_EXTRA", `unused "${c.id}"`) : w !== c.contractDigest && pushIssue(issues, `${cp}.contractDigest`, "MANIFEST_DIGEST_MISMATCH", `digest mismatch "${c.id}"`))(wanted.get(c.id))))(typeof c.id === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(c.id), checkDigest(c.contractDigest, `${cp}.contractDigest`, issues))))(`$.components[${idx}]`)), wanted && [...wanted.keys()].forEach((id) => !seenC.has(id) && pushIssue(issues, "$.components", "MANIFEST_COMPONENT_MISSING", `missing "${id}"`))))(/* @__PURE__ */ new Set(), docSnap ? new Map(extractDocumentComponents(options.document).map((c) => [c.id, c.contractDigest])) : void 0, { id: "" }));
+  try {
+    Math.max(rawBytes ?? 0, canonicalByteLength(value)) > FOCUS_MAX_MANIFEST_BYTES && pushIssue(issues, "$", "MANIFEST_SIZE_EXCEEDED", `manifest exceeds ${FOCUS_MAX_MANIFEST_BYTES} bytes`);
+  } catch {
+    pushIssue(issues, "$", "invalid_json", "non-canonical manifest value");
+  }
   if (issues.length > 0) return { ok: false, issues };
   return { ok: true, value };
 }
+var validatePreviousFocusManifest = (value) => validateManifestCore(value, void 0, true);
 
 // ../../focus/src/artifact/check.ts
 var DISALLOWED_ANCHOR_CHARS_RE = /[\s\u0000-\u001f\u007f-\u009f]/;
@@ -2674,7 +2716,7 @@ function checkFocusArtifact(input, options = {}) {
   }
   let previousManifest;
   if (options.previousManifest !== void 0) {
-    const manifestCheck = validateFocusArtifactManifest(options.previousManifest);
+    const manifestCheck = validatePreviousFocusManifest(options.previousManifest);
     if (!manifestCheck.ok) {
       for (const issue2 of manifestCheck.issues) {
         const suffix = issue2.path === "$" ? "" : issue2.path.slice(1);
@@ -2735,6 +2777,7 @@ function assertFocusArtifact(input, options = {}) {
   return result;
 }
 export {
+  COMPONENT_BUDGETS,
   COMPONENT_MAX_DEPTH,
   COMPONENT_MAX_NODES,
   DIAGRAM_INTENTS,

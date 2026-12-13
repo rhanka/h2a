@@ -55,3 +55,12 @@ export declare function isAnchorableId(value: string): boolean;
 export declare function checkFocusArtifact(input: unknown, options?: FocusArtifactCheckOptions): FocusArtifactCheckResult;
 /** Assert the common artifact gate or throw DecisionDossierValidationError with all structured issues. */
 export declare function assertFocusArtifact(input: unknown, options?: FocusArtifactCheckOptions): FocusArtifactCheckOk;
+export type FocusStandaloneArtifactCheckResult = {
+    readonly ok: true;
+    readonly bytes: number;
+} | {
+    readonly ok: false;
+    readonly bytes: number;
+    readonly issues: readonly ValidationIssue[];
+};
+export declare function checkStandaloneArtifact(html: string): FocusStandaloneArtifactCheckResult;
