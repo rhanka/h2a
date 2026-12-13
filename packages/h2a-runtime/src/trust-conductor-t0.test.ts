@@ -18,6 +18,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -25,6 +26,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { durableWorkspaceId } from "@sentropic/track";
@@ -733,9 +735,14 @@ describe("lot T0 — délégation grant-conductor / revoke-conductor", () => {
   it("submodule refusé (R4): gitlink vers modules", async () => {
     const box = makeBox();
     const ws = join(box.home, "ws");
-    mkdirSync(ws, { recursive: true });
-    writeFileSync(join(ws, ".git"), `gitdir: ${join(box.home, "parent.git", "modules", "ws")}\n`);
-    mkdirSync(join(box.home, "parent.git", "modules", "ws"), { recursive: true });
+    const moduleGitDir = join(box.home, "parent.git", "modules", "ws");
+    mkdirSync(dirname(moduleGitDir), { recursive: true });
+    expect(spawnSync("git", ["init", "-q", "--separate-git-dir", moduleGitDir, ws]).status).toBe(0);
+    expect(
+      spawnSync("git", [
+        "-C", ws, "-c", "user.email=t0@example.test", "-c", "user.name=t0", "commit", "--allow-empty", "-qm", "t0",
+      ]).status,
+    ).toBe(0);
     writePresence(box, { workspacePath: ws });
     await grantConductor(box, CONDUCTOR_INSTANCE, ws);
     const before = snapshotConfigs(box);
@@ -823,5 +830,126 @@ describe("issue #911 — presence workspace id derivation", () => {
     expect(readFileSync(codexConfigPath(box.env), "utf8")).toContain(`[projects."${realpathSync(wtInternal)}"]`);
     await expectConductorRefusal(box, "codex", rogue, {}, "trust-scope-foreign-workspace");
     await expectConductorRefusal(box, "codex", wtExternal, {}, "trust-scope-foreign-workspace");
+  });
+
+  it("fails closed when env.PATH lacks git, git fails, or .git is damaged (no uuid fallback for git workspaces)", async () => {
+    const box = makeBox();
+    const ws = join(box.home, "ws-911-failclosed");
+    gitInitRepo(ws);
+    const wsReal = realpathSync(ws);
+    const uuidId = deriveTrustWorkspaceId(T0_MACHINE_ID, wsReal);
+    await grantConductor(box, CONDUCTOR_INSTANCE, ws);
+    writePresence(box, { workspacePath: ws, workspaceId: uuidId });
+
+    const emptyBin = join(box.base, "empty-bin");
+    const failingBin = join(box.base, "failing-bin");
+    const unexecBin = join(box.base, "unexec-bin");
+    const signalBin = join(box.base, "signal-bin");
+    for (const dir of [emptyBin, failingBin, unexecBin, signalBin]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(failingBin, "git"), "#!/bin/sh\nexit 2\n", { mode: 0o700 });
+    writeFileSync(join(unexecBin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o600 });
+    chmodSync(join(unexecBin, "git"), 0o600);
+    writeFileSync(join(signalBin, "git"), "#!/bin/sh\nkill -TERM $$\n", { mode: 0o700 });
+
+    const restrictedPaths = process.platform === "win32" ? [emptyBin, ""] : [emptyBin, "", failingBin, unexecBin, signalBin];
+    for (const restrictedPath of restrictedPaths) {
+      expect(() =>
+        resolveConductorTrustContextSync(
+          { ...box.env, PATH: restrictedPath },
+          CONDUCTOR_INSTANCE,
+          box.now,
+          undefined,
+          T0_MACHINE_ID,
+          false,
+        ),
+      ).toThrow(/cannot verify conductor workspace id/);
+    }
+
+    // Damaged .git variants must fail closed instead of falling back to uuid.
+    const damagedHead = join(box.home, "ws-911-bad-head");
+    gitInitRepo(damagedHead);
+    writeFileSync(join(damagedHead, ".git", "HEAD"), "corrupt-head\n");
+
+    const damagedLink = join(box.home, "ws-911-bad-link");
+    mkdirSync(damagedLink, { recursive: true });
+    writeFileSync(join(damagedLink, ".git"), `gitdir: ${join(box.base, "nonexistent-gitdir")}\n`);
+
+    const damagedObj = join(box.home, "ws-911-bad-obj");
+    gitInitRepo(damagedObj);
+    for (const entry of readdirSync(join(damagedObj, ".git", "objects"))) {
+      if (entry !== "info" && entry !== "pack") {
+        rmSync(join(damagedObj, ".git", "objects", entry), { recursive: true, force: true });
+      }
+    }
+
+    for (const damaged of [damagedHead, damagedLink, damagedObj]) {
+      clearPresence(box);
+      writePresence(box, { workspacePath: damaged, workspaceId: deriveTrustWorkspaceId(T0_MACHINE_ID, realpathSync(damaged)) });
+      expect(() =>
+        resolveConductorTrustContextSync(box.env, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, false),
+      ).toThrow(/cannot verify conductor workspace id/);
+    }
+  });
+
+  it("scrubs GIT_DIR and GIT_WORK_TREE from process.env and passed env so foreign repos cannot spoof the id", () => {
+    const box = makeBox();
+    const repoA = join(box.home, "ws-911-gitdir-a");
+    const repoB = join(box.home, "ws-911-gitdir-b");
+    gitInitRepo(repoA);
+    gitInitRepo(repoB);
+    const repoAReal = realpathSync(repoA);
+    const repoBReal = realpathSync(repoB);
+    const idA = durableWorkspaceId(repoAReal)!;
+    const idB = durableWorkspaceId(repoBReal)!;
+    expect(idA).not.toBe(idB);
+
+    const prevGitDir = process.env.GIT_DIR;
+    const prevGitWorkTree = process.env.GIT_WORK_TREE;
+    try {
+      process.env.GIT_DIR = join(repoAReal, ".git");
+      process.env.GIT_WORK_TREE = repoAReal;
+      const poisonedEnv = { ...box.env, GIT_DIR: join(repoAReal, ".git"), GIT_WORK_TREE: repoAReal };
+      for (const testEnv of [box.env, poisonedEnv]) {
+        clearPresence(box);
+        writePresence(box, { workspacePath: repoB, workspaceId: idA });
+        expect(() =>
+          resolveConductorTrustContextSync(testEnv, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, false),
+        ).toThrow(`conductor workspace id mismatch for ${CONDUCTOR_INSTANCE} (presence ${idA} !== derived ${idB})`);
+
+        clearPresence(box);
+        writePresence(box, { workspacePath: repoB, workspaceId: idB });
+        const ctx = resolveConductorTrustContextSync(testEnv, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, false);
+        expect(ctx.workspaceReal).toBe(repoBReal);
+      }
+    } finally {
+      if (prevGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = prevGitDir;
+      if (prevGitWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+      else process.env.GIT_WORK_TREE = prevGitWorkTree;
+    }
+  });
+
+  it("allows legacy path id only for a genuinely non-git directory while conductor trust still refuses non-git targets", async () => {
+    const box = makeBox();
+    const plain = mkdtempSync(join(tmpdir(), "h2a-t0-nongit-"));
+    tempBases.push(plain);
+    const plainReal = realpathSync(plain);
+    const plainUuid = deriveTrustWorkspaceId(T0_MACHINE_ID, plainReal);
+    writePresence(box, { workspacePath: plain, workspaceId: plainUuid });
+    await grantConductor(box, CONDUCTOR_INSTANCE, plain);
+
+    const ctx = resolveConductorTrustContextSync(box.env, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, true);
+    expect(ctx.workspaceReal).toBe(plainReal);
+    expect(ctx.workspaceId).toBe(plainUuid);
+
+    // Conductor target scope still refuses non-git targets.
+    await expectConductorRefusal(box, "codex", plain, {}, "trust-scope-foreign-repo");
+
+    // Without git in env.PATH, even a non-git directory fails closed.
+    const emptyBin = join(box.base, "empty-bin-nongit");
+    mkdirSync(emptyBin, { recursive: true });
+    expect(() =>
+      resolveConductorTrustContextSync({ ...box.env, PATH: emptyBin }, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, false),
+    ).toThrow(/cannot verify conductor workspace id/);
   });
 });
