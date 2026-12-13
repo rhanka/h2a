@@ -1,7 +1,7 @@
 import type { FocusDocument } from "../model.js";
 import type { ValidationResult } from "../validation/index.js";
 export declare const FOCUS_ARTIFACT_TYPE: "focus-dossier";
-export declare const FOCUS_DOSSIER_CONTRACT: "focus-dossier/1";
+export declare const FOCUS_DOSSIER_CONTRACT: "focus-dossier/1", FOCUS_DOSSIER_COMPONENTS_CONTRACT: "focus-dossier/1.1", FOCUS_MAX_MANIFEST_BYTES: 1048576;
 export declare const FOCUS_VIEWS_CONTRACT: "focus-views/1";
 export declare const FOCUS_TEMPLATE_ID: "focus-dossier";
 export declare const FOCUS_DOCUMENT_PATH: "dossier.json";
@@ -62,10 +62,22 @@ export interface FocusManifestGenerator {
     readonly name: string;
     readonly version: string;
 }
+export type FocusManifestSnapshotRef = {
+    readonly id: string;
+    readonly version: string;
+    readonly digest: string;
+};
+export type FocusManifestComponentRef = {
+    readonly id: string;
+    readonly contractDigest: string;
+};
+export type FocusManifestValidationOptions = {
+    readonly document?: FocusDocument;
+};
 /** Contract focus-dossier/1 (SPEC-r3 §2.4 & Annexe A). */
 export interface FocusArtifactManifest {
     readonly artifactType: typeof FOCUS_ARTIFACT_TYPE;
-    readonly contract: typeof FOCUS_DOSSIER_CONTRACT;
+    readonly contract: typeof FOCUS_DOSSIER_CONTRACT | typeof FOCUS_DOSSIER_COMPONENTS_CONTRACT;
     readonly templateId: typeof FOCUS_TEMPLATE_ID;
     readonly document: FocusManifestDocument;
     readonly renderer: FocusManifestRenderer;
@@ -75,6 +87,8 @@ export interface FocusArtifactManifest {
     readonly derived: readonly FocusDerivedFileEntry[];
     readonly retiredRefs: readonly string[];
     readonly generator: FocusManifestGenerator;
+    readonly contractSnapshot?: FocusManifestSnapshotRef;
+    readonly components?: readonly FocusManifestComponentRef[];
 }
 export interface FocusDiagramDerivedEntry {
     readonly scene: Readonly<Record<string, unknown>>;
@@ -136,12 +150,12 @@ export declare function computeNextRevisionAndRetiredRefs(currentDigest: string,
 };
 export declare function buildDerivedFileEntry(path: string, value: unknown, mimeType: string): FocusDerivedFileEntry;
 export declare function buildFocusViewsDocument(input: BuildFocusViewsDocumentInput): FocusViewsDocument;
+export declare const extractDocumentComponents: (doc: FocusDocument) => FocusManifestComponentRef[];
 export declare function buildFocusArtifactManifest(input: BuildFocusArtifactManifestInput): FocusArtifactManifest;
 /** Closed validation for focus-views/1 companion JSON (SPEC-r3 §2.4.1). */
 export declare function validateFocusViewsDocument(value: unknown, expected?: {
     readonly documentDigest?: string;
     readonly rendererDigest?: string;
 }): ValidationResult<FocusViewsDocument>;
-/** Closed validation for focus-dossier/1 manifest (SPEC-r3 Annexe A). */
-export declare function validateFocusArtifactManifest(value: unknown): ValidationResult<FocusArtifactManifest>;
+export declare const validateFocusArtifactManifest: (value: unknown, options?: FocusManifestValidationOptions) => ValidationResult<FocusArtifactManifest>, validatePreviousFocusManifest: (value: unknown) => ValidationResult<FocusArtifactManifest>;
 export {};

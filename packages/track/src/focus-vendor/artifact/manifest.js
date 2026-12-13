@@ -4,7 +4,7 @@ import { baseDigest, canonicalJson } from "../editing/digest.js";
 import { isEvidenceDossier, isReportDocument } from "../model.js";
 import { DOSSIER_V1_2_SCHEMA_ID, DOSSIER_V2_1_SCHEMA_ID, DOSSIER_V2_2_SCHEMA_ID, REPORT_V1_1_SCHEMA_ID, collectComponentAnchors, } from "../validation/index.js";
 export const FOCUS_ARTIFACT_TYPE = "focus-dossier";
-export const FOCUS_DOSSIER_CONTRACT = "focus-dossier/1";
+export const FOCUS_DOSSIER_CONTRACT = "focus-dossier/1", FOCUS_DOSSIER_COMPONENTS_CONTRACT = "focus-dossier/1.1", FOCUS_MAX_MANIFEST_BYTES = 1_048_576;
 export const FOCUS_VIEWS_CONTRACT = "focus-views/1";
 export const FOCUS_TEMPLATE_ID = "focus-dossier";
 export const FOCUS_DOCUMENT_PATH = "dossier.json";
@@ -181,14 +181,17 @@ export function buildFocusViewsDocument(input) {
         diagrams: input.diagrams,
     };
 }
+export const extractDocumentComponents = (doc) => ((map) => { for (const stack = [...doc.sections]; stack.length;)
+    ((cur) => isRecord(cur) && cur.kind === "component" && typeof cur.component === "string" && typeof cur.contractDigest === "string" && ((id) => (map.has(id) && map.get(id) !== cur.contractDigest && (() => { throw new Error(`Inconsistent contractDigest for "${id}"`); })(), map.set(id, cur.contractDigest), isRecord(cur.slots) && Object.values(cur.slots).forEach(xs => Array.isArray(xs) && stack.push(...xs))))(cur.component.startsWith("ui://sentropic/components/") ? cur.component.slice(26) : cur.component))(stack.pop()); return [...map.entries()].sort(([a], [b]) => compareUtf16(a, b)).map(([id, contractDigest]) => ({ id, contractDigest })); })(new Map());
 export function buildFocusArtifactManifest(input) {
     const bytes = canonicalJsonBytes(input.document);
     const digest = digestBytes(bytes);
     const anchors = extractDocumentAnchors(input.document);
     const { seq, parentDigest, retiredRefs } = computeNextRevisionAndRetiredRefs(digest, anchors, input.previousManifest);
+    const compSnap = isEvidenceDossier(input.document) && input.document.schemaVersion === 2.1 ? input.document.contractSnapshot : undefined;
     const manifest = {
         artifactType: FOCUS_ARTIFACT_TYPE,
-        contract: FOCUS_DOSSIER_CONTRACT,
+        contract: compSnap ? FOCUS_DOSSIER_COMPONENTS_CONTRACT : FOCUS_DOSSIER_CONTRACT,
         templateId: FOCUS_TEMPLATE_ID,
         document: {
             path: FOCUS_DOCUMENT_PATH,
@@ -231,8 +234,9 @@ export function buildFocusArtifactManifest(input) {
             name: input.generator.name,
             version: input.generator.version,
         },
+        ...(compSnap ? { contractSnapshot: { id: compSnap.id, version: compSnap.version, digest: compSnap.digest }, components: extractDocumentComponents(input.document) } : {}),
     };
-    const checked = validateFocusArtifactManifest(manifest);
+    const checked = validateFocusArtifactManifest(manifest, { document: input.document });
     if (!checked.ok) {
         throw new Error(`Invalid focus.manifest.json: ${checked.issues.map((i) => `${i.path} ${i.code}: ${i.message}`).join("; ")}`);
     }
@@ -322,8 +326,20 @@ export function validateFocusViewsDocument(value, expected) {
     return { ok: true, value: value };
 }
 /** Closed validation for focus-dossier/1 manifest (SPEC-r3 Annexe A). */
-export function validateFocusArtifactManifest(value) {
+function validateManifestCore(value, options, historical = false) {
     const issues = [];
+    let rawBytes;
+    if (typeof value === "string" || value instanceof Uint8Array) {
+        const raw = typeof value === "string" ? new TextEncoder().encode(value) : value;
+        if ((rawBytes = raw.byteLength) > FOCUS_MAX_MANIFEST_BYTES)
+            return { ok: false, issues: [{ path: "$", code: "MANIFEST_SIZE_EXCEEDED", message: `manifest ${rawBytes} bytes exceed ${FOCUS_MAX_MANIFEST_BYTES}` }] };
+        try {
+            value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
+        }
+        catch {
+            return { ok: false, issues: [{ path: "$", code: "invalid_json", message: "invalid UTF-8 or JSON manifest" }] };
+        }
+    }
     if (!isRecord(value)) {
         return { ok: false, issues: [{ path: "$", code: "invalid_type", message: "expected a manifest object" }] };
     }
@@ -340,12 +356,14 @@ export function validateFocusArtifactManifest(value) {
         "retiredRefs",
         "generator",
     ];
-    checkClosedKeys(value, "$", topKeys, topKeys, issues);
+    const isV11 = value.contract === FOCUS_DOSSIER_COMPONENTS_CONTRACT, allowedTop = isV11 ? [...topKeys, "contractSnapshot", "components"] : topKeys;
+    checkClosedKeys(value, "$", allowedTop, allowedTop, issues);
     if (value.artifactType !== FOCUS_ARTIFACT_TYPE) {
         pushIssue(issues, "$.artifactType", "invalid_manifest", `expected "${FOCUS_ARTIFACT_TYPE}"`);
     }
-    if (value.contract !== FOCUS_DOSSIER_CONTRACT) {
-        pushIssue(issues, "$.contract", "invalid_contract", `expected "${FOCUS_DOSSIER_CONTRACT}"`);
+    const docSnap = options?.document && isEvidenceDossier(options.document) && options.document.schemaVersion === 2.1 ? options.document.contractSnapshot : undefined;
+    if ((value.contract !== FOCUS_DOSSIER_CONTRACT && !isV11) || (docSnap !== undefined && !isV11)) {
+        pushIssue(issues, "$.contract", "invalid_contract", `expected "${docSnap ? FOCUS_DOSSIER_COMPONENTS_CONTRACT : FOCUS_DOSSIER_CONTRACT}"`);
     }
     if (value.templateId !== FOCUS_TEMPLATE_ID) {
         pushIssue(issues, "$.templateId", "invalid_manifest", `expected "${FOCUS_TEMPLATE_ID}"`);
@@ -480,7 +498,15 @@ export function validateFocusArtifactManifest(value) {
         checkNonEmptyString(value.generator.name, "$.generator.name", issues);
         checkNonEmptyString(value.generator.version, "$.generator.version", issues);
     }
+    isV11 && (!historical && !docSnap && pushIssue(issues, "$", "MANIFEST_DOCUMENT_REQUIRED", "focus-dossier/1.1 manifest requires v2.1 document with contractSnapshot"), !isRecord(value.contractSnapshot) ? pushIssue(issues, "$.contractSnapshot", "invalid_type", "expected an object") : ((s) => (checkClosedKeys(s, "$.contractSnapshot", ["id", "version", "digest"], ["id", "version", "digest"], issues), (typeof s.id !== "string" || s.id.length > 128 || !/^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/.test(s.id)) && pushIssue(issues, "$.contractSnapshot.id", "invalid_type", "invalid snapshot id"), checkNonEmptyString(s.version, "$.contractSnapshot.version", issues), checkDigest(s.digest, "$.contractSnapshot.digest", issues), docSnap && (s.id !== docSnap.id || s.version !== docSnap.version || s.digest !== docSnap.digest) && pushIssue(issues, "$.contractSnapshot", "SNAPSHOT_REF_MISMATCH", "contractSnapshot mismatch")))(value.contractSnapshot), !Array.isArray(value.components) ? pushIssue(issues, "$.components", "invalid_type", "expected an array") : ((seenC, wanted, prev) => (value.components.forEach((c, idx) => ((cp) => !isRecord(c) ? pushIssue(issues, cp, "invalid_type", "expected an object") : (checkClosedKeys(c, cp, ["id", "contractDigest"], ["id", "contractDigest"], issues), ((okId, okDig) => !okId ? pushIssue(issues, `${cp}.id`, "invalid_type", "invalid ComponentId") : seenC.has(c.id) ? pushIssue(issues, `${cp}.id`, "MANIFEST_DUPLICATE", `duplicate "${c.id}"`) : (prev.id && compareUtf16(c.id, prev.id) <= 0 && pushIssue(issues, `${cp}.id`, "CONTRACT_ORDER", "unsorted components"), seenC.add(c.id), prev.id = c.id, wanted && okDig && ((w) => w === undefined ? pushIssue(issues, cp, "MANIFEST_COMPONENT_EXTRA", `unused "${c.id}"`) : w !== c.contractDigest && pushIssue(issues, `${cp}.contractDigest`, "MANIFEST_DIGEST_MISMATCH", `digest mismatch "${c.id}"`))(wanted.get(c.id))))(typeof c.id === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(c.id), checkDigest(c.contractDigest, `${cp}.contractDigest`, issues))))(`$.components[${idx}]`)), wanted && [...wanted.keys()].forEach(id => !seenC.has(id) && pushIssue(issues, "$.components", "MANIFEST_COMPONENT_MISSING", `missing "${id}"`))))(new Set(), docSnap ? new Map(extractDocumentComponents(options.document).map(c => [c.id, c.contractDigest])) : undefined, { id: "" }));
+    try {
+        Math.max(rawBytes ?? 0, canonicalByteLength(value)) > FOCUS_MAX_MANIFEST_BYTES && pushIssue(issues, "$", "MANIFEST_SIZE_EXCEEDED", `manifest exceeds ${FOCUS_MAX_MANIFEST_BYTES} bytes`);
+    }
+    catch {
+        pushIssue(issues, "$", "invalid_json", "non-canonical manifest value");
+    }
     if (issues.length > 0)
         return { ok: false, issues };
     return { ok: true, value: value };
 }
+export const validateFocusArtifactManifest = (value, options) => validateManifestCore(value, options, false), validatePreviousFocusManifest = (value) => validateManifestCore(value, undefined, true);

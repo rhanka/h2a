@@ -8,13 +8,13 @@ import {
   validateThemeCss,
   validateThemeId,
 } from '@sentropic/focus';
-import type { ProseLengthOptions } from '@sentropic/focus/validate';
+import type { ApprovedContractSnapshot, AssetInventory, ProseLengthOptions } from '@sentropic/focus/validate';
 import type { DiagramNode, FocusDocument, FocusDossierLabels } from '@sentropic/focus';
 import {
   buildDerivedFileEntry,
   buildFocusArtifactManifest,
   buildFocusViewsDocument,
-  canonicalJsonString,
+  canonicalJsonString, checkStandaloneArtifact,
   rendererManifestDigest,
   validateFocusArtifactManifest,
   validateFocusViewsDocument,
@@ -108,6 +108,7 @@ export interface FocusBuildOptions {
   readonly themeId?: string;
   /** Dossier file directory for relative markdown images (inlined at build time, never fetched). */
   readonly imageBaseDir?: string;
+  readonly contractSnapshot?: ApprovedContractSnapshot; readonly assetInventory?: AssetInventory;
 }
 
 /**
@@ -143,7 +144,7 @@ function toArtifactFragment(html: string, themeId?: string, themeStyleBlocks = '
 }
 
 export interface FocusBuildOutcome {
-  readonly html: string;
+  readonly html: string; readonly bytes: number;
   readonly warnings: readonly string[];
 }
 
@@ -167,7 +168,7 @@ export interface FocusReleaseArtifactBundle {
 }
 
 export interface FocusReleaseBundleOutcome {
-  readonly html?: string;
+  readonly html?: string; readonly htmlBytes?: number;
   readonly warnings: readonly string[];
   readonly artifact?: FocusReleaseArtifactBundle;
 }
@@ -212,7 +213,7 @@ export function buildFocusReleaseBundle(
     if (includeArtifact) {
       const checked = checkFocusArtifact(
         documentInput,
-        { previousManifest: options.previousManifest, readabilityOptions: { proseLimits: options.proseLimits } }
+        { previousManifest: options.previousManifest, readabilityOptions: { proseLimits: options.proseLimits }, contractSnapshot: options.contractSnapshot, assetInventory: options.assetInventory }
       );
       if (!checked.ok) {
         const summary = checked.issues.map((i) => `${i.path} ${i.code}: ${i.message}`).join('; ');
@@ -232,7 +233,7 @@ export function buildFocusReleaseBundle(
       //   - packages/h2a/focus-kit/test/evidence-browser.test.mjs:122 (8 122 984 bytes via evidence-harness.mjs:13)
       //   - packages/h2a/focus-kit/test/evidence-performance-browser.test.mjs:19-32 (> 30 MB large corpus & 1 596 479-byte doubled corpus, SHA-256 frozen in fixtures/evidence-performance-policy.v1.json)
       // Stopped here without deciding the design; checkFocusArtifact / h2a focus check / h2a_focus_check enforce 1 048 576 bytes by default.
-      const artifactChecked = assertFocusArtifact(documentInput, { maxDocumentBytes: null, skipReadability: true });
+      const artifactChecked = assertFocusArtifact(documentInput, { maxDocumentBytes: null, skipReadability: true, contractSnapshot: options.contractSnapshot, assetInventory: options.assetInventory });
       inputDocument = artifactChecked.document;
       canonicalDocumentDigest = artifactChecked.documentDigest;
     }
@@ -254,7 +255,7 @@ export function buildFocusReleaseBundle(
     ...inputDocument,
     sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
   };
-  const document = assertFocusForPresentation(presentationInput, { proseLimits: options.proseLimits });
+  const document = assertFocusForPresentation(presentationInput, { proseLimits: options.proseLimits, contractSnapshot: options.contractSnapshot, assetInventory: options.assetInventory });
   // Blocking: a refused or degraded drawing stops the build before any output is written.
   for (const section of diagramSections) {
     const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
@@ -276,7 +277,7 @@ export function buildFocusReleaseBundle(
     if (includeHtml) renderer = readAsset('renderer.html');
   }
 
-  let finalHtml: string | undefined;
+  let finalHtml: string | undefined, htmlBytes: number | undefined;
   if (includeHtml) {
     if (!renderer.includes('<!--FOCUS_PAYLOAD-->') || !renderer.includes('<!--FOCUS_TITLE-->')) throw new Error('Invalid Focus renderer asset; rebuild the kit');
     const build = {
@@ -323,6 +324,8 @@ export function buildFocusReleaseBundle(
       }
       finalHtml = html;
     }
+    const sc = target === 'document' ? checkStandaloneArtifact(finalHtml) : { ok: true as const, bytes: Buffer.byteLength(finalHtml, 'utf8') };
+    if (!sc.ok) throw new Error(`Standalone Focus artifact failed offline check: ${sc.issues.map(i => `${i.code}: ${i.message}`).join('; ')}`); else htmlBytes = sc.bytes;
   }
 
   let artifact: FocusReleaseArtifactBundle | undefined;
@@ -386,7 +389,7 @@ export function buildFocusReleaseBundle(
       ...(options.previousManifest !== undefined ? { previousManifest: options.previousManifest as FocusArtifactManifest } : {}),
       createdAt: options.createdAt ?? new Date().toISOString(),
     });
-    const manifestCheck = validateFocusArtifactManifest(manifestDoc);
+    const manifestJson = canonicalJsonString(manifestDoc), manifestCheck = validateFocusArtifactManifest(manifestJson, { document: inputDocument });
     if (!manifestCheck.ok) {
       const err = new Error(`invalid focus.manifest.json: ${manifestCheck.issues.map((i) => `${i.path} ${i.code}: ${i.message}`).join('; ')}`);
       (err as unknown as { issues: unknown }).issues = manifestCheck.issues;
@@ -397,13 +400,13 @@ export function buildFocusReleaseBundle(
       bindingName: checkedBindingName,
       documentDigest: canonicalDocumentDigest,
       documentJson: canonicalDocumentJson,
-      manifestJson: canonicalJsonString(manifestDoc),
+      manifestJson,
       ...(viewsJson !== undefined ? { viewsJson } : {}),
     };
   }
 
   return {
-    ...(finalHtml !== undefined ? { html: finalHtml } : {}),
+    ...(finalHtml !== undefined ? { html: finalHtml, htmlBytes } : {}),
     warnings,
     ...(artifact !== undefined ? { artifact } : {}),
   };
@@ -412,7 +415,7 @@ export function buildFocusReleaseBundle(
 export function buildFocusDossierWithDiagnostics(input: unknown, options: FocusBuildOptions = {}): FocusBuildOutcome {
   const outcome = buildFocusReleaseBundle(input, { ...options, includeHtml: true, includeArtifact: false });
   return {
-    html: outcome.html!,
+    html: outcome.html!, bytes: outcome.htmlBytes!,
     warnings: outcome.warnings,
   };
 }
