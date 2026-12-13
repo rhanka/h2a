@@ -237,10 +237,7 @@ export const run = async (
       new Date().toISOString(),
     );
 
-    // A recorded decision is presented as it was written: `.track` is append-only, so a sealed
-    // dossier that carries no figure can never acquire one. `mode: 'history'` exempts exactly that
-    // absence (architect ruling diagram-optional-history, option 1) while every other gate — and any
-    // invalid diagram actually present — still refuses.
+    // Present the recorded decision as written in the append-only Track journal.
     const presentation = { mode: "history" } as const;
 
     switch (parsed.format) {
