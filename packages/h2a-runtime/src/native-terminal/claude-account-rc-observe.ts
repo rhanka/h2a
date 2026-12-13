@@ -637,3 +637,84 @@ export function verifyBoundClaudeAccountEvidence(
   freezePolicyValue(verified);
   return verified;
 }
+
+// --- Step 4: Lot 4 exact R5 eligibility before any terminal action. ---
+export type ClaudeRcOptInTuple = ClaudeAccountOwnerPolicySessionRef;
+export type ClaudeRcEligibilityRefusal =
+  | "not_opted_in" | "invalid-opt-in" | "invalid-session-binding"
+  | "session-mismatch" | "stale-host-generation" | "stale_incarnation" | "control-opt-in-forbidden";
+export type ClaudeRcEligibilityMatch = Readonly<{ eligible: true; optIn: ClaudeRcOptInTuple; session: ClaudeAccountSourceSession }>;
+export type ClaudeRcEligibilityDecision = ClaudeRcEligibilityMatch | Readonly<{ eligible: false; reason: ClaudeRcEligibilityRefusal }>;
+export type ClaudeRcTerminalActionResult<T> =
+  | Readonly<{ ok: true; eligibility: ClaudeRcEligibilityMatch; result: T }>
+  | Readonly<{ ok: false; reason: ClaudeRcEligibilityRefusal }>;
+
+const CONTROL_OPT_IN_FIELDS = new Set(["optIn", "grantOptIn", "restoreOptIn", "optInOverride", "allowlist", "grant", "restore"]);
+const CONTROL_OPT_IN_ACTIONS = new Set(["on", "opt-in", "grant-opt-in", "restore-opt-in", "enable-opt-in", "grant", "restore"]);
+
+function parseOptInTuple(value: unknown): ClaudeRcOptInTuple | null {
+  const rec = asRecord(value);
+  if (!rec || !hasExactKeys(rec, ["sessionId", "hostGeneration", "incarnation"])) return null;
+  if (!isExactStr(rec.sessionId) || !isExactStr(rec.hostGeneration) || !isExactStr(rec.incarnation)) return null;
+  return { sessionId: rec.sessionId, hostGeneration: rec.hostGeneration, incarnation: rec.incarnation };
+}
+
+function hasForbiddenControlOptInMutation(value: unknown, seen = new Set<unknown>()): boolean {
+  if (value === null || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some((item) => hasForbiddenControlOptInMutation(item, seen));
+  const rec = value as Readonly<Record<string, unknown>>;
+  for (const key of Object.keys(rec)) {
+    if (CONTROL_OPT_IN_FIELDS.has(key) || hasForbiddenControlOptInMutation(rec[key], seen)) return true;
+  }
+  const verb = typeof rec.verb === "string" ? rec.verb : typeof rec.action === "string" ? rec.action : null;
+  return verb !== null && CONTROL_OPT_IN_ACTIONS.has(verb);
+}
+
+/** RULING R5 eligibility check: RC recovery requires the exact H2A-RA
+ * opt-in tuple `(sessionId, hostGeneration, incarnation)` matching the
+ * live session identity. Fails closed on missing, malformed, or stale
+ * tuples; an opt-in never survives a hostGeneration or incarnation change. */
+export function checkClaudeRcOptInEligibility(params: Readonly<{
+  optIn: ClaudeRcOptInTuple | null | undefined;
+  liveSession: ClaudeAccountSourceSession;
+}>): ClaudeRcEligibilityDecision {
+  const session = parseSourceSession(params?.liveSession);
+  if (!session) return Object.freeze({ eligible: false, reason: "invalid-session-binding" });
+  if (params?.optIn === null || params?.optIn === undefined) return Object.freeze({ eligible: false, reason: "not_opted_in" });
+  const optIn = parseOptInTuple(params.optIn);
+  if (!optIn) return Object.freeze({ eligible: false, reason: "invalid-opt-in" });
+  if (optIn.sessionId !== session.sessionId) return Object.freeze({ eligible: false, reason: "session-mismatch" });
+  if (optIn.hostGeneration !== session.hostGeneration) return Object.freeze({ eligible: false, reason: "stale-host-generation" });
+  if (optIn.incarnation !== session.incarnation) return Object.freeze({ eligible: false, reason: "stale_incarnation" });
+  const decision: ClaudeRcEligibilityMatch = { eligible: true, optIn, session };
+  freezePolicyValue(decision);
+  return decision;
+}
+
+/** Revalidate exact R5 opt-in eligibility immediately before executing a
+ * state-changing terminal action. Never caches eligibility across calls,
+ * rejects any CONTROL attempt to grant or restore an opt-in, and produces
+ * zero terminal actions whenever eligibility fails. */
+export function runClaudeRcTerminalAction<T>(params: Readonly<{
+  readOptIn: () => ClaudeRcOptInTuple | null | undefined;
+  readLiveSession: () => ClaudeAccountSourceSession;
+  terminalAction: (verified: ClaudeRcEligibilityMatch) => T;
+  controlRequest?: unknown;
+}>): ClaudeRcTerminalActionResult<T> {
+  if (params?.controlRequest !== undefined) {
+    if (!asRecord(params.controlRequest) || hasForbiddenControlOptInMutation(params.controlRequest)) {
+      return Object.freeze({ ok: false, reason: "control-opt-in-forbidden" });
+    }
+  }
+  if (typeof params?.readLiveSession !== "function") return Object.freeze({ ok: false, reason: "invalid-session-binding" });
+  let liveSession: ClaudeAccountSourceSession;
+  try { liveSession = params.readLiveSession(); } catch { return Object.freeze({ ok: false, reason: "invalid-session-binding" }); }
+  if (typeof params?.readOptIn !== "function") return Object.freeze({ ok: false, reason: "not_opted_in" });
+  let optIn: ClaudeRcOptInTuple | null | undefined;
+  try { optIn = params.readOptIn(); } catch { return Object.freeze({ ok: false, reason: "not_opted_in" }); }
+  const eligibility = checkClaudeRcOptInEligibility({ optIn, liveSession });
+  if (!eligibility.eligible) return Object.freeze({ ok: false, reason: eligibility.reason });
+  if (typeof params?.terminalAction !== "function") return Object.freeze({ ok: false, reason: "invalid-session-binding" });
+  return { ok: true, eligibility, result: params.terminalAction(eligibility) };
+}
