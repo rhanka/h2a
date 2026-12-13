@@ -29,6 +29,7 @@ import {
 } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { durableWorkspaceId } from "@sentropic/track";
 import { Command } from "commander";
 
 import {
@@ -825,9 +826,10 @@ export interface ConductorTrustContext {
 
 /**
  * T0 garde conductor (point 3): session h2a requise, instance déclarée sans
- * `~`, présence fraîche ≤ 90 s, `workspace.id` conforme à
- * `deriveWorkspaceId(machineId, realpath(workspace.path))` (G5, path absent =
- * refus), et grant CONDUCTOR déclaré pour ce workspace.
+ * `~`, présence fraîche ≤ 90 s, `workspace.id` vérifié avec la dérivation de
+ * présence (`durableWorkspaceId(workspaceReal)` sinon `deriveTrustWorkspaceId`
+ * pour les dossiers sans commit git, échec = refus), et grant CONDUCTOR déclaré
+ * sur le scope `deriveTrustWorkspaceId(machineId, workspaceReal)`.
  */
 export function resolveConductorTrustContextSync(
   env: Readonly<Record<string, string | undefined>>,
@@ -876,10 +878,26 @@ export function resolveConductorTrustContextSync(
     );
   }
   const workspaceId = deriveTrustWorkspaceId(machineId, workspaceReal);
-  if (presence.workspaceId !== workspaceId) {
+  let durableId: string | undefined;
+  try {
+    durableId = durableWorkspaceId(workspaceReal);
+  } catch (error) {
     failTrust(
       "trust-caller-not-conductor",
-      `conductor workspace id mismatch for ${instance} (presence ${presence.workspaceId} !== derived ${workspaceId})`,
+      `cannot verify conductor workspace id for ${instance} (${workspaceReal}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (durableId !== undefined && !durableId.startsWith("ws:")) {
+    failTrust(
+      "trust-caller-not-conductor",
+      `cannot verify conductor workspace id for ${instance} (invalid derived id)`,
+    );
+  }
+  const presenceWorkspaceId = durableId ?? workspaceId;
+  if (presence.workspaceId !== presenceWorkspaceId) {
+    failTrust(
+      "trust-caller-not-conductor",
+      `conductor workspace id mismatch for ${instance} (presence ${presence.workspaceId} !== derived ${presenceWorkspaceId})`,
     );
   }
   const grants = readConductorGrantsSync(trustConductorsPath(env), trustUid());
