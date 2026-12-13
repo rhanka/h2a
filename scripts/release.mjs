@@ -17,6 +17,7 @@
  *          `@sentropic/h2a` dependency pin to `X.Y.Z`)
  *        - `packages/h2a-runtime/package.json` (heavy runtime, lockstep)
  *        - `packages/track/package.json` (record-only system of record, lockstep)
+ *        - `packages/cli/package.json` (private CLI dependency pins)
  *        - `scripts/smoke-artifact.mjs` (rewrites the `PINNED_RUNTIME_VERSION`
  *          literal to `X.Y.Z`, still a literal — never the tree version)
  *   3. Stage and commit those package files with `release: vX.Y.Z` on a
@@ -66,6 +67,8 @@ const REPO_ROOT = resolve(HERE, "..");
  * on the next release train.
  */
 const SMOKE_PIN_FILE = "scripts/smoke-artifact.mjs";
+const PRIVATE_CLI_LOCK_KEY = "packages/cli";
+const PRIVATE_CLI_MANIFEST = `${PRIVATE_CLI_LOCK_KEY}/package.json`;
 const MCP_CENTRAL_DESCRIPTOR_FILE = "packages/h2a/src/runtime/mcp-central-descriptor.js";
 const BRIDGE_LOCK_FILE = "packages/h2a/src/registry/bridge-lock.ts";
 const SHIPPED_ENTRY_DIGESTS_FILE = "packages/h2a/src/registry/shipped-entry-digests.ts";
@@ -172,22 +175,29 @@ export function parseReleaseVersion(value) {
  * preserved if the input had one).
  *
  * Side-effects on the parsed object:
- * - Sets `.version` to `newVersion`.
+ * - Sets `.version` to `newVersion` unless `bumpVersion` is false.
  * - For every lockstep sibling in `.dependencies` or `.peerDependencies` (see
  *   `LOCKSTEP_DEP_NAMES`), rewrites the requirement to
  *   exact `newVersion` so npm cannot mix releases.
  *
  * @param {string} jsonContent - Raw JSON content of a `package.json` file.
  * @param {string} newVersion - Target version, validated by `parseReleaseVersion`.
+ * @param {{ bumpVersion?: boolean }} options
  * @returns {string} The updated JSON string (pretty-printed, 2-space indent).
  */
-export function bumpPackageJsonContent(jsonContent, newVersion) {
+export function bumpPackageJsonContent(jsonContent, newVersion, { bumpVersion = true } = {}) {
   parseReleaseVersion(newVersion); // validate
   const trailingNewline = jsonContent.endsWith("\n");
   const parsed = JSON.parse(jsonContent);
-  parsed.version = newVersion;
+  if (bumpVersion) parsed.version = newVersion;
+  bumpLockstepDependencyPins(parsed, newVersion);
+  const out = JSON.stringify(parsed, null, 2);
+  return trailingNewline ? `${out}\n` : out;
+}
+
+function bumpLockstepDependencyPins(pkg, newVersion) {
   for (const field of ["dependencies", "peerDependencies"]) {
-    const declared = parsed[field];
+    const declared = pkg[field];
     if (!declared || typeof declared !== "object") continue;
     for (const dep of LOCKSTEP_DEP_NAMES) {
       if (Object.prototype.hasOwnProperty.call(declared, dep)) {
@@ -195,8 +205,6 @@ export function bumpPackageJsonContent(jsonContent, newVersion) {
       }
     }
   }
-  const out = JSON.stringify(parsed, null, 2);
-  return trailingNewline ? `${out}\n` : out;
 }
 
 /**
@@ -225,23 +233,12 @@ export function bumpPackageLockContent(jsonContent, newVersion) {
         packages[key].version = newVersion;
       }
     }
-    // Rewrite exact lockstep dependencies wherever a workspace manifest declares
-    // one (e.g. packages/h2a → @sentropic/track and runtime peer,
-    // packages/h2a-cli → @sentropic/h2a). The private root ("") has no
-    // such deps; skip it.
-    for (const key of LOCKSTEP_LOCK_KEYS) {
+    // The private CLI consumes lockstep packages and keeps its own version.
+    for (const key of [...LOCKSTEP_LOCK_KEYS, PRIVATE_CLI_LOCK_KEY]) {
       if (key === "") continue;
       const pkg = packages[key];
       if (!pkg || typeof pkg !== "object") continue;
-      for (const field of ["dependencies", "peerDependencies"]) {
-        const declared = pkg[field];
-        if (!declared || typeof declared !== "object") continue;
-        for (const dep of LOCKSTEP_DEP_NAMES) {
-          if (Object.prototype.hasOwnProperty.call(declared, dep)) {
-            declared[dep] = newVersion;
-          }
-        }
-      }
+      bumpLockstepDependencyPins(pkg, newVersion);
     }
   }
 
@@ -396,8 +393,7 @@ export function planReleaseGitSteps({ version, currentBranch }) {
     });
   }
   const stageFiles = [
-    ...PACKAGE_FILES,
-    ...(existsSync(join(REPO_ROOT, MCP_CENTRAL_DESCRIPTOR_FILE)) ? [MCP_CENTRAL_DESCRIPTOR_FILE] : []),
+    ...releasePackageFiles(REPO_ROOT),
     ...REGISTRY_ENTRY_FILES.filter((rel) => existsSync(join(REPO_ROOT, rel))),
     ...(existsSync(join(REPO_ROOT, SHIPPED_ENTRY_DIGESTS_FILE)) ? [SHIPPED_ENTRY_DIGESTS_FILE] : []),
     ...(existsSync(join(REPO_ROOT, BRIDGE_LOCK_FILE)) ? [BRIDGE_LOCK_FILE] : [])
@@ -700,15 +696,18 @@ export function bumpRegistryAndDigestFiles(newVersion, options = {}) {
   return { priorRecords: plan.priorRecords, records: plan.records };
 }
 
+function releasePackageFiles(repoRoot) {
+  return [
+    ...PACKAGE_FILES,
+    ...[PRIVATE_CLI_MANIFEST, MCP_CENTRAL_DESCRIPTOR_FILE].filter(rel => existsSync(join(repoRoot, rel)))
+  ];
+}
+
 function bumpAllPackages(newVersion, options = {}) {
   const repoRoot = options.repoRoot ? resolve(options.repoRoot) : REPO_ROOT;
   const registryPlan = planRegistryAndDigestUpdates(newVersion, { ...options, repoRoot });
-  const versionedFiles = [
-    ...PACKAGE_FILES,
-    ...(existsSync(join(repoRoot, MCP_CENTRAL_DESCRIPTOR_FILE)) ? [MCP_CENTRAL_DESCRIPTOR_FILE] : [])
-  ];
   const fileWrites = [];
-  for (const rel of versionedFiles) {
+  for (const rel of releasePackageFiles(repoRoot)) {
     const absolute = join(repoRoot, rel);
     const raw = readFileSync(absolute, "utf8");
     const next =
@@ -718,7 +717,7 @@ function bumpAllPackages(newVersion, options = {}) {
           ? bumpSmokeArtifactPinContent(raw, newVersion)
           : rel === MCP_CENTRAL_DESCRIPTOR_FILE
             ? bumpMcpCentralDescriptorContent(raw, newVersion)
-            : bumpPackageJsonContent(raw, newVersion);
+            : bumpPackageJsonContent(raw, newVersion, { bumpVersion: rel !== PRIVATE_CLI_MANIFEST });
     fileWrites.push({ rel, absolute, raw, next });
   }
   for (const { rel, absolute, raw, next } of fileWrites) {
