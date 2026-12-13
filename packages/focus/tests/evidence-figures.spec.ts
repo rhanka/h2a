@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { crc32, deflateSync } from 'node:zlib';
-import { evidenceFixture, source } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
+import { evidenceDiagramFixture as evidenceFixture } from '../../h2a/focus-kit/test/diagram-fixtures.mjs';
+import { source } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
 import { sectionFigures } from '../src/render/evidence-figures.js';
 
 const chunk = (type: string, data: Buffer) => {

@@ -19,7 +19,6 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-import { isEvidenceDossier } from "../model.js";
 import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
@@ -31,7 +30,7 @@ export const DOSSIER_SCHEMA_VERSION = "1.0.0";
 export const DOSSIER_V2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.0.0";
 /** Additive v1.1.0 schema ID (diagram by reference, section inputs, completion criterion). */
 export const DOSSIER_V1_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.1.0";
-/** Additive v2.1.0 schema ID (v2 embedded evidence + 1.1.0 section/diagram extensions). */
+/** Explicit v2.1 decision dossier schema ID. */
 export const DOSSIER_V2_1_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:2.1.0";
 /** Decision dossier v1 schema ID. */
 export const DOSSIER_V1_2_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.2.0";
@@ -542,51 +541,37 @@ const validateLegacyStructure = (value) => {
         },
     };
 };
+const validateV21Structure = (value) => {
+    const issues = [];
+    if (Array.isArray(value.sections))
+        value.sections.forEach((section, index) => {
+            if (!isRecord(section))
+                return;
+            const path = `$.sections[${index}]`;
+            if (section.kind === 'component') {
+                issues.push(issue(`${path}.kind`, 'component_not_supported', 'Component sections require F1-H2.'));
+            }
+            if (section.kind === 'diagram' && Object.hasOwn(section, 'scene')) {
+                issues.push(issue(`${path}.scene`, 'unsupported_scene', 'v2.1 diagrams require inline source or a source reference without an embedded scene.'));
+            }
+        });
+    if (issues.length)
+        return { ok: false, issues };
+    const result = checkEvidence(value, validateLegacyStructure);
+    if (!result.ok)
+        return result;
+    return { ok: true, value: { ...result.value, schemaVersion: 2.1 } };
+};
 /** Absence means historical v1; unknown explicit versions always refuse. */
 export const validateDecisionDossierStructure = (value) => {
     if (isRecord(value) && Object.hasOwn(value, 'schemaVersion')) {
+        if (value.schemaVersion === 2.1)
+            return validateV21Structure(value);
         if (value.schemaVersion !== 2)
-            return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit version: 2; omit schemaVersion for legacy v1')] };
+            return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit versions: 2 and 2.1; omit schemaVersion for legacy v1')] };
         return checkEvidence(value, validateLegacyStructure);
     }
     return validateLegacyStructure(value);
-};
-const checkDecisionDossierDiagrams = (sections, issues) => {
-    const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
-    if (firstDiagram === -1)
-        return;
-    if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
-        issues.push(issue(`$.sections[${firstDiagram}]`, "diagram_placement", "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."));
-    }
-};
-/** The contract invariant's single message, shared by every surface (builder, gate, portable). */
-export const MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-/**
- * A table counts only when it renders: the annex table draws its <thead> and <tbody> each from the
- * block arrays, so an empty `columns` or `rows` array draws no figure at all.
- */
-const renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
-/** Only an explicit `history` opts out; every other value stays fail-closed on `authoring`. */
-const isHistoryMode = (options) => options?.mode === "history";
-/**
- * Contract invariant `focus.figure-presence`: a non-report dossier carries at least one figure.
- * The figure is a `diagram` section or, under `schemaVersion: 2` only, an annex block of kind
- * `table` under `annexes[].blocks[]`. v1 has no annex envelope and is not backported, so there the
- * rule reduces structurally to "at least one diagram". The rule lives here rather than in the build
- * so that `buildFocusReleaseBundle`, `checkFocusArtifact` (`h2a focus check`) and the portable
- * `validateFocusForPresentation` cannot disagree on the same dossier.
- */
-const checkDecisionDossierFigures = (doc, issues, options) => {
-    const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-    if (diagramIndex !== -1)
-        return;
-    if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable)))
-        return;
-    // A recorded dossier cannot be amended: presentation reads it as written. This suppresses the
-    // absence of a figure and nothing else — an invalid diagram present in history still refuses.
-    if (isHistoryMode(options))
-        return;
-    issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
 };
 const checkDiagramIntents = (sections, issues) => {
     // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
@@ -608,12 +593,8 @@ const checkState1PseudoStates = (sections, issues) => {
         issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
     });
 };
-const validateDocumentSemantics = (doc, kind, options) => {
+const validateDocumentSemantics = (doc) => {
     const issues = [];
-    if (kind === "decision")
-        checkDecisionDossierDiagrams(doc.sections, issues);
-    if (kind === "decision")
-        checkDecisionDossierFigures(doc, issues, options);
     checkDiagramIntents(doc.sections, issues);
     checkState1PseudoStates(doc.sections, issues);
     const seen = new Map();
@@ -705,18 +686,18 @@ const validateDocumentSemantics = (doc, kind, options) => {
     return issues;
 };
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
-export const validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
-const validateDocument = (value, kind, options) => {
+export const validateDecisionDossierSemantics = (doc, _options) => validateDocumentSemantics(doc);
+const validateDocument = (value) => {
     const structural = validateDecisionDossierStructure(value);
     if (!structural.ok)
         return structural;
-    const semantic = validateDocumentSemantics(structural.value, kind, options);
+    const semantic = validateDocumentSemantics(structural.value);
     if (semantic.length > 0)
         return { ok: false, issues: semantic };
     return structural;
 };
-/** Full validation: structure first, then semantics. `mode` defaults to `authoring`. */
-export const validateDecisionDossierDocument = (value, options) => validateDocument(value, "decision", options);
+/** Full validation: structure first, then semantics. */
+export const validateDecisionDossierDocument = (value, _options) => validateDocument(value);
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export const assertDecisionDossierDocument = (value) => {
     const result = validateDecisionDossierDocument(value);
@@ -748,7 +729,7 @@ export const validateFocusDocument = (value, options) => {
     if (value.schemaVersion !== 2)
         return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Reports require the evidence envelope schemaVersion: 2.')] };
     const { kind: _kind, ...base } = value;
-    const result = validateDocument(base, "report", options);
+    const result = validateDocument(base);
     if (!result.ok)
         return result;
     const issues = [];

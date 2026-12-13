@@ -28,19 +28,13 @@ const clone = (doc: DecisionDossierDocument): unknown =>
 import { accessibleDossierFixture, technocraticDossierFixture } from "./readability.fixture.js";
 
 describe("readability gate refuses the technocratic dossier with clear messages", () => {
-  it("the technocratic dossier is structurally valid (schema stays backward compatible)", () => {
-    // Structural validation stops before the semantic layer, so the frozen fixture still parses; the
-    // figure invariant and the readability gate are the layers a presentation must satisfy.
+  it("the figureless technocratic dossier is structurally and semantically valid", () => {
     const structural = validateDecisionDossierStructure(clone(technocraticDossierFixture));
     expect(structural.ok).toBe(true);
-    const refused = validateDecisionDossierDocument(clone(technocraticDossierFixture));
-    expect(refused.ok).toBe(false);
-    if (refused.ok) return;
-    expect(refused.issues.map((issue) => issue.code)).toEqual(["missing_figure_section"]);
+    expect(validateDecisionDossierDocument(clone(technocraticDossierFixture)).ok).toBe(true);
   });
 
   it("refuses with one actionable message per rule", () => {
-    // The readability gate reads the frozen document shape directly: it predates the figure rule.
     const issues = validateDecisionDossierReadability(clone(technocraticDossierFixture) as never);
     const codes = new Set(issues.map((issue) => issue.code));
     for (const expected of [
@@ -146,8 +140,7 @@ const mutate = (change: (doc: any) => void): DecisionDossierDocument => {
   change(doc);
   return doc;
 };
-// The accessible fixture opens with its figure (P13), so mutations address the decision nodes by
-// index offset and keep the diagram in place instead of shifting the whole section list.
+// Section indices in the accessible fixture.
 const CONTEXT = 0;
 const DIAGRAM = 1;
 const QUESTION = 2;
@@ -155,14 +148,6 @@ const OPTIONS = 3;
 const OUTCOME = 4;
 const refusalCodes = (doc: DecisionDossierDocument): string[] =>
   validateDecisionDossierReadability(doc).map((issue) => issue.code);
-// The technocratic fixture predates the figure rule and carries no figure, so the authoring gate
-// stops on `missing_figure_section` before any readability diagnostic is reached. These cases pin
-// the READABILITY codes, so they read the fixture in `history` mode: the recorded-dossier mode in
-// which the figure absence is exempt and readability is again the first refuser.
-const refusalCodesHistory = (doc: DecisionDossierDocument): string[] => {
-  const result = validateDecisionDossierForPresentation(doc, { mode: "history" });
-  return result.ok ? [] : result.issues.map((issue) => issue.code);
-};
 
 describe("semantic diagram reading budget", () => {
   const withDiagram = () => mutate((d) => {
@@ -205,10 +190,11 @@ describe("presentation cannot bypass the public readability gate", () => {
   it.each(surfaces)("$name blocks an unrequested dossier", ({ render }) => {
     const doc = mutate((d) => { d.readability.noOwnerRequest = true; delete d.readability.ownerRequestQuote; });
     expect(() => render(doc)).toThrow(/literal request/);
-    // The technocratic fixture carries no figure, so on the authoring surface it is refused for the
-    // absence of a figure; the readability diagnostic it was written for is pinned in history mode.
     expect(() => render(technocraticDossierFixture)).toThrow();
-    expect(refusalCodesHistory(clone(technocraticDossierFixture))).toContain("missing_owner_request");
+    const result = validateDecisionDossierForPresentation(clone(technocraticDossierFixture));
+    expect(result).toMatchObject({ ok: false, issues: expect.arrayContaining([
+      expect.objectContaining({ code: "missing_owner_request" }),
+    ]) });
   });
   it.each(surfaces)("$name shows the information needed to decide", ({ render }) => {
     const text = render(accessibleDossierFixture);
@@ -757,10 +743,7 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
 describe("engram r10 copy keeps only over-length sentences under the owner profile", () => {
   const engramR10 = (): DecisionDossierDocument =>
     JSON.parse(readFileSync(new URL("./fixtures/engram-r10.json", import.meta.url), "utf8"));
-  // The byte copy predates the diagram rules, so its first diagram sits after six
-  // prose sections. The presentation test runs on a reordered copy whose architecture
-  // diagram opens the dossier and is drawn with an architecture profile, so that the
-  // gate reaches the readability layer this test pins instead of refusing on placement.
+  // This variant keeps the diagram profile and section order used by the pinned readability test.
   const reorderedR10 = (): DecisionDossierDocument => {
     const doc = engramR10();
     const index = doc.sections.findIndex((section) => section.kind === "diagram");
