@@ -311,8 +311,4 @@ describe("cluster discovery v0.4", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-
-  it.todo("requires typed confirmation or exact trust configuration before creating a record");
-  it.todo("requires re-validation before replacing a record with a changed issuer");
-  it.todo("removes a cluster's credentials and registry record on unpair");
 });
