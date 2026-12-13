@@ -744,16 +744,21 @@ function executeGuardedRcAction<E extends ClaudeRcEligibilityMatch, R extends st
   const extra = params.verifyExtra(eligibility);
   if (!extra.ok) return Object.freeze({ ok: false, reason: extra.reason });
   if (typeof params?.terminalAction !== "function") return Object.freeze({ ok: false, reason: "invalid-session-binding" });
-  // Identity fence (step-4/5/6): re-read the live session after opt-in and RC reads.
+  // Identity fence (step-4/5/6): re-read live session and opt-in after observation.
   let fenced: ClaudeAccountSourceSession | null;
   try { fenced = parseSourceSession(params.readLiveSession()); } catch { fenced = null; }
   if (!fenced) return Object.freeze({ ok: false, reason: "invalid-session-binding" });
-  if (fenced.sessionId !== liveSession.sessionId || fenced.hostGeneration !== liveSession.hostGeneration
-    || fenced.incarnation !== liveSession.incarnation || fenced.host !== liveSession.host || fenced.workspace !== liveSession.workspace) {
+  const prior = eligibility.session;
+  if (fenced.sessionId !== prior.sessionId || fenced.hostGeneration !== prior.hostGeneration
+    || fenced.incarnation !== prior.incarnation || fenced.host !== prior.host || fenced.workspace !== prior.workspace) {
     return Object.freeze({ ok: false, reason: "session-changed" });
   }
+  let fencedOptIn: ClaudeRcOptInTuple | null | undefined;
+  try { fencedOptIn = params.readOptIn(); } catch { return Object.freeze({ ok: false, reason: "not_opted_in" }); }
+  const rechecked = checkClaudeRcOptInEligibility({ optIn: fencedOptIn, liveSession: fenced });
+  if (!rechecked.eligible) return Object.freeze({ ok: false, reason: rechecked.reason });
   // RULING R4: the authorization decision is durable BEFORE the action.
-  const audit = params.audit, record = buildPreActionAuditRecord(audit, eligibility.optIn);
+  const audit = params.audit, record = buildPreActionAuditRecord(audit, rechecked.optIn);
   if (!audit || !record) return Object.freeze({ ok: false, reason: "audit-failed" });
   let written: unknown;
   try { written = audit.write(record); } catch { return Object.freeze({ ok: false, reason: "audit-failed" }); }
@@ -816,7 +821,8 @@ export function verifyLiveClaudeRcState(params: Readonly<{
   const state = rec.state as ClaudeLiveRcStateKind;
   if (typeof state !== "string" || !LIVE_RC_STATES.has(state)) return rcStateRefused("unparseable-rc-state");
   if (state === "unknown") return rcStateRefused("unknown-rc-state");
-  if (typeof rec.observedAt !== "number" || !Number.isFinite(rec.observedAt) || rec.observedAt < 0) return rcStateRefused("unparseable-rc-state");
+  const observedAt = rec.observedAt;
+  if (typeof observedAt !== "number" || !Number.isFinite(observedAt) || observedAt < 0) return rcStateRefused("unparseable-rc-state");
   const wantSession = parseSourceSession(params?.liveSession), observedSession = parseSourceSession(rec.session);
   if (!wantSession || !observedSession) return rcStateRefused("invalid-session-binding");
   if (observedSession.sessionId !== wantSession.sessionId) return rcStateRefused("session-mismatch");
@@ -826,14 +832,15 @@ export function verifyLiveClaudeRcState(params: Readonly<{
   let nowMs: number;
   try { nowMs = (params.now ?? Date.now)(); } catch { return rcStateRefused("stale-rc-state"); }
   if (typeof nowMs !== "number" || !Number.isFinite(nowMs) || nowMs < 0) return rcStateRefused("stale-rc-state");
-  const ageMs = nowMs - rec.observedAt;
+  const ageMs = nowMs - observedAt;
   if (ageMs < 0) return rcStateRefused("unparseable-rc-state");
   if (ageMs > CLAUDE_RC_OBSERVATION_FRESHNESS_MS) return rcStateRefused("stale-rc-state");
-  const stateRefusal = NON_FORK_STATE_REFUSAL[state];
-  if (stateRefusal) return rcStateRefused(stateRefusal);
+  if (state !== "recoverable-disconnect") {
+    return rcStateRefused((Object.hasOwn(NON_FORK_STATE_REFUSAL, state) ? NON_FORK_STATE_REFUSAL[state] : undefined) ?? "unknown-rc-state");
+  }
   const decision: ClaudeLiveRcStateVerified = {
     ok: true, forkAuthorized: true,
-    observation: { provenance: "live-rc-state", state: "recoverable-disconnect", session: observedSession, observedAt: rec.observedAt },
+    observation: { provenance: "live-rc-state", state: "recoverable-disconnect", session: observedSession, observedAt },
     ageMs,
   };
   freezePolicyValue(decision);
