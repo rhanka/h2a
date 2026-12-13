@@ -911,13 +911,13 @@ describe("issue #911 — presence workspace id derivation", () => {
       const poisonedEnv = { ...box.env, GIT_DIR: join(repoAReal, ".git"), GIT_WORK_TREE: repoAReal };
       for (const testEnv of [box.env, poisonedEnv]) {
         clearPresence(box);
-        writePresence(box, { workspacePath: repoB, workspaceId: idA });
+        writePresence(box, { workspacePath: repoB, workspaceId: idA, name: "Conductor-911" });
         expect(() =>
           resolveConductorTrustContextSync(testEnv, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, false),
         ).toThrow(`conductor workspace id mismatch for ${CONDUCTOR_INSTANCE} (presence ${idA} !== derived ${idB})`);
 
         clearPresence(box);
-        writePresence(box, { workspacePath: repoB, workspaceId: idB });
+        writePresence(box, { workspacePath: repoB, workspaceId: idB, name: "Conductor-911" });
         const ctx = resolveConductorTrustContextSync(testEnv, CONDUCTOR_INSTANCE, box.now, undefined, T0_MACHINE_ID, false);
         expect(ctx.workspaceReal).toBe(repoBReal);
       }
