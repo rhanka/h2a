@@ -19,6 +19,7 @@ import {
 } from "../dist/runtime/handover/mutation.js";
 import { Participants } from "../dist/runtime/handover/participants.js";
 import { readState } from "../dist/runtime/handover/state.js";
+import { digest } from "../dist/runtime/handover/wire.js";
 import { createIdentityController } from "../dist/runtime/mcp/identity-state.js";
 import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
@@ -418,7 +419,7 @@ test("#922: mutating tool during identity_failed(retryable) returns identity_pen
   assert.ok(attempt2.instance.length > 0);
 
   // Verify the ownership registry was bound from pending:<id> to the opened sessionId.
-  const ownerPath = join(f.runtimeBase, "h2a-mcp-central", "state", `owner-${attachmentId}.json`);
+  const ownerPath = join(marker.stateDirectory, `ownership-${digest(attachmentId).slice(7)}.json`);
   const owner = readState(ownerPath, "ownership")?.value;
   assert.equal(owner?.presenceSessionId, attempt2.sessionId);
   assert.equal(owner?.expectedInstance, attempt2.instance);

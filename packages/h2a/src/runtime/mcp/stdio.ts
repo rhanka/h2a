@@ -13,7 +13,7 @@ import {
   detectTmuxLaunchContext,
   type H2ADriver
 } from "../drive/index.js";
-import { MutationLockUnavailableError } from "../handover/mutation.js";
+import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { createLocalStore } from "../local-files/index.js";
 import { reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
 import { agentVersion } from "../version/agent-version.js";
@@ -950,7 +950,18 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     return opened.sessionId;
   }
 
-  async function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
+  const BACKGROUND_SESSION_OPEN_LOCK_BUDGET_MS = 8_000;
+  const runDetachedBackground = <T>(fn: () => T): T => {
+    const run = () => withoutLockOwnership(() =>
+      withRequestLockBudget({ deadline: performance.now() + BACKGROUND_SESSION_OPEN_LOCK_BUDGET_MS }, fn)
+    );
+    return typeof options.participant?.runOwner === "function"
+      ? options.participant.runOwner(run)
+      : run();
+  };
+
+  function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
+    return runDetachedBackground(async () => {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const pid = autoOpenPid();
@@ -998,6 +1009,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       // best-effort
     }
     return opened.sessionId;
+    });
   }
 
   // EVO-1 wake (bug #3): wake the idle host when a new inbox envelope arrives.
@@ -1157,7 +1169,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       if (liveClusterMesh) startMeshReceive(liveClusterMesh);
       return { ok: true, sessionId, signer: liveSendContext };
     };
-    const activateAsync = async (identity: ResolvedIdentityMessage, prepared?: Prepared): Promise<ActivationResult> => {
+    const activateAsync = (identity: ResolvedIdentityMessage, prepared?: Prepared): Promise<ActivationResult> =>
+      runDetachedBackground(async (): Promise<ActivationResult> => {
       if (!activation) {
         return { ok: false, cause: "identity_worker_failed", message: "no activation wiring" };
       }
@@ -1232,7 +1245,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       }
       if (liveClusterMesh) startMeshReceive(liveClusterMesh);
       return { ok: true, sessionId, signer: liveSendContext };
-    };
+      });
     const activate = options.centralAttachment ? activateAsync : activateSync;
     identityController = createIdentityController({
       request: options.identityRequest,
