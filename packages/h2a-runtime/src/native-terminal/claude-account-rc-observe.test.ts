@@ -19,7 +19,7 @@
  * the key names and value types of one logged-in `claude auth status
  * --json` run (review q-781, blocker): no real value was recorded.
  */
-import { chmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
+import { chmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,6 +31,7 @@ vi.mock("node:fs", async (importOriginal) => {
     ...fs,
     fstatSync: vi.fn(fs.fstatSync),
     openSync: vi.fn(fs.openSync),
+    fsyncSync: vi.fn(fs.fsyncSync),
   };
 });
 
@@ -55,6 +56,15 @@ const defaultFstatSync = ((fd: number, options?: Parameters<typeof realFs.fstatS
   return stats;
 }) as typeof fstatSync;
 vi.mocked(fstatSync).mockImplementation(defaultFstatSync);
+
+/** Durability barrier trace (step 5): every `fsyncSync` the audit sink
+ * performs, in order, so a test can prove the record is synced BEFORE the
+ * terminal action runs. */
+const FS_DURABILITY_CALLS: string[] = [];
+vi.mocked(fsyncSync).mockImplementation((fd: number) => {
+  FS_DURABILITY_CALLS.push("fsync");
+  return realFs.fsyncSync(fd);
+});
 
 import { loadClaudeAccountOwnerPolicy } from "./claude-account-owner-policy-file.js";
 
@@ -84,7 +94,9 @@ import {
   type ClaudeAuthStatusParse,
   type ClaudeAuthStatusRunner,
   type ClaudeRcOptInTuple,
+  type ClaudeRcPreActionAudit,
 } from "./claude-account-rc-observe.js";
+import { appendClaudeRcPreActionAudit, type ClaudeRcPreActionAuditRecord } from "./claude-account-rc-audit.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, "..", "fixtures", "claude-account-rc");
@@ -1867,6 +1879,13 @@ describe("Step 4 — Lot 4 exact R5 opt-in eligibility before any terminal actio
     hostGeneration: "gen-fixture-2",
     incarnation: "inc-fixture-2",
   };
+  /** Step 5 makes a durable pre-action record a precondition of any action. */
+  const STEP4_AUDIT = {
+    actor: "owner@example.invalid",
+    action: "guarded-exit",
+    now: () => Date.parse("2026-12-13T09:00:00.000Z"),
+    write: () => {},
+  } as const;
 
   it("Stale opt-in produces zero terminal actions", () => {
     const staleTuples: ReadonlyArray<readonly [ClaudeRcOptInTuple, "stale_incarnation" | "stale-host-generation" | "session-mismatch"]> = [
@@ -2002,6 +2021,7 @@ describe("Step 4 — Lot 4 exact R5 opt-in eligibility before any terminal actio
       readOptIn: () => currentOptIn,
       readLiveSession: () => currentSession,
       terminalAction: exitSpy,
+      audit: STEP4_AUDIT,
     });
     expect(first).toEqual({
       ok: true,
@@ -2054,6 +2074,7 @@ describe("Step 4 — Lot 4 exact R5 opt-in eligibility before any terminal actio
       readOptIn: () => EXACT_OPT_IN,
       readLiveSession: () => LIVE_SESSION,
       terminalAction: terminalSpy,
+      audit: STEP4_AUDIT,
       controlRequest: { role: "CONTROL", verb: "reconcile", sessionId: LIVE_SESSION.sessionId },
     });
     expect(outcome).toEqual({
@@ -2066,3 +2087,233 @@ describe("Step 4 — Lot 4 exact R5 opt-in eligibility before any terminal actio
     ]);
   });
 });
+
+describe("Step 5 — Lot 4 durable pre-action audit before any RC terminal action", () => {
+  const LIVE_SESSION: ClaudeAccountSourceSession = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+    host: "fixture-host-1",
+    workspace: "/fixture/workspace-a",
+  };
+  const EXACT_OPT_IN: ClaudeRcOptInTuple = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+  };
+  const NOW = Date.parse("2026-12-13T09:00:00.000Z");
+  const EXPECTED_RECORD = {
+    schema: "h2a.claude-rc-pre-action-audit.v1",
+    actor: "owner@example.invalid",
+    action: "rc-reconnect",
+    decision: "allowed",
+    decidedAt: "2026-12-13T09:00:00.000Z",
+    optIn: {
+      sessionId: "fixture-conv-a",
+      hostGeneration: "gen-fixture-2",
+      incarnation: "inc-fixture-2",
+    },
+  };
+
+  let root: string;
+  let auditPath: string;
+  beforeEach(() => {
+    const stateRoot = process.env.H2A_TEST_STATE_ROOT;
+    if (!stateRoot) throw new Error("H2A_TEST_STATE_ROOT is required");
+    root = realpathSync(mkdtempSync(join(stateRoot, "claude-rc-audit-")));
+    auditPath = join(root, "audit", "claude-rc-pre-action.jsonl");
+  });
+  afterEach(() => {
+    FS_DURABILITY_CALLS.length = 0;
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  /** The production sink: one JSONL line per decision, fsynced as it lands. */
+  const durableWrite = (record: ClaudeRcPreActionAuditRecord): void => appendClaudeRcPreActionAudit(auditPath, record);
+  const auditWith = (write: (record: ClaudeRcPreActionAuditRecord) => void) =>
+    ({ actor: "owner@example.invalid", action: "rc-reconnect", now: () => NOW, write });
+
+  it("Audit failure prevents exit: zero terminal actions and a typed refusal", () => {
+    const blockedParent = join(root, "blocked");
+    writeFileSync(blockedParent, "not-a-directory", { mode: 0o600 });
+    const failingWrites: ReadonlyArray<[(record: ClaudeRcPreActionAuditRecord) => void, string]> = [
+      [() => { throw new Error("audit store unavailable"); }, "throwing sink"],
+      [(record) => appendClaudeRcPreActionAudit(join(blockedParent, "audit.jsonl"), record), "unwritable sink"],
+    ];
+
+    for (const [write, label] of failingWrites) {
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(
+        runClaudeRcTerminalAction({
+          readOptIn: () => EXACT_OPT_IN,
+          readLiveSession: () => LIVE_SESSION,
+          terminalAction: actionSpy,
+          audit: auditWith(write),
+        }),
+        label,
+      ).toEqual({ ok: false, reason: "audit-failed" });
+      expect(actionSpy.mock.calls, label).toEqual([]);
+    }
+
+    // No sink at all, an empty actor, an empty action and a non-finite clock
+    // are all "no durable record could be written": same typed refusal.
+    const unwritableAudits: ReadonlyArray<ClaudeRcPreActionAudit | undefined> = [
+      undefined,
+      { actor: "", action: "rc-reconnect", now: () => NOW, write: durableWrite } as ClaudeRcPreActionAudit,
+      { actor: "owner@example.invalid", action: "", now: () => NOW, write: durableWrite } as ClaudeRcPreActionAudit,
+      { actor: "owner@example.invalid", action: "rc-reconnect", now: () => Number.NaN, write: durableWrite } as ClaudeRcPreActionAudit,
+      { actor: "owner@example.invalid", action: "rc-reconnect", now: () => NOW } as ClaudeRcPreActionAudit,
+    ];
+    for (const audit of unwritableAudits) {
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        terminalAction: actionSpy,
+        audit,
+      })).toEqual({ ok: false, reason: "audit-failed" });
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+  });
+
+  it("the durable record carries who, the exact opt-in tuple, the action, when and the decision", () => {
+    const sessionSpy = vi.fn(() => LIVE_SESSION);
+    const actionSpy = vi.fn(() => "rc-reconnected");
+    expect(runClaudeRcTerminalAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: sessionSpy,
+      terminalAction: actionSpy,
+      audit: auditWith(durableWrite),
+    })).toEqual({
+      ok: true,
+      eligibility: { eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION },
+      result: "rc-reconnected",
+    });
+    expect(actionSpy.mock.calls).toEqual([
+      [{ eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION }],
+    ]);
+    // The live session is re-read after the opt-in store read (step-4 review
+    // minor 2: the identity fence spans both reads).
+    expect(sessionSpy.mock.calls).toEqual([[], []]);
+
+    const raw = readFileSync(auditPath, "utf8");
+    expect(raw.endsWith("\n")).toEqual(true);
+    expect(raw).toEqual(`${JSON.stringify(JSON.parse(raw))}\n`, "one compact JSONL line");
+    expect(raw.trimEnd().split("\n").length).toEqual(1);
+    expect(JSON.parse(raw)).toEqual(EXPECTED_RECORD);
+    expect(statSync(auditPath).mode & 0o777).toEqual(0o600);
+
+    // A later decision appends: the journal is never truncated or rewritten.
+    expect(runClaudeRcTerminalAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      terminalAction: () => "rc-reconnected",
+      audit: auditWith(durableWrite),
+    }).ok).toEqual(true);
+    expect(readFileSync(auditPath, "utf8").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line))).toEqual([
+      EXPECTED_RECORD,
+      EXPECTED_RECORD,
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("the record is written and fsynced BEFORE the action runs", () => {
+    FS_DURABILITY_CALLS.length = 0;
+    const actionSpy = vi.fn(() => {
+      FS_DURABILITY_CALLS.push("action");
+      return "guarded-exit-submitted";
+    });
+    expect(runClaudeRcTerminalAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      terminalAction: actionSpy,
+      audit: auditWith(durableWrite),
+    })).toEqual({
+      ok: true,
+      eligibility: { eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION },
+      result: "guarded-exit-submitted",
+    });
+    // File barrier, then directory barrier, then — only then — the action.
+    expect(FS_DURABILITY_CALLS).toEqual(["fsync", "fsync", "action"]);
+    expect(actionSpy.mock.calls.length).toEqual(1);
+  });
+
+  it("a CONTROL request cannot smuggle an opt-in action beside its verb", () => {
+    const mutationAttempts: readonly unknown[] = [
+      { role: "CONTROL", verb: "reconcile", action: "opt-in" },
+      { role: "CONTROL", verb: "reconcile", action: "grant-opt-in" },
+      { role: "CONTROL", verb: "status", action: "restore-opt-in" },
+      { role: "CONTROL", verb: "reconcile", args: { action: "enable-opt-in" } },
+    ];
+
+    for (const controlRequest of mutationAttempts) {
+      const readOptInSpy = vi.fn(() => EXACT_OPT_IN);
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: readOptInSpy,
+        readLiveSession: () => LIVE_SESSION,
+        terminalAction: actionSpy,
+        audit: auditWith(durableWrite),
+        controlRequest,
+      })).toEqual({ ok: false, reason: "control-opt-in-forbidden" });
+      expect(readOptInSpy.mock.calls).toEqual([]);
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+
+    // A CONTROL request whose action is not an opt-in verb still proceeds.
+    const actionSpy = vi.fn(() => "rc-reconnected");
+    expect(runClaudeRcTerminalAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      terminalAction: actionSpy,
+      audit: auditWith(durableWrite),
+      controlRequest: { role: "CONTROL", verb: "reconcile", action: "reconnect" },
+    })).toEqual({
+      ok: true,
+      eligibility: { eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION },
+      result: "rc-reconnected",
+    });
+  });
+
+  it("refuses when the live session moves while the opt-in store was read", () => {
+    const movedSessions: ReadonlyArray<readonly [ClaudeAccountSourceSession, ClaudeAccountSourceSession]> = [
+      [LIVE_SESSION, { ...LIVE_SESSION, incarnation: "inc-fixture-9" }],
+      [LIVE_SESSION, { ...LIVE_SESSION, hostGeneration: "gen-fixture-9" }],
+      [LIVE_SESSION, { ...LIVE_SESSION, sessionId: "fixture-conv-other" }],
+    ];
+
+    for (const [firstRead, secondRead] of movedSessions) {
+      const sessions = [firstRead, secondRead];
+      let reads = 0;
+      const actionSpy = vi.fn(() => "should-not-run");
+      const auditSpy = vi.fn();
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => sessions[reads++]!,
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+      })).toEqual({ ok: false, reason: "session-changed" });
+      expect(reads).toEqual(2);
+      expect(actionSpy.mock.calls).toEqual([]);
+      // No record for an action that never runs.
+      expect(auditSpy.mock.calls).toEqual([]);
+    }
+
+    // A fence read that throws or cannot be parsed refuses the other way.
+    const unreadableFences: ReadonlyArray<() => ClaudeAccountSourceSession> = [
+      () => { throw new Error("session store unavailable"); },
+      () => ({ ...LIVE_SESSION, incarnation: "" }),
+    ];
+    for (const secondRead of unreadableFences) {
+      let reads = 0;
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => (reads++ === 0 ? LIVE_SESSION : secondRead()),
+        terminalAction: actionSpy,
+        audit: auditWith(durableWrite),
+      })).toEqual({ ok: false, reason: "invalid-session-binding" });
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+  });
+});
+
