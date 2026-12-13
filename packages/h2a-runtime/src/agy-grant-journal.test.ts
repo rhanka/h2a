@@ -24,6 +24,7 @@ import {
   readAgyGrantJournalSync,
   revokeAgyGrantSync,
   type AgyGrantJournalDeps,
+  type AgySlotState,
 } from "./agy-grant-journal.js";
 import { h2aTrustApprovalsPath, h2aTrustAuditPath, OnboardingLaunchError } from "./onboarding-core.js";
 
@@ -611,5 +612,67 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     expect(() =>
       advanceAgySlotSync({ runId: "run-f1-git", incarnation: "inc-5", target: "go-accepted" }, fx.deps()),
     ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+  });
+
+  it("preserves quarantined state on revoke/advance and rejects invalid or unknown slot targets", () => {
+    const fx = makeFixture("lane-f2-a");
+    const lane2 = fx.addLane("lane-f2-b");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f2", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f2", fx.lane, "inc-f2"), fx.deps());
+    advanceAgySlotSync({ runId: "run-f2", incarnation: "inc-f2", target: "go-intent" }, fx.deps());
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f2", incarnation: "inc-f2", target: "settled", emptyProven: false, endpointsClosed: true }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-slot-unavailable" }));
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("quarantined");
+
+    // Revoking a quarantined slot must NOT downgrade quarantine to stopping.
+    revokeAgyGrantSync("run-f2", fx.deps());
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("quarantined");
+
+    // Advancing quarantined -> stopping or any unknown runtime target must fail closed without poisoning journal.
+    for (const badTarget of ["stopping", "go-intent", "go-accepted", "reserved", "quarantined", "bogus-state"] as unknown as AgySlotState[]) {
+      expect(() =>
+        advanceAgySlotSync({ runId: "run-f2", incarnation: "inc-f2", target: badTarget }, fx.deps()),
+      ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+      expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("quarantined");
+    }
+
+    // Verified stop settles quarantine, then check invalid transitions across other lifecycle states.
+    expect(
+      advanceAgySlotSync({ runId: "run-f2", incarnation: "inc-f2", target: "settled", emptyProven: true, endpointsClosed: true }, fx.deps()),
+    ).toBeNull();
+
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f2b", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane2, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f2b", lane2, "inc-f2b"), fx.deps());
+    for (const badTarget of ["go-accepted", "reserved", "unexpected"] as unknown as AgySlotState[]) {
+      expect(() =>
+        advanceAgySlotSync({ runId: "run-f2b", incarnation: "inc-f2b", target: badTarget }, fx.deps()),
+      ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    }
+    advanceAgySlotSync({ runId: "run-f2b", incarnation: "inc-f2b", target: "go-intent" }, fx.deps());
+    for (const badTarget of ["go-intent", "reserved", "unexpected"] as unknown as AgySlotState[]) {
+      expect(() =>
+        advanceAgySlotSync({ runId: "run-f2b", incarnation: "inc-f2b", target: badTarget }, fx.deps()),
+      ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    }
+    advanceAgySlotSync({ runId: "run-f2b", incarnation: "inc-f2b", target: "go-accepted" }, fx.deps());
+    for (const badTarget of ["go-intent", "go-accepted", "reserved"] as unknown as AgySlotState[]) {
+      expect(() =>
+        advanceAgySlotSync({ runId: "run-f2b", incarnation: "inc-f2b", target: badTarget }, fx.deps()),
+      ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    }
+    advanceAgySlotSync({ runId: "run-f2b", incarnation: "inc-f2b", target: "stopping" }, fx.deps());
+    for (const badTarget of ["go-intent", "go-accepted", "reserved", "stopping", "unexpected"] as unknown as AgySlotState[]) {
+      expect(() =>
+        advanceAgySlotSync({ runId: "run-f2b", incarnation: "inc-f2b", target: badTarget }, fx.deps()),
+      ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    }
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("stopping");
   });
 });
