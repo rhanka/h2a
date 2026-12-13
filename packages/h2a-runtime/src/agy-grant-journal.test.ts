@@ -968,4 +968,85 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     });
     expect(readAgyGrantJournalSync(fx.deps()).grants["run-f7-refusal"]).toBeUndefined();
   });
+
+  it("covers remaining refusal paths: dir mode, flock/lock-file guards, slot mismatches, missing bindings, and unknown revoke", () => {
+    const fx = makeFixture("lane-f4");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f4", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+
+    // 1. Directory-mode guard (non-private 0755 journal directory must fail closed).
+    chmodSync(fx.journalDir, 0o755);
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    chmodSync(fx.journalDir, 0o700);
+
+    // 2. cli-start-lock-unavailable guards: missing flock tool, symlinked lock file, world-readable lock file.
+    expect(() =>
+      readAgyGrantJournalSync(fx.deps({ flockCandidates: ["/nonexistent/flock"] })),
+    ).toThrowError(expect.objectContaining({ code: "cli-start-lock-unavailable" }));
+
+    const lockFile = `${fx.journalPath}.lock`;
+    chmodSync(lockFile, 0o644);
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "cli-start-lock-unavailable" }));
+    chmodSync(lockFile, 0o600);
+
+    const lockDecoy = join(fx.root, "lock-decoy");
+    writeFileSync(lockDecoy, "", { mode: 0o600 });
+    rmSync(lockFile);
+    symlinkSync(lockDecoy, lockFile);
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "cli-start-lock-unavailable" }));
+    rmSync(lockFile);
+
+    // 3. Invalid journalPath syntax and invalid clock fail closed with agy-grant-journal-error.
+    for (const badPath of ["relative/journal.json", `${fx.journalDir}/../supervisor-state/agy-grant-journal.json`, `${fx.journalDir}/bad*.json`]) {
+      expect(() => readAgyGrantJournalSync(fx.deps({ journalPath: badPath }))).toThrowError(
+        expect.objectContaining({ code: "agy-grant-journal-error" }),
+      );
+    }
+    expect(() => readAgyGrantJournalSync(fx.deps({ now: () => Number.NaN }))).toThrowError(
+      expect.objectContaining({ code: "agy-grant-journal-error" }),
+    );
+
+    // 4. Unknown-grant revocation refuses cleanly.
+    expect(() => revokeAgyGrantSync("unknown-run-id", fx.deps())).toThrowError(
+      expect.objectContaining({ code: "cli-workspace-not-trusted" }),
+    );
+
+    // 5. Missing/invalid reservation bindings refuse without consuming the grant or occupying the slot.
+    const baseReserve = fx.reserveInput("run-f4", fx.lane, "inc-f4");
+    const badReservations = [
+      { ...baseReserve, requestFingerprint: "" },
+      { ...baseReserve, policyBinding: "" },
+      { ...baseReserve, bootId: "" },
+      { ...baseReserve, unitName: "" },
+      { ...baseReserve, incarnation: "" },
+      { ...baseReserve, deadlineMs: fx.now() },
+      { ...baseReserve, deadlineMs: fx.now() - 1 },
+      { ...baseReserve, deadlineMs: fx.now() + 0.5 },
+    ];
+    for (const bad of badReservations) {
+      expect(() => consumeAndReserveAgyGrantSync(bad, fx.deps())).toThrowError(
+        expect.objectContaining({ code: "cli-workspace-not-trusted" }),
+      );
+    }
+    expect(readAgyGrantJournalSync(fx.deps()).slot).toBeNull();
+    expect(readAgyGrantJournalSync(fx.deps()).grants["run-f4"]?.state).toBe("available");
+
+    // 6. Slot runId/incarnation mismatch (both when slot is empty and when slot is occupied).
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f4", incarnation: "inc-f4", target: "go-intent" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    consumeAndReserveAgyGrantSync(baseReserve, fx.deps());
+    expect(() =>
+      advanceAgySlotSync({ runId: "wrong-run", incarnation: "inc-f4", target: "go-intent" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f4", incarnation: "wrong-inc", target: "go-intent" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    expect(() =>
+      handoffAgyGoSync({ runId: "run-f4", incarnation: "wrong-inc" }, () => "ack", fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("reserved");
+  });
 });
