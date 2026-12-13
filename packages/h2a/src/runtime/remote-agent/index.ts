@@ -339,6 +339,7 @@ export {
   resolveShareAllowlistFilePath,
   readShareAllowlist,
   readShareOptIn,
+  readShareOptInTuple,
   withShareGateDecision,
   mintShareRevision,
   isShareOptedIn,
