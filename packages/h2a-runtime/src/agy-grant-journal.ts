@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, constants as fsConst, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { closeSync, constants as fsConst, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { isPathUnderPrefix, OnboardingLaunchError, readAgyTrustPolicySync, resolveFlockTool, writeFileAtomicPrivate, type OnboardingFailureCode, type StartQueueFailureCode } from "./onboarding-core.js";
+import { isPathUnderPrefix, OnboardingLaunchError, readAgyTrustPolicySync, resolveFlockTool, safeRealpath, writeFileAtomicPrivate, type OnboardingFailureCode, type StartQueueFailureCode } from "./onboarding-core.js";
 import { inspectAgyWorktree, prepareAgyRunTrustSync, type AgyWorktreeCreation } from "./agy-run-trust.js";
 const SCHEMA = "h2a.agy-grant-journal.v1" as const, SLOT_STATES = new Set<AgySlotState>(["reserved", "go-intent", "go-accepted", "stopping", "quarantined"]);
 const ALLOWED_NEXT: Record<AgySlotState, ReadonlySet<AgySlotState>> = { reserved: new Set(["go-intent", "stopping", "quarantined"]), "go-intent": new Set(["go-accepted", "stopping", "quarantined"]), "go-accepted": new Set(["stopping", "quarantined"]), stopping: new Set(["quarantined"]), quarantined: new Set() };
@@ -29,13 +29,29 @@ function loadJournal(path: string, uid: number): AgyGrantJournalData {
   for (const [k, g] of Object.entries(grants)) if (!isObj(g) || g.runId !== k || !/^\d+$/.test(g.dev) || !/^\d+$/.test(g.ino) || !["available", "consumed", "revoked"].includes(g.state) || (g.state !== "available" && tombstones[k]?.state !== g.state)) fail("agy-grant-journal-error", "Inconsistent grant state");
   return { schema: SCHEMA, slot, grants, tombstones };
 }
-function withJournal<T>(deps: AgyGrantJournalDeps, write: boolean, fn: (data: AgyGrantJournalData, now: number) => T, pre?: (now: number) => void): T {
+function assertNoSymlinkAncestors(dir: string): string {
+  let cur = "/", deepest = "/";
+  for (const part of dir.split("/").filter(Boolean)) {
+    cur = cur === "/" ? `/${part}` : `${cur}/${part}`;
+    let st: Stats | undefined;
+    try { st = lstatSync(cur, { throwIfNoEntry: false }); } catch { fail("agy-grant-journal-error", "Invalid journal directory ancestor"); }
+    if (!st) break;
+    if (st.isSymbolicLink() || !st.isDirectory()) fail("agy-grant-journal-error", "Symlinked or non-directory journal ancestor");
+    deepest = cur;
+  }
+  if (safeRealpath(deepest) !== deepest) fail("agy-grant-journal-error", "Symlinked journal ancestor");
+  return deepest;
+}
+function withJournal<T>(deps: AgyGrantJournalDeps, write: boolean, fn: (data: AgyGrantJournalData, now: number) => T, pre?: (now: number, deepest: string) => void): T {
   if (deps.enabled !== true) fail("agy-run-trust-disabled", "AGY grant journal is disabled");
-  if (!isAbsolute(deps.journalPath) || resolve(deps.journalPath) !== deps.journalPath || /[*?\[\]{}\\\x00-\x1f\x7f]/.test(deps.journalPath) || lstatSync(deps.journalPath, { throwIfNoEntry: false })?.isSymbolicLink()) fail("agy-grant-journal-error", "Invalid or symlinked journal path");
+  if (!isAbsolute(deps.journalPath) || resolve(deps.journalPath) !== deps.journalPath || /[*?\[\]{}\\\x00-\x1f\x7f]/.test(deps.journalPath)) fail("agy-grant-journal-error", "Invalid journal path");
   const now = (deps.now ?? Date.now)(), uid = deps.uid ?? process.getuid?.() ?? 0, dir = dirname(deps.journalPath);
-  if (!Number.isFinite(now)) fail("agy-grant-journal-error", "Invalid clock"); else pre?.(now);
-  if (!lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (!isPrivate(lstatSync(dir), uid, true) || realpathSync(dir) !== dir) fail("agy-grant-journal-error", "Unsafe journal directory");
+  const deepest = assertNoSymlinkAncestors(dir);
+  if (lstatSync(deps.journalPath, { throwIfNoEntry: false })?.isSymbolicLink()) fail("agy-grant-journal-error", "Symlinked journal path");
+  if (!Number.isFinite(now)) fail("agy-grant-journal-error", "Invalid clock"); else pre?.(now, deepest);
+  if (!lstatSync(dir, { throwIfNoEntry: false })) { try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { fail("agy-grant-journal-error", "Cannot create journal directory"); } }
+  const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+  if (!dirStat || !isPrivate(dirStat, uid, true) || safeRealpath(dir) !== dir) fail("agy-grant-journal-error", "Unsafe journal directory");
   let fd: number; const tool = resolveFlockTool(deps.flockCandidates, uid);
   try { fd = openSync(`${deps.journalPath}.lock`, fsConst.O_CREAT | fsConst.O_RDWR | fsConst.O_NOFOLLOW, 0o600); } catch { fail("cli-start-lock-unavailable", "Cannot open journal lock", true); }
   try {
@@ -48,11 +64,10 @@ export function bindAgyProvisionerGrantSync(input: Pick<AgyWorktreeCreation, "ru
   return withJournal(deps, true, (data, now) => {
     if (data.grants[input.runId] || data.tombstones[input.runId]) fail("cli-workspace-not-trusted", "Grant runId already recorded or retired", true);
     return toCreation(data.grants[input.runId] = { ...input, repo: wt.repo, gitCommonDir: wt.gitCommonDir, dev: wt.dev.toString(), ino: wt.ino.toString(), state: "available", boundAtMs: now })!;
-  }, (now) => {
+  }, (now, deepest) => {
     const found = inspectAgyWorktree(input.path, input.scopeRoot), jDir = resolve(dirname(deps.journalPath));
     if (!input.runId || !input.actor || !found || !Number.isSafeInteger(input.expiresAtMs) || input.expiresAtMs <= now) fail("cli-workspace-not-trusted", "Invalid worktree, identity or expiry", true);
-    let anc = jDir; while (!lstatSync(anc, { throwIfNoEntry: false })) anc = dirname(anc);
-    if ([jDir, realpathSync(anc)].some((p) => isPathUnderPrefix(p, input.path) || isPathUnderPrefix(p, found.repo) || isPathUnderPrefix(p, found.gitCommonDir))) fail("cli-workspace-not-trusted", "Journal must reside outside lane mounts", true);
+    if ([jDir, deepest].some((p) => isPathUnderPrefix(p, input.path) || isPathUnderPrefix(p, found.repo) || isPathUnderPrefix(p, found.gitCommonDir))) fail("cli-workspace-not-trusted", "Journal must reside outside lane mounts", true);
     readAgyTrustPolicySync(input.path, deps.env ?? process.env, true); wt = found;
   });
 }
