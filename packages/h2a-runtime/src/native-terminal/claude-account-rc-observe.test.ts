@@ -29,11 +29,16 @@ import {
   LOT0_CAPABILITIES,
   accountIdentityKey,
   createClaudeAccountGenerationTracker,
+  isClaudeAccountInOwnerPolicy,
+  isClaudeAccountTransitionInOwnerPolicy,
+  isClaudeSessionInOwnerPolicyScope,
   observeAccountSwitchDialog,
   observeRemoteControlScreen,
   parseClaudeAuthStatus,
   resolveCanonicalRcName,
   sameClaudeAccount,
+  validateClaudeAccountOwnerPolicy,
+  type ClaudeAccountOwnerPolicy,
   type ClaudeAuthStatusParse,
 } from "./claude-account-rc-observe.js";
 
@@ -65,7 +70,7 @@ describe("Lot 0 capability 1 — auth status identity (fail closed)", () => {
       identity: { email: "alice@example.test", organizationId: "org-fixture-0001" },
     });
     if (!parsed.ok || !parsed.identity) throw new Error("expected an identity");
-    expect(accountIdentityKey(parsed.identity)).toBe("alice@example.test|org-fixture-0001");
+    expect(accountIdentityKey(parsed.identity)).toBe(JSON.stringify(["alice@example.test", "org-fixture-0001"]));
   });
 
   it("extracts the identity from the verified logged-in key shape (q-781 blocker)", () => {
@@ -822,5 +827,319 @@ describe("Lot 0 — capability verdicts are pinned, not upgraded by accident", (
       dialogProvenance: "not-established",
       remoteControlTitleReadback: "not-established",
     });
+  });
+});
+
+describe("Lot 1 — owner policy schema and validation (RULING R2)", () => {
+  // Strict schema only: this lot validates a policy value. It loads
+  // nothing, persists nothing and protects nothing (Lot 2). Every value
+  // below is fictitious.
+  const ALICE = { email: "alice@example.test", organizationId: "org-fixture-0001" };
+  const BOB = { email: "bob@example.test", organizationId: "org-fixture-0001" };
+  const CAROL = { email: "carol@example.test", organizationId: "org-fixture-0002" };
+  const DAVE = { email: "dave@example.test", organizationId: "org-fixture-0002" };
+  const EVE = { email: "eve@example.test", organizationId: "org-fixture-0009" };
+  const SESSION_A = { sessionId: "fixture-session-a", hostGeneration: "gen-fixture-1", incarnation: "inc-fixture-1" };
+  const SESSION_B = { sessionId: "fixture-session-b", hostGeneration: "gen-fixture-1", incarnation: "inc-fixture-2" };
+
+  function validInput() {
+    return {
+      version: 1,
+      revision: 3,
+      accounts: [{ ...ALICE }, { ...BOB }, { ...CAROL }, { ...DAVE }],
+      allowedTransitions: [
+        { from: { ...ALICE }, to: { ...BOB } },
+        { from: { ...BOB }, to: { ...ALICE } },
+      ],
+      sessionScope: { mode: "listed", sessions: [{ ...SESSION_A }, { ...SESSION_B }] },
+    };
+  }
+  function expectPolicy(input: unknown): ClaudeAccountOwnerPolicy {
+    const result = validateClaudeAccountOwnerPolicy(input);
+    if (!result.ok) throw new Error(`expected a valid policy, got refusal ${result.reason}`);
+    return result.policy;
+  }
+  function expectRefusal(input: unknown, reason: string) {
+    expect(validateClaudeAccountOwnerPolicy(input)).toEqual({ ok: false, reason });
+  }
+
+  it("accepts a four-account policy and returns a frozen copy detached from the input", () => {
+    const input = validInput();
+    const policy = expectPolicy(input);
+    expect(policy).toEqual({
+      version: 1,
+      revision: 3,
+      accounts: [ALICE, BOB, CAROL, DAVE],
+      allowedTransitions: [
+        { from: ALICE, to: BOB },
+        { from: BOB, to: ALICE },
+      ],
+      sessionScope: { mode: "listed", sessions: [SESSION_A, SESSION_B] },
+    });
+    expect(Object.isFrozen(policy)).toBe(true);
+    expect(Object.isFrozen(policy.accounts)).toBe(true);
+    expect(Object.isFrozen(policy.accounts[0])).toBe(true);
+    expect(Object.isFrozen(policy.allowedTransitions[0]?.to)).toBe(true);
+    expect(Object.isFrozen(policy.sessionScope)).toBe(true);
+    input.accounts[0]!.email = "eve@example.test";
+    input.allowedTransitions.push({ from: { ...ALICE }, to: { ...DAVE } });
+    expect(policy.accounts[0]?.email).toBe("alice@example.test");
+    expect(policy.allowedTransitions).toHaveLength(2);
+  });
+
+  it("Unknown accounts rejected", () => {
+    // A transition naming an account outside the declared `accounts`
+    // list is refused, in either direction.
+    expectRefusal({
+      ...validInput(),
+      allowedTransitions: [{ from: { ...ALICE }, to: { ...EVE } }],
+    }, "unknown-account");
+    expectRefusal({
+      ...validInput(),
+      allowedTransitions: [{ from: { ...EVE }, to: { ...ALICE } }],
+    }, "unknown-account");
+    // The same account identity under a different organization is a
+    // different account, and is likewise unknown to this policy.
+    expectRefusal({
+      ...validInput(),
+      allowedTransitions: [{ from: { ...ALICE }, to: { email: "bob@example.test", organizationId: "org-fixture-9999" } }],
+    }, "unknown-account");
+    // At lookup time an undeclared identity is never allowlisted, and
+    // membership alone never authorizes a transition: only an explicit
+    // `allowedTransitions` pair does (RULING R2).
+    const policy = expectPolicy(validInput());
+    expect(isClaudeAccountInOwnerPolicy(policy, EVE)).toBe(false);
+    expect(isClaudeAccountInOwnerPolicy(policy, ALICE)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, ALICE, BOB)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, ALICE, CAROL)).toBe(false);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, CAROL, ALICE)).toBe(false);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, ALICE, EVE)).toBe(false);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, null, BOB)).toBe(false);
+    expect(isClaudeAccountInOwnerPolicy(policy, null)).toBe(false);
+    expect(isClaudeAccountInOwnerPolicy(policy, { email: "alice@example.test", organizationId: null })).toBe(false);
+  });
+
+  it("membership without any listed transition authorizes no transfer", () => {
+    const policy = expectPolicy({ ...validInput(), allowedTransitions: [] });
+    expect(isClaudeAccountInOwnerPolicy(policy, DAVE)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, ALICE, BOB)).toBe(false);
+  });
+
+  it("rejects unknown fields at every level", () => {
+    expectRefusal({ ...validInput(), override: true }, "unknown-field");
+    const account = validInput();
+    account.accounts[0] = { ...ALICE, label: "fixture" } as never;
+    expectRefusal(account, "unknown-field");
+    const transition = validInput();
+    transition.allowedTransitions[0] = { from: { ...ALICE }, to: { ...BOB }, note: "fixture" } as never;
+    expectRefusal(transition, "unknown-field");
+    const endpoint = validInput();
+    endpoint.allowedTransitions[0] = { from: { ...ALICE, label: "fixture" }, to: { ...BOB } } as never;
+    expectRefusal(endpoint, "unknown-field");
+    expectRefusal({ ...validInput(), sessionScope: { mode: "all", sessions: [] } }, "unknown-field");
+    expectRefusal({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: [{ ...SESSION_A, host: "fixture" }] },
+    }, "unknown-field");
+  });
+
+  it("rejects missing fields at every level", () => {
+    const noRevision = validInput() as Record<string, unknown>;
+    delete noRevision.revision;
+    expectRefusal(noRevision, "missing-field");
+    const account = validInput();
+    account.accounts[0] = { email: "alice@example.test" } as never;
+    expectRefusal(account, "missing-field");
+    const transition = validInput();
+    transition.allowedTransitions[0] = { from: { ...ALICE } } as never;
+    expectRefusal(transition, "missing-field");
+    expectRefusal({ ...validInput(), sessionScope: { mode: "listed" } }, "missing-field");
+  });
+
+  it("rejects non-objects, unsupported versions and invalid revisions", () => {
+    for (const input of [null, [], "fixture", 42]) expectRefusal(input, "not-an-object");
+    for (const version of [2, 0, "1", 1.5]) {
+      expectRefusal({ ...validInput(), version }, "invalid-version");
+    }
+    for (const revision of [0, -1, 1.5, "3", Number.NaN]) {
+      expectRefusal({ ...validInput(), revision }, "invalid-revision");
+    }
+  });
+
+  it("rejects duplicate accounts, malformed accounts and an empty account list", () => {
+    const duplicate = validInput();
+    duplicate.accounts.push({ ...BOB });
+    expectRefusal(duplicate, "duplicate-account");
+    expectRefusal({ ...validInput(), accounts: [] }, "invalid-accounts");
+    expectRefusal({ ...validInput(), accounts: "fixture" }, "invalid-accounts");
+    for (const account of [
+      { email: "alice.example.test", organizationId: "org-fixture-0001" },
+      { email: "Alice@Example.TEST", organizationId: "org-fixture-0001" },
+      { email: " alice@example.test", organizationId: "org-fixture-0001" },
+      { email: "alice@example.test ", organizationId: "org-fixture-0001" },
+      { email: "alice@example.test", organizationId: "" },
+      { email: "alice@example.test", organizationId: " org-fixture-0001 " },
+      { email: "alice@example.test", organizationId: "org fixture 0001" },
+      { email: 42, organizationId: "org-fixture-0001" },
+      "alice@example.test",
+    ]) {
+      const input = validInput();
+      input.accounts = [account as never, { ...BOB }];
+      expectRefusal(input, "invalid-account");
+    }
+    // The same email under another organization is a distinct account.
+    expectPolicy({
+      ...validInput(),
+      accounts: [ALICE, { email: "alice@example.test", organizationId: "org-fixture-0002" }],
+      allowedTransitions: [],
+    });
+  });
+
+  it("rejects self, duplicate and malformed transitions; the reverse pair is distinct", () => {
+    expectRefusal({
+      ...validInput(),
+      allowedTransitions: [{ from: { ...ALICE }, to: { ...ALICE } }],
+    }, "invalid-transition");
+    expectRefusal({
+      ...validInput(),
+      allowedTransitions: [
+        { from: { ...ALICE }, to: { ...BOB } },
+        { from: { ...ALICE }, to: { ...BOB } },
+      ],
+    }, "duplicate-transition");
+    expectRefusal({ ...validInput(), allowedTransitions: "fixture" }, "invalid-transitions");
+    expectRefusal({ ...validInput(), allowedTransitions: ["fixture"] }, "invalid-transition");
+    expectPolicy({
+      ...validInput(),
+      allowedTransitions: [
+        { from: { ...ALICE }, to: { ...BOB } },
+        { from: { ...BOB }, to: { ...ALICE } },
+      ],
+    });
+  });
+
+  it("validates sessionScope modes and listed session references strictly", () => {
+    expectPolicy({ ...validInput(), sessionScope: { mode: "none" } });
+    expectPolicy({ ...validInput(), sessionScope: { mode: "all" } });
+    expectRefusal({ ...validInput(), sessionScope: { mode: "listed", sessions: [] } }, "invalid-session-scope");
+    expectRefusal({ ...validInput(), sessionScope: { mode: "everyone" } }, "invalid-session-scope");
+    expectRefusal({ ...validInput(), sessionScope: "fixture" }, "invalid-session-scope");
+    expectRefusal({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: [{ ...SESSION_A }, { ...SESSION_A }] },
+    }, "duplicate-session");
+    expectRefusal({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: [{ sessionId: "fixture-session-a" }] },
+    }, "missing-field");
+    expectRefusal({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: [{ ...SESSION_A, incarnation: "" }] },
+    }, "invalid-session-scope");
+  });
+
+  it("session scope lookup is exact per mode", () => {
+    const listed = expectPolicy(validInput());
+    expect(isClaudeSessionInOwnerPolicyScope(listed, SESSION_A)).toBe(true);
+    expect(isClaudeSessionInOwnerPolicyScope(listed, SESSION_B)).toBe(true);
+    expect(isClaudeSessionInOwnerPolicyScope(listed, { ...SESSION_A, incarnation: "inc-fixture-other" })).toBe(false);
+    expect(isClaudeSessionInOwnerPolicyScope(listed, { ...SESSION_A, hostGeneration: "gen-fixture-9" })).toBe(false);
+    expect(isClaudeSessionInOwnerPolicyScope(listed, { ...SESSION_A, sessionId: "fixture-session-z" })).toBe(false);
+    const all = expectPolicy({ ...validInput(), sessionScope: { mode: "all" } });
+    expect(isClaudeSessionInOwnerPolicyScope(all, { ...SESSION_A, incarnation: "inc-fixture-other" })).toBe(true);
+    const none = expectPolicy({ ...validInput(), sessionScope: { mode: "none" } });
+    expect(isClaudeSessionInOwnerPolicyScope(none, SESSION_A)).toBe(false);
+  });
+
+  it("accounts differing only by a '|' placement are distinct accounts (q-791 blocker)", () => {
+    const pipeA = { email: "alice@example.test|org-fixture-0001", organizationId: "org-fixture-0002" };
+    const pipeB = { email: "alice@example.test", organizationId: "org-fixture-0001|org-fixture-0002" };
+    // The old key concatenated with '|', so both identities yielded
+    // "alice@example.test|org-fixture-0001|org-fixture-0002" and were
+    // fused into one account. The serialized tuple keeps them apart,
+    // and a missing organization never reads as an empty one.
+    expect(accountIdentityKey(pipeA)).toBe(JSON.stringify([pipeA.email, pipeA.organizationId]));
+    expect(accountIdentityKey(pipeA)).not.toBe(accountIdentityKey(pipeB));
+    expect(sameClaudeAccount(pipeA, pipeB)).toBe(false);
+    expect(accountIdentityKey({ email: "alice@example.test", organizationId: null }))
+      .not.toBe(accountIdentityKey({ email: "alice@example.test", organizationId: "" }));
+    // A distinct identity is refused despite the old collision: a
+    // policy declaring only pipeA neither allowlists pipeB nor admits
+    // a transition to it, while declaring both is no duplicate.
+    const onlyA = expectPolicy({
+      ...validInput(),
+      accounts: [{ ...pipeA }],
+      allowedTransitions: [],
+    });
+    expect(isClaudeAccountInOwnerPolicy(onlyA, pipeA)).toBe(true);
+    expect(isClaudeAccountInOwnerPolicy(onlyA, pipeB)).toBe(false);
+    expectRefusal({
+      ...validInput(),
+      accounts: [{ ...pipeA }],
+      allowedTransitions: [{ from: { ...pipeA }, to: { ...pipeB } }],
+    }, "unknown-account");
+    const both = expectPolicy({
+      ...validInput(),
+      accounts: [{ ...pipeA }, { ...pipeB }],
+      allowedTransitions: [{ from: { ...pipeA }, to: { ...pipeB } }],
+    });
+    expect(isClaudeAccountTransitionInOwnerPolicy(both, pipeA, pipeB)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(both, pipeB, pipeA)).toBe(false);
+  });
+
+  it("transitions colliding under NUL concatenation are distinct pairs (q-791 major)", () => {
+    const fromA = { email: "alice@example.test", organizationId: "org-fixture-1" };
+    const toB = { email: "bob@example.test", organizationId: "org-fixture-2\u0000dave@example.test|org-fixture-4" };
+    const fromC = { email: "alice@example.test", organizationId: "org-fixture-1\u0000bob@example.test|org-fixture-2" };
+    const toD = { email: "dave@example.test", organizationId: "org-fixture-4" };
+    // The old pair key joined the two account keys with a NUL byte, so
+    // FROM_A->TO_B and FROM_C->TO_D produced the same string and the
+    // second pair was refused as a duplicate. Both pairs are distinct;
+    // an exact repeat is still a duplicate.
+    const input = {
+      ...validInput(),
+      accounts: [{ ...fromA }, { ...toB }, { ...fromC }, { ...toD }],
+      allowedTransitions: [
+        { from: { ...fromA }, to: { ...toB } },
+        { from: { ...fromC }, to: { ...toD } },
+      ],
+    };
+    const policy = expectPolicy(input);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, fromA, toB)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, fromC, toD)).toBe(true);
+    expect(isClaudeAccountTransitionInOwnerPolicy(policy, fromA, toD)).toBe(false);
+    expectRefusal({
+      ...input,
+      allowedTransitions: [
+        { from: { ...fromA }, to: { ...toB } },
+        { from: { ...fromA }, to: { ...toB } },
+      ],
+    }, "duplicate-transition");
+  });
+
+  it("session references colliding under NUL concatenation are distinct (q-791 major)", () => {
+    const sessions = [
+      { sessionId: "fixture-session\u0000fixture-gen", hostGeneration: "fixture-inc", incarnation: "fixture-1" },
+      { sessionId: "fixture-session", hostGeneration: "fixture-gen\u0000fixture-inc", incarnation: "fixture-1" },
+      { sessionId: "fixture-session", hostGeneration: "fixture-gen", incarnation: "fixture-inc\u0000fixture-1" },
+    ];
+    // The old key joined the three fields with NUL bytes, so all three
+    // distinct references produced the same string and were fused.
+    const policy = expectPolicy({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: sessions.map((s) => ({ ...s })) },
+    });
+    for (const session of sessions) {
+      expect(isClaudeSessionInOwnerPolicyScope(policy, session)).toBe(true);
+    }
+    expect(isClaudeSessionInOwnerPolicyScope(policy, {
+      sessionId: "fixture-session",
+      hostGeneration: "fixture-gen",
+      incarnation: "fixture-1",
+    })).toBe(false);
+    expectRefusal({
+      ...validInput(),
+      sessionScope: { mode: "listed", sessions: [{ ...sessions[0]! }, { ...sessions[0]! }] },
+    }, "duplicate-session");
   });
 });
