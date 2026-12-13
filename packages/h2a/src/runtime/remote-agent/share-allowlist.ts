@@ -356,6 +356,12 @@ export function readShareOptIn(
  * Project the current H2A-RA opt-in entry for a native `sessionId` into the
  * R5 eligibility tuple `(sessionId, hostGeneration, incarnation)`. Fails closed
  * (`null`) if the session is excluded or either store is unavailable.
+ *
+ * Exclusions and the allowlist are ONE critical section, read under the shared
+ * `.exclusions.lock` that every `off` / `on` and `setSessionExcluded` /
+ * `clearSessionExcluded` commit already takes, so a concurrent commit can no
+ * longer land between the two reads (step-4 review minor 2). A lock timeout or
+ * an unreadable store answers `null`: never an unverified tuple.
  */
 export function readShareOptInTuple(
   input: ExclusionsLocationOptions & { readonly sessionId: string }
@@ -363,14 +369,23 @@ export function readShareOptInTuple(
   if (typeof input?.sessionId !== "string" || input.sessionId.length === 0 || /^\s|\s$/.test(input.sessionId) || input.sessionId.includes("\0")) {
     return null;
   }
-  const sid = nativeCatalogueSid(input.sessionId);
-  const exclusions = readExclusions(input);
-  if (!exclusions.ok || isSidExcluded(exclusions.file, sid)) return null;
-  const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
-  if (!current.ok) return null;
-  const entry = current.file.entries.find((e) => e.sid === sid);
-  if (!entry) return null;
-  return Object.freeze({ sessionId: input.sessionId, hostGeneration: entry.hostGeneration, incarnation: entry.incarnation });
+  const { sessionId } = input;
+  const sid = nativeCatalogueSid(sessionId);
+  const dir = resolveExclusionsDir(input);
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(join(dir, ".exclusions.lock"), () => {
+      const exclusions = readExclusions(input);
+      if (!exclusions.ok || isSidExcluded(exclusions.file, sid)) return null;
+      const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
+      if (!current.ok) return null;
+      const entry = current.file.entries.find((e) => e.sid === sid);
+      if (!entry) return null;
+      return Object.freeze({ sessionId, hostGeneration: entry.hostGeneration, incarnation: entry.incarnation });
+    });
+  } catch {
+    return null;
+  }
 }
 
 /**

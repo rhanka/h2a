@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { detectAccountSwitchDialog, type AccountSwitchMatch } from "./account-switch.js";
+import { CLAUDE_RC_PRE_ACTION_AUDIT_SCHEMA, type ClaudeRcPreActionAuditRecord, type ClaudeRcPreActionAuditSink } from "./claude-account-rc-audit.js";
 
 export type Lot0CapabilityVerdict = "partial" | "not-established";
 
@@ -642,12 +643,21 @@ export function verifyBoundClaudeAccountEvidence(
 export type ClaudeRcOptInTuple = ClaudeAccountOwnerPolicySessionRef;
 export type ClaudeRcEligibilityRefusal =
   | "not_opted_in" | "invalid-opt-in" | "invalid-session-binding"
-  | "session-mismatch" | "stale-host-generation" | "stale_incarnation" | "control-opt-in-forbidden";
+  | "session-mismatch" | "stale-host-generation" | "stale_incarnation" | "control-opt-in-forbidden"
+  | "session-changed" | "audit-failed";
 export type ClaudeRcEligibilityMatch = Readonly<{ eligible: true; optIn: ClaudeRcOptInTuple; session: ClaudeAccountSourceSession }>;
 export type ClaudeRcEligibilityDecision = ClaudeRcEligibilityMatch | Readonly<{ eligible: false; reason: ClaudeRcEligibilityRefusal }>;
 export type ClaudeRcTerminalActionResult<T> =
   | Readonly<{ ok: true; eligibility: ClaudeRcEligibilityMatch; result: T }>
   | Readonly<{ ok: false; reason: ClaudeRcEligibilityRefusal }>;
+
+/** Where the durable pre-action record comes from (RULING R4). No audit, no action. */
+export type ClaudeRcPreActionAudit = Readonly<{
+  actor: string;
+  action: string;
+  write: ClaudeRcPreActionAuditSink;
+  now?: () => number;
+}>;
 
 const CONTROL_OPT_IN_FIELDS = new Set(["optIn", "grantOptIn", "restoreOptIn", "optInOverride", "allowlist", "grant", "restore"]);
 const CONTROL_OPT_IN_ACTIONS = new Set(["on", "opt-in", "grant-opt-in", "restore-opt-in", "enable-opt-in", "grant", "restore"]);
@@ -667,8 +677,9 @@ function hasForbiddenControlOptInMutation(value: unknown, seen = new Set<unknown
   for (const key of Object.keys(rec)) {
     if (CONTROL_OPT_IN_FIELDS.has(key) || hasForbiddenControlOptInMutation(rec[key], seen)) return true;
   }
-  const verb = typeof rec.verb === "string" ? rec.verb : typeof rec.action === "string" ? rec.action : null;
-  return verb !== null && CONTROL_OPT_IN_ACTIONS.has(verb);
+  // Both spellings matter: `{verb: "reconcile", action: "opt-in"}` is a
+  // forbidden action with an innocent verb (step-4 review minor 1).
+  return [rec.verb, rec.action].some((candidate) => typeof candidate === "string" && CONTROL_OPT_IN_ACTIONS.has(candidate));
 }
 
 /** RULING R5 eligibility check: RC recovery requires the exact H2A-RA
@@ -692,15 +703,36 @@ export function checkClaudeRcOptInEligibility(params: Readonly<{
   return decision;
 }
 
-/** Revalidate exact R5 opt-in eligibility immediately before executing a
- * state-changing terminal action. Never caches eligibility across calls,
- * rejects any CONTROL attempt to grant or restore an opt-in, and produces
- * zero terminal actions whenever eligibility fails. */
+/** Build the exact R4 record, or null when no decision can be recorded. */
+function buildPreActionAuditRecord(audit: ClaudeRcPreActionAudit | undefined, optIn: ClaudeRcOptInTuple): ClaudeRcPreActionAuditRecord | null {
+  if (!audit || typeof audit.write !== "function" || !isExactStr(audit.actor) || !isExactStr(audit.action)) return null;
+  try {
+    const record: ClaudeRcPreActionAuditRecord = {
+      schema: CLAUDE_RC_PRE_ACTION_AUDIT_SCHEMA,
+      actor: audit.actor,
+      action: audit.action,
+      decision: "allowed",
+      decidedAt: new Date((audit.now ?? Date.now)()).toISOString(),
+      optIn: { sessionId: optIn.sessionId, hostGeneration: optIn.hostGeneration, incarnation: optIn.incarnation },
+    };
+    freezePolicyValue(record);
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+/** Revalidate exact R5 opt-in eligibility, fence the session identity and
+ * persist the decision before executing a state-changing terminal action.
+ * Never caches eligibility across calls, rejects any CONTROL attempt to grant
+ * or restore an opt-in, and produces zero terminal actions whenever
+ * eligibility or the audit fails (RULING R4/R5). */
 export function runClaudeRcTerminalAction<T>(params: Readonly<{
   readOptIn: () => ClaudeRcOptInTuple | null | undefined;
   readLiveSession: () => ClaudeAccountSourceSession;
   terminalAction: (verified: ClaudeRcEligibilityMatch) => T;
   controlRequest?: unknown;
+  audit?: ClaudeRcPreActionAudit;
 }>): ClaudeRcTerminalActionResult<T> {
   if (params?.controlRequest !== undefined) {
     if (!asRecord(params.controlRequest) || hasForbiddenControlOptInMutation(params.controlRequest)) {
@@ -716,5 +748,23 @@ export function runClaudeRcTerminalAction<T>(params: Readonly<{
   const eligibility = checkClaudeRcOptInEligibility({ optIn, liveSession });
   if (!eligibility.eligible) return Object.freeze({ ok: false, reason: eligibility.reason });
   if (typeof params?.terminalAction !== "function") return Object.freeze({ ok: false, reason: "invalid-session-binding" });
+  // Identity fence (step-4 review minor 2): the session above was read BEFORE
+  // the opt-in store, so re-read it and require the same identity. Opt-in first
+  // would pair a revoked tuple with a fresh session and fail OPEN. This narrows
+  // the window to the durable write plus the action; the Lot 11 lock (step 8)
+  // closes it.
+  let fenced: ClaudeAccountSourceSession | null;
+  try { fenced = parseSourceSession(params.readLiveSession()); } catch { fenced = null; }
+  if (!fenced) return Object.freeze({ ok: false, reason: "invalid-session-binding" });
+  if (fenced.sessionId !== liveSession.sessionId
+    || fenced.hostGeneration !== liveSession.hostGeneration
+    || fenced.incarnation !== liveSession.incarnation) {
+    return Object.freeze({ ok: false, reason: "session-changed" });
+  }
+  // RULING R4: the authorization decision is durable BEFORE the action.
+  const audit = params.audit;
+  const record = buildPreActionAuditRecord(audit, eligibility.optIn);
+  if (!audit || !record) return Object.freeze({ ok: false, reason: "audit-failed" });
+  try { audit.write(record); } catch { return Object.freeze({ ok: false, reason: "audit-failed" }); }
   return { ok: true, eligibility, result: params.terminalAction(eligibility) };
 }
