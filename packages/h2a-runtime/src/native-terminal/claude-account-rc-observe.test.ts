@@ -59,10 +59,18 @@ vi.mocked(fstatSync).mockImplementation(defaultFstatSync);
 
 /** Durability barrier trace (step 5): every `fsyncSync` the audit sink
  * performs, in order, so a test can prove the record is synced BEFORE the
- * terminal action runs. */
+ * terminal action runs. Each barrier names the path its fd was opened on. */
+const OPENED_AT = new Map<number, string>();
+const openSyncTraced = ((path: unknown, flags: unknown, mode?: unknown) => {
+  const real = realFs.openSync as (...args: unknown[]) => number;
+  const fd = mode === undefined ? real(path, flags) : real(path, flags, mode);
+  OPENED_AT.set(fd, String(path));
+  return fd;
+}) as typeof openSync;
+vi.mocked(openSync).mockImplementation(openSyncTraced);
 const FS_DURABILITY_CALLS: string[] = [];
 vi.mocked(fsyncSync).mockImplementation((fd: number) => {
-  FS_DURABILITY_CALLS.push("fsync");
+  FS_DURABILITY_CALLS.push(OPENED_AT.get(fd) ?? "unknown-fd");
   return realFs.fsyncSync(fd);
 });
 
@@ -939,7 +947,7 @@ describe("Lot 1 — owner policy schema and validation (RULING R2)", () => {
 
     afterEach(() => {
       vi.mocked(fstatSync).mockImplementation(defaultFstatSync);
-      vi.mocked(openSync).mockImplementation(realFs.openSync);
+      vi.mocked(openSync).mockImplementation(openSyncTraced);
       if (root) rmSync(root, { recursive: true, force: true });
     });
 
@@ -1022,7 +1030,7 @@ describe("Lot 1 — owner policy schema and validation (RULING R2)", () => {
       }) as typeof openSync);
       expectNoPolicy(load(path), "untrusted-file");
       expect(swapped).toBe(true);
-      vi.mocked(openSync).mockImplementation(realFs.openSync);
+      vi.mocked(openSync).mockImplementation(openSyncTraced);
       rmSync(operator);
       renameSync(`${operator}.orig`, operator);
 
@@ -2233,8 +2241,9 @@ describe("Step 5 — Lot 4 durable pre-action audit before any RC terminal actio
       eligibility: { eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION },
       result: "guarded-exit-submitted",
     });
-    // File barrier, then directory barrier, then — only then — the action.
-    expect(FS_DURABILITY_CALLS).toEqual(["fsync", "fsync", "action"]);
+    // Ancestor entry barrier, then the file barrier, then the file's own
+    // directory barrier, then — only then — the action (finding 2).
+    expect(FS_DURABILITY_CALLS).toEqual([root, auditPath, dirname(auditPath), "action"]);
     expect(actionSpy.mock.calls.length).toEqual(1);
   }, 30_000);
 
@@ -2314,6 +2323,56 @@ describe("Step 5 — Lot 4 durable pre-action audit before any RC terminal actio
         audit: auditWith(durableWrite),
       })).toEqual({ ok: false, reason: "invalid-session-binding" });
       expect(actionSpy.mock.calls).toEqual([]);
+    }
+  });
+
+  it("refuses a sink whose durability cannot be observed before the action", async () => {
+    // `(record) => void` accepts any return type in TypeScript, so an async
+    // sink type-checks while its write/fsync is still in flight: the action
+    // must not run on a promise nobody awaited (step-5 review minor 3).
+    const asyncSink = async (): Promise<void> => {
+      await Promise.resolve();
+    };
+    const rejectingSink = async (): Promise<void> => {
+      await Promise.resolve();
+      throw new Error("audit store unavailable asynchronously");
+    };
+
+    for (const [write, label] of [[asyncSink, "async sink"], [rejectingSink, "rejecting async sink"]] as const) {
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        terminalAction: actionSpy,
+        audit: auditWith(write),
+      }), label).toEqual({ ok: false, reason: "audit-failed" });
+      expect(actionSpy.mock.calls, label).toEqual([]);
+    }
+    // The refused sink's own settlement must not escape as an unhandled
+    // rejection once the caller has already been refused.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("the identity fence holds host and workspace, not only the opt-in triple", () => {
+    const movedSessions: ReadonlyArray<ClaudeAccountSourceSession> = [
+      { ...LIVE_SESSION, host: "fixture-host-2" },
+      { ...LIVE_SESSION, workspace: "/fixture/workspace-b" },
+    ];
+
+    for (const secondRead of movedSessions) {
+      let reads = 0;
+      const actionSpy = vi.fn(() => "should-not-run");
+      const auditSpy = vi.fn();
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => (reads++ === 0 ? LIVE_SESSION : secondRead),
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+      })).toEqual({ ok: false, reason: "session-changed" });
+      expect(reads).toEqual(2);
+      expect(actionSpy.mock.calls).toEqual([]);
+      // No record for a stale host/workspace the action would have received.
+      expect(auditSpy.mock.calls).toEqual([]);
     }
   });
 });
