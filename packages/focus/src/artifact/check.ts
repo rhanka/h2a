@@ -38,6 +38,7 @@ export interface FocusArtifactCheckOptions {
   /** Optional authoring or history mode forwarded to document validation. */
   readonly mode?: ValidationModeOptions["mode"];
   readonly contractSnapshot?: ValidationModeOptions["contractSnapshot"];
+  readonly assetInventory?: ValidationModeOptions["assetInventory"];
 }
 
 export interface FocusArtifactCheckOk {
@@ -92,7 +93,7 @@ export function checkFocusArtifact(
   input: unknown,
   options: FocusArtifactCheckOptions = {},
 ): FocusArtifactCheckResult {
-  const structural = validateFocusDocument(input, { mode: options.mode, contractSnapshot: options.contractSnapshot });
+  const structural = validateFocusDocument(input, { mode: options.mode, contractSnapshot: options.contractSnapshot, assetInventory: options.assetInventory });
   if (!structural.ok) return { ok: false, issues: structural.issues };
 
   const doc = structural.value;
