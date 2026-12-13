@@ -183,7 +183,6 @@ describe("local cluster registry", () => {
 describe("cluster discovery v0.4", () => {
   const origin = "https://cluster.example.test";
   const wellKnown = `${origin}/.well-known/sentropic-cluster`;
-  const oidcUrl = `${origin}/.well-known/openid-configuration`;
   const now = Math.floor(Date.now() / 1000);
   const service = { endpoint: `${origin}/service`, resource: `${origin}/audience`, scopes: ["fixture:read"] };
   const discovery = {
@@ -205,15 +204,16 @@ describe("cluster discovery v0.4", () => {
     cluster = json(discovery),
     metadata = json(oidc),
     options: { allowUnsigned?: boolean; timeoutMs?: number } = { allowUnsigned: true },
+    selectedOrigin = origin,
   ) {
     const fetch = async (url: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
       expect(init).toMatchObject({ redirect: "manual", credentials: "omit" });
-      if (url === wellKnown) return cluster;
-      if (url === oidcUrl) return metadata;
+      if (url === `${selectedOrigin}/.well-known/sentropic-cluster`) return cluster;
+      if (url === `${selectedOrigin}/.well-known/openid-configuration`) return metadata;
       throw new Error("Unexpected discovery URL");
     };
     const { discoverCluster } = await import("./cluster-discovery.js");
-    return discoverCluster(origin, { fetch, ...options });
+    return discoverCluster(selectedOrigin, { fetch, ...options });
   }
 
   it("returns the validated document and exact OIDC destinations in explicit lax mode", async () => {
@@ -225,6 +225,10 @@ describe("cluster discovery v0.4", () => {
 
   it("refuses an exact issuer mismatch", async () => {
     await expect(validate(json(discovery), json({ ...oidc, issuer: `${origin}/` }))).rejects.toThrow(/issuer/i);
+  });
+
+  it("refuses signed discovery even with explicit lax mode", async () => {
+    await expect(validate(json({ ...discovery, signature: "fixture..fixture" }))).rejects.toThrow(/strict/i);
   });
 
   it("refuses a cross-origin resource even if present in authorizedOrigins", async () => {
@@ -283,7 +287,7 @@ describe("cluster discovery v0.4", () => {
     } })).resolves.toBe(candidate);
   });
 
-  it("requires fresh approval when a previously approved destination changes", async () => {
+  it("requires fresh approval when a previously approved issuer or destination changes", async () => {
     const { approveClusterPairing } = await import("./cluster-discovery.js");
     const candidate = await validate();
     const dir = mkdtempSync(join(tmpdir(), "h2a-cluster-approval-"));
@@ -296,6 +300,13 @@ describe("cluster discovery v0.4", () => {
       await expect(approveClusterPairing(candidate, { trustFile })).resolves.toBe(candidate);
       const changed = await validate(json(discovery), json({ ...oidc, token_endpoint: `${origin}/different-token` }));
       await expect(approveClusterPairing(changed, { trustFile })).rejects.toThrow(/confirmation/i);
+      const nextOrigin = "https://replacement.example.test";
+      const changedIssuer = await validate(
+        new Response(JSON.stringify(discovery).replaceAll(origin, nextOrigin)),
+        new Response(JSON.stringify(oidc).replaceAll(origin, nextOrigin)),
+        { allowUnsigned: true }, nextOrigin,
+      );
+      await expect(approveClusterPairing(changedIssuer, { trustFile })).rejects.toThrow(/confirmation/i);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
