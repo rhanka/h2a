@@ -50,6 +50,8 @@ export const AGY_FLOCK_CANDIDATES: readonly string[] = Object.freeze([
 export type OnboardingFailureCode =
   | "cli-workspace-not-trusted"
   | "agy-run-trust-disabled"
+  | "agy-slot-unavailable"
+  | "agy-grant-journal-error"
   | "cli-first-run-wizard"
   | "cli-hooks-review-required"
   | "cli-trust-config-unreadable"
