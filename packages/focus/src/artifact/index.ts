@@ -3,7 +3,7 @@ export {
   FOCUS_BINDING_NAME_PREFIX,
   FOCUS_DEFAULT_MAX_BINDING_NAME_LENGTH,
   FOCUS_DOCUMENT_PATH,
-  FOCUS_DOSSIER_CONTRACT,
+  FOCUS_DOSSIER_CONTRACT, FOCUS_DOSSIER_COMPONENTS_CONTRACT, FOCUS_MAX_MANIFEST_BYTES,
   FOCUS_MANIFEST_PATH,
   FOCUS_MAX_ANCHOR_LENGTH,
   FOCUS_MAX_DOCUMENT_BYTES,
@@ -21,7 +21,7 @@ export {
   digestBytes,
   documentDigest,
   extractDocumentAnchors,
-  extractDocumentAnchorsWithPaths,
+  extractDocumentAnchorsWithPaths, extractDocumentComponents,
   isSafeBundleRelativePath,
   rendererManifestDigest,
   resolveDocumentSchemaId,
@@ -37,7 +37,7 @@ export type {
   FocusArtifactManifest,
   FocusDerivedFileEntry,
   FocusDiagramDerivedEntry,
-  FocusManifestDocument,
+  FocusManifestDocument, FocusManifestComponentRef, FocusManifestSnapshotRef, FocusManifestValidationOptions,
   FocusManifestFileEntry,
   FocusManifestGenerator,
   FocusManifestRenderer,
@@ -47,13 +47,8 @@ export type {
 } from "./manifest.js";
 
 export {
-  assertFocusArtifact,
-  checkFocusArtifact,
-  isAnchorableId,
+  assertFocusArtifact, checkFocusArtifact, checkStandaloneArtifact, isAnchorableId,
 } from "./check.js";
 export type {
-  FocusArtifactCheckOk,
-  FocusArtifactCheckOptions,
-  FocusArtifactCheckRefused,
-  FocusArtifactCheckResult,
+  FocusArtifactCheckOk, FocusArtifactCheckOptions, FocusArtifactCheckRefused, FocusArtifactCheckResult, FocusStandaloneArtifactCheckResult,
 } from "./check.js";

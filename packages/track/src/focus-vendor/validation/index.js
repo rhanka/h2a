@@ -19,7 +19,7 @@
  */
 import { validateDecisionDossierReadability } from "./readability.js";
 import { checkEvidence } from './evidence.js';
-import { admitApprovedSnapshot, buildValidationCtx, validateComponentProps } from './component-props.js';
+import { admitApprovedSnapshot, buildValidationCtx, checkComponentBudgets, validateComponentProps } from './component-props.js';
 import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
@@ -544,7 +544,7 @@ const validateLegacyStructure = (value, onComponent) => {
         },
     };
 };
-export const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512;
+export const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512, COMPONENT_BUDGETS = { maxDepth: 8, maxNodes: 512, maxJsonNodes: 1_000_000, maxPropsDepth: 8, maxPropsBytes: 262_144, maxDataItems: 1_000, maxSlotChildren: 64, maxSlotText: 4_096, maxInstantiatedChecks: 65_536 };
 const COMP_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/, SNAP_ID = /^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/, resolveComponentId = (ref) => COMP_NAME.test(ref) ? ref : ref.startsWith('ui://sentropic/components/') && COMP_NAME.test(ref.slice(26)) ? ref.slice(26) : undefined;
 export const collectComponentAnchors = (section, path, out = []) => (out.push({ id: section.id, family: 'section', kind: `component:${resolveComponentId(section.component) ?? section.component}`, path: `${path}.id` }), section.slots && Object.entries(section.slots).forEach(([slot, items]) => items.forEach((c, i) => typeof c !== 'string' && c.kind === 'component' && collectComponentAnchors(c, `${path}.slots.${slot}[${i}]`, out))), out);
 const checkComponentSection = (value, path, contracts, ctx, out) => {
@@ -567,7 +567,7 @@ const checkComponentSection = (value, path, contracts, ctx, out) => {
             const list = node.slots[name], sp = `${path}.slots.${name}`, decl = contract?.slots?.find(s => s.name === name);
             if (contract && !decl)
                 out.push(issue(sp, 'COMPONENT_SLOT_UNKNOWN', `undeclared slot "${name}"`));
-            Array.isArray(list) ? list.forEach((c, i) => typeof c === 'string' ? ([...c].length > 16384 && out.push(issue(`${sp}[${i}]`, 'LIMIT_STRING_LENGTH', 'slot text exceeds 16384 characters')), decl && !decl.text && out.push(issue(`${sp}[${i}]`, 'COMPONENT_SLOT_TEXT_FORBIDDEN', `slot "${name}" forbids text`)))
+            Array.isArray(list) ? list.forEach((c, i) => typeof c === 'string' ? ([...c].length > COMPONENT_BUDGETS.maxSlotText && out.push(issue(`${sp}[${i}]`, 'LIMIT_SLOT_TEXT', 'slot text exceeds 4096 characters')), decl && !decl.text && out.push(issue(`${sp}[${i}]`, 'COMPONENT_SLOT_TEXT_FORBIDDEN', `slot "${name}" forbids text`)))
                 : !isRecord(c) ? out.push(issue(`${sp}[${i}]`, 'invalid_type', 'expected component object or string'))
                     : c.kind === 'component' ? (checkComponentSection(c, `${sp}[${i}]`, contracts, ctx, out), decl?.children && typeof c.component === 'string' && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)) && !decl.children.includes(resolveComponentId(c.component)) && out.push(issue(`${sp}[${i}].component`, 'COMPONENT_SLOT_CHILD_UNKNOWN', `slot "${name}" forbids child`)))
                         : out.push(issue(`${sp}[${i}].kind`, 'SECTION_KIND_INVALID', 'expected "component" or plain string'))) : out.push(issue(sp, 'invalid_type', 'expected an array'));
@@ -583,13 +583,16 @@ const validateV21Structure = (value, options) => {
     if (!issues.length && approved && (hasComp || rawSnap !== undefined))
         admitApprovedSnapshot(approved.contracts, issues);
     if (Array.isArray(rest.sections)) {
-        const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse();
+        const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse(), bState = { json: 0, checks: 0, bytes: 0 };
         for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
             if (++n > COMPONENT_MAX_NODES)
                 return { ok: false, issues: [...issues, issue(cur.path, 'LIMIT_NODES', 'component tree exceeds 512 nodes')] };
+            else if (typeof cur.node === 'string')
+                [...cur.node].length > COMPONENT_BUDGETS.maxSlotText && issues.push(issue(cur.path, 'LIMIT_SLOT_TEXT', 'slot text exceeds 4096 characters'));
             else if (isRecord(cur.node) && cur.node.kind === 'component')
                 cur.depth > COMPONENT_MAX_DEPTH ? issues.push(issue(cur.path, 'LIMIT_SECTION_DEPTH', 'component nesting depth exceeds 8'))
-                    : isRecord(cur.node.slots) && Object.entries(cur.node.slots).reverse().forEach(([slot, items]) => Array.isArray(items) && items.slice().reverse().forEach((c, k) => stack.push({ node: c, path: `${cur.path}.slots.${slot}[${items.length - 1 - k}]`, depth: isRecord(c) && c.kind === 'component' ? cur.depth + 1 : cur.depth })));
+                    : (checkComponentBudgets(cur.node, cur.path, typeof cur.node.component === 'string' && resolveComponentId(cur.node.component) ? contracts.get(resolveComponentId(cur.node.component)) : undefined, bState, issues),
+                        isRecord(cur.node.slots) && Object.entries(cur.node.slots).reverse().forEach(([slot, items]) => Array.isArray(items) && (items.length > COMPONENT_BUDGETS.maxSlotChildren ? issues.push(issue(`${cur.path}.slots.${slot}`, 'LIMIT_CHILDREN_PER_SLOT', 'slot exceeds 64 children')) : items.slice().reverse().forEach((c, k) => stack.push({ node: c, path: `${cur.path}.slots.${slot}[${items.length - 1 - k}]`, depth: isRecord(c) && c.kind === 'component' ? cur.depth + 1 : cur.depth })))));
         if (!issues.length)
             rest.sections.forEach((s, i) => isRecord(s) && s.kind === 'diagram' && Object.hasOwn(s, 'scene') && issues.push(issue(`$.sections[${i}].scene`, 'unsupported_scene', 'v2.1 diagrams require inline source or a source reference without an embedded scene.')));
     }
