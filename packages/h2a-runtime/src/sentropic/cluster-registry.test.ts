@@ -271,6 +271,31 @@ describe("cluster discovery v0.4", () => {
       .rejects.toThrow(/origin/i);
   });
 
+  it("displays the pairing facts and requires an exact typed answer", async () => {
+    const { approveClusterPairing } = await import("./cluster-discovery.js");
+    const candidate = await validate();
+    await expect(approveClusterPairing(candidate, {})).rejects.toThrow(/confirmation/i);
+    await expect(approveClusterPairing(candidate, { ask: async () => "yes" })).rejects.toThrow(/confirmation/i);
+    await expect(approveClusterPairing(candidate, { ask: async (facts, prompt) => {
+      expect(JSON.parse(facts)).toMatchObject({ mode: "lax", discovery, oidc, discoveryUrl: wellKnown });
+      expect(prompt).toContain(discovery.clusterId);
+      return `pair ${discovery.clusterId}`;
+    } })).resolves.toBe(candidate);
+  });
+
+  it("requires fresh approval when a previously approved destination changes", async () => {
+    const { approveClusterPairing } = await import("./cluster-discovery.js");
+    const candidate = await validate();
+    let trustedFacts = "";
+    await approveClusterPairing(candidate, { ask: async (facts) => {
+      trustedFacts = facts;
+      return `pair ${discovery.clusterId}`;
+    } });
+    await expect(approveClusterPairing(candidate, { trustedFacts })).resolves.toBe(candidate);
+    const changed = await validate(json(discovery), json({ ...oidc, token_endpoint: `${origin}/different-token` }));
+    await expect(approveClusterPairing(changed, { trustedFacts })).rejects.toThrow(/confirmation/i);
+  });
+
   it.todo("requires typed confirmation or exact trust configuration before creating a record");
   it.todo("requires re-validation before replacing a record with a changed issuer");
   it.todo("removes a cluster's credentials and registry record on unpair");
