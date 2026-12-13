@@ -675,4 +675,70 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     }
     expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("stopping");
   });
+
+  it("rejects dangling, external, and lane-pointing symlinked journal ancestors before mkdirSync", () => {
+    const fx = makeFixture("lane-f3");
+    const assertJournalError = (fn: () => unknown) => {
+      let caught: unknown;
+      try {
+        fn();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(OnboardingLaunchError);
+      expect((caught as OnboardingLaunchError).code).toBe("agy-grant-journal-error");
+    };
+
+    // 1. Dangling symlink ancestor must throw typed OnboardingLaunchError, never raw ENOENT.
+    const danglingTarget = join(fx.root, "does-not-exist");
+    const danglingLink = join(fx.root, "dangling-link");
+    symlinkSync(danglingTarget, danglingLink);
+    const danglingJournal = join(danglingLink, "sub", "journal.json");
+    assertJournalError(() =>
+      bindAgyProvisionerGrantSync(
+        { runId: "r-f3-dangling", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+        fx.deps({ journalPath: danglingJournal }),
+      ),
+    );
+    assertJournalError(() => readAgyGrantJournalSync(fx.deps({ journalPath: danglingJournal })));
+    expect(existsSync(danglingTarget)).toBe(false);
+
+    // 2. External symlink ancestor pointing outside mounts must NOT mkdirSync through the symlink before failing.
+    const extTarget = join(fx.root, "external-target");
+    mkdirSync(extTarget, { mode: 0o700 });
+    const extLink = join(fx.root, "external-link");
+    symlinkSync(extTarget, extLink);
+    const extJournal = join(extLink, "newdir", "journal.json");
+    assertJournalError(() =>
+      bindAgyProvisionerGrantSync(
+        { runId: "r-f3-ext", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+        fx.deps({ journalPath: extJournal }),
+      ),
+    );
+    assertJournalError(() => readAgyGrantJournalSync(fx.deps({ journalPath: extJournal })));
+    expect(existsSync(join(extTarget, "newdir"))).toBe(false);
+
+    // 3. Symlinked ancestor with an existing subdir on target still refuses without creating nested subdir.
+    mkdirSync(join(extTarget, "existing"), { mode: 0o700 });
+    const nestedExtJournal = join(extLink, "existing", "nested", "journal.json");
+    assertJournalError(() => readAgyGrantJournalSync(fx.deps({ journalPath: nestedExtJournal })));
+    expect(existsSync(join(extTarget, "existing", "nested"))).toBe(false);
+
+    // 4. Symlinked ancestor pointing inside a lane refuses without creating directories in the lane.
+    const laneLink = join(fx.root, "lane-link");
+    symlinkSync(fx.lane, laneLink);
+    const laneLinkJournal = join(laneLink, "sneaky-state", "journal.json");
+    assertJournalError(() =>
+      bindAgyProvisionerGrantSync(
+        { runId: "r-f3-lane", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+        fx.deps({ journalPath: laneLinkJournal }),
+      ),
+    );
+    expect(existsSync(join(fx.lane, "sneaky-state"))).toBe(false);
+
+    // 5. Regular-file ancestor fails closed with typed error rather than raw ENOTDIR.
+    const fileAnc = join(fx.root, "regular-file-anc");
+    writeFileSync(fileAnc, "not-a-dir", { mode: 0o600 });
+    assertJournalError(() => readAgyGrantJournalSync(fx.deps({ journalPath: join(fileAnc, "sub", "journal.json") })));
+  });
 });
