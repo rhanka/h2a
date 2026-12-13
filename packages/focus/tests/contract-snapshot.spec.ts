@@ -137,17 +137,13 @@ describe('Focus contract snapshot integrity', () => {
 
   it('bounds actual manifest bytes', () => {
     const input = fixture();
-    const length = 1048576 - json({ ...input.manifest, padding: [] }).length;
-    const padding = Array.from({ length: 65 }, () => '');
-    const chars = length - (padding.length * 3 - 1);
-    for (let index = 0; index < padding.length; index++) {
-      padding[index] = 'x'.repeat(Math.min(16384, Math.max(0, chars - 16384 * index)));
-    }
-    const manifest = json({ ...input.manifest, padding });
+    const base = JSON.stringify(input.manifest);
+    const manifest = bytes(base + ' '.repeat(1048576 - bytes(base).length));
     expect(manifest.length).toBe(1048576);
     const check = (inputBytes: Uint8Array) =>
       verifyContractSnapshot(json(input.snapshot), json(input.document), inputBytes, input.policy);
     expect(check(manifest)).toMatchObject({ id: input.snapshot.id });
     expect(() => check(bytes(new TextDecoder().decode(manifest) + ' '))).toThrow('JSON_BYTE_LIMIT');
+    expect(() => check(json({ ...input.manifest, padding: [] }))).toThrow('MANIFEST_RECORD_INVALID');
   });
 });

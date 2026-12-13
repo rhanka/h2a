@@ -228,3 +228,11 @@ export function assertFocusArtifact(
   }
   return result;
 }
+export type FocusStandaloneArtifactCheckResult = { readonly ok: true; readonly bytes: number } | { readonly ok: false; readonly bytes: number; readonly issues: readonly ValidationIssue[] };
+export function checkStandaloneArtifact(html: string): FocusStandaloneArtifactCheckResult {
+  const bytes = new TextEncoder().encode(html).byteLength, issues: ValidationIssue[] = [], cm = html.match(/<meta\s+[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/i)?.[0]?.match(/\bcontent=(?:"([^"]+)"|'([^']+)')/i), csp = cm?.[1] ?? cm?.[2];
+  (!csp || !/\bdefault-src\s+'none'(?:\s|;|$)/i.test(csp)) ? issues.push({ path: "$", code: "ARTIFACT_CSP_MISSING", message: "offline CSP default-src 'none' required" }) : (/\b(?:https?|wss?):/i.test(csp) || (/\bconnect-src\b/i.test(csp) && !/\bconnect-src\s+'none'(?:\s|;|$)/i.test(csp))) && issues.push({ path: "$", code: "ARTIFACT_NETWORK_FORBIDDEN", message: "CSP forbids network" });
+  (/<link\b/i.test(html) || /<script\b[^>]*\bsrc\s*=/i.test(html) || /<(?:img|iframe|audio|video|source|embed|object)\b[^>]*\b(?:src|data)\s*=\s*["']?(?!data:)/i.test(html) || /\bfile:\/\//i.test(html) || [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].some(([, c]) => /@import\b/i.test(c!) || /url\(\s*["']?(?!data:|#)/i.test(c!))) && issues.push({ path: "$", code: "ARTIFACT_EXTERNAL_RESOURCE", message: "external resource forbidden" });
+  [...html.matchAll(/<script(?![^>]*type=["'](?:application\/json|text\/plain)["'])[^>]*>([\s\S]*?)<\/script>/gi)].forEach(([, j]) => (/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|serviceWorker)\b/.test(j!) && issues.push({ path: "$", code: "ARTIFACT_NETWORK_FORBIDDEN", message: "network API forbidden" }), /\beval\s*\(|\bnew\s+Function\s*\(|(?<![.\w$])import\s*\(/.test(j!) && issues.push({ path: "$", code: "ARTIFACT_COMPILER_FORBIDDEN", message: "runtime compiler/import forbidden" })));
+  return issues.length ? { ok: false, bytes, issues } : { ok: true, bytes };
+}
