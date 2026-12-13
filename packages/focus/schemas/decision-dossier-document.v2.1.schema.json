@@ -18,12 +18,13 @@
     "amendmentTrace": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/amendmentStep"}},
     "readability": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/readability"},
     "schemaVersion": {"const": 2.1},
-    "contractSnapshot": {"type": "object","additionalProperties": false,"required": ["id","version","digest"],"properties": {"id": {"type": "string","maxLength": 128,"pattern": "^[a-z][a-z0-9-]{0,62}(?:\\.[a-z][a-z0-9-]{0,62})*$"},"version": {"type": "string","minLength": 1},"digest": {"type": "string","pattern": "^sha256:[0-9a-f]{64}$"}}},
+    "contractSnapshot": {"type": "object","additionalProperties": false,"required": ["id","version","digest"],"properties": {"id": {"type": "string","maxLength": 128,"pattern": "^[a-z][a-z0-9-]{0,62}(?:\\.[a-z][a-z0-9-]{0,62})*$"},"version": {"type": "string","minLength": 1,"pattern": "^[\\s\\S]*\\S[\\s\\S]*$"},"digest": {"type": "string","pattern": "^sha256:[0-9a-f]{64}$"}}},
     "sources": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceSource"}},
     "citations": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceCitation"}},
     "evidenceGroups": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceGroup"}},
     "annexes": {"type": "array", "items": {"$ref": "urn:sentropic:focus:DecisionDossierDocument:2.0.0#/$defs/evidenceAnnex"}}
   },
+  "if": {"required": ["sections"],"properties": {"sections": {"type": "array","contains": {"type": "object","required": ["kind"],"properties": {"kind": {"const": "component"}}}}}},"then": {"required": ["contractSnapshot"]},
   "$defs": {
     "section": {
       "oneOf": [
@@ -62,6 +63,6 @@
       ]
     },
     "componentNode": {"type": "object","additionalProperties": false,"required": ["kind","id","component","contractDigest","props"],"properties": {"kind": {"const": "component"},"id": {"type": "string","pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$"},"component": {"type": "string","pattern": "^(?:ui://sentropic/components/)?[A-Za-z][A-Za-z0-9_-]{0,127}$"},"contractDigest": {"type": "string","pattern": "^sha256:[0-9a-f]{64}$"},"props": {"type": "object","additionalProperties": false,"required": ["values"],"properties": {"values": {"type": "object"},"state": {"type": "object"},"on": {"type": "object"}}},"slots": {"type": "object","propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$"},"additionalProperties": {"type": "array","items": {"$ref": "#/$defs/slotNode"}}},"caption": {"type": "string","maxLength": 16384},"alt": {"type": "string","maxLength": 16384},"accessibleName": {"type": "string","maxLength": 16384}}},
-    "slotNode": {"oneOf": [{"$ref": "#/$defs/componentNode"},{"type": "object","additionalProperties": false,"required": ["kind","text"],"properties": {"kind": {"const": "text"},"text": {"type": "string","maxLength": 16384}}}]}
+    "slotNode": {"oneOf": [{"$ref": "#/$defs/componentNode"},{"type": "string","maxLength": 16384}]}
   }
 }

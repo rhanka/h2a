@@ -15,7 +15,7 @@ export function checkEvidence(value: Record<string, unknown>, legacy: (v: unknow
       return node;
     };
     if (Array.isArray(base.sections)) base.sections = base.sections.map((raw, i) => {
-      if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).kind === 'component') return raw;
+      if (value.schemaVersion === 2.1 && raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as Record<string, unknown>).kind === 'component') return raw;
       const section = strip(raw, `$.sections[${i}]`) as Record<string, unknown>;
       if (section?.kind === 'optionSet' && Array.isArray(section.options)) return { ...section,
         options: section.options.map((o, j) => strip(o, `$.sections[${i}].options[${j}]`)) };
@@ -28,9 +28,8 @@ export function checkEvidence(value: Record<string, unknown>, legacy: (v: unknow
       if (seen.has(id)) fail(path, 'duplicate_id', `Duplicate id ${id}`);
       seen.add(id);
     };
-    doc.sections.forEach((s, i) => s.kind === 'component' ? collectComponentAnchors(s, `$.sections[${i}]`).forEach(a => (register(a.id, a.path), targets.add(a.id))) : (register(s.id, `$.sections[${i}].id`), targets.add(s.id), targets.add(s.targetRef), s.kind === 'optionSet' && s.options.forEach((o, j) => (register(o.id, `$.sections[${i}].options[${j}].id`), targets.add(o.id), targets.add(o.targetRef)))));
-    const pre = new Set(seen);
-    ([['sources', rawSources], ['citations', rawCitations], ['evidenceGroups', rawGroups], ['annexes', rawAnnexes]] as const).forEach(([k, raw]) => Array.isArray(raw) && raw.forEach((item, i) => typeof (item as Record<string, unknown>)?.id === 'string' && ((item as Record<string, unknown>).id as string).trim() && (pre.has((item as Record<string, unknown>).id as string) ? fail(`$.${k}[${i}].id`, 'duplicate_id', `Duplicate id ${(item as Record<string, unknown>).id}`) : pre.add((item as Record<string, unknown>).id as string))));
+    doc.sections.forEach((s, i) => s.kind === 'component' ? collectComponentAnchors(s, `$.sections[${i}]`).forEach(a => (register(a.id, a.path), targets.add(a.id))) : (register(s.id, value.schemaVersion === 2.1 ? `$.sections[${i}].id` : '$.sections'), targets.add(s.id), targets.add(s.targetRef), s.kind === 'optionSet' && s.options.forEach((o, j) => (register(o.id, value.schemaVersion === 2.1 ? `$.sections[${i}].options[${j}].id` : '$.sections.options'), targets.add(o.id), targets.add(o.targetRef)))));
+    value.schemaVersion === 2.1 && ((pre) => ([['sources', rawSources], ['citations', rawCitations], ['evidenceGroups', rawGroups], ['annexes', rawAnnexes]] as const).forEach(([k, raw]) => Array.isArray(raw) && raw.forEach((item, i) => typeof (item as Record<string, unknown>)?.id === 'string' && ((item as Record<string, unknown>).id as string).trim() && (pre.has((item as Record<string, unknown>).id as string) ? fail(`$.${k}[${i}].id`, 'duplicate_id', `Duplicate id ${(item as Record<string, unknown>).id}`) : pre.add((item as Record<string, unknown>).id as string)))))(new Set(seen));
     const { sources, lineCounts } = checkSources(rawSources, register);
     const sourceMap = new Map(sources.map(s => [s.id, s]));
     const citations = array(rawCitations, '$.citations').map((raw, i) => {

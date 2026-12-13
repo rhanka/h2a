@@ -12,38 +12,51 @@ import {
   COMPONENT_MAX_DEPTH,
   COMPONENT_MAX_NODES,
   validateDecisionDossierDocument,
+  validateDecisionDossierSemantics,
   validateDecisionDossierStructure,
   type ApprovedContractSnapshot,
 } from '../src/validation/index.js';
+import { decisionDossierFixture } from './fixture.data.js';
+import { evidenceFixture } from '../../h2a/focus-kit/test/evidence-fixtures.mjs';
 
 const require = createRequire(import.meta.url);
-const DIGESTS = {
-  snapshot: 'sha256:b510f6e5854a310a40d993ab85ea2846994c9599de43e0075e3b82fe452fd539',
-  Card: 'sha256:1ec68d7bac67071fe8fb0f8901892dd4a599b968e707bd61bf5d72ef526f129e',
-  DataTable: 'sha256:910f1905a51fa534bf9861360dc8f69cba6f5d6293f706d2ef455e8f026c9b69',
-  Tabs: 'sha256:c3bf244133746283ff2213f5c5f6620b07021c1c5e0b04c0306fd8a52214fcf1',
-  Tag: 'sha256:c462f8ae521f7c43b2b175217e5ca77beeef477112340d325dcea8fed354a5aa',
-  Tile: 'sha256:02ad6463bb986345a102d70aa06e12e677273f45e0a61349a7bcdd8e1b9d1d50',
-} as const;
+const jsonBytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+const jcsDigest = (v: unknown) => `sha256:${createHash('sha256').update(canonicalizeSnapshotJson(jsonBytes(v))).digest('hex')}`;
+const opaqueDigest = (tag: string) => `sha256:${createHash('sha256').update(tag).digest('hex')}`;
 
-const dsSnapshot: ApprovedContractSnapshot = {
-  id: 'sentropic.focus.preact',
-  version: '1.0.0',
-  snapshotDigest: DIGESTS.snapshot,
-  contracts: [
+const buildGeneratedSnapshot = () => {
+  const defs = [
     {
-      id: 'Card', contractDigest: DIGESTS.Card, status: 'admissible',
+      id: 'Card', adapterDigest: opaqueDigest('adapter:Card'), status: 'admissible', reason: 'Declarative content',
+      propsSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', minLength: 1, maxLength: 160 } }, required: ['title'] },
       slots: [{ name: 'body', min: 0, max: 16, children: ['Card', 'DataTable', 'Tabs', 'Tag', 'Tile'], text: true }],
     },
-    { id: 'DataTable', contractDigest: DIGESTS.DataTable, status: 'admissible-with-actions' },
     {
-      id: 'Tabs', contractDigest: DIGESTS.Tabs, status: 'admissible-with-actions',
+      id: 'DataTable', adapterDigest: opaqueDigest('adapter:DataTable'), status: 'admissible-with-actions', reason: 'Local sort and filter',
+      propsSchema: { type: 'object', additionalProperties: false, properties: { columns: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string', maxLength: 64 } }, rows: { type: 'array', maxItems: 1000, items: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 1024 } } } }, required: ['columns', 'rows'] },
+    },
+    {
+      id: 'Tabs', adapterDigest: opaqueDigest('adapter:Tabs'), status: 'admissible-with-actions', reason: 'Local active-tab Signal',
+      propsSchema: { type: 'object', additionalProperties: false, properties: { labels: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', maxLength: 80 } } }, required: ['labels'] },
       slots: [{ name: 'panels', min: 1, max: 8, children: ['Card', 'DataTable', 'Tag', 'Tile'], text: false }],
     },
-    { id: 'Tag', contractDigest: DIGESTS.Tag, status: 'admissible' },
-    { id: 'Tile', contractDigest: DIGESTS.Tile, status: 'admissible' },
-  ],
+    {
+      id: 'Tag', adapterDigest: opaqueDigest('adapter:Tag'), status: 'admissible', reason: 'Declarative label',
+      propsSchema: { type: 'object', additionalProperties: false, properties: { label: { type: 'string', maxLength: 80 } }, required: ['label'] },
+    },
+    {
+      id: 'Tile', adapterDigest: opaqueDigest('adapter:Tile'), status: 'admissible', reason: 'Declarative content',
+      propsSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', maxLength: 160 } }, required: ['title'] },
+    },
+  ] as const;
+  const contracts = defs.map(def => ({ ...def, contractDigest: jcsDigest(def) }));
+  const body = { format: 'ds-contract-snapshot/v1', id: 'sentropic.focus.preact', version: '1.0.0', runtimeDigest: opaqueDigest('runtime:focus-preact'), contracts };
+  const snapshotDigest = jcsDigest(body);
+  const digests = Object.fromEntries(contracts.map(c => [c.id, c.contractDigest])) as Record<'Card' | 'DataTable' | 'Tabs' | 'Tag' | 'Tile', string>;
+  return { snapshot: { ...body, snapshotDigest } satisfies ApprovedContractSnapshot, digests: { snapshot: snapshotDigest, ...digests } };
 };
+
+const { snapshot: dsSnapshot, digests: DIGESTS } = buildGeneratedSnapshot();
 
 const cardNode = (id: string, body?: unknown[]) => ({
   kind: 'component', id, component: 'Card', contractDigest: DIGESTS.Card,
@@ -54,7 +67,7 @@ const cardNode = (id: string, body?: unknown[]) => ({
 const nestedCards = (depth: number, leafText = true): Record<string, unknown> => {
   let current: Record<string, unknown> = cardNode(
     `card-depth-${depth}`,
-    leafText ? [{ kind: 'text', text: 'Leaf content.' }] : undefined,
+    leafText ? ['Leaf content.'] : undefined,
   );
   for (let level = depth - 1; level >= 1; level--) {
     current = cardNode(`card-depth-${level}`, [current]);
@@ -68,7 +81,7 @@ const demoSections = (): Record<string, unknown>[] => [
     props: { values: { title: 'Decision summary', subtitle: 'Fictitious demo' } },
     slots: {
       body: [
-        { kind: 'text', text: 'Fictitious overview paragraph.' },
+        'Fictitious overview paragraph.',
         { kind: 'component', id: 'tag-risk', component: 'Tag', contractDigest: DIGESTS.Tag, props: { values: { label: 'Moderate', tone: 'warning', size: 'md' } } },
         { kind: 'component', id: 'tag-status', component: 'Tag', contractDigest: DIGESTS.Tag, props: { values: { label: 'Ready', tone: 'success', size: 'sm' } } },
       ],
@@ -96,8 +109,8 @@ const demoSections = (): Record<string, unknown>[] => [
     },
     slots: {
       panels: [
-        cardNode('card-compliance', [{ kind: 'text', text: 'Offline checks.' }]),
-        cardNode('card-performance', [{ kind: 'text', text: 'Reproducible timings.' }]),
+        cardNode('card-compliance', ['Offline checks.']),
+        cardNode('card-performance', ['Reproducible timings.']),
       ],
     },
   },
@@ -122,20 +135,103 @@ const dossierV21 = (sections: unknown[], extra: Record<string, unknown> = {}) =>
   ...extra,
 });
 
-describe('F1-H2: closed recursive component section and SlotNode', () => {
-  it('accepts a valid nested v2.1 dossier and matches the published v2.1 JSON schema', () => {
+const compileV21Schema = () => {
+  const Ajv2020 = require('ajv/dist/2020.js');
+  const v20 = require('../schemas/decision-dossier-document.v2.0.schema.json');
+  const v2 = require('../schemas/decision-dossier-document.v2.schema.json');
+  const v21 = require('../schemas/decision-dossier-document.v2.1.schema.json');
+  return new Ajv2020({ strict: false }).addSchema([v20, v2]).compile(v21);
+};
+
+describe('F1-H2: closed recursive component section and SlotChild', () => {
+  it('accepts plain string slot children and refuses legacy {kind:"text"} objects in validator and schema', () => {
     const doc = dossierV21(demoSections());
     const result = validateDecisionDossierDocument(doc, { contractSnapshot: dsSnapshot });
     expect(result).toEqual({ ok: true, value: doc });
 
-    const Ajv2020 = require('ajv/dist/2020.js');
-    const v20 = require('../schemas/decision-dossier-document.v2.0.schema.json');
-    const v2 = require('../schemas/decision-dossier-document.v2.schema.json');
-    const v21 = require('../schemas/decision-dossier-document.v2.1.schema.json');
-    const validate = new Ajv2020({ strict: false }).addSchema([v20, v2]).compile(v21);
+    const validate = compileV21Schema();
     expect(validate(doc), JSON.stringify(validate.errors)).toBe(true);
     expect(validate({ ...doc, sections: [{ ...cardNode('c1'), extraField: true }] })).toBe(false);
-    expect(validate({ ...doc, sections: [cardNode('c1', [{ kind: 'text', text: 'hi', extra: 1 }])] })).toBe(false);
+
+    // Spec correction (B): SlotChild ::= Component | String; {kind:"text"} objects MUST be refused.
+    const legacyTextDoc = dossierV21([cardNode('c1', [{ kind: 'text', text: 'Legacy object' }])]);
+    expect(validate(legacyTextDoc)).toBe(false);
+    const legacyRes = validateDecisionDossierDocument(legacyTextDoc, { contractSnapshot: dsSnapshot });
+    expect(legacyRes.ok).toBe(false);
+    if (!legacyRes.ok) {
+      expect(legacyRes.issues).toContainEqual(expect.objectContaining({
+        code: 'SECTION_KIND_INVALID',
+        path: '$.sections[0].slots.body[0].kind',
+      }));
+    }
+
+    // Slot string exceeding 16384 scalar values refuses in both schema and validator.
+    const tooLong = dossierV21([cardNode('c-long', ['x'.repeat(16385)])]);
+    expect(validate(tooLong)).toBe(false);
+    const longRes = validateDecisionDossierDocument(tooLong, { contractSnapshot: dsSnapshot });
+    expect(longRes.ok).toBe(false);
+    if (!longRes.ok) expect(longRes.issues).toContainEqual(expect.objectContaining({ path: '$.sections[0].slots.body[0]' }));
+  });
+
+  it('requires document contractSnapshot whenever components are present and checks exact equality with approved snapshot', () => {
+    const validate = compileV21Schema();
+    const { contractSnapshot: _omitted, ...withoutSnap } = dossierV21([cardNode('c1')]);
+
+    // Missing document contractSnapshot MUST be refused even when options.contractSnapshot is supplied.
+    expect(validate(withoutSnap)).toBe(false);
+    const missingRes = validateDecisionDossierDocument(withoutSnap, { contractSnapshot: dsSnapshot });
+    expect(missingRes.ok).toBe(false);
+    if (!missingRes.ok) {
+      expect(missingRes.issues).toContainEqual(expect.objectContaining({
+        code: 'SNAPSHOT_REF_MISMATCH',
+        path: '$.contractSnapshot',
+      }));
+    }
+
+    // Mismatch on id, version, or digest MUST be refused.
+    for (const badSnap of [
+      { id: 'other.snapshot', version: dsSnapshot.version, digest: dsSnapshot.snapshotDigest },
+      { id: dsSnapshot.id, version: '2.0.0', digest: dsSnapshot.snapshotDigest },
+      { id: dsSnapshot.id, version: dsSnapshot.version, digest: DIGESTS.Card },
+    ]) {
+      const mismatch = validateDecisionDossierDocument(
+        dossierV21([cardNode('c1')], { contractSnapshot: badSnap }),
+        { contractSnapshot: dsSnapshot },
+      );
+      expect(mismatch.ok).toBe(false);
+      if (!mismatch.ok) {
+        expect(mismatch.issues).toContainEqual(expect.objectContaining({
+          code: 'SNAPSHOT_REF_MISMATCH',
+          path: '$.contractSnapshot',
+        }));
+      }
+    }
+
+    // Componentless v2.1 dossier without contractSnapshot remains valid in both schema and validator.
+    const { contractSnapshot: _none, ...proseOnly } = dossierV21([
+      { kind: 'prose', id: 'p1', targetRef: 'p1', markdown: 'Plain prose.' },
+    ]);
+    expect(validate(proseOnly), JSON.stringify(validate.errors)).toBe(true);
+    expect(validateDecisionDossierDocument(proseOnly).ok).toBe(true);
+  });
+
+  it('maintains exact schema/validator parity for contractSnapshot.id grammar', () => {
+    const validate = compileV21Schema();
+    const validIds = ['sentropic.focus.preact', 'a', 'a1-b.c2-d', `${'a'.repeat(63)}.${'b'.repeat(63)}`];
+    const invalidIds = ['', 'Sentropic.focus', '1abc', 'bad_underscore', 'a..b', '.a', 'a.', 'a'.repeat(64), `${'a'.repeat(63)}.${'b'.repeat(63)}.c`, 'bad id'];
+
+    for (const id of validIds) {
+      const doc = dossierV21([], { contractSnapshot: { id, version: '1.0.0', digest: DIGESTS.snapshot } });
+      expect(validate(doc), `schema should accept id=${id}`).toBe(true);
+      expect(validateDecisionDossierDocument(doc).ok, `validator should accept id=${id}`).toBe(true);
+    }
+    for (const id of invalidIds) {
+      const doc = dossierV21([], { contractSnapshot: { id, version: '1.0.0', digest: DIGESTS.snapshot } });
+      expect(validate(doc), `schema should refuse id=${id}`).toBe(false);
+      const res = validateDecisionDossierDocument(doc);
+      expect(res.ok, `validator should refuse id=${id}`).toBe(false);
+      if (!res.ok) expect(res.issues).toContainEqual(expect.objectContaining({ code: 'SNAPSHOT_REF_MISMATCH', path: '$.contractSnapshot' }));
+    }
   });
 
   it('refuses DS negative-digest.json pattern (DataTable carrying Tabs digest) with COMPONENT_CONTRACT_MISMATCH at exact path', () => {
@@ -151,7 +247,7 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
     }
 
     const nestedBad = demoSections();
-    (nestedBad[0]!.slots as { body: Record<string, unknown>[] }).body[1]!.contractDigest = DIGESTS.Card;
+    ((nestedBad[0]!.slots as { body: unknown[] }).body[1] as Record<string, unknown>).contractDigest = DIGESTS.Card;
     const nestedRes = validateDecisionDossierDocument(dossierV21(nestedBad), { contractSnapshot: dsSnapshot });
     expect(nestedRes.ok).toBe(false);
     if (!nestedRes.ok) {
@@ -194,9 +290,9 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
     if (!over512.ok) expect(over512.issues[0]).toMatchObject({ code: 'LIMIT_NODES', path: '$.sections[512]' });
   });
 
-  it('refuses undeclared slots, forbidden slot text, disallowed slot children, and slot cardinality', () => {
+  it('refuses undeclared slots, forbidden slot text, disallowed slot children, and slot cardinality bounds', () => {
     const sections = demoSections();
-    sections[1] = { ...sections[1], slots: { footnote: [{ kind: 'text', text: 'Outside slot.' }] } };
+    sections[1] = { ...sections[1], slots: { footnote: ['Outside slot.'] } };
     const undeclared = validateDecisionDossierDocument(dossierV21(sections), { contractSnapshot: dsSnapshot });
     expect(undeclared.ok).toBe(false);
     if (!undeclared.ok) {
@@ -209,7 +305,7 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
     const tabsWithText = dossierV21([{
       kind: 'component', id: 'tabs-bad', component: 'Tabs', contractDigest: DIGESTS.Tabs,
       props: { values: { labels: ['A'] } },
-      slots: { panels: [{ kind: 'text', text: 'Forbidden text' }] },
+      slots: { panels: ['Forbidden text'] },
     }]);
     const textRes = validateDecisionDossierDocument(tabsWithText, { contractSnapshot: dsSnapshot });
     expect(textRes.ok).toBe(false);
@@ -229,9 +325,41 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
     const childRes = validateDecisionDossierDocument(tabsInTabs, { contractSnapshot: dsSnapshot });
     expect(childRes.ok).toBe(false);
     if (!childRes.ok) expect(childRes.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_SLOT_CHILD_UNKNOWN', path: '$.sections[0].slots.panels[0].component' }));
+
+    // Cardinality: Tabs without slots, with empty slots {}, or with panels: [] (min: 1).
+    for (const tabsVariant of [
+      { kind: 'component', id: 'tabs-no-slots', component: 'Tabs', contractDigest: DIGESTS.Tabs, props: { values: { labels: ['A'] } } },
+      { kind: 'component', id: 'tabs-empty-slots', component: 'Tabs', contractDigest: DIGESTS.Tabs, props: { values: { labels: ['A'] } }, slots: {} },
+      { kind: 'component', id: 'tabs-empty-panels', component: 'Tabs', contractDigest: DIGESTS.Tabs, props: { values: { labels: ['A'] } }, slots: { panels: [] } },
+    ]) {
+      const res = validateDecisionDossierDocument(dossierV21([tabsVariant]), { contractSnapshot: dsSnapshot });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_SLOT_CARDINALITY', path: '$.sections[0].slots.panels' }));
+    }
+
+    // Cardinality: Tabs with 8 panels accepted, 9 panels refused (max: 8).
+    const tabs8 = { kind: 'component', id: 'tabs-8', component: 'Tabs', contractDigest: DIGESTS.Tabs, props: { values: { labels: ['A'] } }, slots: { panels: Array.from({ length: 8 }, (_, i) => cardNode(`p-${i}`)) } };
+    expect(validateDecisionDossierDocument(dossierV21([tabs8]), { contractSnapshot: dsSnapshot }).ok).toBe(true);
+    const tabs9 = { ...tabs8, id: 'tabs-9', slots: { panels: Array.from({ length: 9 }, (_, i) => cardNode(`p-${i}`)) } };
+    const tabs9Res = validateDecisionDossierDocument(dossierV21([tabs9]), { contractSnapshot: dsSnapshot });
+    expect(tabs9Res.ok).toBe(false);
+    if (!tabs9Res.ok) expect(tabs9Res.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_SLOT_CARDINALITY', path: '$.sections[0].slots.panels' }));
+
+    // Cardinality: Card with 16 body items accepted, 17 body items refused (max: 16).
+    expect(validateDecisionDossierDocument(dossierV21([cardNode('card-16', Array.from({ length: 16 }, (_, i) => `item ${i}`))]), { contractSnapshot: dsSnapshot }).ok).toBe(true);
+    const card17Res = validateDecisionDossierDocument(dossierV21([cardNode('card-17', Array.from({ length: 17 }, (_, i) => `item ${i}`))]), { contractSnapshot: dsSnapshot });
+    expect(card17Res.ok).toBe(false);
+    if (!card17Res.ok) expect(card17Res.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_SLOT_CARDINALITY', path: '$.sections[0].slots.body' }));
+
+    // Cardinality on nested component: Tabs inside Card missing panels.
+    const nestedMissing = validateDecisionDossierDocument(dossierV21([
+      cardNode('outer-card', [{ kind: 'component', id: 'nested-tabs', component: 'Tabs', contractDigest: DIGESTS.Tabs, props: { values: { labels: ['A'] } } }]),
+    ]), { contractSnapshot: dsSnapshot });
+    expect(nestedMissing.ok).toBe(false);
+    if (!nestedMissing.ok) expect(nestedMissing.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_SLOT_CARDINALITY', path: '$.sections[0].slots.body[0].slots.panels' }));
   });
 
-  it('refuses unknown components, missing snapshot, needs-work, and invalid resource IDs; accepts injective ui:// IDs', () => {
+  it('refuses unknown components, missing approved snapshot, needs-work, and invalid resource IDs; accepts injective ui:// IDs', () => {
     const unknown = validateDecisionDossierDocument(dossierV21([{
       kind: 'component', id: 'mystery', component: 'MysteryBox', contractDigest: DIGESTS.Card, props: { values: {} },
     }]), { contractSnapshot: dsSnapshot });
@@ -264,8 +392,7 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
     if (!ineligible.ok) expect(ineligible.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_INELIGIBLE', path: '$.sections[0].component' }));
   });
 
-  it('enforces global anchor index and R1-R6 across nested slots before reference resolution', () => {
-    // Nested slot collision refused BEFORE unresolved annex backRef / interaction targetRef.
+  it('enforces global anchor index and R1-R6 across nested slots before reference resolution in v2.1', () => {
     const colliding = dossierV21([
       cardNode('outer-a', [cardNode('shared-id')]),
       cardNode('outer-b', [cardNode('shared-id')]),
@@ -279,7 +406,6 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
       expect(colRes.issues).toEqual([expect.objectContaining({ code: 'duplicate_id', path: '$.sections[1].slots.body[0].id' })]);
     }
 
-    // Nested component colliding with historical annex ID refused before reference resolution.
     const crossFamily = dossierV21([
       cardNode('outer-c', [cardNode('annex-dup')]),
     ], {
@@ -291,14 +417,12 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
       expect(crossRes.issues).toEqual([expect.objectContaining({ code: 'duplicate_id', path: '$.annexes[0].id' })]);
     }
 
-    // Business ID inside props.values is NEVER treated as a Focus anchor.
     const propIdDoc = dossierV21([
       { kind: 'component', id: 'card-a', component: 'Card', contractDigest: DIGESTS.Card, props: { values: { title: 'A', id: 'card-b' } } },
       cardNode('card-b'),
     ]);
     expect(validateDecisionDossierDocument(propIdDoc, { contractSnapshot: dsSnapshot }).ok).toBe(true);
 
-    // R1, R3, R4, R6 across nested slots via checkFocusArtifact.
     const rev1 = dossierV21([cardNode('root-1', [cardNode('moved-card'), { kind: 'component', id: 'retired-tag', component: 'Tag', contractDigest: DIGESTS.Tag, props: { values: { label: 'Old' } } }]), cardNode('root-2')]);
     const check1 = checkFocusArtifact(rev1, { contractSnapshot: dsSnapshot, skipReadability: true });
     expect(check1.ok).toBe(true);
@@ -316,14 +440,12 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
       createdAt: '2026-01-01T00:00:00Z',
     });
 
-    // Moving moved-card to root-2 slot preserves identity (R3 passes) and retires retired-tag.
     const rev2 = dossierV21([cardNode('root-1'), cardNode('root-2', [cardNode('moved-card')])]);
     const check2 = checkFocusArtifact(rev2, { contractSnapshot: dsSnapshot, skipReadability: true, previousManifest: manifest1 });
     expect(check2.ok).toBe(true);
     if (!check2.ok) return;
     expect(check2.retiredRefs).toEqual(['retired-tag']);
 
-    // R3: changing moved-card from Card to Tag refuses.
     const revKindChanged = dossierV21([cardNode('root-1'), cardNode('root-2', [{
       kind: 'component', id: 'moved-card', component: 'Tag', contractDigest: DIGESTS.Tag, props: { values: { label: 'Now tag' } },
     }])]);
@@ -331,7 +453,6 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
     expect(resR3.ok).toBe(false);
     if (!resR3.ok) expect(resR3.issues).toContainEqual(expect.objectContaining({ code: 'focus-anchor-kind-changed', path: '$.sections[1].slots.body[0].id' }));
 
-    // R4: reusing retired-tag in rev 3 refuses.
     const manifest2 = buildFocusArtifactManifest({
       document: check2.document, previousManifest: manifest1,
       renderer: { name: 'r', version: '1', entry: 'index.html', digest: DIGESTS.Card, files: [], capabilities: [] },
@@ -344,36 +465,70 @@ describe('F1-H2: closed recursive component section and SlotNode', () => {
     expect(resR4.ok).toBe(false);
     if (!resR4.ok) expect(resR4.issues).toContainEqual(expect.objectContaining({ code: 'focus-anchor-reused', path: '$.sections[0].slots.body[0].id' }));
 
-    // R6: nested component id equal to doc.ref refuses.
     const r6Doc = dossierV21([cardNode('root-1', [cardNode('ref-collide')])], { ref: 'ref-collide' });
     const resR6 = checkFocusArtifact(r6Doc, { contractSnapshot: dsSnapshot, skipReadability: true });
     expect(resR6.ok).toBe(false);
     if (!resR6.ok) expect(resR6.issues).toContainEqual(expect.objectContaining({ code: 'focus-anchor-equals-document-ref', path: '$.sections[0].slots.body[0].id' }));
   });
 
-  it('integrates end-to-end with F1-H3 verifyContractSnapshot and leaves v2.0 unchanged', () => {
-    const json = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
-    const hash = (v: unknown) => `sha256:${createHash('sha256').update(canonicalizeSnapshotJson(json(v))).digest('hex')}`;
-    const opaque = `sha256:${'0'.repeat(64)}`;
-    const cardDef = {
-      id: 'SampleCard', adapterDigest: opaque, status: 'admissible', reason: 'Fictitious',
-      propsSchema: { type: 'object', additionalProperties: false, properties: {}, required: [] },
-      slots: [{ name: 'body', min: 0, max: 4, children: ['SampleCard'], text: true }],
-    };
-    const contract = { ...cardDef, contractDigest: hash(cardDef) };
-    const body = { format: 'ds-contract-snapshot/v1', id: 'example.orchard', version: '1.0.0', runtimeDigest: opaque, contracts: [contract] };
-    const ref = { id: body.id, version: body.version, digest: hash(body) };
-    const snapshot = { ...body, snapshotDigest: ref.digest };
-    const doc = dossierV21([
-      { kind: 'component', id: 'outer', component: 'SampleCard', contractDigest: contract.contractDigest, props: { values: {} }, slots: { body: [{ kind: 'text', text: 'Ok' }] } },
-    ], { contractSnapshot: ref });
-    const manifest = { contractSnapshot: ref, components: [{ id: 'SampleCard', contractDigest: contract.contractDigest }] };
+  it('preserves historical v1 and v2.0 diagnostic paths, priority, and exhaustiveness', () => {
+    // v2.0 duplicate section path stays '$.sections', duplicate option path stays '$.sections.options'.
+    const v2DupSec = evidenceFixture();
+    v2DupSec.sections[1].id = v2DupSec.sections[0].id;
+    const resSec = validateDecisionDossierDocument(v2DupSec);
+    expect(resSec.ok).toBe(false);
+    if (!resSec.ok) expect(resSec.issues).toEqual([expect.objectContaining({ code: 'duplicate_id', path: '$.sections' })]);
 
-    expect(verifyContractSnapshot(json(snapshot), json(doc), json(manifest), { approvedSnapshots: [ref] })).toEqual(ref);
-    expect(validateDecisionDossierDocument(doc, { contractSnapshot: snapshot }).ok).toBe(true);
+    const v2DupOpt = evidenceFixture();
+    const optSet = v2DupOpt.sections.find((s: { kind: string }) => s.kind === 'optionSet');
+    optSet.options[0].id = v2DupOpt.sections[0].id;
+    const resOpt = validateDecisionDossierDocument(v2DupOpt);
+    expect(resOpt.ok).toBe(false);
+    if (!resOpt.ok) expect(resOpt.issues).toEqual([expect.objectContaining({ code: 'duplicate_id', path: '$.sections.options' })]);
+
+    // v2.0 priority: source digest error still fires before annex duplicate_id.
+    const v2Prio = evidenceFixture();
+    v2Prio.sources[0].sha256 = '0'.repeat(64);
+    v2Prio.annexes[0].id = v2Prio.sections[0].id;
+    const resPrio = validateDecisionDossierDocument(v2Prio);
+    expect(resPrio.ok).toBe(false);
+    if (!resPrio.ok) expect(resPrio.issues[0]?.code).toBe('source_digest');
+
+    // v1 exhaustiveness: duplicate_id MUST NOT suppress unresolved_target or evidence_mismatch.
+    const v1Multi = JSON.parse(JSON.stringify(decisionDossierFixture));
+    v1Multi.sections[1].id = v1Multi.sections[0].id;
+    v1Multi.interactions[0].targetRef = 'ghost:missing';
+    v1Multi.provenance.comprehensionEvidence.dossierHash = 'sha256:forged';
+    const resV1 = validateDecisionDossierDocument(v1Multi);
+    expect(resV1.ok).toBe(false);
+    if (!resV1.ok) {
+      const codes = resV1.issues.map(i => i.code);
+      expect(codes).toContain('duplicate_id');
+      expect(codes).toContain('unresolved_target');
+      expect(codes).toContain('evidence_mismatch');
+    }
+
+    // v2.0 direct semantics exhaustiveness also preserves all semantic errors.
+    const v2Sem = evidenceFixture();
+    v2Sem.sections[1].id = v2Sem.sections[0].id;
+    v2Sem.interactions = [{ name: 'amend', targetRef: 'ghost:missing', label: 'Amend', enabled: false }];
+    const semCodes = validateDecisionDossierSemantics(v2Sem).map(i => i.code);
+    expect(semCodes).toContain('duplicate_id');
+    expect(semCodes).toContain('unresolved_target');
+  });
+
+  it('integrates end-to-end with F1-H3 verifyContractSnapshot and leaves v2.0 unchanged', () => {
+    const ref = { id: dsSnapshot.id, version: dsSnapshot.version, digest: dsSnapshot.snapshotDigest };
+    const doc = dossierV21([
+      cardNode('outer', ['Ok']),
+    ], { contractSnapshot: ref });
+    const manifest = { contractSnapshot: ref, components: [{ id: 'Card', contractDigest: DIGESTS.Card }] };
+
+    expect(verifyContractSnapshot(jsonBytes(dsSnapshot), jsonBytes(doc), jsonBytes(manifest), { approvedSnapshots: [ref] })).toEqual(ref);
+    expect(validateDecisionDossierDocument(doc, { contractSnapshot: dsSnapshot }).ok).toBe(true);
 
     // v2.0 still refuses component sections and contractSnapshot.
     const v2Doc = { ...doc, schemaVersion: 2 };
-    expect(validateDecisionDossierDocument(v2Doc, { contractSnapshot: snapshot }).ok).toBe(false);
+    expect(validateDecisionDossierDocument(v2Doc, { contractSnapshot: dsSnapshot }).ok).toBe(false);
   });
 });
