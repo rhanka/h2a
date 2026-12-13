@@ -17,11 +17,58 @@ import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
 const actualPidNs=fs.readlinkSync('/proc/self/ns/pid');
 const reboot=(root,options={})=>simulatedReboot(root,{pidNs:actualPidNs,...options});
 
-function lab(t) {
+function lab(t, stopWriters) {
   const root = fs.mkdtempSync(join(tmpdir(), 'registry-selfheal-'));
   fs.mkdirSync(join(root, 'registry'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(async () => {
+    await stopWriters?.();
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  });
   return { root, lock: join(root, 'registry', '.lock') };
+}
+
+function identityLab(t) {
+  const workerExits = [];
+  let controller;
+  const paths = lab(t, async () => {
+    controller?.cancel('transport_closed');
+    // The terminal status and the cancel IPC precede actual child exit. Keep
+    // the live holder's lock in place until every worker has stopped writing.
+    let timer;
+    try {
+      const allClosed = await Promise.race([
+        Promise.all(workerExits).then(() => true),
+        new Promise(resolve => { timer = setTimeout(resolve, 5_000, false); })
+      ]);
+      assert.ok(allClosed, 'identity workers must close after cancellation before fixture removal');
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  return {
+    ...paths,
+    createController({ spawnWorker = (req, budget, context) => forkIdentityWorker(req, budget, undefined, context), ...options }) {
+      controller = createIdentityController({
+        ...options,
+        spawnWorker(req, budget, context) {
+          const worker = spawnWorker(req, budget, context);
+          const { promise, resolve } = Promise.withResolvers();
+          workerExits.push(promise);
+          return {
+            ...worker,
+            onClosed(cb) {
+              worker.onClosed(() => {
+                resolve();
+                cb();
+              });
+            }
+          };
+        }
+      });
+      return controller;
+    }
+  };
 }
 const options = { timeoutMs: 60, pollMs: 5 };
 const backups = lock => fs.readdirSync(join(lock, '..')).filter(n => n.startsWith('.lock.quarantine-'));
@@ -224,7 +271,7 @@ test('should keep simulatedReboot /proc/uptime coherent with readFileSync after 
 });
 
 test('should reach identity_ready with signing and the same identity after a previous-boot empty registry lock', {timeout:30000}, async t => {
-  const {root,lock}=lab(t);
+  const {root,lock,createController}=identityLab(t);
   const first=await resolveLiveIdentityAsync(request(root));
   fs.writeFileSync(lock,'');
   const preload=join(root,'reboot.mjs');
@@ -232,7 +279,7 @@ test('should reach identity_ready with signing and the same identity after a pre
   fs.writeFileSync(preload,`import {simulatedReboot} from ${JSON.stringify(helper)};simulatedReboot(${JSON.stringify(root)});`);
   // Use the production identity timeout (MCP_IDENTITY_TIMEOUT_MS) so cold worker
   // boot + preload + quarantine fsyncs cannot race an artificially tight 3 s cap.
-  const controller=createIdentityController({request:{root,cwd:root,host:'claude',name:'selfheal',providerEnv:{
+  const controller=createController({request:{root,cwd:root,host:'claude',name:'selfheal',providerEnv:{
     HOME:root,XDG_CONFIG_HOME:root,XDG_STATE_HOME:root,XDG_RUNTIME_DIR:root,CLAUDE_CODE_SESSION_ID:'registry-outage',
     NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`}},
     activate:identity=>{
@@ -241,7 +288,6 @@ test('should reach identity_ready with signing and the same identity after a pre
       assert.equal(verify(null,nonce,fs.readFileSync(identity.publicKeyPath),sign(null,nonce,privateKeyPem)),true);
       return {ok:true,sessionId:'selfheal',signer:{instance:identity.instance,privateKeyPem}};
     }});
-  t.after(()=>controller.cancel('transport_closed'));
   controller.start();
   const status=await terminal(controller);
   assert.equal(status.state,'identity_ready',JSON.stringify(status));
@@ -251,7 +297,7 @@ test('should reach identity_ready with signing and the same identity after a pre
 });
 
 test('should report registry_lock_wait from a real worker blocked by a live registry holder', {timeout:30000}, async t => {
-  const {root,lock}=lab(t);
+  const {root,lock,createController}=identityLab(t);
   await resolveLiveIdentityAsync(request(root));
   fs.writeFileSync(lock,JSON.stringify({pid:process.pid,hostname:hostname(),startedAt:new Date().toISOString()}));
   // Start the controller's deadline clock only once the real worker enters
@@ -260,7 +306,7 @@ test('should report registry_lock_wait from a real worker blocked by a live regi
   // bounded worker budget so a missing phase emission still fails with `worker`.
   const anchor=process.hrtime.bigint();
   let phaseObservedAt;
-  const controller=createIdentityController({request:{root,cwd:root,host:'claude',name:'selfheal',providerEnv:{
+  const controller=createController({request:{root,cwd:root,host:'claude',name:'selfheal',providerEnv:{
     HOME:root,XDG_CONFIG_HOME:root,XDG_STATE_HOME:root,XDG_RUNTIME_DIR:root,CLAUDE_CODE_SESSION_ID:'registry-outage'}},
     timeoutMs:150,
     nowNs:()=>phaseObservedAt===undefined ? anchor : anchor+(process.hrtime.bigint()-phaseObservedAt),
@@ -279,7 +325,6 @@ test('should report registry_lock_wait from a real worker blocked by a live regi
       };
     },
     activate:()=>assert.fail('a live registry holder must block readiness')});
-  t.after(()=>controller.cancel('transport_closed'));
   controller.start();
   const status=await terminal(controller);
   assert.equal(status.state,'identity_failed');
