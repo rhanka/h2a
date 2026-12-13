@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { constants } from "node:os";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runStp } from "../src/stp.mjs";
+import { createPrivateTestDirectory, nativeTestEnvironment } from "./helpers/native-isolation.js";
+import { runStp } from "../../h2a-runtime/src/stp.mjs";
 import cliManifest from "../../cli/package.json" with { type: "json" };
 import h2aManifest from "../package.json" with { type: "json" };
 
@@ -21,7 +27,7 @@ const reserved = new Map([
   ["focus", "@sentropic/focus/cli"],
   ["agent-stats", "@sentropic/agent-stats/cli"],
   ["design", "@sentropic/design-system-skills/cli"],
-  ["h2a", new URL("../src/cli-adapter.js", import.meta.url).href],
+  ["h2a", null],
   ["knowledge", "@sentropic/graphify/cli"],
   ["remote", "sentropic-remote/cli"],
   ["track", "@sentropic/track/cli"],
@@ -31,6 +37,7 @@ const reserved = new Map([
 function fixture(overrides = {}) {
   const output = [], errors = [], sessions = [], imports = [];
   const deps = {
+    version: cliManifest.version,
     credential: () => true,
     terminal: true,
     log: line => output.push(line),
@@ -192,4 +199,138 @@ test("unknown first arguments, including positional prompts, are syntax errors",
     assert.deepEqual(cli.sessions, []);
     assert.deepEqual(cli.imports, []);
   }
+});
+
+
+function installedFixture(t, { version = h2aManifest.version, bin = "dist/bin.mjs", body = "", escape = false } = {}) {
+  const root = createPrivateTestDirectory("stp-install-");
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const cli = join(root, "bin", "stp.mjs");
+  const scope = join(root, "node_modules", "@sentropic");
+  const h2a = join(scope, "h2a");
+  const dist = join(h2a, "dist");
+  mkdirSync(join(root, "bin"));
+  mkdirSync(dist, { recursive: true });
+  copyFileSync(stpBin, cli);
+  writeFileSync(join(root, "package.json"), JSON.stringify(cliManifest));
+  writeFileSync(join(h2a, "package.json"), JSON.stringify({
+    name: h2aManifest.name, version, exports: "./dist/index.mjs", bin: { h2a: bin },
+  }));
+  writeFileSync(join(dist, "index.mjs"), 'throw new Error("public entry was evaluated");');
+  const decoy = join(root, "bin", "h2a");
+  writeFileSync(decoy, '#!/bin/sh\nprintf "PATH decoy ran"\nexit 99\n', { mode: 0o755 });
+  const installedBin = join(dist, "bin.mjs");
+  if (escape) symlinkSync(decoy, installedBin);
+  else writeFileSync(installedBin, body);
+  symlinkSync(fileURLToPath(new URL("../../h2a-runtime/", import.meta.url)), join(scope, "h2a-runtime"), "junction");
+  return { cli, root, env: { ...process.env, PATH: join(root, "bin") + delimiter + process.env.PATH } };
+}
+
+test("the installed h2a bin receives literal arguments and all three standard streams", t => {
+  assert.equal(cliManifest.dependencies[h2aManifest.name], h2aManifest.version);
+  const { cli, env } = installedFixture(t, { body: `
+    import { readFileSync } from "node:fs";
+    console.log(JSON.stringify(process.argv.slice(2)));
+    console.error(readFileSync(0, "utf8"));
+    process.exitCode = 47;
+  ` });
+  const argv = ["--", "", "two words", "$(echo expanded)", ";", "*"];
+  const result = spawnSync(process.execPath, [cli, "h2a", ...argv], { env, input: "stdin fixture", encoding: "utf8", timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 47, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), argv);
+  assert.equal(result.stderr, "stdin fixture\n");
+});
+
+test("an incompatible, missing or escaped h2a bin fails without using PATH", t => {
+  for (const [options, message] of [
+    [{ version: "0.0.0" }, /incompatible.*0\.0\.0/i],
+    [{ bin: "dist/absent.mjs" }, /stp h2a:.*absent/i],
+    [{ escape: true }, /stp h2a:.*outside/i],
+  ]) {
+    const { cli, env } = installedFixture(t, options);
+    const result = spawnSync(process.execPath, [cli, "h2a"], { env, encoding: "utf8", timeout: 5000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, message);
+  }
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  for (const group of [false, true]) {
+    test(`stp relays ${signal} once from the ${group ? "process group" : "launcher PID"}`, {
+      skip: process.platform === "win32", timeout: 10000,
+    }, async t => {
+      const { cli, env } = installedFixture(t, { body: `
+        let count = 0;
+        const signal = ${JSON.stringify(signal)};
+        process.on(signal, () => {
+          if (++count === 1) setTimeout(() => {
+            console.log(count);
+            process.removeAllListeners(signal);
+            process.kill(process.pid, signal);
+          }, 100);
+        });
+        setTimeout(() => process.exit(90), 4000).unref();
+        process.stdin.resume();
+        console.log("ready");
+      ` });
+      const child = spawn(process.execPath, [cli, "h2a"], { detached: true, env });
+      t.after(() => child.kill("SIGKILL"));
+      const closed = once(child, "close");
+      let stdout = "";
+      let stderr = "";
+      child.stderr.on("data", data => { stderr += data; });
+      child.stdout.on("data", data => {
+        stdout += data;
+        if (stdout === "ready\n") process.kill(group ? -child.pid : child.pid, signal);
+      });
+      const [code, received] = await closed;
+      assert.equal(code, null, stderr);
+      assert.equal(received, signal);
+      assert.equal(stdout, "ready\n1\n");
+    });
+  }
+}
+
+
+test("stp preserves the foreground terminal and delivers Ctrl-C once", {
+  skip: process.platform === "win32", timeout: 10000,
+}, async t => {
+  const { cli, root, env } = installedFixture(t, { body: `
+    let count = 0;
+    process.on("SIGINT", () => {
+      if (++count === 1) setTimeout(() => {
+        console.log("interrupts=" + count);
+        process.removeAllListeners("SIGINT");
+        process.kill(process.pid, "SIGINT");
+      }, 100);
+    });
+    console.log("tty=" + process.stdin.isTTY + ":" + process.stdout.isTTY);
+    process.stdin.resume();
+    setTimeout(() => process.exit(90), 4000).unref();
+  ` });
+  const pty = createRequire(new URL("../../h2a-runtime/package.json", import.meta.url))("node-pty");
+  const terminal = pty.spawn(process.execPath, [cli, "h2a"], {
+    cwd: root, env: { ...nativeTestEnvironment(root), PATH: env.PATH },
+    name: "xterm-256color", cols: 80, rows: 24,
+  });
+  let ended = false;
+  t.after(() => { if (!ended) terminal.kill("SIGKILL"); });
+  let output = "";
+  let interrupted = false;
+  const result = await new Promise(resolve => {
+    terminal.onExit(event => { ended = true; resolve(event); });
+    terminal.onData(data => {
+      output += data;
+      if (!interrupted && output.includes("tty=true:true")) {
+        interrupted = true;
+        terminal.write("\u0003");
+      }
+    });
+  });
+  assert.match(output, /tty=true:true/);
+  assert.match(output, /interrupts=1\b/);
+  assert.equal(result.signal, constants.signals.SIGINT);
 });
