@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LOCK_STALE_MS } from "../file-lock.js";
 import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
@@ -255,6 +255,48 @@ describe("cluster discovery v0.4", () => {
       .rejects.toThrow(/time/i);
   });
 
+  it("enforces a monotonic timeout across immediately resolved reads and before returning", async () => {
+    const encoded = new TextEncoder().encode(JSON.stringify(discovery));
+    const chunked = [
+      encoded.subarray(0, 10),
+      encoded.subarray(10, 20),
+      encoded.subarray(20, 30),
+      encoded.subarray(30),
+    ];
+    let clock = 1_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    try {
+      let index = 0;
+      const manyReads = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          clock += 2_000;
+          if (index < chunked.length) controller.enqueue(chunked[index++]!);
+          else controller.close();
+        },
+      }, { highWaterMark: 0 });
+      await expect(validate(new Response(manyReads), json(oidc), { allowUnsigned: true, timeoutMs: 5_000 }))
+        .rejects.toThrow(/time/i);
+
+      clock = 1_000;
+      let sent = false;
+      const expiresBeforeReturn = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(encoded);
+          } else {
+            clock += 6_000;
+            controller.close();
+          }
+        },
+      }, { highWaterMark: 0 });
+      await expect(validate(new Response(expiresBeforeReturn), json(oidc), { allowUnsigned: true, timeoutMs: 5_000 }))
+        .rejects.toThrow(/time/i);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it("refuses ambiguous or out-of-contract discovery documents", async () => {
     const malformed = [
       new Response(JSON.stringify(discovery).replace('"version":"0.4"', '"version":"0.4","versi\\u006fn":"0.4"')),
@@ -284,7 +326,38 @@ describe("cluster discovery v0.4", () => {
       expect(JSON.parse(facts)).toMatchObject({ mode: "lax", discovery, oidc, discoveryUrl: wellKnown });
       expect(prompt).toContain(discovery.clusterId);
       return `pair ${discovery.clusterId}`;
-    } })).resolves.toBe(candidate);
+    } })).resolves.toEqual(candidate);
+  });
+
+  it("deep-freezes a cloned candidate before serialization and ignores mutations during or after approval", async () => {
+    const { approveClusterPairing } = await import("./cluster-discovery.js");
+    const candidate = await validate();
+    const expected = structuredClone(candidate);
+    const approved = await approveClusterPairing(candidate, {
+      ask: async (facts) => {
+        expect(JSON.parse(facts)).toEqual({ mode: "lax", ...expected });
+        candidate.discoveryUrl = "https://evil.example.test/.well-known/sentropic-cluster";
+        candidate.oidc.token_endpoint = "https://evil.example.test/token";
+        candidate.discovery.authorizedOrigins[0] = "https://evil.example.test";
+        candidate.discovery.services.pages!.scopes.push("admin:write");
+        candidate.discovery.expiresAt = Math.floor(Date.now() / 1000) - 60;
+        return `pair ${expected.discovery.clusterId}`;
+      },
+    });
+    expect(approved).not.toBe(candidate);
+    expect(approved).toEqual(expected);
+    expect(Object.isFrozen(approved)).toBe(true);
+    expect(Object.isFrozen(approved.discovery)).toBe(true);
+    expect(Object.isFrozen(approved.discovery.authorizedOrigins)).toBe(true);
+    expect(Object.isFrozen(approved.discovery.services)).toBe(true);
+    expect(Object.isFrozen(approved.discovery.services.pages)).toBe(true);
+    expect(Object.isFrozen(approved.discovery.services.pages!.scopes)).toBe(true);
+    expect(Object.isFrozen(approved.oidc)).toBe(true);
+    expect(() => { (approved as { discoveryUrl: string }).discoveryUrl = "https://evil.example.test"; }).toThrow(TypeError);
+    expect(() => { approved.oidc.token_endpoint = "https://evil.example.test/token"; }).toThrow(TypeError);
+    expect(() => { approved.discovery.authorizedOrigins.push("https://evil.example.test"); }).toThrow(TypeError);
+    expect(() => { approved.discovery.services.pages!.scopes.push("admin:write"); }).toThrow(TypeError);
+    expect(approved).toEqual(expected);
   });
 
   it("requires fresh approval when a previously approved issuer or destination changes", async () => {
@@ -297,7 +370,7 @@ describe("cluster discovery v0.4", () => {
         writeFileSync(trustFile, `${facts}\n`);
         return `pair ${discovery.clusterId}`;
       } });
-      await expect(approveClusterPairing(candidate, { trustFile })).resolves.toBe(candidate);
+      await expect(approveClusterPairing(candidate, { trustFile })).resolves.toEqual(candidate);
       const changed = await validate(json(discovery), json({ ...oidc, token_endpoint: `${origin}/different-token` }));
       await expect(approveClusterPairing(changed, { trustFile })).rejects.toThrow(/confirmation/i);
       const nextOrigin = "https://replacement.example.test";
@@ -307,6 +380,26 @@ describe("cluster discovery v0.4", () => {
         { allowUnsigned: true }, nextOrigin,
       );
       await expect(approveClusterPairing(changedIssuer, { trustFile })).rejects.toThrow(/confirmation/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses oversized, directory, and special trust files without blocking", async () => {
+    const { approveClusterPairing } = await import("./cluster-discovery.js");
+    const candidate = await validate();
+    const dir = mkdtempSync(join(tmpdir(), "h2a-cluster-trust-"));
+    try {
+      const oversized = join(dir, "oversized.json");
+      writeFileSync(oversized, " ".repeat(64 * 1024 + 1));
+      await expect(approveClusterPairing(candidate, { trustFile: oversized })).rejects.toThrow(/size/i);
+      await expect(approveClusterPairing(candidate, { trustFile: dir })).rejects.toThrow(/regular/i);
+      if (process.platform !== "win32") {
+        await expect(approveClusterPairing(candidate, { trustFile: "/dev/zero" })).rejects.toThrow(/regular/i);
+        const fifo = join(dir, "trust.fifo");
+        execFileSync("mkfifo", [fifo]);
+        await expect(approveClusterPairing(candidate, { trustFile: fifo })).rejects.toThrow(/regular/i);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
