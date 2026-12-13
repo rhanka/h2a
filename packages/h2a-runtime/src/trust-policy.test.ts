@@ -37,6 +37,8 @@ import {
   defaultTrustPolicyPath,
   evaluateTrustPolicy,
   loadTrustPolicy,
+  mutateTrustPolicy,
+  resolveTrustPolicyLocation,
   validateTrustPolicyDocument,
 } from "./trust-policy.js";
 import {
@@ -337,6 +339,89 @@ describe("trust-policy.ts schema, protected read & fail-closed guarantees", () =
     expect(symlinkLegacy.policy.enabled).toBe(false);
     expect(symlinkLegacy.policy.allowedProfiles).toEqual([]);
   });
+
+  it("fails closed when policy/config files are absent under a group/world-writable or foreign-owned directory", () => {
+    const box = makeBox();
+    const policyDir = dirname(defaultTrustPolicyPath(box.env));
+    mkdirSync(policyDir, { recursive: true, mode: 0o700 });
+    chmodSync(policyDir, 0o777);
+
+    const worldWritable = loadTrustPolicy({ env: box.env, laneWritableRoots: [] });
+    expect(worldWritable.source).toBe("fail-closed");
+    expect(worldWritable.policy.enabled).toBe(false);
+    expect(worldWritable.policy.allowedProfiles).toEqual([]);
+
+    const worldWritableDirect = loadTrustPolicy({ env: box.env, operatorConfig: {}, laneWritableRoots: [] });
+    expect(worldWritableDirect.source).toBe("fail-closed");
+    expect(worldWritableDirect.policy.enabled).toBe(false);
+    expect(worldWritableDirect.policy.allowedProfiles).toEqual([]);
+
+    chmodSync(policyDir, 0o700);
+    const foreignUid = (process.getuid?.() ?? 1000) + 1;
+    const foreignOwner = loadTrustPolicy({ env: box.env, laneWritableRoots: [], ownerUid: foreignUid });
+    expect(foreignOwner.source).toBe("fail-closed");
+    expect(foreignOwner.policy.enabled).toBe(false);
+    expect(foreignOwner.policy.allowedProfiles).toEqual([]);
+
+    const foreignOwnerDirect = loadTrustPolicy({
+      env: box.env,
+      operatorConfig: {},
+      laneWritableRoots: [],
+      ownerUid: foreignUid,
+    });
+    expect(foreignOwnerDirect.source).toBe("fail-closed");
+    expect(foreignOwnerDirect.policy.enabled).toBe(false);
+    expect(foreignOwnerDirect.policy.allowedProfiles).toEqual([]);
+  });
+
+  it("rejects relative/traversal trustPolicy.path and symlinked ancestor or lane-root writes even on disable/reset", () => {
+    const box = makeBox();
+    const prevCwd = process.cwd();
+
+    // (a) Relative trustPolicy.path must fail location validation and never write into cwd
+    writeOperatorConfig(box, { trustPolicy: { path: "policy.json" } });
+    expect(resolveTrustPolicyLocation({ env: box.env, laneWritableRoots: [] }).ok).toBe(false);
+    expect(loadTrustPolicy({ env: box.env, laneWritableRoots: [] }).source).toBe("fail-closed");
+    try {
+      process.chdir(box.home);
+      expect(() => mutateTrustPolicy("disable", {}, { env: box.env, laneWritableRoots: [] })).toThrow();
+      expect(() => mutateTrustPolicy("set", { reset: true }, { env: box.env, laneWritableRoots: [] })).toThrow();
+    } finally {
+      process.chdir(prevCwd);
+    }
+    expect(existsSync(join(box.home, "policy.json"))).toBe(false);
+
+    // (a2) Parent-traversal ".." segments must fail location validation and never write
+    const traversalPath = `${box.base}/a/../b/policy.json`;
+    writeOperatorConfig(box, { trustPolicy: { path: traversalPath } });
+    expect(resolveTrustPolicyLocation({ env: box.env, laneWritableRoots: [] }).ok).toBe(false);
+    expect(() => mutateTrustPolicy("disable", {}, { env: box.env, laneWritableRoots: [] })).toThrow();
+    expect(existsSync(join(box.base, "b", "policy.json"))).toBe(false);
+
+    // (b1) Missing policy file under a symlinked ancestor pointing into a lane-writable root
+    const laneDir = join(box.base, "lane-target");
+    mkdirSync(laneDir, { mode: 0o700 });
+    const symlinkAncestor = join(box.base, "link-parent");
+    symlinkSync(laneDir, symlinkAncestor);
+    const linkedPolicy = join(symlinkAncestor, "trust-policy.json");
+    writeOperatorConfig(box, { trustPolicy: { path: linkedPolicy } });
+    expect(loadTrustPolicy({ env: box.env, laneWritableRoots: [laneDir] }).source).toBe("fail-closed");
+    expect(() => mutateTrustPolicy("disable", {}, { env: box.env, laneWritableRoots: [laneDir] })).toThrow();
+    expect(() => mutateTrustPolicy("set", { reset: true }, { env: box.env, laneWritableRoots: [laneDir] })).toThrow();
+    expect(existsSync(join(laneDir, "trust-policy.json"))).toBe(false);
+
+    // (b2) Missing policy file when a lane-writable root is a symlink to the policy directory
+    const realPolicyDir = join(box.base, "real-policy-dir");
+    mkdirSync(realPolicyDir, { mode: 0o700 });
+    const laneSymlink = join(box.base, "lane-symlink");
+    symlinkSync(realPolicyDir, laneSymlink);
+    const dirPolicy = join(realPolicyDir, "trust-policy.json");
+    writeOperatorConfig(box, { trustPolicy: { path: dirPolicy } });
+    expect(loadTrustPolicy({ env: box.env, laneWritableRoots: [laneSymlink] }).source).toBe("fail-closed");
+    expect(() => mutateTrustPolicy("disable", {}, { env: box.env, laneWritableRoots: [laneSymlink] })).toThrow();
+    expect(() => mutateTrustPolicy("set", { reset: true }, { env: box.env, laneWritableRoots: [laneSymlink] })).toThrow();
+    expect(existsSync(dirPolicy)).toBe(false);
+  });
 });
 
 describe("owner-TTY trust policy CLI & enforcement in trust-cli.ts", () => {
@@ -488,5 +573,98 @@ describe("owner-TTY trust policy CLI & enforcement in trust-cli.ts", () => {
       await runTrustMuseCommand(wsReal, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box)),
     ).toBe(0);
     expect(sha256File(museTrustConfigPath(box.env))).not.toBe("ABSENT");
+  });
+
+  it("allows owner trust policy show/disable/enable/set when cwd encloses XDG config (e.g. $HOME or ~/.config)", async () => {
+    const box = makeBox();
+    const { XDG_CONFIG_HOME: _dropXdg, H2A_SESSION_CLASS: _dropClass, ...homeEnv } = box.env;
+    const dotConfig = join(box.home, ".config");
+    mkdirSync(dotConfig, { recursive: true, mode: 0o700 });
+    const makeHomeDeps = () => {
+      let out = "";
+      return {
+        env: homeEnv,
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        startLockPath: box.startLock,
+        machineId: TEST_MACHINE_ID,
+        now: () => box.now,
+        stdout: (s: string) => { out += s; },
+        stderr: () => {},
+        outText: () => out,
+      };
+    };
+
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(box.home);
+      const showDeps = makeHomeDeps();
+      expect(await runTrustPolicyCommand("show", { json: true }, showDeps)).toBe(0);
+      const shown = JSON.parse(showDeps.outText()) as { source: string; policy: { enabled: boolean } };
+      expect(shown.source).toBe("base");
+      expect(shown.policy.enabled).toBe(true);
+
+      expect(await runTrustPolicyCommand("disable", {}, makeHomeDeps())).toBe(0);
+      expect(loadTrustPolicy({ env: homeEnv }).policy.enabled).toBe(false);
+
+      process.chdir(dotConfig);
+      expect(await runTrustPolicyCommand("enable", {}, makeHomeDeps())).toBe(0);
+      expect(await runTrustPolicyCommand("set", { denyProfile: ["codex"] }, makeHomeDeps())).toBe(0);
+      const updated = loadTrustPolicy({ env: homeEnv });
+      expect(updated.source).toBe("file");
+      expect(updated.policy.enabled).toBe(true);
+      expect(updated.policy.denyProfiles).toContain("codex");
+    } finally {
+      process.chdir(prevCwd);
+    }
+
+    // Explicit cwd option still acts as a lane-writable root guard
+    expect(loadTrustPolicy({ env: homeEnv, cwd: box.home }).source).toBe("fail-closed");
+  });
+
+  it("preserves legacy trust-conductors.jsonl revocations across disable followed by enable", async () => {
+    const box = makeBox();
+    const grantsPath = trustConductorsPath(box.env);
+    mkdirSync(dirname(grantsPath), { recursive: true, mode: 0o700 });
+    const ws = join(box.home, "repo");
+    mkdirSync(ws, { recursive: true });
+    const wsReal = realpathSync(ws);
+    writeFileSync(
+      grantsPath,
+      `${JSON.stringify({
+        instance: CONDUCTOR_INSTANCE,
+        conductorName: "revoked-lead",
+        role: "CONDUCTOR",
+        scope: deriveTrustWorkspaceId(TEST_MACHINE_ID, wsReal),
+        by: "owner-tty",
+        at: new Date(box.now).toISOString(),
+        workspaceReal: wsReal,
+        revoked: true,
+      })}\n`,
+      { mode: 0o600 },
+    );
+
+    const before = loadTrustPolicy({ env: box.env, laneWritableRoots: [] });
+    expect(before.source).toBe("base");
+    expect(before.policy.denyConductors.instances).toContain(CONDUCTOR_INSTANCE);
+    expect(before.policy.denyConductors.conductorNames).toContain("revoked-lead");
+
+    expect(await runTrustPolicyCommand("disable", {}, ownerDeps(box))).toBe(0);
+    expect(await runTrustPolicyCommand("enable", {}, ownerDeps(box))).toBe(0);
+
+    const after = loadTrustPolicy({ env: box.env, laneWritableRoots: [] });
+    expect(after.source).toBe("file");
+    expect(after.policy.enabled).toBe(true);
+    expect(after.policy.denyConductors.instances).toContain(CONDUCTOR_INSTANCE);
+    expect(after.policy.denyConductors.conductorNames).toContain("revoked-lead");
+    expect(
+      evaluateTrustPolicy(after.policy, {
+        profile: "codex",
+        targetReal: wsReal,
+        instance: CONDUCTOR_INSTANCE,
+        conductorName: "revoked-lead",
+        workspaceReal: wsReal,
+      }).allowed,
+    ).toBe(false);
   });
 });
