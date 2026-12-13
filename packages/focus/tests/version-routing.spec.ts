@@ -43,10 +43,17 @@ describe('v2.1 decision dossier routing', () => {
     });
   });
 
-  it('refuses component sections until F1-H2 and does not route them into v2.0', () => {
-    expect(validateDecisionDossierDocument({ ...minimal(2.1), sections: [component] })).toMatchObject({
-      ok: false, issues: [{ path: '$.sections[0].kind', code: 'component_not_supported' }],
+  it('validates component sections against an approved snapshot in v2.1 and refuses them in v2.0', () => {
+    const missingSnap = validateDecisionDossierDocument({ ...minimal(2.1), sections: [component] });
+    expect(missingSnap.ok).toBe(false);
+    if (!missingSnap.ok) expect(missingSnap.issues.some(i => i.code === 'SNAPSHOT_REF_MISMATCH')).toBe(true);
+    const noApproved = validateDecisionDossierDocument({
+      ...minimal(2.1),
+      contractSnapshot: { id: 'sentropic.focus.preact', version: '1.0.0', digest: `sha256:${'0'.repeat(64)}` },
+      sections: [component],
     });
+    expect(noApproved.ok).toBe(false);
+    if (!noApproved.ok) expect(noApproved.issues.some(i => i.code === 'COMPONENT_UNKNOWN')).toBe(true);
     expect(validateDecisionDossierDocument({ ...minimal(2), sections: [component] }).ok).toBe(false);
     // #878 makes figures optional in every dossier version.
     const input = minimal(2);
