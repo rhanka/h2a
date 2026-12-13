@@ -1412,13 +1412,12 @@ var validateComponentProps = (node, path, contract, ctx, out) => {
 var enc = new TextEncoder();
 var shaRe = /^sha256:[0-9a-f]{64}$/;
 var checkComponentBudgets = (node, path, contract, st, out) => {
-  contract?.checks && (st.checks += contract.checks.length) > 65536 && out.push({ path, code: "LIMIT_INSTANTIATED_CHECKS", message: "instantiated checks exceed 65536" });
-  if (!isRec(node.props) || !isRec(node.props.values)) return;
-  for (let bytes = 0, stack = [{ v: node.props.values, d: 0, p: `${path}.props.values`, vol: true }, ...isRec(node.props.state) ? [{ v: node.props.state, d: 0, p: `${path}.props.state`, vol: false }] : []]; stack.length; ) {
+  if (contract?.checks && (st.checks += contract.checks.length) > 65536) out.push({ path, code: "LIMIT_INSTANTIATED_CHECKS", message: "instantiated checks exceed 65536" });
+  if (!isRec(node.props) || st.bytes > 262144) return;
+  for (const stack = ownKeys(node.props).reverse().map((k) => (st.bytes += enc.encode(k).byteLength + 4, { v: node.props[k], d: 0, p: propPath(`${path}.props`, k) })); stack.length; ) {
     const cur = stack.pop();
-    if (++st.json > 1e6 || cur.d > (cur.vol ? 8 : 32) || Array.isArray(cur.v) && cur.v.length > 1e3) return void out.push(st.json > 1e6 ? { path: cur.p, code: "LIMIT_NODES", message: "JSON nodes exceed 1000000" } : cur.d > (cur.vol ? 8 : 32) ? { path: `${path}.props.values`, code: "LIMIT_DATA_DEPTH", message: "props nesting depth exceeded" } : { path: cur.p, code: "LIMIT_DATA_ITEMS", message: "array exceeds 1000 items" });
-    typeof cur.v === "string" ? bytes += cur.vol ? enc.encode(cur.v).byteLength + 3 : 0 : Array.isArray(cur.v) ? (bytes += cur.vol ? 2 : 0, cur.v.slice().reverse().forEach((x, i, a) => stack.push({ v: x, d: cur.d + 1, p: `${cur.p}[${a.length - 1 - i}]`, vol: cur.vol }))) : isRec(cur.v) ? (bytes += cur.vol ? 2 : 0, ownKeys(cur.v).every((k) => ++st.json <= 1e6 ? (bytes += cur.vol ? enc.encode(k).byteLength + 4 : 0, stack.push({ v: cur.v[k], d: cur.d + 1, p: propPath(cur.p, k), vol: cur.vol }), true) : (out.push({ path: propPath(cur.p, k), code: "LIMIT_NODES", message: "JSON nodes exceed 1000000" }), false))) : bytes += cur.vol ? String(cur.v).length + 1 : 0;
-    if (bytes > 262144) return void out.push({ path: `${path}.props.values`, code: "LIMIT_PROPS_VOLUME", message: "props volume exceeds 262144 bytes" });
+    if (++st.json > 1e6 || cur.d > 8 || Array.isArray(cur.v) && cur.v.length > 1e3) return void out.push(st.json > 1e6 ? { path: cur.p, code: "LIMIT_NODES", message: "JSON nodes exceed 1000000" } : cur.d > 8 ? { path: cur.p, code: "LIMIT_DATA_DEPTH", message: "props nesting depth exceeded" } : { path: cur.p, code: "LIMIT_DATA_ITEMS", message: "array exceeds 1000 items" });
+    if (typeof cur.v === "string" ? st.bytes += enc.encode(cur.v).byteLength + 3 : Array.isArray(cur.v) ? (st.bytes += 2, cur.v.slice().reverse().forEach((x, i, a) => stack.push({ v: x, d: cur.d + 1, p: `${cur.p}[${a.length - 1 - i}]` }))) : isRec(cur.v) ? (st.bytes += 2, ownKeys(cur.v).every((k) => ++st.json <= 1e6 ? (st.bytes += enc.encode(k).byteLength + 4) <= 262144 && (stack.push({ v: cur.v[k], d: cur.d + 1, p: propPath(cur.p, k) }), true) : (out.push({ path: propPath(cur.p, k), code: "LIMIT_NODES", message: "JSON nodes exceed 1000000" }), false))) : st.bytes += String(cur.v).length + 1, st.json > 1e6 || st.bytes > 262144) return void (st.bytes > 262144 && out.push({ path: cur.p, code: "LIMIT_PROPS_VOLUME", message: "props volume exceeds 262144 bytes" }));
   }
 };
 var buildValidationCtx = (inv, doc) => {
@@ -2124,7 +2123,7 @@ var validateV21Structure = (value, options) => {
   if (hasComp && rawSnap === void 0 || snap && !issues.length && (snap.id.length > 128 || !SNAP_ID.test(snap.id) || !snap.version.trim() || !/^sha256:[0-9a-f]{64}$/.test(snap.digest) || approved && (snap.id !== approved.id || snap.version !== approved.version || snap.digest !== approved.snapshotDigest))) issues.push(issue("$.contractSnapshot", "SNAPSHOT_REF_MISMATCH", "missing, invalid or mismatched contractSnapshot"));
   if (!issues.length && approved && (hasComp || rawSnap !== void 0)) admitApprovedSnapshot(approved.contracts, issues);
   if (Array.isArray(rest.sections)) {
-    const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter((e) => isRecord(e.node) && e.node.kind === "component").reverse(), bState = { json: 0, checks: 0 };
+    const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter((e) => isRecord(e.node) && e.node.kind === "component").reverse(), bState = { json: 0, checks: 0, bytes: 0 };
     for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
       if (++n > COMPONENT_MAX_NODES) return { ok: false, issues: [...issues, issue(cur.path, "LIMIT_NODES", "component tree exceeds 512 nodes")] };
       else if (typeof cur.node === "string") [...cur.node].length > COMPONENT_BUDGETS.maxSlotText && issues.push(issue(cur.path, "LIMIT_SLOT_TEXT", "slot text exceeds 4096 characters"));
@@ -2438,13 +2437,12 @@ function computeNextRevisionAndRetiredRefs(currentDigest, currentAnchors, previo
     retiredRefs: uniqueSorted([...previousManifest.retiredRefs, ...newlyRetired])
   };
 }
-function extractDocumentComponents(doc) {
-  const map = /* @__PURE__ */ new Map();
+var extractDocumentComponents = (doc) => ((map) => {
   for (const stack = [...doc.sections]; stack.length; ) ((cur) => isRecord2(cur) && cur.kind === "component" && typeof cur.component === "string" && typeof cur.contractDigest === "string" && ((id) => (map.has(id) && map.get(id) !== cur.contractDigest && (() => {
     throw new Error(`Inconsistent contractDigest for "${id}"`);
   })(), map.set(id, cur.contractDigest), isRecord2(cur.slots) && Object.values(cur.slots).forEach((xs) => Array.isArray(xs) && stack.push(...xs))))(cur.component.startsWith("ui://sentropic/components/") ? cur.component.slice(26) : cur.component))(stack.pop());
   return [...map.entries()].sort(([a], [b]) => compareUtf16(a, b)).map(([id, contractDigest]) => ({ id, contractDigest }));
-}
+})(/* @__PURE__ */ new Map());
 var pushIssue = (issues, path, code, message) => {
   issues.push({ path, code, message });
 };
@@ -2489,9 +2487,9 @@ var checkNonNegInt = (value, path, issues) => {
   }
   return true;
 };
-function validateFocusArtifactManifest(value, options) {
+function validateManifestCore(value, options, historical = false) {
   const issues = [];
-  let rawBytes = options?.serializedBytes;
+  let rawBytes;
   if (typeof value === "string" || value instanceof Uint8Array) {
     const raw = typeof value === "string" ? new TextEncoder().encode(value) : value;
     if ((rawBytes = raw.byteLength) > FOCUS_MAX_MANIFEST_BYTES) return { ok: false, issues: [{ path: "$", code: "MANIFEST_SIZE_EXCEEDED", message: `manifest ${rawBytes} bytes exceed ${FOCUS_MAX_MANIFEST_BYTES}` }] };
@@ -2648,11 +2646,16 @@ function validateFocusArtifactManifest(value, options) {
     checkNonEmptyString(value.generator.name, "$.generator.name", issues);
     checkNonEmptyString(value.generator.version, "$.generator.version", issues);
   }
-  isV11 && (!isRecord2(value.contractSnapshot) ? pushIssue(issues, "$.contractSnapshot", "invalid_type", "expected an object") : ((s) => (checkClosedKeys(s, "$.contractSnapshot", ["id", "version", "digest"], ["id", "version", "digest"], issues), (typeof s.id !== "string" || s.id.length > 128 || !/^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/.test(s.id)) && pushIssue(issues, "$.contractSnapshot.id", "invalid_type", "invalid snapshot id"), checkNonEmptyString(s.version, "$.contractSnapshot.version", issues), checkDigest(s.digest, "$.contractSnapshot.digest", issues), docSnap && (s.id !== docSnap.id || s.version !== docSnap.version || s.digest !== docSnap.digest) && pushIssue(issues, "$.contractSnapshot", "SNAPSHOT_REF_MISMATCH", "contractSnapshot mismatch")))(value.contractSnapshot), !Array.isArray(value.components) ? pushIssue(issues, "$.components", "invalid_type", "expected an array") : ((seenC, wanted, prev) => (value.components.forEach((c, idx) => ((cp) => !isRecord2(c) ? pushIssue(issues, cp, "invalid_type", "expected an object") : (checkClosedKeys(c, cp, ["id", "contractDigest"], ["id", "contractDigest"], issues), ((okId, okDig) => !okId ? pushIssue(issues, `${cp}.id`, "invalid_type", "invalid ComponentId") : seenC.has(c.id) ? pushIssue(issues, `${cp}.id`, "MANIFEST_DUPLICATE", `duplicate "${c.id}"`) : (prev.id && compareUtf16(c.id, prev.id) <= 0 && pushIssue(issues, `${cp}.id`, "CONTRACT_ORDER", "unsorted components"), seenC.add(c.id), prev.id = c.id, wanted && okDig && ((w) => w === void 0 ? pushIssue(issues, cp, "MANIFEST_COMPONENT_EXTRA", `unused "${c.id}"`) : w !== c.contractDigest && pushIssue(issues, `${cp}.contractDigest`, "MANIFEST_DIGEST_MISMATCH", `digest mismatch "${c.id}"`))(wanted.get(c.id))))(typeof c.id === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(c.id), checkDigest(c.contractDigest, `${cp}.contractDigest`, issues))))(`$.components[${idx}]`)), wanted && [...wanted.keys()].forEach((id) => !seenC.has(id) && pushIssue(issues, "$.components", "MANIFEST_COMPONENT_MISSING", `missing "${id}"`))))(/* @__PURE__ */ new Set(), docSnap ? new Map(extractDocumentComponents(options.document).map((c) => [c.id, c.contractDigest])) : void 0, { id: "" }));
-  (rawBytes ?? canonicalByteLength(value)) > FOCUS_MAX_MANIFEST_BYTES && pushIssue(issues, "$", "MANIFEST_SIZE_EXCEEDED", `manifest exceeds ${FOCUS_MAX_MANIFEST_BYTES} bytes`);
+  isV11 && (!historical && !docSnap && pushIssue(issues, "$", "MANIFEST_DOCUMENT_REQUIRED", "focus-dossier/1.1 manifest requires v2.1 document with contractSnapshot"), !isRecord2(value.contractSnapshot) ? pushIssue(issues, "$.contractSnapshot", "invalid_type", "expected an object") : ((s) => (checkClosedKeys(s, "$.contractSnapshot", ["id", "version", "digest"], ["id", "version", "digest"], issues), (typeof s.id !== "string" || s.id.length > 128 || !/^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/.test(s.id)) && pushIssue(issues, "$.contractSnapshot.id", "invalid_type", "invalid snapshot id"), checkNonEmptyString(s.version, "$.contractSnapshot.version", issues), checkDigest(s.digest, "$.contractSnapshot.digest", issues), docSnap && (s.id !== docSnap.id || s.version !== docSnap.version || s.digest !== docSnap.digest) && pushIssue(issues, "$.contractSnapshot", "SNAPSHOT_REF_MISMATCH", "contractSnapshot mismatch")))(value.contractSnapshot), !Array.isArray(value.components) ? pushIssue(issues, "$.components", "invalid_type", "expected an array") : ((seenC, wanted, prev) => (value.components.forEach((c, idx) => ((cp) => !isRecord2(c) ? pushIssue(issues, cp, "invalid_type", "expected an object") : (checkClosedKeys(c, cp, ["id", "contractDigest"], ["id", "contractDigest"], issues), ((okId, okDig) => !okId ? pushIssue(issues, `${cp}.id`, "invalid_type", "invalid ComponentId") : seenC.has(c.id) ? pushIssue(issues, `${cp}.id`, "MANIFEST_DUPLICATE", `duplicate "${c.id}"`) : (prev.id && compareUtf16(c.id, prev.id) <= 0 && pushIssue(issues, `${cp}.id`, "CONTRACT_ORDER", "unsorted components"), seenC.add(c.id), prev.id = c.id, wanted && okDig && ((w) => w === void 0 ? pushIssue(issues, cp, "MANIFEST_COMPONENT_EXTRA", `unused "${c.id}"`) : w !== c.contractDigest && pushIssue(issues, `${cp}.contractDigest`, "MANIFEST_DIGEST_MISMATCH", `digest mismatch "${c.id}"`))(wanted.get(c.id))))(typeof c.id === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(c.id), checkDigest(c.contractDigest, `${cp}.contractDigest`, issues))))(`$.components[${idx}]`)), wanted && [...wanted.keys()].forEach((id) => !seenC.has(id) && pushIssue(issues, "$.components", "MANIFEST_COMPONENT_MISSING", `missing "${id}"`))))(/* @__PURE__ */ new Set(), docSnap ? new Map(extractDocumentComponents(options.document).map((c) => [c.id, c.contractDigest])) : void 0, { id: "" }));
+  try {
+    Math.max(rawBytes ?? 0, canonicalByteLength(value)) > FOCUS_MAX_MANIFEST_BYTES && pushIssue(issues, "$", "MANIFEST_SIZE_EXCEEDED", `manifest exceeds ${FOCUS_MAX_MANIFEST_BYTES} bytes`);
+  } catch {
+    pushIssue(issues, "$", "invalid_json", "non-canonical manifest value");
+  }
   if (issues.length > 0) return { ok: false, issues };
   return { ok: true, value };
 }
+var validatePreviousFocusManifest = (value) => validateManifestCore(value, void 0, true);
 
 // ../../focus/src/artifact/check.ts
 var DISALLOWED_ANCHOR_CHARS_RE = /[\s\u0000-\u001f\u007f-\u009f]/;
@@ -2713,7 +2716,7 @@ function checkFocusArtifact(input, options = {}) {
   }
   let previousManifest;
   if (options.previousManifest !== void 0) {
-    const manifestCheck = validateFocusArtifactManifest(options.previousManifest);
+    const manifestCheck = validatePreviousFocusManifest(options.previousManifest);
     if (!manifestCheck.ok) {
       for (const issue2 of manifestCheck.issues) {
         const suffix = issue2.path === "$" ? "" : issue2.path.slice(1);

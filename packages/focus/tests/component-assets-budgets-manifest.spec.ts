@@ -636,4 +636,137 @@ describe('F1-H6: local immutable asset inventory and pre-render document budgets
     expect(overPropsDepth.ok).toBe(false);
     if (!overPropsDepth.ok) expect(overPropsDepth.issues.some((i) => i.code === 'LIMIT_DATA_DEPTH')).toBe(true);
   });
+
+  it('refuses focus-dossier/1.1 manifest without v2.1 document + contractSnapshot and ignores any serializedBytes override', () => {
+    const doc = makeDossier(demoSections());
+    const checked = checkFocusArtifact(doc, { contractSnapshot: snapshot, assetInventory: dsInventory, skipReadability: true });
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+
+    const manifest11 = buildFocusArtifactManifest({ document: checked.document, ...sampleManifestBase() });
+    // Finding 1: missing document, non-v2.1 document, or v2.1 without contractSnapshot must refuse
+    expect(validateFocusArtifactManifest(manifest11).ok).toBe(false);
+    expect(validateFocusArtifactManifest({ ...manifest11, components: [] }).ok).toBe(false);
+    const v20Doc = { ...makeDossier([]), schemaVersion: 2 as const };
+    delete (v20Doc as Record<string, unknown>).contractSnapshot;
+    expect(validateFocusArtifactManifest(manifest11, { document: v20Doc as never }).ok).toBe(false);
+    const v21NoSnap = makeDossier([]);
+    delete (v21NoSnap as Record<string, unknown>).contractSnapshot;
+    expect(validateFocusArtifactManifest(manifest11, { document: v21NoSnap as never }).ok).toBe(false);
+
+    // Finding 3: serializedBytes override (0 or NaN) cannot bypass 1 MiB UTF-8 cap
+    const hugeManifest = {
+      ...manifest11,
+      retiredRefs: Array.from({ length: 1200 }, (_, i) => `retired-${i}-${'x'.repeat(900)}`),
+    };
+    expect(canonicalJsonBytes(hugeManifest).byteLength).toBeGreaterThan(FOCUS_MAX_MANIFEST_BYTES);
+    for (const override of [0, Number.NaN]) {
+      const res = validateFocusArtifactManifest(hugeManifest, { document: checked.document, serializedBytes: override } as never);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.issues.some((i) => i.code === 'MANIFEST_SIZE_EXCEEDED')).toBe(true);
+    }
+  });
+
+  it('enforces form-action none, effective CSP placement in head, and complete HTML/SVG/CSS external resource scanning', () => {
+    const cspMeta = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">';
+    const baseHtml = `<!doctype html><html lang="fr"><head><meta charset="utf-8">${cspMeta}<title>Offline</title></head><body><main>ok</main></body></html>`;
+
+    // Positive rich offline HTML/SVG/CSS
+    expect(checkStandaloneArtifact(baseHtml.replace(
+      '<main>ok</main>',
+      '<main><a href="#s1">Jump</a><video poster="data:image/png;base64,AA"><track src="data:text/vtt;base64,V0VCVlRU"></video>' +
+      '<img src="data:image/png;base64,AA" srcset="data:image/png;base64,AA 1x, data:image/png;base64,BB 2x">' +
+      '<svg><defs><g id="i"/></defs><use href="#i"/><image href="data:image/png;base64,AA"/></svg>' +
+      '<div style="background-image:url(\'data:image/svg+xml,%3Csvg/%3E\')"></div></main>',
+    )).ok).toBe(true);
+
+    // Finding 2: form-action 'none' required + forms / formaction refused
+    for (const badFormHtml of [
+      baseHtml.replace("; form-action 'none'", ''),
+      baseHtml.replace("form-action 'none'", "form-action 'self'"),
+      baseHtml.replace("form-action 'none'", 'form-action https://example.invalid'),
+      baseHtml.replace('<main>ok</main>', '<form action="https://example.invalid"><button>Go</button></form>'),
+      baseHtml.replace('<main>ok</main>', '<form><input name="x"></form>'),
+      baseHtml.replace('<main>ok</main>', '<button formaction="https://example.invalid">Go</button>'),
+    ]) {
+      expect(checkStandaloneArtifact(badFormHtml).ok).toBe(false);
+    }
+
+    // Finding 4: ineffective CSP placement + HTML/SVG/CSS external refs
+    for (const badPlacement of [
+      `<!doctype html><html><head><title>Body CSP</title></head><body>${cspMeta}<main>ok</main></body></html>`,
+      `<!doctype html><html><head><!-- ${cspMeta} --><title>Comment CSP</title></head><body><main>ok</main></body></html>`,
+      `<!doctype html><html><head><noscript>${cspMeta}</noscript><title>Noscript CSP</title></head><body><main>ok</main></body></html>`,
+      `<!doctype html><html><head><template>${cspMeta}</template><title>Template CSP</title></head><body><main>ok</main></body></html>`,
+      `<!doctype html><html><body><head>${cspMeta}</head><main>ok</main></body></html>`,
+    ]) {
+      expect(checkStandaloneArtifact(badPlacement).ok).toBe(false);
+    }
+    for (const badRef of [
+      '<video poster="https://example.invalid/image.jpg"></video>',
+      '<video><track src="https://example.invalid/sub.vtt"></video>',
+      '<img src="data:image/png;base64,AA" srcset="https://example.invalid/2x.png 2x">',
+      '<img src="data:image/png;base64,AA" srcset="data:image/png;base64,AA 1x, https://example.invalid/2x.png 2x">',
+      '<source srcset="https://example.invalid/pic.webp 1x">',
+      '<svg><use href="https://example.invalid/sprite.svg#a"/></svg>',
+      '<svg><image xlink:href="https://example.invalid/pic.png"/></svg>',
+      '<svg><feImage href="https://example.invalid/fe.png"/></svg>',
+      '<div style="background:url(https://example.invalid/bg.png)"></div>',
+      '<style>.x{background-image:image-set("https://example.invalid/bg.png" 1x)}</style>',
+      '<base href="https://example.invalid/">',
+      '<a href="#s1" ping="https://example.invalid/ping">x</a>',
+      '<meta http-equiv="refresh" content="0;url=https://example.invalid/">',
+    ]) {
+      expect(checkStandaloneArtifact(baseHtml.replace('<main>ok</main>', badRef)).ok).toBe(false);
+    }
+  });
+
+  it('accumulates props volume across the entire document and enforces depth/volume on props.state and props.on', () => {
+    const makeRows = () => Array.from({ length: 190 }, () => ['x'.repeat(950)]);
+    const cumulative = validateDecisionDossierDocument(
+      makeDossier([
+        { kind: 'component', id: 'dt-a', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['Col'], rows: makeRows() }, state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } } } },
+        { kind: 'component', id: 'dt-b', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['Col'], rows: makeRows() }, state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } } } },
+      ]),
+      { contractSnapshot: snapshot },
+    );
+    expect(cumulative.ok).toBe(false);
+    if (!cumulative.ok) expect(cumulative.issues.some((i) => i.code === 'LIMIT_PROPS_VOLUME')).toBe(true);
+
+    const deepState = validateDecisionDossierDocument(
+      makeDossier([
+        { kind: 'component', id: 'dt-ds', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['Col'], rows: [['a']] }, state: { query: { a: { b: { c: { d: { e: { f: { g: { leaf: 'x' } } } } } } } }, sortOrder: { column: 'Col', direction: 'asc' } } } },
+      ]),
+      { contractSnapshot: snapshot },
+    );
+    expect(deepState.ok).toBe(false);
+    if (!deepState.ok) expect(deepState.issues.some((i) => i.code === 'LIMIT_DATA_DEPTH')).toBe(true);
+
+    const hugeState = validateDecisionDossierDocument(
+      makeDossier([
+        { kind: 'component', id: 'dt-hs', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['Col'], rows: [['a']] }, state: { query: 'q'.repeat(270_000), sortOrder: { column: 'Col', direction: 'asc' } } } },
+      ]),
+      { contractSnapshot: snapshot },
+    );
+    expect(hugeState.ok).toBe(false);
+    if (!hugeState.ok) expect(hugeState.issues.some((i) => i.code === 'LIMIT_PROPS_VOLUME')).toBe(true);
+
+    const hugeOn = validateDecisionDossierDocument(
+      makeDossier([
+        { kind: 'component', id: 'dt-ho', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['Col'], rows: [['a']] }, state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } }, on: { filter: { action: 'filter', state: 'query', value: { from: 'literal', value: 'z'.repeat(270_000) } } } } },
+      ]),
+      { contractSnapshot: snapshot },
+    );
+    expect(hugeOn.ok).toBe(false);
+    if (!hugeOn.ok) expect(hugeOn.issues.some((i) => i.code === 'LIMIT_PROPS_VOLUME')).toBe(true);
+
+    const deepOn = validateDecisionDossierDocument(
+      makeDossier([
+        { kind: 'component', id: 'dt-do', component: 'DataTable', contractDigest: D.DataTable, props: { values: { columns: ['Col'], rows: [['a']] }, state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } }, on: { filter: { action: 'filter', state: 'query', value: { from: 'literal', value: { a: { b: { c: { d: { e: { f: 'x' } } } } } } } } } } },
+      ]),
+      { contractSnapshot: snapshot },
+    );
+    expect(deepOn.ok).toBe(false);
+    if (!deepOn.ok) expect(deepOn.issues.some((i) => i.code === 'LIMIT_DATA_DEPTH')).toBe(true);
+  });
 });

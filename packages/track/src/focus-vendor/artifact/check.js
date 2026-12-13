@@ -1,6 +1,6 @@
 import { isReportDocument } from "../model.js";
 import { DecisionDossierValidationError, validateDecisionDossierReadability, validateFocusDocument, } from "../validation/index.js";
-import { FOCUS_DEFAULT_MAX_BINDING_NAME_LENGTH, FOCUS_MAX_ANCHOR_LENGTH, FOCUS_MAX_DOCUMENT_BYTES, bindingNameForDocumentRef, canonicalJsonString, computeNextRevisionAndRetiredRefs, digestBytes, extractDocumentAnchors, extractDocumentAnchorsWithPaths, resolveDocumentSchemaId, validateFocusArtifactManifest, } from "./manifest.js";
+import { FOCUS_DEFAULT_MAX_BINDING_NAME_LENGTH, FOCUS_MAX_ANCHOR_LENGTH, FOCUS_MAX_DOCUMENT_BYTES, bindingNameForDocumentRef, canonicalJsonString, computeNextRevisionAndRetiredRefs, digestBytes, extractDocumentAnchors, extractDocumentAnchorsWithPaths, resolveDocumentSchemaId, validatePreviousFocusManifest, } from "./manifest.js";
 const DISALLOWED_ANCHOR_CHARS_RE = /[\s\u0000-\u001f\u007f-\u009f]/;
 /** R5: non-empty, <= 128 characters, no whitespace and no control characters. */
 export function isAnchorableId(value) {
@@ -83,7 +83,7 @@ export function checkFocusArtifact(input, options = {}) {
     // Revision rules R3 & R4 apply only when previousManifest is supplied.
     let previousManifest;
     if (options.previousManifest !== undefined) {
-        const manifestCheck = validateFocusArtifactManifest(options.previousManifest);
+        const manifestCheck = validatePreviousFocusManifest(options.previousManifest);
         if (!manifestCheck.ok) {
             for (const issue of manifestCheck.issues) {
                 const suffix = issue.path === "$" ? "" : issue.path.slice(1);
@@ -146,9 +146,32 @@ export function assertFocusArtifact(input, options = {}) {
     return result;
 }
 export function checkStandaloneArtifact(html) {
-    const bytes = new TextEncoder().encode(html).byteLength, issues = [], cm = html.match(/<meta\s+[^<>]*http-equiv=["']Content-Security-Policy["'][^<>]*>/i)?.[0]?.match(/\bcontent=(?:"([^"]+)"|'([^']+)')/i), csp = cm?.[1] ?? cm?.[2];
-    (!csp || !/\bdefault-src\s+'none'(?:\s|;|$)/i.test(csp)) ? issues.push({ path: "$", code: "ARTIFACT_CSP_MISSING", message: "offline CSP default-src 'none' required" }) : (/\b(?:https?|wss?):/i.test(csp) || (/\bconnect-src\b/i.test(csp) && !/\bconnect-src\s+'none'(?:\s|;|$)/i.test(csp))) && issues.push({ path: "$", code: "ARTIFACT_NETWORK_FORBIDDEN", message: "CSP forbids network" });
-    (/<link\b/i.test(html) || /<script\b[^<>]*\bsrc\s*=/i.test(html) || [...html.matchAll(/<(?:img|iframe|audio|video|source|embed|object)\b[^<>]*>/gi)].some(([t]) => [...t.matchAll(/\b(?:src|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*))/gi)].some(([, a, b, d]) => !/^\s*data:/i.test(a ?? b ?? d ?? ""))) || /\bfile:\/\//i.test(html) || [...html.matchAll(/<style\b[^<>]*>([\s\S]*?)(?:<\/style>|$)/gi)].some(([, c]) => /@import\b/i.test(c) || [...c.matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))/gi)].some(([, a, b, d]) => !/^\s*(?:data:|#)/i.test(a ?? b ?? d ?? "")))) && issues.push({ path: "$", code: "ARTIFACT_EXTERNAL_RESOURCE", message: "external resource forbidden" });
-    [...html.matchAll(/<script\b(?![^<>]*type=["'](?:application\/json|text\/plain)["'])[^<>]*>([\s\S]*?)(?:<\/script>|$)/gi)].forEach(([, j]) => (/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|serviceWorker)\b/.test(j) && issues.push({ path: "$", code: "ARTIFACT_NETWORK_FORBIDDEN", message: "network API forbidden" }), /\beval\s*\(|\bnew\s+Function\s*\(|(?<![.\w$])import\s*\(/.test(j) && issues.push({ path: "$", code: "ARTIFACT_COMPILER_FORBIDDEN", message: "runtime compiler/import forbidden" })));
-    return issues.length ? { ok: false, bytes, issues } : { ok: true, bytes };
+    const bytes = new TextEncoder().encode(html).byteLength, issues = [], noComments = html.replace(/<script\b([^<>]*)>[\s\S]*?(?:<\/script>|$)/gi, "<script$1></script>").replace(/<!--[\s\S]*?-->/g, ""), hm = noComments.match(/<head\b[^<>]*>([\s\S]*?)<\/head>/i), bodyIdx = noComments.search(/<body\b/i), effHead = hm && (bodyIdx < 0 || (hm.index ?? 0) < bodyIdx) ? hm[1].replace(/<script\b[^<>]*>[\s\S]*?(?:<\/script>|$)/gi, "").replace(/<style\b[^<>]*>[\s\S]*?(?:<\/style>|$)/gi, "").replace(/<title\b[^<>]*>[\s\S]*?(?:<\/title>|$)/gi, "").replace(/<noscript\b[^<>]*>[\s\S]*?(?:<\/noscript>|$)/gi, "").replace(/<template\b[^<>]*>[\s\S]*?(?:<\/template>|$)/gi, "") : "", csps = [...effHead.matchAll(/<meta[\s/]+[^<>]*\bhttp-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy'|Content-Security-Policy)(?=[\s/>])[^<>]*>/gi)].map(([t]) => { const m = t.match(/\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i); return m?.[1] ?? m?.[2] ?? ""; }), markup = noComments.replace(/<style\b[^<>]*>[\s\S]*?(?:<\/style>|$)/gi, ""), badCss = (c) => /@import\b/i.test(c) || [...c.matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))/gi)].some(([, a, b, d]) => !/^\s*(?:data:|#)/i.test(a ?? b ?? d ?? "")) || [...c.matchAll(/\b(?:-(?:webkit|moz)-)?image-set\(([^)]*)\)/gi)].some(([, s]) => [...s.matchAll(/(?<!type\()(?:"([^"]*)"|'([^']*)')/gi)].some(([, a, b]) => !/^\s*data:/i.test(a ?? b ?? ""))), badSrcset = (s) => { for (let i = 0, n = s.length; i < n;) {
+        while (i < n && /[\s,]/.test(s[i]))
+            i++;
+        if (i >= n)
+            break;
+        const a = i;
+        while (i < n && !/\s/.test(s[i]))
+            i++;
+        let u = s.slice(a, i);
+        if (u.endsWith(","))
+            u = u.replace(/,+$/, "");
+        else {
+            let p = 0;
+            while (i < n && (p > 0 || s[i] !== ",")) {
+                if (s[i] === "(")
+                    p++;
+                else if (s[i] === ")" && p > 0)
+                    p--;
+                i++;
+            }
+        }
+        if (!/^data:/i.test(u))
+            return true;
+    } return false; };
+    !(csps.some(c => /(?:^|;)\s*default-src\s+'none'\s*(?:;|$)/i.test(c)) && csps.some(c => /(?:^|;)\s*form-action\s+'none'\s*(?:;|$)/i.test(c))) && issues.push({ path: "$", code: "ARTIFACT_CSP_MISSING", message: "offline CSP in <head> requires default-src 'none' and form-action 'none'" });
+    (csps.some(c => /\b(?:https?|wss?):/i.test(c) || (/\bconnect-src\b/i.test(c) && !/(?:^|;)\s*connect-src\s+'none'\s*(?:;|$)/i.test(c)) || (/\bform-action\b/i.test(c) && !/(?:^|;)\s*form-action\s+'none'\s*(?:;|$)/i.test(c))) || /<form\b/i.test(markup) || /<[^<>]*[\s/]formaction\s*=/i.test(markup)) && issues.push({ path: "$", code: "ARTIFACT_NETWORK_FORBIDDEN", message: "CSP/form forbids network" });
+    (/<(?:link|base)\b/i.test(markup) || /<meta\b[^<>]*\bhttp-equiv\s*=\s*(?:"refresh"|'refresh'|refresh)(?=[\s/>])/i.test(markup) || /<script\b[^<>]*[\s/](?:src|(?:xlink:)?href)\s*=/i.test(markup) || /\bfile:\/\//i.test(html) || [...markup.matchAll(/<([a-z][a-z0-9:-]*)\b([^<>]*)>/gi)].some(([, tag, at]) => /[\s/]ping\s*=/i.test(at) || [...at.matchAll(/(?<=[\s/])(?:src|data|poster|background|codebase)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*))/gi)].some(([, a, b, d]) => !/^\s*data:/i.test(a ?? b ?? d ?? "")) || [...at.matchAll(/(?<=[\s/])srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*))/gi)].some(([, a, b, d]) => badSrcset(a ?? b ?? d ?? "")) || (!/^(?:a|area)$/i.test(tag) && [...at.matchAll(/(?<=[\s/])(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*))/gi)].some(([, a, b, d]) => !/^\s*(?:data:|#)/i.test(a ?? b ?? d ?? ""))) || [...at.matchAll(/(?<=[\s/])style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*))/gi)].some(([, a, b, d]) => badCss(a ?? b ?? d ?? ""))) || [...noComments.matchAll(/<style\b[^<>]*>([\s\S]*?)(?:<\/style>|$)/gi)].some(([, c]) => badCss(c))) && issues.push({ path: "$", code: "ARTIFACT_EXTERNAL_RESOURCE", message: "external resource forbidden" });
+    return [...html.matchAll(/<script\b(?![^<>]*type=["'](?:application\/json|text\/plain)["'])[^<>]*>([\s\S]*?)(?:<\/script>|$)/gi)].forEach(([, j]) => (/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|serviceWorker)\b/.test(j) && issues.push({ path: "$", code: "ARTIFACT_NETWORK_FORBIDDEN", message: "network API forbidden" }), /\beval\s*\(|\bnew\s+Function\s*\(|(?<![.\w$])import\s*\(/.test(j) && issues.push({ path: "$", code: "ARTIFACT_COMPILER_FORBIDDEN", message: "runtime compiler/import forbidden" }))), issues.length ? { ok: false, bytes, issues } : { ok: true, bytes };
 }

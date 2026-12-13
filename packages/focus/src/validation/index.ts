@@ -764,7 +764,7 @@ const validateV21Structure = (value: Record<string, unknown>, options?: Validati
   if ((hasComp && rawSnap === undefined) || (snap && !issues.length && ((snap.id as string).length > 128 || !SNAP_ID.test(snap.id as string) || !(snap.version as string).trim() || !/^sha256:[0-9a-f]{64}$/.test(snap.digest as string) || (approved && (snap.id !== approved.id || snap.version !== approved.version || snap.digest !== approved.snapshotDigest))))) issues.push(issue('$.contractSnapshot', 'SNAPSHOT_REF_MISMATCH', 'missing, invalid or mismatched contractSnapshot'));
   if (!issues.length && approved && (hasComp || rawSnap !== undefined)) admitApprovedSnapshot(approved.contracts, issues);
   if (Array.isArray(rest.sections)) {
-    const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse(), bState = { json: 0, checks: 0 };
+    const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse(), bState = { json: 0, checks: 0, bytes: 0 };
     for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
       if (++n > COMPONENT_MAX_NODES) return { ok: false, issues: [...issues, issue(cur.path, 'LIMIT_NODES', 'component tree exceeds 512 nodes')] };
       else if (typeof cur.node === 'string') [...cur.node].length > COMPONENT_BUDGETS.maxSlotText && issues.push(issue(cur.path, 'LIMIT_SLOT_TEXT', 'slot text exceeds 4096 characters'));

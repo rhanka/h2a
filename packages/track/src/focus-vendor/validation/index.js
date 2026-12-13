@@ -583,7 +583,7 @@ const validateV21Structure = (value, options) => {
     if (!issues.length && approved && (hasComp || rawSnap !== undefined))
         admitApprovedSnapshot(approved.contracts, issues);
     if (Array.isArray(rest.sections)) {
-        const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse(), bState = { json: 0, checks: 0 };
+        const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse(), bState = { json: 0, checks: 0, bytes: 0 };
         for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
             if (++n > COMPONENT_MAX_NODES)
                 return { ok: false, issues: [...issues, issue(cur.path, 'LIMIT_NODES', 'component tree exceeds 512 nodes')] };

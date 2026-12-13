@@ -193,3 +193,199 @@ test('F1-H6: local asset inventory and document budgets enforced before renderin
   assert.equal(resText.ok, false);
   assert.ok(resText.issues.some((i) => i.code === 'LIMIT_SLOT_TEXT'));
 });
+
+test('Finding 1: validateFocusArtifactManifest refuses focus-dossier/1.1 without v2.1 document and contractSnapshot', () => {
+  const doc = demoDossier();
+  const checked = checkFocusArtifact(doc, { contractSnapshot: snapshot, assetInventory: inventory, skipReadability: true });
+  assert.equal(checked.ok, true);
+  const manifest11 = buildFocusArtifactManifest({
+    document: checked.document,
+    renderer: { name: 'r', version: '1', entry: 'renderer.html', digest: opaque('r'), files: [], capabilities: [] },
+    validator: { name: 'v', version: '1', digest: opaque('v') },
+    generator: { name: 'g', version: '1' },
+    createdAt: '2026-01-01T00:00:00Z',
+  });
+  assert.equal(validateFocusArtifactManifest(manifest11).ok, false);
+  assert.equal(validateFocusArtifactManifest({ ...manifest11, components: [] }).ok, false);
+  const v20Doc = readFocusTemplateJson('evidence');
+  assert.equal(validateFocusArtifactManifest(manifest11, { document: v20Doc }).ok, false);
+  const v21NoSnap = { ...doc, sections: [] };
+  delete v21NoSnap.contractSnapshot;
+  assert.equal(validateFocusArtifactManifest(manifest11, { document: v21NoSnap }).ok, false);
+  assert.equal(validateFocusArtifactManifest(manifest11, { document: checked.document }).ok, true);
+  // Historical v1.1 previousManifest remains accepted by checkFocusArtifact for R3/R4 revision checks
+  const rev2 = demoDossier();
+  rev2.sections = [rev2.sections[0]];
+  const checkRev2 = checkFocusArtifact(rev2, { contractSnapshot: snapshot, assetInventory: inventory, skipReadability: true, previousManifest: manifest11 });
+  assert.equal(checkRev2.ok, true);
+});
+
+test('Finding 2: checkStandaloneArtifact requires form-action none in CSP and refuses forms and formaction', () => {
+  const baseHtml = [
+    '<!doctype html><html lang="fr"><head><meta charset="utf-8">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">',
+    '<title>Offline</title></head><body><main>ok</main></body></html>',
+  ].join('');
+  assert.equal(checkStandaloneArtifact(baseHtml).ok, true);
+  assert.equal(checkStandaloneArtifact(baseHtml.replace("; form-action 'none'", '')).ok, false);
+  assert.equal(checkStandaloneArtifact(baseHtml.replace("form-action 'none'", "form-action 'self'")).ok, false);
+  assert.equal(checkStandaloneArtifact(baseHtml.replace("form-action 'none'", 'form-action https://example.invalid')).ok, false);
+  assert.equal(checkStandaloneArtifact(baseHtml.replace('<main>ok</main>', '<form action="https://example.invalid"><button>Go</button></form>')).ok, false);
+  assert.equal(checkStandaloneArtifact(baseHtml.replace('<main>ok</main>', '<form><input name="x"></form>')).ok, false);
+  assert.equal(checkStandaloneArtifact(baseHtml.replace('<main>ok</main>', '<button formaction="https://example.invalid">Go</button>')).ok, false);
+});
+
+test('Finding 3: validateFocusArtifactManifest cannot bypass 1 MiB UTF-8 cap via serializedBytes override', () => {
+  const doc = demoDossier();
+  const checked = checkFocusArtifact(doc, { contractSnapshot: snapshot, assetInventory: inventory, skipReadability: true });
+  assert.equal(checked.ok, true);
+  const manifest = buildFocusArtifactManifest({
+    document: checked.document,
+    renderer: { name: 'r', version: '1', entry: 'renderer.html', digest: opaque('r'), files: [], capabilities: [] },
+    validator: { name: 'v', version: '1', digest: opaque('v') },
+    generator: { name: 'g', version: '1' },
+    createdAt: '2026-01-01T00:00:00Z',
+  });
+  const hugeManifest = {
+    ...manifest,
+    retiredRefs: Array.from({ length: 1200 }, (_, i) => `retired-${i}-${'x'.repeat(900)}`),
+  };
+  assert.ok(canonicalJsonBytes(hugeManifest).byteLength > 1_048_576);
+  const rZero = validateFocusArtifactManifest(hugeManifest, { document: checked.document, serializedBytes: 0 });
+  assert.equal(rZero.ok, false);
+  assert.ok(rZero.issues.some((i) => i.code === 'MANIFEST_SIZE_EXCEEDED'));
+  const rNaN = validateFocusArtifactManifest(hugeManifest, { document: checked.document, serializedBytes: Number.NaN });
+  assert.equal(rNaN.ok, false);
+  assert.ok(rNaN.issues.some((i) => i.code === 'MANIFEST_SIZE_EXCEEDED'));
+});
+
+test('Finding 4: checkStandaloneArtifact verifies effective CSP position in head and scans HTML/SVG/CSS resource refs', () => {
+  const cspMeta = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">';
+  const baseHtml = `<!doctype html><html lang="fr"><head><meta charset="utf-8">${cspMeta}<title>Offline</title></head><body><main>ok</main></body></html>`;
+  // Positive offline HTML/SVG/CSS cases
+  const richOffline = baseHtml.replace(
+    '<main>ok</main>',
+    '<main><a href="#s1">Jump</a><video poster="data:image/png;base64,AA"><track src="data:text/vtt;base64,V0VCVlRU"></video>' +
+    '<img src="data:image/png;base64,AA" srcset="data:image/png;base64,AA 1x, data:image/png;base64,BB 2x">' +
+    '<svg><defs><g id="i"/></defs><use href="#i"/><image href="data:image/png;base64,AA"/></svg>' +
+    '<div style="background-image:url(\'data:image/svg+xml,%3Csvg/%3E\')"></div></main>',
+  );
+  assert.equal(checkStandaloneArtifact(richOffline).ok, true);
+
+  // CSP placement bypasses
+  for (const badCsp of [
+    `<!doctype html><html><head><title>Body CSP</title></head><body>${cspMeta}<main>ok</main></body></html>`,
+    `<!doctype html><html><head><!-- ${cspMeta} --><title>Comment CSP</title></head><body><main>ok</main></body></html>`,
+    `<!doctype html><html><head><noscript>${cspMeta}</noscript><title>Noscript CSP</title></head><body><main>ok</main></body></html>`,
+    `<!doctype html><html><head><template>${cspMeta}</template><title>Template CSP</title></head><body><main>ok</main></body></html>`,
+    `<!doctype html><html><body><head>${cspMeta}</head><main>ok</main></body></html>`,
+  ]) {
+    const res = checkStandaloneArtifact(badCsp);
+    assert.equal(res.ok, false, `expected refusal for ${badCsp}`);
+  }
+
+  // External resource refs in HTML, SVG, and inline/block CSS
+  for (const badMarkup of [
+    '<video poster="https://example.invalid/image.jpg"></video>',
+    '<video><track src="https://example.invalid/sub.vtt"></video>',
+    '<img src="data:image/png;base64,AA" srcset="https://example.invalid/2x.png 2x">',
+    '<img src="data:image/png;base64,AA" srcset="data:image/png;base64,AA 1x, https://example.invalid/2x.png 2x">',
+    '<source srcset="https://example.invalid/pic.webp 1x">',
+    '<svg><use href="https://example.invalid/sprite.svg#a"/></svg>',
+    '<svg><image xlink:href="https://example.invalid/pic.png"/></svg>',
+    '<svg><feImage href="https://example.invalid/fe.png"/></svg>',
+    '<div style="background:url(https://example.invalid/bg.png)"></div>',
+    '<style>.x{background-image:image-set("https://example.invalid/bg.png" 1x)}</style>',
+    '<base href="https://example.invalid/">',
+    '<a href="#s1" ping="https://example.invalid/ping">x</a>',
+    '<meta http-equiv="refresh" content="0;url=https://example.invalid/">',
+  ]) {
+    const res = checkStandaloneArtifact(baseHtml.replace('<main>ok</main>', badMarkup));
+    assert.equal(res.ok, false, `expected refusal for ${badMarkup}`);
+  }
+});
+
+test('Finding 5: props volume is cumulative across the document and depth/volume apply to props.state and props.on', () => {
+  // 1. Two components each ~180 KiB (< 262 144 alone, ~360 KiB > 262 144 cumulatively)
+  const makeRows = () => Array.from({ length: 190 }, () => ['x'.repeat(950)]);
+  const twoBig = {
+    ...demoDossier(),
+    sections: [
+      {
+        kind: 'component', id: 'dt-a', component: 'DataTable', contractDigest: D.DataTable,
+        props: { values: { columns: ['Col'], rows: makeRows() }, state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } } },
+      },
+      {
+        kind: 'component', id: 'dt-b', component: 'DataTable', contractDigest: D.DataTable,
+        props: { values: { columns: ['Col'], rows: makeRows() }, state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } } },
+      },
+    ],
+  };
+  const rCumul = validateDecisionDossierDocument(twoBig, { contractSnapshot: snapshot, assetInventory: inventory });
+  assert.equal(rCumul.ok, false);
+  assert.ok(rCumul.issues.some((i) => i.code === 'LIMIT_PROPS_VOLUME'));
+
+  // 2. Deep props.state (> maxPropsDepth 8) refused with LIMIT_DATA_DEPTH
+  const deepState = { a: { b: { c: { d: { e: { f: { g: { leaf: 'too-deep' } } } } } } } };
+  const deepStateDoc = {
+    ...demoDossier(),
+    sections: [
+      {
+        kind: 'component', id: 'dt-deep-state', component: 'DataTable', contractDigest: D.DataTable,
+        props: { values: { columns: ['Col'], rows: [['a']] }, state: { query: deepState, sortOrder: { column: 'Col', direction: 'asc' } } },
+      },
+    ],
+  };
+  const rStateDepth = validateDecisionDossierDocument(deepStateDoc, { contractSnapshot: snapshot });
+  assert.equal(rStateDepth.ok, false);
+  assert.ok(rStateDepth.issues.some((i) => i.code === 'LIMIT_DATA_DEPTH'));
+
+  // 3. Large props.state (> 262 144 bytes) refused with LIMIT_PROPS_VOLUME
+  const hugeStateDoc = {
+    ...demoDossier(),
+    sections: [
+      {
+        kind: 'component', id: 'dt-big-state', component: 'DataTable', contractDigest: D.DataTable,
+        props: { values: { columns: ['Col'], rows: [['a']] }, state: { query: 'q'.repeat(270_000), sortOrder: { column: 'Col', direction: 'asc' } } },
+      },
+    ],
+  };
+  const rStateVol = validateDecisionDossierDocument(hugeStateDoc, { contractSnapshot: snapshot });
+  assert.equal(rStateVol.ok, false);
+  assert.ok(rStateVol.issues.some((i) => i.code === 'LIMIT_PROPS_VOLUME'));
+
+  // 4. Large props.on (> 262 144 bytes) and deep props.on (> 8) refused
+  const hugeOnDoc = {
+    ...demoDossier(),
+    sections: [
+      {
+        kind: 'component', id: 'dt-big-on', component: 'DataTable', contractDigest: D.DataTable,
+        props: {
+          values: { columns: ['Col'], rows: [['a']] },
+          state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } },
+          on: { filter: { action: 'filter', state: 'query', value: { from: 'literal', value: 'z'.repeat(270_000) } } },
+        },
+      },
+    ],
+  };
+  const rOnVol = validateDecisionDossierDocument(hugeOnDoc, { contractSnapshot: snapshot });
+  assert.equal(rOnVol.ok, false);
+  assert.ok(rOnVol.issues.some((i) => i.code === 'LIMIT_PROPS_VOLUME'));
+
+  const deepOnDoc = {
+    ...demoDossier(),
+    sections: [
+      {
+        kind: 'component', id: 'dt-deep-on', component: 'DataTable', contractDigest: D.DataTable,
+        props: {
+          values: { columns: ['Col'], rows: [['a']] },
+          state: { query: '', sortOrder: { column: 'Col', direction: 'asc' } },
+          on: { filter: { action: 'filter', state: 'query', value: { from: 'literal', value: { a: { b: { c: { d: { e: { f: 'too-deep' } } } } } } } } },
+        },
+      },
+    ],
+  };
+  const rOnDepth = validateDecisionDossierDocument(deepOnDoc, { contractSnapshot: snapshot });
+  assert.equal(rOnDepth.ok, false);
+  assert.ok(rOnDepth.issues.some((i) => i.code === 'LIMIT_DATA_DEPTH'));
+});

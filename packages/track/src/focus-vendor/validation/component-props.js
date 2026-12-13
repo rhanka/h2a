@@ -57,16 +57,16 @@ export const validateComponentProps = (node, path, contract, ctx, out) => {
 };
 const enc = new TextEncoder(), shaRe = /^sha256:[0-9a-f]{64}$/;
 export const checkComponentBudgets = (node, path, contract, st, out) => {
-    contract?.checks && (st.checks += contract.checks.length) > 65_536 && out.push({ path, code: 'LIMIT_INSTANTIATED_CHECKS', message: 'instantiated checks exceed 65536' });
-    if (!isRec(node.props) || !isRec(node.props.values))
+    if (contract?.checks && (st.checks += contract.checks.length) > 65_536)
+        out.push({ path, code: 'LIMIT_INSTANTIATED_CHECKS', message: 'instantiated checks exceed 65536' });
+    if (!isRec(node.props) || st.bytes > 262_144)
         return;
-    for (let bytes = 0, stack = [{ v: node.props.values, d: 0, p: `${path}.props.values`, vol: true }, ...(isRec(node.props.state) ? [{ v: node.props.state, d: 0, p: `${path}.props.state`, vol: false }] : [])]; stack.length;) {
+    for (const stack = ownKeys(node.props).reverse().map(k => (st.bytes += enc.encode(k).byteLength + 4, { v: node.props[k], d: 0, p: propPath(`${path}.props`, k) })); stack.length;) {
         const cur = stack.pop();
-        if (++st.json > 1_000_000 || cur.d > (cur.vol ? 8 : 32) || (Array.isArray(cur.v) && cur.v.length > 1_000))
-            return void out.push(st.json > 1_000_000 ? { path: cur.p, code: 'LIMIT_NODES', message: 'JSON nodes exceed 1000000' } : cur.d > (cur.vol ? 8 : 32) ? { path: `${path}.props.values`, code: 'LIMIT_DATA_DEPTH', message: 'props nesting depth exceeded' } : { path: cur.p, code: 'LIMIT_DATA_ITEMS', message: 'array exceeds 1000 items' });
-        typeof cur.v === 'string' ? (bytes += cur.vol ? enc.encode(cur.v).byteLength + 3 : 0) : Array.isArray(cur.v) ? (bytes += cur.vol ? 2 : 0, cur.v.slice().reverse().forEach((x, i, a) => stack.push({ v: x, d: cur.d + 1, p: `${cur.p}[${a.length - 1 - i}]`, vol: cur.vol }))) : isRec(cur.v) ? (bytes += cur.vol ? 2 : 0, ownKeys(cur.v).every(k => ++st.json <= 1_000_000 ? (bytes += cur.vol ? enc.encode(k).byteLength + 4 : 0, stack.push({ v: cur.v[k], d: cur.d + 1, p: propPath(cur.p, k), vol: cur.vol }), true) : (out.push({ path: propPath(cur.p, k), code: 'LIMIT_NODES', message: 'JSON nodes exceed 1000000' }), false))) : (bytes += cur.vol ? String(cur.v).length + 1 : 0);
-        if (bytes > 262_144)
-            return void out.push({ path: `${path}.props.values`, code: 'LIMIT_PROPS_VOLUME', message: 'props volume exceeds 262144 bytes' });
+        if (++st.json > 1_000_000 || cur.d > 8 || (Array.isArray(cur.v) && cur.v.length > 1_000))
+            return void out.push(st.json > 1_000_000 ? { path: cur.p, code: 'LIMIT_NODES', message: 'JSON nodes exceed 1000000' } : cur.d > 8 ? { path: cur.p, code: 'LIMIT_DATA_DEPTH', message: 'props nesting depth exceeded' } : { path: cur.p, code: 'LIMIT_DATA_ITEMS', message: 'array exceeds 1000 items' });
+        if ((typeof cur.v === 'string' ? (st.bytes += enc.encode(cur.v).byteLength + 3) : Array.isArray(cur.v) ? (st.bytes += 2, cur.v.slice().reverse().forEach((x, i, a) => stack.push({ v: x, d: cur.d + 1, p: `${cur.p}[${a.length - 1 - i}]` }))) : isRec(cur.v) ? (st.bytes += 2, ownKeys(cur.v).every(k => ++st.json <= 1_000_000 ? ((st.bytes += enc.encode(k).byteLength + 4) <= 262_144 && (stack.push({ v: cur.v[k], d: cur.d + 1, p: propPath(cur.p, k) }), true)) : (out.push({ path: propPath(cur.p, k), code: 'LIMIT_NODES', message: 'JSON nodes exceed 1000000' }), false))) : (st.bytes += String(cur.v).length + 1), st.json > 1_000_000 || st.bytes > 262_144))
+            return void (st.bytes > 262_144 && out.push({ path: cur.p, code: 'LIMIT_PROPS_VOLUME', message: 'props volume exceeds 262144 bytes' }));
     }
 };
 export const buildValidationCtx = (inv, doc) => {
