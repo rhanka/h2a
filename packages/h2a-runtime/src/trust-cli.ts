@@ -68,6 +68,7 @@ import {
 } from "./onboarding-core.js";
 import { SESSION_CLASS_ENV } from "./session-class.js";
 import { formatTrustOwnerAlertLine } from "./trust-alerts.js";
+import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPolicyProfile, type TrustPolicySetOptions } from "./trust-policy.js";
 
 export interface TrustCliDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -1264,9 +1265,18 @@ export function conductorFolderTrustSync(cli: NativeTrustHost, targetReal: strin
   return trustDecision(readCurrentTrustContentSync(cli, env, trustUid()), cli, targetReal) === "trusted";
 }
 
+function enforceTrustPolicySync(cli: NativeTrustHost, targetReal: string, actor: { instance?: string; conductorName?: string; workspaceReal?: string }, deps: TrustCliDeps): void {
+  const env = deps.env ?? process.env;
+  const res = loadTrustPolicy({ env, ...(actor.workspaceReal ? { workspaceReal: actor.workspaceReal } : {}), targetReal });
+  if (res.alert) try { (deps.alertSink ?? defaultAlertSink)(h2aOwnerAlertsPath(env), res.alert); } catch { /* fail closed below */ }
+  const ev = evaluateTrustPolicy(res.policy, { profile: cli as TrustPolicyProfile, targetReal, ...actor });
+  if (!ev.allowed) failTrust("cli-trust-refused", `${ev.code}: ${ev.reason}`);
+}
+
 export function approveConductorFolderTrustSync(
   cli: NativeTrustHost, targetReal: string, ctx: ConductorTrustContext, reason: string, deps: TrustCliDeps = {},
 ): { before: unknown; after: "trusted" } {
+  enforceTrustPolicySync(cli, targetReal, ctx, deps);
   const env = deps.env ?? process.env;
   const uid = trustUid();
   const nowMs = (deps.now ?? Date.now)();
@@ -1418,6 +1428,7 @@ async function runTrustConductorCliFlow(
         "refusing: conductors cannot record refusals; ask the owner to run `h2a trust --refuse`",
       );
     }
+    try { enforceTrustPolicySync(cli, safeRealpath(targetDir) ?? resolve(targetDir), { instance }, deps); } catch (e) { if (e instanceof OnboardingLaunchError) deny(e.code as OnboardingFailureCode, e.message, e.hint); throw e; }
     let ctx: ConductorTrustContext;
     try {
       ctx = resolveConductorTrustContextSync(env, instance, nowMs, options.rootFlag, deps.machineId);
@@ -1444,6 +1455,7 @@ async function runTrustConductorCliFlow(
     }
     try {
       assertTrustNotRefusedSync(cli, scope.targetReal, env, uid);
+      enforceTrustPolicySync(cli, scope.targetReal, ctx, deps);
     } catch (error) {
       if (error instanceof OnboardingLaunchError) deny(error.code as OnboardingFailureCode, error.message, error.hint, scope.targetReal, ctx.workspaceId);
       throw error;
@@ -1946,6 +1958,15 @@ export async function runTrustAuditCommand(
   return 0;
 }
 
+export async function runTrustPolicyCommand(action: "show" | "disable" | "enable" | "set", opts: TrustPolicySetOptions & { readonly json?: boolean } = {}, deps: TrustCliDeps = {}): Promise<number> {
+  const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); });
+  emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
+  if (action === "show") { const r = loadTrustPolicy({ env }); stdout(opts.json ? `${JSON.stringify(r, null, 2)}\n` : `enabled=${r.policy.enabled} source=${r.source} path=${r.path} profiles=${r.policy.allowedProfiles.join(",")}\n`); return 0; }
+  withTrustMutationLocksSync(deps, () => { try { mutateTrustPolicy(action, opts, { env }); } catch (e) { failTrust("cli-trust-config-unreadable", e instanceof Error ? e.message : String(e)); } });
+  stdout(`[h2a trust] policy ${action} applied\n`);
+  return 0;
+}
+
 export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}): void {
   const trust = program
     .command("trust")
@@ -2041,4 +2062,14 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
         process.exitCode = 1;
       }
     });
+
+  const pol = trust.command("policy").description("Inspect or update owner-level trust policy and kill switch");
+  const runPol = (a: "show" | "disable" | "enable" | "set", o: Record<string, unknown> = {}) =>
+    runTrustPolicyCommand(a, o, deps).then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`[h2a trust] ${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = 1; });
+  pol.command("show").option("--json", "output JSON").action((o) => runPol("show", o));
+  pol.command("disable").action(() => runPol("disable"));
+  pol.command("enable").action(() => runPol("enable"));
+  pol.command("set").option("--profiles <list>").option("--deny-profile <p...>").option("--deny-conductor <id...>")
+    .option("--allow-conductor <id...>").option("--deny-path <p...>").option("--default-ttl <sec>").option("--max-ttl <sec>").option("--reset")
+    .action((o) => runPol("set", o));
 }
