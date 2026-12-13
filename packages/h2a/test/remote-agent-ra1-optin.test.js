@@ -30,6 +30,8 @@ import {
   checkClaudeRcOptInEligibility,
   runClaudeRcTerminalAction
 } from "../../h2a-runtime/dist/native-terminal/claude-account-rc-observe.js";
+import { appendClaudeRcPreActionAudit } from "../../h2a-runtime/dist/native-terminal/claude-account-rc-audit.js";
+import { observeLocks } from "../dist/runtime/local-files/locks.js";
 
 // RA-1 (BRIEF §5, r3b deltas): default-deny opt-in bound to the exact
 // (sid, hostGeneration, incarnation) triple, exclusions still deny, catalogue
@@ -269,16 +271,38 @@ test("R5 eligibility bridges H2A-RA opt-in store with live session and enforces 
     );
 
     // Operation 1 runs; after revocation on disk, Operation 2 is stopped.
+    const auditPath = join(fx.base, "audit", "claude-rc-pre-action.jsonl");
     const op1 = runClaudeRcTerminalAction({
       readOptIn: () => readShareOptInTuple({ ...fx.options, sessionId }),
       readLiveSession: () => liveSession,
       terminalAction: () => {
         spyCalls += 1;
         return "op1-ok";
+      },
+      audit: {
+        actor: "owner@example.invalid",
+        action: "rc-reconnect",
+        now: () => Date.parse("2026-12-13T09:00:00.000Z"),
+        write: (record) => appendClaudeRcPreActionAudit(auditPath, record)
       }
     });
     assert.equal(op1.ok, true);
     assert.equal(spyCalls, 1);
+    assert.deepEqual(
+      JSON.parse(readFileSync(auditPath, "utf8").trimEnd()),
+      {
+        schema: "h2a.claude-rc-pre-action-audit.v1",
+        actor: "owner@example.invalid",
+        action: "rc-reconnect",
+        decision: "allowed",
+        decidedAt: "2026-12-13T09:00:00.000Z",
+        optIn: {
+          sessionId,
+          hostGeneration: liveSession.hostGeneration,
+          incarnation: liveSession.incarnation
+        }
+      }
+    );
 
     assert.equal(clearShareOptIn(sid, fx.options).ok, true);
     const op2 = runClaudeRcTerminalAction({
@@ -291,6 +315,47 @@ test("R5 eligibility bridges H2A-RA opt-in store with live session and enforces 
     });
     assert.deepEqual(op2, { ok: false, reason: "not_opted_in" });
     assert.equal(spyCalls, 1);
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test("R5 opt-in tuple read takes the shared .exclusions.lock", () => {
+  const fx = makeFixture();
+  try {
+    const sessionId = "h2a-ra-step5-fixture";
+    const sid = nativeCatalogueSid(sessionId);
+    const opted = setShareOptIn({
+      sid,
+      hostGeneration: "gen-fixture-5",
+      incarnation: "inc-fixture-5",
+      ...fx.options
+    });
+    assert.equal(opted.ok, true);
+
+    // The (exclusions, allowlist) pair must be read as one critical section:
+    // a concurrent clearShareOptIn / setSessionExcluded commits only under the
+    // same lock, never between the two reads.
+    const events = [];
+    const tuple = observeLocks(
+      (event) => events.push(`${event.lock}:${event.event}`),
+      () => readShareOptInTuple({ ...fx.options, sessionId })
+    );
+    assert.deepEqual(tuple, {
+      sessionId,
+      hostGeneration: "gen-fixture-5",
+      incarnation: "inc-fixture-5"
+    });
+    assert.deepEqual(events, ["remote-control:acquired", "remote-control:released"]);
+
+    // An absent opt-in is read under the same lock and still answers null.
+    const absentEvents = [];
+    const absent = observeLocks(
+      (event) => absentEvents.push(`${event.lock}:${event.event}`),
+      () => readShareOptInTuple({ ...fx.options, sessionId: "h2a-ra-step5-absent" })
+    );
+    assert.equal(absent, null);
+    assert.deepEqual(absentEvents, ["remote-control:acquired", "remote-control:released"]);
   } finally {
     cleanup(fx);
   }
