@@ -28,25 +28,35 @@ const buildGeneratedSnapshot = () => {
   const defs = [
     {
       id: 'Card', adapterDigest: opaqueDigest('adapter:Card'), status: 'admissible', reason: 'Declarative content',
-      propsSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', minLength: 1, maxLength: 160 } }, required: ['title'] },
+      propsSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', minLength: 1, maxLength: 160 }, subtitle: { type: 'string', maxLength: 240 }, id: { type: 'string', maxLength: 128 } }, required: ['title'] },
       slots: [{ name: 'body', min: 0, max: 16, children: ['Card', 'DataTable', 'Tabs', 'Tag', 'Tile'], text: true }],
     },
     {
       id: 'DataTable', adapterDigest: opaqueDigest('adapter:DataTable'), status: 'admissible-with-actions', reason: 'Local sort and filter',
       propsSchema: { type: 'object', additionalProperties: false, properties: { columns: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string', maxLength: 64 } }, rows: { type: 'array', maxItems: 1000, items: { type: 'array', maxItems: 32, items: { type: 'string', maxLength: 1024 } } } }, required: ['columns', 'rows'] },
+      signals: [
+        { name: 'query', bind: 'filter', schema: { type: 'string', maxLength: 256 } },
+        { name: 'sortOrder', bind: 'sort', schema: { type: 'object', additionalProperties: false, properties: { column: { type: 'string', maxLength: 64 }, direction: { enum: ['asc', 'desc'] } }, required: ['column', 'direction'] } },
+      ],
+      events: [
+        { name: 'filter', payloadSchema: { type: 'string', maxLength: 256 }, actions: [{ action: 'filter', state: 'query' }] },
+        { name: 'sort', payloadSchema: { type: 'object', additionalProperties: false, properties: { column: { type: 'string', maxLength: 64 }, direction: { enum: ['asc', 'desc'] } }, required: ['column', 'direction'] }, actions: [{ action: 'sort', state: 'sortOrder' }] },
+      ],
     },
     {
       id: 'Tabs', adapterDigest: opaqueDigest('adapter:Tabs'), status: 'admissible-with-actions', reason: 'Local active-tab Signal',
       propsSchema: { type: 'object', additionalProperties: false, properties: { labels: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', maxLength: 80 } } }, required: ['labels'] },
       slots: [{ name: 'panels', min: 1, max: 8, children: ['Card', 'DataTable', 'Tag', 'Tile'], text: false }],
+      signals: [{ name: 'active', bind: 'activeTab', schema: { type: 'integer', minimum: 0, maximum: 7 } }],
+      events: [{ name: 'tab-change', payloadSchema: { type: 'integer', minimum: 0, maximum: 7 }, actions: [{ action: 'set', state: 'active' }] }],
     },
     {
       id: 'Tag', adapterDigest: opaqueDigest('adapter:Tag'), status: 'admissible', reason: 'Declarative label',
-      propsSchema: { type: 'object', additionalProperties: false, properties: { label: { type: 'string', maxLength: 80 } }, required: ['label'] },
+      propsSchema: { type: 'object', additionalProperties: false, properties: { label: { type: 'string', maxLength: 80 }, tone: { enum: ['error', 'info', 'neutral', 'success', 'warning'] }, size: { enum: ['md', 'sm'] } }, required: ['label'] },
     },
     {
       id: 'Tile', adapterDigest: opaqueDigest('adapter:Tile'), status: 'admissible', reason: 'Declarative content',
-      propsSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', maxLength: 160 } }, required: ['title'] },
+      propsSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', maxLength: 160 }, variant: { enum: ['selectable', 'static'] } }, required: ['title'] },
     },
   ] as const;
   const contracts = defs.map(def => ({ ...def, contractDigest: jcsDigest(def) }));
@@ -338,7 +348,7 @@ describe('F1-H2: closed recursive component section and SlotChild', () => {
     }
 
     // Cardinality: Tabs with 8 panels accepted, 9 panels refused (max: 8).
-    const tabs8 = { kind: 'component', id: 'tabs-8', component: 'Tabs', contractDigest: DIGESTS.Tabs, props: { values: { labels: ['A'] } }, slots: { panels: Array.from({ length: 8 }, (_, i) => cardNode(`p-${i}`)) } };
+    const tabs8 = { kind: 'component', id: 'tabs-8', component: 'Tabs', contractDigest: DIGESTS.Tabs, props: { values: { labels: ['A'] }, state: { active: 0 } }, slots: { panels: Array.from({ length: 8 }, (_, i) => cardNode(`p-${i}`)) } };
     expect(validateDecisionDossierDocument(dossierV21([tabs8]), { contractSnapshot: dsSnapshot }).ok).toBe(true);
     const tabs9 = { ...tabs8, id: 'tabs-9', slots: { panels: Array.from({ length: 9 }, (_, i) => cardNode(`p-${i}`)) } };
     const tabs9Res = validateDecisionDossierDocument(dossierV21([tabs9]), { contractSnapshot: dsSnapshot });
