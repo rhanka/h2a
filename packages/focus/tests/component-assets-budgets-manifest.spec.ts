@@ -504,8 +504,8 @@ describe('F1-H7: exact versioned manifest projection, 1 MiB UTF-8 cap, and stand
     const standalone = [
       '<!doctype html><html lang="fr"><head><meta charset="utf-8">',
       '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">',
-      '<title>Large standalone</title><style>.box{color:#111}</style></head>',
-      `<body><main>${hugeBody}</main><script>const x = 1;</script></body></html>`,
+      '<title>Large standalone</title><style>.box{color:#111;background-image:url("data:image/svg+xml,%3Csvg/%3E")}</style></head>',
+      `<body><main><img src="data:image/png;base64,AA">${hugeBody}</main><script>const x = 1;</script></body></html>`,
     ].join('');
 
     const okRes = checkStandaloneArtifact(standalone);
