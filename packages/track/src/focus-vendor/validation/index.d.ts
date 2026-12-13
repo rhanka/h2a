@@ -61,16 +61,37 @@ export declare class DecisionDossierValidationError extends Error {
     constructor(issues: readonly ValidationIssue[]);
 }
 export declare const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512;
+export type AssetInventory = Readonly<Record<string, string | {
+    readonly mediaType: string;
+}>> | ReadonlyMap<string, string | {
+    readonly mediaType: string;
+}>;
 export interface ApprovedContract {
     readonly id: string;
     readonly contractDigest: string;
     readonly status?: string;
+    readonly propsSchema?: unknown;
     readonly slots?: readonly {
         readonly name: string;
         readonly min?: number;
         readonly max?: number;
         readonly children?: readonly string[];
         readonly text?: boolean;
+    }[];
+    readonly signals?: readonly {
+        readonly name: string;
+        readonly bind: string;
+        readonly schema: unknown;
+    }[];
+    readonly events?: readonly {
+        readonly name: string;
+        readonly payloadSchema: unknown;
+        readonly actions: readonly Record<string, unknown>[];
+    }[];
+    readonly checks?: readonly Record<string, unknown>[];
+    readonly assetProps?: readonly {
+        readonly path: string;
+        readonly mediaTypes: readonly string[];
     }[];
 }
 export interface ApprovedContractSnapshot {
@@ -99,6 +120,7 @@ export type ValidationMode = "authoring" | "history";
 export interface ValidationModeOptions {
     readonly mode?: ValidationMode;
     readonly contractSnapshot?: ApprovedContractSnapshot;
+    readonly assetInventory?: AssetInventory;
 }
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, _options?: ValidationModeOptions) => ValidationIssue[];
