@@ -4,6 +4,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { isPathUnderPrefix, OnboardingLaunchError, readAgyTrustPolicySync, resolveFlockTool, writeFileAtomicPrivate, type OnboardingFailureCode, type StartQueueFailureCode } from "./onboarding-core.js";
 import { inspectAgyWorktree, prepareAgyRunTrustSync, type AgyWorktreeCreation } from "./agy-run-trust.js";
 const SCHEMA = "h2a.agy-grant-journal.v1" as const, SLOT_STATES = new Set<AgySlotState>(["reserved", "go-intent", "go-accepted", "stopping", "quarantined"]);
+const ALLOWED_NEXT: Record<AgySlotState, ReadonlySet<AgySlotState>> = { reserved: new Set(["go-intent", "stopping", "quarantined"]), "go-intent": new Set(["go-accepted", "stopping", "quarantined"]), "go-accepted": new Set(["stopping", "quarantined"]), stopping: new Set(["quarantined"]), quarantined: new Set() };
 export type AgySlotState = "reserved" | "go-intent" | "go-accepted" | "stopping" | "quarantined";
 export type StoredGrant = Omit<AgyWorktreeCreation, "dev" | "ino"> & { readonly dev: string; readonly ino: string; readonly boundAtMs: number; readonly consumedAtMs?: number; readonly revokedAtMs?: number };
 export type AgyGrantTombstone = { readonly runId: string; readonly state: "consumed" | "revoked"; readonly atMs: number; readonly expiresAtMs: number; readonly incarnation?: string; readonly requestFingerprint?: string; readonly settledAtMs?: number };
@@ -81,11 +82,11 @@ export const advanceAgySlotSync = (input: { readonly runId: string; readonly inc
     data.slot = null; const stone = data.tombstones[slot.runId]; if (stone) data.tombstones[slot.runId] = { ...stone, settledAtMs: now }; return null;
   }
   if (input.target === "go-intent" || input.target === "go-accepted") verifyGoFence(data, input, input.target === "go-intent" ? "reserved" : "go-intent", deps, now);
-  else if (input.target === "reserved") fail("agy-grant-journal-error", `Invalid slot transition ${slot.state} -> ${input.target}`);
+  else if (!SLOT_STATES.has(input.target) || !ALLOWED_NEXT[slot.state].has(input.target)) fail("agy-grant-journal-error", `Invalid slot transition ${slot.state} -> ${String(input.target)}`);
   return (data.slot = { ...slot, state: input.target, updatedAtMs: now });
 });
 export const revokeAgyGrantSync = (runId: string, deps: AgyGrantJournalDeps): void => withJournal(deps, true, (data, now) => {
   const g = data.grants[runId]; if (!g) fail("cli-workspace-not-trusted", "Unknown AGY grant");
   if (g.state === "available") { data.grants[runId] = { ...g, state: "revoked", revokedAtMs: now }; data.tombstones[runId] = { runId, state: "revoked", atMs: now, expiresAtMs: g.expiresAtMs }; }
-  if (data.slot?.runId === runId) data.slot = { ...data.slot, state: "stopping", updatedAtMs: now }; });
+  if (data.slot?.runId === runId && data.slot.state !== "quarantined") data.slot = { ...data.slot, state: "stopping", updatedAtMs: now }; });
 export const readAgyGrantJournalSync = (deps: AgyGrantJournalDeps): AgyGrantJournalData => withJournal(deps, false, (data) => data);
