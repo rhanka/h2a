@@ -2059,10 +2059,7 @@ async function cmdFocus(args: string[], ctx: Ctx, _noStore: boolean): Promise<nu
       { workspace, baselineCommit, decisionId },
       new Date().toISOString(),
     )
-    // A recorded decision is presented as it was written: `.track` is append-only, so a sealed
-    // dossier that carries no figure can never acquire one. `mode: 'history'` exempts exactly that
-    // absence (architect ruling diagram-optional-history, option 1) while every other gate — and any
-    // invalid diagram actually present — still refuses.
+    // Present the recorded decision as written in the append-only Track journal.
     const presentation = { mode: 'history' } as const
     // U-19: the JSON surface has no renderer, so it validates the doc through the SAME presentation
     // gate (readability included) via the vendored union validator (`v1 | v2` — Track's dossier

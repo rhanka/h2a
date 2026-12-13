@@ -76,7 +76,7 @@
           "role": "skill-instructions",
           "path": "skills/focus/SKILL.md",
           "mediaType": "text/markdown",
-          "sha256": "337d1207c5aa03189b257d638114a625e762fbcc57e85b6c39e0b4aeb32b1c0a"
+          "sha256": "1f9896ad1cb7eec47aa04568b428438d9b8d9f461d9a9a4fb8e745c5cbff34e8"
         },
         {
           "role": "document-schema",

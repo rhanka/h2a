@@ -23,7 +23,7 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
 - **R2 — The owner must be able to answer.** The delivered version offers selectable option cards and a copyable answer line (`Réponse : D1 A · D2 B`). A script-free static export is for reading only and never replaces the interactive Focus version: deliver both, and say which one records nothing.
 - **R3 — Ask natively too.** Every question is also asked through the host's native question tool (for example `AskUserQuestion` in Claude Code), recommended option first and labelled as recommended, so the owner answers in one gesture; the answer is recorded in track.
 - **R4 — Zoom check before delivery.** Inspect every diagram zoomed at 412 px width as well as in the overview: zones contain their cards and no text is clipped. A narrow-view overflow or geometry diagnostic blocks delivery.
-- **R5 — Focus publication with DS diagrams, selectable options and commentable anchored blocks.** A dossier published as an artifact must be a Focus publication (`h2a_focus_publish` / `h2a_focus_submit_build` with `publish`) with DS diagrams, selectable options and COMMENTABLE anchored blocks — never a hand-made artifact page.
+- **R5 — Focus publication with selectable options and commentable anchored blocks.** A dossier published as an artifact must be a Focus publication (`h2a_focus_publish` / `h2a_focus_submit_build` with `publish`) with selectable options and COMMENTABLE anchored blocks. Use the design system for any diagram included.
 - **R6 — Card origin on every architecture card.** Every architecture card names its repository and package (`origin {repo, path}`, reflected in the card origin / footer).
 - **R7 — Non-empty kicker and subtitle/body on every R7 zone and card.** Every R7 card and zone requires non-empty `kicker` AND `subtitle`/`body` — for every zone container, `presentation.entities["entity:<zone>"].text = { kicker, title, subtitle }` (and `kicker`, `title`, `body` on every card) — else the build refuses with « R7 container occurrence:e.<zone> requires non-empty kicker and subtitle text ».
 
@@ -98,8 +98,8 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   artefacts with unique `ref` values (including across a linked `prose` and
   `question` sharing `prose.questionId === question.id`), and optional
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
-- Put the first diagram before the first question. Place it first in `sections`
-  or immediately after a single opening prose section.
+- A diagram is optional. Add one only when it genuinely helps explain a
+  workflow, a sequence, or a data model. Never add an architecture diagram by default.
 - Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
   `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
   validated whenever declared, required immediately on `archi@2`, and mandatory
@@ -209,7 +209,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 | --- | --- | --- | --- | --- |
 | `generic@2` / `archimate@2` | *(0.21.0 active)* | **AVAILABLE** | Architecture, components, zones, deployment (`0.21.0`) | R6 card `origin {repo, path}` (repo & package on every card); R7 non-empty `kicker` + `subtitle` on every zone and `kicker` + `body` on every card. |
 | `archi@2` (+ `generic@2` legend) | `architecture-components`, `architecture-mixed-erd`, `architecture-deployment` | **PENDING L3 (`engram:archi@2` + `ds >= 0.22.x`)** | Target architecture, components, zones, deployment | Refused by `0.21.0`; activates at L3. R1–R5: boxes = repo-managed components only (`0` steps/actions/docs); reuse = `>= 2` data-flow arrows on `1` entity; `ownershipScope` + `managingRepo`/`vendorRef` + `lifecycle` + legend; `qualifiedPath` below `repo` rank; `dataPayload` on arrows (R8 default); 2 equal-width cards/row in 9:16. |
-| `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required for every actor-to-actor exchange; standalone without architecture; `0` `archi@2` boxes. |
+| `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required profile when diagramming actor-to-actor exchanges; standalone without architecture; `0` `archi@2` boxes. |
 | `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
 | `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
 | `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. **Background rule (owner decision 10/12): B** — step backgrounds are tinted when the view declares a palette; **suggest C** — always tinted like Archify. Both apply only once the design system supports the palette on process views (DS 0.22.0 refuses it for `process@1`: do not declare one today). |

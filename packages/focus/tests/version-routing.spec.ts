@@ -48,9 +48,9 @@ describe('v2.1 decision dossier routing', () => {
       ok: false, issues: [{ path: '$.sections[0].kind', code: 'component_not_supported' }],
     });
     expect(validateDecisionDossierDocument({ ...minimal(2), sections: [component] }).ok).toBe(false);
-    expect(validateDecisionDossierDocument(minimal(2))).toMatchObject({
-      ok: false, issues: [{ path: '$.sections', code: 'missing_figure_section' }],
-    });
+    // #878 makes figures optional in every dossier version.
+    const input = minimal(2);
+    expect(validateDecisionDossierDocument(input)).toEqual({ ok: true, value: input });
   });
 
   it('compiles against the frozen v2.0 schema and closes the new route', () => {

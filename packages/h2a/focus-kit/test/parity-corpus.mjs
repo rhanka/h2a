@@ -56,10 +56,12 @@ export const parityArchitectureScene = () => {
   };
 };
 
-/** Replace the document's architecture reference with the corpus scene. */
 const withParityArchitecture = (document) => {
-  const diagram = document.sections.find(section => section.kind === 'diagram');
-  Object.assign(diagram, {
+  document.sections.splice(1, 0, {
+    kind: 'diagram',
+    id: 'ecosystem',
+    targetRef: 'ecosystem',
+    syntax: 'mermaid',
     scene: parityArchitectureScene(),
     source: 'The embedded scene is authoritative.',
     alt: 'Les quatre zones du jardin se répondent en colonnes.',
