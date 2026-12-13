@@ -522,4 +522,94 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     const admitted = consumeAndReserveAgyGrantSync(fx.reserveInput("run-lock", fx.lane, "inc-lock"), fx.deps());
     expect(admitted.slot).toMatchObject({ runId: "run-lock", state: "reserved" });
   });
+
+  it("caps slot deadline by grant expiry and revalidates worktree identity and grant expiry before GO", () => {
+    const fx = makeFixture("lane-f1-a");
+    const lane2 = fx.addLane("lane-f1-b");
+    const lane3 = fx.addLane("lane-f1-c");
+    const lane4 = fx.addLane("lane-f1-d");
+    const lane5 = fx.addLane("lane-f1-e");
+
+    // 1. Long caller deadline is capped by shorter grant.expiresAtMs; expiry blocks go-intent.
+    const exp1 = fx.now() + 5_000;
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f1-exp", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: exp1 },
+      fx.deps(),
+    );
+    const res1 = consumeAndReserveAgyGrantSync(fx.reserveInput("run-f1-exp", fx.lane, "inc-1"), fx.deps());
+    expect(res1.slot.deadlineMs).toBe(exp1);
+    fx.advanceNow(5_000);
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f1-exp", incarnation: "inc-1", target: "go-intent" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-slot-unavailable" }));
+    expect(
+      advanceAgySlotSync({ runId: "run-f1-exp", incarnation: "inc-1", target: "settled", noStartProven: true, endpointsClosed: true }, fx.deps()),
+    ).toBeNull();
+
+    // 2. Grant expiry after go-intent blocks go-accepted (even if slot.deadlineMs were inflated on disk).
+    const exp2 = fx.now() + 5_000;
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f1-exp2", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane2, expiresAtMs: exp2 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f1-exp2", lane2, "inc-2"), fx.deps());
+    advanceAgySlotSync({ runId: "run-f1-exp2", incarnation: "inc-2", target: "go-intent" }, fx.deps());
+    const inflated = JSON.parse(readFileSync(fx.journalPath, "utf8")) as { slot: { deadlineMs: number } };
+    inflated.slot.deadlineMs = exp2 + 600_000;
+    writeFileSync(fx.journalPath, `${JSON.stringify(inflated)}\n`, { mode: 0o600 });
+    fx.advanceNow(5_000);
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f1-exp2", incarnation: "inc-2", target: "go-accepted" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-slot-unavailable" }));
+    expect(
+      advanceAgySlotSync({ runId: "run-f1-exp2", incarnation: "inc-2", target: "settled", emptyProven: true, endpointsClosed: true }, fx.deps()),
+    ).toBeNull();
+
+    // 3. Explicit slot.deadlineMs shorter than grant.expiresAtMs blocks go-intent at slot deadline.
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f1-short", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane3, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    const shortDeadline = fx.now() + 3_000;
+    const res3 = consumeAndReserveAgyGrantSync(
+      { ...fx.reserveInput("run-f1-short", lane3, "inc-3"), deadlineMs: shortDeadline },
+      fx.deps(),
+    );
+    expect(res3.slot.deadlineMs).toBe(shortDeadline);
+    fx.advanceNow(3_000);
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f1-short", incarnation: "inc-3", target: "go-intent" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-slot-unavailable" }));
+    expect(
+      advanceAgySlotSync({ runId: "run-f1-short", incarnation: "inc-3", target: "settled", noStartProven: true, endpointsClosed: true }, fx.deps()),
+    ).toBeNull();
+
+    // 4. Replaced worktree directory (new inode) after reservation blocks go-intent.
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f1-swap", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane4, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f1-swap", lane4, "inc-4"), fx.deps());
+    renameSync(lane4, `${lane4}-old`);
+    mkdirSync(lane4);
+    writeFileSync(join(lane4, ".git"), readFileSync(join(`${lane4}-old`, ".git")));
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f1-swap", incarnation: "inc-4", target: "go-intent" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+    expect(
+      advanceAgySlotSync({ runId: "run-f1-swap", incarnation: "inc-4", target: "settled", noStartProven: true, endpointsClosed: true }, fx.deps()),
+    ).toBeNull();
+
+    // 5. Broken .git backlink after go-intent blocks go-accepted.
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f1-git", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane5, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f1-git", lane5, "inc-5"), fx.deps());
+    advanceAgySlotSync({ runId: "run-f1-git", incarnation: "inc-5", target: "go-intent" }, fx.deps());
+    writeFileSync(join(lane5, ".git"), "gitdir: /nonexistent/broken-worktree\n");
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-f1-git", incarnation: "inc-5", target: "go-accepted" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+  });
 });

@@ -55,21 +55,33 @@ export function bindAgyProvisionerGrantSync(input: Pick<AgyWorktreeCreation, "ru
     readAgyTrustPolicySync(input.path, deps.env ?? process.env, true); wt = found;
   });
 }
+function verifyGoFence(data: AgyGrantJournalData, input: { readonly runId: string; readonly incarnation: string }, expected: "reserved" | "go-intent", deps: AgyGrantJournalDeps, now: number): AgySlotRecord {
+  const slot = data.slot;
+  if (!slot || slot.runId !== input.runId || slot.incarnation !== input.incarnation) fail("agy-grant-journal-error", "Slot does not match runId/incarnation");
+  if (slot.state !== expected) fail("agy-grant-journal-error", `Invalid slot transition ${slot.state} -> ${expected === "reserved" ? "go-intent" : "go-accepted"}`);
+  const g = data.grants[slot.runId];
+  if (!g || g.state !== "consumed") fail("agy-grant-journal-error", "Missing consumed grant for slot");
+  if (now >= slot.deadlineMs || now >= g.expiresAtMs) fail("agy-slot-unavailable", "Slot or grant expired before GO");
+  const wt = inspectAgyWorktree(slot.path, slot.scopeRoot);
+  if (!wt || wt.repo !== g.repo || wt.gitCommonDir !== g.gitCommonDir || wt.dev.toString() !== slot.dev || wt.ino.toString() !== slot.ino) fail("cli-workspace-not-trusted", "Worktree topology or identity changed before GO");
+  readAgyTrustPolicySync(slot.path, deps.env ?? process.env, true);
+  return slot;
+}
 export const consumeAndReserveAgyGrantSync = (input: Pick<AgySlotRecord, "runId" | "actor" | "scopeRoot" | "path" | "requestFingerprint" | "policyBinding" | "bootId" | "unitName" | "incarnation" | "deadlineMs">, deps: AgyGrantJournalDeps) => withJournal(deps, true, (data, now) => {
   if (!input.requestFingerprint || !input.policyBinding || !input.bootId || !input.unitName || !input.incarnation || !Number.isSafeInteger(input.deadlineMs) || input.deadlineMs <= now) fail("cli-workspace-not-trusted", "Missing reservation binding or deadline", true);
   if (data.slot !== null) fail("agy-slot-unavailable", `AGY slot occupied (${data.slot.state})`);
   if (data.tombstones[input.runId]) fail("cli-workspace-not-trusted", "AGY grant already consumed or revoked");
   const trust = prepareAgyRunTrustSync({ runId: input.runId, actor: input.actor, scopeRoot: input.scopeRoot, path: input.path }, { enabled: true, now: () => now, ...(deps.env ? { env: deps.env } : {}), readCreation: (id) => toCreation(data.grants[id]) }), g = data.grants[input.runId]!;
   data.grants[input.runId] = { ...g, state: "consumed", consumedAtMs: now }; data.tombstones[input.runId] = { runId: input.runId, state: "consumed", atMs: now, expiresAtMs: g.expiresAtMs, incarnation: input.incarnation, requestFingerprint: input.requestFingerprint };
-  return { trust, slot: (data.slot = { ...input, dev: g.dev, ino: g.ino, settingsHash: trust.audit.settingsHash, state: "reserved", reservedAtMs: now, updatedAtMs: now }) } as const; });
+  return { trust, slot: (data.slot = { ...input, deadlineMs: Math.min(input.deadlineMs, g.expiresAtMs), dev: g.dev, ino: g.ino, settingsHash: trust.audit.settingsHash, state: "reserved", reservedAtMs: now, updatedAtMs: now }) } as const; });
 export const advanceAgySlotSync = (input: { readonly runId: string; readonly incarnation: string; readonly target: AgySlotState | "settled"; readonly emptyProven?: boolean; readonly noStartProven?: boolean; readonly endpointsClosed?: boolean }, deps: AgyGrantJournalDeps): AgySlotRecord | null => withJournal(deps, true, (data, now) => {
   const slot = data.slot; if (!slot || slot.runId !== input.runId || slot.incarnation !== input.incarnation) fail("agy-grant-journal-error", "Slot does not match runId/incarnation");
   if (input.target === "settled") {
     if (input.endpointsClosed !== true || (input.emptyProven !== true && !(slot.state === "reserved" && input.noStartProven === true))) { data.slot = { ...slot, state: "quarantined", updatedAtMs: now }; save(deps, data); fail("agy-slot-unavailable", "Unproven settlement; slot quarantined"); }
     data.slot = null; const stone = data.tombstones[slot.runId]; if (stone) data.tombstones[slot.runId] = { ...stone, settledAtMs: now }; return null;
   }
-  if ((input.target === "go-intent" && slot.state !== "reserved") || (input.target === "go-accepted" && slot.state !== "go-intent") || input.target === "reserved") fail("agy-grant-journal-error", `Invalid slot transition ${slot.state} -> ${input.target}`);
-  if (input.target === "go-intent" || input.target === "go-accepted") { if (now >= slot.deadlineMs) fail("agy-slot-unavailable", "Slot deadline expired before GO"); readAgyTrustPolicySync(slot.path, deps.env ?? process.env, true); }
+  if (input.target === "go-intent" || input.target === "go-accepted") verifyGoFence(data, input, input.target === "go-intent" ? "reserved" : "go-intent", deps, now);
+  else if (input.target === "reserved") fail("agy-grant-journal-error", `Invalid slot transition ${slot.state} -> ${input.target}`);
   return (data.slot = { ...slot, state: input.target, updatedAtMs: now });
 });
 export const revokeAgyGrantSync = (runId: string, deps: AgyGrantJournalDeps): void => withJournal(deps, true, (data, now) => {
