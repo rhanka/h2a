@@ -55,6 +55,7 @@
       "types": "./dist/subcontractors/webjobs-proc.d.ts",
       "import": "./dist/subcontractors/webjobs-proc.js"
     },
+    "./stp": { "types": "./dist/stp.d.mts", "import": "./dist/stp.mjs" },
     "./package.json": "./package.json"
   },
   "dependencies": {
