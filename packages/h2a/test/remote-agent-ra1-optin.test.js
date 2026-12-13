@@ -20,10 +20,16 @@ import {
   setShareOptIn,
   clearShareOptIn,
   isShareOptedIn,
+  readShareOptInTuple,
   revokeAllShareOptIns,
+  runRemoteControlVerbAsync,
   validateAgainstAllowlist,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
+import {
+  checkClaudeRcOptInEligibility,
+  runClaudeRcTerminalAction
+} from "../../h2a-runtime/dist/native-terminal/claude-account-rc-observe.js";
 
 // RA-1 (BRIEF §5, r3b deltas): default-deny opt-in bound to the exact
 // (sid, hostGeneration, incarnation) triple, exclusions still deny, catalogue
@@ -179,4 +185,113 @@ test("RA-1 wire: catalogue rows carry generation and incarnation", () => {
   );
   assert.equal("generation" in bare, false);
   assert.equal("incarnation" in bare, false);
+});
+
+test("R5 eligibility bridges H2A-RA opt-in store with live session and enforces CONTROL anti-grant", async () => {
+  const fx = makeFixture();
+  try {
+    const sessionId = "h2a-ra-step4-fixture";
+    const sid = nativeCatalogueSid(sessionId);
+    const liveSession = {
+      sessionId,
+      hostGeneration: "gen-fixture-1",
+      incarnation: "inc-fixture-1",
+      host: "fixture-host-1",
+      workspace: "/fixture/workspace"
+    };
+
+    // Missing opt-in refuses with zero terminal actions.
+    assert.equal(readShareOptInTuple({ ...fx.options, sessionId }), null);
+    let spyCalls = 0;
+    assert.deepEqual(
+      runClaudeRcTerminalAction({
+        readOptIn: () => readShareOptInTuple({ ...fx.options, sessionId }),
+        readLiveSession: () => liveSession,
+        terminalAction: () => {
+          spyCalls += 1;
+          return "should-not-run";
+        }
+      }),
+      { ok: false, reason: "not_opted_in" }
+    );
+    assert.equal(spyCalls, 0);
+
+    // Non-interactive CONTROL path cannot grant or restore an opt-in.
+    const controlOn = await runRemoteControlVerbAsync("on", {
+      ...fx.options,
+      session: sid,
+      isInteractive: false,
+      confirm: "on",
+      readNativeInventory: async () => ({
+        complete: true,
+        sessions: [
+          {
+            id: sessionId,
+            generation: liveSession.hostGeneration,
+            incarnation: liveSession.incarnation,
+            pid: 4242,
+            status: "running",
+            latestSeq: 1,
+            exit: null,
+            stopSignal: null,
+            controlled: false,
+            socketPath: join(fx.base, "native.sock")
+          }
+        ]
+      })
+    });
+    assert.equal(controlOn.ok, false);
+    assert.equal(controlOn.reason, "terminal-gate");
+    assert.equal(readShareOptInTuple({ ...fx.options, sessionId }), null);
+
+    // Owner-authorized opt-in produces an eligible match on exact tuple.
+    const opted = setShareOptIn({
+      sid,
+      hostGeneration: liveSession.hostGeneration,
+      incarnation: liveSession.incarnation,
+      ...fx.options
+    });
+    assert.equal(opted.ok, true);
+    assert.deepEqual(
+      checkClaudeRcOptInEligibility({
+        optIn: readShareOptInTuple({ ...fx.options, sessionId }),
+        liveSession
+      }),
+      {
+        eligible: true,
+        optIn: {
+          sessionId,
+          hostGeneration: liveSession.hostGeneration,
+          incarnation: liveSession.incarnation
+        },
+        session: liveSession
+      }
+    );
+
+    // Operation 1 runs; after revocation on disk, Operation 2 is stopped.
+    const op1 = runClaudeRcTerminalAction({
+      readOptIn: () => readShareOptInTuple({ ...fx.options, sessionId }),
+      readLiveSession: () => liveSession,
+      terminalAction: () => {
+        spyCalls += 1;
+        return "op1-ok";
+      }
+    });
+    assert.equal(op1.ok, true);
+    assert.equal(spyCalls, 1);
+
+    assert.equal(clearShareOptIn(sid, fx.options).ok, true);
+    const op2 = runClaudeRcTerminalAction({
+      readOptIn: () => readShareOptInTuple({ ...fx.options, sessionId }),
+      readLiveSession: () => liveSession,
+      terminalAction: () => {
+        spyCalls += 1;
+        return "op2-should-not-run";
+      }
+    });
+    assert.deepEqual(op2, { ok: false, reason: "not_opted_in" });
+    assert.equal(spyCalls, 1);
+  } finally {
+    cleanup(fx);
+  }
 });
