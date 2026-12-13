@@ -119,6 +119,7 @@ const renderNode = (node: FocusNode): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
+    case "component": return `[${node.component} #${node.id}]`;
   }
 };
 
