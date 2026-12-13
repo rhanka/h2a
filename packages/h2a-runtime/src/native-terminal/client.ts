@@ -243,6 +243,12 @@ export class NativeTerminalClient {
     return this.#request("release-controller", { lease }) as Promise<NativeTerminalControllerState>;
   }
 
+  async submitClaudeExit(lease: NativeTerminalControllerLease, expected: {
+    generation: string; incarnation: string; pid: number; birth: string; sessionId: string; foregroundRevision: number;
+  }): Promise<void> {
+    await this.#request("submit-claude-exit", { lease, expected });
+  }
+
   async write(lease: NativeTerminalControllerLease, data: string): Promise<void> {
     await this.#request("write", { lease, data });
   }

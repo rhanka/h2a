@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { Command } from "commander";
+import { Command, CommanderError } from "commander";
 
 import { safeGitRevParse } from "./vendor/git.js";
 import { buildStaticStudio } from "./vendor/studio-export.js";
@@ -19,6 +19,18 @@ import {
   wpAgentStats,
   formatWpView,
 } from "./index.js";
+
+export async function run(argv: readonly string[]): Promise<number> {
+  const program = new Command("stp").exitOverride();
+  registerAgentStatsCommands(program);
+  try {
+    await program.parseAsync(["agent-stats", ...argv], { from: "user" });
+    return 0;
+  } catch (error) {
+    if (error instanceof CommanderError) return error.exitCode;
+    throw error;
+  }
+}
 
 /** Resolve the main checkout shared by worktrees, which owns h2a registry data. */
 export function resolveAgentStatsRepoRoot(cwd = "."): string {

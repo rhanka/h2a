@@ -157,6 +157,48 @@ function launchFixture(t) {
   return { directory, registry, ledger, token, journal: new LaunchJournal({ registry, token, ledger, root: directory }) };
 }
 
+test('recorded legacy call exceptions no longer block the drain of a live owner', t => {
+  const { directory, ledger, token } = launchFixture(t);
+  const errors = ['MutationLockUnavailableError: mutation_lock_unavailable', 'Error: legacy call failed'];
+  for (const error of errors) {
+    const operation = ledger.begin(token, error, 'call');
+    ledger.finish(operation, { error }, true);
+  }
+  const reopened = open(directory, currentIdentity()).ledger;
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(reopened.drainBlockers(), []);
+  for (const error of errors) {
+    assert.deepEqual(operationOnDisk(reopened, error).result, { error });
+    assert.ok(reopened.effects(token.attachmentId).some(effect => effect.operationId === error));
+  }
+});
+
+test('a durable call exception releases the drain while an unresolved call still blocks it', async t => {
+  const root = stateDirectory(t, 'call-exception');
+  const directory = join(root, 'state');
+  fs.mkdirSync(directory, { mode: 0o700 });
+  const options = { directory, root, marker: { ...marker(), pid: process.pid, processIdentity: currentIdentity() } };
+  const participants = new Participants(options);
+  const attachmentId = 'fixture-attachment';
+  const attachment = participants.attach(attachmentId, { workspace: root });
+  const error = new Error('fixture call failed after dispatch');
+  await assert.rejects(attachment.callAsync(() => { throw error; }), err => err === error);
+
+  const pending = participants.ledger.begin(attachment.token, 'unresolved-call', 'call');
+  const { ledger: reopened } = new Participants(options);
+  const effects = reopened.effects(attachmentId);
+  const effect = effects.find(effect => effect.result.error === String(error));
+  assert.ok(effect);
+  assert.equal(operationOnDisk(reopened, effect.operationId).state, 'completed');
+  assert.equal(effect.result.state, 'unknown');
+  assert.deepEqual(counts(reopened.drain()), { ...DRAINED, calls: 1, complete: false });
+  assert.deepEqual(reopened.drainBlockers().map(op => op.operationId), [pending.operationId]);
+  participants.ledger.finish(pending, { completed: true });
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(reopened.drainBlockers(), []);
+  assert.ok(reopened.effects(attachmentId).some(effect => effect.result.error === String(error)));
+});
+
 const launchOperations = (f, name) => {
   const memo = f.journal.memos().find(entry => entry.launchName === name);
   return { memo, child: f.journal.operation(memo, 'child'), brief: f.journal.operation(memo, 'brief') };

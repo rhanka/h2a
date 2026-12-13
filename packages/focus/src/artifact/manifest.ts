@@ -6,8 +6,10 @@ import { isEvidenceDossier, isReportDocument } from "../model.js";
 import type { FocusDocument } from "../model.js";
 import {
   DOSSIER_V1_2_SCHEMA_ID,
+  DOSSIER_V2_1_SCHEMA_ID,
   DOSSIER_V2_2_SCHEMA_ID,
   REPORT_V1_1_SCHEMA_ID,
+  collectComponentAnchors,
 } from "../validation/index.js";
 import type { ValidationIssue, ValidationResult } from "../validation/index.js";
 
@@ -175,7 +177,7 @@ export const bindingNameForDocumentRef = (ref: string): string =>
 
 export const resolveDocumentSchemaId = (doc: FocusDocument): string => {
   if (isReportDocument(doc)) return REPORT_V1_1_SCHEMA_ID;
-  if (isEvidenceDossier(doc)) return DOSSIER_V2_2_SCHEMA_ID;
+  if (isEvidenceDossier(doc)) return doc.schemaVersion === 2.1 ? DOSSIER_V2_1_SCHEMA_ID : DOSSIER_V2_2_SCHEMA_ID;
   return DOSSIER_V1_2_SCHEMA_ID;
 };
 
@@ -193,6 +195,7 @@ export function extractDocumentAnchorsWithPaths(doc: FocusDocument): FocusAnchor
   const entries: FocusAnchorWithPath[] = [];
   doc.sections.forEach((section, index) => {
     const sectionPath = `$.sections[${index}]`;
+    if (section.kind === "component") return void collectComponentAnchors(section, sectionPath, entries);
     entries.push({
       id: section.id,
       family: "section",

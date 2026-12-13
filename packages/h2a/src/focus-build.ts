@@ -106,6 +106,8 @@ export interface FocusBuildOptions {
   readonly themeCss?: string;
   /** Optional theme identifier set as `data-theme="<id>"` on the document root. */
   readonly themeId?: string;
+  /** Dossier file directory for relative markdown images (inlined at build time, never fetched). */
+  readonly imageBaseDir?: string;
 }
 
 /**
@@ -170,6 +172,7 @@ export interface FocusReleaseBundleOutcome {
   readonly artifact?: FocusReleaseArtifactBundle;
 }
 
+import { inlineLocalImages } from './focus-inline-images.js';
 import { extractFocusRefusals, type FocusExtractedRefusal } from './runtime/mcp/focus-refusals.js';
 export { extractFocusRefusals, type FocusExtractedRefusal } from './runtime/mcp/focus-refusals.js';
 
@@ -197,6 +200,9 @@ export function buildFocusReleaseBundle(
   const themeId = options.themeId !== undefined ? validateThemeId(options.themeId) : undefined;
   const themeCss = options.themeCss !== undefined ? validateThemeCss(options.themeCss) : undefined;
   const labels = options.labels !== undefined ? normalizeFocusLabels(options.labels) : undefined;
+  // Inline local markdown images BEFORE every check and digest below, so the validated
+  // document, its canonical digest and the emitted payload agree byte for byte.
+  const documentInput = inlineLocalImages(input, options.imageBaseDir);
 
   let inputDocument: FocusDocument;
   let canonicalDocumentDigest: string;
@@ -205,7 +211,7 @@ export function buildFocusReleaseBundle(
   try {
     if (includeArtifact) {
       const checked = checkFocusArtifact(
-        input,
+        documentInput,
         { previousManifest: options.previousManifest, readabilityOptions: { proseLimits: options.proseLimits } }
       );
       if (!checked.ok) {
@@ -226,30 +232,17 @@ export function buildFocusReleaseBundle(
       //   - packages/h2a/focus-kit/test/evidence-browser.test.mjs:122 (8 122 984 bytes via evidence-harness.mjs:13)
       //   - packages/h2a/focus-kit/test/evidence-performance-browser.test.mjs:19-32 (> 30 MB large corpus & 1 596 479-byte doubled corpus, SHA-256 frozen in fixtures/evidence-performance-policy.v1.json)
       // Stopped here without deciding the design; checkFocusArtifact / h2a focus check / h2a_focus_check enforce 1 048 576 bytes by default.
-      const artifactChecked = assertFocusArtifact(input, { maxDocumentBytes: null, skipReadability: true });
+      const artifactChecked = assertFocusArtifact(documentInput, { maxDocumentBytes: null, skipReadability: true });
       inputDocument = artifactChecked.document;
       canonicalDocumentDigest = artifactChecked.documentDigest;
     }
   } catch (error) {
-    // The shared validator owns `focus.figure-presence` and raises DecisionDossierValidationError,
-    // whose message wraps every issue. A caller of the build branches on the blocking rule as
-    // `code` + `message`, so a figure refusal is re-raised as that single rule, unwrapped.
-    const issues = (error as { issues?: readonly { code: string; message: string }[] }).issues;
-    const figure = issues?.find(issue => issue.code === 'missing_figure_section');
-    if (figure !== undefined) {
-      const err = new Error(figure.message);
-      (err as unknown as { code: string }).code = figure.code;
-      (err as unknown as { issues: unknown }).issues = issues;
-      throw err;
-    }
+    const issues = (error as { issues?: readonly { code: string }[] }).issues;
     if (issues?.length) (error as unknown as { code: string }).code = issues[0]!.code;
     throw error;
   }
 
   const diagramSections = inputDocument.sections.filter(section => section.kind === 'diagram');
-  // Contract invariant `focus.figure-presence` is enforced by the shared semantic validator
-  // (`packages/focus`), not here: the build, `h2a focus check` and the portable validator must
-  // agree on the same dossier, so the rule has exactly one home.
   const warnings: string[] = [];
   const diagrams: Record<string, FocusDiagramDrawing> = Object.create(null);
   const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
@@ -257,10 +250,11 @@ export function buildFocusReleaseBundle(
   for (const section of diagramSections) {
     sections.set(section.id, { ...section, scene: resolveDiagramScene(section) } as DiagramNode);
   }
-  const document = assertFocusForPresentation({
+  const presentationInput = 'schemaVersion' in inputDocument && inputDocument.schemaVersion === 2.1 ? inputDocument : {
     ...inputDocument,
     sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
-  }, { proseLimits: options.proseLimits });
+  };
+  const document = assertFocusForPresentation(presentationInput, { proseLimits: options.proseLimits });
   // Blocking: a refused or degraded drawing stops the build before any output is written.
   for (const section of diagramSections) {
     const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
@@ -489,7 +483,7 @@ export function runFocusBuildCli(args: readonly string[], streams = { stdout: pr
   if (args[0] === 'check') return runFocusCheckSubcommand(args, streams);
   if (args.includes('--help') || args.includes('-h')) { streams.stdout.write(usage); return 0; }
   const template = args[0] === 'template';
-  const buildOptions: { renderer?: 'svelte' | 'vue'; mode?: 'decision' | 'report'; target?: 'document' | 'artifact'; themeId?: string; themeCss?: string } = {};
+  const buildOptions: { renderer?: 'svelte' | 'vue'; mode?: 'decision' | 'report'; target?: 'document' | 'artifact'; themeId?: string; themeCss?: string; imageBaseDir?: string } = {};
   let themeCssPath: string | undefined;
   if (!template) {
     const parsed: { renderer?: 'svelte' | 'vue'; mode?: 'decision' | 'report'; target?: 'document' | 'artifact'; themeCssPath?: string; themeId?: string } = {};
@@ -547,6 +541,7 @@ export function runFocusBuildCli(args: readonly string[], streams = { stdout: pr
     if (template) {
       html = readAsset(evidenceTemplate ? 'dossier.evidence.template.json' : 'dossier.template.json');
     } else {
+      buildOptions.imageBaseDir = dirname(resolve(args[1]));
       const outcome = buildFocusDossierWithDiagnostics(JSON.parse(readFileSync(args[1], 'utf8')), buildOptions);
       html = outcome.html;
       warnings = outcome.warnings;

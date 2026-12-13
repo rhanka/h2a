@@ -33,6 +33,18 @@ It is extracted to `@sentropic/focus` on npm only once a real external consumer 
 This is the **read-only FocusSnapshot** split: affordances render as **disabled metadata only**
 (no live commands). Live drivers (`FocusLiveSession`) are deferred to later lots.
 
+## Decision dossier v2.1
+
+Set numeric `schemaVersion` to `2.1` for the closed v2.1 decision schema. Register
+the packaged v2.0 and v2 schemas with your JSON Schema validator to resolve its
+references locally. A figure is optional in v2.1. Diagrams accept inline source
+or a source reference. The v2.1 schema omits opaque embedded scenes to keep
+objects closed, and reserves component sections for the closed F1-H2 contract.
+The gate returns `component_not_supported` when a v2.1 section uses that kind.
+
+The existing `focus-dossier/1` manifest records the revision in
+`document.schemaId` as `urn:sentropic:focus:DecisionDossierDocument:2.1.0`.
+
 ## Injection + sanitize hooks (no bundled markdown/diagram engine)
 
 Markdown is rendered by **injection**: the HTML renderer takes a host-supplied

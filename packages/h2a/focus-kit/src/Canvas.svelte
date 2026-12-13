@@ -1,11 +1,17 @@
 <script>
   // Static DS drawings built by renderDossierDiagramSvg at build time: no layout engine in the page.
-  let { section, drawing } = $props();
+  let { section, drawing, figures = [] } = $props();
   const cap = width => `max-inline-size:${Math.ceil(width)}px`;
 </script>
 
 <figure class="focus-diagram" data-focus-diagram={section.id}>
   <figcaption>{section.alt}</figcaption>
+  {#each figures as figure (figure.sourceId)}
+    <figure class="focus-diagram-figure" data-focus-figure={figure.sourceId}>
+      <img class="focus-diagram-figure-img" src={figure.src} alt={figure.alt} width={figure.width} height={figure.height} loading="lazy" decoding="async" />
+      <figcaption>{figure.caption}</figcaption>
+    </figure>
+  {/each}
   {#if !drawing}
     <p role="alert">Diagramme absent du fichier : reconstruisez le dossier avec h2a focus build.</p>
   {:else}

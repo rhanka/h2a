@@ -31,6 +31,8 @@ export const strings: Record<string, string> = {
   "station.notice.narrow": "terminal trop étroit pour le panneau latéral ({cols} colonnes) : session affichée, bascule indisponible avant le lot S1b.",
   "station.notice.closed": "poste fermé (les sessions continuent)",
   "station.notice.inputPurged": "file d'entrée saturée pendant la reconnexion : frappes en attente jetées, entrée rouverte après reconnexion",
+  "station.notice.switchingInputPaused": "Changement de session — entrée en pause.",
+  "station.notice.inputDiscarded": "Entrée ignorée pendant le changement de session. Veuillez retaper.",
   "station.title": "h2a · {group} · {session}",
   "station.restorable.header": "{count} restaurables",
   "station.restorable.archivedSuffix": "+ {archived} scans",

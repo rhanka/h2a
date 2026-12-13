@@ -101,3 +101,29 @@ export function subagentDisplayName(
 ): string {
   return ["sub", meta.description || id.slice(0, 10), meta.agentType].filter(Boolean).join(" · ");
 }
+
+function laneIdNumber(id: string): number {
+  let hash = 2166136261;
+  for (const char of id) hash = Math.imul(hash ^ char.codePointAt(0)!, 16777619);
+  return (hash >>> 0) % 36 ** 6;
+}
+
+const laneIdText = (value: number): string => value.toString(36).padStart(6, "0");
+
+export const paneLaneIdentifier = (id: string): string => laneIdText(laneIdNumber(id));
+
+/** Short, display-only identifiers. An id in `allocated` keeps its value across refreshes; new ids take the next free one. */
+export function paneLaneIdentifiers(ids: Iterable<string>, allocated = new Map<string, string>()): Map<string, string> {
+  const used = new Set([...allocated.values()]);
+  const result = new Map<string, string>();
+  for (const id of [...new Set(ids)].sort()) {
+    if (!allocated.has(id)) {
+      let value = laneIdNumber(id);
+      while (used.has(laneIdText(value))) value = (value + 1) % 36 ** 6;
+      allocated.set(id, laneIdText(value));
+      used.add(laneIdText(value));
+    }
+    result.set(id, allocated.get(id)!);
+  }
+  return result;
+}

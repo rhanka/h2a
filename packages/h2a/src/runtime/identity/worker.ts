@@ -21,6 +21,7 @@ import type { ResolveLiveIdentityInput } from "./live.js";
 import { IDENTITY_WORKER_BACKOFF, identityWorkerBackoffDelayMs } from "./backoff.js";
 import { LockCancelledError, LockTimeoutError, observeLocks } from "../local-files/locks.js";
 import { IdentityLockBusyError, identityLockBusyMessage } from "../local-files/identity-fence.js";
+import { RegistryReadInterruptedError } from "../local-files/store.js";
 import type { IdentityPhase } from "../mcp/identity-state.js";
 import { createMcpTrace, setActiveMcpTrace } from "../mcp/phase-trace.js";
 
@@ -48,6 +49,7 @@ interface ResolveRequest {
 
 type IdentityFailureCode =
   | "identity_timeout"
+  | "identity_registry_read_interrupted"
   | "storage_readonly"
   | "storage_permission_denied"
   | "identity_worker_failed"
@@ -63,6 +65,7 @@ function classify(err: unknown): { cause: IdentityFailureCode; message: string }
     return { cause: "identity_timeout", message: identityLockBusyMessage(err) };
   }
   const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof RegistryReadInterruptedError) return { cause: "identity_registry_read_interrupted", message };
   if (err instanceof LockCancelledError) {
     return { cause: "identity_timeout", message };
   }
@@ -184,7 +187,7 @@ process.on("message", (raw: unknown) => {
         throw lastContention ?? new LockTimeoutError("identity", undefined, budgetMs);
       }
       try {
-        const identity=await resolveLiveIdentityAsync(input, {
+        return await resolveLiveIdentityAsync(input, {
           signal: abort.signal,
           deadlineMs: budget,
           // Fail a contended registration fast so the identity lock is not held
@@ -196,11 +199,9 @@ process.on("message", (raw: unknown) => {
           ,...(req.diagnosticKey && /^[0-9a-f]{64}$/.test(req.diagnosticKey) ? {diagnosticKey:Buffer.from(req.diagnosticKey,'hex')} : {}),
           onBlocker: (diagnostic,stabilityKey) => send({kind:'identity_observation',v:1,attemptId:req.attemptId ?? req.traceAttemptId ?? 'legacy-parent',sequence:++sequence,diagnostic,stabilityKey})
         });
-        if(remainingMs()<=0)throw lastContention ?? new LockTimeoutError('identity/.lock',undefined,budgetMs);
-        return identity;
       } catch (err) {
         if (abort.signal.aborted) throw err;
-        const contention = err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable");
+        const contention = err instanceof LockTimeoutError || (err instanceof Error && err.message === "mutation_lock_unavailable") || (err instanceof RegistryReadInterruptedError && attempt < 3);
         if (!contention || remainingMs() <= 0) throw err;
         lastContention = err;
         // Sleep on the holder: the backoff is the whole point, so this delay is
@@ -228,12 +229,16 @@ process.on("message", (raw: unknown) => {
     if (next === phase) return;
     phase = next;
     send({ kind: 'identity_phase', v: 1, phase });
-  }, resolveWithRetry);
+  }, async () => {
+    if (req.attemptId !== undefined) { if (remainingMs() > 0) await new Promise<void>((resolve, reject) => { process.send!({ kind: "identity_started", v: 1 }, (sendError) => sendError ? reject(sendError) : resolve()); }); if (remainingMs() <= 0) throw new LockTimeoutError("identity", undefined, budgetMs); send({ kind: "identity_admitted", v: 1 }); }
+    return resolveWithRetry();
+  });
   void resolution
     .then((identity) => {
       send({
         kind: "identity_resolved",
         v: 1,
+        finishedNs: process.hrtime.bigint().toString(),
         identity: {
           instance: identity.instance,
           host: identity.host,

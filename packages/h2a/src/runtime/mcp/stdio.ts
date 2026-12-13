@@ -478,7 +478,8 @@ function handleMethod(
       if (isMcpTransportResult(result)) return result;
       return {
         content: [{ type: "text", text: JSON.stringify(result) }],
-        isError: Boolean(result && typeof result === "object" && "error" in result),
+        isError: Boolean(result && typeof result === "object" && "error" in result &&
+          !(name === "h2a_run" && "state" in result && result.state === "unknown")),
       };
     };
     const result = server.callTool(name, args, connection);

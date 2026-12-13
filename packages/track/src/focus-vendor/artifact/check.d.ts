@@ -12,11 +12,9 @@ export interface FocusArtifactCheckOptions {
     readonly skipReadability?: boolean;
     /** Optional readability profile forwarded to validateDecisionDossierReadability. */
     readonly readabilityOptions?: ReadabilityOptions;
-    /**
-     * Which side of the seal the document is read from; defaults to `authoring`. The build and the
-     * write admission leave it at the default so `focus.figure-presence` stays a hard gate there.
-     */
+    /** Optional authoring or history mode forwarded to document validation. */
     readonly mode?: ValidationModeOptions["mode"];
+    readonly contractSnapshot?: ValidationModeOptions["contractSnapshot"];
 }
 export interface FocusArtifactCheckOk {
     readonly ok: true;

@@ -2,7 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { baseDigest, canonicalJson } from "../editing/digest.js";
 import { isEvidenceDossier, isReportDocument } from "../model.js";
-import { DOSSIER_V1_2_SCHEMA_ID, DOSSIER_V2_2_SCHEMA_ID, REPORT_V1_1_SCHEMA_ID, } from "../validation/index.js";
+import { DOSSIER_V1_2_SCHEMA_ID, DOSSIER_V2_1_SCHEMA_ID, DOSSIER_V2_2_SCHEMA_ID, REPORT_V1_1_SCHEMA_ID, collectComponentAnchors, } from "../validation/index.js";
 export const FOCUS_ARTIFACT_TYPE = "focus-dossier";
 export const FOCUS_DOSSIER_CONTRACT = "focus-dossier/1";
 export const FOCUS_VIEWS_CONTRACT = "focus-views/1";
@@ -45,7 +45,7 @@ export const resolveDocumentSchemaId = (doc) => {
     if (isReportDocument(doc))
         return REPORT_V1_1_SCHEMA_ID;
     if (isEvidenceDossier(doc))
-        return DOSSIER_V2_2_SCHEMA_ID;
+        return doc.schemaVersion === 2.1 ? DOSSIER_V2_1_SCHEMA_ID : DOSSIER_V2_2_SCHEMA_ID;
     return DOSSIER_V1_2_SCHEMA_ID;
 };
 /** Safe relative bundle path: no leading slash, no traversal, no backslash, no drive letter. */
@@ -64,6 +64,8 @@ export function extractDocumentAnchorsWithPaths(doc) {
     const entries = [];
     doc.sections.forEach((section, index) => {
         const sectionPath = `$.sections[${index}]`;
+        if (section.kind === "component")
+            return void collectComponentAnchors(section, sectionPath, entries);
         entries.push({
             id: section.id,
             family: "section",

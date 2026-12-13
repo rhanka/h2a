@@ -114,11 +114,13 @@ export async function reachDetachedRunnerOff(
  * an operator runs when something has gone wrong.
  */
 export async function reachDetachedRunnerStatus(
-  options: ReachDetachedRunnerOptions
+  options: ReachDetachedRunnerOptions & Pick<import("./runner-session.js").ProbeRunnerStatusOptions, "signal" | "onProgress">
 ): Promise<ReachedRunnerStatus> {
   const response = await probeRunnerStatus({
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-    ...(options.env !== undefined ? { env: options.env } : {})
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.onProgress ? { onProgress: options.onProgress } : {})
   });
   return { response };
 }

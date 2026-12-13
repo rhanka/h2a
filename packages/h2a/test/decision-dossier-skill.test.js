@@ -327,7 +327,7 @@ test("decision-dossier skill documents diagram profiles, R6 intent table, R10 pr
   assert.match(dossierSkill, /generic@2.*archimate@2.*AVAILABLE/i);
   assert.match(dossierSkill, /archi@2.*PENDING.*0\.22/i);
   assert.doesNotMatch(dossierSkill, /archi@2[^\n]*\*\*AVAILABLE/i);
-  assert.match(dossierSkill, /sequence@1.*AVAILABLE/i);
+  assert.match(dossierSkill, /sequence@1.*AVAILABLE.*Required profile when diagramming actor-to-actor exchanges/i);
   assert.match(dossierSkill, /state@1.*AVAILABLE/i);
   assert.match(dossierSkill, /erd@1.*AVAILABLE/i);
   assert.doesNotMatch(dossierSkill, /upcoming lot/i);

@@ -83,6 +83,7 @@ export interface DiscoveryPagerOptions {
   readonly budget: FrameBudget;
   /** Durable store for an oversize indivisible entry's intact bytes. */
   readonly payloadStore?: PayloadStore;
+  readonly nonBlockingRecovery?: boolean;
 }
 
 const DEFAULT_LIMIT = 200;
@@ -511,7 +512,7 @@ export function createDiscoveryPager(
       let recovery: PayloadRecoveryRef | undefined;
       if (options.payloadStore) {
         try {
-          recovery = options.payloadStore.persistOutput(Buffer.from(entryJson, "utf8"));
+          recovery = options.payloadStore.persistOutput(Buffer.from(entryJson, "utf8"), { nonBlocking: options.nonBlockingRecovery });
         } catch {
           recovery = undefined;
         }

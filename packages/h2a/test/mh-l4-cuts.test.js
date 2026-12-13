@@ -78,7 +78,9 @@ test('should reconcile a final memo after a crash before operation closure witho
  const registry=new OwnershipRegistry({directory,generation:marker().generation,processIdentity:identity}),token=registry.claim({attachmentId:'a',presenceSessionId:'s',expectedInstance:'i'}),ledger=new OperationLedger(registry),journal=new LaunchJournal({registry,token,ledger,root:directory});
  const finish=ledger.finish.bind(ledger);ledger.finish=()=>{throw Error('crash after memo');};
  const request={name:'worker',workspace:directory,prompt:'brief'};let spawned=0;
- assert.throws(()=>journal.launch(request,()=>{spawned++;return {state:'started',ok:true,prompt:{delivered:true}};}),/crash after memo/);
+ const started={state:'started',ok:true,prompt:{delivered:true}};
+ assert.deepEqual(journal.launch(request,()=>{spawned++;return started;}),{...started,
+  bookkeepingIncomplete:true,bookkeepingWarning:{code:'launch_bookkeeping_failed'}});
  ledger.finish=finish;
  assert.equal(journal.memos()[0].state,'completed');assert.equal(ledger.drain().children,1);
  const recovered=new LaunchJournal({registry,token,ledger,root:directory});assert.equal((await recovered.launch(request,()=>{spawned++;})).state,'started');
@@ -112,7 +114,9 @@ test('should recover the delegation event after final memo publication but befor
  const request={name:'worker',workspace:directory,prompt:'brief',delegation:{origin:'mcp:h2a_run',delegatorInstance:'parent'}};
  const publish=p.ledger.publishEffect.bind(p.ledger),finish=p.ledger.finish.bind(p.ledger);
  p.ledger.publishEffect=()=>{throw Error('crash before effect');};p.ledger.finish=()=>{throw Error('crash before closure');};
- assert.throws(()=>a.executeLaunch(request,()=>({state:'started',ok:true,prompt:{delivered:true}})),/crash before/);
+ const started={state:'started',ok:true,prompt:{delivered:true}};
+ assert.deepEqual(a.executeLaunch(request,()=>started),{...started,
+  bookkeepingIncomplete:true,bookkeepingWarning:{code:'launch_bookkeeping_failed'}});
  p.ledger.publishEffect=publish;p.ledger.finish=finish;assert.equal(a.launches.memos()[0].state,'completed');
  LaunchJournal.reconcileAll(p.registry,p.ledger);LaunchJournal.reconcileAll(p.registry,p.ledger);
  const events=p.ledger.effects('a').filter(e=>e.result.type==='launch-delegation');

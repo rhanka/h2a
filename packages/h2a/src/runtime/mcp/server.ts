@@ -215,6 +215,8 @@ export interface McpCallContext {
   readonly uiCapability?: UiExtensionCapability;
   /** Per-request abort signal (HTTP); the server shutdown signal (stdio). */
   readonly signal?: AbortSignal;
+  /** Only use for a retry-safe wait. Each completed step gets a fresh budget. */
+  readonly waitFor?: import("../central-call-drain.js").WaitFor;
 }
 
 export interface McpServer {
@@ -307,6 +309,24 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   "h2a_central_handover",
   "h2a_trust", "h2a_subcontractor_hooks", "h2a_subcontractor_seats", "h2a_subcontractor_launch", "h2a_subcontractor_audit"
 ]);
+
+// These tools can answer without admitting a business operation. Focus job
+// polling reconciles job state, and subcontractor queries append audit records.
+const CENTRAL_LOCK_FREE_READS = new Set([
+  "h2a_identity_status", "h2a_read_payload", "h2a_discover_instances",
+  "h2a_discover_sessions", "h2a_conflict_posture", "h2a_nhi_report",
+  "h2a_nhi_inventory", "h2a_nhi_export", "h2a_blockage_list", "h2a_conductor",
+  "h2a_loop_list", "h2a_loop_status", "h2a_focus_check", "h2a_focus_template",
+  "h2a_remote_status", "h2a_central_status", "h2a_doctor_no_tmp",
+  "h2a_workspace_lanes", "h2a_drive_consent_status", "list_components", "get_schema"
+]);
+
+export function isCentralLockFreeRead(name: string, args?: Record<string, unknown>): boolean {
+  return TRACK_READ_TOOL_NAMES.has(name) || CENTRAL_LOCK_FREE_READS.has(name) ||
+    (name === "h2a_inbox" && args?.action === "read") ||
+    (name === "h2a_central_handover" && args?.mode === "status") ||
+    (name === "h2a_identity_quarantine" && (args?.apply === undefined || args.apply === false));
+}
 
 /**
  * Await a remote verb and turn a rejection into its reason.
@@ -451,7 +471,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     });
   const discoveryPager: DiscoveryPager = createDiscoveryPager(store, {
     budget: frameBudget,
-    payloadStore
+    payloadStore,
+    nonBlockingRecovery: Boolean(options.participant)
   });
 
   // A1: what this server serves BEYOND the h2a catalogue — the ui:// render tools.
@@ -863,11 +884,14 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     // promise would answer `status` with the transport's own error instead of
     // the state of the workstation.
     if (name === "h2a_remote_kill") return revealRemoteVerb(handleRemoteKillAsync(store.paths.root));
-    if (name === "h2a_remote_status") return revealRemoteVerb(handleRemoteStatusAsync(store.paths.root));
+    if (name === "h2a_remote_status") return handleRemoteStatusAsync(store.paths.root, context?.waitFor);
     if (name === "h2a_remote_off") {
       return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
     }
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
+    if (isCentralLockFreeRead(name, args) && typeof options.participant.read === "function") {
+      return options.participant.read(() => callToolUnfenced(name, args, context));
+    }
     if (needsActivation(name, args)) {
       const activation = activateLazily();
       if (activation) return activation.then(() => {
@@ -875,9 +899,10 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return state === "identity_ready" || state === "identity_failed" ? callTool(name, args, context) : guardIdentity(name, args) ?? identityPendingError();
       });
     }
+    const preserveResult = name === "h2a_run";
     const invoke = typeof options.participant.callAsync === "function"
-      ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn)
-      : (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.call(fn);
+      ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn, undefined, preserveResult)
+      : (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.call(fn, preserveResult);
     return invoke(async () => {
       if (IDENTITY_INDEPENDENT_TOOLS.has(name) || TRACK_READ_TOOL_NAMES.has(name) ||
           (name === "h2a_inbox" && args?.action === "read")) options.identity?.retry();

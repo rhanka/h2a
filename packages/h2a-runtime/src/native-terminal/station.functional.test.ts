@@ -293,8 +293,15 @@ async function createStationFixture(opts: {
     for (const state of created.values()) {
       processPins.add(pinPrivateNativeProcess(state.pid, env));
     }
+    const waitSettled = async (): Promise<void> => {
+      await until(() => {
+        const at = output.lastIndexOf("Switching session");
+        return at >= 0 && output.indexOf("Portefeuilles", at) > at;
+      }, 30_000, "input settled (activation gate open)");
+    };
     return {
       terminal,
+      waitSettled,
       output: () => output,
       mark: () => output.length,
       since: (mark: number) => output.slice(mark),
@@ -321,12 +328,15 @@ async function createStationFixture(opts: {
         processPins.add(pinPrivateNativeProcess(pid, env));
       },
       /**
-       * The input opens at t6, once the sentinel went out and was answered:
-       * anything typed before is dropped by design. Wait for sentinel n.
+       * #793: the input opens only when the activation settles (the gate
+       * reopens), which is after the sentinel answer and the focus-in write.
+       * Settlement repaints the panel header: the switching status painted
+       * at activation start is replaced by the plain header. Wait for that
+       * causal sequence instead of a fixed delay.
        */
       inputOpen: async (count: number): Promise<void> => {
         await until(() => sentinels >= count, 30_000, `input open (sentinel ${count})`);
-        await sleep(50);
+        await waitSettled();
       },
       /** Everything a child echoed back, whatever the way its reads were split. */
       echoed: (tag: string): string =>
@@ -671,8 +681,11 @@ describe.skipIf(process.platform !== "linux")(
         const started = performance.now();
         outer.terminal.write(digit);
         // Input is open once the sentinel of t6 went out and was answered
-        // (the simulated terminal answers at once: the sentinel is included).
+        // (the simulated terminal answers at once: the sentinel is included)
+        // and the activation has settled (#793: the gate reopens only then,
+        // which the settlement repaint makes observable).
         await outer.nextSentinel(seen);
+        await outer.waitSettled();
         const elapsed = performance.now() - started;
         expect(outer.since(mark)).toContain(ready);
         return elapsed;

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 import {
   buildFocusReleaseBundle,
@@ -71,6 +72,7 @@ async function runWorker(): Promise<void> {
     const wantArtifact = payload.publish !== undefined;
     const bundle = buildFocusReleaseBundle(document, {
       ...payload.options,
+      imageBaseDir: dirname(payload.input),
       includeHtml: wantHtml,
       includeArtifact: wantArtifact,
       ...(previousManifest !== undefined ? { previousManifest } : {})

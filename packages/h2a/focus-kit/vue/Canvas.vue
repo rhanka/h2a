@@ -1,12 +1,16 @@
 <script setup vapor>
 // Static DS drawings built by renderDossierDiagramSvg at build time: no layout engine in the page.
-defineProps({ section: Object, drawing: Object });
+defineProps({ section: Object, drawing: Object, figures: { type: Array, default: () => [] } });
 const cap = width => `max-inline-size:${Math.ceil(width)}px`;
 </script>
 
 <template>
   <figure class="focus-diagram" :data-focus-diagram="section.id">
     <figcaption>{{ section.alt }}</figcaption>
+    <figure v-for="figure in figures" :key="figure.sourceId" class="focus-diagram-figure" :data-focus-figure="figure.sourceId">
+      <img class="focus-diagram-figure-img" :src="figure.src" :alt="figure.alt" :width="figure.width" :height="figure.height" loading="lazy" decoding="async">
+      <figcaption>{{ figure.caption }}</figcaption>
+    </figure>
     <p v-if="!drawing" role="alert">Diagramme absent du fichier : reconstruisez le dossier avec h2a focus build.</p>
     <template v-else>
       <details v-if="drawing.wide.foldedSvg || drawing.narrow.foldedSvg" class="focus-diagram-fold">

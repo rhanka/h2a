@@ -19,14 +19,10 @@
  *   description.
  * - the code is exchanged at once (the sentropic code lives 60 s) with the same redirect_uri,
  *   the verifier, and the RFC 8707 resource (sealed at authorize time server-side).
- * - openid is NOT requested (the h2a-cli registration does not allow it, and publishing needs
- *   no identity claim), so no id_token is expected. The login rests on PKCE S256, `state` and
- *   the RFC 9207 `iss` (RFC 9700 §2.1.1, §4.5.3); the access token's own claims are then checked
- *   for consistency — iss, client_id, aud = the resource, a subject — never trusted for
- *   authorization (the resource server verifies the token). An id_token the server sends anyway
- *   must be this login's: iss, aud, azp, exp, sub and the NONCE are checked. No signature is
- *   verified: OIDC Core §3.1.3.7 lets a code-flow client rely on the TLS connection to the token
- *   endpoint instead.
+ * - Login uses OAuth with PKCE S256, `state` and the RFC 9207 `iss` (RFC 9700 §2.1.1,
+ *   §4.5.3). The account comes from the access token's subject. The client checks its claims
+ *   for consistency with the issuer, client and resource. The resource server verifies the token.
+ *   If a server returns an unsolicited id_token, the client checks its claims against this login.
  *
  * Nothing here ever logs or puts into an error a code, a verifier, a token, a response body or
  * an error_description (see publish-errors.ts).
@@ -42,11 +38,12 @@ import { SentropicPublishError, safeErrorCode, type SentropicPublishErrorCode } 
 export type FetchLike = typeof fetch;
 
 /**
- * The scopes the publish client asks for (plus offline_access when refresh is offered): the
- * sentropic MCP resource server checks the mcp:* scopes only, and one token serves one audience
- * (the RFC 8707 resource). An immo:artifacts:* scope means nothing to it; a future publish to
- * the immo resource server needs a separate token minted for the immo audience. No openid, no
- * email: publishing needs no identity claim beyond the access token's subject.
+ * The default scopes the publish client asks for (plus offline_access when refresh is offered):
+ * the sentropic MCP resource server checks the mcp:* scopes only, and one token serves one
+ * audience (the RFC 8707 resource). An immo:artifacts:* scope means nothing to it; a future
+ * publish to the immo resource server needs a separate token minted for the immo audience.
+ * The built-in preprod entry requests discovery and tool invocation. Publishing uses the
+ * subject of the access token.
  */
 export const PUBLISH_SCOPES: readonly string[] = Object.freeze([
   "mcp:discover",
@@ -205,11 +202,18 @@ export async function discoverAuthorizationServer(
   };
 }
 
-/** The scopes of a login: the publish set, plus offline_access only when refresh is offered. */
-export function requestedScopes(meta: AuthorizationServerMetadata, opts: { refresh: boolean }): string[] {
+/**
+ * The scopes of a login: the federation's own scopes when it carries them (built-in preprod),
+ * the default publish set otherwise, plus offline_access only when refresh is offered.
+ */
+export function requestedScopes(
+  meta: AuthorizationServerMetadata,
+  opts: { refresh: boolean; baseScopes?: readonly string[] | undefined },
+): string[] {
+  const base = opts.baseScopes ?? PUBLISH_SCOPES;
   const offline =
     opts.refresh && meta.scopesSupported.includes("offline_access") && meta.grantTypesSupported.includes("refresh_token");
-  return [...PUBLISH_SCOPES, ...(offline ? ["offline_access"] : [])];
+  return offline && !base.includes("offline_access") ? [...base, "offline_access"] : [...base];
 }
 
 // ---- loopback receiver ------------------------------------------------------------------------

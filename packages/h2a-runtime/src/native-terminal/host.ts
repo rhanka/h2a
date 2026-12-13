@@ -1883,6 +1883,12 @@ export class NativeTerminalHost {
     if (record.respawning) {
       throw new Error(`terminal session respawn already in progress: ${options.id}`);
     }
+    if (options.shellRevision !== undefined) {
+      const foreground = this.#refreshApplication(record);
+      if (foreground.applicationFacet !== "shell" || foreground.foregroundRevision !== options.shellRevision) {
+        throw new Error("terminal foreground changed before shell respawn");
+      }
+    }
     const signal = options.signal ?? "SIGTERM";
     if (!isNativeTerminalStopSignal(signal)) {
       throw new TypeError(

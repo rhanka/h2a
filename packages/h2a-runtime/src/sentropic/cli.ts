@@ -310,7 +310,7 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
         }
         if (result.grantedScope !== undefined) {
           const granted = new Set(result.grantedScope.split(" ").filter(Boolean));
-          const missing = PUBLISH_SCOPES.filter((scope) => !granted.has(scope));
+          const missing = (rt.config.scopes ?? PUBLISH_SCOPES).filter((scope) => !granted.has(scope));
           if (missing.length > 0) {
             rt.log(
               `${PREFIX} warning: ${missing.join(" ")} ${missing.length === 1 ? "was" : "were"} not granted: ` +

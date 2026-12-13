@@ -16,7 +16,7 @@ export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): 
   for (const key of [
     "PATH", "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
     "XDG_STATE_HOME", "XDG_CACHE_HOME", "REMOTE_CLI_CONFIG_HOME", "TMPDIR",
-    "LANG", "LC_ALL", "H2A_MCP_AUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+    "LANG", "LC_ALL", "H2A_MCP_AUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "H2A_VIBE_ENV_FILE",
     "H2A_MCP_CENTRAL_SYSTEMD_SCOPE", "H2A_MCP_CENTRAL_SYSTEMD_UNIT",
     "H2A_MCP_CENTRAL_QUIET_SCOPE_FALLBACK", "H2A_CENTRAL_MAX_OLD_SPACE_MB"
   ]) if (env[key] !== undefined) filtered[key] = env[key];

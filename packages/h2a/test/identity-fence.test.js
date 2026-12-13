@@ -142,6 +142,69 @@ test("acquisition publishes a strict v2 record: provenance, token===fenceEpoch, 
   }
 });
 
+test("an async fence callback finishing late without a durable commit still times out", async () => {
+  const dir = freshDir("late-no-commit");
+  const lockPath = join(dir, ".lock");
+  try {
+    let nowMs = 0;
+    await assert.rejects(
+      () => withIdentityFence(lockPath, async () => {
+        nowMs = 200;
+        return "late";
+      }, { timeoutMs: 100, now: () => nowMs }),
+      (err) => {
+        assert.equal(err.name, "LockTimeoutError");
+        return true;
+      }
+    );
+    assert.equal(existsSync(lockPath), false, "release removes the lock even on the final timeout");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an async fence callback finishing late after an empty begin/end pair still times out", async () => {
+  const dir = freshDir("late-empty-mutation");
+  const lockPath = join(dir, ".lock");
+  try {
+    let nowMs = 0;
+    await assert.rejects(
+      () => withIdentityFence(lockPath, async (lease) => {
+        lease.beginMutation();
+        nowMs = 200;
+        lease.endMutation();
+        return "empty-late";
+      }, { timeoutMs: 100, now: () => nowMs }),
+      (err) => {
+        assert.equal(err.name, "LockTimeoutError");
+        return true;
+      }
+    );
+    assert.equal(existsSync(lockPath), false, "release removes the lock even on the final timeout");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an async fence callback finishing late after an explicit durable commit mark is accepted", async () => {
+  const dir = freshDir("late-committed");
+  const lockPath = join(dir, ".lock");
+  try {
+    let nowMs = 0;
+    const value = await withIdentityFence(lockPath, async (lease) => {
+      lease.beginMutation();
+      nowMs = 200;
+      lease.markDurableCommit();
+      lease.endMutation();
+      return "committed-late";
+    }, { timeoutMs: 100, now: () => nowMs });
+    assert.equal(value, "committed-late");
+    assert.equal(existsSync(lockPath), false, "release removes the lock after the committed mutation");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("readIdentityLock classifies v2 / adapter / legacy / cull / unknown / corrupt / absent", () => {
   const dir = freshDir("reader");
   try {

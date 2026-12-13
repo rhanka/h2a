@@ -1,3 +1,5 @@
+import { HANDOVER_CALL_CANCELLED, type WaitFor } from "../central-call-drain.js";
+import { REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS } from "../remote-agent/runner-session.js";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
@@ -1815,7 +1817,7 @@ function handleRemoteServiceAction(
  * the tool an operator calls when something has gone wrong.
  */
 export async function handleRemoteStatusAsync(
-  root: string
+  root: string, waitFor?: WaitFor
 ): Promise<McpToolResult | McpErrorResult> {
   try {
     const address = remoteToolAddress(root);
@@ -1828,9 +1830,17 @@ export async function handleRemoteStatusAsync(
     if (!result.ok) {
       return { error: result.message };
     }
-    const runner = await reachDetachedRunnerStatus(address);
+    const runner = waitFor
+      ? await waitFor("io", REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS, async (signal, onProgress) => {
+        const status = await reachDetachedRunnerStatus({ ...address, signal, onProgress });
+        // The status probe is read-only and its local wait has finished.
+        signal.throwIfAborted();
+        return status;
+      })
+      : await reachDetachedRunnerStatus(address);
     return { ...result, runner };
   } catch (err) {
+    if ((err as Error)?.message === HANDOVER_CALL_CANCELLED) throw err;
     return safeError(err);
   }
 }

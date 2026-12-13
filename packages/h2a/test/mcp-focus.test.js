@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { withEcosystemDiagram } from "../focus-kit/test/diagram-fixtures.mjs";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -94,6 +95,9 @@ test("h2a_focus_template returns the exact shipped focus-kit templates and rejec
   assert.equal(allDefault.kind, "all");
   assert.deepEqual(allDefault.templates.dossier, expectedDossier);
   assert.deepEqual(allDefault.templates.evidence, expectedEvidence);
+  for (const template of Object.values(allDefault.templates)) {
+    assert.equal(template.sections.some((section) => section.kind === "diagram"), false);
+  }
   assert.equal(allDefault.schemas.dossier, "focus-kit/dossier.schema.json");
   assert.equal(allDefault.schemas.evidence, "focus-kit/dossier.v2.schema.json");
 
@@ -173,7 +177,7 @@ test("h2a_focus_build returns all builder refusal messages verbatim and preserve
     assert.equal(readFileSync(output, "utf8"), "<!-- previous intact revision -->");
 
     // Diagram refusal (unknown ecosystem scene) also surfaces verbatim.
-    const badScene = readFixture("dossier.template.json");
+    const badScene = withEcosystemDiagram(readFixture("dossier.template.json"));
     badScene.sections.find((s) => s.kind === "diagram").source = "ecosystem:nonexistent";
     const sceneInput = join(workspace, "bad-scene.json");
     const sceneOutput = join(workspace, "never-created.html");
@@ -191,7 +195,7 @@ test("h2a_focus_build fails closed on a named state@1 initial or final pseudo-st
 
     // Ruling named-pseudo-state: initial/final render as unlabeled dots, so a business name
     // there silently erases an authored domain state. The portable kit refuses verbatim.
-    const named = readFixture("dossier.template.json");
+    const named = withEcosystemDiagram(readFixture("dossier.template.json"));
     const diagram = named.sections.find((s) => s.kind === "diagram");
     diagram.source = "The embedded scene is authoritative.";
     diagram.scene = {
@@ -575,6 +579,7 @@ test("FA-H1: h2a_focus_check descriptor, identity-independence, R2-R6/bounds, pa
       generator: { name: "@sentropic/h2a", version: "0.98.11" },
       createdAt: "2026-11-20T00:00:00Z"
     });
+    const rationaleIndex = doc.sections.findIndex((s) => s.id === "rationale");
     const rev2 = structuredClone(doc);
     rev2.sections = rev2.sections.filter((s) => s.id !== "rationale");
     const manifest2 = buildFocusArtifactManifest({
@@ -589,7 +594,7 @@ test("FA-H1: h2a_focus_check descriptor, identity-independence, R2-R6/bounds, pa
     writeFileSync(m2Path, JSON.stringify(manifest2), "utf8");
     const cR4 = await server.callTool("h2a_focus_check", { input, previousManifest: m2Path });
     assert.equal(cR4.ok, false);
-    assert.ok(cR4.refusals.some((r) => r.code === "focus-anchor-reused" && r.path === "$.sections[4].id"));
+    assert.ok(cR4.refusals.some((r) => r.code === "focus-anchor-reused" && r.path === `$.sections[${rationaleIndex}].id`));
 
     // Path policy: outside workspace refused for both input and previousManifest.
     const outsideManifest = join(outsideDir, "outside-manifest.json");
@@ -603,7 +608,7 @@ test("FA-H1: h2a_focus_check descriptor, identity-independence, R2-R6/bounds, pa
 test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagnostics structured", async () => {
   await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
     const server = createMcpServer({ root: storeRoot, workspaceRoot });
-    const base = readFixture("dossier.template.json");
+    const base = withEcosystemDiagram(readFixture("dossier.template.json"));
     const chainSource = [
       "flowchart LR",
       's1["Réception"]',

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -129,6 +130,38 @@ describe("gateway session acquisition", () => {
         ANTHROPIC_AUTH_TOKEN: "gw-v2-opaque",
       });
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("presents the server-issued profile mint secret with a profile claim", async () => {
+    writeFileSync(llmMeshTokenPath(SCRATCH), JSON.stringify({
+      gatewayToken: "gw-stale",
+      baseUrl: "http://localhost:3002",
+      pid: process.pid,
+    }));
+    let seenHeaders: Record<string, string> | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toEqual({
+        sessionId: "h2a-proj-d2",
+        clientSessionId: "h2a-proj-d2",
+        workspaceId: SCRATCH,
+        profile: "claude",
+      });
+      seenHeaders = init?.headers as Record<string, string>;
+      return new Response(JSON.stringify({ gatewayToken: "gw-v2-opaque" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }));
+
+    await expect(acquireLlmMeshSessionEnv(SCRATCH, "h2a-proj-d2", "claude"))
+      .resolves.toEqual({
+        ANTHROPIC_BASE_URL: "http://localhost:3002",
+        ANTHROPIC_AUTH_TOKEN: "gw-v2-opaque",
+      });
+    const secretPath = join(homedir(), ".sentropic", "llm-mesh-gateway-profile-mint.json");
+    const issued = (JSON.parse(readFileSync(secretPath, "utf8")) as { secret?: unknown }).secret;
+    expect(typeof issued).toBe("string");
+    expect(seenHeaders?.["x-h2a-profile-mint-secret"]).toBe(issued);
   });
 
   it("uses a fresh affinity when the caller has none", async () => {

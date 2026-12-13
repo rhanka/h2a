@@ -57,7 +57,7 @@ import { MCP_IDENTITY_TIMEOUT_MS } from '../mcp/identity-state.js';
 
 import { consentPairId, isConsentId, projectConsent, verified, evidence, instant, DRIVE_CONSENT_LIMIT, type ConsentProjection, type ConsentDecision } from '../drive/consent.js';
 import { authorizeDrive, type H2ADriveAuthorizeResult, type H2ADriveInstructionPayload } from '../drive/index.js';
-import { withLocksAsync, withLockSync, type LockObservation } from "./locks.js";
+import { LockTimeoutError, withLocksAsync, withLockSync, type LockObservation } from "./locks.js";
 import { withLeaseSync } from "./lease.js";
 import { getActiveMcpTrace } from "../mcp/phase-trace.js";
 import { appendLaunchRow, launchLookupKey, lookupLaunchRows } from "./launch-index.js";
@@ -333,6 +333,8 @@ function ensureLayout(paths: LocalStorePaths): void {
   ensureDir(paths.outbox);
 }
 
+export class RegistryReadInterruptedError extends Error {}
+
 function readJsonl<T>(file: string): T[] {
   if (!existsSync(file)) return [];
   const content = readFileSync(file, "utf8");
@@ -454,7 +456,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       allowVersionMismatch: options.allowVersionMismatch === true
     });
     if (!existsSync(paths.instances)) {
-      writeFileSync(paths.instances, "", { encoding: "utf8" });
+      writeFileSync(paths.instances, "", { flag: "a" });
     }
     });
   } else {
@@ -505,7 +507,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   function lock<T>(
     lockPath: string,
     fn: () => T,
-    opts: typeof lockOpts
+    opts: typeof lockOpts & { reclaimStale?: boolean }
   ): T {
     const effectiveOpts =
       centralEventLoopMaxSyncWaitMs !== undefined
@@ -515,14 +517,22 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
             pollMs: Math.min(10, centralEventLoopMaxSyncWaitMs)
           }
         : opts;
-    if (lockMode === "lease") {
-      return withLeaseSync(lockPath, fn, effectiveOpts);
-    }
+    const run = fn;
+    if (lockMode === "lease") return withLeaseSync(lockPath, run, effectiveOpts);
     const observe = lockObserver();
-    return withLockSync(lockPath, fn, observe ? { ...effectiveOpts, observe } : effectiveOpts);
+    return withLockSync(lockPath, run, observe ? { ...effectiveOpts, observe } : effectiveOpts);
   }
 
   const registryLock = join(paths.registry, ".lock");
+
+  function readRegistryRows<T>(file: string): T[] {
+    const interrupted = (): RegistryReadInterruptedError => new RegistryReadInterruptedError(`Concurrent write interrupted registry/${file === paths.instances ? "instances.jsonl" : "keys.jsonl"} read`); const parseSnapshot = (fenced: boolean): T[] => { if (!existsSync(file)) return []; const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0); return lines.map((line, index) => { try { return JSON.parse(line) as T; } catch (error) { if (!fenced && index === lines.length - 1) throw interrupted(); throw error; } }); }; // any syntax error on the last line only: fenced reparse below keeps it permanent if it subsists
+    try { return parseSnapshot(false); } catch (error) {
+      if (!(error instanceof RegistryReadInterruptedError)) throw error;
+      try { return lock(registryLock, () => parseSnapshot(true), { ...lockOpts, timeoutMs: 0, reclaimStale: false }); }
+      catch (locked) { if (locked instanceof LockTimeoutError) throw interrupted(); throw locked; }
+    }
+  }
   const negotiationLock = (id: string): string => join(negotiationDir(paths, id), ".lock");
   const inboxLock = (actor: string): string => join(inboxDir(paths, actor), ".lock");
   const outboxLock = (actor: string): string => join(outboxDir(paths, actor), ".lock");
@@ -738,7 +748,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   }
 
   function readInstancesRows(): H2AActorRegistration[] {
-    return readJsonl<H2AActorRegistration>(paths.instances).map((reg) => ({
+    return readRegistryRows<H2AActorRegistration>(paths.instances).map((reg) => ({
       ...reg,
       roles: toArray(reg.roles),
       scopes: toArray(reg.scopes)
@@ -990,7 +1000,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
     const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
     if (keyEventsCache && keyEventsCache.stamp === stamp) return keyEventsCache;
-    const all = readJsonl<H2AKeyEvent>(paths.keys);
+    const all = readRegistryRows<H2AKeyEvent>(paths.keys);
     const byInstance = new Map<string, H2AKeyEvent[]>();
     for (const e of all) {
       let arr = byInstance.get(e.instance);
