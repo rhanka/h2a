@@ -631,7 +631,10 @@ export function verifyBoundClaudeAccountEvidence(
   if (!expectedKey || obs.contextKey !== expectedKey || rec.bindingDigest !== expectedDigest) return { ok: false, reason: "digest-mismatch" };
   if (boundSession.sessionId !== wantSession.sessionId || boundSession.host !== wantSession.host || boundSession.workspace !== wantSession.workspace) return { ok: false, reason: "session-mismatch" };
   if (boundEnv.claudeConfigDir !== wantEnv.claudeConfigDir || boundEnv.effectiveHome !== wantEnv.effectiveHome || boundEnv.commandContext !== wantEnv.commandContext) return { ok: false, reason: "environment-mismatch" };
-  const verified: ClaudeBoundAccountVerification = { ok: true, ...obs, session: boundSession, environment: boundEnv, bindingDigest: rec.bindingDigest };
+  const verified: ClaudeBoundAccountVerification = {
+    ok: true, identity: obs.identity, generation: obs.generation, previousIdentity: obs.previousIdentity,
+    outcome: obs.outcome, switched: obs.switched, session: boundSession, environment: boundEnv, bindingDigest: rec.bindingDigest,
+  };
   freezePolicyValue(verified);
   return verified;
 }
