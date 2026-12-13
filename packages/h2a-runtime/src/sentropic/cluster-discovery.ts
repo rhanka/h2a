@@ -1,11 +1,11 @@
+import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { SentropicPublishError } from "./publish-errors.js";
 
 const MAX_BYTES = 64 * 1024;
-const DISCOVERY_PATH = "/.well-known/sentropic-cluster";
 function refuse(message: string): never {
   throw new SentropicPublishError("discovery", message);
 }
-
 function parseJson(bytes: Uint8Array): unknown {
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -32,11 +32,9 @@ function parseJson(bytes: Uint8Array): unknown {
 
 async function fetchJson(url: string, fetchImpl: typeof fetch, timeoutMs: number): Promise<unknown> {
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new SentropicPublishError("discovery", "Cluster metadata request timed out.")), timeoutMs);
-  });
+  const timeout = delay(timeoutMs, undefined, { signal: controller.signal })
+    .then(() => refuse("Cluster metadata request timed out."));
   const download = async () => {
     const response = await fetchImpl(url, { redirect: "manual", credentials: "omit", signal: controller.signal });
     if (response.redirected || (response.status >= 300 && response.status < 400) ||
@@ -56,10 +54,8 @@ async function fetchJson(url: string, fetchImpl: typeof fetch, timeoutMs: number
   try {
     return await Promise.race([timeout, download()]);
   } catch (error) {
-    if (error instanceof SentropicPublishError) throw error;
-    return refuse("Cluster metadata request failed.");
+    throw error instanceof SentropicPublishError ? error : new SentropicPublishError("discovery", "Cluster metadata request failed.");
   } finally {
-    clearTimeout(timer);
     controller.abort();
     void reader?.cancel().catch(() => {});
   }
@@ -72,7 +68,6 @@ function object(value: unknown, fields?: readonly string[]): Record<string, unkn
   }
   return value as Record<string, unknown>;
 }
-
 function httpsUrl(value: unknown, kind?: "origin" | "base"): string {
   if (typeof value !== "string" || value.length > 2048 || !/^https:\/\/[^/@%]+(?:\/|$)/u.test(value) ||
       /[%?#\\\s\p{Cc}]|\/\.{1,2}(?:\/|$)/u.test(value) ||
@@ -81,7 +76,6 @@ function httpsUrl(value: unknown, kind?: "origin" | "base"): string {
   if (!parsed || (kind === "origin" && value !== parsed.origin)) refuse("Invalid cluster metadata HTTPS origin.");
   return value;
 }
-
 function list<T>(value: unknown, parse: (entry: unknown) => T): T[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > 64) refuse("Invalid cluster metadata list.");
   const items = value.map(parse);
@@ -92,17 +86,13 @@ function integer(value: unknown, min: number): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) refuse("Invalid cluster metadata integer.");
   return value;
 }
-
 function parseDiscovery(value: unknown) {
-  const fields = ["version", "clusterId", "clusterOrigin", "issuer", "apiBase", "services", "authorizedOrigins",
-    "revision", "issuedAt", "expiresAt"];
-  const unsigned = !Object.hasOwn(object(value), "signature");
-  const raw = object(value, unsigned ? fields : [...fields, "signature"]);
-  const { clusterId, signature } = raw;
+  if (Object.hasOwn(object(value), "signature")) refuse("Signed discovery requires strict verification.");
+  const raw = object(value, ["version", "clusterId", "clusterOrigin", "issuer", "apiBase", "services", "authorizedOrigins",
+    "revision", "issuedAt", "expiresAt"]);
+  const { clusterId } = raw;
   if (raw.version !== "0.4" || typeof clusterId !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(clusterId) ||
-      (!unsigned && (typeof signature !== "string" || signature.length > 1024 ||
-        !/^[\w-]+\.\.[\w-]+$/u.test(signature)))) refuse("Invalid cluster discovery identity, version or signature.");
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(clusterId)) refuse("Invalid cluster discovery identity or version.");
   const issuedAt = integer(raw.issuedAt, 0);
   const expiresAt = integer(raw.expiresAt, 0);
   const now = Date.now() / 1000;
@@ -123,16 +113,14 @@ function parseDiscovery(value: unknown) {
   if (parsed.pages?.transport !== "mcp" || parsed["session-turn"]?.transport !== "session-turn") refuse("Missing required cluster services.");
   return { version: "0.4", clusterId, clusterOrigin: httpsUrl(raw.clusterOrigin, "origin"), issuer: httpsUrl(raw.issuer, "origin"),
     apiBase: httpsUrl(raw.apiBase, "base"), authorizedOrigins: list(raw.authorizedOrigins, (entry) => httpsUrl(entry, "origin")),
-    services: parsed, revision: integer(raw.revision, 1), issuedAt, expiresAt, signature };
+    services: parsed, revision: integer(raw.revision, 1), issuedAt, expiresAt };
 }
-
 export async function discoverCluster(url: string, { fetch: fetchImpl, allowUnsigned = false, timeoutMs = 5_000 }:
   { fetch: typeof fetch; allowUnsigned?: boolean; timeoutMs?: number }) {
   if (!allowUnsigned) refuse("Strict discovery verification is unavailable.");
   const origin = new URL(httpsUrl(url)).origin;
-  const discoveryUrl = origin + DISCOVERY_PATH;
+  const discoveryUrl = `${origin}/.well-known/sentropic-cluster`;
   const discovery = parseDiscovery(await fetchJson(discoveryUrl, fetchImpl, timeoutMs));
-  if (discovery.signature !== undefined) refuse("Signed discovery requires strict verification.");
   const { clusterOrigin, issuer, apiBase, services, authorizedOrigins } = discovery;
   const sameOrigin = (destination: string) => new URL(destination).origin === origin;
   if (authorizedOrigins.length !== 1 || authorizedOrigins[0] !== origin ||
@@ -147,4 +135,16 @@ export async function discoverCluster(url: string, { fetch: fetchImpl, allowUnsi
   if (!Object.values(oidc).every((value) => value === null || sameOrigin(value))) refuse("OIDC endpoint origin mismatch.");
   if (discovery.expiresAt <= Date.now() / 1000) refuse("Cluster discovery expired during verification.");
   return { discoveryUrl, discovery, oidc };
+}
+
+export async function approveClusterPairing(candidate: Awaited<ReturnType<typeof discoverCluster>>, { ask, trustFile }:
+  { ask?: (facts: string, prompt: string) => Promise<string>; trustFile?: string }) {
+  const facts = JSON.stringify({ mode: "lax", ...candidate }, null, 2);
+  const answer = `pair ${candidate.discovery.clusterId}`;
+  const confirmed = trustFile === undefined
+    ? await ask?.(facts, `Type '${answer}' to confirm pairing.`) === answer
+    : new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(trustFile)).trim() === facts;
+  if (!confirmed) refuse("Cluster pairing requires explicit confirmation.");
+  if (candidate.discovery.expiresAt <= Date.now() / 1000) refuse("Cluster discovery expired during approval.");
+  return candidate;
 }
