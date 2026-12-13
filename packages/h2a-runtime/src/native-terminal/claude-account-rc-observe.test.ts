@@ -62,6 +62,7 @@ import {
   LOT0_CAPABILITIES,
   accountIdentityKey,
   bindClaudeAccountObservation,
+  checkClaudeRcOptInEligibility,
   claudeAccountEnvironmentKey,
   computeClaudeAccountBindingDigest,
   createClaudeAccountGenerationTracker,
@@ -73,6 +74,7 @@ import {
   observeRemoteControlScreen,
   parseClaudeAuthStatus,
   resolveCanonicalRcName,
+  runClaudeRcTerminalAction,
   sameClaudeAccount,
   validateClaudeAccountOwnerPolicy,
   verifyBoundClaudeAccountEvidence,
@@ -81,6 +83,7 @@ import {
   type ClaudeAccountSourceSession,
   type ClaudeAuthStatusParse,
   type ClaudeAuthStatusRunner,
+  type ClaudeRcOptInTuple,
 } from "./claude-account-rc-observe.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1848,5 +1851,218 @@ describe("Step 3 — bind Lot 3 account evidence to source session and fork envi
       environment: { ...ENV_X, claudeConfigDir: "" },
       runner: () => fictitiousStatusJson("user@example.invalid", "org-fixture-0001"),
     })).toEqual({ ok: false, reason: "invalid-environment-binding" });
+  });
+});
+
+describe("Step 4 — Lot 4 exact R5 opt-in eligibility before any terminal action", () => {
+  const LIVE_SESSION: ClaudeAccountSourceSession = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+    host: "fixture-host-1",
+    workspace: "/fixture/workspace-a",
+  };
+  const EXACT_OPT_IN: ClaudeRcOptInTuple = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+  };
+
+  it("Stale opt-in produces zero terminal actions", () => {
+    const staleTuples: ReadonlyArray<readonly [ClaudeRcOptInTuple, "stale_incarnation" | "stale-host-generation" | "session-mismatch"]> = [
+      [{ ...EXACT_OPT_IN, incarnation: "inc-fixture-1" }, "stale_incarnation"],
+      [{ ...EXACT_OPT_IN, hostGeneration: "gen-fixture-1" }, "stale-host-generation"],
+      [{ ...EXACT_OPT_IN, sessionId: "fixture-conv-other" }, "session-mismatch"],
+    ];
+
+    for (const [staleOptIn, expectedReason] of staleTuples) {
+      expect(checkClaudeRcOptInEligibility({
+        optIn: staleOptIn,
+        liveSession: LIVE_SESSION,
+      })).toEqual({ eligible: false, reason: expectedReason });
+
+      const terminalSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => staleOptIn,
+        readLiveSession: () => LIVE_SESSION,
+        terminalAction: terminalSpy,
+      })).toEqual({ ok: false, reason: expectedReason });
+      expect(terminalSpy.mock.calls).toEqual([]);
+    }
+  });
+
+  it("missing or malformed opt-in and invalid live session refuse fail-closed with zero terminal actions", () => {
+    for (const missingOptIn of [null, undefined]) {
+      expect(checkClaudeRcOptInEligibility({
+        optIn: missingOptIn,
+        liveSession: LIVE_SESSION,
+      })).toEqual({ eligible: false, reason: "not_opted_in" });
+
+      const terminalSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => missingOptIn,
+        readLiveSession: () => LIVE_SESSION,
+        terminalAction: terminalSpy,
+      })).toEqual({ ok: false, reason: "not_opted_in" });
+      expect(terminalSpy.mock.calls).toEqual([]);
+    }
+
+    const malformedOptIns: readonly unknown[] = [
+      "fixture-conv-a",
+      [],
+      { sessionId: LIVE_SESSION.sessionId, hostGeneration: LIVE_SESSION.hostGeneration },
+      { ...EXACT_OPT_IN, extra: "leak" },
+      { ...EXACT_OPT_IN, sessionId: "" },
+      { ...EXACT_OPT_IN, hostGeneration: " gen-fixture-2" },
+      { ...EXACT_OPT_IN, incarnation: "inc-fixture-2\u0000" },
+    ];
+    for (const badOptIn of malformedOptIns) {
+      expect(checkClaudeRcOptInEligibility({
+        optIn: badOptIn as ClaudeRcOptInTuple,
+        liveSession: LIVE_SESSION,
+      })).toEqual({ eligible: false, reason: "invalid-opt-in" });
+
+      const terminalSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: () => badOptIn as ClaudeRcOptInTuple,
+        readLiveSession: () => LIVE_SESSION,
+        terminalAction: terminalSpy,
+      })).toEqual({ ok: false, reason: "invalid-opt-in" });
+      expect(terminalSpy.mock.calls).toEqual([]);
+    }
+
+    const badSession = { ...LIVE_SESSION, incarnation: "" } as ClaudeAccountSourceSession;
+    expect(checkClaudeRcOptInEligibility({
+      optIn: EXACT_OPT_IN,
+      liveSession: badSession,
+    })).toEqual({ eligible: false, reason: "invalid-session-binding" });
+
+    const throwingReadSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcTerminalAction({
+      readOptIn: () => { throw new Error("store unavailable"); },
+      readLiveSession: () => LIVE_SESSION,
+      terminalAction: throwingReadSpy,
+    })).toEqual({ ok: false, reason: "not_opted_in" });
+    expect(throwingReadSpy.mock.calls).toEqual([]);
+  });
+
+  it("an opt-in cannot be granted or restored through the CONTROL path", () => {
+    const controlMutationAttempts: readonly unknown[] = [
+      { role: "CONTROL", verb: "on" },
+      { role: "CONTROL", verb: "opt-in" },
+      { role: "CONTROL", verb: "grant-opt-in" },
+      { role: "CONTROL", verb: "restore-opt-in" },
+      { role: "CONTROL", action: "enable-opt-in" },
+      { role: "CONTROL", verb: "reconcile", optIn: EXACT_OPT_IN },
+      { role: "CONTROL", verb: "reconcile", grantOptIn: true },
+      { role: "CONTROL", verb: "reconcile", restoreOptIn: true },
+      { role: "CONTROL", verb: "reconcile", optInOverride: EXACT_OPT_IN },
+      { role: "CONTROL", verb: "reconcile", args: { restoreOptIn: EXACT_OPT_IN } },
+      null,
+      "grant-opt-in",
+    ];
+
+    for (const controlRequest of controlMutationAttempts) {
+      const readOptInSpy = vi.fn(() => EXACT_OPT_IN);
+      const terminalSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcTerminalAction({
+        readOptIn: readOptInSpy,
+        readLiveSession: () => LIVE_SESSION,
+        terminalAction: terminalSpy,
+        controlRequest,
+      })).toEqual({ ok: false, reason: "control-opt-in-forbidden" });
+      expect(readOptInSpy.mock.calls).toEqual([]);
+      expect(terminalSpy.mock.calls).toEqual([]);
+    }
+
+    // Even a valid CONTROL reconcile request cannot restore a stale incarnation opt-in.
+    const staleSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcTerminalAction({
+      readOptIn: () => ({ ...EXACT_OPT_IN, incarnation: "inc-fixture-1" }),
+      readLiveSession: () => LIVE_SESSION,
+      terminalAction: staleSpy,
+      controlRequest: { role: "CONTROL", verb: "reconcile", sessionId: LIVE_SESSION.sessionId },
+    })).toEqual({ ok: false, reason: "stale_incarnation" });
+    expect(staleSpy.mock.calls).toEqual([]);
+
+    // Extra grant/restore fields on the tuple itself fail closed.
+    expect(checkClaudeRcOptInEligibility({
+      optIn: { ...EXACT_OPT_IN, restoredBy: "CONTROL" } as unknown as ClaudeRcOptInTuple,
+      liveSession: LIVE_SESSION,
+    })).toEqual({ eligible: false, reason: "invalid-opt-in" });
+  });
+
+  it("re-checks eligibility immediately before each state-changing operation", () => {
+    let currentOptIn: ClaudeRcOptInTuple | null = { ...EXACT_OPT_IN };
+    let currentSession: ClaudeAccountSourceSession = { ...LIVE_SESSION };
+    const exitSpy = vi.fn(() => "exit-submitted");
+    const respawnSpy = vi.fn(() => "respawned");
+
+    const first = runClaudeRcTerminalAction({
+      readOptIn: () => currentOptIn,
+      readLiveSession: () => currentSession,
+      terminalAction: exitSpy,
+    });
+    expect(first).toEqual({
+      ok: true,
+      eligibility: { eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION },
+      result: "exit-submitted",
+    });
+    expect(exitSpy.mock.calls).toEqual([
+      [{ eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION }],
+    ]);
+
+    // Revocation between operation 1 and operation 2 stops the second.
+    currentOptIn = null;
+    const secondAfterRevoke = runClaudeRcTerminalAction({
+      readOptIn: () => currentOptIn,
+      readLiveSession: () => currentSession,
+      terminalAction: respawnSpy,
+    });
+    expect(secondAfterRevoke).toEqual({ ok: false, reason: "not_opted_in" });
+    expect(respawnSpy.mock.calls).toEqual([]);
+
+    // Incarnation change between operation 1 and operation 2 also stops the second.
+    currentOptIn = { ...EXACT_OPT_IN };
+    currentSession = { ...LIVE_SESSION, incarnation: "inc-fixture-3" };
+    const secondAfterIncarnationChange = runClaudeRcTerminalAction({
+      readOptIn: () => currentOptIn,
+      readLiveSession: () => currentSession,
+      terminalAction: respawnSpy,
+    });
+    expect(secondAfterIncarnationChange).toEqual({ ok: false, reason: "stale_incarnation" });
+    expect(respawnSpy.mock.calls).toEqual([]);
+  });
+
+  it("the exact matching tuple is eligible and returns frozen verified identity", () => {
+    const eligibility = checkClaudeRcOptInEligibility({
+      optIn: EXACT_OPT_IN,
+      liveSession: LIVE_SESSION,
+    });
+    expect(eligibility).toEqual({
+      eligible: true,
+      optIn: EXACT_OPT_IN,
+      session: LIVE_SESSION,
+    });
+    if (!eligibility.eligible) throw new Error("expected eligible tuple");
+    expect(Object.isFrozen(eligibility)).toBe(true);
+    expect(Object.isFrozen(eligibility.optIn)).toBe(true);
+    expect(Object.isFrozen(eligibility.session)).toBe(true);
+
+    const terminalSpy = vi.fn(() => "rc-reconnected");
+    const outcome = runClaudeRcTerminalAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      terminalAction: terminalSpy,
+      controlRequest: { role: "CONTROL", verb: "reconcile", sessionId: LIVE_SESSION.sessionId },
+    });
+    expect(outcome).toEqual({
+      ok: true,
+      eligibility: { eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION },
+      result: "rc-reconnected",
+    });
+    expect(terminalSpy.mock.calls).toEqual([
+      [{ eligible: true, optIn: EXACT_OPT_IN, session: LIVE_SESSION }],
+    ]);
   });
 });

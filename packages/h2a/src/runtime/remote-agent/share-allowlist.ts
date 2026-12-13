@@ -34,7 +34,7 @@ import {
   type ExclusionsLocationOptions
 } from "./exclusions.js";
 import { isShareRevision } from "./authority-ids.js";
-import { isCanonicalCatalogueSid } from "./wire-ids.js";
+import { isCanonicalCatalogueSid, nativeCatalogueSid } from "./wire-ids.js";
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
 export const SHARE_ALLOWLIST_FILENAME = "share-allowlist.json";
@@ -350,6 +350,27 @@ export function readShareOptIn(
   const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
   if (!current.ok) return undefined;
   return current.file.entries.find((e) => e.sid === input.sid);
+}
+
+/**
+ * Project the current H2A-RA opt-in entry for a native `sessionId` into the
+ * R5 eligibility tuple `(sessionId, hostGeneration, incarnation)`. Fails closed
+ * (`null`) if the session is excluded or either store is unavailable.
+ */
+export function readShareOptInTuple(
+  input: ExclusionsLocationOptions & { readonly sessionId: string }
+): { readonly sessionId: string; readonly hostGeneration: string; readonly incarnation: string } | null {
+  if (typeof input?.sessionId !== "string" || input.sessionId.length === 0 || /^\s|\s$/.test(input.sessionId) || input.sessionId.includes("\0")) {
+    return null;
+  }
+  const sid = nativeCatalogueSid(input.sessionId);
+  const exclusions = readExclusions(input);
+  if (!exclusions.ok || isSidExcluded(exclusions.file, sid)) return null;
+  const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
+  if (!current.ok) return null;
+  const entry = current.file.entries.find((e) => e.sid === sid);
+  if (!entry) return null;
+  return Object.freeze({ sessionId: input.sessionId, hostGeneration: entry.hostGeneration, incarnation: entry.incarnation });
 }
 
 /**
