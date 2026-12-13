@@ -466,22 +466,23 @@ export function validateClaudeAccountOwnerPolicy(input: unknown): ClaudeAccountO
 }
 /** Exact-identity membership in the declared accounts. An unknown
  * identity (null, or no organization) is never allowlisted. */
-export function isClaudeAccountInOwnerPolicy(policy: ClaudeAccountOwnerPolicy, identity: ClaudeAccountIdentity | null): boolean {
-  if (!identity || identity.organizationId === null) return false;
+export function isClaudeAccountInOwnerPolicy(policy: ClaudeAccountOwnerPolicy | null, identity: ClaudeAccountIdentity | null): boolean {
+  if (!policy || !identity || identity.organizationId === null) return false;
   const key = accountIdentityKey(identity);
   return policy.accounts.some((account) => accountIdentityKey(account) === key);
 }
 /** True only for an explicitly listed ordered pair: membership of both
  * accounts in `accounts` is not enough (RULING R2). */
-export function isClaudeAccountTransitionInOwnerPolicy(policy: ClaudeAccountOwnerPolicy, from: ClaudeAccountIdentity | null, to: ClaudeAccountIdentity | null): boolean {
-  if (!from || !to || from.organizationId === null || to.organizationId === null) return false;
+export function isClaudeAccountTransitionInOwnerPolicy(policy: ClaudeAccountOwnerPolicy | null, from: ClaudeAccountIdentity | null, to: ClaudeAccountIdentity | null): boolean {
+  if (!policy || !from || !to || from.organizationId === null || to.organizationId === null) return false;
   const fromKey = accountIdentityKey(from);
   const toKey = accountIdentityKey(to);
   return policy.allowedTransitions.some((transition) => accountIdentityKey(transition.from) === fromKey && accountIdentityKey(transition.to) === toKey);
 }
 /** Exact session-scope membership: `all` admits any reference, `none`
  * admits none, and `listed` admits only an exact listed tuple. */
-export function isClaudeSessionInOwnerPolicyScope(policy: ClaudeAccountOwnerPolicy, session: ClaudeAccountOwnerPolicySessionRef): boolean {
+export function isClaudeSessionInOwnerPolicyScope(policy: ClaudeAccountOwnerPolicy | null, session: ClaudeAccountOwnerPolicySessionRef): boolean {
+  if (!policy) return false;
   const scope = policy.sessionScope;
   if (scope.mode === "all") return true;
   if (scope.mode === "none") return false;
