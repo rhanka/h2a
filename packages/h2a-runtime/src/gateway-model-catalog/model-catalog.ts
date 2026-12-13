@@ -1,6 +1,6 @@
 /**
  * h2a embedded gateway model catalog — H0 mirror of the published #662
- * surface (llm-mesh 0.38.15 / llm-gateway 0.23.2).
+ * surface (llm-mesh 0.38.18 / llm-gateway 0.23.2).
  *
  * Canonical routing knowledge stays in llm-mesh; this module only names the
  * model ids `h2a run --model` accepts and normalizes readable aliases to
@@ -26,6 +26,7 @@ export const GEMINI_4_HYDROGEN = GEMINI_4_HYDROGEN_HIGH;
 export const GEMINI_4_CARBON = "gemini-4-carbon";
 export const GEMINI_3_8_FLASH = "gemini-3.8-flash";
 export const GPT_6_2_ASTRA = "gpt-6.2-astra";
+export const GPT_6_3_ASTRA = "gpt-6.3-astra";
 export const GPT_6_1_TERRA = "gpt-6.1-terra";
 export const CLAUDE_FABLE_5_2 = "claude-fable-5-2";
 export const MUSE_SPARK_1_3 = "muse-spark-1.3";
@@ -50,6 +51,7 @@ export const GATEWAY_MODEL_IDS = [
   GEMINI_4_CARBON,
   GEMINI_3_8_FLASH,
   GPT_6_2_ASTRA,
+  GPT_6_3_ASTRA,
   GPT_6_1_TERRA,
   CLAUDE_FABLE_5_2,
   MUSE_SPARK_1_3,
@@ -72,7 +74,7 @@ export type ModelLaunchAvailability =
  * mesh — e.g. `muse-ember-1.0` and `muse-ember-1.1` have no
  * `DEFAULT_TARGET_MAPPINGS` entry and route via the catalog profile
  * fallback (`resolveRequestedTargets`) when a `muse` account is enrolled.
- * The pinned llm-mesh 0.38.15 catalog carries both profiles.
+ * The pinned llm-mesh 0.38.18 catalog carries both profiles.
  */
 export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLaunchAvailability>> = {
   [GEMINI_4_ARGON_LOW]: { gatewayRoute: true },
@@ -89,6 +91,7 @@ export const MODEL_LAUNCH_AVAILABILITY: Readonly<Record<GatewayModelId, ModelLau
   [GEMINI_4_CARBON]: { gatewayRoute: true },
   [GEMINI_3_8_FLASH]: { gatewayRoute: true },
   [GPT_6_2_ASTRA]: { gatewayRoute: true },
+  [GPT_6_3_ASTRA]: { gatewayRoute: true },
   [GPT_6_1_TERRA]: { gatewayRoute: true },
   [CLAUDE_FABLE_5_2]: { gatewayRoute: true },
   [MUSE_SPARK_1_3]: { gatewayRoute: true },
@@ -159,6 +162,7 @@ export const GATEWAY_MODEL_ALIASES: Readonly<Record<string, GatewayModelId>> =
     flash: GEMINI_3_8_FLASH,
     "flash-high": GEMINI_3_8_FLASH,
     "gpt-6.2-astra": GPT_6_2_ASTRA,
+    "gpt-6.3-astra": GPT_6_3_ASTRA,
     "gpt-6.1-terra": GPT_6_1_TERRA,
     "claude-fable-5-2": CLAUDE_FABLE_5_2,
     "claude-fable-5.2": CLAUDE_FABLE_5_2,
