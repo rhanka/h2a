@@ -19,11 +19,44 @@
  * the key names and value types of one logged-in `claude auth status
  * --json` run (review q-781, blocker): no real value was recorded.
  */
-import { readFileSync } from "node:fs";
+import { chmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    fstatSync: vi.fn(fs.fstatSync),
+    openSync: vi.fn(fs.openSync),
+  };
+});
+
+const realFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+const ROOT_STAT = realFs.lstatSync("/");
+const USERNS_UNMAPPED_ROOT = (() => {
+  if (ROOT_STAT.uid !== 65534) return false;
+  try {
+    return !realFs.readFileSync("/proc/self/uid_map", "utf8").split("\n").some((line) => /^\s*0\s+/.test(line));
+  } catch {
+    return false;
+  }
+})();
+function withStat(stats: Stats, patch: Partial<Pick<Stats, "uid" | "dev" | "ino">>): Stats {
+  return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, patch);
+}
+const defaultFstatSync = ((fd: number, options?: Parameters<typeof realFs.fstatSync>[1]) => {
+  const stats = realFs.fstatSync(fd, options as never) as Stats;
+  if (USERNS_UNMAPPED_ROOT && stats.dev === ROOT_STAT.dev && stats.ino === ROOT_STAT.ino && stats.uid === 65534) {
+    return withStat(stats, { uid: 0 });
+  }
+  return stats;
+}) as typeof fstatSync;
+vi.mocked(fstatSync).mockImplementation(defaultFstatSync);
+
+import { loadClaudeAccountOwnerPolicy } from "./claude-account-owner-policy-file.js";
 
 import {
   LOT0_CAPABILITIES,
@@ -862,6 +895,135 @@ describe("Lot 1 — owner policy schema and validation (RULING R2)", () => {
   function expectRefusal(input: unknown, reason: string) {
     expect(validateClaudeAccountOwnerPolicy(input)).toEqual({ ok: false, reason });
   }
+
+  describe("Lot 2 — protected owner policy loading", () => {
+    let root: string;
+    let operator: string;
+    let lane: string;
+    let path: string;
+
+    beforeEach(() => {
+      const stateRoot = process.env.H2A_TEST_STATE_ROOT;
+      if (!stateRoot) throw new Error("H2A_TEST_STATE_ROOT is required");
+      root = realpathSync(mkdtempSync(join(stateRoot, "claude-owner-policy-")));
+      operator = join(root, "operator");
+      lane = join(root, "lane");
+      mkdirSync(operator, { mode: 0o700 });
+      mkdirSync(lane, { mode: 0o700 });
+      path = join(operator, "fixture.json");
+      writeFileSync(path, JSON.stringify(validInput()), { mode: 0o600 });
+    });
+
+    afterEach(() => {
+      vi.mocked(fstatSync).mockImplementation(defaultFstatSync);
+      vi.mocked(openSync).mockImplementation(realFs.openSync);
+      if (root) rmSync(root, { recursive: true, force: true });
+    });
+
+    const load = (configuredPath: string, laneWritableRoots = [lane]) =>
+      loadClaudeAccountOwnerPolicy({ claudeAccountOwnerPolicy: { path: configuredPath } }, { laneWritableRoots });
+
+    function expectNoPolicy(result: ReturnType<typeof load>, code: string) {
+      expect(result).toEqual({ policy: null, diagnostics: [{ code, detail: expect.any(String) }] });
+      expect(isClaudeAccountInOwnerPolicy(result.policy, ALICE)).toBe(false);
+      expect(isClaudeAccountTransitionInOwnerPolicy(result.policy, ALICE, BOB)).toBe(false);
+      expect(isClaudeSessionInOwnerPolicyScope(result.policy, SESSION_A)).toBe(false);
+    }
+
+    it("rejects a valid policy the agent can replace under the shared UID", () => {
+      const agentPolicy = join(lane, "fixture.json");
+      writeFileSync(agentPolicy, JSON.stringify(validInput()), { mode: 0o600 });
+      expectNoPolicy(load(agentPolicy), "untrusted-file");
+    });
+
+    it("rejects a path covered by a lane-writable root spelled through a symlink", () => {
+      const laneAlias = join(root, "lane-alias");
+      symlinkSync(operator, laneAlias);
+      expectNoPolicy(load(path, [lane, laneAlias]), "untrusted-file");
+    });
+
+    it("rejects symlinks at the file or an ancestor, and a hard link into the lane", () => {
+      const fileLink = join(operator, "alias.json");
+      symlinkSync(path, fileLink);
+      expectNoPolicy(load(fileLink), "untrusted-file");
+      const directoryLink = join(root, "operator-alias");
+      symlinkSync(operator, directoryLink);
+      expectNoPolicy(load(join(directoryLink, "fixture.json")), "untrusted-file");
+      linkSync(path, join(lane, "linked.json"));
+      expectNoPolicy(load(path), "untrusted-file");
+    });
+
+    it("rejects a group-writable file or ancestor", () => {
+      chmodSync(path, 0o620);
+      expectNoPolicy(load(path), "untrusted-file");
+      chmodSync(path, 0o600);
+      chmodSync(root, 0o770);
+      expectNoPolicy(load(path), "untrusted-file");
+    });
+
+    it("rejects oversized input even when the document would validate", () => {
+      writeFileSync(path, JSON.stringify(validInput()) + " ".repeat(64 * 1024));
+      expectNoPolicy(load(path), "untrusted-file");
+    });
+
+    it("returns no policy for missing configuration, a relative path, a missing file or invalid input", () => {
+      expectNoPolicy(loadClaudeAccountOwnerPolicy({}, { laneWritableRoots: [lane] }), "missing-path");
+      expectNoPolicy(load("fixture.json"), "untrusted-file");
+      expectNoPolicy(load(join(operator, "missing.json")), "untrusted-file");
+      writeFileSync(path, "{");
+      expectNoPolicy(load(path), "invalid-json");
+      writeFileSync(path, JSON.stringify({ ...validInput(), allowedTransitions: [{ from: ALICE, to: EVE }] }));
+      expectNoPolicy(load(path), "invalid-policy");
+    });
+
+    it("loads the configured protected policy and preserves its exact authorizations", () => {
+      const result = load(path);
+      expect(result).toEqual({ policy: expectPolicy(validInput()), diagnostics: [] });
+      expect(isClaudeAccountTransitionInOwnerPolicy(result.policy, ALICE, BOB)).toBe(true);
+      expect(isClaudeAccountTransitionInOwnerPolicy(result.policy, ALICE, CAROL)).toBe(false);
+    });
+
+    it("rejects a symlinked ancestor swapped before open, a bind-mount alias, an unresolvable lane root, and a foreign `/` UID", () => {
+      // 1. TOCTOU: swap `operator` to a symlink pointing to `evil` right before open.
+      const evil = join(root, "evil");
+      mkdirSync(evil, { mode: 0o700 });
+      writeFileSync(join(evil, "fixture.json"), JSON.stringify(validInput()), { mode: 0o600 });
+      let swapped = false;
+      vi.mocked(openSync).mockImplementation(((target: string, flags: number) => {
+        if (!swapped && (target.endsWith("/operator") || target.endsWith("/fixture.json"))) {
+          swapped = true;
+          renameSync(operator, `${operator}.orig`);
+          symlinkSync(evil, operator);
+        }
+        return realFs.openSync(target, flags);
+      }) as typeof openSync);
+      expectNoPolicy(load(path), "untrusted-file");
+      expect(swapped).toBe(true);
+      vi.mocked(openSync).mockImplementation(realFs.openSync);
+      rmSync(operator);
+      renameSync(`${operator}.orig`, operator);
+
+      // 2. Bind-mount alias sharing dev/ino with `lane`, plus unresolvable lane root.
+      const opStat = lstatSync(operator);
+      const laneStat = lstatSync(lane);
+      vi.mocked(fstatSync).mockImplementation(((fd: number) => {
+        const stats = defaultFstatSync(fd);
+        return stats.dev === opStat.dev && stats.ino === opStat.ino
+          ? withStat(stats, { dev: laneStat.dev, ino: laneStat.ino })
+          : stats;
+      }) as typeof fstatSync);
+      expectNoPolicy(load(path), "untrusted-file");
+      vi.mocked(fstatSync).mockImplementation(defaultFstatSync);
+      expectNoPolicy(load(path, [lane, join(root, "missing-lane")]), "untrusted-file");
+
+      // 3. Filesystem root `/` owned by another UID.
+      vi.mocked(fstatSync).mockImplementation(((fd: number) => {
+        const stats = realFs.fstatSync(fd);
+        return stats.dev === ROOT_STAT.dev && stats.ino === ROOT_STAT.ino ? withStat(stats, { uid: 4242 }) : stats;
+      }) as typeof fstatSync);
+      expectNoPolicy(load(path), "untrusted-file");
+    });
+  });
 
   it("accepts a four-account policy and returns a frozen copy detached from the input", () => {
     const input = validInput();
