@@ -51,13 +51,13 @@ function assertNoSymlinkAncestors(dir: string): string {
 function assertJournalOutsideMounts(jDir: string, deepest: string, path: string, scopeRoot: string, wt?: { repo: string; gitCommonDir: string }): void {
   const roots = [...(isAbsolute(path) ? [resolve(path)] : []), ...(isAbsolute(scopeRoot) ? [resolve(scopeRoot)] : []), ...(wt ? [wt.repo, wt.gitCommonDir] : [])];
   if (roots.some((p) => isPathUnderPrefix(jDir, p))) fail("cli-workspace-not-trusted", "Journal must reside outside lane mounts", true);
-  const enc = findEnclosingGitRoot(deepest);
-  if (!enc || !wt) return;
-  if (enc === wt.repo) fail("cli-workspace-not-trusted", "Journal must reside outside lane mounts", true);
-  try {
-    const gd = readFileSync(join(enc, ".git"), "utf8").match(/^gitdir:\s*(.+)/)?.[1]?.trim();
-    if (gd && isPathUnderPrefix(safeRealpath(resolve(enc, gd)) ?? "", wt.gitCommonDir)) fail("cli-workspace-not-trusted", "Journal must reside outside lane mounts", true);
-  } catch { /* not a linked worktree pointer file */ }
+  for (let cur = deepest; wt; cur = dirname(cur)) {
+    const enc = findEnclosingGitRoot(cur); if (!enc) break;
+    let gd: string | undefined;
+    try { gd = readFileSync(join(enc, ".git"), "utf8").match(/^gitdir:\s*(.+)/)?.[1]?.trim(); } catch { /* not a linked worktree pointer file */ }
+    if (enc === wt.repo || (gd && isPathUnderPrefix(safeRealpath(resolve(enc, gd)) ?? "", wt.gitCommonDir))) fail("cli-workspace-not-trusted", "Journal must reside outside lane mounts", true);
+    if (enc === "/") break; cur = enc;
+  }
 }
 function withJournal<T>(deps: AgyGrantJournalDeps, write: boolean, fn: (data: AgyGrantJournalData, now: number) => T, pre?: (deepest: string) => void): T {
   if (deps.enabled !== true) fail("agy-run-trust-disabled", "AGY grant journal is disabled");

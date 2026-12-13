@@ -895,8 +895,10 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     const siblingOut = join(externalLanesDir, "sibling-out");
     fx.addWorktree(siblingOut);
     const siblingOutReal = realpathSync(siblingOut);
+    const siblingOutNested = join(siblingOutReal, "nested-repo");
+    mkdirSync(join(siblingOutNested, ".git"), { recursive: true, mode: 0o700 });
 
-    // 1. Journal inside scopeRoot (new or pre-existing 0700 dir) or inside sibling lanes (in or out of scopeRoot) is rejected before mkdirSync.
+    // 1. Journal inside scopeRoot (new or pre-existing 0700 dir) or inside sibling lanes (in or out of scopeRoot, even under a nested .git) is rejected before mkdirSync.
     const scopeExisting = join(fx.scopeRoot, "state-0700");
     mkdirSync(scopeExisting, { mode: 0o700 });
     const badLocations = [
@@ -904,6 +906,7 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
       { path: join(scopeExisting, "journal.json"), preExists: true },
       { path: join(siblingInScope, "state", "journal.json"), preExists: false },
       { path: join(siblingOutReal, "state", "journal.json"), preExists: false },
+      { path: join(siblingOutNested, "state", "journal.json"), preExists: false },
     ];
     for (const loc of badLocations) {
       expect(() =>
