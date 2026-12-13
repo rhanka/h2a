@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -19,7 +20,7 @@ export const TRUST_POLICY_BASE: Readonly<TrustPolicyDocument> = Object.freeze({ 
 const FAIL_CLOSED: Readonly<TrustPolicyDocument> = Object.freeze({ ...TRUST_POLICY_BASE, enabled: false, allowedProfiles: Object.freeze([]) });
 const TOP_KEYS = new Set(["schema", "enabled", "allowedProfiles", "denyProfiles", "denyConductors", "denyPaths", "defaultLeaseSeconds", "maxLeaseSeconds", "requireOwnerPinning"]), DC_KEYS = new Set(["instances", "conductorNames", "workspaces"]);
 const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
-const norm = (p: string): string => safeRealpath(p) ?? resolve(p);
+const norm = (p: string): string => safeRealpath(p) ?? resolve(p), isSafeAbs = (p: string): boolean => isAbsolute(p) && !p.split(sep).includes("..") && !p.includes("\0");
 const within = (root: string, target: string): boolean => { const s = relative(root, target); return s !== ".." && !s.startsWith(`..${sep}`) && !isAbsolute(s); };
 export const defaultTrustPolicyPath = (env: Readonly<Record<string, string | undefined>> = process.env): string => join(resolveXdgConfigHome(env), "sentropic", "h2a", "trust-policy.json");
 export function collectExistingLaneWritableRoots(candidates: readonly string[], policyPath: string): { existing: string[]; lexicalRejected?: string } {
@@ -27,19 +28,18 @@ export function collectExistingLaneWritableRoots(candidates: readonly string[], 
   for (const raw of new Set(candidates.filter(Boolean))) { const abs = resolve(raw); try { lstatSync(abs); existing.push(abs); } catch { if (within(abs, target)) return { existing, lexicalRejected: raw }; } }
   return { existing };
 }
-const laneCandidates = (o: TrustPolicyLoadOptions) => { const e = o.env ?? process.env, fallbackCwd = o.cwd ?? (o.workspaceReal || o.targetReal ? undefined : process.cwd()); return [...(o.laneWritableRoots ?? []), o.workspaceReal, o.targetReal, ...(o.laneWritableRoots === undefined ? [fallbackCwd, tmpdir(), "/tmp", e["TMPDIR"], e["H2A_SESSION_SCRATCHPAD"], e["H2A_CAGE_DIR"]] : [o.cwd])].filter((x): x is string => Boolean(x)); };
-const needsProtectedRead = (p: string): boolean => { try { lstatSync(p); return true; } catch { for (let c = dirname(resolve(p)); c !== dirname(c); c = dirname(c)) { try { if (lstatSync(c).isSymbolicLink()) return true; } catch {} } return false; } };
-const readProtected = (path: string, opts: TrustPolicyLoadOptions) => {
-  const r = collectExistingLaneWritableRoots(laneCandidates(opts), path);
-  if (r.lexicalRejected || r.existing.some((root) => within(root, resolve(path)))) return { kind: "untrusted" as const, detail: `policy path inside lane-writable root ${r.lexicalRejected ?? path}` };
-  return needsProtectedRead(path) ? readProtectedOperatorFile(path, { laneWritableRoots: r.existing, ...(opts.ownerUid !== undefined ? { ownerUid: opts.ownerUid } : {}) }, 65_536) : { kind: "missing" as const, detail: `missing: ${path}` };
+const laneCandidates = (o: TrustPolicyLoadOptions) => { const e = o.env ?? process.env; return [...(o.laneWritableRoots ?? []), o.workspaceReal, o.targetReal, o.cwd, ...(o.laneWritableRoots === undefined ? [tmpdir(), "/tmp", e["TMPDIR"], e["H2A_SESSION_SCRATCHPAD"], e["H2A_CAGE_DIR"], e["H2A_LANE_WORKTREE"], e["H2A_LANE_CWD"]] : [])].filter((x): x is string => Boolean(x)); };
+const laneCheck = (path: string, opts: TrustPolicyLoadOptions) => {
+  const r = collectExistingLaneWritableRoots(laneCandidates(opts), path), t = resolve(path);
+  return { existing: r.existing, rejected: r.lexicalRejected ?? r.existing.find((x) => { const rp = safeRealpath(x); return within(x, t) || (rp !== undefined && within(rp, t)); }) };
 };
+const readProtected = (path: string, opts: TrustPolicyLoadOptions) => { const r = laneCheck(path, opts); return r.rejected ? { kind: "untrusted" as const, detail: `policy path inside lane-writable root ${r.rejected}` } : readProtectedOperatorFile(path, { laneWritableRoots: r.existing, ...(opts.ownerUid !== undefined ? { ownerUid: opts.ownerUid } : {}) }, 65_536); };
 const checkArr = (v: unknown, label: string, prof = false): string[] | string => !Array.isArray(v) || !v.every((x): x is string => typeof x === "string" && x.length > 0) ? `${label} must be string[]` : prof && (!v.every((x) => (TRUST_POLICY_PROFILES as readonly string[]).includes(x)) || new Set(v).size !== v.length) ? `${label} invalid profiles` : [...new Set(v)];
 export function validateTrustPolicyDocument(input: unknown): { ok: true; policy: TrustPolicyDocument } | { ok: false; reason: string } {
   if (!isPlain(input) || Reflect.ownKeys(input).some((k) => typeof k !== "string" || !TOP_KEYS.has(k)) || input["schema"] !== TRUST_POLICY_SCHEMA || typeof input["enabled"] !== "boolean") return { ok: false, reason: "invalid schema, enabled, or unknown field" };
   const allowed = checkArr(input["allowedProfiles"], "allowedProfiles", true), denied = input["denyProfiles"] === undefined ? [] : checkArr(input["denyProfiles"], "denyProfiles", true), paths = input["denyPaths"] === undefined ? [] : checkArr(input["denyPaths"], "denyPaths");
   if (typeof allowed === "string" || typeof denied === "string" || typeof paths === "string") return { ok: false, reason: typeof allowed === "string" ? allowed : typeof denied === "string" ? denied : paths as string };
-  if (paths.some((p) => !isAbsolute(p) || p.split(sep).includes(".."))) return { ok: false, reason: "denyPaths must be absolute without .." };
+  if (paths.some((p) => !isSafeAbs(p))) return { ok: false, reason: "denyPaths must be absolute without .." };
   const dcRaw = input["denyConductors"] ?? {}, denyConductors: Record<string, string[]> = {};
   if (!isPlain(dcRaw) || Reflect.ownKeys(dcRaw).some((k) => typeof k !== "string" || !DC_KEYS.has(k))) return { ok: false, reason: "invalid denyConductors" };
   for (const k of DC_KEYS) if (dcRaw[k] !== undefined) { const a = checkArr(dcRaw[k], `denyConductors.${k}`); if (typeof a === "string") return { ok: false, reason: a }; denyConductors[k] = a; }
@@ -60,7 +60,7 @@ export function resolveTrustPolicyLocation(opts: TrustPolicyLoadOptions = {}): {
   if (tp === undefined) return { ok: true, path: defPath, explicitPath: false };
   if (!isPlain(tp)) return { ok: false, result: failClosed(defPath, true, "trustPolicy config must be an object") };
   if (tp["path"] === undefined) return { ok: true, path: defPath, explicitPath: false };
-  return typeof tp["path"] === "string" && tp["path"].trim() ? { ok: true, path: tp["path"], explicitPath: true } : { ok: false, result: failClosed(defPath, true, "trustPolicy.path must be non-empty") };
+  const p = tp["path"]; return typeof p === "string" && p.trim() === p && isSafeAbs(p) && !p.endsWith(sep) ? { ok: true, path: p, explicitPath: true } : { ok: false, result: failClosed(defPath, true, "trustPolicy.path must be absolute without ..") };
 }
 export function loadTrustPolicy(opts: TrustPolicyLoadOptions = {}): TrustPolicyLoadResult {
   const env = opts.env ?? process.env, loc = resolveTrustPolicyLocation(opts);
@@ -99,16 +99,17 @@ export function evaluateTrustPolicy(policy: TrustPolicyDocument, target: { reado
   return policy.denyPaths.some((p) => isPathUnderPrefix(norm(target.targetReal), norm(p))) ? { allowed: false, code: "trust-path-denied", reason: `path ${target.targetReal} is denied by trust policy` } : { allowed: true };
 }
 export function mutateTrustPolicy(action: "disable" | "enable" | "set", opts: TrustPolicySetOptions, loadOpts: TrustPolicyLoadOptions = {}): void {
-  const loc = resolveTrustPolicyLocation(loadOpts), loaded = loadTrustPolicy(loadOpts);
+  const loc = resolveTrustPolicyLocation(loadOpts);
   if (!loc.ok) throw new Error(loc.result.alert?.message ?? "invalid trust policy location");
-  const roots = collectExistingLaneWritableRoots(laneCandidates(loadOpts), loc.path);
-  if (roots.lexicalRejected || roots.existing.some((r) => within(r, resolve(loc.path)))) throw new Error(`refusing policy write inside lane-writable root: ${loc.path}`);
+  if (laneCheck(loc.path, loadOpts).rejected) throw new Error(`refusing policy write inside lane-writable root: ${loc.path}`);
+  const probe = readProtected(join(dirname(loc.path), `.h2a-policy-probe-${randomUUID()}`), loadOpts), loaded = loadTrustPolicy(loadOpts);
+  if (probe.kind !== "missing") throw new Error(probe.kind === "untrusted" ? probe.detail : `untrusted policy directory: ${dirname(loc.path)}`);
   if (action !== "disable" && !opts.reset && loaded.source === "fail-closed") throw new Error(loaded.alert?.message ?? "trust policy is corrupt; run disable or set --reset");
   const csv = (xs?: readonly string[]) => (xs ?? []).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean), b = loaded.policy;
   const inst = new Set(b.denyConductors.instances ?? []), names = new Set(b.denyConductors.conductorNames ?? []), ws = new Set(b.denyConductors.workspaces ?? []);
   for (const id of csv(opts.denyConductor)) { inst.add(id); if (!id.includes(":")) names.add(id); }
   for (const id of csv(opts.allowConductor)) { inst.delete(id); names.delete(id); ws.delete(id); }
-  const next: unknown = action === "disable" ? { ...(loaded.source === "file" ? b : loaded.source === "fail-closed" ? { ...TRUST_POLICY_BASE, allowedProfiles: [] } : TRUST_POLICY_BASE), enabled: false }
+  const next: unknown = action === "disable" ? { ...b, enabled: false }
     : action === "enable" ? { ...b, enabled: true } : opts.reset ? TRUST_POLICY_BASE
     : { ...b, ...(opts.profiles !== undefined ? { allowedProfiles: csv([opts.profiles]) } : {}), ...(opts.denyProfile?.length ? { denyProfiles: [...new Set([...b.denyProfiles, ...csv(opts.denyProfile)])] } : {}), ...(opts.denyPath?.length ? { denyPaths: [...new Set([...b.denyPaths, ...csv(opts.denyPath).map((p) => isAbsolute(p) ? norm(p) : p)])] } : {}), ...(opts.defaultTtl !== undefined ? { defaultLeaseSeconds: Number(opts.defaultTtl) } : {}), ...(opts.maxTtl !== undefined ? { maxLeaseSeconds: Number(opts.maxTtl) } : {}), denyConductors: { ...(inst.size ? { instances: [...inst] } : {}), ...(names.size ? { conductorNames: [...names] } : {}), ...(ws.size ? { workspaces: [...ws] } : {}) } };
   const v = validateTrustPolicyDocument(next); if (!v.ok) throw new Error(v.reason);
