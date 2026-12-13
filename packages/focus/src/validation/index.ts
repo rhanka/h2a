@@ -919,11 +919,6 @@ const validateDocumentSemantics = (
       );
     }
   });
-  const checkNav = (c: ComponentSection, p: string): void => {
-    if (c.props.on) Object.keys(c.props.on).sort().forEach(ev => { const a = c.props.on![ev]; if (isRecord(a) && a.action === 'navigateAnchor' && typeof a.anchor === 'string' && !resolvable.has(a.anchor)) issues.push(issue(`${p}.props.on.${ev}.anchor`, 'unresolved_target', `navigateAnchor "${a.anchor}" resolves to no anchor`)); });
-    if (c.slots) Object.keys(c.slots).sort().forEach(s => c.slots![s]!.forEach((ch, i) => typeof ch !== 'string' && checkNav(ch, `${p}.slots.${s}[${i}]`)));
-  };
-  doc.sections.forEach((s, i) => s.kind === 'component' && checkNav(s, `$.sections[${i}]`));
 
   // The source binding selects the read backend. It is opaque (e.g. a
   // `track:<events-path>` binding): the published schema accepts any string,

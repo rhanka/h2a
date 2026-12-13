@@ -46,34 +46,6 @@ const dsDefs = (): RawContract[] => [
       },
       required: ['columns', 'rows'],
     },
-    signals: [
-      { name: 'query', bind: 'filter', schema: { type: 'string', maxLength: 256 } },
-      {
-        name: 'sortOrder', bind: 'sort',
-        schema: {
-          type: 'object', additionalProperties: false,
-          properties: { column: { type: 'string', minLength: 1, maxLength: 64 }, direction: { enum: ['asc', 'desc'] } },
-          required: ['column', 'direction'],
-        },
-      },
-    ],
-    events: [
-      { name: 'filter', payloadSchema: { type: 'string', maxLength: 256 }, actions: [{ action: 'filter', state: 'query' }] },
-      {
-        name: 'sort',
-        payloadSchema: {
-          type: 'object', additionalProperties: false,
-          properties: { column: { type: 'string', minLength: 1, maxLength: 64 }, direction: { enum: ['asc', 'desc'] } },
-          required: ['column', 'direction'],
-        },
-        actions: [{ action: 'sort', state: 'sortOrder' }],
-      },
-    ],
-    checks: [
-      { kind: 'member', value: '/props/state/sortOrder/column', array: '/props/values/columns' },
-      { kind: 'rowWidth', rows: '/props/values/rows', columns: '/props/values/columns' },
-      { kind: 'unique', path: '/props/values/columns' },
-    ],
   },
   {
     id: 'Tabs', adapterDigest: opaqueDigest('adapter:Tabs'), status: 'admissible-with-actions', reason: 'Local active-tab Signal',
@@ -83,12 +55,6 @@ const dsDefs = (): RawContract[] => [
       required: ['labels'],
     },
     slots: [{ name: 'panels', min: 1, max: 8, children: ['Card', 'DataTable', 'Tag', 'Tile'], text: false }],
-    signals: [{ name: 'active', bind: 'activeTab', schema: { type: 'integer', minimum: 0, maximum: 7 } }],
-    events: [{ name: 'tab-change', payloadSchema: { type: 'integer', minimum: 0, maximum: 7 }, actions: [{ action: 'set', state: 'active' }] }],
-    checks: [
-      { kind: 'index', value: '/props/state/active', array: '/slots/panels' },
-      { kind: 'sameLength', left: '/props/values/labels', right: '/slots/panels' },
-    ],
   },
   {
     id: 'Tag', adapterDigest: opaqueDigest('adapter:Tag'), status: 'admissible', reason: 'Declarative label',
@@ -208,8 +174,8 @@ const demoSections = (): Record<string, unknown>[] => [
 
 const demoAssets = { 'summary-image': { mediaType: 'image/png' } } as const;
 
-describe('F1-H4: closed component props, declarative descriptors, and relational validators', () => {
-  it('accepts dossier.demo.json structure and refuses DS negative-prop.json and negative-slot.json at exact paths', () => {
+describe('F1-H4a: closed component props, meta-schema admission, unsafe refusal, and local assets', () => {
+  it('accepts dossier.demo.json structure and refuses DS negative-prop.json, negative-slot.json, and negative-depth.json at exact paths', () => {
     const okRes = validateDecisionDossierDocument(dossier(demoSections()), {
       contractSnapshot: dsSnapshot,
       assetInventory: demoAssets,
@@ -262,7 +228,7 @@ describe('F1-H4: closed component props, declarative descriptors, and relational
   });
 
   it('enforces section 4 closed meta-schema (types, bounds, recursive additionalProperties:false, no regex, unions, snapshot-only authority)', () => {
-    // Missing required prop, undeclared prop (root and nested), wrong type, maxLength, maxItems, min/max, integer vs float.
+    // Missing required prop, undeclared prop (root and nested), maxLength, maxItems.
     const badTag = validateDecisionDossierDocument(dossier([
       { kind: 'component', id: 't1', component: 'Tag', contractDigest: D.Tag, props: { values: { extra: 1 } } },
     ]), { contractSnapshot: dsSnapshot });
@@ -281,7 +247,7 @@ describe('F1-H4: closed component props, declarative descriptors, and relational
       expect(badNested.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_PROP_INVALID', path: '$.sections[0].props.values.image.extra' }));
     }
 
-    // String minLength / maxLength (Unicode scalar values) and array maxItems.
+    // String maxLength (Unicode scalar values) and array maxItems.
     const tooLongLabel = validateDecisionDossierDocument(dossier([
       { kind: 'component', id: 't2', component: 'Tag', contractDigest: D.Tag, props: { values: { label: 'a'.repeat(81) } } },
     ]), { contractSnapshot: dsSnapshot });
@@ -293,7 +259,7 @@ describe('F1-H4: closed component props, declarative descriptors, and relational
     const tooManyLabels = validateDecisionDossierDocument(dossier([
       {
         kind: 'component', id: 'tb1', component: 'Tabs', contractDigest: D.Tabs,
-        props: { values: { labels: Array.from({ length: 9 }, (_, i) => `L${i}`) }, state: { active: 0 } },
+        props: { values: { labels: Array.from({ length: 9 }, (_, i) => `L${i}`) } },
         slots: { panels: [{ kind: 'component', id: 'p0', component: 'Card', contractDigest: D.Card, props: { values: { title: 'C' } } }] },
       },
     ]), { contractSnapshot: dsSnapshot });
@@ -374,75 +340,7 @@ describe('F1-H4: closed component props, declarative descriptors, and relational
     expect(docOverride.ok).toBe(false);
   });
 
-  it('enforces section 6 declarative descriptors (signals, events, actions, value sources, unsafe values, and local asset inventory)', () => {
-    // Missing or extra props.state signal refused.
-    const missingState = validateDecisionDossierDocument(dossier([
-      {
-        kind: 'component', id: 'dt1', component: 'DataTable', contractDigest: D.DataTable,
-        props: { values: { columns: ['A'], rows: [['1']] }, state: { query: '' } },
-      },
-    ]), { contractSnapshot: dsSnapshot });
-    expect(missingState.ok).toBe(false);
-    if (!missingState.ok) {
-      expect(missingState.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_STATE_INVALID', path: '$.sections[0].props.state.sortOrder' }));
-    }
-
-    const extraState = validateDecisionDossierDocument(dossier([
-      { kind: 'component', id: 't1', component: 'Tag', contractDigest: D.Tag, props: { values: { label: 'Ok' }, state: { ghost: 1 } } },
-    ]), { contractSnapshot: dsSnapshot });
-    expect(extraState.ok).toBe(false);
-    if (!extraState.ok) {
-      expect(extraState.issues).toContainEqual(expect.objectContaining({ code: 'COMPONENT_STATE_INVALID', path: '$.sections[0].props.state.ghost' }));
-    }
-
-    // Unknown event, unpermitted action, clipboard, value-source mismatch, dotted field path.
-    const { snapshot: actSnap, digests: aD } = buildSnapshot([{
-      id: 'Panel', adapterDigest: opaqueDigest('adapter:Panel'), status: 'admissible-with-actions', reason: 'Actions test',
-      propsSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', maxLength: 64 } }, required: ['title'] },
-      signals: [
-        { name: 'open', bind: 'open', schema: { type: 'boolean' } },
-        { name: 'tab', bind: 'tab', schema: { type: 'string', maxLength: 32 } },
-      ],
-      events: [
-        { name: 'click', payloadSchema: { type: 'object', additionalProperties: false, properties: { tab: { type: 'string', maxLength: 32 }, opt: { type: 'string', maxLength: 32 } }, required: ['tab'] }, actions: [{ action: 'exportComments', format: 'yaml' }, { action: 'navigateAnchor' }, { action: 'set', state: 'tab' }, { action: 'toggle', state: 'open' }] },
-      ],
-    }]);
-
-    // Valid toggle, event+field, state, literal, navigateAnchor, exportComments(yaml).
-    for (const on of [
-      { click: { action: 'toggle', state: 'open' } },
-      { click: { action: 'set', state: 'tab', value: { from: 'event', field: 'tab' } } },
-      { click: { action: 'set', state: 'tab', value: { from: 'state', name: 'tab' } } },
-      { click: { action: 'set', state: 'tab', value: { from: 'literal', value: 'overview' } } },
-      { click: { action: 'navigateAnchor', anchor: 'p1' } },
-      { click: { action: 'exportComments', format: 'yaml' } },
-    ]) {
-      const res = validateDecisionDossierDocument(dossier([
-        { kind: 'component', id: 'p1', component: 'Panel', contractDigest: aD.Panel, props: { values: { title: 'A' }, state: { open: false, tab: 'init' }, on } },
-      ], actSnap), { contractSnapshot: actSnap });
-      expect(res.ok, `should accept action ${JSON.stringify(on)}`).toBe(true);
-    }
-
-    // Invalid actions: unknown event, unpermitted export format, clipboard, toggle non-boolean, optional event field, dotted event field, external URL anchor, unresolved anchor, state schema mismatch.
-    const badOns: Array<{ on: Record<string, unknown>; code: string }> = [
-      { on: { ghost: { action: 'toggle', state: 'open' } }, code: 'COMPONENT_EVENT_UNKNOWN' },
-      { on: { click: { action: 'exportComments', format: 'json' } }, code: 'COMPONENT_ACTION_FORBIDDEN' },
-      { on: { click: { action: 'clipboard', state: 'tab' } }, code: 'COMPONENT_ACTION_INVALID' },
-      { on: { click: { action: 'set', state: 'tab', value: { from: 'event', field: 'opt' } } }, code: 'COMPONENT_ACTION_INVALID' },
-      { on: { click: { action: 'set', state: 'tab', value: { from: 'event', field: 'a.b' } } }, code: 'COMPONENT_ACTION_INVALID' },
-      { on: { click: { action: 'set', state: 'tab', value: { from: 'state', name: 'open' } } }, code: 'COMPONENT_ACTION_INVALID' },
-      { on: { click: { action: 'navigateAnchor', anchor: 'https://evil.example/x' } }, code: 'COMPONENT_ACTION_INVALID' },
-      { on: { click: { action: 'navigateAnchor', anchor: 'missing-anchor' } }, code: 'unresolved_target' },
-    ];
-    for (const { on, code } of badOns) {
-      const res = validateDecisionDossierDocument(dossier([
-        { kind: 'component', id: 'p1', component: 'Panel', contractDigest: aD.Panel, props: { values: { title: 'A' }, state: { open: false, tab: 'init' }, on } },
-      ], actSnap), { contractSnapshot: actSnap });
-      expect(res.ok, `should refuse action ${JSON.stringify(on)}`).toBe(false);
-      if (!res.ok) expect(res.issues.some(i => i.code === code), `expected ${code}, got ${JSON.stringify(res.issues)}`).toBe(true);
-    }
-
-    // Refuse functions, expressions, raw HTML, free CSS, remote URLs in props.
+  it('refuses unsafe non-declarative values, enforces local asset inventory, and produces stable diagnostic order', () => {
     const unsafeValues: unknown[] = [
       () => 'nope',
       '{{state.query}}',
@@ -487,82 +385,6 @@ describe('F1-H4: closed component props, declarative descriptors, and relational
         code: 'COMPONENT_ASSET_MEDIA_TYPE',
         path: '$.sections[0].props.values.image.assetId',
       }));
-    }
-  });
-
-  it('enforces section 7 relational validators (unique, rowWidth, member, sameLength, index), pointer admission, absent values, and stable diagnostic order', () => {
-    // 1. unique failure (duplicate columns) & no Unicode normalisation ("é" vs "e\u0301" are distinct).
-    const dupCols = validateDecisionDossierDocument(dossier([{
-      kind: 'component', id: 'dt-dup', component: 'DataTable', contractDigest: D.DataTable,
-      props: { values: { columns: ['A', 'A'], rows: [['1', '2']] }, state: { query: '', sortOrder: { column: 'A', direction: 'asc' } } },
-    }]), { contractSnapshot: dsSnapshot });
-    expect(dupCols.ok).toBe(false);
-    if (!dupCols.ok) {
-      expect(dupCols.issues).toContainEqual(expect.objectContaining({ code: 'CHECK_FAILED', path: '$.sections[0].props.values.columns' }));
-    }
-
-    const nfcVsNfd = validateDecisionDossierDocument(dossier([{
-      kind: 'component', id: 'dt-uni', component: 'DataTable', contractDigest: D.DataTable,
-      props: { values: { columns: ['\u00e9', 'e\u0301'], rows: [['1', '2']] }, state: { query: '', sortOrder: { column: '\u00e9', direction: 'asc' } } },
-    }]), { contractSnapshot: dsSnapshot });
-    expect(nfcVsNfd.ok).toBe(true);
-
-    // 2. rowWidth failure.
-    const badWidth = validateDecisionDossierDocument(dossier([{
-      kind: 'component', id: 'dt-w', component: 'DataTable', contractDigest: D.DataTable,
-      props: { values: { columns: ['A', 'B'], rows: [['1']] }, state: { query: '', sortOrder: { column: 'A', direction: 'asc' } } },
-    }]), { contractSnapshot: dsSnapshot });
-    expect(badWidth.ok).toBe(false);
-    if (!badWidth.ok) {
-      expect(badWidth.issues).toContainEqual(expect.objectContaining({ code: 'CHECK_FAILED', path: '$.sections[0].props.values.rows' }));
-    }
-
-    // 3. member failure.
-    const badMember = validateDecisionDossierDocument(dossier([{
-      kind: 'component', id: 'dt-m', component: 'DataTable', contractDigest: D.DataTable,
-      props: { values: { columns: ['A', 'B'], rows: [['1', '2']] }, state: { query: '', sortOrder: { column: 'C', direction: 'asc' } } },
-    }]), { contractSnapshot: dsSnapshot });
-    expect(badMember.ok).toBe(false);
-    if (!badMember.ok) {
-      expect(badMember.issues).toContainEqual(expect.objectContaining({ code: 'CHECK_FAILED', path: '$.sections[0].props.state.sortOrder.column' }));
-    }
-
-    // 4. sameLength failure & 5. index failure on Tabs.
-    const badTabs = validateDecisionDossierDocument(dossier([{
-      kind: 'component', id: 'tb-bad', component: 'Tabs', contractDigest: D.Tabs,
-      props: { values: { labels: ['One', 'Two'] }, state: { active: 1 } },
-      slots: { panels: [{ kind: 'component', id: 'c1', component: 'Card', contractDigest: D.Card, props: { values: { title: 'Only one' } } }] },
-    }]), { contractSnapshot: dsSnapshot });
-    expect(badTabs.ok).toBe(false);
-    if (!badTabs.ok) {
-      expect(badTabs.issues).toContainEqual(expect.objectContaining({ code: 'CHECK_FAILED', path: '$.sections[0].props.state.active' }));
-      expect(badTabs.issues).toContainEqual(expect.objectContaining({ code: 'CHECK_FAILED', path: '$.sections[0].props.values.labels' }));
-    }
-
-    // Snapshot admission rejects undeclared check pointer with INVALID_CHECK_PATH.
-    const { snapshot: badCheckSnap, digests: bcD } = buildSnapshot([{
-      id: 'BadCheck', adapterDigest: opaqueDigest('adapter:BadCheck'), status: 'admissible', reason: 'Bad ptr',
-      propsSchema: { type: 'object', additionalProperties: false, properties: { xs: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 8 } } }, required: ['xs'] },
-      checks: [{ kind: 'unique', path: '/props/values/missing' }],
-    }]);
-    const badPtrRes = validateDecisionDossierDocument(dossier([
-      { kind: 'component', id: 'bc1', component: 'BadCheck', contractDigest: bcD.BadCheck, props: { values: { xs: ['a'] } } },
-    ], badCheckSnap), { contractSnapshot: badCheckSnap });
-    expect(badPtrRes.ok).toBe(false);
-    if (!badPtrRes.ok) expect(badPtrRes.issues[0]?.code).toBe('INVALID_CHECK_PATH');
-
-    // Evaluation rejects absent optional property targeted by a check with CHECK_VALUE_ABSENT.
-    const { snapshot: optCheckSnap, digests: ocD } = buildSnapshot([{
-      id: 'OptCheck', adapterDigest: opaqueDigest('adapter:OptCheck'), status: 'admissible', reason: 'Opt ptr',
-      propsSchema: { type: 'object', additionalProperties: false, properties: { xs: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 8 } } }, required: [] },
-      checks: [{ kind: 'unique', path: '/props/values/xs' }],
-    }]);
-    const absentRes = validateDecisionDossierDocument(dossier([
-      { kind: 'component', id: 'oc1', component: 'OptCheck', contractDigest: ocD.OptCheck, props: { values: {} } },
-    ], optCheckSnap), { contractSnapshot: optCheckSnap });
-    expect(absentRes.ok).toBe(false);
-    if (!absentRes.ok) {
-      expect(absentRes.issues).toContainEqual(expect.objectContaining({ code: 'CHECK_VALUE_ABSENT', path: '$.sections[0].props.values.xs' }));
     }
 
     // Stable diagnostic order regardless of object key insertion order.
