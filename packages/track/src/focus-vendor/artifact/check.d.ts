@@ -14,6 +14,7 @@ export interface FocusArtifactCheckOptions {
     readonly readabilityOptions?: ReadabilityOptions;
     /** Optional authoring or history mode forwarded to document validation. */
     readonly mode?: ValidationModeOptions["mode"];
+    readonly contractSnapshot?: ValidationModeOptions["contractSnapshot"];
 }
 export interface FocusArtifactCheckOk {
     readonly ok: true;

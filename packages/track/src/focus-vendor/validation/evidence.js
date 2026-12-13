@@ -1,3 +1,4 @@
+import { collectComponentAnchors } from './index.js';
 import { array, EvidenceError, fail, record, strings, text } from './evidence-shape.js';
 import { checkSources } from './evidence-sources.js';
 /** Dispatch before the legacy closed validator, keeping its shape and identity intact. */
@@ -15,6 +16,8 @@ export function checkEvidence(value, legacy) {
         };
         if (Array.isArray(base.sections))
             base.sections = base.sections.map((raw, i) => {
+                if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.kind === 'component')
+                    return raw;
                 const section = strip(raw, `$.sections[${i}]`);
                 if (section?.kind === 'optionSet' && Array.isArray(section.options))
                     return { ...section,
@@ -30,13 +33,9 @@ export function checkEvidence(value, legacy) {
                 fail(path, 'duplicate_id', `Duplicate id ${id}`);
             seen.add(id);
         };
-        doc.sections.forEach(s => {
-            register(s.id, '$.sections');
-            targets.add(s.id);
-            targets.add(s.targetRef);
-            if (s.kind === 'optionSet')
-                s.options.forEach(o => { register(o.id, '$.sections.options'); targets.add(o.id); targets.add(o.targetRef); });
-        });
+        doc.sections.forEach((s, i) => s.kind === 'component' ? collectComponentAnchors(s, `$.sections[${i}]`).forEach(a => (register(a.id, a.path), targets.add(a.id))) : (register(s.id, `$.sections[${i}].id`), targets.add(s.id), targets.add(s.targetRef), s.kind === 'optionSet' && s.options.forEach((o, j) => (register(o.id, `$.sections[${i}].options[${j}].id`), targets.add(o.id), targets.add(o.targetRef)))));
+        const pre = new Set(seen);
+        [['sources', rawSources], ['citations', rawCitations], ['evidenceGroups', rawGroups], ['annexes', rawAnnexes]].forEach(([k, raw]) => Array.isArray(raw) && raw.forEach((item, i) => typeof item?.id === 'string' && item.id.trim() && (pre.has(item.id) ? fail(`$.${k}[${i}].id`, 'duplicate_id', `Duplicate id ${item.id}`) : pre.add(item.id))));
         const { sources, lineCounts } = checkSources(rawSources, register);
         const sourceMap = new Map(sources.map(s => [s.id, s]));
         const citations = array(rawCitations, '$.citations').map((raw, i) => {
