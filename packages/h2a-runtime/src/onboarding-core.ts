@@ -49,6 +49,7 @@ export const AGY_FLOCK_CANDIDATES: readonly string[] = Object.freeze([
 
 export type OnboardingFailureCode =
   | "cli-workspace-not-trusted"
+  | "agy-run-trust-disabled"
   | "cli-first-run-wizard"
   | "cli-hooks-review-required"
   | "cli-trust-config-unreadable"
@@ -1838,13 +1839,11 @@ export interface AgyTrustPrecheckResult {
   readonly alerts: readonly TrustOwnerAlert[];
 }
 
-export function checkAgyTrustPrecheckSync(options: {
-  readonly cwd: string;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-}): AgyTrustPrecheckResult {
-  const env = options.env ?? process.env;
-  const realCwd = canonicalizeWorkspacePath(options.cwd);
-
+export function readAgyTrustPolicySync(
+  realCwd: string,
+  env: Readonly<Record<string, string | undefined>>,
+  includeRootRefusal = false,
+) {
   if (isUnsupportedTrustRoot(realCwd, env)) {
     throw new OnboardingLaunchError({
       code: "cli-trust-unsupported-cwd",
@@ -1900,7 +1899,7 @@ export function checkAgyTrustPrecheckSync(options: {
   const normalizedRefused = new Set(normalizedRefusedList);
 
   // Reject any explicitly refused directory or descendant immediately (even if present in an ancestor subtree or settings).
-  if (normalizedRefusedList.some((refusedRoot) => isPathUnderPrefix(realCwd, refusedRoot))) {
+  if (normalizedRefusedList.some((root) => (includeRootRefusal && root === "/") || isPathUnderPrefix(realCwd, root))) {
     throw new OnboardingLaunchError({
       code: "cli-trust-refused",
       phase: "onboarding",
@@ -1932,6 +1931,18 @@ export function checkAgyTrustPrecheckSync(options: {
       }
     }
   }
+
+  return { settings, approvals, normalizedRefused, normalizedSettings, untrackedPaths, alerts };
+}
+
+export function checkAgyTrustPrecheckSync(options: {
+  readonly cwd: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}): AgyTrustPrecheckResult {
+  const env = options.env ?? process.env;
+  const realCwd = canonicalizeWorkspacePath(options.cwd);
+  const { settings, approvals, normalizedRefused, normalizedSettings, untrackedPaths, alerts } =
+    readAgyTrustPolicySync(realCwd, env);
 
   // 1. Exact presence in agy settings.json trustedWorkspaces.
   if (normalizedSettings.includes(realCwd)) {
