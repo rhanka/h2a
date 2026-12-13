@@ -68,7 +68,7 @@ export function parseClaudeAuthStatus(stdout: string): ClaudeAuthStatusParse {
 }
 
 export function accountIdentityKey(identity: ClaudeAccountIdentity): string {
-  return `${identity.email}|${identity.organizationId ?? ""}`;
+  return JSON.stringify([identity.email, identity.organizationId]);
 }
 
 /** True only when both identities are known and equal. Unknown (null) is
@@ -427,7 +427,7 @@ export function validateClaudeAccountOwnerPolicy(input: unknown): ClaudeAccountO
     const toKey = accountIdentityKey(to.value);
     if (fromKey === toKey) return policyRefusal("invalid-transition");
     if (!declared.has(fromKey) || !declared.has(toKey)) return policyRefusal("unknown-account");
-    const pair = `${fromKey}\u0000${toKey}`;
+    const pair = JSON.stringify([fromKey, toKey]);
     if (seenPairs.has(pair)) return policyRefusal("duplicate-transition");
     seenPairs.add(pair);
     transitions.push({ from: from.value, to: to.value });
@@ -451,7 +451,7 @@ export function validateClaudeAccountOwnerPolicy(input: unknown): ClaudeAccountO
       if (!parsed.ok) return parsed;
       const { sessionId, hostGeneration, incarnation } = parsed.value;
       if (!sessionId || !hostGeneration || !incarnation) return policyRefusal("invalid-session-scope");
-      const key = `${sessionId}\u0000${hostGeneration}\u0000${incarnation}`;
+      const key = JSON.stringify([sessionId, hostGeneration, incarnation]);
       if (seenSessions.has(key)) return policyRefusal("duplicate-session");
       seenSessions.add(key);
       sessions.push({ sessionId, hostGeneration, incarnation });
