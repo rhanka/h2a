@@ -41,26 +41,27 @@ function refuse(message: string): never {
   });
 }
 
-function matchesWorktree(path: string, record: AgyWorktreeCreation): boolean {
+export function inspectAgyWorktree(path: string, scopeRoot: string): { repo: string; gitCommonDir: string; dev: bigint; ino: bigint } | undefined {
   try {
+    if (!exactPath(path) || !exactPath(scopeRoot) || path === scopeRoot || !isPathUnderPrefix(path, scopeRoot)) return undefined;
     const { lane, main } = dedicatedRunWorktree(path);
     const enclosingRepo = findEnclosingGitRoot(dirname(lane));
-    if (lane !== path || main !== record.repo || isPathUnderPrefix(lane, main) ||
-        (enclosingRepo && isPathUnderPrefix(enclosingRepo, record.scopeRoot))) return false;
+    if (lane !== path || isPathUnderPrefix(lane, main) ||
+        (enclosingRepo && isPathUnderPrefix(enclosingRepo, scopeRoot))) return undefined;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
     const [top, common, gitDir, ...extra] = execFileSync("git", [
       "-C", lane, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir",
     ], { env, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).replace(/\n$/, "").split("\n");
-    if (top !== lane || !common || !gitDir || extra.length || realpathSync(common) !== record.gitCommonDir) return false;
-    const metadata = realpathSync(gitDir);
+    if (top !== lane || !common || !gitDir || extra.length) return undefined;
+    const gitCommonDir = realpathSync(common), metadata = realpathSync(gitDir);
     const backlink = readFileSync(join(metadata, "gitdir"), "utf8").replace(/\n$/, "");
-    if (dirname(metadata) !== join(record.gitCommonDir, "worktrees") || resolve(metadata, backlink) !== join(lane, ".git")) {
-      return false;
+    if (dirname(metadata) !== join(gitCommonDir, "worktrees") || resolve(metadata, backlink) !== join(lane, ".git")) {
+      return undefined;
     }
     const info = lstatSync(lane, { bigint: true });
-    return info.isDirectory() && exactPath(lane) && info.dev === record.dev && info.ino === record.ino;
+    return info.isDirectory() && exactPath(lane) ? { repo: main, gitCommonDir, dev: info.dev, ino: info.ino } : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -90,7 +91,8 @@ export function prepareAgyRunTrustSync(request: AgyRunTrustRequest, deps: AgyRun
       code: "cli-trust-audit-mismatch", phase: "onboarding", message: "Invalid AGY trust audit record", retrySafe: true,
     });
   }
-  if (!exactPath(scopeRoot) || path === scopeRoot || !isPathUnderPrefix(path, scopeRoot) || !matchesWorktree(path, record)) {
+  const wt = inspectAgyWorktree(path, scopeRoot);
+  if (!wt || wt.repo !== record.repo || wt.gitCommonDir !== record.gitCommonDir || wt.dev !== record.dev || wt.ino !== record.ino) {
     refuse("AGY run trust requires the recorded linked worktree within the startup scope");
   }
   const now = (deps.now ?? Date.now)();
