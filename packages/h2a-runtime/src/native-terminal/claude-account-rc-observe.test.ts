@@ -19,11 +19,13 @@
  * the key names and value types of one logged-in `claude auth status
  * --json` run (review q-781, blocker): no real value was recorded.
  */
-import { readFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { loadClaudeAccountOwnerPolicy } from "./claude-account-owner-policy-file.js";
 
 import {
   LOT0_CAPABILITIES,
@@ -862,6 +864,92 @@ describe("Lot 1 — owner policy schema and validation (RULING R2)", () => {
   function expectRefusal(input: unknown, reason: string) {
     expect(validateClaudeAccountOwnerPolicy(input)).toEqual({ ok: false, reason });
   }
+
+  describe("Lot 2 — protected owner policy loading", () => {
+    let root: string;
+    let operator: string;
+    let lane: string;
+    let path: string;
+
+    beforeEach(() => {
+      const stateRoot = process.env.H2A_TEST_STATE_ROOT;
+      if (!stateRoot) throw new Error("H2A_TEST_STATE_ROOT is required");
+      root = realpathSync(mkdtempSync(join(stateRoot, "claude-owner-policy-")));
+      operator = join(root, "operator");
+      lane = join(root, "lane");
+      mkdirSync(operator, { mode: 0o700 });
+      mkdirSync(lane, { mode: 0o700 });
+      path = join(operator, "fixture.json");
+      writeFileSync(path, JSON.stringify(validInput()), { mode: 0o600 });
+    });
+
+    afterEach(() => {
+      if (root) rmSync(root, { recursive: true, force: true });
+    });
+
+    const load = (configuredPath: string, laneWritableRoots = [lane]) =>
+      loadClaudeAccountOwnerPolicy({ claudeAccountOwnerPolicy: { path: configuredPath } }, { laneWritableRoots });
+
+    function expectNoPolicy(result: ReturnType<typeof load>, code: string) {
+      expect(result).toEqual({ policy: null, diagnostics: [{ code, detail: expect.any(String) }] });
+      expect(isClaudeAccountInOwnerPolicy(result.policy, ALICE)).toBe(false);
+      expect(isClaudeAccountTransitionInOwnerPolicy(result.policy, ALICE, BOB)).toBe(false);
+      expect(isClaudeSessionInOwnerPolicyScope(result.policy, SESSION_A)).toBe(false);
+    }
+
+    it("rejects a valid policy the agent can replace under the shared UID", () => {
+      const agentPolicy = join(lane, "fixture.json");
+      writeFileSync(agentPolicy, JSON.stringify(validInput()), { mode: 0o600 });
+      expectNoPolicy(load(agentPolicy), "untrusted-file");
+    });
+
+    it("rejects a path covered by a lane-writable root spelled through a symlink", () => {
+      const laneAlias = join(root, "lane-alias");
+      symlinkSync(operator, laneAlias);
+      expectNoPolicy(load(path, [lane, laneAlias]), "untrusted-file");
+    });
+
+    it("rejects symlinks at the file or an ancestor, and a hard link into the lane", () => {
+      const fileLink = join(operator, "alias.json");
+      symlinkSync(path, fileLink);
+      expectNoPolicy(load(fileLink), "untrusted-file");
+      const directoryLink = join(root, "operator-alias");
+      symlinkSync(operator, directoryLink);
+      expectNoPolicy(load(join(directoryLink, "fixture.json")), "untrusted-file");
+      linkSync(path, join(lane, "linked.json"));
+      expectNoPolicy(load(path), "untrusted-file");
+    });
+
+    it("rejects a group-writable file or ancestor", () => {
+      chmodSync(path, 0o620);
+      expectNoPolicy(load(path), "untrusted-file");
+      chmodSync(path, 0o600);
+      chmodSync(root, 0o770);
+      expectNoPolicy(load(path), "untrusted-file");
+    });
+
+    it("rejects oversized input even when the document would validate", () => {
+      writeFileSync(path, JSON.stringify(validInput()) + " ".repeat(64 * 1024));
+      expectNoPolicy(load(path), "untrusted-file");
+    });
+
+    it("returns no policy for missing configuration, a relative path, a missing file or invalid input", () => {
+      expectNoPolicy(loadClaudeAccountOwnerPolicy({}, { laneWritableRoots: [lane] }), "missing-path");
+      expectNoPolicy(load("fixture.json"), "untrusted-file");
+      expectNoPolicy(load(join(operator, "missing.json")), "untrusted-file");
+      writeFileSync(path, "{");
+      expectNoPolicy(load(path), "invalid-json");
+      writeFileSync(path, JSON.stringify({ ...validInput(), allowedTransitions: [{ from: ALICE, to: EVE }] }));
+      expectNoPolicy(load(path), "invalid-policy");
+    });
+
+    it("loads the configured protected policy and preserves its exact authorizations", () => {
+      const result = load(path);
+      expect(result).toEqual({ policy: expectPolicy(validInput()), diagnostics: [] });
+      expect(isClaudeAccountTransitionInOwnerPolicy(result.policy, ALICE, BOB)).toBe(true);
+      expect(isClaudeAccountTransitionInOwnerPolicy(result.policy, ALICE, CAROL)).toBe(false);
+    });
+  });
 
   it("accepts a four-account policy and returns a frozen copy detached from the input", () => {
     const input = validInput();
