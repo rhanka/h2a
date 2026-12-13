@@ -1,0 +1,525 @@
+import { execFileSync, spawn } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  advanceAgySlotSync,
+  bindAgyProvisionerGrantSync,
+  consumeAndReserveAgyGrantSync,
+  persistDurablePrivate,
+  readAgyGrantJournalSync,
+  revokeAgyGrantSync,
+  type AgyGrantJournalDeps,
+} from "./agy-grant-journal.js";
+import { h2aTrustApprovalsPath, h2aTrustAuditPath, OnboardingLaunchError } from "./onboarding-core.js";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeFixture(laneName = "lane-a") {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "h2a-agy-journal-test-")));
+  tempDirs.push(root);
+  const home = join(root, "home");
+  const xdgConfig = join(root, "config");
+  const xdgState = join(root, "state");
+  const journalDir = join(root, "supervisor-state");
+  const repoDir = join(home, "src", "repo");
+  mkdirSync(repoDir, { recursive: true, mode: 0o755 });
+  mkdirSync(xdgConfig, { recursive: true, mode: 0o700 });
+  mkdirSync(xdgState, { recursive: true, mode: 0o700 });
+  const env: Record<string, string> = { HOME: home, XDG_CONFIG_HOME: xdgConfig, XDG_STATE_HOME: xdgState };
+  const repo = realpathSync(repoDir);
+  const scopeRoot = realpathSync(dirname(repo));
+  const git = (args: string[], input?: string) =>
+    execFileSync("git", ["-C", repo, ...args], {
+      env: { ...env, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" },
+      encoding: "utf8",
+      input,
+    }).trim();
+  git(["init", "--quiet"]);
+  const tree = git(["mktree"], "");
+  const identity = "Fixture <fixture@example.invalid> 1700000000 +0000";
+  const commit = git(
+    ["hash-object", "-t", "commit", "-w", "--stdin"],
+    `tree ${tree}\nauthor ${identity}\ncommitter ${identity}\n\nfixture\n`,
+  );
+  const addLane = (name: string) => {
+    const lane = join(scopeRoot, name);
+    git(["worktree", "add", "--quiet", "--detach", lane, commit]);
+    return realpathSync(lane);
+  };
+  const lane = addLane(laneName);
+  const journalPath = join(journalDir, "agy-grant-journal.json");
+  let nowMs = 1_700_000_000_000;
+  const deps = (overrides: Partial<AgyGrantJournalDeps> = {}): AgyGrantJournalDeps => ({
+    enabled: true,
+    journalPath,
+    now: () => nowMs,
+    env,
+    ...overrides,
+  });
+  const reserveInput = (runId: string, path = lane, incarnation = "inc-1") => ({
+    runId,
+    actor: "fixture-conductor",
+    scopeRoot,
+    path,
+    requestFingerprint: `fp-${runId}-${incarnation}`,
+    policyBinding: "agy-hydrogen-canary@1:sha256:fixture",
+    bootId: "boot-fixture-0001",
+    unitName: `h2a-agy-${runId}.scope`,
+    incarnation,
+    deadlineMs: nowMs + 1_800_000,
+  });
+  const approvalsFile = h2aTrustApprovalsPath(env);
+  const auditFile = h2aTrustAuditPath(env);
+  const settingsFile = join(home, ".gemini", "antigravity-cli", "settings.json");
+  for (const file of [approvalsFile, auditFile, settingsFile]) mkdirSync(dirname(file), { recursive: true });
+  return {
+    root,
+    home,
+    repo,
+    scopeRoot,
+    lane,
+    journalDir,
+    journalPath,
+    env,
+    approvalsFile,
+    auditFile,
+    settingsFile,
+    addLane,
+    addWorktree: (target: string) => git(["worktree", "add", "--quiet", "--detach", target, commit]),
+    deps,
+    reserveInput,
+    now: () => nowMs,
+    advanceNow: (ms: number) => {
+      nowMs += ms;
+      return nowMs;
+    },
+  };
+}
+
+describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)", () => {
+  it("stays dark by default on every journal operation before touching disk", () => {
+    const fx = makeFixture();
+    const darkDeps: AgyGrantJournalDeps = { journalPath: fx.journalPath, env: fx.env, now: fx.now };
+    const calls = [
+      () => bindAgyProvisionerGrantSync({ runId: "r1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 }, darkDeps),
+      () => consumeAndReserveAgyGrantSync(fx.reserveInput("r1"), darkDeps),
+      () => advanceAgySlotSync({ runId: "r1", incarnation: "inc-1", target: "go-intent" }, darkDeps),
+      () => revokeAgyGrantSync("r1", darkDeps),
+      () => readAgyGrantJournalSync(darkDeps),
+    ];
+    for (const call of calls) {
+      expect(call).toThrowError(expect.objectContaining({ code: "agy-run-trust-disabled" }));
+    }
+    expect(existsSync(fx.journalDir)).toBe(false);
+  });
+
+  it("binds a fresh linked worktree outside lane mounts without altering host trust files", () => {
+    const fx = makeFixture();
+    writeFileSync(fx.settingsFile, JSON.stringify({ trustedWorkspaces: [fx.repo] }));
+    writeFileSync(fx.approvalsFile, JSON.stringify({ version: 1, agy: { subtrees: [fx.repo], exact: [] } }));
+    writeFileSync(fx.auditFile, `${JSON.stringify({ cli: "agy", action: "approve", scope: "subtree", path: fx.repo })}\n`);
+    const snapshot = (dir: string) =>
+      readdirSync(dir, { recursive: true, encoding: "utf8" })
+        .sort()
+        .map((entry) => {
+          const full = join(dir, entry);
+          return [entry, statSync(full).isFile() ? readFileSync(full) : null];
+        });
+    const homeBefore = snapshot(fx.home);
+
+    const bound = bindAgyProvisionerGrantSync(
+      { runId: "run-1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    const laneStat = statSync(fx.lane, { bigint: true });
+    expect(bound).toMatchObject({
+      runId: "run-1",
+      actor: "fixture-conductor",
+      scopeRoot: fx.scopeRoot,
+      path: fx.lane,
+      repo: fx.repo,
+      gitCommonDir: realpathSync(join(fx.repo, ".git")),
+      dev: laneStat.dev,
+      ino: laneStat.ino,
+      state: "available",
+    });
+    expect(statSync(fx.journalDir).mode & 0o777).toBe(0o700);
+    expect(statSync(fx.journalPath).mode & 0o777).toBe(0o600);
+    expect(snapshot(fx.home)).toEqual(homeBefore);
+
+    // Duplicate runId cannot overwrite an existing bound grant.
+    expect(() =>
+      bindAgyProvisionerGrantSync(
+        { runId: "run-1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 120_000 },
+        fx.deps(),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+  });
+
+  it("rejects journal paths inside lane mounts or repo, invalid worktrees, and owner refusals", () => {
+    const fx = makeFixture();
+    const insideLane = join(fx.lane, "state", "journal.json");
+    const insideRepo = join(fx.repo, "state", "journal.json");
+    const insideGit = join(fx.repo, ".git", "journal.json");
+    for (const badJournal of [insideLane, insideRepo, insideGit]) {
+      expect(() =>
+        bindAgyProvisionerGrantSync(
+          { runId: "r-bad-j", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+          fx.deps({ journalPath: badJournal }),
+        ),
+      ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+      expect(existsSync(dirname(badJournal))).toBe(badJournal === insideGit);
+    }
+
+    const nested = join(fx.repo, "nested-wt");
+    fx.addWorktree(nested);
+    const alias = join(fx.scopeRoot, "lane-alias");
+    symlinkSync(fx.lane, alias);
+    for (const badPath of [fx.repo, fx.scopeRoot, nested, alias, `${fx.lane}/.`]) {
+      expect(() =>
+        bindAgyProvisionerGrantSync(
+          { runId: "r-bad-p", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: badPath, expiresAtMs: fx.now() + 60_000 },
+          fx.deps(),
+        ),
+      ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+    }
+
+    writeFileSync(fx.approvalsFile, JSON.stringify({ agy: { refused: [fx.scopeRoot] } }));
+    expect(() =>
+      bindAgyProvisionerGrantSync(
+        { runId: "r-refused", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+        fx.deps(),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "cli-trust-refused" }));
+  });
+
+  it("consumes a grant atomically into the sole slot and prevents double consumption even after settlement and expiry", () => {
+    const fx = makeFixture("lane-1");
+    const lane2 = fx.addLane("lane-2");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    bindAgyProvisionerGrantSync(
+      { runId: "run-2", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane2, expiresAtMs: fx.now() + 120_000 },
+      fx.deps(),
+    );
+
+    const reserved = consumeAndReserveAgyGrantSync(fx.reserveInput("run-1", fx.lane, "inc-1"), fx.deps());
+    expect(reserved.slot).toMatchObject({
+      runId: "run-1",
+      incarnation: "inc-1",
+      state: "reserved",
+      settingsHash: reserved.trust.audit.settingsHash,
+    });
+    expect(JSON.parse(reserved.trust.settingsJson)).toEqual({ trustedWorkspaces: [fx.lane] });
+    expect(reserved.trust.audit.settingsWritten).toBe(false);
+
+    // Second run fails because the sole global slot is occupied, and its grant stays available.
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput("run-2", lane2, "inc-2"), fx.deps())).toThrowError(
+      expect.objectContaining({ code: "agy-slot-unavailable" }),
+    );
+    expect(readAgyGrantJournalSync(fx.deps()).grants["run-2"]?.state).toBe("available");
+
+    // Reusing run-1 while slot is occupied also fails.
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput("run-1", fx.lane, "inc-1b"), fx.deps())).toThrowError(
+      expect.objectContaining({ code: "agy-slot-unavailable" }),
+    );
+
+    // Full lifecycle: reserved -> go-intent -> go-accepted -> stopping -> settled.
+    expect(advanceAgySlotSync({ runId: "run-1", incarnation: "inc-1", target: "go-intent" }, fx.deps())?.state).toBe("go-intent");
+    expect(advanceAgySlotSync({ runId: "run-1", incarnation: "inc-1", target: "go-accepted" }, fx.deps())?.state).toBe("go-accepted");
+    expect(advanceAgySlotSync({ runId: "run-1", incarnation: "inc-1", target: "stopping" }, fx.deps())?.state).toBe("stopping");
+    expect(
+      advanceAgySlotSync(
+        { runId: "run-1", incarnation: "inc-1", target: "settled", emptyProven: true, endpointsClosed: true },
+        fx.deps(),
+      ),
+    ).toBeNull();
+
+    // After clean settlement, run-1 CANNOT be consumed a second time, even after expiry.
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput("run-1", fx.lane, "inc-1c"), fx.deps())).toThrowError(
+      expect.objectContaining({ code: "cli-workspace-not-trusted" }),
+    );
+    fx.advanceNow(90_000);
+    const reopened = readAgyGrantJournalSync(fx.deps());
+    expect(reopened.slot).toBeNull();
+    expect(reopened.tombstones["run-1"]).toMatchObject({ runId: "run-1", state: "consumed" });
+    expect(() =>
+      bindAgyProvisionerGrantSync(
+        { runId: "run-1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+        fx.deps(),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+
+    // Meanwhile run-2 (whose grant was not burned) can now reserve the freed sole slot.
+    const second = consumeAndReserveAgyGrantSync(fx.reserveInput("run-2", lane2, "inc-2"), fx.deps());
+    expect(second.slot).toMatchObject({ runId: "run-2", state: "reserved" });
+  });
+
+  it("retains capacity in quarantine on unproven settlement and enforces no-start proof rules", () => {
+    const fx = makeFixture("lane-q");
+    const lane2 = fx.addLane("lane-q2");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-q1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    bindAgyProvisionerGrantSync(
+      { runId: "run-q2", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane2, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+
+    // No-start settlement IS valid from reserved before GO intent.
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-q1", fx.lane, "inc-q1"), fx.deps());
+    expect(
+      advanceAgySlotSync(
+        { runId: "run-q1", incarnation: "inc-q1", target: "settled", noStartProven: true, endpointsClosed: true },
+        fx.deps(),
+      ),
+    ).toBeNull();
+    // Tombstone still prevents consuming run-q1 twice after no-start settlement.
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput("run-q1", fx.lane, "inc-q1b"), fx.deps())).toThrowError(
+      expect.objectContaining({ code: "cli-workspace-not-trusted" }),
+    );
+
+    // Once go-intent is persisted, noStartProven CANNOT settle: slot quarantines and retains capacity!
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-q2", lane2, "inc-q2"), fx.deps());
+    advanceAgySlotSync({ runId: "run-q2", incarnation: "inc-q2", target: "go-intent" }, fx.deps());
+    expect(() =>
+      advanceAgySlotSync(
+        { runId: "run-q2", incarnation: "inc-q2", target: "settled", noStartProven: true, endpointsClosed: true },
+        fx.deps(),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "agy-slot-unavailable" }));
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("quarantined");
+
+    // Missing emptyProven or endpointsClosed keeps slot quarantined.
+    expect(() =>
+      advanceAgySlotSync(
+        { runId: "run-q2", incarnation: "inc-q2", target: "settled", emptyProven: true, endpointsClosed: false },
+        fx.deps(),
+      ),
+    ).toThrowError(expect.objectContaining({ code: "agy-slot-unavailable" }));
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("quarantined");
+
+    // Only explicit verified stop (emptyProven + endpointsClosed) clears quarantine.
+    expect(
+      advanceAgySlotSync(
+        { runId: "run-q2", incarnation: "inc-q2", target: "settled", emptyProven: true, endpointsClosed: true },
+        fx.deps(),
+      ),
+    ).toBeNull();
+  });
+
+  it("rechecks directory identity, owner refusals, and revocations under the journal fence", () => {
+    const fx = makeFixture("lane-rev");
+    const lane2 = fx.addLane("lane-repl");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-rev", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    revokeAgyGrantSync("run-rev", fx.deps());
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput("run-rev", fx.lane, "inc-1"), fx.deps())).toThrowError(
+      expect.objectContaining({ code: "cli-workspace-not-trusted" }),
+    );
+    expect(readAgyGrantJournalSync(fx.deps()).slot).toBeNull();
+
+    // Replaced worktree directory (changed inode) after bind fails consume cleanly.
+    bindAgyProvisionerGrantSync(
+      { runId: "run-repl", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane2, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    renameSync(lane2, `${lane2}-old`);
+    mkdirSync(lane2);
+    writeFileSync(join(lane2, ".git"), readFileSync(join(`${lane2}-old`, ".git")));
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput("run-repl", lane2, "inc-2"), fx.deps())).toThrowError(
+      expect.objectContaining({ code: "cli-workspace-not-trusted" }),
+    );
+    expect(readAgyGrantJournalSync(fx.deps()).slot).toBeNull();
+
+    // Owner refusal added after reservation blocks advancing to go-intent.
+    const lane3 = fx.addLane("lane-go-refuse");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-go", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane3, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-go", lane3, "inc-3"), fx.deps());
+    writeFileSync(fx.approvalsFile, JSON.stringify({ agy: { refused: [lane3] } }));
+    expect(() =>
+      advanceAgySlotSync({ runId: "run-go", incarnation: "inc-3", target: "go-intent" }, fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "cli-trust-refused" }));
+
+    // Revoking an active slot moves it to stopping without releasing capacity.
+    revokeAgyGrantSync("run-go", fx.deps());
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("stopping");
+  });
+
+  it("survives crashes before and after flush on reopen without double start or early release", () => {
+    const fx = makeFixture("lane-crash");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-c1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+
+    // 1. Crash BEFORE rename during consumeAndReserve (stray .tmp left behind): prior durable state stays intact.
+    expect(() =>
+      consumeAndReserveAgyGrantSync(
+        fx.reserveInput("run-c1", fx.lane, "inc-c1"),
+        fx.deps({
+          persist: (targetPath) => {
+            writeFileSync(`${targetPath}.99999.orphan.tmp`, '{"truncated":', { mode: 0o600 });
+            throw new Error("simulated crash before rename");
+          },
+        }),
+      ),
+    ).toThrow("simulated crash before rename");
+    const afterPreCommitCrash = readAgyGrantJournalSync(fx.deps());
+    expect(afterPreCommitCrash.slot).toBeNull();
+    expect(afterPreCommitCrash.grants["run-c1"]?.state).toBe("available");
+    expect(afterPreCommitCrash.tombstones["run-c1"]).toBeUndefined();
+
+    // 2. Crash AFTER durable commit during consumeAndReserve: reopen sees committed reservation & tombstone!
+    expect(() =>
+      consumeAndReserveAgyGrantSync(
+        fx.reserveInput("run-c1", fx.lane, "inc-c1"),
+        fx.deps({
+          persist: (targetPath, content) => {
+            persistDurablePrivate(targetPath, content);
+            throw new Error("simulated crash after fsync");
+          },
+        }),
+      ),
+    ).toThrow("simulated crash after fsync");
+    const afterCommitCrash = readAgyGrantJournalSync(fx.deps());
+    expect(afterCommitCrash.slot).toMatchObject({ runId: "run-c1", incarnation: "inc-c1", state: "reserved" });
+    expect(afterCommitCrash.grants["run-c1"]?.state).toBe("consumed");
+    expect(afterCommitCrash.tombstones["run-c1"]).toMatchObject({ runId: "run-c1", state: "consumed" });
+
+    // Retry after post-commit crash CANNOT consume the grant twice or double-reserve.
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput("run-c1", fx.lane, "inc-c1-retry"), fx.deps())).toThrowError(
+      expect.objectContaining({ code: "agy-slot-unavailable" }),
+    );
+
+    // 3. Crash BEFORE rename during settlement: slot stays stopping, NO early release!
+    advanceAgySlotSync({ runId: "run-c1", incarnation: "inc-c1", target: "go-intent" }, fx.deps());
+    advanceAgySlotSync({ runId: "run-c1", incarnation: "inc-c1", target: "stopping" }, fx.deps());
+    expect(() =>
+      advanceAgySlotSync(
+        { runId: "run-c1", incarnation: "inc-c1", target: "settled", emptyProven: true, endpointsClosed: true },
+        fx.deps({
+          persist: () => {
+            throw new Error("simulated crash before settlement flush");
+          },
+        }),
+      ),
+    ).toThrow("simulated crash before settlement flush");
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("stopping");
+  });
+
+  it("fails closed on corrupt, truncated, schema-invalid, symlinked, or world-readable journals", () => {
+    const fx = makeFixture("lane-corrupt");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-ok", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    const validRaw = readFileSync(fx.journalPath, "utf8");
+
+    // Truncated JSON
+    writeFileSync(fx.journalPath, validRaw.slice(0, 20), { mode: 0o600 });
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+
+    // Wrong schema version
+    writeFileSync(fx.journalPath, JSON.stringify({ schema: "h2a.agy-grant-journal.v99", slot: null, grants: {}, tombstones: {} }), {
+      mode: 0o600,
+    });
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+
+    // Inconsistent journal: consumed grant without tombstone
+    const parsed = JSON.parse(validRaw) as { schema: string; slot: null; grants: Record<string, { state: string }>; tombstones: Record<string, unknown> };
+    parsed.grants["run-ok"]!.state = "consumed";
+    writeFileSync(fx.journalPath, JSON.stringify(parsed), { mode: 0o600 });
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+
+    // Unsafe permissions (0644)
+    writeFileSync(fx.journalPath, validRaw, { mode: 0o600 });
+    chmodSync(fx.journalPath, 0o644);
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    chmodSync(fx.journalPath, 0o600);
+
+    // Symlinked journal file
+    const decoy = join(fx.root, "decoy.json");
+    writeFileSync(decoy, validRaw, { mode: 0o600 });
+    rmSync(fx.journalPath);
+    symlinkSync(decoy, fx.journalPath);
+    expect(() => readAgyGrantJournalSync(fx.deps())).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+  });
+
+  it("serializes journal access under real kernel flock and times out fail-closed when contended", async () => {
+    const fx = makeFixture("lane-flock");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-lock", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    const lockFile = `${fx.journalPath}.lock`;
+    const holder = spawn("/bin/bash", ["-c", '( flock 9; printf "LOCKED\\n"; IFS= read -r _ ) 9<>"$LOCK"'], {
+      env: { LOCK: lockFile },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    try {
+      await new Promise<void>((resolveLocked, rejectLocked) => {
+        let out = "";
+        holder.stdout.on("data", (chunk: Buffer) => {
+          out += chunk.toString("utf8");
+          if (out.includes("LOCKED")) resolveLocked();
+        });
+        holder.once("error", rejectLocked);
+        holder.once("close", (code) => {
+          if (!out.includes("LOCKED")) rejectLocked(new Error(`flock holder exited ${code}`));
+        });
+      });
+
+      // Contended admission fails closed with typed timeout error without consuming grant.
+      let caught: unknown;
+      try {
+        consumeAndReserveAgyGrantSync(fx.reserveInput("run-lock", fx.lane, "inc-lock"), fx.deps({ lockTimeoutMs: 120 }));
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(OnboardingLaunchError);
+      expect((caught as OnboardingLaunchError).code).toBe("cli-start-lock-timeout");
+      expect((caught as OnboardingLaunchError).toRunFailure("run-lock")).toMatchObject({
+        kind: "h2a.run.failure",
+        state: "not-started",
+        code: "cli-start-lock-timeout",
+      });
+    } finally {
+      holder.stdin.end("release\n");
+      if (holder.exitCode === null && holder.signalCode === null) {
+        await new Promise<void>((done) => holder.once("close", () => done()));
+      }
+    }
+
+    // Once external flock releases, consumption succeeds cleanly.
+    const admitted = consumeAndReserveAgyGrantSync(fx.reserveInput("run-lock", fx.lane, "inc-lock"), fx.deps());
+    expect(admitted.slot).toMatchObject({ runId: "run-lock", state: "reserved" });
+  });
+});

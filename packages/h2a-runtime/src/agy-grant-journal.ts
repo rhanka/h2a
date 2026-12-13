@@ -1,0 +1,79 @@
+import { spawnSync } from "node:child_process";
+import { closeSync, constants as fsConst, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { isPathUnderPrefix, OnboardingLaunchError, readAgyTrustPolicySync, resolveFlockTool, writeFileAtomicPrivate, type OnboardingFailureCode, type StartQueueFailureCode } from "./onboarding-core.js";
+import { inspectAgyWorktree, prepareAgyRunTrustSync, type AgyWorktreeCreation } from "./agy-run-trust.js";
+const SCHEMA = "h2a.agy-grant-journal.v1" as const, SLOT_STATES = new Set<AgySlotState>(["reserved", "go-intent", "go-accepted", "stopping", "quarantined"]);
+export type AgySlotState = "reserved" | "go-intent" | "go-accepted" | "stopping" | "quarantined";
+export type StoredGrant = Omit<AgyWorktreeCreation, "dev" | "ino"> & { readonly dev: string; readonly ino: string; readonly boundAtMs: number; readonly consumedAtMs?: number; readonly revokedAtMs?: number };
+export type AgyGrantTombstone = { readonly runId: string; readonly state: "consumed" | "revoked"; readonly atMs: number; readonly expiresAtMs: number; readonly incarnation?: string; readonly requestFingerprint?: string; readonly settledAtMs?: number };
+export type AgySlotRecord = { readonly runId: string; readonly actor: string; readonly scopeRoot: string; readonly path: string; readonly dev: string; readonly ino: string; readonly requestFingerprint: string; readonly policyBinding: string; readonly settingsHash: string; readonly bootId: string; readonly unitName: string; readonly incarnation: string; readonly deadlineMs: number; readonly state: AgySlotState; readonly reservedAtMs: number; readonly updatedAtMs: number };
+export type AgyGrantJournalData = { readonly schema: typeof SCHEMA; slot: AgySlotRecord | null; readonly grants: Record<string, StoredGrant>; readonly tombstones: Record<string, AgyGrantTombstone> };
+export type AgyGrantJournalDeps = { readonly enabled?: boolean; readonly journalPath: string; readonly now?: () => number; readonly env?: Readonly<Record<string, string | undefined>>; readonly flockCandidates?: readonly string[]; readonly uid?: number; readonly lockTimeoutMs?: number; readonly persist?: (path: string, content: string) => void };
+function fail(code: OnboardingFailureCode | StartQueueFailureCode, message: string, retrySafe = false): never { throw new OnboardingLaunchError({ code, phase: code.startsWith("cli-start-lock") ? "start-queue" : "onboarding", message, retrySafe }); }
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const isPrivate = (st: Stats, uid: number, dir = false): boolean => (dir ? st.isDirectory() && !st.isSymbolicLink() : st.isFile()) && st.uid === uid && (st.mode & 0o077) === 0;
+const toCreation = (g: StoredGrant | undefined): AgyWorktreeCreation | undefined => g ? { runId: g.runId, actor: g.actor, scopeRoot: g.scopeRoot, path: g.path, repo: g.repo, gitCommonDir: g.gitCommonDir, dev: BigInt(g.dev), ino: BigInt(g.ino), expiresAtMs: g.expiresAtMs, state: g.state } : undefined;
+const save = (d: AgyGrantJournalDeps, data: AgyGrantJournalData): void => (d.persist ?? persistDurablePrivate)(d.journalPath, `${JSON.stringify(data)}\n`);
+export const persistDurablePrivate = (targetPath: string, content: string): void => { writeFileAtomicPrivate(targetPath, content); const dfd = openSync(dirname(targetPath), fsConst.O_RDONLY | fsConst.O_DIRECTORY); try { fsyncSync(dfd); } finally { closeSync(dfd); } };
+function loadJournal(path: string, uid: number): AgyGrantJournalData {
+  let fd: number, raw: string, p: unknown;
+  try { fd = openSync(path, fsConst.O_RDONLY | fsConst.O_NOFOLLOW); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return { schema: SCHEMA, slot: null, grants: {}, tombstones: {} }; fail("agy-grant-journal-error", "Cannot open journal"); }
+  try { if (!isPrivate(fstatSync(fd), uid)) fail("agy-grant-journal-error", "Unsafe journal"); raw = readFileSync(fd, "utf8"); } finally { closeSync(fd); }
+  try { p = JSON.parse(raw); } catch { fail("agy-grant-journal-error", "Corrupt or truncated journal"); }
+  if (!isObj(p) || p.schema !== SCHEMA || !isObj(p.grants) || !isObj(p.tombstones)) fail("agy-grant-journal-error", "Invalid journal schema");
+  const slot = p.slot as AgySlotRecord | null, grants = p.grants as Record<string, StoredGrant>, tombstones = p.tombstones as Record<string, AgyGrantTombstone>;
+  if (slot !== null && (!isObj(slot) || typeof slot.runId !== "string" || !slot.runId || typeof slot.incarnation !== "string" || !slot.incarnation || !SLOT_STATES.has(slot.state) || !Number.isSafeInteger(slot.deadlineMs) || tombstones[slot.runId]?.state !== "consumed")) fail("agy-grant-journal-error", "Invalid journal slot");
+  for (const [k, t] of Object.entries(tombstones)) if (!isObj(t) || t.runId !== k || (t.state !== "consumed" && t.state !== "revoked")) fail("agy-grant-journal-error", "Invalid tombstone");
+  for (const [k, g] of Object.entries(grants)) if (!isObj(g) || g.runId !== k || !/^\d+$/.test(g.dev) || !/^\d+$/.test(g.ino) || !["available", "consumed", "revoked"].includes(g.state) || (g.state !== "available" && tombstones[k]?.state !== g.state)) fail("agy-grant-journal-error", "Inconsistent grant state");
+  return { schema: SCHEMA, slot, grants, tombstones };
+}
+function withJournal<T>(deps: AgyGrantJournalDeps, write: boolean, fn: (data: AgyGrantJournalData, now: number) => T, pre?: (now: number) => void): T {
+  if (deps.enabled !== true) fail("agy-run-trust-disabled", "AGY grant journal is disabled");
+  if (!isAbsolute(deps.journalPath) || resolve(deps.journalPath) !== deps.journalPath || /[*?\[\]{}\\\x00-\x1f\x7f]/.test(deps.journalPath) || lstatSync(deps.journalPath, { throwIfNoEntry: false })?.isSymbolicLink()) fail("agy-grant-journal-error", "Invalid or symlinked journal path");
+  const now = (deps.now ?? Date.now)(), uid = deps.uid ?? process.getuid?.() ?? 0, dir = dirname(deps.journalPath);
+  if (!Number.isFinite(now)) fail("agy-grant-journal-error", "Invalid clock"); else pre?.(now);
+  if (!lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!isPrivate(lstatSync(dir), uid, true) || realpathSync(dir) !== dir) fail("agy-grant-journal-error", "Unsafe journal directory");
+  let fd: number; const tool = resolveFlockTool(deps.flockCandidates, uid);
+  try { fd = openSync(`${deps.journalPath}.lock`, fsConst.O_CREAT | fsConst.O_RDWR | fsConst.O_NOFOLLOW, 0o600); } catch { fail("cli-start-lock-unavailable", "Cannot open journal lock", true); }
+  try {
+    if (!isPrivate(fstatSync(fd), uid)) fail("cli-start-lock-unavailable", "Unsafe journal lock", true);
+    if (spawnSync(tool, ["--exclusive", "--timeout", Math.max(0.05, (deps.lockTimeoutMs ?? 10_000) / 1000).toFixed(3), "3"], { stdio: ["ignore", "ignore", "ignore", fd], env: {} }).status !== 0) fail("cli-start-lock-timeout", "Journal flock timeout", true);
+  const data = loadJournal(deps.journalPath, uid), out = fn(data, now); if (write) save(deps, data); return out; } finally { try { closeSync(fd); } catch { /* ignore */ } }
+}
+export function bindAgyProvisionerGrantSync(input: Pick<AgyWorktreeCreation, "runId" | "actor" | "scopeRoot" | "path" | "expiresAtMs">, deps: AgyGrantJournalDeps): AgyWorktreeCreation {
+  let wt: NonNullable<ReturnType<typeof inspectAgyWorktree>>;
+  return withJournal(deps, true, (data, now) => {
+    if (data.grants[input.runId] || data.tombstones[input.runId]) fail("cli-workspace-not-trusted", "Grant runId already recorded or retired", true);
+    return toCreation(data.grants[input.runId] = { ...input, repo: wt.repo, gitCommonDir: wt.gitCommonDir, dev: wt.dev.toString(), ino: wt.ino.toString(), state: "available", boundAtMs: now })!;
+  }, (now) => {
+    const found = inspectAgyWorktree(input.path, input.scopeRoot), jDir = resolve(dirname(deps.journalPath));
+    if (!input.runId || !input.actor || !found || !Number.isSafeInteger(input.expiresAtMs) || input.expiresAtMs <= now) fail("cli-workspace-not-trusted", "Invalid worktree, identity or expiry", true);
+    let anc = jDir; while (!lstatSync(anc, { throwIfNoEntry: false })) anc = dirname(anc);
+    if ([jDir, realpathSync(anc)].some((p) => isPathUnderPrefix(p, input.path) || isPathUnderPrefix(p, found.repo) || isPathUnderPrefix(p, found.gitCommonDir))) fail("cli-workspace-not-trusted", "Journal must reside outside lane mounts", true);
+    readAgyTrustPolicySync(input.path, deps.env ?? process.env, true); wt = found;
+  });
+}
+export const consumeAndReserveAgyGrantSync = (input: Pick<AgySlotRecord, "runId" | "actor" | "scopeRoot" | "path" | "requestFingerprint" | "policyBinding" | "bootId" | "unitName" | "incarnation" | "deadlineMs">, deps: AgyGrantJournalDeps) => withJournal(deps, true, (data, now) => {
+  if (!input.requestFingerprint || !input.policyBinding || !input.bootId || !input.unitName || !input.incarnation || !Number.isSafeInteger(input.deadlineMs) || input.deadlineMs <= now) fail("cli-workspace-not-trusted", "Missing reservation binding or deadline", true);
+  if (data.slot !== null) fail("agy-slot-unavailable", `AGY slot occupied (${data.slot.state})`);
+  if (data.tombstones[input.runId]) fail("cli-workspace-not-trusted", "AGY grant already consumed or revoked");
+  const trust = prepareAgyRunTrustSync({ runId: input.runId, actor: input.actor, scopeRoot: input.scopeRoot, path: input.path }, { enabled: true, now: () => now, ...(deps.env ? { env: deps.env } : {}), readCreation: (id) => toCreation(data.grants[id]) }), g = data.grants[input.runId]!;
+  data.grants[input.runId] = { ...g, state: "consumed", consumedAtMs: now }; data.tombstones[input.runId] = { runId: input.runId, state: "consumed", atMs: now, expiresAtMs: g.expiresAtMs, incarnation: input.incarnation, requestFingerprint: input.requestFingerprint };
+  return { trust, slot: (data.slot = { ...input, dev: g.dev, ino: g.ino, settingsHash: trust.audit.settingsHash, state: "reserved", reservedAtMs: now, updatedAtMs: now }) } as const; });
+export const advanceAgySlotSync = (input: { readonly runId: string; readonly incarnation: string; readonly target: AgySlotState | "settled"; readonly emptyProven?: boolean; readonly noStartProven?: boolean; readonly endpointsClosed?: boolean }, deps: AgyGrantJournalDeps): AgySlotRecord | null => withJournal(deps, true, (data, now) => {
+  const slot = data.slot; if (!slot || slot.runId !== input.runId || slot.incarnation !== input.incarnation) fail("agy-grant-journal-error", "Slot does not match runId/incarnation");
+  if (input.target === "settled") {
+    if (input.endpointsClosed !== true || (input.emptyProven !== true && !(slot.state === "reserved" && input.noStartProven === true))) { data.slot = { ...slot, state: "quarantined", updatedAtMs: now }; save(deps, data); fail("agy-slot-unavailable", "Unproven settlement; slot quarantined"); }
+    data.slot = null; const stone = data.tombstones[slot.runId]; if (stone) data.tombstones[slot.runId] = { ...stone, settledAtMs: now }; return null;
+  }
+  if ((input.target === "go-intent" && slot.state !== "reserved") || (input.target === "go-accepted" && slot.state !== "go-intent") || input.target === "reserved") fail("agy-grant-journal-error", `Invalid slot transition ${slot.state} -> ${input.target}`);
+  if (input.target === "go-intent" || input.target === "go-accepted") { if (now >= slot.deadlineMs) fail("agy-slot-unavailable", "Slot deadline expired before GO"); readAgyTrustPolicySync(slot.path, deps.env ?? process.env, true); }
+  return (data.slot = { ...slot, state: input.target, updatedAtMs: now });
+});
+export const revokeAgyGrantSync = (runId: string, deps: AgyGrantJournalDeps): void => withJournal(deps, true, (data, now) => {
+  const g = data.grants[runId]; if (!g) fail("cli-workspace-not-trusted", "Unknown AGY grant");
+  if (g.state === "available") { data.grants[runId] = { ...g, state: "revoked", revokedAtMs: now }; data.tombstones[runId] = { runId, state: "revoked", atMs: now, expiresAtMs: g.expiresAtMs }; }
+  if (data.slot?.runId === runId) data.slot = { ...data.slot, state: "stopping", updatedAtMs: now }; });
+export const readAgyGrantJournalSync = (deps: AgyGrantJournalDeps): AgyGrantJournalData => withJournal(deps, false, (data) => data);
