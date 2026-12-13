@@ -774,7 +774,7 @@ function derivePresenceWorkspaceIdSync(
     const stderr = String(revParseRes.stderr ?? "").trim();
     if (
       revParseRes.status === 128 &&
-      /not a git repository \(or any of the parent directories\)/i.test(stderr) &&
+      /not a git repository \(or any (?:of the parent directories|parent up to mount point)/i.test(stderr) &&
       enclosing === undefined
     ) {
       return fallbackWorkspaceId;

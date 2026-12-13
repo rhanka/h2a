@@ -631,6 +631,18 @@ test('issue #911 review fixes: fail closed on git failure/damaged .git and scrub
     () => resolveConductorTrustContextSync(noGitEnv, HOLDER, now, root, machine, false),
     (err) => err?.code === 'trust-caller-not-conductor' && /cannot verify conductor workspace id/.test(err.message),
   );
+  if (process.platform !== 'win32') {
+    const mountBoundaryBin = join(dir, 'mount-boundary-bin');
+    mkdirSync(mountBoundaryBin, { recursive: true });
+    writeFileSync(
+      join(mountBoundaryBin, 'git'),
+      '#!/bin/sh\necho "fatal: not a git repository (or any parent up to mount point /run/h2a-test)" >&2\necho "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)." >&2\nexit 128\n',
+      { mode: 0o700 },
+    );
+    const mountCtx = resolveConductorTrustContextSync({ ...env, PATH: mountBoundaryBin }, HOLDER, now, root, machine, false);
+    assert.equal(mountCtx.workspaceReal, plainReal);
+    assert.equal(mountCtx.workspaceId, plainUuid);
+  }
 });
 
 test('issue #911 review fix 2: GIT_DIR and GIT_WORK_TREE in process.env or env do not alter derived workspace id', async t => {
