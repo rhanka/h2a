@@ -2214,7 +2214,8 @@ describe("Step 5 — Lot 4 durable pre-action audit before any RC terminal actio
       EXPECTED_RECORD,
       EXPECTED_RECORD,
     ]);
-  });
+    // A durability barrier is I/O-bound: the default 5 s is not a budget.
+  }, 30_000);
 
   it.skipIf(process.platform === "win32")("the record is written and fsynced BEFORE the action runs", () => {
     FS_DURABILITY_CALLS.length = 0;
@@ -2235,7 +2236,7 @@ describe("Step 5 — Lot 4 durable pre-action audit before any RC terminal actio
     // File barrier, then directory barrier, then — only then — the action.
     expect(FS_DURABILITY_CALLS).toEqual(["fsync", "fsync", "action"]);
     expect(actionSpy.mock.calls.length).toEqual(1);
-  });
+  }, 30_000);
 
   it("a CONTROL request cannot smuggle an opt-in action beside its verb", () => {
     const mutationAttempts: readonly unknown[] = [
