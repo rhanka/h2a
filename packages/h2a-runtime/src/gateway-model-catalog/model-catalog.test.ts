@@ -15,11 +15,11 @@ import {
 } from "./model-catalog.js";
 
 // H0 (#662 adoption): the h2a embedded gateway catalog mirrors the published
-// llm-mesh 0.38.15 / llm-gateway 0.23.2 model surface (Gemini 4 Argon, Neon,
-// Hydrogen, Carbon, Codex GPT-6.2 Astra / GPT-6.1 Terra, Muse Spark, Wonder +
-// Wonder Full, Ember 1.1) with readable aliases.
+// llm-mesh 0.38.18 / llm-gateway 0.23.2 model surface (Gemini 4 Argon, Neon,
+// Hydrogen, Carbon, Codex GPT-6.2 Astra / GPT-6.3 Astra / GPT-6.1 Terra, Muse
+// Spark, Wonder + Wonder Full, Ember 1.1) with readable aliases.
 describe("gateway model catalog (H0 #662)", () => {
-  it("exposes the 0.38.15 model ids (argon, neon, hydrogen, carbon, astra, terra, fable-5.2, spark, wonder, ember, wonder-full)", () => {
+  it("exposes the 0.38.18 model ids (argon, neon, hydrogen, carbon, astra 6.2/6.3, terra, fable-5.2, spark, wonder, ember, wonder-full)", () => {
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-argon-low");
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-argon-medium");
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-argon-high");
@@ -36,6 +36,7 @@ describe("gateway model catalog (H0 #662)", () => {
     expect(GATEWAY_MODEL_IDS).not.toContain("gemini-4-hydrogen");
     expect(GATEWAY_MODEL_IDS).toContain("gemini-4-carbon");
     expect(GATEWAY_MODEL_IDS).toContain("gpt-6.2-astra");
+    expect(GATEWAY_MODEL_IDS).toContain("gpt-6.3-astra");
     expect(GATEWAY_MODEL_IDS).toContain("gpt-6.1-terra");
     expect(GATEWAY_MODEL_IDS).not.toContain("claude-fable-5-1");
     expect(GATEWAY_MODEL_IDS).toContain("claude-fable-5-2");
@@ -79,6 +80,7 @@ describe("gateway model catalog (H0 #662)", () => {
     expect(resolveGatewayModelAlias("carbon-high")).toBe("gemini-4-carbon");
     expect(resolveGatewayModelAlias("gemini-carbon")).toBe("gemini-4-carbon");
     expect(resolveGatewayModelAlias("gpt-6.2-astra")).toBe("gpt-6.2-astra");
+    expect(resolveGatewayModelAlias("gpt-6.3-astra")).toBe("gpt-6.3-astra");
     expect(resolveGatewayModelAlias("gpt-6.1-terra")).toBe("gpt-6.1-terra");
     // llm-mesh 0.38.15 retired claude-fable-5-1 from routing: no alias
     // claims it any more (exact-model default, no silent mapping).
@@ -228,12 +230,13 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
     Array<{ providerId: string; model: string; effort: string }>
   >;
 
-  it("exposes only model ids carried by the installed mesh 0.38.15 catalog (including neon, hydrogen, astra, terra, carbon, argon, muse-ember-1.0 and muse-ember-1.1)", () => {
+  it("exposes only model ids carried by the installed mesh 0.38.18 catalog (including neon, hydrogen, astra 6.2/6.3, terra, carbon, argon, muse-ember-1.0 and muse-ember-1.1)", () => {
     expect(meshIds.has("gemini-4-carbon")).toBe(true);
     expect(meshIds.has("gemini-4-argon")).toBe(true);
     expect(meshIds.has("gemini-4-neon")).toBe(true);
     expect(meshIds.has("gemini-4-hydrogen")).toBe(true);
     expect(meshIds.has("gpt-6.2-astra")).toBe(true);
+    expect(meshIds.has("gpt-6.3-astra")).toBe(true);
     expect(meshIds.has("gpt-6.1-terra")).toBe(true);
     expect(meshIds.has("claude-fable-5-2")).toBe(true);
     expect(meshIds.has("muse-ember-1.0")).toBe(true);
@@ -245,6 +248,25 @@ describe("gateway model catalog parity with llm-mesh 0.38", () => {
         .replace(/^gemini-4-neon-(?:low|medium|high|xhigh)$/, "gemini-4-neon")
         .replace(/^gemini-4-hydrogen-(?:low|medium|high|xhigh)$/, "gemini-4-hydrogen");
       expect(meshIds.has(baseId), baseId).toBe(true);
+    }
+  });
+
+  it("resolves gpt-6.3-astra from the catalog through the installed llm-mesh resolution (no network)", () => {
+    const canonical = resolveGatewayModelAlias("gpt-6.3-astra");
+    expect(canonical).toBe("gpt-6.3-astra");
+    expect(GATEWAY_MODEL_IDS).toContain(canonical);
+    expect(MODEL_LAUNCH_AVAILABILITY[canonical!]).toEqual({ gatewayRoute: true });
+    expect(meshIds.has("gpt-6.3-astra")).toBe(true);
+    const resolution = resolveRequestedTargets({ requestedModel: canonical! });
+    expect(resolution.kind).toBe("known");
+    if (resolution.kind === "known") {
+      expect(resolution.targets).toContainEqual(
+        expect.objectContaining({
+          providerId: "openai",
+          transportProviderId: "codex",
+          model: "gpt-6.3-astra",
+        }),
+      );
     }
   });
 
