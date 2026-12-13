@@ -9,6 +9,7 @@ import {
   DOSSIER_V2_1_SCHEMA_ID,
   DOSSIER_V2_2_SCHEMA_ID,
   REPORT_V1_1_SCHEMA_ID,
+  collectComponentAnchors,
 } from "../validation/index.js";
 import type { ValidationIssue, ValidationResult } from "../validation/index.js";
 
@@ -194,6 +195,7 @@ export function extractDocumentAnchorsWithPaths(doc: FocusDocument): FocusAnchor
   const entries: FocusAnchorWithPath[] = [];
   doc.sections.forEach((section, index) => {
     const sectionPath = `$.sections[${index}]`;
+    if (section.kind === "component") return void collectComponentAnchors(section, sectionPath, entries);
     entries.push({
       id: section.id,
       family: "section",

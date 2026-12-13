@@ -171,12 +171,14 @@ const checkSectionInputs = (value, path, issues) => {
     });
     return inputs;
 };
-const checkSectionNode = (value, path, issues) => {
+const checkSectionNode = (value, path, issues, onComponent) => {
     if (!isRecord(value)) {
         issues.push(issue(path, "invalid_type", "expected an object"));
         return undefined;
     }
     const kind = value["kind"];
+    if (kind === "component" && onComponent)
+        return onComponent(value, path, issues);
     if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
         // A `table` section is the one unknown kind with a canonical carrier: an annex block of kind
         // `table` under `annexes[].blocks[]` (schemaVersion 2). The hint keeps a self-correcting author
@@ -451,7 +453,7 @@ const checkReadability = (value, path, issues) => {
     };
 };
 /** Structural layer: closed shape check against the published schema. */
-const validateLegacyStructure = (value) => {
+const validateLegacyStructure = (value, onComponent) => {
     const issues = [];
     const doc = checkClosedObject(value, "$", [...TOP_ALLOWED], [...TOP_REQUIRED], [...TOP_STRINGS], issues);
     if (doc === undefined)
@@ -462,7 +464,7 @@ const validateLegacyStructure = (value) => {
     }
     else {
         doc["sections"].forEach((section, index) => {
-            const checked = checkSectionNode(section, `$.sections[${index}]`, issues);
+            const checked = checkSectionNode(section, `$.sections[${index}]`, issues, onComponent);
             if (checked !== undefined)
                 sections.push(checked);
         });
@@ -541,32 +543,61 @@ const validateLegacyStructure = (value) => {
         },
     };
 };
-const validateV21Structure = (value) => {
-    const issues = [];
-    if (Array.isArray(value.sections))
-        value.sections.forEach((section, index) => {
-            if (!isRecord(section))
-                return;
-            const path = `$.sections[${index}]`;
-            if (section.kind === 'component') {
-                issues.push(issue(`${path}.kind`, 'component_not_supported', 'Component sections require F1-H2.'));
-            }
-            if (section.kind === 'diagram' && Object.hasOwn(section, 'scene')) {
-                issues.push(issue(`${path}.scene`, 'unsupported_scene', 'v2.1 diagrams require inline source or a source reference without an embedded scene.'));
-            }
+export const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512;
+const COMP_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/, SNAP_ID = /^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/, resolveComponentId = (ref) => COMP_NAME.test(ref) ? ref : ref.startsWith('ui://sentropic/components/') && COMP_NAME.test(ref.slice(26)) ? ref.slice(26) : undefined;
+export const collectComponentAnchors = (section, path, out = []) => (out.push({ id: section.id, family: 'section', kind: `component:${resolveComponentId(section.component) ?? section.component}`, path: `${path}.id` }), section.slots && Object.entries(section.slots).forEach(([slot, items]) => items.forEach((c, i) => typeof c !== 'string' && c.kind === 'component' && collectComponentAnchors(c, `${path}.slots.${slot}[${i}]`, out))), out);
+const checkComponentSection = (value, path, contracts, out) => {
+    const n = out.length, node = checkClosedObject(value, path, ['kind', 'id', 'component', 'contractDigest', 'props', 'slots', 'caption', 'alt', 'accessibleName'], ['kind', 'id', 'component', 'contractDigest', 'props'], ['id', 'component', 'contractDigest', 'caption', 'alt', 'accessibleName'], out);
+    if (!node)
+        return undefined;
+    if (typeof node.id === 'string' && !COMP_NAME.test(node.id))
+        out.push(issue(`${path}.id`, 'SECTION_ID_INVALID', 'id must match Name grammar'));
+    const cid = typeof node.component === 'string' ? resolveComponentId(node.component) : undefined, contract = cid ? contracts.get(cid) : undefined;
+    typeof node.component === 'string' && !cid ? out.push(issue(`${path}.component`, 'COMPONENT_RESOURCE_ID_INVALID', 'invalid component reference'))
+        : cid && !contract ? out.push(issue(`${path}.component`, 'COMPONENT_UNKNOWN', `unknown component "${cid}"`))
+            : contract?.status === 'needs-work' ? out.push(issue(`${path}.component`, 'COMPONENT_INELIGIBLE', `ineligible component "${cid}"`))
+                : contract && (typeof node.contractDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(node.contractDigest) || node.contractDigest !== contract.contractDigest) && out.push(issue(`${path}.contractDigest`, 'COMPONENT_CONTRACT_MISMATCH', `expected ${contract.contractDigest} for ${contract.id}`));
+    const props = checkClosedObject(node.props, `${path}.props`, ['values', 'state', 'on'], ['values'], [], out);
+    props && ['values', 'state', 'on'].forEach(k => props[k] !== undefined && !isRecord(props[k]) && out.push(issue(`${path}.props.${k}`, 'invalid_type', 'expected an object')));
+    node.slots !== undefined && !isRecord(node.slots) ? out.push(issue(`${path}.slots`, 'invalid_type', 'expected an object'))
+        : isRecord(node.slots) && Object.entries(node.slots).forEach(([name, list]) => {
+            const sp = `${path}.slots.${name}`, decl = contract?.slots?.find(s => s.name === name);
+            if (contract && !decl)
+                out.push(issue(sp, 'COMPONENT_SLOT_UNKNOWN', `undeclared slot "${name}"`));
+            Array.isArray(list) ? list.forEach((c, i) => typeof c === 'string' ? ([...c].length > 16384 && out.push(issue(`${sp}[${i}]`, 'LIMIT_STRING_LENGTH', 'slot text exceeds 16384 characters')), decl && !decl.text && out.push(issue(`${sp}[${i}]`, 'COMPONENT_SLOT_TEXT_FORBIDDEN', `slot "${name}" forbids text`)))
+                : !isRecord(c) ? out.push(issue(`${sp}[${i}]`, 'invalid_type', 'expected component object or string'))
+                    : c.kind === 'component' ? (checkComponentSection(c, `${sp}[${i}]`, contracts, out), decl?.children && typeof c.component === 'string' && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)) && !decl.children.includes(resolveComponentId(c.component)) && out.push(issue(`${sp}[${i}].component`, 'COMPONENT_SLOT_CHILD_UNKNOWN', `slot "${name}" forbids child`)))
+                        : out.push(issue(`${sp}[${i}].kind`, 'SECTION_KIND_INVALID', 'expected "component" or plain string'))) : out.push(issue(sp, 'invalid_type', 'expected an array'));
         });
+    contract?.slots && (node.slots === undefined || isRecord(node.slots)) && contract.slots.forEach(d => ((raw) => (raw === undefined || Array.isArray(raw)) && ((cnt) => ((d.min !== undefined && cnt < d.min) || (d.max !== undefined && cnt > d.max)) && out.push(issue(`${path}.slots.${d.name}`, 'COMPONENT_SLOT_CARDINALITY', `slot "${d.name}" cardinality ${cnt} outside [${d.min ?? 0},${d.max ?? 'inf'}]`)))(raw ? raw.length : 0))(isRecord(node.slots) && Object.hasOwn(node.slots, d.name) ? node.slots[d.name] : undefined));
+    return out.length === n ? node : undefined;
+};
+const validateV21Structure = (value, options) => {
+    const issues = [], { contractSnapshot: rawSnap, ...rest } = value, approved = options?.contractSnapshot, contracts = new Map((approved?.contracts ?? []).map(c => [c.id, c])), hasComp = Array.isArray(rest.sections) && rest.sections.some(s => isRecord(s) && s.kind === 'component');
+    const snap = rawSnap !== undefined ? checkClosedObject(rawSnap, '$.contractSnapshot', ['id', 'version', 'digest'], ['id', 'version', 'digest'], ['id', 'version', 'digest'], issues) : undefined;
+    if ((hasComp && rawSnap === undefined) || (snap && !issues.length && (snap.id.length > 128 || !SNAP_ID.test(snap.id) || !snap.version.trim() || !/^sha256:[0-9a-f]{64}$/.test(snap.digest) || (approved && (snap.id !== approved.id || snap.version !== approved.version || snap.digest !== approved.snapshotDigest)))))
+        issues.push(issue('$.contractSnapshot', 'SNAPSHOT_REF_MISMATCH', 'missing, invalid or mismatched contractSnapshot'));
+    if (Array.isArray(rest.sections)) {
+        const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse();
+        for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
+            if (++n > COMPONENT_MAX_NODES)
+                return { ok: false, issues: [...issues, issue(cur.path, 'LIMIT_NODES', 'component tree exceeds 512 nodes')] };
+            else if (isRecord(cur.node) && cur.node.kind === 'component')
+                cur.depth > COMPONENT_MAX_DEPTH ? issues.push(issue(cur.path, 'LIMIT_SECTION_DEPTH', 'component nesting depth exceeds 8'))
+                    : isRecord(cur.node.slots) && Object.entries(cur.node.slots).reverse().forEach(([slot, items]) => Array.isArray(items) && items.slice().reverse().forEach((c, k) => stack.push({ node: c, path: `${cur.path}.slots.${slot}[${items.length - 1 - k}]`, depth: isRecord(c) && c.kind === 'component' ? cur.depth + 1 : cur.depth })));
+        if (!issues.length)
+            rest.sections.forEach((s, i) => isRecord(s) && s.kind === 'diagram' && Object.hasOwn(s, 'scene') && issues.push(issue(`$.sections[${i}].scene`, 'unsupported_scene', 'v2.1 diagrams require inline source or a source reference without an embedded scene.')));
+    }
     if (issues.length)
         return { ok: false, issues };
-    const result = checkEvidence(value, validateLegacyStructure);
-    if (!result.ok)
-        return result;
-    return { ok: true, value: { ...result.value, schemaVersion: 2.1 } };
+    const result = checkEvidence(rest, (base) => validateLegacyStructure(base, (v, p, out) => checkComponentSection(v, p, contracts, out)));
+    return result.ok ? { ok: true, value: { ...result.value, schemaVersion: 2.1, ...(snap ? { contractSnapshot: snap } : {}) } } : result;
 };
 /** Absence means historical v1; unknown explicit versions always refuse. */
-export const validateDecisionDossierStructure = (value) => {
+export const validateDecisionDossierStructure = (value, options) => {
     if (isRecord(value) && Object.hasOwn(value, 'schemaVersion')) {
         if (value.schemaVersion === 2.1)
-            return validateV21Structure(value);
+            return validateV21Structure(value, options);
         if (value.schemaVersion !== 2)
             return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Supported explicit versions: 2 and 2.1; omit schemaVersion for legacy v1')] };
         return checkEvidence(value, validateLegacyStructure);
@@ -609,6 +640,8 @@ const validateDocumentSemantics = (doc) => {
     };
     doc.sections.forEach((section, index) => {
         const path = `$.sections[${index}]`;
+        if (section.kind === "component")
+            return collectComponentAnchors(section, path).forEach(a => registerId(a.id, a.path));
         registerId(section.id, `${path}.id`);
         if (section.kind === "optionSet") {
             section.options.forEach((option, optionIndex) => {
@@ -616,6 +649,8 @@ const validateDocumentSemantics = (doc) => {
             });
         }
     });
+    if ("schemaVersion" in doc && doc.schemaVersion === 2.1 && issues.some((entry) => entry.code === "duplicate_id"))
+        return issues;
     // Duplicate input refs: within a single prose/question node, or across a
     // prose <-> question pair linked strictly by prose.questionId === question.id
     // (never by shared targetRef).
@@ -660,8 +695,7 @@ const validateDocumentSemantics = (doc) => {
     // id/targetRef, or a nested option id/targetRef.
     const resolvable = new Set([doc.ref]);
     for (const section of doc.sections) {
-        resolvable.add(section.id);
-        resolvable.add(section.targetRef);
+        section.kind === "component" ? collectComponentAnchors(section, "$").forEach(a => resolvable.add(a.id)) : (resolvable.add(section.id), resolvable.add(section.targetRef));
         if (section.kind === "optionSet") {
             for (const option of section.options) {
                 resolvable.add(option.id);
@@ -687,8 +721,8 @@ const validateDocumentSemantics = (doc) => {
 };
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export const validateDecisionDossierSemantics = (doc, _options) => validateDocumentSemantics(doc);
-const validateDocument = (value) => {
-    const structural = validateDecisionDossierStructure(value);
+const validateDocument = (value, options) => {
+    const structural = validateDecisionDossierStructure(value, options);
     if (!structural.ok)
         return structural;
     const semantic = validateDocumentSemantics(structural.value);
@@ -697,7 +731,7 @@ const validateDocument = (value) => {
     return structural;
 };
 /** Full validation: structure first, then semantics. */
-export const validateDecisionDossierDocument = (value, _options) => validateDocument(value);
+export const validateDecisionDossierDocument = (value, options) => validateDocument(value, options);
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export const assertDecisionDossierDocument = (value) => {
     const result = validateDecisionDossierDocument(value);

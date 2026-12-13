@@ -82,6 +82,7 @@ const renderNode = (node, hooks) => {
             return renderAmendmentTrace(node.steps);
         case "diagram":
             return renderDiagram(node);
+        case "component": return `<section class="focus-component" data-component="${escapeHtml(node.component)}"></section>`;
     }
 };
 const renderAffordances = (affordances) => {
