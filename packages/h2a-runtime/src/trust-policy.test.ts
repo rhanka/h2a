@@ -10,6 +10,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -666,5 +667,84 @@ describe("owner-TTY trust policy CLI & enforcement in trust-cli.ts", () => {
         workspaceReal: wsReal,
       }).allowed,
     ).toBe(false);
+  });
+
+  it("preserves trust-caller-not-conductor for non-conductors while kill switch refuses a real conductor before any write", async () => {
+    const box = makeBox();
+    const ws = join(box.home, "repo-kill");
+    mkdirSync(ws, { recursive: true });
+    const { spawnSync } = await import("node:child_process");
+    expect(spawnSync("git", ["init", "-q", ws]).status).toBe(0);
+    expect(
+      spawnSync("git", ["-C", ws, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "init"]).status,
+    ).toBe(0);
+    const wsReal = realpathSync(ws);
+
+    const realConductor = CONDUCTOR_INSTANCE;
+    const revokedConductor = "h2a:conductor:revoked0001";
+    const ungrantedConductor = "h2a:conductor:ungranted02";
+
+    // Seed pre-existing native trust configs so we can verify zero writes and zero .bak-* files.
+    const musePath = museTrustConfigPath(box.env);
+    const codexPath = codexConfigPath(box.env);
+    mkdirSync(dirname(musePath), { recursive: true, mode: 0o700 });
+    mkdirSync(dirname(codexPath), { recursive: true, mode: 0o700 });
+    writeFileSync(musePath, `${JSON.stringify({ schema_version: 1, projects: {} }, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(codexPath, "# pre-existing codex config\n", { mode: 0o600 });
+
+    writePresence(box, wsReal, realConductor, "real-lead");
+    writePresence(box, wsReal, revokedConductor, "revoked-lead");
+    writePresence(box, wsReal, ungrantedConductor, "stranger");
+    expect(await runTrustGrantConductorCommand(realConductor, wsReal, {}, ownerDeps(box, [basename(wsReal)]))).toBe(0);
+    expect(await runTrustGrantConductorCommand(revokedConductor, wsReal, {}, ownerDeps(box, [basename(wsReal)]))).toBe(0);
+    expect(await runTrustGrantConductorCommand(revokedConductor, wsReal, { revoke: true }, ownerDeps(box, [basename(wsReal)]))).toBe(0);
+
+    const museBefore = sha256File(musePath);
+    const codexBefore = sha256File(codexPath);
+
+    // Revoked conductor still gets trust-caller-not-conductor (existing refusal code preserved)
+    await expect(
+      runTrustMuseCommand(wsReal, { asInstance: revokedConductor, reason: CONDUCTOR_REASON }, conductorDeps(box)),
+    ).rejects.toMatchObject({ code: "trust-caller-not-conductor" });
+
+    // Activate global kill switch
+    expect(await runTrustPolicyCommand("disable", {}, ownerDeps(box))).toBe(0);
+
+    // Non-conductors (both ungranted and revoked) still get trust-caller-not-conductor even under kill switch
+    await expect(
+      runTrustMuseCommand(wsReal, { asInstance: ungrantedConductor, reason: CONDUCTOR_REASON }, conductorDeps(box)),
+    ).rejects.toMatchObject({ code: "trust-caller-not-conductor" });
+    await expect(
+      runTrustCodexCommand(wsReal, { asInstance: revokedConductor, reason: CONDUCTOR_REASON }, conductorDeps(box)),
+    ).rejects.toMatchObject({ code: "trust-caller-not-conductor" });
+
+    // Real conductor IS refused by the kill switch before any write or backup
+    const museErr = await runTrustMuseCommand(
+      wsReal,
+      { asInstance: realConductor, reason: CONDUCTOR_REASON },
+      conductorDeps(box),
+    ).catch((e: unknown) => e);
+    expect(museErr).toMatchObject({ code: "cli-trust-refused" });
+    expect((museErr as Error).message).toMatch(/trust-policy-disabled/);
+    const codexErr = await runTrustCodexCommand(
+      wsReal,
+      { asInstance: realConductor, reason: CONDUCTOR_REASON },
+      conductorDeps(box),
+    ).catch((e: unknown) => e);
+    expect(codexErr).toMatchObject({ code: "cli-trust-refused" });
+    expect((codexErr as Error).message).toMatch(/trust-policy-disabled/);
+
+    expect(sha256File(musePath)).toBe(museBefore);
+    expect(sha256File(codexPath)).toBe(codexBefore);
+    expect(readdirSync(dirname(musePath)).filter((f) => f.includes(".bak-"))).toEqual([]);
+    expect(readdirSync(dirname(codexPath)).filter((f) => f.includes(".bak-"))).toEqual([]);
+
+    // Re-enabling policy allows the real conductor to succeed while revoked remains trust-caller-not-conductor
+    expect(await runTrustPolicyCommand("enable", {}, ownerDeps(box))).toBe(0);
+    await expect(
+      runTrustMuseCommand(wsReal, { asInstance: revokedConductor, reason: CONDUCTOR_REASON }, conductorDeps(box)),
+    ).rejects.toMatchObject({ code: "trust-caller-not-conductor" });
+    expect(await runTrustMuseCommand(wsReal, { asInstance: realConductor, reason: CONDUCTOR_REASON }, conductorDeps(box))).toBe(0);
+    expect(sha256File(musePath)).not.toBe(museBefore);
   });
 });

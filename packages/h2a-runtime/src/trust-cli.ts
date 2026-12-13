@@ -1428,7 +1428,6 @@ async function runTrustConductorCliFlow(
         "refusing: conductors cannot record refusals; ask the owner to run `h2a trust --refuse`",
       );
     }
-    try { enforceTrustPolicySync(cli, safeRealpath(targetDir) ?? resolve(targetDir), { instance }, deps); } catch (e) { if (e instanceof OnboardingLaunchError) deny(e.code as OnboardingFailureCode, e.message, e.hint); throw e; }
     let ctx: ConductorTrustContext;
     try {
       ctx = resolveConductorTrustContextSync(env, instance, nowMs, options.rootFlag, deps.machineId);
@@ -1454,8 +1453,8 @@ async function runTrustConductorCliFlow(
       throw error;
     }
     try {
-      assertTrustNotRefusedSync(cli, scope.targetReal, env, uid);
       enforceTrustPolicySync(cli, scope.targetReal, ctx, deps);
+      assertTrustNotRefusedSync(cli, scope.targetReal, env, uid);
     } catch (error) {
       if (error instanceof OnboardingLaunchError) deny(error.code as OnboardingFailureCode, error.message, error.hint, scope.targetReal, ctx.workspaceId);
       throw error;
