@@ -2906,5 +2906,152 @@ describe("Step 6 — Extend Lot 7 with proven live RC state", () => {
     expect(skippedProbeSpy.mock.calls).toEqual([]);
     expect(skippedActionSpy.mock.calls).toEqual([]);
   }, 30_000);
+
+  it("refuses with session-changed when a mutable liveSession object is mutated in place during observation (B1)", () => {
+    const mutableFields: ReadonlyArray<readonly [keyof ClaudeAccountSourceSession, string]> = [
+      ["incarnation", "inc-fixture-3"],
+      ["hostGeneration", "gen-fixture-3"],
+      ["sessionId", "fixture-conv-b"],
+      ["host", "fixture-host-2"],
+      ["workspace", "/fixture/workspace-b"],
+    ];
+
+    for (const [field, nextValue] of mutableFields) {
+      const mutableSession: ClaudeAccountSourceSession = { ...LIVE_SESSION };
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => mutableSession,
+        observeRcState: () => {
+          (mutableSession as Record<string, string>)[field] = nextValue;
+          return PROVEN_DISCONNECT;
+        },
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), field).toEqual({ ok: false, reason: "session-changed" });
+      expect(auditSpy.mock.calls, field).toEqual([]);
+      expect(actionSpy.mock.calls, field).toEqual([]);
+    }
+  });
+
+  it("refuses with zero audit records and zero actions when opt-in is revoked or changed during observeRcState (B2)", async () => {
+    // 1. Revocation to null during observation.
+    let currentOptIn: ClaudeRcOptInTuple | null = { ...EXACT_OPT_IN };
+    const revokeAuditSpy = vi.fn((record: ClaudeRcPreActionAuditRecord) => durableWrite(record));
+    const revokeActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => currentOptIn,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => {
+        currentOptIn = null;
+        return PROVEN_DISCONNECT;
+      },
+      terminalAction: revokeActionSpy,
+      audit: auditWith(revokeAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "not_opted_in" });
+    expect(revokeAuditSpy.mock.calls).toEqual([]);
+    expect(revokeActionSpy.mock.calls).toEqual([]);
+    expect(realFs.existsSync(auditPath)).toBe(false);
+
+    // 2. Opt-in replaced with a stale incarnation during observation.
+    let rotatedOptIn: ClaudeRcOptInTuple | null = { ...EXACT_OPT_IN };
+    const staleAuditSpy = vi.fn((record: ClaudeRcPreActionAuditRecord) => durableWrite(record));
+    const staleActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => rotatedOptIn,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => {
+        rotatedOptIn = { ...EXACT_OPT_IN, incarnation: "inc-fixture-1" };
+        return PROVEN_DISCONNECT;
+      },
+      terminalAction: staleActionSpy,
+      audit: auditWith(staleAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "stale_incarnation" });
+    expect(staleAuditSpy.mock.calls).toEqual([]);
+    expect(staleActionSpy.mock.calls).toEqual([]);
+    expect(realFs.existsSync(auditPath)).toBe(false);
+
+    // 3. Opt-in store starts throwing on post-observation re-read.
+    let optInReadCount = 0;
+    const throwAuditSpy = vi.fn((record: ClaudeRcPreActionAuditRecord) => durableWrite(record));
+    const throwActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => {
+        optInReadCount += 1;
+        if (optInReadCount > 1) throw new Error("opt-in store unavailable");
+        return EXACT_OPT_IN;
+      },
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      terminalAction: throwActionSpy,
+      audit: auditWith(throwAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "not_opted_in" });
+    expect(throwAuditSpy.mock.calls).toEqual([]);
+    expect(throwActionSpy.mock.calls).toEqual([]);
+    expect(realFs.existsSync(auditPath)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("enforces Step 4/5 audit, controlRequest, and throwing-clock guards on runClaudeRcForkAction (M3)", async () => {
+    // 1. Missing, throwing, and async audit sinks refuse before terminalAction.
+    const asyncSink = async () => {
+      await Promise.resolve();
+      throw new Error("async audit failed");
+    };
+    for (const badAudit of [undefined, auditWith(() => { throw new Error("disk full"); }), auditWith(asyncSink)]) {
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        terminalAction: actionSpy,
+        audit: badAudit,
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "audit-failed" });
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // 2. Forbidden controlRequest opt-in mutation refuses before probing RC state.
+    const probeSpy = vi.fn(() => PROVEN_DISCONNECT);
+    const controlAuditSpy = vi.fn();
+    const controlActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: probeSpy,
+      terminalAction: controlActionSpy,
+      audit: auditWith(controlAuditSpy),
+      controlRequest: { role: "CONTROL", verb: "reconcile", grantOptIn: true },
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "control-opt-in-forbidden" });
+    expect(probeSpy.mock.calls).toEqual([]);
+    expect(controlAuditSpy.mock.calls).toEqual([]);
+    expect(controlActionSpy.mock.calls).toEqual([]);
+
+    // 3. Throwing now() clock refuses as stale-rc-state with zero audit/terminal actions.
+    const clockAuditSpy = vi.fn();
+    const clockActionSpy = vi.fn(() => "should-not-run");
+    expect(verifyLiveClaudeRcState({
+      observation: PROVEN_DISCONNECT,
+      liveSession: LIVE_SESSION,
+      now: () => { throw new Error("clock unavailable"); },
+    })).toEqual({ ok: false, forkAuthorized: false, reason: "stale-rc-state" });
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      terminalAction: clockActionSpy,
+      audit: auditWith(clockAuditSpy),
+      now: () => { throw new Error("clock unavailable"); },
+    })).toEqual({ ok: false, reason: "stale-rc-state" });
+    expect(clockAuditSpy.mock.calls).toEqual([]);
+    expect(clockActionSpy.mock.calls).toEqual([]);
+  });
 });
 
