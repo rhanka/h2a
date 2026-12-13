@@ -2,7 +2,7 @@ import { EventSourceParserStream } from "eventsource-parser/stream";
 import { isExpired, readAuth } from "./auth-token.js";
 import { assertDeclaredResourceServer, configAuthScope, resolvePublishConfig } from "./publish-config.js";
 import { readBinding, resolveLocalWorkspaceId } from "./workspace-binding.js";
-import { sessionTurnPaths, sessionTurnPayloadDigest, type SessionTurnAddress, type SessionTurnEvent, type SessionTurnReceipt, type SessionTurnRefusal, type SessionTurnResume, type SessionTurnSubmit } from "./session-turn-wire.js";
+import { postSessionTurn, sessionTurnPaths, sessionTurnPayloadDigest, type SessionTurnAddress, type SessionTurnEvent, type SessionTurnReceipt, type SessionTurnRefusal, type SessionTurnResume, type SessionTurnSubmit } from "./session-turn-wire.js";
 
 export class SessionChatError extends Error {
   constructor(readonly code: number | "unavailable" | "generation", message: string) { super(message); }
@@ -15,11 +15,7 @@ export function sessionChatTransport(server: string, credential: () => string | 
   async function request(operation: keyof typeof sessionTurnPaths, body: object, signal = AbortSignal.timeout(10_000)) {
     const token = credential();
     if (!token) throw new SessionChatError(401, "Sentropic sign-in required");
-    return post(`${server}/api/v1/auth${sessionTurnPaths[operation]}`, {
-      method: "POST", redirect: "error", signal,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    return postSessionTurn(post, server, operation, token, JSON.stringify(body), "error", signal);
   }
   async function refuse(res: Response, action: string, sent: string): Promise<never> {
     const body = res.ok ? null : await res.json().catch(() => null) as SessionTurnRefusal | null;

@@ -16,6 +16,12 @@ for (let i = 1; i < argv.length; i++) {
 
 try {
   if (await routeSelectedEntrypoint(import.meta.url)) { /* same-process selected entry owns execution */ }
+  else if (argv[0] === "stp") {
+    const { runStp } = await import("@sentropic/h2a-runtime/stp");
+    process.exitCode = await runStp(argv.slice(1), {
+      version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version,
+      entry: () => import.meta.url, importer: (specifier: string) => import(specifier) });
+  }
   else if (argv[0] === "--version" || argv[0] === "-v" || argv[0] === "version") {
     process.stdout.write(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version + "\n");
     process.exitCode = 0;

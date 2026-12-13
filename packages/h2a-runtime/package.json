@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/h2a-runtime",
-  "version": "0.98.12-rc.25",
+  "version": "0.98.12-rc.33",
   "type": "module",
   "exports": {
     ".": {
@@ -18,6 +18,10 @@
     "./remote-action": {
       "types": "./dist/remote-action.d.ts",
       "import": "./dist/remote-action.js"
+    },
+    "./session-turn": {
+      "types": "./dist/sentropic/session-turn.d.ts",
+      "import": "./dist/sentropic/session-turn.js"
     },
     "./session-content/v3": {
       "types": "./dist/session-content-v3-api.d.ts",
@@ -51,6 +55,7 @@
       "types": "./dist/subcontractors/webjobs-proc.d.ts",
       "import": "./dist/subcontractors/webjobs-proc.js"
     },
+    "./stp": { "types": "./dist/stp.d.mts", "import": "./dist/stp.mjs" },
     "./package.json": "./package.json"
   },
   "dependencies": {
@@ -60,7 +65,7 @@
     "@sentropic/engram-live": "0.2.0-pre.1",
     "@sentropic/llm-gateway": "0.23.2",
     "@sentropic/llm-mesh": "0.38.15",
-    "@sentropic/track": "0.98.12-rc.25",
+    "@sentropic/track": "0.98.12-rc.33",
     "@xterm/headless": "^6.0.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",

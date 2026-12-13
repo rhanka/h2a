@@ -106,6 +106,7 @@ export type NativeTerminalOperation =
   | "acquire-controller-if-no-recent-human"
   | "acquire-remote-controller-if-no-recent-human"
   | "release-controller"
+  | "submit-claude-exit"
   | "write"
   | "resize"
   | "stop"
@@ -149,6 +150,9 @@ export type NativeTerminalPing = Readonly<{
   applicationFacetVersion?: typeof APPLICATION_FACET_VERSION;
   launchFence?: boolean;
   softRespawn?: boolean;
+  shellGuardedRespawn?: boolean;
+  /** Advertise only if Claude can atomically verify identity, idleness and its active prompt, including during Remote Control. */
+  claudeGuardedExit?: boolean;
   hostIsolated?: boolean;
   /** Pane display: the host serves `snapshot` and `read-history`. */
   screenSnapshot?: boolean;
@@ -167,6 +171,7 @@ export type NativeTerminalRespawnOptions = Readonly<{
   env: Readonly<Record<string, string>>;
   signal?: NativeTerminalStopSignal;
   timeoutMs?: number;
+  shellRevision?: number;
 }>;
 
 export type NativeTerminalCreateParams = NativeTerminalCreateOptions;

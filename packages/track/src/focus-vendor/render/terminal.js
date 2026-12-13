@@ -77,6 +77,7 @@ const renderNode = (node) => {
             return renderAmendmentTrace(node.steps);
         case "diagram":
             return renderDiagram(node);
+        case "component": return `[${node.component} #${node.id}]`;
     }
 };
 const renderAffordances = (affordances) => {

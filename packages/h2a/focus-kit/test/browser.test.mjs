@@ -6,7 +6,35 @@ import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
+import { withEcosystemDiagram } from './diagram-fixtures.mjs';
 import { renderHtml } from '../../../track/src/focus-vendor/render/html.js';
+
+test('the comment field uses informal French and lines up with its label in the body font', async () => {
+  const { buildFocusDossier } = await import('../../dist/focus-build.js');
+  const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, offline: true });
+    await page.setContent(buildFocusDossier(doc));
+    const field = page.getByRole('textbox', { name: /Commentaire pour/ }).first();
+    assert.equal(await field.getAttribute('placeholder'), 'Précise ta réponse en une phrase.');
+    await field.fill('Une précision');
+    assert.match(await page.locator('.comment-pending').innerText(), /^Sélectionne une option/);
+    const { label, fieldBox, placeholderFont, bodyFont } = await field.evaluate(el => {
+      const range = document.createRange();
+      range.selectNode(el.labels[0].firstChild);
+      return {
+        label: range.getBoundingClientRect().toJSON(),
+        fieldBox: el.getBoundingClientRect().toJSON(),
+        placeholderFont: getComputedStyle(el, '::placeholder').fontFamily,
+        bodyFont: getComputedStyle(document.body).fontFamily,
+      };
+    });
+    assert.ok(Math.abs(label.left - fieldBox.left) < 1);
+    assert.ok(fieldBox.top >= label.bottom);
+    assert.equal(placeholderFont, bodyFont);
+  } finally { await browser.close(); }
+});
 
 for (const renderer of ['portable', 'generic']) {
   test(`${renderer} glossary stays folded with 47 terms, supports keyboard, search, anchors and print`, async () => {
@@ -14,9 +42,6 @@ for (const renderer of ['portable', 'generic']) {
     let browser;
     try {
       const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
-      // A decision dossier carries at least one figure (P13). The template diagram is removed so the
-      // glossary is the only folded block the test navigates, and the figure becomes a v2 annex table.
-      doc.sections = doc.sections.filter(s => s.kind !== 'diagram');
       doc.schemaVersion = 2;
       doc.sources = [];
       doc.citations = [];
@@ -101,7 +126,7 @@ test('portable Focus works offline on desktop and phone with responsive DS diagr
   const root = mkdtempSync(join(tmpdir(), 'focus-browser-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     doc.sections.find(s => s.kind === 'question').id = '__proto__';
     for (const section of doc.sections) if (section.questionId === 'format') section.questionId = '__proto__';
     doc.sections.find(s => s.kind === 'prose').markdown += '\n\n</script><img src=x onerror=alert(1)>';
@@ -157,7 +182,7 @@ test('presents all option sets with their question and resolves labels across se
   const root = mkdtempSync(join(tmpdir(), 'focus-options-browser-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     const question = doc.sections.find(s => s.kind === 'question');
     const set = doc.sections.find(s => s.kind === 'optionSet');
     question.recommendedAnswer = 'Ce choix facilite le partage et la lecture hors connexion.';
@@ -189,7 +214,7 @@ test('presents all option sets with their question and resolves labels across se
         for (const id of ['formats', 'other-formats']) {
           assert.match(await page.locator(`#${id} .selection`).innerText(), new RegExp(`Sélection locale : ${label}\\.`));
         }
-        assert.match(await page.locator('#timing-options .selection').innerText(), /Sélectionnez une option/);
+        assert.equal(await page.locator('#timing-options .selection').innerText(), 'Sélectionne une option pour préparer ta réponse.');
       }
     });
     await t.test('linked sets follow their question once regardless of input order', async () => {
@@ -212,7 +237,7 @@ test('the browser shows the build-time DS drawing of an embedded scene and never
   const root = mkdtempSync(join(tmpdir(), 'focus-no-views-browser-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     const semantic = JSON.parse(readFileSync(new URL('../../../focus/tests/diagram-core-generic.fixture.json', import.meta.url), 'utf8'));
     doc.sections.find(s => s.kind === 'diagram').scene = semantic;
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html');
@@ -263,7 +288,7 @@ test('artifact fragment renders at 390 and 800 px inside an artifact shell with 
   const root = mkdtempSync(join(tmpdir(), 'focus-artifact-shell-'));
   let browser;
   try {
-    const doc = JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8'));
+    const doc = withEcosystemDiagram(JSON.parse(readFileSync(new URL('../dossier.template.json', import.meta.url), 'utf8')));
     const { buildFocusDossier } = await import('../../dist/focus-build.js');
     const fragment = buildFocusDossier(doc, { target: 'artifact' });
     assert.doesNotMatch(fragment.replace(/(<script\b[^>]*>)[\s\S]*?<\/script>/gi, '$1</script>'), /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]/i);

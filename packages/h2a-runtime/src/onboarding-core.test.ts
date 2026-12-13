@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, chmodSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, chmodSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +41,7 @@ import {
   type TrustCliDeps,
 } from "./trust-cli.js";
 import { formatTrustOwnerAlertLines, readTrustOwnerAlerts } from "./trust-alerts.js";
+import { prepareAgyRunTrustSync, type AgyWorktreeCreation } from "./agy-run-trust.js";
 
 const tempDirs: string[] = [];
 
@@ -100,6 +101,131 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("private AGY run trust preparation", () => {
+  function fixture(laneName = "lane") {
+    const { root, ws, env, home } = makeSandboxEnv();
+    const repo = realpathSync(ws);
+    const scopeRoot = realpathSync(dirname(repo));
+    const lane = join(scopeRoot, laneName);
+    const git = (args: string[], input?: string) => execFileSync("git", ["-C", repo, ...args], {
+      env: { ...env, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8", input,
+    }).trim();
+    git(["init", "--quiet"]);
+    const tree = git(["mktree"], "");
+    const identity = "Fixture <fixture@example.invalid> 1700000000 +0000";
+    const commit = git(["hash-object", "-t", "commit", "-w", "--stdin"],
+      `tree ${tree}\nauthor ${identity}\ncommitter ${identity}\n\nfixture\n`);
+    git(["worktree", "add", "--quiet", "--detach", lane, commit]);
+    const recordPath = (path: string) => {
+      const { dev, ino } = statSync(path, { bigint: true });
+      return { path, dev, ino };
+    };
+    const request = { path: lane, runId: "fresh-run", actor: "fixture-owner", scopeRoot };
+    const now = 1_700_000_000_000;
+    const record: AgyWorktreeCreation = {
+      ...request, ...recordPath(lane), repo, gitCommonDir: realpathSync(join(repo, ".git")),
+      expiresAtMs: now + 1_000, state: "available",
+    };
+    const deps = { enabled: true, now: () => now, readCreation: () => record, env };
+    const approvalsFile = h2aTrustApprovalsPath(env);
+    const auditFile = h2aTrustAuditPath(env);
+    const settingsFile = join(home, ".gemini", "antigravity-cli", "settings.json");
+    for (const file of [approvalsFile, auditFile, settingsFile]) mkdirSync(dirname(file), { recursive: true });
+    return { root, repo, lane, scopeRoot, request, now, record, recordPath, deps, approvalsFile, auditFile,
+      settingsFile, addWorktree: (path: string) => git(["worktree", "add", "--quiet", "--detach", path, commit]) };
+  }
+
+  it("defaults off before consulting the provisioner or trust profile", () => {
+    const { request, deps } = fixture();
+    const readCreation = vi.fn(deps.readCreation);
+    expect(() => prepareAgyRunTrustSync(request, { readCreation, env: deps.env }))
+      .toThrowError(expect.objectContaining({ code: "agy-run-trust-disabled" }));
+    expect(readCreation).not.toHaveBeenCalled();
+  });
+
+  it("returns only the run's exact settings and audit fields without changing any fixture file", () => {
+    const { root, repo, lane, request, record, deps, approvalsFile, auditFile, settingsFile } = fixture();
+    writeFileSync(settingsFile, JSON.stringify({ trustedWorkspaces: [repo], otherSetting: true }));
+    writeFileSync(approvalsFile, JSON.stringify({ version: 1, agy: { subtrees: [repo], exact: [repo] } }));
+    writeFileSync(auditFile, JSON.stringify({ cli: "agy", action: "approve", scope: "subtree", path: repo }) + "\n");
+    const snapshot = () => readdirSync(root, { recursive: true, encoding: "utf8" }).sort().map((entry) => {
+      const path = join(root, entry);
+      return [entry, statSync(path).isFile() ? readFileSync(path) : null];
+    });
+    const before = snapshot();
+    const result = prepareAgyRunTrustSync(request, deps);
+    expect(JSON.parse(result.settingsJson)).toEqual({ trustedWorkspaces: [lane] });
+    const { dev, ino, state: _state, ...auditFields } = record;
+    expect(result.audit).toMatchObject({
+      ...auditFields, dev: dev.toString(), ino: ino.toString(), scope: "exact", settingsWritten: false,
+    });
+    expect(result.alerts).toEqual([]);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("requires a current creation record bound to the run, actor, scope and repository", () => {
+    const { request, record, now, deps, repo, lane } = fixture();
+    for (const override of [undefined, { runId: "other" }, { actor: "other" }, { scopeRoot: repo },
+      { repo: lane }, { gitCommonDir: lane }, { expiresAtMs: now }, { expiresAtMs: NaN },
+      { state: "revoked" }, { state: "consumed" }] satisfies (Partial<AgyWorktreeCreation> | undefined)[]) {
+      expect(() => prepareAgyRunTrustSync(request, {
+        ...deps, readCreation: () => override && { ...record, ...override },
+      })).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+    }
+  });
+
+  it("refuses parents, roots, other worktrees, children, aliases and replaced directories", () => {
+    const { request, record, recordPath, repo, lane, scopeRoot, deps, addWorktree } = fixture();
+    const sibling = join(scopeRoot, "sibling");
+    const child = join(lane, "child");
+    const alias = join(scopeRoot, "alias");
+    const nested = join(repo, "nested");
+    mkdirSync(child);
+    addWorktree(sibling);
+    addWorktree(nested);
+    symlinkSync(lane, alias);
+    const refused = (path: string, creation = record) => expect(() => prepareAgyRunTrustSync(
+      { ...request, path }, { ...deps, readCreation: () => creation },
+    )).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+    for (const path of [repo, scopeRoot, sibling, child, alias, `${lane}/.`, `${lane}/`, `${lane}/*`]) refused(path);
+    for (const path of [repo, scopeRoot, child, alias, nested]) refused(path, { ...record, ...recordPath(path) });
+    renameSync(lane, `${lane}-old`);
+    mkdirSync(lane);
+    writeFileSync(join(lane, ".git"), readFileSync(join(`${lane}-old`, ".git")));
+    refused(lane);
+  });
+
+  it("refuses a wildcard even when it is the literal name in the creation record", () => {
+    const { request, deps } = fixture("wild*lane");
+    expect(() => prepareAgyRunTrustSync(request, deps))
+      .toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+  });
+
+  it("preserves protected roots, owner refusals and trust config validation", () => {
+    const { request, record, lane, scopeRoot, deps, approvalsFile, settingsFile, auditFile } = fixture();
+    for (const refused of [lane, scopeRoot, "/"]) {
+      writeFileSync(approvalsFile, JSON.stringify({ agy: { refused: [refused] } }));
+      expect(() => prepareAgyRunTrustSync(request, deps))
+        .toThrowError(expect.objectContaining({ code: "cli-trust-refused" }));
+    }
+    for (const [file, value, code] of [
+      [approvalsFile, "{", "cli-trust-config-unreadable"],
+      [approvalsFile, JSON.stringify({ agy: { exact: [lane] } }), "cli-trust-audit-mismatch"],
+      [approvalsFile, JSON.stringify({ agy: { subtrees: [scopeRoot] } }), "cli-trust-audit-mismatch"],
+      [auditFile, "{", "cli-trust-audit-mismatch"],
+      [auditFile, JSON.stringify({ cli: "agy", action: "approve" }), "cli-trust-audit-mismatch"],
+      [settingsFile, JSON.stringify({ trustedWorkspaces: [false] }), "cli-trust-config-unreadable"],
+    ]) {
+      writeFileSync(approvalsFile, "{}");
+      writeFileSync(file!, value!);
+      expect(() => prepareAgyRunTrustSync(request, deps)).toThrowError(expect.objectContaining({ code }));
+      rmSync(file!);
+    }
+    expect(() => prepareAgyRunTrustSync(request, { ...deps, env: { ...deps.env, HOME: lane }, readCreation: () => record }))
+      .toThrowError(expect.objectContaining({ code: "cli-trust-unsupported-cwd" }));
+  });
 });
 
 describe("onboarding constants and session class NB-10", () => {

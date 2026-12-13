@@ -1,0 +1,14 @@
+{
+  "name": "@sentropic/cli",
+  "version": "0.98.12-rc.33",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/rhanka/h2a.git", "directory": "packages/cli" },
+  "bin": { "stp": "./bin/stp.mjs", "sentropic": "./bin/stp.mjs" },
+  "dependencies": {
+    "@sentropic/build-cli": "0.2.0",
+    "@sentropic/h2a": "0.98.12-rc.33",
+    "@sentropic/h2a-runtime": "0.98.12-rc.33"
+  }
+}

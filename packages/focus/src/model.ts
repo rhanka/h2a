@@ -168,13 +168,9 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
 
 /** The node families needed to render a decision-dossier. */
-export type FocusNode =
-  | ProseNode
-  | QuestionNode
-  | OptionSetNode
-  | OutcomeNode
-  | AmendmentTraceNode
-  | DiagramNode;
+export type SlotChild = ComponentSection | string; export type SlotNode = SlotChild;
+export interface ComponentSection { readonly kind: 'component'; readonly id: string; readonly component: string; readonly contractDigest: string; readonly props: { readonly values: Readonly<Record<string, unknown>>; readonly state?: Readonly<Record<string, unknown>>; readonly on?: Readonly<Record<string, unknown>> }; readonly slots?: Readonly<Record<string, readonly SlotNode[]>>; readonly caption?: string; readonly alt?: string; readonly accessibleName?: string; readonly citationRefs?: undefined; }
+export type FocusNode = ProseNode | QuestionNode | OptionSetNode | OutcomeNode | AmendmentTraceNode | DiagramNode | ComponentSection;
 
 /**
  * An affordance = a potential interaction surfaced on the snapshot. At L1 these are DISABLED
@@ -319,7 +315,11 @@ export interface DecisionDossierDocumentV2 extends DecisionDossierDocumentV1 {
   readonly evidenceGroups: readonly EvidenceGroup[];
   readonly annexes: readonly EvidenceAnnex[];
 }
-export type DecisionDossierDocument = DecisionDossierDocumentV1 | DecisionDossierDocumentV2;
+export interface DecisionDossierDocumentV2_1 extends Omit<DecisionDossierDocumentV2, 'schemaVersion'> {
+  readonly schemaVersion: 2.1;
+  readonly contractSnapshot?: { readonly id: string; readonly version: string; readonly digest: string };
+}
+export type DecisionDossierDocument = DecisionDossierDocumentV1 | DecisionDossierDocumentV2 | DecisionDossierDocumentV2_1;
 /** Explicit informational document; decision nodes and interactions are refused at validation. */
 export interface ReportDocument extends DecisionDossierDocumentV2 {
   readonly kind: 'report';
@@ -327,5 +327,5 @@ export interface ReportDocument extends DecisionDossierDocumentV2 {
 export type FocusDocument = DecisionDossierDocument | ReportDocument;
 export const isReportDocument = (doc: FocusDocument): doc is ReportDocument =>
   'kind' in doc && doc.kind === 'report';
-export const isEvidenceDossier = (doc: FocusDocument): doc is DecisionDossierDocumentV2 | ReportDocument =>
-  'schemaVersion' in doc && doc.schemaVersion === 2;
+export const isEvidenceDossier = (doc: FocusDocument): doc is DecisionDossierDocumentV2 | DecisionDossierDocumentV2_1 | ReportDocument =>
+  'schemaVersion' in doc && (doc.schemaVersion === 2 || doc.schemaVersion === 2.1);

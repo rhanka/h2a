@@ -101,8 +101,8 @@ questions. It is not a reason to produce a longer dossier.
   artefacts with unique `ref` values (including across a linked `prose` and
   `question` sharing `prose.questionId === question.id`), and optional
   `completionCriterion` states a short verifiable exit condition (1 sentence within the active limit, ≤ 160 characters).
-- Put the first diagram before the first question. Place it first in `sections`
-  or immediately after a single opening prose section.
+- A diagram is optional. Add one only when it genuinely helps explain a
+  workflow, a sequence, or a data model. Never add an architecture diagram by default.
 - Declare `sentropic:diagram-intent@1` (`contract: "engram-diagram-intents-1"`,
   `purpose`, `justification`, optional `subjectRepos`) on diagram sections (strictly
   validated whenever declared, required immediately on `archi@2`, and mandatory

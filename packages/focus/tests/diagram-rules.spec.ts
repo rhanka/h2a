@@ -42,9 +42,7 @@ describe("decision dossier diagram rules", () => {
     expect(checkFocusArtifact({ ...accessibleDossierFixture, sections }).ok).toBe(true);
   });
 
-  it("refuses the first diagram after a question or after two prose sections", () => {
-    // The figure is removed here so the placement refusal is the only issue; otherwise the
-    // fixture's own opening diagram would also trip `diagram_placement` at index 2.
+  it("accepts the only diagram after a question or after two prose sections", () => {
     const [intro, question, ...remaining] = accessibleDossierFixture.sections.filter(
       (section) => section.kind !== "diagram",
     );
@@ -52,10 +50,8 @@ describe("decision dossier diagram rules", () => {
       [intro, question, architecture, ...remaining],
       [intro, { ...intro, id: "second-intro", targetRef: "second-intro" }, architecture, question, ...remaining],
     ]) {
-      expect(checkFocusArtifact({ ...accessibleDossierFixture, sections })).toMatchObject({
-        ok: false,
-        issues: [{ path: "$.sections[2]", code: "diagram_placement" }],
-      });
+      const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
     }
   });
 
@@ -65,7 +61,7 @@ describe("decision dossier diagram rules", () => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
   });
 
-  it("accepts a scene-less Mermaid flow at check time when placed before questions (R6)", () => {
+  it("accepts a scene-less Mermaid flow before or after questions (R6)", () => {
     const flow = {
       kind: "diagram" as const,
       id: "semer-arroser",
@@ -76,13 +72,9 @@ describe("decision dossier diagram rules", () => {
     };
     const placed = checkFocusArtifact({ ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] });
     expect(placed.ok, JSON.stringify(placed)).toBe(true);
-    // Appended after a copy without its figure, so the only first diagram is the misplaced flow.
     const figureless = accessibleDossierFixture.sections.filter((section) => section.kind !== "diagram");
-    const misplaced = checkFocusArtifact({ ...accessibleDossierFixture, sections: [...figureless, flow] });
-    expect(misplaced).toMatchObject({
-      ok: false,
-      issues: [{ path: `$.sections[${figureless.length}]`, code: "diagram_placement" }],
-    });
+    const late = checkFocusArtifact({ ...accessibleDossierFixture, sections: [...figureless, flow] });
+    expect(late.ok, JSON.stringify(late)).toBe(true);
   });
 
   it("accepts the same scene-less flow once an architecture diagram is present", () => {

@@ -46,7 +46,7 @@ THE SOFTWARE.
 */
 // ../../focus/src/model.ts
 var isReportDocument = (doc) => "kind" in doc && doc.kind === "report";
-var isEvidenceDossier = (doc) => "schemaVersion" in doc && doc.schemaVersion === 2;
+var isEvidenceDossier = (doc) => "schemaVersion" in doc && (doc.schemaVersion === 2 || doc.schemaVersion === 2.1);
 
 // ../../focus/src/render/markdown-table.ts
 function splitMarkdownTableCells(line) {
@@ -112,18 +112,152 @@ function parseProse(markdown) {
   flushParagraph();
   return blocks;
 }
+var INLINE_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+var INLINE_IMAGE_MAX_BASE64 = 4 * Math.ceil(INLINE_IMAGE_MAX_BYTES / 3);
+var INLINE_IMAGE_MAX_DIMENSION = 8192;
+var INLINE_IMAGE_MAX_PIXELS = 25e6;
+var INLINE_IMAGE_MAX_ANIMATED_PIXELS = 1e8;
+var INLINE_IMAGE_MAX_FRAMES = 200;
+var be16 = (b, i) => b[i] << 8 | b[i + 1];
+var be32 = (b, i) => (be16(b, i) << 16 | be16(b, i + 2)) >>> 0;
+var le16 = (b, i) => b[i] | b[i + 1] << 8;
+var le24 = (b, i) => b[i] | b[i + 1] << 8 | b[i + 2] << 16;
+var le32 = (b, i) => (le16(b, i) | le16(b, i + 2) << 16) >>> 0;
+var asciiAt = (b, text2, offset = 0) => b.length >= offset + text2.length && [...text2].every((c, i) => b[offset + i] === c.charCodeAt(0));
+function rasterInfo(b) {
+  if (b.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => b[i] === v)) {
+    const info = { mime: "image/png", frames: 1 };
+    if (b.length >= 24 && asciiAt(b, "IHDR", 12)) {
+      info.width = be32(b, 16);
+      info.height = be32(b, 20);
+      for (let p = 8; p + 8 <= b.length && !asciiAt(b, "IEND", p + 4); p += 12 + be32(b, p))
+        if (asciiAt(b, "acTL", p + 4) && p + 12 <= b.length) info.frames = be32(b, p + 8);
+    }
+    return info;
+  }
+  if (b.length >= 3 && b[0] === 255 && b[1] === 216 && b[2] === 255) {
+    const info = { mime: "image/jpeg", frames: 1 };
+    for (let p = 2; p + 1 < b.length; ) {
+      if (b[p] !== 255) {
+        p++;
+        continue;
+      }
+      const marker = b[p + 1];
+      if (marker === 216 || marker === 217 || marker === 1 || marker >= 208 && marker <= 215) {
+        p += 2;
+        continue;
+      }
+      if (marker === 218 || p + 3 >= b.length) break;
+      const len = be16(b, p + 2);
+      if (len < 2) break;
+      if (marker >= 192 && marker <= 207 && ![196, 200, 204].includes(marker)) {
+        if (p + 8 < b.length) {
+          info.height = be16(b, p + 5);
+          info.width = be16(b, p + 7);
+        }
+        break;
+      }
+      p += 2 + len;
+    }
+    return info;
+  }
+  if (asciiAt(b, "GIF87a") || asciiAt(b, "GIF89a")) {
+    const info = { mime: "image/gif", frames: 0 };
+    if (b.length >= 10) {
+      info.width = le16(b, 6);
+      info.height = le16(b, 8);
+    }
+    if (b.length >= 13) {
+      let p = 13;
+      if (b[10] & 128) p += 3 * 2 ** ((b[10] & 7) + 1);
+      const blocks = () => {
+        while (p < b.length && b[p] > 0) p += 1 + b[p];
+        p++;
+      };
+      let ok = true;
+      while (p < b.length && ok) {
+        const tag = b[p];
+        if (tag === 59) break;
+        if (tag === 33) {
+          p += 2;
+          blocks();
+        } else if (tag === 44) {
+          info.frames = (info.frames ?? 0) + 1;
+          const packed = b[p + 9] ?? 0;
+          p += 10 + (packed & 128 ? 3 * 2 ** ((packed & 7) + 1) : 0) + 1;
+          blocks();
+        } else ok = false;
+      }
+      if (!ok) info.frames = INLINE_IMAGE_MAX_FRAMES + 1;
+    }
+    return info;
+  }
+  if (asciiAt(b, "RIFF") && asciiAt(b, "WEBP", 8)) {
+    const info = { mime: "image/webp", frames: 1 };
+    if (asciiAt(b, "VP8X", 12)) {
+      if (b.length >= 30) {
+        info.width = le24(b, 24) + 1;
+        info.height = le24(b, 27) + 1;
+        if (b[20] & 2) {
+          info.frames = 0;
+          for (let p = 20 + le32(b, 16); p + 8 <= b.length; p += 8 + le32(b, p + 4) + (le32(b, p + 4) & 1))
+            if (asciiAt(b, "ANMF", p)) info.frames++;
+        }
+      }
+    } else if (asciiAt(b, "VP8L", 12)) {
+      if (b.length >= 25 && b[20] === 47) {
+        const v = le32(b, 21);
+        info.width = (v & 16383) + 1;
+        info.height = (v >>> 14 & 16383) + 1;
+      }
+    } else if (asciiAt(b, "VP8 ", 12)) {
+      if (b.length >= 30 && b[23] === 157 && b[24] === 1 && b[25] === 42) {
+        info.width = le16(b, 26) & 16383;
+        info.height = le16(b, 28) & 16383;
+      }
+    }
+    return info;
+  }
+  return void 0;
+}
+function inlineRasterImageProblem(bytes, expected, source) {
+  if (bytes.length > INLINE_IMAGE_MAX_BYTES) return `"${source}" exceeds the ${INLINE_IMAGE_MAX_BYTES}-byte inline image limit`;
+  const info = rasterInfo(bytes);
+  if (!info) return `"${source}" is not a PNG, JPEG, GIF or WebP image by magic bytes (SVG images are refused)`;
+  if (expected !== "any" && info.mime !== expected) return `"${source}" declares ${expected} but its bytes are ${info.mime}`;
+  if (!info.width || !info.height) return `"${source}" ${info.mime} dimensions cannot be verified and the image is refused`;
+  const pixels = info.width * info.height, frames = info.frames ?? 0;
+  if (info.width > INLINE_IMAGE_MAX_DIMENSION || info.height > INLINE_IMAGE_MAX_DIMENSION || pixels > INLINE_IMAGE_MAX_PIXELS || frames < 1 || frames > INLINE_IMAGE_MAX_FRAMES || pixels * frames > INLINE_IMAGE_MAX_ANIMATED_PIXELS)
+    return `"${source}" ${info.mime} dimensions ${info.width}x${info.height} in ${frames} frame(s) exceed the inline image limits`;
+  return void 0;
+}
+function validInlineImage(href) {
+  const b64 = href.slice(href.indexOf(",") + 1);
+  if (b64.length > INLINE_IMAGE_MAX_BASE64 || b64.length % 4) return false;
+  const decode = globalThis.atob;
+  if (!decode) return false;
+  try {
+    const bytes = Uint8Array.from(decode(b64), (c) => c.charCodeAt(0));
+    return inlineRasterImageProblem(bytes, href.slice(5, href.indexOf(";")), "inline image") === void 0;
+  } catch {
+    return false;
+  }
+}
 function inlineParts(text2) {
   const parts = [];
-  const marks = /\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
+  const marks = /!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+)\)|\*\*([^*]+?)\*\*|__([^_]+?)__|`([^`]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)/g;
   let offset = 0;
   for (const match of text2.matchAll(marks)) {
     const start = match.index;
     if (start > offset) parts.push({ kind: "text", text: text2.slice(offset, start) });
-    if (match[4] !== void 0) {
-      const href = match[5];
-      parts.push(/^(?:https?:\/\/|#)/i.test(href) ? { kind: "link", text: match[4], href } : { kind: "text", text: match[4] });
-    } else if (match[3] !== void 0) parts.push({ kind: "code", text: match[3] });
-    else parts.push({ kind: "strong", text: match[1] ?? match[2] });
+    if (match[2] !== void 0) {
+      const alt = match[1];
+      parts.push(alt.trim() && validInlineImage(match[2]) ? { kind: "image", text: alt, href: match[2] } : { kind: "text", text: alt });
+    } else if (match[6] !== void 0) {
+      const href = match[7];
+      parts.push(/^(?:https?:\/\/|#)/i.test(href) ? { kind: "link", text: match[6], href } : { kind: "text", text: match[6] });
+    } else if (match[5] !== void 0) parts.push({ kind: "code", text: match[5] });
+    else parts.push({ kind: "strong", text: match[3] ?? match[4] });
     offset = start + match[0].length;
   }
   if (offset < text2.length) parts.push({ kind: "text", text: text2.slice(offset) });
@@ -588,7 +722,7 @@ function imageDimensions(bytes, media) {
   const u32 = (n) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(n);
   if (media === "image/png") {
     if (bytes.length >= 33 && [137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v) && u32(8) === 13 && u32(12) === 1229472850) return [u32(16), u32(20)];
-  } else if (bytes[0] === 255 && bytes[1] === 216) {
+  } else if (media === "image/jpeg" && bytes[0] === 255 && bytes[1] === 216) {
     let i = 2;
     while (i + 4 < bytes.length && bytes[i] === 255) {
       const marker = bytes[i + 1], size = bytes[i + 2] << 8 | bytes[i + 3];
@@ -768,6 +902,7 @@ function checkEvidence(value, legacy) {
       return node;
     };
     if (Array.isArray(base.sections)) base.sections = base.sections.map((raw, i) => {
+      if (value.schemaVersion === 2.1 && raw && typeof raw === "object" && !Array.isArray(raw) && raw.kind === "component") return raw;
       const section = strip(raw, `$.sections[${i}]`);
       if (section?.kind === "optionSet" && Array.isArray(section.options)) return {
         ...section,
@@ -782,16 +917,8 @@ function checkEvidence(value, legacy) {
       if (seen.has(id)) fail(path, "duplicate_id", `Duplicate id ${id}`);
       seen.add(id);
     };
-    doc.sections.forEach((s) => {
-      register(s.id, "$.sections");
-      targets.add(s.id);
-      targets.add(s.targetRef);
-      if (s.kind === "optionSet") s.options.forEach((o) => {
-        register(o.id, "$.sections.options");
-        targets.add(o.id);
-        targets.add(o.targetRef);
-      });
-    });
+    doc.sections.forEach((s, i) => s.kind === "component" ? collectComponentAnchors(s, `$.sections[${i}]`).forEach((a) => (register(a.id, a.path), targets.add(a.id))) : (register(s.id, value.schemaVersion === 2.1 ? `$.sections[${i}].id` : "$.sections"), targets.add(s.id), targets.add(s.targetRef), s.kind === "optionSet" && s.options.forEach((o, j) => (register(o.id, value.schemaVersion === 2.1 ? `$.sections[${i}].options[${j}].id` : "$.sections.options"), targets.add(o.id), targets.add(o.targetRef)))));
+    value.schemaVersion === 2.1 && ((pre) => [["sources", rawSources], ["citations", rawCitations], ["evidenceGroups", rawGroups], ["annexes", rawAnnexes]].forEach(([k, raw]) => Array.isArray(raw) && raw.forEach((item, i) => typeof item?.id === "string" && item.id.trim() && (pre.has(item.id) ? fail(`$.${k}[${i}].id`, "duplicate_id", `Duplicate id ${item.id}`) : pre.add(item.id)))))(new Set(seen));
     const { sources, lineCounts } = checkSources(rawSources, register);
     const sourceMap = new Map(sources.map((s) => [s.id, s]));
     const citations = array(rawCitations, "$.citations").map((raw, i) => {
@@ -1488,12 +1615,13 @@ var checkSectionInputs = (value, path, issues) => {
   });
   return inputs;
 };
-var checkSectionNode = (value, path, issues) => {
+var checkSectionNode = (value, path, issues, onComponent) => {
   if (!isRecord(value)) {
     issues.push(issue(path, "invalid_type", "expected an object"));
     return void 0;
   }
   const kind = value["kind"];
+  if (kind === "component" && onComponent) return onComponent(value, path, issues);
   if (kind !== "prose" && kind !== "question" && kind !== "optionSet" && kind !== "outcome" && kind !== "amendmentTrace" && kind !== "diagram") {
     const redirect = typeof kind === "string" && kind.trim().toLowerCase() === "table" ? '; a table is an annex block, not a section: use annexes[].blocks[] with kind "table" (schemaVersion: 2)' : "";
     issues.push(
@@ -1805,7 +1933,7 @@ var checkReadability = (value, path, issues) => {
     ...glossary !== void 0 ? { glossary } : {}
   };
 };
-var validateLegacyStructure = (value) => {
+var validateLegacyStructure = (value, onComponent) => {
   const issues = [];
   const doc = checkClosedObject(value, "$", [...TOP_ALLOWED], [...TOP_REQUIRED], [...TOP_STRINGS], issues);
   if (doc === void 0) return { ok: false, issues };
@@ -1814,7 +1942,7 @@ var validateLegacyStructure = (value) => {
     issues.push(issue("$.sections", "invalid_type", "expected an array"));
   } else {
     doc["sections"].forEach((section, index) => {
-      const checked = checkSectionNode(section, `$.sections[${index}]`, issues);
+      const checked = checkSectionNode(section, `$.sections[${index}]`, issues, onComponent);
       if (checked !== void 0) sections.push(checked);
     });
   }
@@ -1897,33 +2025,50 @@ var validateLegacyStructure = (value) => {
     }
   };
 };
-var validateDecisionDossierStructure = (value) => {
+var COMPONENT_MAX_DEPTH = 8;
+var COMPONENT_MAX_NODES = 512;
+var COMP_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/;
+var SNAP_ID = /^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/;
+var resolveComponentId = (ref) => COMP_NAME.test(ref) ? ref : ref.startsWith("ui://sentropic/components/") && COMP_NAME.test(ref.slice(26)) ? ref.slice(26) : void 0;
+var collectComponentAnchors = (section, path, out = []) => (out.push({ id: section.id, family: "section", kind: `component:${resolveComponentId(section.component) ?? section.component}`, path: `${path}.id` }), section.slots && Object.entries(section.slots).forEach(([slot, items]) => items.forEach((c, i) => typeof c !== "string" && c.kind === "component" && collectComponentAnchors(c, `${path}.slots.${slot}[${i}]`, out))), out);
+var checkComponentSection = (value, path, contracts, out) => {
+  const n = out.length, node = checkClosedObject(value, path, ["kind", "id", "component", "contractDigest", "props", "slots", "caption", "alt", "accessibleName"], ["kind", "id", "component", "contractDigest", "props"], ["id", "component", "contractDigest", "caption", "alt", "accessibleName"], out);
+  if (!node) return void 0;
+  if (typeof node.id === "string" && !COMP_NAME.test(node.id)) out.push(issue(`${path}.id`, "SECTION_ID_INVALID", "id must match Name grammar"));
+  const cid = typeof node.component === "string" ? resolveComponentId(node.component) : void 0, contract = cid ? contracts.get(cid) : void 0;
+  typeof node.component === "string" && !cid ? out.push(issue(`${path}.component`, "COMPONENT_RESOURCE_ID_INVALID", "invalid component reference")) : cid && !contract ? out.push(issue(`${path}.component`, "COMPONENT_UNKNOWN", `unknown component "${cid}"`)) : contract?.status === "needs-work" ? out.push(issue(`${path}.component`, "COMPONENT_INELIGIBLE", `ineligible component "${cid}"`)) : contract && (typeof node.contractDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(node.contractDigest) || node.contractDigest !== contract.contractDigest) && out.push(issue(`${path}.contractDigest`, "COMPONENT_CONTRACT_MISMATCH", `expected ${contract.contractDigest} for ${contract.id}`));
+  const props = checkClosedObject(node.props, `${path}.props`, ["values", "state", "on"], ["values"], [], out);
+  props && ["values", "state", "on"].forEach((k) => props[k] !== void 0 && !isRecord(props[k]) && out.push(issue(`${path}.props.${k}`, "invalid_type", "expected an object")));
+  node.slots !== void 0 && !isRecord(node.slots) ? out.push(issue(`${path}.slots`, "invalid_type", "expected an object")) : isRecord(node.slots) && Object.entries(node.slots).forEach(([name, list]) => {
+    const sp = `${path}.slots.${name}`, decl = contract?.slots?.find((s) => s.name === name);
+    if (contract && !decl) out.push(issue(sp, "COMPONENT_SLOT_UNKNOWN", `undeclared slot "${name}"`));
+    Array.isArray(list) ? list.forEach((c, i) => typeof c === "string" ? ([...c].length > 16384 && out.push(issue(`${sp}[${i}]`, "LIMIT_STRING_LENGTH", "slot text exceeds 16384 characters")), decl && !decl.text && out.push(issue(`${sp}[${i}]`, "COMPONENT_SLOT_TEXT_FORBIDDEN", `slot "${name}" forbids text`))) : !isRecord(c) ? out.push(issue(`${sp}[${i}]`, "invalid_type", "expected component object or string")) : c.kind === "component" ? (checkComponentSection(c, `${sp}[${i}]`, contracts, out), decl?.children && typeof c.component === "string" && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)) && !decl.children.includes(resolveComponentId(c.component)) && out.push(issue(`${sp}[${i}].component`, "COMPONENT_SLOT_CHILD_UNKNOWN", `slot "${name}" forbids child`))) : out.push(issue(`${sp}[${i}].kind`, "SECTION_KIND_INVALID", 'expected "component" or plain string'))) : out.push(issue(sp, "invalid_type", "expected an array"));
+  });
+  contract?.slots && (node.slots === void 0 || isRecord(node.slots)) && contract.slots.forEach((d) => ((raw) => (raw === void 0 || Array.isArray(raw)) && ((cnt) => (d.min !== void 0 && cnt < d.min || d.max !== void 0 && cnt > d.max) && out.push(issue(`${path}.slots.${d.name}`, "COMPONENT_SLOT_CARDINALITY", `slot "${d.name}" cardinality ${cnt} outside [${d.min ?? 0},${d.max ?? "inf"}]`)))(raw ? raw.length : 0))(isRecord(node.slots) && Object.hasOwn(node.slots, d.name) ? node.slots[d.name] : void 0));
+  return out.length === n ? node : void 0;
+};
+var validateV21Structure = (value, options) => {
+  const issues = [], { contractSnapshot: rawSnap, ...rest } = value, approved = options?.contractSnapshot, contracts = new Map((approved?.contracts ?? []).map((c) => [c.id, c])), hasComp = Array.isArray(rest.sections) && rest.sections.some((s) => isRecord(s) && s.kind === "component");
+  const snap = rawSnap !== void 0 ? checkClosedObject(rawSnap, "$.contractSnapshot", ["id", "version", "digest"], ["id", "version", "digest"], ["id", "version", "digest"], issues) : void 0;
+  if (hasComp && rawSnap === void 0 || snap && !issues.length && (snap.id.length > 128 || !SNAP_ID.test(snap.id) || !snap.version.trim() || !/^sha256:[0-9a-f]{64}$/.test(snap.digest) || approved && (snap.id !== approved.id || snap.version !== approved.version || snap.digest !== approved.snapshotDigest))) issues.push(issue("$.contractSnapshot", "SNAPSHOT_REF_MISMATCH", "missing, invalid or mismatched contractSnapshot"));
+  if (Array.isArray(rest.sections)) {
+    const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter((e) => isRecord(e.node) && e.node.kind === "component").reverse();
+    for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
+      if (++n > COMPONENT_MAX_NODES) return { ok: false, issues: [...issues, issue(cur.path, "LIMIT_NODES", "component tree exceeds 512 nodes")] };
+      else if (isRecord(cur.node) && cur.node.kind === "component") cur.depth > COMPONENT_MAX_DEPTH ? issues.push(issue(cur.path, "LIMIT_SECTION_DEPTH", "component nesting depth exceeds 8")) : isRecord(cur.node.slots) && Object.entries(cur.node.slots).reverse().forEach(([slot, items]) => Array.isArray(items) && items.slice().reverse().forEach((c, k) => stack.push({ node: c, path: `${cur.path}.slots.${slot}[${items.length - 1 - k}]`, depth: isRecord(c) && c.kind === "component" ? cur.depth + 1 : cur.depth })));
+    if (!issues.length) rest.sections.forEach((s, i) => isRecord(s) && s.kind === "diagram" && Object.hasOwn(s, "scene") && issues.push(issue(`$.sections[${i}].scene`, "unsupported_scene", "v2.1 diagrams require inline source or a source reference without an embedded scene.")));
+  }
+  if (issues.length) return { ok: false, issues };
+  const result = checkEvidence(rest, (base) => validateLegacyStructure(base, (v, p, out) => checkComponentSection(v, p, contracts, out)));
+  return result.ok ? { ok: true, value: { ...result.value, schemaVersion: 2.1, ...snap ? { contractSnapshot: snap } : {} } } : result;
+};
+var validateDecisionDossierStructure = (value, options) => {
   if (isRecord(value) && Object.hasOwn(value, "schemaVersion")) {
-    if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Supported explicit version: 2; omit schemaVersion for legacy v1")] };
+    if (value.schemaVersion === 2.1) return validateV21Structure(value, options);
+    if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Supported explicit versions: 2 and 2.1; omit schemaVersion for legacy v1")] };
     return checkEvidence(value, validateLegacyStructure);
   }
   return validateLegacyStructure(value);
-};
-var checkDecisionDossierDiagrams = (sections, issues) => {
-  const firstDiagram = sections.findIndex((section) => section.kind === "diagram");
-  if (firstDiagram === -1) return;
-  if (firstDiagram !== 0 && !(firstDiagram === 1 && sections[0]?.kind === "prose")) {
-    issues.push(issue(
-      `$.sections[${firstDiagram}]`,
-      "diagram_placement",
-      "Place the first diagram before the first question, either as the first section or immediately after a single opening prose section."
-    ));
-  }
-};
-var MISSING_FIGURE_SECTION_MESSAGE = "A Focus decision dossier needs at least one figure; add a 'diagram' section or, in schemaVersion 2, an annex 'table' block under annexes[].blocks[] (rule P13).";
-var renderedTable = (block) => block.kind === "table" && block.columns.length > 0 && block.rows.length > 0;
-var isHistoryMode = (options) => options?.mode === "history";
-var checkDecisionDossierFigures = (doc, issues, options) => {
-  const diagramIndex = doc.sections.findIndex((section) => section.kind === "diagram");
-  if (diagramIndex !== -1) return;
-  if (isEvidenceDossier(doc) && doc.annexes.some((annex) => annex.blocks.some(renderedTable))) return;
-  if (isHistoryMode(options)) return;
-  issues.push(issue("$.sections", "missing_figure_section", MISSING_FIGURE_SECTION_MESSAGE));
 };
 var checkDiagramIntents = (sections, issues) => {
   sections.forEach((section, index) => {
@@ -1938,10 +2083,8 @@ var checkState1PseudoStates = (sections, issues) => {
     issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
   });
 };
-var validateDocumentSemantics = (doc, kind, options) => {
+var validateDocumentSemantics = (doc) => {
   const issues = [];
-  if (kind === "decision") checkDecisionDossierDiagrams(doc.sections, issues);
-  if (kind === "decision") checkDecisionDossierFigures(doc, issues, options);
   checkDiagramIntents(doc.sections, issues);
   checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
@@ -1955,6 +2098,7 @@ var validateDocumentSemantics = (doc, kind, options) => {
   };
   doc.sections.forEach((section, index) => {
     const path = `$.sections[${index}]`;
+    if (section.kind === "component") return collectComponentAnchors(section, path).forEach((a) => registerId(a.id, a.path));
     registerId(section.id, `${path}.id`);
     if (section.kind === "optionSet") {
       section.options.forEach((option, optionIndex) => {
@@ -1962,6 +2106,7 @@ var validateDocumentSemantics = (doc, kind, options) => {
       });
     }
   });
+  if ("schemaVersion" in doc && doc.schemaVersion === 2.1 && issues.some((entry) => entry.code === "duplicate_id")) return issues;
   const questionIds = new Set(
     doc.sections.filter((s) => s.kind === "question").map((q) => q.id)
   );
@@ -2009,8 +2154,7 @@ var validateDocumentSemantics = (doc, kind, options) => {
   });
   const resolvable = /* @__PURE__ */ new Set([doc.ref]);
   for (const section of doc.sections) {
-    resolvable.add(section.id);
-    resolvable.add(section.targetRef);
+    section.kind === "component" ? collectComponentAnchors(section, "$").forEach((a) => resolvable.add(a.id)) : (resolvable.add(section.id), resolvable.add(section.targetRef));
     if (section.kind === "optionSet") {
       for (const option of section.options) {
         resolvable.add(option.id);
@@ -2041,15 +2185,15 @@ var validateDocumentSemantics = (doc, kind, options) => {
   }
   return issues;
 };
-var validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, "decision", options);
-var validateDocument = (value, kind, options) => {
-  const structural = validateDecisionDossierStructure(value);
+var validateDecisionDossierSemantics = (doc, _options) => validateDocumentSemantics(doc);
+var validateDocument = (value, options) => {
+  const structural = validateDecisionDossierStructure(value, options);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value, kind, options);
+  const semantic = validateDocumentSemantics(structural.value);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
-var validateDecisionDossierDocument = (value, options) => validateDocument(value, "decision", options);
+var validateDecisionDossierDocument = (value, options) => validateDocument(value, options);
 var assertDecisionDossierDocument = (value) => {
   const result = validateDecisionDossierDocument(value);
   if (!result.ok) throw new DecisionDossierValidationError(result.issues);
@@ -2071,7 +2215,7 @@ var validateFocusDocument = (value, options) => {
   if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Reports require the evidence envelope schemaVersion: 2.")] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base, "report", options);
+  const result = validateDocument(base);
   if (!result.ok) return result;
   const issues = [];
   result.value.sections.forEach((section, i) => {
@@ -2126,7 +2270,7 @@ var digestBytes = (bytes) => `sha256:${bytesToHex(sha2562(bytes))}`;
 var bindingNameForDocumentRef = (ref) => `${FOCUS_BINDING_NAME_PREFIX}${ref}`;
 var resolveDocumentSchemaId = (doc) => {
   if (isReportDocument(doc)) return REPORT_V1_1_SCHEMA_ID;
-  if (isEvidenceDossier(doc)) return DOSSIER_V2_2_SCHEMA_ID;
+  if (isEvidenceDossier(doc)) return doc.schemaVersion === 2.1 ? DOSSIER_V2_1_SCHEMA_ID : DOSSIER_V2_2_SCHEMA_ID;
   return DOSSIER_V1_2_SCHEMA_ID;
 };
 function isSafeBundleRelativePath(path) {
@@ -2140,6 +2284,7 @@ function extractDocumentAnchorsWithPaths(doc) {
   const entries = [];
   doc.sections.forEach((section, index) => {
     const sectionPath = `$.sections[${index}]`;
+    if (section.kind === "component") return void collectComponentAnchors(section, sectionPath, entries);
     entries.push({
       id: section.id,
       family: "section",
@@ -2416,7 +2561,7 @@ function isAnchorableId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= FOCUS_MAX_ANCHOR_LENGTH && !DISALLOWED_ANCHOR_CHARS_RE.test(value);
 }
 function checkFocusArtifact(input, options = {}) {
-  const structural = validateFocusDocument(input, { mode: options.mode });
+  const structural = validateFocusDocument(input, { mode: options.mode, contractSnapshot: options.contractSnapshot });
   if (!structural.ok) return { ok: false, issues: structural.issues };
   const doc = structural.value;
   const issues = [];
@@ -2530,6 +2675,8 @@ function assertFocusArtifact(input, options = {}) {
   return result;
 }
 export {
+  COMPONENT_MAX_DEPTH,
+  COMPONENT_MAX_NODES,
   DIAGRAM_INTENTS,
   DIAGRAM_INTENT_CONTRACT,
   DIAGRAM_INTENT_NAMESPACE,
@@ -2542,7 +2689,6 @@ export {
   DOSSIER_V2_SCHEMA_ID,
   DecisionDossierValidationError,
   FOCUS_STATE1_NAMED_PSEUDO_STATE,
-  MISSING_FIGURE_SECTION_MESSAGE,
   PROSE_LIMITS,
   READABILITY_BUDGETS,
   READABILITY_LIMITS,
@@ -2554,6 +2700,7 @@ export {
   assertFocusDocument,
   assertFocusForPresentation,
   checkFocusArtifact,
+  collectComponentAnchors,
   fnv1a64Hex,
   hasArchi2Records,
   validateDecisionDossierDocument,
