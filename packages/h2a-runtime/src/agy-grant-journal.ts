@@ -13,6 +13,8 @@ export type AgyGrantJournalData = { readonly schema: typeof SCHEMA; slot: AgySlo
 export type AgyGrantJournalDeps = { readonly enabled?: boolean; readonly journalPath: string; readonly now?: () => number; readonly env?: Readonly<Record<string, string | undefined>>; readonly flockCandidates?: readonly string[]; readonly uid?: number; readonly lockTimeoutMs?: number; readonly persist?: (path: string, content: string) => void };
 function fail(code: OnboardingFailureCode | StartQueueFailureCode, message: string, retrySafe = false): never { throw new OnboardingLaunchError({ code, phase: code.startsWith("cli-start-lock") ? "start-queue" : "onboarding", message, retrySafe }); }
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const isDigits = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
 const isPrivate = (st: Stats, uid: number, dir = false): boolean => (dir ? st.isDirectory() && !st.isSymbolicLink() : st.isFile()) && st.uid === uid && (st.mode & 0o077) === 0;
 const toCreation = (g: StoredGrant | undefined): AgyWorktreeCreation | undefined => g ? { runId: g.runId, actor: g.actor, scopeRoot: g.scopeRoot, path: g.path, repo: g.repo, gitCommonDir: g.gitCommonDir, dev: BigInt(g.dev), ino: BigInt(g.ino), expiresAtMs: g.expiresAtMs, state: g.state } : undefined;
 const save = (d: AgyGrantJournalDeps, data: AgyGrantJournalData): void => (d.persist ?? persistDurablePrivate)(d.journalPath, `${JSON.stringify(data)}\n`);
@@ -24,9 +26,12 @@ function loadJournal(path: string, uid: number): AgyGrantJournalData {
   try { p = JSON.parse(raw); } catch { fail("agy-grant-journal-error", "Corrupt or truncated journal"); }
   if (!isObj(p) || p.schema !== SCHEMA || !isObj(p.grants) || !isObj(p.tombstones)) fail("agy-grant-journal-error", "Invalid journal schema");
   const slot = p.slot as AgySlotRecord | null, grants = p.grants as Record<string, StoredGrant>, tombstones = p.tombstones as Record<string, AgyGrantTombstone>;
-  if (slot !== null && (!isObj(slot) || typeof slot.runId !== "string" || !slot.runId || typeof slot.incarnation !== "string" || !slot.incarnation || !SLOT_STATES.has(slot.state) || !Number.isSafeInteger(slot.deadlineMs) || tombstones[slot.runId]?.state !== "consumed")) fail("agy-grant-journal-error", "Invalid journal slot");
-  for (const [k, t] of Object.entries(tombstones)) if (!isObj(t) || t.runId !== k || (t.state !== "consumed" && t.state !== "revoked")) fail("agy-grant-journal-error", "Invalid tombstone");
-  for (const [k, g] of Object.entries(grants)) if (!isObj(g) || g.runId !== k || !/^\d+$/.test(g.dev) || !/^\d+$/.test(g.ino) || !["available", "consumed", "revoked"].includes(g.state) || (g.state !== "available" && tombstones[k]?.state !== g.state)) fail("agy-grant-journal-error", "Inconsistent grant state");
+  for (const [k, t] of Object.entries(tombstones)) if (!isObj(t) || t.runId !== k || (t.state !== "consumed" && t.state !== "revoked") || !Number.isSafeInteger(t.atMs) || !Number.isSafeInteger(t.expiresAtMs)) fail("agy-grant-journal-error", "Invalid tombstone");
+  for (const [k, g] of Object.entries(grants)) if (!isObj(g) || g.runId !== k || !isStr(g.actor) || !isStr(g.scopeRoot) || !isStr(g.path) || !isStr(g.repo) || !isStr(g.gitCommonDir) || !isDigits(g.dev) || !isDigits(g.ino) || !Number.isSafeInteger(g.expiresAtMs) || !["available", "consumed", "revoked"].includes(g.state) || (g.state !== "available" && tombstones[k]?.state !== g.state)) fail("agy-grant-journal-error", "Inconsistent grant state");
+  if (slot !== null) {
+    const g = isObj(slot) && isStr(slot.runId) ? grants[slot.runId] : undefined;
+    if (!isObj(slot) || !isStr(slot.runId) || !isStr(slot.actor) || !isStr(slot.scopeRoot) || !isStr(slot.path) || !isDigits(slot.dev) || !isDigits(slot.ino) || !isStr(slot.incarnation) || !SLOT_STATES.has(slot.state) || !Number.isSafeInteger(slot.deadlineMs) || tombstones[slot.runId]?.state !== "consumed" || !g || g.state !== "consumed" || g.path !== slot.path || g.scopeRoot !== slot.scopeRoot || g.actor !== slot.actor || g.dev !== slot.dev || g.ino !== slot.ino) fail("agy-grant-journal-error", "Invalid journal slot");
+  }
   return { schema: SCHEMA, slot, grants, tombstones };
 }
 function assertNoSymlinkAncestors(dir: string): string {

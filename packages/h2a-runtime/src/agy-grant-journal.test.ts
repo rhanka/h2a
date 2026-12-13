@@ -741,4 +741,57 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     writeFileSync(fileAnc, "not-a-dir", { mode: 0o600 });
     assertJournalError(() => readAgyGrantJournalSync(fx.deps({ journalPath: join(fileAnc, "sub", "journal.json") })));
   });
+
+  it("fails closed in loadJournal on missing or malformed slot, grant, and tombstone fields", () => {
+    const fx = makeFixture("lane-f5");
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f5", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f5", fx.lane, "inc-f5"), fx.deps());
+    const validRaw = readFileSync(fx.journalPath, "utf8");
+
+    const mutateAndAssertRejected = (mutate: (doc: Record<string, unknown>) => void) => {
+      const doc = JSON.parse(validRaw) as Record<string, unknown>;
+      mutate(doc);
+      writeFileSync(fx.journalPath, `${JSON.stringify(doc)}\n`, { mode: 0o600 });
+      let caught: unknown;
+      try {
+        readAgyGrantJournalSync(fx.deps());
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(OnboardingLaunchError);
+      expect((caught as OnboardingLaunchError).code).toBe("agy-grant-journal-error");
+    };
+
+    // Corrupt slot fields (including concrete Finding 5 scenario: missing slot.path).
+    mutateAndAssertRejected((d) => { d.slot = "not-an-object"; });
+    mutateAndAssertRejected((d) => { delete (d.slot as Record<string, unknown>).path; });
+    mutateAndAssertRejected((d) => { (d.slot as Record<string, unknown>).path = 42; });
+    mutateAndAssertRejected((d) => { delete (d.slot as Record<string, unknown>).scopeRoot; });
+    mutateAndAssertRejected((d) => { (d.slot as Record<string, unknown>).actor = ""; });
+    mutateAndAssertRejected((d) => { (d.slot as Record<string, unknown>).dev = 123; });
+    mutateAndAssertRejected((d) => { (d.slot as Record<string, unknown>).ino = "not-digits"; });
+    mutateAndAssertRejected((d) => { (d.slot as Record<string, unknown>).state = "bogus"; });
+    mutateAndAssertRejected((d) => { (d.slot as Record<string, unknown>).deadlineMs = "12345"; });
+    mutateAndAssertRejected((d) => { (d.slot as Record<string, unknown>).path = "/some/other/path"; });
+    mutateAndAssertRejected((d) => { delete (d.tombstones as Record<string, unknown>)["run-f5"]; });
+
+    // Corrupt grant fields.
+    mutateAndAssertRejected((d) => { delete ((d.grants as Record<string, Record<string, unknown>>)["run-f5"]!).expiresAtMs; });
+    mutateAndAssertRejected((d) => { delete ((d.grants as Record<string, Record<string, unknown>>)["run-f5"]!).path; });
+    mutateAndAssertRejected((d) => { ((d.grants as Record<string, Record<string, unknown>>)["run-f5"]!).scopeRoot = ""; });
+    mutateAndAssertRejected((d) => { ((d.grants as Record<string, Record<string, unknown>>)["run-f5"]!).actor = null; });
+    mutateAndAssertRejected((d) => { delete ((d.grants as Record<string, Record<string, unknown>>)["run-f5"]!).repo; });
+    mutateAndAssertRejected((d) => { delete ((d.grants as Record<string, Record<string, unknown>>)["run-f5"]!).gitCommonDir; });
+    mutateAndAssertRejected((d) => { ((d.grants as Record<string, Record<string, unknown>>)["run-f5"]!).dev = 99; });
+
+    // Corrupt tombstone fields.
+    mutateAndAssertRejected((d) => { (d.tombstones as Record<string, unknown>)["run-f5"] = "bad"; });
+    mutateAndAssertRejected((d) => { ((d.tombstones as Record<string, Record<string, unknown>>)["run-f5"]!).runId = "wrong"; });
+    mutateAndAssertRejected((d) => { ((d.tombstones as Record<string, Record<string, unknown>>)["run-f5"]!).state = "available"; });
+    mutateAndAssertRejected((d) => { delete ((d.tombstones as Record<string, Record<string, unknown>>)["run-f5"]!).atMs; });
+    mutateAndAssertRejected((d) => { delete ((d.tombstones as Record<string, Record<string, unknown>>)["run-f5"]!).expiresAtMs; });
+  });
 });
