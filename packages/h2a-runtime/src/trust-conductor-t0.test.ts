@@ -207,7 +207,7 @@ function gitInitRepo(dir: string): void {
   mkdirSync(dir, { recursive: true });
   expect(spawnSync("git", ["init", "-q", dir]).status).toBe(0);
   const commit = spawnSync("git", [
-    "-C", dir, "-c", "user.email=t0@example.test", "-c", "user.name=t0", "commit", "--allow-empty", "-qm", "t0",
+    "-C", dir, "-c", "user.email=t0@example.test", "-c", "user.name=t0", "commit", "--allow-empty", "-qm", `t0-${dir}`,
   ]);
   expect(commit.status).toBe(0);
 }
