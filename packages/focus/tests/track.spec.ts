@@ -136,11 +136,7 @@ describe("readDecisionDossier (real @sentropic/track/read binding)", () => {
   it("preserves legacy data but blocks its presentation until readability information exists", () => {
     expect(doc.title).toContain("Should focus bind");
     expect(doc.readability).toBeUndefined();
-    // The frozen log carries no figure, so the authoring gate stops there first.
-    expect(() => renderTerminal(doc)).toThrow(/missing_figure_section/);
-    // In `history` mode the figure absence is exempt, and the readability gate is what refuses: this
-    // is the assertion that proves the binding PROPAGATES `dossier.readability` (absent here) all the
-    // way to the gate, rather than being refused by the figure rule.
+    expect(() => renderTerminal(doc)).toThrow(/owner request/);
     for (const render of [
       (value: typeof doc) => renderTerminal(value, { mode: "history" }),
       (value: typeof doc) => renderMd(value, { mode: "history" }),

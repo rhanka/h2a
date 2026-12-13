@@ -11,7 +11,6 @@ const template = () => JSON.parse(readFileSync(new URL('../dossier.template.json
 
 const tableOnly = () => {
   const doc = template();
-  doc.sections = doc.sections.filter(section => section.kind !== 'diagram');
   doc.schemaVersion = 2;
   doc.sources = [];
   doc.citations = [];

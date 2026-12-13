@@ -237,25 +237,12 @@ export function buildFocusReleaseBundle(
       canonicalDocumentDigest = artifactChecked.documentDigest;
     }
   } catch (error) {
-    // The shared validator owns `focus.figure-presence` and raises DecisionDossierValidationError,
-    // whose message wraps every issue. A caller of the build branches on the blocking rule as
-    // `code` + `message`, so a figure refusal is re-raised as that single rule, unwrapped.
-    const issues = (error as { issues?: readonly { code: string; message: string }[] }).issues;
-    const figure = issues?.find(issue => issue.code === 'missing_figure_section');
-    if (figure !== undefined) {
-      const err = new Error(figure.message);
-      (err as unknown as { code: string }).code = figure.code;
-      (err as unknown as { issues: unknown }).issues = issues;
-      throw err;
-    }
+    const issues = (error as { issues?: readonly { code: string }[] }).issues;
     if (issues?.length) (error as unknown as { code: string }).code = issues[0]!.code;
     throw error;
   }
 
   const diagramSections = inputDocument.sections.filter(section => section.kind === 'diagram');
-  // Contract invariant `focus.figure-presence` is enforced by the shared semantic validator
-  // (`packages/focus`), not here: the build, `h2a focus check` and the portable validator must
-  // agree on the same dossier, so the rule has exactly one home.
   const warnings: string[] = [];
   const diagrams: Record<string, FocusDiagramDrawing> = Object.create(null);
   const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
@@ -263,10 +250,11 @@ export function buildFocusReleaseBundle(
   for (const section of diagramSections) {
     sections.set(section.id, { ...section, scene: resolveDiagramScene(section) } as DiagramNode);
   }
-  const document = assertFocusForPresentation({
+  const presentationInput = 'schemaVersion' in inputDocument && inputDocument.schemaVersion === 2.1 ? inputDocument : {
     ...inputDocument,
     sections: inputDocument.sections.map(section => (section.kind === 'diagram' && section.source !== undefined ? sections.get(section.id) : undefined) ?? section),
-  }, { proseLimits: options.proseLimits });
+  };
+  const document = assertFocusForPresentation(presentationInput, { proseLimits: options.proseLimits });
   // Blocking: a refused or degraded drawing stops the build before any output is written.
   for (const section of diagramSections) {
     const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);

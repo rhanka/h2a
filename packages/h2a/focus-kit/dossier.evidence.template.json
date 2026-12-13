@@ -5,7 +5,7 @@
   "hash": "draft:replace-with-source-hash",
   "cursor": "draft:1",
   "readability": {
-    "ownerRequestQuote": "Chaque dossier de décision doit utiliser Focus et montrer notre écosystème.",
+    "ownerRequestQuote": "Présente les choix de format dans un dossier Focus lisible hors connexion.",
     "stakes": "Le propriétaire doit comprendre les choix et leurs effets sans dépendre d'un service en ligne.",
     "stakesLevel": "medium",
     "readingBudgetMinutes": 4,
@@ -25,14 +25,6 @@
       "citationRefs": [
         "late"
       ]
-    },
-    {
-      "kind": "diagram",
-      "id": "ecosystem",
-      "targetRef": "ecosystem",
-      "syntax": "mermaid",
-      "source": "ecosystem:overview",
-      "alt": "Les applications composent coordination, modèles, mémoire et composants visuels."
     },
     {
       "kind": "question",

@@ -9,6 +9,7 @@ const kit = fileURLToPath(new URL('../packages/h2a/focus-kit/', import.meta.url)
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const inputs = ['package.json', 'package-lock.json', 'dossier.template.json', 'ecosystem.json',
   'dossier.evidence.template.json', '../../focus/schemas/decision-dossier-document.v2.schema.json',
+  '../../focus/schemas/decision-dossier-document.v2.0.schema.json', '../../focus/schemas/decision-dossier-document.v2.1.schema.json',
   ...readdirSync(join(kit, '../../focus/src/validation')).filter(n => n.startsWith('evidence')).sort().map(n => `../../focus/src/validation/${n}`),
   '../../focus/src/render/evidence.ts', '../../focus/src/render/evidence-figures.ts', '../../focus/schemas/report-document.v1.schema.json',
   '../../../scripts/build-focus-dossier.mjs', '../../focus/schemas/decision-dossier-document.v1.schema.json',

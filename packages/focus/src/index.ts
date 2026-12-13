@@ -16,6 +16,7 @@ export type {
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
   DecisionDossierDocumentV2,
+  DecisionDossierDocumentV2_1,
   EvidenceSource,
   EvidenceCitation,
   EvidenceGroup,

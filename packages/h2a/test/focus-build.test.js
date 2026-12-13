@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { validateDecisionDossierForPresentation } from '@sentropic/focus/validate'
+import { withEcosystemDiagram } from '../focus-kit/test/diagram-fixtures.mjs'
 import { evidenceFixture } from '../focus-kit/test/evidence-fixtures.mjs'
 import * as portableValidator from '../focus-kit/validator.mjs'
 
@@ -20,7 +21,7 @@ const isolated = (fn) => {
 
 test('builds a scene-less Mermaid flowchart as a workflow and refuses ambiguous diagrams', async () => {
   const { buildFocusDossier, buildFocusReleaseBundle } = await import('../dist/focus-build.js')
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   const section = doc.sections.find(item => item.kind === 'diagram')
   assert.equal(section.scene, undefined)
   section.source = 'flowchart LR\na["Préparer"]\nb["Vérifier"]\nc["Corriger"]\nd["Publier"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d'
@@ -131,9 +132,9 @@ test('preserves the complete previous revision when a write fails after partial 
   assert.equal(readFileSync(output, 'utf8'), 'previous complete revision')
 }))
 
-test('builds the shipped template into one portable validated HTML file', () => isolated((root) => {
+test('builds a dossier with an explicit diagram into one portable validated HTML file', () => isolated((root) => {
   const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
-  writeFileSync(input, JSON.stringify(fixture()))
+  writeFileSync(input, JSON.stringify(withEcosystemDiagram(fixture())))
   const result = run(root, 'build', input, '-o', output)
   assert.equal(result.status, 0, result.stderr)
   const html = readFileSync(output, 'utf8')
@@ -206,7 +207,7 @@ test('resolves ecosystem references and refuses unknown scenes and unsupported d
   const all = JSON.stringify(catalog)
   for (const name of ['h2a', 'cluster-mesh', 'llm-gateway', 'llm-mesh', 'track', 'engram', 'design-system', 'codex', 'claude', 'sentropic']) assert.ok(all.includes(name), name)
   for (const source of ['ecosystem:unknown', 'sequenceDiagram\nA->>B: hello']) {
-    const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = source
+    const doc = withEcosystemDiagram(fixture()); doc.sections.find(s => s.kind === 'diagram').source = source
     const input = join(root, 'bad.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
     const result = run(root, 'build', input, '-o', output)
@@ -219,7 +220,7 @@ test('validates every catalog scene and a custom flowchart through the canonical
   const catalog = JSON.parse(readFileSync(join(kit, 'ecosystem.json'), 'utf8'))
   const profile = 'flowchart LR\nhub["h2a"]\nwork["track"]\nhub -->|travail| work'
   for (const source of [...Object.keys(catalog.scenes).map(n => `ecosystem:${n}`), profile]) {
-    const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = source
+    const doc = withEcosystemDiagram(fixture()); doc.sections.find(s => s.kind === 'diagram').source = source
     if (source === profile) doc.sections.push(r7Section())
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
@@ -232,7 +233,7 @@ test('validates every catalog scene and a custom flowchart through the canonical
 }))
 
 test('accepts schema-valid diagram IDs that match object prototype keys', () => isolated((root) => {
-  const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').id = '__proto__'
+  const doc = withEcosystemDiagram(fixture()); doc.sections.find(s => s.kind === 'diagram').id = '__proto__'
   const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
   writeFileSync(input, JSON.stringify(doc))
   const result = run(root, 'build', input, '-o', output)
@@ -244,7 +245,7 @@ test('accepts schema-valid diagram IDs that match object prototype keys', () => 
 test('emits diagram-core generic@1 documents for every ecosystem diagram and preserves them on rebuild', () => isolated((root) => {
   const catalog = JSON.parse(readFileSync(join(kit, 'ecosystem.json'), 'utf8'))
   for (const name of Object.keys(catalog.scenes)) {
-    const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').source = `ecosystem:${name}`
+    const doc = withEcosystemDiagram(fixture()); doc.sections.find(s => s.kind === 'diagram').source = `ecosystem:${name}`
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
     const result = run(root, 'build', input, '-o', output)
@@ -285,7 +286,7 @@ test('emits diagram-core generic@1 documents for every ecosystem diagram and pre
 
 test('uses supplied diagram-core semantics instead of the Mermaid fallback or ecosystem macro', () => isolated((root) => {
   const scene = JSON.parse(readFileSync(join(kit, '../../focus/tests/diagram-core-generic.fixture.json'), 'utf8'))
-  const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').scene = scene
+  const doc = withEcosystemDiagram(fixture()); doc.sections.find(s => s.kind === 'diagram').scene = scene
   const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
   writeFileSync(input, JSON.stringify(doc))
   const result = run(root, 'build', input, '-o', output)
@@ -316,7 +317,7 @@ test('refuses nested layout hints and malformed semantic records without replaci
   }
   for (const [name, change] of Object.entries(changes)) {
     await t.test(name, () => isolated(root => {
-      const doc = fixture(), scene = JSON.parse(readFileSync(join(kit, '../../focus/tests/diagram-core-generic.fixture.json'), 'utf8'))
+      const doc = withEcosystemDiagram(fixture()), scene = JSON.parse(readFileSync(join(kit, '../../focus/tests/diagram-core-generic.fixture.json'), 'utf8'))
       change(scene); doc.sections.find(s => s.kind === 'diagram').scene = scene
       const input = join(root, 'bad.json'), output = join(root, 'decision.html')
       writeFileSync(input, JSON.stringify(doc)); writeFileSync(output, 'previous dossier')
@@ -329,7 +330,7 @@ test('refuses nested layout hints and malformed semantic records without replaci
 })
 
 test('budgets two ecosystem diagrams by their displayed labels instead of Mermaid syntax and comments', () => isolated((root) => {
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   doc.readability.stakesLevel = 'low'; doc.readability.readingBudgetMinutes = 2
   doc.sections = doc.sections.filter(s => s.kind !== 'prose')
   doc.sections.find(s => s.kind === 'question').readingTimeMinutes = 0.8
@@ -364,7 +365,7 @@ test('#761: the request heading label rides in the build payload and keeps the r
 })
 
 test('A22: buildFocusDossier refuses a reference diagram (sourceRef) with a clear error naming diagramResolver and preserves previous output', () => isolated((root) => {
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   const idx = doc.sections.findIndex(s => s.kind === 'diagram')
   doc.sections[idx] = {
     kind: 'diagram',
@@ -396,7 +397,7 @@ test('A24: focus-kit copies match the schemas and renderer manifest', () => {
 
 test('checks diagram-core visible text through the readability gate before replacing output', () => isolated((root) => {
   const scene = JSON.parse(readFileSync(join(kit, '../../focus/tests/diagram-core-generic.fixture.json'), 'utf8'))
-  const doc = fixture(); doc.sections.find(s => s.kind === 'diagram').scene = scene
+  const doc = withEcosystemDiagram(fixture()); doc.sections.find(s => s.kind === 'diagram').scene = scene
   const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
   for (const text of [scene.entities['entity:coordinator'].attributes.name, scene.relations['relation:requests'].attributes.label]) {
     const previous = text.value; text.value = 'Apply L06b under MH-L3'
@@ -448,7 +449,7 @@ test('FA-H1: writeFocusArtifactFile replaces publishFocusArtifact and build embe
   const { baseDigest, canonicalJson } = await import('@sentropic/focus/editing')
   const { createHash } = await import('node:crypto')
   isolated(root => {
-    const doc = fixture()
+    const doc = withEcosystemDiagram(fixture())
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     const canonical = canonicalJson(doc)
     assert.equal(canonical.endsWith('\n'), false)
@@ -890,7 +891,7 @@ test('theme CSS: refuses @import, external/non-data url(), </style, oversized fi
 })
 
 test('F6: the portable builder refuses the removed field before writing output', () => isolated(root => {
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   doc.sections.find(section => section.kind === 'diagram').diagramType = 'architecture'
   const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
   writeFileSync(input, JSON.stringify(doc))
@@ -991,7 +992,7 @@ const r7Section = () => JSON.parse(readFileSync(join(kit, 'test/fixtures/r7-comp
 const withR7 = (change = () => {}) => {
   const doc = fixture(), section = r7Section()
   change(section)
-  doc.sections = doc.sections.map(s => s.kind === 'diagram' ? section : s)
+  doc.sections.splice(1, 0, section)
   return doc
 }
 const embeddedPayload = html => JSON.parse(html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
@@ -1071,7 +1072,7 @@ test('a label overflow refusal from the DS stays blocking and tells the author w
 }))
 
 test('the DS workflow family guard refuses a workflow drawn over components', () => isolated(root => {
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   doc.sections.push(r7Section())
   Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
     source: 'flowchart LR\nweb["Application web"]\nstore["Base de données"]\nweb -->|lit| store',
@@ -1105,7 +1106,7 @@ test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', as
 })
 
 test('artifact fragment keeps the Focus build provenance inside the body it publishes', () => isolated((root) => {
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   const input = join(root, 'dossier.json'), frag = join(root, 'fragment.html')
   writeFileSync(input, JSON.stringify(doc))
   assert.equal(run(root, 'build', input, '-o', frag, '--target', 'artifact').status, 0)
@@ -1265,7 +1266,7 @@ test('a named state@1 initial or final pseudo-state fails the focus build closed
 }))
 
 test('process@1 actor-to-actor exchange flow is refused and directs the author to sequence@1', () => isolated(root => {
-  const doc = fixture()
+  const doc = withEcosystemDiagram(fixture())
   doc.sections.push(r7Section())
   Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
     source: 'flowchart LR\nowner["Propriétaire"]\nagent["Agent"]\nowner -->|demande| agent\nagent -->|répond| owner',

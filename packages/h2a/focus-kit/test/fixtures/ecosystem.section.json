@@ -1,0 +1,8 @@
+{
+  "kind": "diagram",
+  "id": "ecosystem",
+  "targetRef": "ecosystem",
+  "syntax": "mermaid",
+  "source": "ecosystem:overview",
+  "alt": "Les applications composent coordination, modèles, mémoire et composants visuels."
+}
