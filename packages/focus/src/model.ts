@@ -168,7 +168,7 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
 
 /** The node families needed to render a decision-dossier. */
-export interface TextSlotNode { readonly kind: 'text'; readonly text: string; } export type SlotNode = ComponentSection | TextSlotNode;
+export type SlotChild = ComponentSection | string; export type SlotNode = SlotChild;
 export interface ComponentSection { readonly kind: 'component'; readonly id: string; readonly component: string; readonly contractDigest: string; readonly props: { readonly values: Readonly<Record<string, unknown>>; readonly state?: Readonly<Record<string, unknown>>; readonly on?: Readonly<Record<string, unknown>> }; readonly slots?: Readonly<Record<string, readonly SlotNode[]>>; readonly caption?: string; readonly alt?: string; readonly accessibleName?: string; readonly citationRefs?: undefined; }
 export type FocusNode = ProseNode | QuestionNode | OptionSetNode | OutcomeNode | AmendmentTraceNode | DiagramNode | ComponentSection;
 

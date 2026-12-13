@@ -12,7 +12,7 @@ export type {
   Affordance,
   AmendmentStep,
   AmendmentTraceNode,
-  ComponentSection, ComprehensionEvidence, SlotNode, TextSlotNode,
+  ComponentSection, ComprehensionEvidence, SlotChild, SlotNode,
   DecisionDossierDocument,
   DecisionDossierDocumentV1,
   DecisionDossierDocumentV2,

@@ -730,8 +730,8 @@ const validateLegacyStructure = (
 export const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512;
 export interface ApprovedContract { readonly id: string; readonly contractDigest: string; readonly status?: string; readonly slots?: readonly { readonly name: string; readonly min?: number; readonly max?: number; readonly children?: readonly string[]; readonly text?: boolean }[]; }
 export interface ApprovedContractSnapshot { readonly id: string; readonly version: string; readonly snapshotDigest: string; readonly contracts: readonly ApprovedContract[]; }
-const COMP_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/, resolveComponentId = (ref: string): string | undefined => COMP_NAME.test(ref) ? ref : ref.startsWith('ui://sentropic/components/') && COMP_NAME.test(ref.slice(26)) ? ref.slice(26) : undefined;
-export const collectComponentAnchors = (section: ComponentSection, path: string, out: { push(e: { readonly id: string; readonly family: 'section'; readonly kind: string; readonly path: string }): number } = []): { readonly id: string; readonly family: 'section'; readonly kind: string; readonly path: string }[] => (out.push({ id: section.id, family: 'section', kind: `component:${resolveComponentId(section.component) ?? section.component}`, path: `${path}.id` }), section.slots && Object.entries(section.slots).forEach(([slot, items]) => items.forEach((c, i) => c.kind === 'component' && collectComponentAnchors(c, `${path}.slots.${slot}[${i}]`, out))), out as { readonly id: string; readonly family: 'section'; readonly kind: string; readonly path: string }[]);
+const COMP_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/, SNAP_ID = /^[a-z][a-z0-9-]{0,62}(?:\.[a-z][a-z0-9-]{0,62})*$/, resolveComponentId = (ref: string): string | undefined => COMP_NAME.test(ref) ? ref : ref.startsWith('ui://sentropic/components/') && COMP_NAME.test(ref.slice(26)) ? ref.slice(26) : undefined;
+export const collectComponentAnchors = (section: ComponentSection, path: string, out: { push(e: { readonly id: string; readonly family: 'section'; readonly kind: string; readonly path: string }): number } = []): { readonly id: string; readonly family: 'section'; readonly kind: string; readonly path: string }[] => (out.push({ id: section.id, family: 'section', kind: `component:${resolveComponentId(section.component) ?? section.component}`, path: `${path}.id` }), section.slots && Object.entries(section.slots).forEach(([slot, items]) => items.forEach((c, i) => typeof c !== 'string' && c.kind === 'component' && collectComponentAnchors(c, `${path}.slots.${slot}[${i}]`, out))), out as { readonly id: string; readonly family: 'section'; readonly kind: string; readonly path: string }[]);
 const checkComponentSection = (value: unknown, path: string, contracts: ReadonlyMap<string, ApprovedContract>, out: ValidationIssue[]): ComponentSection | undefined => {
   const n = out.length, node = checkClosedObject(value, path, ['kind', 'id', 'component', 'contractDigest', 'props', 'slots', 'caption', 'alt', 'accessibleName'], ['kind', 'id', 'component', 'contractDigest', 'props'], ['id', 'component', 'contractDigest', 'caption', 'alt', 'accessibleName'], out);
   if (!node) return undefined;
@@ -747,17 +747,18 @@ const checkComponentSection = (value: unknown, path: string, contracts: Readonly
     : isRecord(node.slots) && Object.entries(node.slots).forEach(([name, list]) => {
       const sp = `${path}.slots.${name}`, decl = contract?.slots?.find(s => s.name === name);
       if (contract && !decl) out.push(issue(sp, 'COMPONENT_SLOT_UNKNOWN', `undeclared slot "${name}"`));
-      Array.isArray(list) ? list.forEach((c, i) => !isRecord(c) ? out.push(issue(`${sp}[${i}]`, 'invalid_type', 'expected an object'))
-        : c.kind === 'text' ? (checkClosedObject(c, `${sp}[${i}]`, ['kind', 'text'], ['kind', 'text'], ['text'], out), decl?.text === false && out.push(issue(`${sp}[${i}]`, 'COMPONENT_SLOT_TEXT_FORBIDDEN', `slot "${name}" forbids text`)))
+      Array.isArray(list) ? list.forEach((c, i) => typeof c === 'string' ? ([...c].length > 16384 && out.push(issue(`${sp}[${i}]`, 'LIMIT_STRING_LENGTH', 'slot text exceeds 16384 characters')), decl && !decl.text && out.push(issue(`${sp}[${i}]`, 'COMPONENT_SLOT_TEXT_FORBIDDEN', `slot "${name}" forbids text`)))
+        : !isRecord(c) ? out.push(issue(`${sp}[${i}]`, 'invalid_type', 'expected component object or string'))
         : c.kind === 'component' ? (checkComponentSection(c, `${sp}[${i}]`, contracts, out), decl?.children && typeof c.component === 'string' && resolveComponentId(c.component) && contracts.has(resolveComponentId(c.component)!) && !decl.children.includes(resolveComponentId(c.component)!) && out.push(issue(`${sp}[${i}].component`, 'COMPONENT_SLOT_CHILD_UNKNOWN', `slot "${name}" forbids child`)))
-        : out.push(issue(`${sp}[${i}].kind`, 'SECTION_KIND_INVALID', 'expected "component" or "text"'))) : out.push(issue(sp, 'invalid_type', 'expected an array'));
+        : out.push(issue(`${sp}[${i}].kind`, 'SECTION_KIND_INVALID', 'expected "component" or plain string'))) : out.push(issue(sp, 'invalid_type', 'expected an array'));
     });
+  contract?.slots && (node.slots === undefined || isRecord(node.slots)) && contract.slots.forEach(d => ((raw) => (raw === undefined || Array.isArray(raw)) && ((cnt) => ((d.min !== undefined && cnt < d.min) || (d.max !== undefined && cnt > d.max)) && out.push(issue(`${path}.slots.${d.name}`, 'COMPONENT_SLOT_CARDINALITY', `slot "${d.name}" cardinality ${cnt} outside [${d.min ?? 0},${d.max ?? 'inf'}]`)))(raw ? raw.length : 0))(isRecord(node.slots) && Object.hasOwn(node.slots, d.name) ? node.slots[d.name] : undefined));
   return out.length === n ? (node as unknown as ComponentSection) : undefined;
 };
 const validateV21Structure = (value: Record<string, unknown>, options?: ValidationModeOptions): ValidationResult<DecisionDossierDocumentV2_1> => {
-  const issues: ValidationIssue[] = [], { contractSnapshot: rawSnap, ...rest } = value, approved = options?.contractSnapshot, contracts = new Map<string, ApprovedContract>((approved?.contracts ?? []).map(c => [c.id, c]));
+  const issues: ValidationIssue[] = [], { contractSnapshot: rawSnap, ...rest } = value, approved = options?.contractSnapshot, contracts = new Map<string, ApprovedContract>((approved?.contracts ?? []).map(c => [c.id, c])), hasComp = Array.isArray(rest.sections) && rest.sections.some(s => isRecord(s) && s.kind === 'component');
   const snap = rawSnap !== undefined ? checkClosedObject(rawSnap, '$.contractSnapshot', ['id', 'version', 'digest'], ['id', 'version', 'digest'], ['id', 'version', 'digest'], issues) : undefined;
-  if (snap && !issues.length && (!snap.id || (snap.id as string).length > 128 || !(snap.version as string).trim() || !/^sha256:[0-9a-f]{64}$/.test(snap.digest as string) || (approved && (snap.id !== approved.id || snap.version !== approved.version || snap.digest !== approved.snapshotDigest)))) issues.push(issue('$.contractSnapshot', 'SNAPSHOT_REF_MISMATCH', 'invalid or mismatched contractSnapshot'));
+  if ((hasComp && rawSnap === undefined) || (snap && !issues.length && ((snap.id as string).length > 128 || !SNAP_ID.test(snap.id as string) || !(snap.version as string).trim() || !/^sha256:[0-9a-f]{64}$/.test(snap.digest as string) || (approved && (snap.id !== approved.id || snap.version !== approved.version || snap.digest !== approved.snapshotDigest))))) issues.push(issue('$.contractSnapshot', 'SNAPSHOT_REF_MISMATCH', 'missing, invalid or mismatched contractSnapshot'));
   if (Array.isArray(rest.sections)) {
     const stack = rest.sections.map((node, i) => ({ node, path: `$.sections[${i}]`, depth: 1 })).filter(e => isRecord(e.node) && e.node.kind === 'component').reverse();
     for (let n = 0, cur = stack.pop(); cur; cur = stack.pop())
@@ -833,7 +834,7 @@ const validateDocumentSemantics = (
       });
     }
   });
-  if (issues.some((entry) => entry.code === "duplicate_id")) return issues;
+  if ("schemaVersion" in doc && doc.schemaVersion === 2.1 && issues.some((entry) => entry.code === "duplicate_id")) return issues;
 
   // Duplicate input refs: within a single prose/question node, or across a
   // prose <-> question pair linked strictly by prose.questionId === question.id

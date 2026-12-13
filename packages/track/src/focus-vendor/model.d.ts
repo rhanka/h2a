@@ -149,11 +149,8 @@ export interface ReferenceDiagramNode extends FocusNodeBase {
 /** A diagram: inline (syntax + source) or by reference (sourceRef + renderComponent). */
 export type DiagramNode = InlineDiagramNode | ReferenceDiagramNode;
 /** The node families needed to render a decision-dossier. */
-export interface TextSlotNode {
-    readonly kind: 'text';
-    readonly text: string;
-}
-export type SlotNode = ComponentSection | TextSlotNode;
+export type SlotChild = ComponentSection | string;
+export type SlotNode = SlotChild;
 export interface ComponentSection {
     readonly kind: 'component';
     readonly id: string;
