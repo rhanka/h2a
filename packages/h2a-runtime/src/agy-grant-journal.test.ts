@@ -886,4 +886,86 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     expect(releaseCalledC).toBe(false);
     expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("go-intent");
   });
+
+  it("samples clock and revalidates worktree/policy after flock and rejects scopeRoot or sibling-lane journals", async () => {
+    const fx = makeFixture("lane-f7-a");
+    const siblingInScope = fx.addLane("lane-f7-sib");
+    const externalLanesDir = join(fx.root, "external-lanes");
+    mkdirSync(externalLanesDir, { recursive: true, mode: 0o700 });
+    const siblingOut = join(externalLanesDir, "sibling-out");
+    fx.addWorktree(siblingOut);
+    const siblingOutReal = realpathSync(siblingOut);
+
+    // 1. Journal inside scopeRoot (new or pre-existing 0700 dir) or inside sibling lanes (in or out of scopeRoot) is rejected before mkdirSync.
+    const scopeExisting = join(fx.scopeRoot, "state-0700");
+    mkdirSync(scopeExisting, { mode: 0o700 });
+    const badLocations = [
+      { path: join(fx.scopeRoot, "state-new", "journal.json"), preExists: false },
+      { path: join(scopeExisting, "journal.json"), preExists: true },
+      { path: join(siblingInScope, "state", "journal.json"), preExists: false },
+      { path: join(siblingOutReal, "state", "journal.json"), preExists: false },
+    ];
+    for (const loc of badLocations) {
+      expect(() =>
+        bindAgyProvisionerGrantSync(
+          { runId: "r-f7-loc", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+          fx.deps({ journalPath: loc.path }),
+        ),
+      ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+      expect(existsSync(dirname(loc.path))).toBe(loc.preExists);
+    }
+
+    // 2. Clock sampled AFTER acquiring flock: if clock advances past expiry while waiting on flock, bind fails closed.
+    mkdirSync(fx.journalDir, { recursive: true, mode: 0o700 });
+    const lockFile = `${fx.journalPath}.lock`;
+    writeFileSync(lockFile, "", { mode: 0o600 });
+    const runWhileLocked = async (script: string, extraEnv: Record<string, string>, fn: () => void) => {
+      const holder = spawn("/bin/bash", ["-c", `( flock 9; printf "LOCKED\\n"; sleep 0.3; ${script} ) 9<>"$LOCK"`], {
+        env: { LOCK: lockFile, ...extraEnv },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      try {
+        await new Promise<void>((resolveLocked, rejectLocked) => {
+          let out = "";
+          holder.stdout.on("data", (chunk: Buffer) => {
+            out += chunk.toString("utf8");
+            if (out.includes("LOCKED")) resolveLocked();
+          });
+          holder.once("error", rejectLocked);
+          holder.once("close", (code) => {
+            if (!out.includes("LOCKED")) rejectLocked(new Error(`flock holder exited ${code}`));
+          });
+        });
+        fn();
+      } finally {
+        if (holder.exitCode === null && holder.signalCode === null) {
+          await new Promise<void>((done) => holder.once("close", () => done()));
+        }
+      }
+    };
+
+    const marker = join(fx.root, "clock-advanced");
+    const t0 = fx.now();
+    await runWhileLocked('printf "1" > "$MARKER"', { MARKER: marker }, () => {
+      expect(() =>
+        bindAgyProvisionerGrantSync(
+          { runId: "run-f7-clock", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: t0 + 5_000 },
+          fx.deps({ now: () => (existsSync(marker) ? t0 + 60_000 : t0), lockTimeoutMs: 5_000 }),
+        ),
+      ).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+    });
+    expect(readAgyGrantJournalSync(fx.deps()).grants["run-f7-clock"]).toBeUndefined();
+
+    // 3. Owner refusal added while waiting on flock is observed under flock and blocks bind.
+    const refusalPayload = JSON.stringify({ agy: { refused: [fx.lane] } });
+    await runWhileLocked('printf "%s" "$PAYLOAD" > "$APPROVALS"', { PAYLOAD: refusalPayload, APPROVALS: fx.approvalsFile }, () => {
+      expect(() =>
+        bindAgyProvisionerGrantSync(
+          { runId: "run-f7-refusal", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+          fx.deps({ lockTimeoutMs: 5_000 }),
+        ),
+      ).toThrowError(expect.objectContaining({ code: "cli-trust-refused" }));
+    });
+    expect(readAgyGrantJournalSync(fx.deps()).grants["run-f7-refusal"]).toBeUndefined();
+  });
 });
