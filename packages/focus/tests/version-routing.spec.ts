@@ -43,10 +43,10 @@ describe('v2.1 decision dossier routing', () => {
     });
   });
 
-  it('refuses component sections until F1-H2 and does not route them into v2.0', () => {
-    expect(validateDecisionDossierDocument({ ...minimal(2.1), sections: [component] })).toMatchObject({
-      ok: false, issues: [{ path: '$.sections[0].kind', code: 'component_not_supported' }],
-    });
+  it('validates component sections against an approved snapshot in v2.1 and refuses them in v2.0', () => {
+    const res = validateDecisionDossierDocument({ ...minimal(2.1), sections: [component] });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.issues.some(i => i.code === 'COMPONENT_UNKNOWN')).toBe(true);
     expect(validateDecisionDossierDocument({ ...minimal(2), sections: [component] }).ok).toBe(false);
     // #878 makes figures optional in every dossier version.
     const input = minimal(2);

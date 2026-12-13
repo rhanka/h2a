@@ -133,6 +133,7 @@ const renderNode = (node: FocusNode, hooks: HtmlRenderHooks): string => {
       return renderAmendmentTrace(node.steps);
     case "diagram":
       return renderDiagram(node);
+    case "component": return `<section class="focus-component" data-component="${escapeHtml(node.component)}"></section>`;
   }
 };
 

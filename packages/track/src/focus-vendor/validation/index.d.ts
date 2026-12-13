@@ -22,7 +22,7 @@ export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecision
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export type { DiagramIntentPayload, DiagramIntentResult, DiagramPurpose } from "./diagram-intent.js";
-import type { DecisionDossierDocument, FocusDocument } from "../model.js";
+import type { ComponentSection, DecisionDossierDocument, FocusDocument } from "../model.js";
 /** Stable schema ID of the published DecisionDossierDocument asset. */
 export declare const DOSSIER_SCHEMA_ID = "urn:sentropic:focus:DecisionDossierDocument:1.0.0";
 /** Version of the dossier schema, independent of the package version. */
@@ -60,17 +60,50 @@ export declare class DecisionDossierValidationError extends Error {
     readonly issues: readonly ValidationIssue[];
     constructor(issues: readonly ValidationIssue[]);
 }
+export declare const COMPONENT_MAX_DEPTH = 8, COMPONENT_MAX_NODES = 512;
+export interface ApprovedContract {
+    readonly id: string;
+    readonly contractDigest: string;
+    readonly status?: string;
+    readonly slots?: readonly {
+        readonly name: string;
+        readonly min?: number;
+        readonly max?: number;
+        readonly children?: readonly string[];
+        readonly text?: boolean;
+    }[];
+}
+export interface ApprovedContractSnapshot {
+    readonly id: string;
+    readonly version: string;
+    readonly snapshotDigest: string;
+    readonly contracts: readonly ApprovedContract[];
+}
+export declare const collectComponentAnchors: (section: ComponentSection, path: string, out?: {
+    push(e: {
+        readonly id: string;
+        readonly family: "section";
+        readonly kind: string;
+        readonly path: string;
+    }): number;
+}) => {
+    readonly id: string;
+    readonly family: "section";
+    readonly kind: string;
+    readonly path: string;
+}[];
 /** Absence means historical v1; unknown explicit versions always refuse. */
-export declare const validateDecisionDossierStructure: (value: unknown) => ValidationResult<DecisionDossierDocument>;
+export declare const validateDecisionDossierStructure: (value: unknown, options?: ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
 /** Retained for callers that distinguish authored and recorded dossiers. */
 export type ValidationMode = "authoring" | "history";
 export interface ValidationModeOptions {
     readonly mode?: ValidationMode;
+    readonly contractSnapshot?: ApprovedContractSnapshot;
 }
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, _options?: ValidationModeOptions) => ValidationIssue[];
 /** Full validation: structure first, then semantics. */
-export declare const validateDecisionDossierDocument: (value: unknown, _options?: ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
+export declare const validateDecisionDossierDocument: (value: unknown, options?: ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
 /** Parse or throw {@link DecisionDossierValidationError}. */
 export declare const assertDecisionDossierDocument: (value: unknown) => DecisionDossierDocument;
 /** Presentation requires the backward-compatible structure AND the readability gate. */
