@@ -134,7 +134,9 @@ export function authorizeHarnessOperation(store: LocalStore, paths: Paths, event
     digest: string; resultDigest?: string }) {
   const registration = store.findInstance(signer.instance);
   const role = roleFor(capability);
-  const scope = role === "CONDUCTOR" ? identity.workspaceId : paths.root;
+  const scopes = new Set(role === "CONDUCTOR"
+    ? [identity.workspaceId, identity.localCloneKey, identity.legacyWorkspaceId].filter((s): s is string => Boolean(s))
+    : [paths.root]);
   const revoked = new Set(events.flatMap(event => event.kind === "REVOKE" ? [event.id] : []));
   const active = store.listInstanceKeys(signer.instance);
   if (!registration?.agentUuid || registration.instance !== signer.instance || identity.instance !== signer.instance) {
@@ -144,7 +146,7 @@ export function authorizeHarnessOperation(store: LocalStore, paths: Paths, event
     !revoked.has(event.id) && event.capability === capability && event.policy === policy && event.exercise === true &&
     event.issue === false && event.delegationDepth === 0 && event.rootMandate === "subcontractor-harness-owner-terminal" &&
     event.issuer.instance === OPERATOR_GRANT_ISSUER && event.issuer.role === "PRINCIPAL" &&
-    event.holder.conductorName === identity.conductorName && event.holder.scope === scope && event.holder.role === role &&
+    event.holder.conductorName === identity.conductorName && scopes.has(event.holder.scope) && event.holder.role === role &&
     event.holder.agentUuid === registration.agentUuid && event.startsAt <= operation.at && operation.at < event.expiresAt &&
     active.some(key => operatorKeyId(key) === event.holder.keyId));
   if (!grant) throw new Error(`an active owner-signed ${capability} grant is required`);

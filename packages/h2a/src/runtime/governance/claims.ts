@@ -11,9 +11,10 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { canonicalAddress, localStorePaths } from "../local-files/index.js";
+import { safeRealpath } from "../onboarding-core.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -25,7 +26,10 @@ export interface ConductorClaimEvent {
   readonly instance: string;
   /** ISO 8601 timestamp of the event. */
   readonly at: string;
+  readonly gitCommonDir?: string;
 }
+export type ConductorClaim = ConductorClaimEvent;
+export type ClaimFilterOptions = { readonly gitCommonDir?: string; readonly legacyClaimants?: ReadonlySet<string> };
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -84,12 +88,8 @@ export function listConductorClaims(root: string): ConductorClaimEvent[] {
  * Returns active claimants sorted by their claim `at` ASCENDING (earliest
  * claimant first — the tiebreaker for the conductor election).
  */
-export function activeConductorClaims(
-  root: string,
-  workspaceId: string,
-  legacyIds: readonly string[] = []
-): Array<{ instance: string; at: string }> {
-  return foldActiveClaims(listConductorClaims(root), workspaceId, legacyIds);
+export function activeConductorClaims(root: string, workspaceId: string, legacyIds: readonly string[] = [], opts?: ClaimFilterOptions): Array<{ instance: string; at: string }> {
+  return foldActiveClaims(listConductorClaims(root), workspaceId, legacyIds, opts);
 }
 
 /**
@@ -97,19 +97,20 @@ export function activeConductorClaims(
  * store (the bridge) re-asserts against exactly the bytes it just read, without
  * a second read that a concurrent append could make disagree.
  */
-export function foldActiveClaims(
-  events: readonly ConductorClaimEvent[],
-  workspaceId: string,
-  legacyIds: readonly string[] = []
-): Array<{ instance: string; at: string }> {
+export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspaceId: string, legacyIds: readonly string[] = [], opts?: ClaimFilterOptions): Array<{ instance: string; at: string }> {
   // Compare workspace ids CANONICALLY so a claim stored raw still matches a
   // canonicalized lookup (conductorFor passes canonicalAddress(workspaceId)).
   const workspaceIds = new Set([workspaceId, ...legacyIds].map(canonicalAddress));
+  const normCommon = opts?.gitCommonDir !== undefined ? (safeRealpath(opts.gitCommonDir) ?? resolve(opts.gitCommonDir)) : undefined;
 
   const latest = new Map<string, ConductorClaimEvent>();
   for (const ev of events) {
     if (!workspaceIds.has(canonicalAddress(ev.workspaceId))) continue;
     const instance = canonicalAddress(ev.instance);
+    if (normCommon !== undefined) {
+      const evDir = ev.gitCommonDir !== undefined ? (safeRealpath(ev.gitCommonDir) ?? resolve(ev.gitCommonDir)) : undefined;
+      if (evDir !== normCommon && !(evDir === undefined && opts?.legacyClaimants?.has(instance))) continue;
+    }
     const prev = latest.get(instance);
     if (!prev || ev.at >= prev.at) {
       latest.set(instance, ev);
@@ -202,7 +203,8 @@ export function reassertHeldConductorClaim(input: {
     type: "claim",
     workspaceId: input.workspaceId,
     instance: input.instance,
-    at: (input.now ?? (() => new Date().toISOString()))()
+    at: (input.now ?? (() => new Date().toISOString()))(),
+    ...(latest.gitCommonDir !== undefined ? { gitCommonDir: latest.gitCommonDir } : {})
   };
   if (input.append) input.append(event);
   else appendConductorClaim(input.root, event);

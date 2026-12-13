@@ -11,9 +11,11 @@
  * 3. null (the common state: agents auto-register as AGENTS).
  */
 
+import { resolve } from "node:path";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
+import { runScrubbedGitSync, safeRealpath } from "../onboarding-core.js";
 import { activeConductorClaims } from "./claims.js";
 
 /** One live in-workspace agent. */
@@ -68,6 +70,8 @@ export interface ConductorForOptions {
   readonly bootId?: string | null | undefined;
   /** Optional: system boot time in ms epoch (forwarded to listPresence). */
   readonly bootTimeMs?: number | null | undefined;
+  /** Optional: canonical `.git` common dir to isolate local clones sharing workspaceId. */
+  readonly gitCommonDir?: string;
 }
 
 /**
@@ -100,10 +104,19 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     ...(bootTimeMs !== undefined ? { bootTimeMs } : {})
   });
 
-  // Filter to sessions in the target workspace
+  const commonDirTarget = opts.gitCommonDir !== undefined ? (safeRealpath(opts.gitCommonDir) ?? resolve(opts.gitCommonDir)) : undefined;
+  const sessionCommonDir = (p: string): string | undefined => {
+    const r = runScrubbedGitSync(p, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const raw = !r.error && !r.signal && r.status === 0 ? String(r.stdout ?? "").trim() : "";
+    return raw ? (safeRealpath(raw) ?? resolve(p, raw)) : undefined;
+  };
   const inWorkspace = sessions.filter((s) => {
     if (!s.workspace?.id) return false;
-    return canonicalAddress(s.workspace.id) === targetId;
+    if (commonDirTarget === undefined) return canonicalAddress(s.workspace.id) === targetId;
+    const wsPath = s.workspace.path;
+    return s.mirroredAt === undefined && wsPath !== undefined && wsPath.length > 0 &&
+      (canonicalAddress(s.workspace.id) === targetId || canonicalAddress(legacyPathWorkspaceId(wsPath)) === targetId) &&
+      sessionCommonDir(wsPath) === commonDirTarget;
   });
 
   // Read registry lazily (only if there are candidates; avoids I/O on empty)
@@ -145,7 +158,8 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
         if (session.mirroredAt === undefined && session.workspace?.path) localPaths.add(session.workspace.path);
       }
     }
-    const claims = activeConductorClaims(root, targetId, [...localPaths].map(legacyPathWorkspaceId));
+    const claims = activeConductorClaims(root, targetId, [...localPaths].map(legacyPathWorkspaceId),
+      commonDirTarget !== undefined ? { gitCommonDir: commonDirTarget, legacyClaimants: liveSet } : undefined);
     for (const claim of claims) {
       if (liveSet.has(canonicalAddress(claim.instance))) {
         conductor = claim.instance;

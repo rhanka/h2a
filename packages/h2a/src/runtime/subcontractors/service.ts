@@ -66,6 +66,7 @@ interface Seat {
   units: number;
   name: string;
   state: "requested" | "assigned" | "cancel-requested" | "release-requested" | "released";
+  localCloneKey?: string; legacyWorkspaceId?: string;
 }
 
 interface LaunchState {
@@ -131,9 +132,17 @@ function countUnits(values: readonly Seat[]): number {
   return values.reduce((sum, seat) => sum + seat.units, 0);
 }
 
+const scopeIds = (x: { workspaceId?: string; scope?: string; localCloneKey?: string; legacyWorkspaceId?: string }) =>
+  [x.localCloneKey, x.workspaceId ?? x.scope, x.legacyWorkspaceId].filter((v): v is string => Boolean(v));
+const capFor = (caps: Record<string, number>, x: Parameters<typeof scopeIds>[0]) => scopeIds(x).map(k => caps[k]).find(v => v !== undefined) ?? 0;
+const sameScope = (a: Parameters<typeof scopeIds>[0], b: Parameters<typeof scopeIds>[0]) => {
+  const set = new Set(scopeIds(a));
+  return scopeIds(b).some(k => set.has(k));
+};
+
 function admits(reserve: Reserve, seats: readonly Seat[], candidate: Seat): boolean {
   return countUnits(seats.filter(seat => seat.profile === candidate.profile)) + candidate.units <= (reserve.pools[candidate.profile] ?? 0) &&
-    countUnits(seats.filter(seat => seat.scope === candidate.scope)) + candidate.units <= (reserve.caps[candidate.scope] ?? 0);
+    countUnits(seats.filter(seat => sameScope(seat, candidate))) + candidate.units <= capFor(reserve.caps, candidate);
 }
 
 export function validateReserve(raw: unknown, history: readonly HarnessAudit[], grants: SignedGrants): Reserve {
@@ -145,7 +154,7 @@ export function validateReserve(raw: unknown, history: readonly HarnessAudit[], 
     unitsOf(units, profile);
   }
   for (const [scope, cap] of Object.entries(input.caps)) {
-    if (!/^ws:[a-f0-9-]{36}$/.test(scope)) throw new Error("workspace cap must use a derived workspace ID");
+    if (!/^(?:ws:(?:[a-f0-9-]{36}|[a-f0-9]{64})|clone:[a-f0-9]{64})$/.test(scope)) throw new Error("workspace cap must use a derived workspace ID");
     unitsOf(cap, scope);
   }
   const active = activeSeats(seatsFrom(history, grants));
@@ -282,7 +291,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
           ...(event.reason ? { reason: event.reason } : {}),
           phase: event.action === "denied" ? "denied" : "applied", before: event.before ?? null, after: event.after ?? null,
         }))].sort((left, right) => left.at.localeCompare(right.at));
-        const scoped = action === "audit.workstation" ? combined : combined.filter(event => event.workspaceScope === identity.workspaceId);
+        const scoped = action === "audit.workstation" ? combined : combined.filter(event => event.workspaceScope !== undefined && scopeIds(identity).includes(event.workspaceScope));
         const beforeId = typeof args.before === "string" ? args.before : undefined;
         const end = beforeId ? scoped.findIndex(event => event.id === beforeId) : scoped.length;
         if (end < 0) throw new Error("unknown audit cursor in this scope");
@@ -344,11 +353,11 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       const seats = delegatedSeats ?? seatsFrom(history, signed);
       const active = activeSeats(seats);
       if (action === "seat.read") {
-        const view = { cap: reserve.caps[identity.workspaceId] ?? 0,
-          assigned: countUnits(active.filter(seat => seat.scope === identity.workspaceId)),
+        const view = { cap: capFor(reserve.caps, identity),
+          assigned: countUnits(active.filter(seat => sameScope(seat, identity))),
           free: Object.fromEntries(Object.entries(reserve.pools).map(([profile, total]) =>
             [profile, total - countUnits(active.filter(seat => seat.profile === profile))])),
-          seats: [...seats.values()].filter(seat => seat.scope === identity.workspaceId && seat.state !== "released") };
+          seats: [...seats.values()].filter(seat => sameScope(seat, identity) && seat.state !== "released") };
         apply(null, { cap: view.cap, assigned: view.assigned, free: view.free });
         return view;
       }
@@ -361,24 +370,26 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
         const { actor: holder, grantId } = base.proof.admission;
         const candidate: Seat = { id: randomUUID(), scope: identity.workspaceId, holder: holder.conductorName,
           holderUuid: holder.agentUuid, grantIds: [grantId, ...(base.quotaProof ? [base.quotaProof.admission.grantId] : [])],
-          workspace: target, profile, units, name, state: "requested" };
+          workspace: target, profile, units, name, state: "requested",
+          ...(identity.localCloneKey ? { localCloneKey: identity.localCloneKey } : {}),
+          ...(identity.legacyWorkspaceId ? { legacyWorkspaceId: identity.legacyWorkspaceId } : {}) };
         const pending = [...seats.values()].filter(seat => seat.state !== "released");
-        const existing = pending.find(seat => seat.scope === candidate.scope && seat.name === name);
+        const existing = pending.find(seat => sameScope(seat, candidate) && seat.name === name);
         if (existing) {
           if (existing.holderUuid !== candidate.holderUuid || existing.holder !== candidate.holder || existing.profile !== profile || existing.units !== units || existing.workspace !== target) {
             throw new Error("seat request conflicts with an existing subcontractor name");
           }
           return apply(existing, existing);
         }
-        const workspaceUnits = countUnits(pending.filter(seat => seat.scope === identity.workspaceId));
-        if (workspaceUnits + units > (reserve.caps[identity.workspaceId] ?? 0) || units > (reserve.pools[profile] ?? 0)) {
+        const workspaceUnits = countUnits(pending.filter(seat => sameScope(seat, identity)));
+        if (workspaceUnits + units > capFor(reserve.caps, identity) || units > (reserve.pools[profile] ?? 0)) {
           throw new Error("seat request exceeds the workspace cap or provider pool");
         }
         return apply(null, candidate);
       }
 
       const seat = delegatedSeat ?? seats.get(text(args, "lease", 64));
-      if (!seat || (!workstation && (seat.scope !== identity.workspaceId || seat.holder !== identity.conductorName ||
+      if (!seat || (!workstation && (!sameScope(seat, identity) || seat.holder !== identity.conductorName ||
           seat.holderUuid !== base.proof.admission.actor.agentUuid || seat.workspace !== target))) {
         throw new Error("seat request is outside the caller's authority");
       }

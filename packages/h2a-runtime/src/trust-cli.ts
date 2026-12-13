@@ -43,6 +43,7 @@ import {
   conductorGrantNoticeId,
   deriveTrustWorkspaceId,
   findEnclosingGitRoot,
+  gitFailureDetail,
   h2aOwnerAlertsPath,
   h2aTrustApprovalsPath,
   h2aTrustAuditPath,
@@ -58,6 +59,8 @@ import {
   resolveAgyStartLockPath,
   resolveFlockTool,
   resolveHomeDir,
+  resolveLocalRepoBinding,
+  runScrubbedGitSync,
   safeRealpath,
   trustConductorsPath,
   trustDeniedNoticeId,
@@ -696,43 +699,6 @@ function restoreTrustConfigSync(configPath: string, previousRaw: string | undefi
   }
 }
 
-const TRUST_GIT_TIMEOUT_MS = 5000;
-
-function scrubGitEnv(
-  env: Readonly<Record<string, string | undefined>>,
-): Record<string, string | undefined> {
-  const scrubbed: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!key.startsWith("GIT_")) scrubbed[key] = value;
-  }
-  if (!Object.hasOwn(env, "PATH")) scrubbed["PATH"] = process.env.PATH;
-  else if (scrubbed["PATH"] === undefined) scrubbed["PATH"] = "";
-  return scrubbed;
-}
-
-function runScrubbedGitSync(
-  cwd: string,
-  args: readonly string[],
-  env: Readonly<Record<string, string | undefined>>,
-) {
-  const scrubbed = scrubGitEnv(env);
-  scrubbed["LC_ALL"] = "C";
-  return spawnSync("git", ["-C", cwd, ...args], {
-    encoding: "utf8",
-    env: scrubbed,
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: TRUST_GIT_TIMEOUT_MS,
-    windowsHide: true,
-  });
-}
-
-function gitFailureDetail(result: ReturnType<typeof runScrubbedGitSync>): string {
-  if (result.error instanceof Error) return result.error.message;
-  if (result.signal) return `signal ${result.signal}`;
-  const stderr = String(result.stderr ?? "").trim();
-  return stderr || `exit ${String(result.status)}`;
-}
-
 function defaultWorktreeLister(
   workspaceRootReal: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -906,6 +872,10 @@ export interface ConductorTrustContext {
   readonly root: string;
   readonly workspaceReal: string;
   readonly workspaceId: string;
+  readonly localCloneKey?: string;
+  readonly legacyWorkspaceId?: string;
+  readonly repoWorkspaceId?: string;
+  readonly gitCommonDir?: string;
 }
 
 /**
@@ -989,7 +959,9 @@ export function resolveConductorTrustContextSync(
     safeRealpath(entry.workspacePath) === workspaceReal))) {
     failTrust("trust-caller-not-conductor", "conductor name is missing or claimed by multiple fresh sessions in this workspace");
   }
+  const binding = resolveLocalRepoBinding(workspaceReal, machineId, env);
   return { instance, root, workspaceReal, workspaceId,
+    ...(binding ? { localCloneKey: binding.localCloneKey, legacyWorkspaceId: binding.legacyWorkspaceId, repoWorkspaceId: binding.repoWorkspaceId, gitCommonDir: binding.gitCommonDir } : {}),
     ...(presence.name ? { conductorName: presence.name } : {}),
     ...(presence.sessionId ? { sessionId: presence.sessionId } : {}),
   };

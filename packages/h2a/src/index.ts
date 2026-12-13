@@ -1101,7 +1101,9 @@ export {
 
 export {
   computeDurableWorkspaceId,
-  durableWorkspaceId
+  durableWorkspaceId,
+  resolveLocalRepoBinding,
+  type LocalRepoBinding
 } from "./runtime/identity/workspace-id.js";
 
 export {
