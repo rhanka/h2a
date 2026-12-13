@@ -677,8 +677,8 @@ function hasForbiddenControlOptInMutation(value: unknown, seen = new Set<unknown
   for (const key of Object.keys(rec)) {
     if (CONTROL_OPT_IN_FIELDS.has(key) || hasForbiddenControlOptInMutation(rec[key], seen)) return true;
   }
-  // Both spellings matter: `{verb: "reconcile", action: "opt-in"}` is a
-  // forbidden action with an innocent verb (step-4 review minor 1).
+  // Both spellings matter: `{verb: "reconcile", action: "opt-in"}` hides a
+  // forbidden action behind an innocent verb (step-4 review minor 1).
   return [rec.verb, rec.action].some((candidate) => typeof candidate === "string" && CONTROL_OPT_IN_ACTIONS.has(candidate));
 }
 
@@ -723,10 +723,8 @@ function buildPreActionAuditRecord(audit: ClaudeRcPreActionAudit | undefined, op
 }
 
 /** Revalidate exact R5 opt-in eligibility, fence the session identity and
- * persist the decision before executing a state-changing terminal action.
- * Never caches eligibility across calls, rejects any CONTROL attempt to grant
- * or restore an opt-in, and produces zero terminal actions whenever
- * eligibility or the audit fails (RULING R4/R5). */
+ * persist the decision before any state-changing terminal action: zero actions
+ * whenever eligibility or the audit fails (RULING R4/R5). */
 export function runClaudeRcTerminalAction<T>(params: Readonly<{
   readOptIn: () => ClaudeRcOptInTuple | null | undefined;
   readLiveSession: () => ClaudeAccountSourceSession;
@@ -748,23 +746,26 @@ export function runClaudeRcTerminalAction<T>(params: Readonly<{
   const eligibility = checkClaudeRcOptInEligibility({ optIn, liveSession });
   if (!eligibility.eligible) return Object.freeze({ ok: false, reason: eligibility.reason });
   if (typeof params?.terminalAction !== "function") return Object.freeze({ ok: false, reason: "invalid-session-binding" });
-  // Identity fence (step-4 review minor 2): the session above was read BEFORE
-  // the opt-in store, so re-read it and require the same identity. Opt-in first
-  // would pair a revoked tuple with a fresh session and fail OPEN. This narrows
-  // the window to the durable write plus the action; the Lot 11 lock (step 8)
-  // closes it.
+  // Identity fence (step-4 minor 2, step-5 minor 4): the session was read BEFORE
+  // the opt-in store, so re-read it and require the SAME source session — R5
+  // triple, host and workspace. Opt-in first fails OPEN on a revoked tuple.
   let fenced: ClaudeAccountSourceSession | null;
   try { fenced = parseSourceSession(params.readLiveSession()); } catch { fenced = null; }
   if (!fenced) return Object.freeze({ ok: false, reason: "invalid-session-binding" });
   if (fenced.sessionId !== liveSession.sessionId
     || fenced.hostGeneration !== liveSession.hostGeneration
-    || fenced.incarnation !== liveSession.incarnation) {
+    || fenced.incarnation !== liveSession.incarnation
+    || fenced.host !== liveSession.host
+    || fenced.workspace !== liveSession.workspace) {
     return Object.freeze({ ok: false, reason: "session-changed" });
   }
   // RULING R4: the authorization decision is durable BEFORE the action.
   const audit = params.audit;
   const record = buildPreActionAuditRecord(audit, eligibility.optIn);
   if (!audit || !record) return Object.freeze({ ok: false, reason: "audit-failed" });
-  try { audit.write(record); } catch { return Object.freeze({ ok: false, reason: "audit-failed" }); }
+  let written: unknown;
+  try { written = audit.write(record); } catch { return Object.freeze({ ok: false, reason: "audit-failed" }); }
+  // A thenable sink has not reached the platter: swallow it and refuse (minor 3).
+  if (typeof (written as PromiseLike<unknown> | undefined)?.then === "function") { void Promise.resolve(written).catch(() => {}); return Object.freeze({ ok: false, reason: "audit-failed" }); }
   return { ok: true, eligibility, result: params.terminalAction(eligibility) };
 }
