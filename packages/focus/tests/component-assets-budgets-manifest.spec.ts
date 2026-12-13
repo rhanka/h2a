@@ -513,6 +513,9 @@ describe('F1-H7: exact versioned manifest projection, 1 MiB UTF-8 cap, and stand
     expect(okRes.bytes).toBeGreaterThan(1_500_000);
     expect(okRes.bytes).toBe(enc(standalone).byteLength);
 
+    // Also accepts whitespace around = and url( for inline data: URLs
+    expect(checkStandaloneArtifact(standalone.replace('src="data:', 'src = "data:').replace('url("data:', 'url( "data:')).ok).toBe(true);
+
     // Refuses external network / script / stylesheet / compiler / missing offline CSP
     for (const badHtml of [
       '<!doctype html><html><head><title>No CSP</title></head><body>ok</body></html>',
@@ -521,8 +524,12 @@ describe('F1-H7: exact versioned manifest projection, 1 MiB UTF-8 cap, and stand
       standalone.replace('const x = 1;', 'fetch("https://example.invalid/api");'),
       standalone.replace('const x = 1;', 'new Function("return 1")();'),
       standalone.replace('const x = 1;', 'import("./compiler.js");'),
-      standalone.replace('.box{color:#111}', '@import url("https://example.invalid/font.css");'),
+      standalone.replace('<style>', '<style>@import url("https://example.invalid/font.css");'),
+      standalone.replace('url("data:image/svg+xml,%3Csvg/%3E")', 'url("https://example.invalid/bg.png")'),
+      standalone.replace('src="data:image/png;base64,AA"', 'src="https://example.invalid/photo.png"'),
+      standalone.replace('src="data:image/png;base64,AA"', 'src=https://example.invalid/photo.png'),
     ]) {
+      expect(badHtml).not.toBe(standalone);
       const badRes = checkStandaloneArtifact(badHtml);
       expect(badRes.ok).toBe(false);
     }
