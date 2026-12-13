@@ -20,6 +20,7 @@ import {
   advanceAgySlotSync,
   bindAgyProvisionerGrantSync,
   consumeAndReserveAgyGrantSync,
+  handoffAgyGoSync,
   persistDurablePrivate,
   readAgyGrantJournalSync,
   revokeAgyGrantSync,
@@ -124,6 +125,7 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
       () => bindAgyProvisionerGrantSync({ runId: "r1", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 }, darkDeps),
       () => consumeAndReserveAgyGrantSync(fx.reserveInput("r1"), darkDeps),
       () => advanceAgySlotSync({ runId: "r1", incarnation: "inc-1", target: "go-intent" }, darkDeps),
+      () => handoffAgyGoSync({ runId: "r1", incarnation: "inc-1" }, () => "ack", darkDeps),
       () => revokeAgyGrantSync("r1", darkDeps),
       () => readAgyGrantJournalSync(darkDeps),
     ];
@@ -793,5 +795,95 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
     mutateAndAssertRejected((d) => { ((d.tombstones as Record<string, Record<string, unknown>>)["run-f5"]!).state = "available"; });
     mutateAndAssertRejected((d) => { delete ((d.tombstones as Record<string, Record<string, unknown>>)["run-f5"]!).atMs; });
     mutateAndAssertRejected((d) => { delete ((d.tombstones as Record<string, Record<string, unknown>>)["run-f5"]!).expiresAtMs; });
+  });
+
+  it("linearises GO intent, verifier acceptance, and revocation under a single journal flock", () => {
+    const fx = makeFixture("lane-f6-a");
+    const lane2 = fx.addLane("lane-f6-b");
+    const lane3 = fx.addLane("lane-f6-c");
+
+    // 1. Holds exclusive flock across go-intent persistence -> verifier acceptance -> go-accepted -> onAccepted release.
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f6a", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.lane, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f6a", fx.lane, "inc-f6a"), fx.deps());
+    const events: string[] = [];
+    const result = handoffAgyGoSync(
+      { runId: "run-f6a", incarnation: "inc-f6a" },
+      (intentSlot, now) => {
+        events.push(`accept:${intentSlot.state}`);
+        expect(intentSlot.state).toBe("go-intent");
+        expect(JSON.parse(readFileSync(fx.journalPath, "utf8")).slot.state).toBe("go-intent");
+        expect(() => revokeAgyGrantSync("run-f6a", fx.deps({ lockTimeoutMs: 80 }))).toThrowError(
+          expect.objectContaining({ code: "cli-start-lock-timeout" }),
+        );
+        return { nonce: "nonce-1", acceptedAt: now };
+      },
+      fx.deps(),
+      (committed, ack) => {
+        events.push(`release:${committed.state}:${ack.nonce}`);
+        expect(committed.state).toBe("go-accepted");
+        expect(JSON.parse(readFileSync(fx.journalPath, "utf8")).slot.state).toBe("go-accepted");
+        expect(() => revokeAgyGrantSync("run-f6a", fx.deps({ lockTimeoutMs: 80 }))).toThrowError(
+          expect.objectContaining({ code: "cli-start-lock-timeout" }),
+        );
+      },
+    );
+    expect(result.slot.state).toBe("go-accepted");
+    expect(result.accepted.nonce).toBe("nonce-1");
+    expect(events).toEqual(["accept:go-intent", "release:go-accepted:nonce-1"]);
+
+    // Once fenced handoff releases flock, revocation is linearised cleanly after acceptance.
+    revokeAgyGrantSync("run-f6a", fx.deps());
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("stopping");
+    expect(
+      advanceAgySlotSync({ runId: "run-f6a", incarnation: "inc-f6a", target: "settled", emptyProven: true, endpointsClosed: true }, fx.deps()),
+    ).toBeNull();
+
+    // 2. Verifier abort leaves go-intent durably persisted, skips onAccepted, and prevents GO resend.
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f6b", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane2, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f6b", lane2, "inc-f6b"), fx.deps());
+    let releaseCalled = false;
+    expect(() =>
+      handoffAgyGoSync(
+        { runId: "run-f6b", incarnation: "inc-f6b" },
+        () => { throw new Error("verifier EOF"); },
+        fx.deps(),
+        () => { releaseCalled = true; },
+      ),
+    ).toThrow("verifier EOF");
+    expect(releaseCalled).toBe(false);
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("go-intent");
+    expect(() =>
+      handoffAgyGoSync({ runId: "run-f6b", incarnation: "inc-f6b" }, () => "retry", fx.deps()),
+    ).toThrowError(expect.objectContaining({ code: "agy-grant-journal-error" }));
+    expect(
+      advanceAgySlotSync({ runId: "run-f6b", incarnation: "inc-f6b", target: "settled", emptyProven: true, endpointsClosed: true }, fx.deps()),
+    ).toBeNull();
+
+    // 3. Expiry during verifier acceptance prevents go-accepted commit and skips onAccepted.
+    bindAgyProvisionerGrantSync(
+      { runId: "run-f6c", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: lane3, expiresAtMs: fx.now() + 5_000 },
+      fx.deps(),
+    );
+    consumeAndReserveAgyGrantSync(fx.reserveInput("run-f6c", lane3, "inc-f6c"), fx.deps());
+    let releaseCalledC = false;
+    expect(() =>
+      handoffAgyGoSync(
+        { runId: "run-f6c", incarnation: "inc-f6c" },
+        () => {
+          fx.advanceNow(5_000);
+          return "late-ack";
+        },
+        fx.deps(),
+        () => { releaseCalledC = true; },
+      ),
+    ).toThrowError(expect.objectContaining({ code: "agy-slot-unavailable" }));
+    expect(releaseCalledC).toBe(false);
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("go-intent");
   });
 });

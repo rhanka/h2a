@@ -16,6 +16,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const isDigits = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
 const isPrivate = (st: Stats, uid: number, dir = false): boolean => (dir ? st.isDirectory() && !st.isSymbolicLink() : st.isFile()) && st.uid === uid && (st.mode & 0o077) === 0;
+const readNow = (d: AgyGrantJournalDeps): number => { const n = (d.now ?? Date.now)(); if (!Number.isFinite(n)) fail("agy-grant-journal-error", "Invalid clock"); return n; };
 const toCreation = (g: StoredGrant | undefined): AgyWorktreeCreation | undefined => g ? { runId: g.runId, actor: g.actor, scopeRoot: g.scopeRoot, path: g.path, repo: g.repo, gitCommonDir: g.gitCommonDir, dev: BigInt(g.dev), ino: BigInt(g.ino), expiresAtMs: g.expiresAtMs, state: g.state } : undefined;
 const save = (d: AgyGrantJournalDeps, data: AgyGrantJournalData): void => (d.persist ?? persistDurablePrivate)(d.journalPath, `${JSON.stringify(data)}\n`);
 export const persistDurablePrivate = (targetPath: string, content: string): void => { writeFileAtomicPrivate(targetPath, content); const dfd = openSync(dirname(targetPath), fsConst.O_RDONLY | fsConst.O_DIRECTORY); try { fsyncSync(dfd); } finally { closeSync(dfd); } };
@@ -105,6 +106,16 @@ export const advanceAgySlotSync = (input: { readonly runId: string; readonly inc
   else if (!SLOT_STATES.has(input.target) || !ALLOWED_NEXT[slot.state].has(input.target)) fail("agy-grant-journal-error", `Invalid slot transition ${slot.state} -> ${String(input.target)}`);
   return (data.slot = { ...slot, state: input.target, updatedAtMs: now });
 });
+export function handoffAgyGoSync<T>(input: { readonly runId: string; readonly incarnation: string }, acceptUnderFence: (intentSlot: AgySlotRecord, now: number) => T, deps: AgyGrantJournalDeps, onAccepted?: (slot: AgySlotRecord, accepted: T) => void): { readonly slot: AgySlotRecord; readonly accepted: T } {
+  return withJournal(deps, false, (data, now) => {
+    const slot = verifyGoFence(data, input, "reserved", deps, now);
+    const intent: AgySlotRecord = (data.slot = { ...slot, state: "go-intent", updatedAtMs: now }); save(deps, data);
+    const accepted = acceptUnderFence(intent, now);
+    const afterNow = readNow(deps); verifyGoFence(data, input, "go-intent", deps, afterNow);
+    const committed: AgySlotRecord = (data.slot = { ...intent, state: "go-accepted", updatedAtMs: afterNow }); save(deps, data);
+    onAccepted?.(committed, accepted); return { slot: committed, accepted };
+  });
+}
 export const revokeAgyGrantSync = (runId: string, deps: AgyGrantJournalDeps): void => withJournal(deps, true, (data, now) => {
   const g = data.grants[runId]; if (!g) fail("cli-workspace-not-trusted", "Unknown AGY grant");
   if (g.state === "available") { data.grants[runId] = { ...g, state: "revoked", revokedAtMs: now }; data.tombstones[runId] = { runId, state: "revoked", atMs: now, expiresAtMs: g.expiresAtMs }; }
