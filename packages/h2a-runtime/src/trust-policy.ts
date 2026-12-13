@@ -29,11 +29,8 @@ export function collectExistingLaneWritableRoots(candidates: readonly string[], 
   return { existing };
 }
 const laneCandidates = (o: TrustPolicyLoadOptions) => { const e = o.env ?? process.env; return [...(o.laneWritableRoots ?? []), o.workspaceReal, o.targetReal, o.cwd, ...(o.laneWritableRoots === undefined ? [tmpdir(), "/tmp", e["TMPDIR"], e["H2A_SESSION_SCRATCHPAD"], e["H2A_CAGE_DIR"], e["H2A_LANE_WORKTREE"], e["H2A_LANE_CWD"]] : [])].filter((x): x is string => Boolean(x)); };
-const laneCheck = (path: string, opts: TrustPolicyLoadOptions) => {
-  const r = collectExistingLaneWritableRoots(laneCandidates(opts), path), t = resolve(path);
-  return { existing: r.existing, rejected: r.lexicalRejected ?? r.existing.find((x) => { const rp = safeRealpath(x); return within(x, t) || (rp !== undefined && within(rp, t)); }) };
-};
-const readProtected = (path: string, opts: TrustPolicyLoadOptions) => { const r = laneCheck(path, opts); return r.rejected ? { kind: "untrusted" as const, detail: `policy path inside lane-writable root ${r.rejected}` } : readProtectedOperatorFile(path, { laneWritableRoots: r.existing, ...(opts.ownerUid !== undefined ? { ownerUid: opts.ownerUid } : {}) }, 65_536); };
+const laneCheck = (path: string, opts: TrustPolicyLoadOptions) => { const r = collectExistingLaneWritableRoots(laneCandidates(opts), path), t = resolve(path); return { existing: r.existing, rejected: r.lexicalRejected ?? r.existing.find((x) => { const rp = safeRealpath(x); return within(x, t) || (rp !== undefined && within(rp, t)); }) }; };
+const readProtected = (path: string, opts: TrustPolicyLoadOptions) => { const r = laneCheck(path, opts); return r.rejected ? { kind: "untrusted" as const, detail: `policy path inside lane-writable root ${r.rejected}` } : readProtectedOperatorFile(path, { laneWritableRoots: r.existing, allowUnmappedRootUserns: true, ...(opts.ownerUid !== undefined ? { ownerUid: opts.ownerUid } : {}) }, 65_536); };
 const checkArr = (v: unknown, label: string, prof = false): string[] | string => !Array.isArray(v) || !v.every((x): x is string => typeof x === "string" && x.length > 0) ? `${label} must be string[]` : prof && (!v.every((x) => (TRUST_POLICY_PROFILES as readonly string[]).includes(x)) || new Set(v).size !== v.length) ? `${label} invalid profiles` : [...new Set(v)];
 export function validateTrustPolicyDocument(input: unknown): { ok: true; policy: TrustPolicyDocument } | { ok: false; reason: string } {
   if (!isPlain(input) || Reflect.ownKeys(input).some((k) => typeof k !== "string" || !TOP_KEYS.has(k)) || input["schema"] !== TRUST_POLICY_SCHEMA || typeof input["enabled"] !== "boolean") return { ok: false, reason: "invalid schema, enabled, or unknown field" };
