@@ -110,6 +110,15 @@ export interface OpenSessionRequest {
    * must never publish a presence the conductor election cannot attribute.
    */
   readonly workspaceBinding?: H2AWorkspaceRef;
+  /**
+   * Set ONLY when the caller's identity layer resolved `instance` from its own
+   * conversation binding (a reclaim) or minted it — never for an operator
+   * `--instance` override. It tells the presence guard (#913) that another live
+   * process holding this instance is a SIBLING attachment of one agent (a
+   * concurrent bridge, or the resumed CLI of one conversation) and may be
+   * superseded as before, instead of a fork to refuse.
+   */
+  readonly ownsInstance?: boolean;
 }
 
 export interface SessionRegistryOptions {
@@ -709,7 +718,7 @@ export class SessionRegistry {
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
     const session = this.buildSession({ ...request, workspace }, sessionId, now);
-    this.acceptSuperseded(writePresenceSuperseding(this.root, session));
+    this.acceptSuperseded(writePresenceSuperseding(this.root, session, { instanceOwnedByCaller: request.ownsInstance === true }));
     const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     if (this.autoHeartbeat) {
@@ -737,7 +746,7 @@ export class SessionRegistry {
       const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
       const now = nowIso();
       const session = this.buildSession({ ...request, workspace }, sessionId, now);
-      this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, session));
+      this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, session, { instanceOwnedByCaller: request.ownsInstance === true }));
       const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
       if (workspace !== undefined) entry.workspaceBinding = workspace;
       if (this.autoHeartbeat) {
@@ -772,7 +781,7 @@ export class SessionRegistry {
     };
     // Nothing is committed to the entry before the row is: a refused write
     // (live sibling) must not leave a name or workspace behind.
-    this.acceptSuperseded(writePresenceSuperseding(this.root, next));
+    this.acceptSuperseded(writePresenceSuperseding(this.root, next, { instanceOwnedByCaller: request.ownsInstance === true }));
     entry.session = next;
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     entry.lastActivityAt = now;
@@ -794,7 +803,7 @@ export class SessionRegistry {
       heartbeatAt: now,
       lastMcpActivityAt: now
     };
-    this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, next));
+    this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, next, { instanceOwnedByCaller: request.ownsInstance === true }));
     entry.session = next;
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     entry.lastActivityAt = now;
