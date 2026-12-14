@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { durableWorkspaceId } from "@sentropic/track";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -148,7 +149,7 @@ function conductorDeps(box: PolicyBox, extra: Partial<TrustCliDeps> = {}): Trust
 
 function writePresence(box: PolicyBox, workspacePath: string, instance = CONDUCTOR_INSTANCE, name?: string): void {
   const wsReal = realpathSync(resolve(workspacePath));
-  const wsId = deriveTrustWorkspaceId(TEST_MACHINE_ID, wsReal);
+  const wsId = durableWorkspaceId(wsReal) ?? deriveTrustWorkspaceId(TEST_MACHINE_ID, wsReal);
   mkdirSync(join(box.store, "presence"), { recursive: true, mode: 0o700 });
   const sessionId = `sess-pol-${Math.floor(Math.random() * 1e9)}`;
   writeFileSync(
