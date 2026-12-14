@@ -190,6 +190,8 @@ export interface RunMcpStdioOptions {
     readonly nativeSessionId?: string;
     /** Wake a fresh launch for arrivals between publishing presence and arming wake. */
     readonly wakePendingInbox?: boolean;
+    /** #939: this driver can only deliver into this process's own local target. */
+    readonly selfWakeTargetRequired?: boolean;
   };
   /**
    * L2: the DEFERRED identity request. When present (and `autoOpen` is NOT),
@@ -1028,6 +1030,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   function armInboxWake(cfg: AutoOpenConfig, wakeCfg: NonNullable<RunMcpStdioOptions["wake"]>): void {
     const wakeInstance = cfg.instance;
     const wakeStore = options.store ?? createLocalStore({ root });
+    // Self-wake targets THIS process's OWN tmux pane (inherited $TMUX_PANE).
+    const ownLaunchContext = () =>
+      detectTmuxLaunchContext(
+        sessionEnv,
+        options.workspaceRoot ?? process.cwd(),
+        `h2a mcp-serve --host ${cfg.host ?? ""}`.trim()
+      );
     const wake = createInboxWakeHandler({
       instance: wakeInstance,
       readInbox: () => wakeStore.readInbox(wakeInstance),
@@ -1036,13 +1045,13 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       ...(wakeCfg.wakePendingInbox ? { restoredSeen: [] } : {}),
       ...(options.participant ? { journal: options.participant.wake } : {}),
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
-      // Self-wake targets THIS process's OWN tmux pane (inherited $TMUX_PANE).
-      resolveLaunchContext: () =>
-        detectTmuxLaunchContext(
-          sessionEnv,
-          options.workspaceRoot ?? process.cwd(),
-          `h2a mcp-serve --host ${cfg.host ?? ""}`.trim()
-        ),
+      resolveLaunchContext: ownLaunchContext,
+      // #939: a driver that can only deliver into this process's own pane/PTY
+      // has nothing to prove with when there is none — refuse it with a code
+      // instead of re-driving `false` on every tick.
+      ...(wakeCfg.selfWakeTargetRequired
+        ? { selfTargetReachable: () => Boolean(wakeCfg.nativeSessionId) || Boolean(ownLaunchContext()?.tmux) }
+        : {}),
       ...(wakeCfg.nativeSessionId !== undefined
         ? { resolveNativeSessionId: () => wakeCfg.nativeSessionId }
         : {}),

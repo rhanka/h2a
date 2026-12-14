@@ -12,7 +12,7 @@
 import { decideInboxWake, type H2AEnvelope, type H2ALaunchContext } from "@sentropic/h2a";
 
 import { formatSignedDriveInstruction, type H2ADriver } from "./index.js";
-import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS } from "../handover/wake.js";
+import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS, WAKE_SELF_UNREACHABLE } from "../handover/wake.js";
 import type { WakeJournal } from "../handover/wake.js";
 
 export interface InboxWakeHandlerDeps {
@@ -49,6 +49,13 @@ export interface InboxWakeHandlerDeps {
    * behind a journal, pin the handover drain.
    */
   readonly injectDeadlineMs?: number;
+  /**
+   * #939: can this process deliver a self-addressed wake into a local target of
+   * its own (a PTY session or a tmux pane)? `false` means every driver attempt
+   * could only repeat `false` — the field loop — so the wake is refused with a
+   * code rather than driven, never reported delivered. Undefined = unprobed.
+   */
+  readonly selfTargetReachable?: () => boolean;
   readonly log?: (line: string) => void;
 }
 
@@ -89,6 +96,14 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     });
     let ok: boolean;
     let failureDetail = "";
+    if (deps.journal && deps.selfTargetReachable?.() === false) {
+      // #939: the wake is addressed to its own author and there is no local
+      // target to prove it in, so it is refused with a code rather than driven.
+      // One durable record costs the storm nothing, tick after tick.
+      await deps.journal.refuse(decision.fresh.map(e => e.id), instructionLine, WAKE_SELF_UNREACHABLE);
+      deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → refused (${WAKE_SELF_UNREACHABLE})`);
+      return false;
+    }
     if (deps.journal) {
       ok = await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject);
     } else {

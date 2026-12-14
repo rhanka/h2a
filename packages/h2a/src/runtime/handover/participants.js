@@ -90,6 +90,11 @@ export class Participants {
       endpointPinned: this.marker.endpointMode === 'fixed', writerRestrictions: restriction === 'qualified' ? [] : [restriction],
       managedImage: this.marker.handoverCapabilities.managedImage };
   }
+  // #939 status surface: wake intents refused or exhausted terminally, with
+  // their attempt count. Residue, never a blocker — a drain ignores them.
+  wakeResidue() {
+    return [...this.attachments.values()].flatMap(a => a.wake.residue());
+  }
   barrier(handoverId) {
     return this.registry.withLock(() => {
       this.assertEligible();
