@@ -1535,6 +1535,40 @@ export function safeRealpath(targetPath: string): string | undefined {
   }
 }
 
+export const TRUST_GIT_TIMEOUT_MS = 5000;
+export function runScrubbedGitSync(cwd: string, args: readonly string[], env: Readonly<Record<string, string | undefined>> = process.env) {
+  const scrubbed: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(env)) if (!k.startsWith("GIT_")) scrubbed[k] = v;
+  scrubbed["LC_ALL"] = "C"; scrubbed["PATH"] = Object.hasOwn(env, "PATH") ? (scrubbed["PATH"] ?? "") : process.env.PATH;
+  return spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: scrubbed, stdio: ["ignore", "pipe", "pipe"], timeout: TRUST_GIT_TIMEOUT_MS, windowsHide: true });
+}
+export const gitFailureDetail = (r: ReturnType<typeof runScrubbedGitSync>): string => r.error instanceof Error ? r.error.message : r.signal ? `signal ${r.signal}` : String(r.stderr ?? "").trim() || `exit ${String(r.status)}`;
+export interface LocalRepoBinding {
+  readonly workspaceId: string; readonly repoWorkspaceId: string; readonly localCloneKey: string; readonly legacyWorkspaceId: string;
+  readonly gitCommonDir: string; readonly repoMainRoot: string; readonly targetReal: string; readonly isLinkedWorktree: boolean; readonly worktreeName: string;
+}
+/** Additive local repository binding (clone key, durable repo/worktree ids, legacy path id). */
+export function resolveLocalRepoBinding(targetPath: string, machineId: string, env: Readonly<Record<string, string | undefined>> = process.env): LocalRepoBinding | undefined {
+  const targetReal = machineId ? safeRealpath(targetPath) : undefined;
+  if (!targetReal) return undefined;
+  const gitOut = (args: readonly string[]) => { const r = runScrubbedGitSync(targetReal, args, env); return !r.error && !r.signal && r.status === 0 ? String(r.stdout ?? "") : undefined; };
+  const rev = gitOut(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"]);
+  const rootsRaw = rev ? gitOut(["rev-list", "--max-parents=0", "HEAD"]) : undefined;
+  const revLines = rev ? rev.replace(/\r?\n$/, "").split(/\r?\n/) : [], [topRaw, commonRaw, gitRaw] = revLines;
+  const roots = rootsRaw ? [...new Set(rootsRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))].sort() : [];
+  const absReal = (p?: string) => (p && isAbsolute(p) ? safeRealpath(p) : undefined);
+  const gitCommonDir = revLines.length === 3 && topRaw && roots.length > 0 ? absReal(commonRaw) : undefined, gitDirReal = gitCommonDir ? absReal(gitRaw) : undefined;
+  const isLinkedWorktree = gitDirReal !== gitCommonDir, worktreeName = isLinkedWorktree && gitDirReal ? basename(gitDirReal) : "", rootSha = roots.join(",");
+  const repoMainRoot = absReal(gitCommonDir && gitDirReal ? (isLinkedWorktree ? gitOut(["worktree", "list", "--porcelain"])?.split(/\r?\n/).map((l) => /^worktree (.+)$/.exec(l)?.[1]).find(Boolean) : topRaw) : undefined);
+  if (!gitCommonDir || !gitDirReal || !repoMainRoot) return undefined;
+  const ws = (suffix: string) => `ws:${createHash("sha256").update(`${rootSha}\n${suffix}`, "utf8").digest("hex")}`;
+  return {
+    workspaceId: ws(worktreeName), repoWorkspaceId: ws(""),
+    localCloneKey: `clone:${createHash("sha256").update(machineId, "utf8").update("\0", "utf8").update(gitCommonDir, "utf8").digest("hex")}`,
+    legacyWorkspaceId: deriveTrustWorkspaceId(machineId, targetReal), gitCommonDir, repoMainRoot, targetReal, isLinkedWorktree, worktreeName,
+  };
+}
+
 export function canonicalizeWorkspacePath(targetPath: string): string {
   const resolved = resolve(targetPath);
   try {
