@@ -34,12 +34,9 @@ import { getActiveMcpTrace } from "./phase-trace.js";
 /** The single identity deadline (ms), measured from entering identity_pending. */
 export const MCP_IDENTITY_TIMEOUT_MS = 20_000;
 
-/** Bounded lock budget for background identity activation (never inherits a client request's budget/signal). */
-const BACKGROUND_IDENTITY_LOCK_BUDGET_MS = 8_000;
+/** Detach background identity work from any caller request lock budget/signal or lock ownership. */
 const runWithoutRequestBudget = <T>(fn: () => T): T =>
   withoutLockOwnership(() => withRequestLockBudget(undefined, fn));
-const runWithBackgroundLockBudget = <T>(fn: () => T): T =>
-  withoutLockOwnership(() => withRequestLockBudget({ deadline: performance.now() + BACKGROUND_IDENTITY_LOCK_BUDGET_MS }, fn));
 
 /**
  * How long a cancelled identity worker gets to leave on its own before it is
@@ -862,7 +859,7 @@ export function createIdentityController<P = unknown>(
     };
     let result: ActivationResult | Promise<ActivationResult>;
     try {
-      result = runWithBackgroundLockBudget(() => options.activate(identity, prepared));
+      result = runWithoutRequestBudget(() => options.activate(identity, prepared));
     } catch (err) {
       fail("session_open_failed", err instanceof Error ? err.message : String(err));
       return;

@@ -951,22 +951,20 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   }
 
   const BACKGROUND_SESSION_OPEN_LOCK_BUDGET_MS = 8_000;
-  const runDetachedBackground = <T>(fn: () => T): T => {
-    const run = () => withoutLockOwnership(() =>
-      withRequestLockBudget({ deadline: performance.now() + BACKGROUND_SESSION_OPEN_LOCK_BUDGET_MS }, fn)
-    );
+  const runDetachedOwner = <T>(fn: () => T): T => {
+    const run = () => withoutLockOwnership(() => withRequestLockBudget(undefined, fn));
     return typeof options.participant?.runOwner === "function"
       ? options.participant.runOwner(run)
       : run();
   };
 
   function openAutoOpenSessionAsync(cfg: AutoOpenConfig): Promise<string> {
-    return runDetachedBackground(async () => {
+    return runDetachedOwner(async () => {
     const delegatorTmuxSession = await currentTmuxSessionForSidecarAsync(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
     const pid = autoOpenPid();
     const startTime = autoOpenStartTime();
-    const opened = await server.sessions.openAsync({
+    const openReq = {
       ...sessionOpenRequest({
         instance: cfg.instance,
         ...(cfg.host !== undefined ? { host: cfg.host } : {}),
@@ -980,7 +978,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         }
       }, autoOpenWorkspaceBinding(cfg)),
       ...(lc ? { launchContext: lc } : {})
-    });
+    };
+    const opened = await withRequestLockBudget(
+      { deadline: performance.now() + BACKGROUND_SESSION_OPEN_LOCK_BUDGET_MS },
+      () => server.sessions.openAsync(openReq)
+    );
     trace?.phase("session_open");
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
@@ -1170,7 +1172,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       return { ok: true, sessionId, signer: liveSendContext };
     };
     const activateAsync = (identity: ResolvedIdentityMessage, prepared?: Prepared): Promise<ActivationResult> =>
-      runDetachedBackground(async (): Promise<ActivationResult> => {
+      runDetachedOwner(async (): Promise<ActivationResult> => {
       if (!activation) {
         return { ok: false, cause: "identity_worker_failed", message: "no activation wiring" };
       }
@@ -1280,9 +1282,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         stderr.write(`h2a mcp-serve: cluster-mesh receive failed: ${(error as Error).message}\n`);
       } finally { polling = false; }
     };
-    meshTimer = setInterval(() => void poll(), notifyIntervalMs ?? 1000);
-    meshTimer.unref();
-    void poll();
+    withoutLockOwnership(() => withRequestLockBudget(undefined, () => {
+      meshTimer = setInterval(() => void poll(), notifyIntervalMs ?? 1000);
+      meshTimer.unref();
+      void poll();
+    }));
   }
 
   // Publish only after every synchronous boot step above has completed and

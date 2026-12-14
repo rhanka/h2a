@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { AsyncResource } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -12,6 +14,7 @@ import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated
 import {
   MutationLockUnavailableError,
   currentRequestLockBudget,
+  mutationLock,
   mutationLockAsync,
   resolveMutationFlock,
   withRequestLockBudget,
@@ -21,6 +24,9 @@ import { Participants } from "../dist/runtime/handover/participants.js";
 import { readState } from "../dist/runtime/handover/state.js";
 import { digest } from "../dist/runtime/handover/wire.js";
 import { createIdentityController } from "../dist/runtime/mcp/identity-state.js";
+import { NotificationDispatcher } from "../dist/runtime/mcp/notifications.js";
+import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
+import { runMcpStdio } from "../dist/runtime/mcp/stdio.js";
 import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
@@ -35,17 +41,36 @@ async function holdFlockInChild(lockPath) {
     "process.stdout.write('locked'); process.stdin.resume();"
   ], { stdio: ["pipe", "pipe", "ignore"] });
   const exited = once(holder, "exit");
-  await Promise.race([
-    once(holder.stdout, "data"),
-    exited.then(() => assert.fail(`flock holder exited before acquiring ${lockPath}`))
-  ]);
+  const startAbort = new AbortController();
+  try {
+    await Promise.race([
+      once(holder.stdout, "data", { signal: startAbort.signal }),
+      exited.then(() => assert.fail(`flock holder exited before acquiring ${lockPath}`)),
+      delay(5_000, undefined, { signal: startAbort.signal, ref: false }).then(() => {
+        try { holder.kill("SIGKILL"); } catch { /* best effort */ }
+        assert.fail(`flock holder timed out acquiring ${lockPath}`);
+      })
+    ]);
+  } finally {
+    startAbort.abort();
+  }
   let released = false;
   return {
     async release() {
       if (released) return;
       released = true;
       try { holder.stdin.end(); } catch { /* best effort */ }
-      await Promise.race([exited, delay(3000).then(() => { try { holder.kill("SIGKILL"); } catch { /* best effort */ } })]);
+      const killAbort = new AbortController();
+      try {
+        await Promise.race([
+          exited,
+          delay(3_000, undefined, { signal: killAbort.signal, ref: false }).then(() => {
+            try { holder.kill("SIGKILL"); } catch { /* best effort */ }
+          })
+        ]);
+      } finally {
+        killAbort.abort();
+      }
     }
   };
 }
@@ -104,7 +129,7 @@ async function rpcCall(central, marker, sessionId, id, method, params, extraHead
   return { response, body };
 }
 
-test("#922: mutation_lock_aborted from a background session open is transient and never latches retryable:false", async (t) => {
+test("#922: mutation_lock_aborted from a background session open is transient and never latches retryable:false", { timeout: 10_000 }, async (t) => {
   const attempts = [];
   let activateCount = 0;
   const unitDir = join(qualificationRoot, "fix-922-unit");
@@ -182,7 +207,7 @@ test("#922: mutation_lock_aborted from a background session open is transient an
   assert.equal(permanent.retry(), false);
 });
 
-test("#922: identity retry worker and commit detach from caller request lock budget and abort signal", async (t) => {
+test("#922: identity retry worker and commit detach from caller request lock budget and abort signal", { timeout: 15_000 }, async (t) => {
   const f = makeFixture(t);
   const participantsDir = join(f.dir, "participants");
   fs.mkdirSync(participantsDir, { mode: 0o700 });
@@ -209,7 +234,8 @@ test("#922: identity retry worker and commit detach from caller request lock bud
       return {
         onResolved(cb) {
           // Simulate async child IPC delivery inheriting the spawn ALS context.
-          attempt.resolve = (id) => queueMicrotask(() => cb(id));
+          const bound = AsyncResource.bind(cb);
+          attempt.resolve = (id) => queueMicrotask(() => bound(id));
         },
         onError() {},
         onExitWithoutResult() {},
@@ -263,14 +289,12 @@ test("#922: identity retry worker and commit detach from caller request lock bud
   const secondStatus = await secondDone;
 
   assert.equal(spawnBudgets[1], undefined);
-  assert.equal(activateBudgets[1]?.signal, undefined);
-  assert.equal(typeof activateBudgets[1]?.deadline, "number");
-  assert.ok(Number.isFinite(activateBudgets[1].deadline));
+  assert.equal(activateBudgets[1], undefined);
   assert.equal(secondStatus.state, "identity_ready");
   assert.equal(secondStatus.sessionId, "sess:detached-ok");
 });
 
-test("#922: commit detaches activate from an active expired/aborted request lock budget", async (t) => {
+test("#922: commit detaches activate from an active expired/aborted request lock budget", { timeout: 15_000 }, async (t) => {
   const f = makeFixture(t);
   const participantsDir = join(f.dir, "participants");
   fs.mkdirSync(participantsDir, { mode: 0o700 });
@@ -314,14 +338,12 @@ test("#922: commit detaches activate from an active expired/aborted request lock
   });
 
   const status = await ready;
-  assert.equal(observedBudget?.signal, undefined);
-  assert.equal(typeof observedBudget?.deadline, "number");
-  assert.ok(observedBudget.deadline > performance.now() - 5_000);
+  assert.equal(observedBudget, undefined);
   assert.equal(status.state, "identity_ready");
   assert.equal(status.sessionId, "sess:commit-detached");
 });
 
-test("#922: mutating tool during identity_failed(retryable) returns identity_pending, closes request, and background session open still succeeds", { timeout: 30_000 }, async (t) => {
+test("#922: mutating tool during identity_failed(retryable) returns identity_pending, closes request, and background session open still succeeds", { timeout: 40_000 }, async (t) => {
   const f = makeFixture(t);
   const qualEnv = qualifiedEnvironment(f.dir);
   const central = await f.startCentral({
@@ -370,7 +392,7 @@ test("#922: mutating tool during identity_failed(retryable) returns identity_pen
   // without kicking a retry itself.
   let rpcId = 2;
   let attempt1;
-  const deadline1 = performance.now() + 15_000;
+  const deadline1 = performance.now() + 12_000;
   while (performance.now() < deadline1) {
     attempt1 = await readIdentityStatus(rpcId++);
     if (attempt1.state !== "identity_pending") break;
@@ -405,7 +427,7 @@ test("#922: mutating tool during identity_failed(retryable) returns identity_pen
 
   // Poll lock-free h2a_identity_status until the background retry settles.
   let attempt2;
-  const deadline2 = performance.now() + 15_000;
+  const deadline2 = performance.now() + 12_000;
   while (performance.now() < deadline2) {
     attempt2 = await readIdentityStatus(rpcId++);
     if (attempt2.state !== "identity_pending") break;
@@ -482,4 +504,212 @@ test("#922: a real lock timeout still yields the typed busy error", { timeout: 1
   );
 
   await lockHolder.release();
+});
+
+test("#922: armHeartbeat and NotificationDispatcher.start detach from requestLockBudget after deadline expiry", { timeout: 15_000 }, async (t) => {
+  const f = makeFixture(t);
+
+  // 1. Async openAsync inside a short requestLockBudget: heartbeats after budget expiry must see undefined budget and succeed.
+  const asyncAttempts = [];
+  const asyncRegistry = new SessionRegistry(f.root, {
+    autoHeartbeat: true,
+    heartbeatIntervalMs: 40,
+    touchAttempted(attempt) {
+      asyncAttempts.push({ ...attempt, at: performance.now(), budget: currentRequestLockBudget() });
+    }
+  });
+  t.after(() => asyncRegistry.closeAll());
+
+  const asyncDeadline = performance.now() + 80;
+  await withRequestLockBudget({ deadline: asyncDeadline }, () =>
+    asyncRegistry.openAsync({ instance: "claude:fictitious-hb-async", pid: process.pid })
+  );
+
+  const waitAsync = performance.now() + 5_000;
+  while (performance.now() < waitAsync) {
+    const post = asyncAttempts.filter((a) => a.at > asyncDeadline + 10);
+    if (post.length >= 2) break;
+    await delay(25);
+  }
+  const asyncPost = asyncAttempts.filter((a) => a.at > asyncDeadline + 10);
+  assert.ok(asyncPost.length >= 2, `expected >= 2 post-deadline async heartbeats, got ${asyncPost.length}`);
+  for (const a of asyncPost) {
+    assert.equal(a.budget, undefined, `heartbeat leaked requestLockBudget: ${JSON.stringify(a.budget)}`);
+    assert.equal(a.ok, true, `post-deadline async heartbeat failed: ${JSON.stringify(a)}`);
+    assert.equal(a.lock, undefined, `post-deadline async heartbeat refused lock: ${JSON.stringify(a)}`);
+  }
+
+  // 2. Sync open inside a short requestLockBudget: heartbeats after budget expiry must likewise succeed.
+  const syncAttempts = [];
+  const syncRegistry = new SessionRegistry(f.root, {
+    autoHeartbeat: true,
+    heartbeatIntervalMs: 40,
+    touchAttempted(attempt) {
+      syncAttempts.push({ ...attempt, at: performance.now(), budget: currentRequestLockBudget() });
+    }
+  });
+  t.after(() => syncRegistry.closeAll());
+
+  const syncDeadline = performance.now() + 80;
+  withRequestLockBudget({ deadline: syncDeadline }, () =>
+    syncRegistry.open({ instance: "claude:fictitious-hb-sync", pid: process.pid })
+  );
+
+  const waitSync = performance.now() + 5_000;
+  while (performance.now() < waitSync) {
+    const post = syncAttempts.filter((a) => a.at > syncDeadline + 10);
+    if (post.length >= 2) break;
+    await delay(25);
+  }
+  const syncPost = syncAttempts.filter((a) => a.at > syncDeadline + 10);
+  assert.ok(syncPost.length >= 2, `expected >= 2 post-deadline sync heartbeats, got ${syncPost.length}`);
+  for (const a of syncPost) {
+    assert.equal(a.budget, undefined, `sync heartbeat leaked requestLockBudget: ${JSON.stringify(a.budget)}`);
+    assert.equal(a.ok, true, `post-deadline sync heartbeat failed: ${JSON.stringify(a)}`);
+    assert.equal(a.lock, undefined, `post-deadline sync heartbeat refused lock: ${JSON.stringify(a)}`);
+  }
+
+  // 3. Defense-in-depth: NotificationDispatcher.start() armed under an expired/aborted requestLockBudget must detach.
+  const notifyBudgets = [];
+  const dispatcher = new NotificationDispatcher(
+    { list() { notifyBudgets.push(currentRequestLockBudget()); return []; } },
+    {},
+    f.root,
+    () => ({ accepted: true }),
+    25
+  );
+  t.after(() => dispatcher.stop());
+
+  const expiredAbort = new AbortController();
+  expiredAbort.abort("gone");
+  withRequestLockBudget({ deadline: performance.now() - 10, signal: expiredAbort.signal }, () => {
+    dispatcher.start();
+  });
+
+  const waitNotify = performance.now() + 3_000;
+  while (performance.now() < waitNotify && notifyBudgets.length < 2) {
+    await delay(20);
+  }
+  assert.ok(notifyBudgets.length >= 2, `expected >= 2 notification ticks, got ${notifyBudgets.length}`);
+  for (const b of notifyBudgets) {
+    assert.equal(b, undefined, `NotificationDispatcher timer leaked requestLockBudget: ${JSON.stringify(b)}`);
+  }
+});
+
+test("#922: startMeshReceive detaches from activation and caller requestLockBudget so drain succeeds after expiry", { timeout: 15_000 }, async (t) => {
+  const f = makeFixture(t);
+  const qualEnv = qualifiedEnvironment(f.dir);
+  const meshLockDir = join(f.dir, "mesh-lock");
+  fs.mkdirSync(meshLockDir, { recursive: true, mode: 0o700 });
+
+  // 1. Deferred central activation path (activateAsync -> openAutoOpenSessionAsync -> startMeshReceive):
+  // both immediate poll and interval ticks must observe currentRequestLockBudget() === undefined.
+  const activationDrainBudgets = [];
+  let activationLockOk = 0;
+  const activationAbort = new AbortController();
+  const activationStdin = new PassThrough();
+  const activationStdout = new PassThrough();
+  const activationStderr = new PassThrough();
+  let activationStderrText = "";
+  activationStderr.on("data", (chunk) => { activationStderrText += chunk.toString(); });
+
+  let activationServer;
+  const activationRun = runMcpStdio({
+    root: f.root,
+    centralAttachment: true,
+    agentPid: process.pid,
+    workspaceRoot: f.workspace,
+    sessionEnv: { ...qualEnv, H2A_ROOT: f.root, CLAUDE_CODE_SESSION_ID: "fictitious-mesh-922" },
+    stdin: activationStdin,
+    stdout: activationStdout,
+    stderr: activationStderr,
+    notifyIntervalMs: 30,
+    heartbeatIntervalMs: 40,
+    signal: activationAbort.signal,
+    onServer: (s) => { activationServer = s; },
+    identityRequest: { root: f.root, host: "claude", cwd: f.workspace, providerEnv: { ...qualEnv, H2A_ROOT: f.root, CLAUDE_CODE_SESSION_ID: "fictitious-mesh-922" } },
+    identityActivation: {
+      async bindMessaging(signer) {
+        return {
+          instance: signer.instance,
+          async drain() {
+            activationDrainBudgets.push(currentRequestLockBudget());
+            mutationLock(meshLockDir, () => { activationLockOk += 1; });
+            return { delivered: [], rejected: [] };
+          }
+        };
+      },
+      buildAutoOpen(identity) {
+        return { instance: identity.instance, host: "claude" };
+      }
+    }
+  });
+  t.after(async () => {
+    activationAbort.abort();
+    activationStdin.end();
+    await Promise.race([activationRun.catch(() => {}), delay(3_000, undefined, { ref: false })]);
+  });
+
+  const waitAct = performance.now() + 8_000;
+  while (performance.now() < waitAct && activationDrainBudgets.length < 2) {
+    await delay(30);
+  }
+  assert.ok(activationDrainBudgets.length >= 2, `expected >= 2 mesh drains after activation, got ${activationDrainBudgets.length}; status=${activationServer?.callTool?.("h2a_identity_status", {})?.content?.[0]?.text}; stderr=${activationStderrText}`);
+  assert.equal(activationDrainBudgets[0], undefined, `initial mesh poll leaked requestLockBudget: ${JSON.stringify(activationDrainBudgets[0])}`);
+  assert.equal(activationDrainBudgets[1], undefined, `interval mesh poll leaked requestLockBudget: ${JSON.stringify(activationDrainBudgets[1])}`);
+  assert.equal(activationStderrText.includes("cluster-mesh receive failed"), false, activationStderrText);
+  assert.ok(activationLockOk >= 2, `expected >= 2 mesh mutationLock writes, got ${activationLockOk}; stderr=${activationStderrText}`);
+
+  // 2. Direct autoOpen + clusterMesh armed inside a short requestLockBudget: drains after expiry must succeed.
+  const directDrains = [];
+  let directLockOk = 0;
+  const directAbort = new AbortController();
+  const directStdin = new PassThrough();
+  const directStdout = new PassThrough();
+  const directStderr = new PassThrough();
+  let directStderrText = "";
+  directStderr.on("data", (chunk) => { directStderrText += chunk.toString(); });
+
+  const directDeadline = performance.now() + 80;
+  const directRun = withRequestLockBudget({ deadline: directDeadline }, () =>
+    runMcpStdio({
+      root: f.root,
+      workspaceRoot: f.workspace,
+      sessionEnv: { ...qualEnv, H2A_ROOT: f.root },
+      stdin: directStdin,
+      stdout: directStdout,
+      stderr: directStderr,
+      notifyIntervalMs: 30,
+      heartbeatIntervalMs: 40,
+      signal: directAbort.signal,
+      autoOpen: { instance: "claude:fictitious-mesh-direct", host: "claude" },
+      clusterMesh: {
+        instance: "claude:fictitious-mesh-direct",
+        async drain() {
+          directDrains.push({ at: performance.now(), budget: currentRequestLockBudget() });
+          mutationLock(meshLockDir, () => { directLockOk += 1; });
+          return { delivered: [], rejected: [] };
+        }
+      }
+    })
+  );
+  t.after(async () => {
+    directAbort.abort();
+    directStdin.end();
+    await Promise.race([directRun.catch(() => {}), delay(3_000, undefined, { ref: false })]);
+  });
+
+  const waitDirect = performance.now() + 5_000;
+  while (performance.now() < waitDirect) {
+    const post = directDrains.filter((d) => d.at > directDeadline + 10);
+    if (post.length >= 2) break;
+    await delay(25);
+  }
+  const directPost = directDrains.filter((d) => d.at > directDeadline + 10);
+  assert.ok(directPost.length >= 2, `expected >= 2 post-deadline mesh drains, got ${directPost.length}; stderr=${directStderrText}`);
+  for (const d of directPost) {
+    assert.equal(d.budget, undefined, `post-deadline mesh drain leaked requestLockBudget: ${JSON.stringify(d.budget)}`);
+  }
+  assert.equal(directStderrText.includes("cluster-mesh receive failed"), false, directStderrText);
+  assert.ok(directLockOk >= 2, `expected >= 2 mesh mutationLock writes, got ${directLockOk}; stderr=${directStderrText}`);
 });
