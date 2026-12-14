@@ -24,8 +24,8 @@ export interface K8sTenantOptions {
   /**
    * Image strategy: `"npm-runtime"` (default) installs the CLI from npm onto a
    * generic `node:22-alpine` base at Pod start; any other value is treated as a
-   * concrete OCI reference (e.g. `"ghcr.io/rhanka/h2a-cli:0.1.28"`) that
-   * already provides `h2a` on PATH.
+   * concrete OCI reference (e.g. `"ghcr.io/rhanka/h2a-cli:0.1.28"`) whose
+   * shell-less `base/node` runtime is exec'd as `/usr/bin/node <bin.js>`.
    */
   readonly image?: string;
   /**
@@ -80,6 +80,7 @@ function defaultResources(): NonNullable<K8sTenantOptions["resources"]> {
   };
 }
 
+/** The npm-runtime shell prologue: install, create the root, init, then serve. */
 function buildArgs(imageStrategy: string, cliVersion: string, root: string): string {
   const install =
     imageStrategy === "npm-runtime"
@@ -92,6 +93,17 @@ function buildArgs(imageStrategy: string, cliVersion: string, root: string): str
     `h2a init --root ${root} || true`,
     `exec h2a mcp-serve --root ${root}`
   ].join(" && ");
+}
+
+/** Shell form (npm-runtime) or exec form (concrete image); `mcp-serve` owns the root. */
+function buildInvocation(
+  imageStrategy: string,
+  cliVersion: string,
+  root: string
+): { command: string[]; args: string[] } {
+  return imageStrategy === "npm-runtime"
+    ? { command: ["sh", "-c"], args: [buildArgs(imageStrategy, cliVersion, root)] }
+    : { command: ["/usr/bin/node", "/opt/h2a/packages/h2a/dist/bin.js"], args: ["mcp-serve", "--root", root] };
 }
 
 function renderYaml(
@@ -107,7 +119,7 @@ function renderYaml(
   }
 ): string {
   const { namespace, root, replicas, storage, image, leaseMs, resources } = options;
-  const args = buildArgs(options.imageStrategy, options.cliVersion, root);
+  const { command, args } = buildInvocation(options.imageStrategy, options.cliVersion, root);
   const res = resources;
   const lines: string[] = [];
 
@@ -166,9 +178,11 @@ function renderYaml(
   lines.push("      containers:");
   lines.push("        - name: h2a");
   lines.push(`          image: ${image}`);
-  lines.push(`          command: ["sh", "-c"]`);
+  lines.push(`          command: ${JSON.stringify(command)}`);
   lines.push("          args:");
-  lines.push(`            - ${JSON.stringify(args)}`);
+  for (const arg of args) {
+    lines.push(`            - ${JSON.stringify(arg)}`);
+  }
   lines.push("          env:");
   lines.push("            - name: H2A_LOCK_MODE");
   lines.push('              value: "lease"');
@@ -242,6 +256,7 @@ export function renderK8sTenant(options: K8sTenantOptions = {}): K8sTenantManife
   const cliVersion = options.cliVersion ?? "latest";
   const leaseMs = options.leaseMs ?? 30000;
   const resources = options.resources ?? defaultResources();
+  const { command, args } = buildInvocation(imageStrategy, cliVersion, root);
 
   const yaml = renderYaml({
     namespace,
@@ -298,8 +313,8 @@ export function renderK8sTenant(options: K8sTenantOptions = {}): K8sTenantManife
               {
                 name: "h2a",
                 image,
-                command: ["sh", "-c"],
-                args: [buildArgs(imageStrategy, cliVersion, root)],
+                command,
+                args,
                 env: [
                   { name: "H2A_LOCK_MODE", value: "lease" },
                   { name: "H2A_LEASE_MS", value: String(leaseMs) },

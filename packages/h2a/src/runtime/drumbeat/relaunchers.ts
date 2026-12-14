@@ -49,6 +49,8 @@ import { recordInjectionBestEffort } from "./injection-ledger.js";
 export interface RelauncherRuntime {
   /** Run a foreground command; return true on exit code 0. */
   run(file: string, args: readonly string[]): boolean;
+  /** Async foreground command; return true on exit code 0. */
+  runAsync?(file: string, args: readonly string[]): Promise<boolean>;
   /** Spawn a detached background process; return true if it started. */
   spawnDetached(
     command: string | { file: string; args: readonly string[]; cwd?: string; input?: string },
@@ -56,8 +58,46 @@ export interface RelauncherRuntime {
   ): boolean;
   /** Run a command and return its stdout (undefined on failure). For probes. */
   capture?(file: string, args: readonly string[]): string | undefined;
+  /** Async command returning stdout (undefined on failure). */
+  captureAsync?(file: string, args: readonly string[]): Promise<string | undefined>;
   /** Optional side-channel note (relances are observable). */
   notify?(line: string): void;
+}
+
+/** Run a foreground child process asynchronously with SIGTERM -> SIGKILL timeout enforcement. */
+export function runCommandAsync(
+  file: string, args: readonly string[],
+  options: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number; readonly killGraceMs?: number; readonly captureStdout?: boolean } = {},
+): Promise<{ readonly status: number | null; readonly stdout: string; readonly timedOut: boolean }> {
+  const { env, timeoutMs = 5_000, killGraceMs = 500, captureStdout = false } = options;
+  return new Promise((resolve) => {
+    let settled = false, timedOut = false, killFired = false, closed = false, stdout = "";
+    let timer: ReturnType<typeof setTimeout> | undefined, killTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (status: number | null) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); clearTimeout(killTimer);
+      resolve({ status: timedOut ? null : status, stdout, timedOut });
+    };
+    let child: ReturnType<typeof spawn>;
+    try { child = spawn(file, [...args], { stdio: ["ignore", captureStdout ? "pipe" : "ignore", "ignore"], env, detached: process.platform !== "win32" }); }
+    catch { finish(null); return; }
+    const signalChild = (sig: NodeJS.Signals) => {
+      if (child.pid !== undefined && process.platform !== "win32") { try { process.kill(-child.pid, sig); return; } catch { /* fall back */ } }
+      try { child.kill(sig); } catch { /* already exited */ }
+    };
+    const groupAlive = () => { try { return child.pid !== undefined && process.platform !== "win32" && (process.kill(-child.pid, 0), true); } catch { return false; } };
+    if (captureStdout && child.stdout) { child.stdout.setEncoding("utf8"); child.stdout.on("data", (c: string) => { stdout += c; }); }
+    child.once("error", () => finish(null));
+    child.once("close", (code) => { closed = true; if (!timedOut || killFired || !groupAlive()) finish(code); });
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true; signalChild("SIGTERM");
+        killTimer = setTimeout(() => { killFired = true; signalChild("SIGKILL"); child.stdout?.destroy(); if (closed) finish(null); }, killGraceMs);
+        killTimer.unref();
+      }, timeoutMs);
+      timer.unref();
+    }
+  });
 }
 
 /** Bind process I/O to an attachment without changing the daemon environment. */
@@ -106,6 +146,13 @@ export const createRelauncherRuntime = (env?: NodeJS.ProcessEnv): RelauncherRunt
       return false;
     }
   }
+});
+
+export const createAsyncRelauncherRuntime = (env?: NodeJS.ProcessEnv, options: { readonly timeoutMs?: number; readonly killGraceMs?: number } = {}): RelauncherRuntime => ({
+  run() { throw new Error("synchronous run() is unsupported on async RelauncherRuntime"); },
+  async runAsync(file, args) { return (await runCommandAsync(file, args, { ...options, env })).status === 0; },
+  async captureAsync(file, args) { const r = await runCommandAsync(file, args, { ...options, env, captureStdout: true }); return r.status === 0 ? r.stdout : undefined; },
+  spawnDetached: createRelauncherRuntime(env).spawnDetached,
 });
 
 export const defaultRelauncherRuntime: RelauncherRuntime = createRelauncherRuntime();
@@ -161,20 +208,17 @@ export function tmuxTarget(t: { session: string; window?: string; pane: string }
   return t.window !== undefined ? `${t.session}:${t.window}.${t.pane}` : t.pane;
 }
 
-function resolveTmuxSessionNameForSubmit(
-  runtime: Partial<Pick<RelauncherRuntime, "capture">>,
-  target: string
-): string | undefined {
+function parseTmuxSessionTarget(target: string): string | undefined {
   const clean = target.startsWith("=") ? target.slice(1) : target;
-  if (clean && !clean.startsWith("%") && !clean.startsWith("@") && !clean.startsWith("$")) {
-    const colon = clean.indexOf(":");
-    const session = colon === -1 ? clean : clean.slice(0, colon);
-    if (session.length > 0) return session;
-  }
-  if (!runtime.capture) return undefined;
-  const raw = runtime.capture("tmux", ["display-message", "-p", "-t", target, "#{session_name}"]);
-  const session = raw?.trim();
-  return session ? session : undefined;
+  if (!clean || clean.startsWith("%") || clean.startsWith("@") || clean.startsWith("$")) return undefined;
+  const colon = clean.indexOf(":");
+  return (colon === -1 ? clean : clean.slice(0, colon)) || undefined;
+}
+
+function resolveTmuxSessionNameForSubmit(runtime: Partial<Pick<RelauncherRuntime, "capture">>, target: string): string | undefined {
+  const parsed = parseTmuxSessionTarget(target);
+  if (parsed || !runtime.capture) return parsed;
+  return runtime.capture("tmux", ["display-message", "-p", "-t", target, "#{session_name}"])?.trim() || undefined;
 }
 
 /**
@@ -222,6 +266,29 @@ export function tmuxSendSubmit(
   return typed && enter1 && enter2;
 }
 
+const asyncCapture = (rt: Partial<Pick<RelauncherRuntime, "capture" | "captureAsync">>) =>
+  rt.captureAsync ?? (rt.capture ? (f: string, a: readonly string[]) => Promise.resolve(rt.capture!(f, a)) : undefined);
+
+/** Async tmux submit for non-blocking central/wake drivers. */
+export async function tmuxSendSubmitAsync(
+  runtime: Pick<RelauncherRuntime, "run"> & Partial<Pick<RelauncherRuntime, "runAsync" | "capture" | "captureAsync">>,
+  target: string, text: string, options?: { readonly profile?: string; readonly mode?: PaneGuardMode },
+): Promise<boolean> {
+  const cap = asyncCapture(runtime), run = runtime.runAsync ?? ((f: string, a: readonly string[]) => Promise.resolve(runtime.run(f, a)));
+  const resolveSession = async () => parseTmuxSessionTarget(target) ?? (cap ? (await cap("tmux", ["display-message", "-p", "-t", target, "#{session_name}"]))?.trim() || undefined : undefined);
+  let sessionName: string | undefined;
+  if (cap) {
+    const capture = await cap("tmux", ["capture-pane", "-p", "-t", target]);
+    const profile = options?.profile ?? ((sessionName = await resolveSession()) ? (await cap("tmux", ["show-options", "-t", sessionName, "-v", "@profile"]))?.trim() || undefined : undefined);
+    if (!guardPaneBeforeAutomatedInput(capture, profile, options?.mode ?? "cli-input").ok) return false;
+  } else if (options?.profile === "agy") return false;
+  if ((sessionName ??= await resolveSession())) recordInjectionBestEffort(`tmux:${sessionName}`, text);
+  if (!(await run("tmux", ["send-keys", "-t", target, "-l", text]))) return false;
+  const enter1 = await run("tmux", ["send-keys", "-t", target, "Enter"]);
+  const enter2 = await run("tmux", ["send-keys", "-t", target, "Enter"]);
+  return enter1 && enter2;
+}
+
 /**
  * Default window (ms): if a tmux client attached to the pane's session was
  * active within this window, a wake/relance is DEFERRED so it does not clobber
@@ -236,6 +303,13 @@ function activityWindowMs(): number {
     if (Number.isFinite(n) && n >= 0) return n;
   }
   return H2A_WAKE_DEFER_ACTIVITY_DEFAULT_MS;
+}
+
+function hasRecentClientActivity(clientsRaw: string | undefined, now: number, windowMs: number): boolean {
+  if (!clientsRaw) return false;
+  let mostRecentSec = 0;
+  for (const line of clientsRaw.split("\n")) { const e = Number.parseInt(line.trim(), 10); if (Number.isFinite(e) && e > mostRecentSec) mostRecentSec = e; }
+  return mostRecentSec > 0 && now - mostRecentSec * 1000 >= 0 && now - mostRecentSec * 1000 < windowMs;
 }
 
 /**
@@ -271,15 +345,18 @@ export function paneHasRecentHumanActivity(
     "-F",
     "#{client_activity}"
   ]);
-  if (!clientsRaw) return false; // no attached client → no human → don't defer
-  let mostRecentSec = 0;
-  for (const line of clientsRaw.split("\n")) {
-    const epoch = Number.parseInt(line.trim(), 10);
-    if (Number.isFinite(epoch) && epoch > mostRecentSec) mostRecentSec = epoch;
-  }
-  if (mostRecentSec === 0) return false;
-  const ageMs = now - mostRecentSec * 1000; // client_activity is epoch SECONDS
-  return ageMs >= 0 && ageMs < windowMs;
+  return hasRecentClientActivity(clientsRaw, now, windowMs);
+}
+
+/** Async version of `paneHasRecentHumanActivity` for non-blocking wake drivers. */
+export async function paneHasRecentHumanActivityAsync(
+  runtime: Partial<Pick<RelauncherRuntime, "capture" | "captureAsync">>,
+  target: string, opts: { now?: number; windowMs?: number } = {},
+): Promise<boolean> {
+  const cap = asyncCapture(runtime), windowMs = opts.windowMs ?? activityWindowMs();
+  if (!cap || windowMs <= 0) return false;
+  const session = (await cap("tmux", ["display-message", "-p", "-t", target, "#{session_name}"]))?.trim();
+  return session ? hasRecentClientActivity(await cap("tmux", ["list-clients", "-t", `=${session}`, "-F", "#{client_activity}"]), opts.now ?? Date.now(), windowMs) : false;
 }
 
 /** Revive a stalled agent by sending its resume/launch command into its pane. */
