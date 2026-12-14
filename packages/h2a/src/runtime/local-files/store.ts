@@ -673,6 +673,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
     const deadline = performance.now() + timeoutMs;
     const observe = lockObserver();
+    let lastRefusal: MutationLockUnavailableError | undefined;
     while (true) {
       const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
       const attempt = await withLocksAsync(
@@ -686,7 +687,9 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
             return { ok: true as const, value };
           } catch (error) {
             if (error instanceof MutationLockUnavailableError || (error as { code?: string })?.code === "mutation_lock_unavailable") {
-              return { ok: false as const };
+              // Keep the last refusal's diagnosis: holder/holderAgeMs/source must
+              // survive the retry loop instead of flattening to a bare code.
+              return { ok: false as const, refusal: error as MutationLockUnavailableError };
             }
             throw error;
           }
@@ -694,9 +697,10 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         observe ? { timeoutMs: remaining, observe } : { timeoutMs: remaining }
       );
       if (attempt.ok) return attempt.value;
+      lastRefusal = attempt.refusal;
       const waitRemaining = deadline - performance.now();
       if (waitRemaining <= 0) {
-        throw new MutationLockUnavailableError({ status: 1, signal: null });
+        throw lastRefusal ?? new MutationLockUnavailableError({ status: 1, signal: null, source: "request-budget" });
       }
       const wdir = writerDirectory(paths.root);
       if (existsSync(wdir)) {

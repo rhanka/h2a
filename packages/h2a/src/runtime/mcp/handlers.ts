@@ -66,7 +66,7 @@ import type { SessionRegistry } from "./sessions.js";
 import type { DiscoveryPager } from "./discovery-pagination.js";
 import type { McpTransportResult } from "./server.js";
 import { MutationLockUnavailableError } from "../handover/mutation.js";
-import { LockTimeoutError } from "../local-files/locks.js";
+import { LockTimeoutError, lockTimeoutMessage } from "../local-files/locks.js";
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent/service.js";
 import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
 import {
@@ -102,7 +102,7 @@ const ESCALATION_CHANNELS = new Set(["advise", "decide", "alert"]);
 
 function safeError(reason: unknown): McpErrorResult {
   if (reason instanceof LockTimeoutError) {
-    return { error: reason.message, code: "lock_timeout", retryable: true };
+    return { error: lockTimeoutMessage(reason), code: "lock_timeout", retryable: true };
   }
   if (
     reason instanceof MutationLockUnavailableError ||
