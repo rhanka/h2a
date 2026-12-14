@@ -1344,7 +1344,7 @@ function enforceTrustPolicySync(cli: NativeTrustHost, targetReal: string, actor:
 export function approveConductorFolderTrustSync(
   cli: NativeTrustHost, targetReal: string, ctx: ConductorTrustContext, reason: string, deps: TrustCliDeps = {},
 ): { before: unknown; after: "trusted" } {
-  enforceTrustPolicySync(cli, targetReal, ctx, deps);
+  const policy = enforceTrustPolicySync(cli, targetReal, ctx, deps);
   const env = deps.env ?? process.env;
   const uid = trustUid();
   const nowMs = (deps.now ?? Date.now)();
@@ -1354,7 +1354,6 @@ export function approveConductorFolderTrustSync(
     // audit trail — never the agy `settings.json`. Lock order: policy read,
     // ledger lock, then the trust-file mutation locks; the ledger grant is
     // revoked if a later step fails, so no partial grant survives.
-    const policy = enforceTrustPolicySync(cli, targetReal, ctx, deps);
     const approvalsPath = h2aTrustApprovalsPath(env);
     if (readApprovalsMutable(approvalsPath).agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal)) {
       failTrust("cli-trust-refused", "the owner has refused this agy folder");
