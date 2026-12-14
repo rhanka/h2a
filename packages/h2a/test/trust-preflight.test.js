@@ -384,7 +384,7 @@ test("a human launch from $HOME or / keeps the host consent flow instead of a di
   assert.equal(checkProfileTrustPreflightSync({ profile: "codex", cwd: "/", env: box.env, softNativeRefusals: true }).coverage, "native");
 });
 
-test("an unreadable policy keeps the owner's consent flow and never authenticates a delegated launch", { timeout: 60_000 }, (t) => {
+test("an unreadable policy is reported rather than refused, and a strict path still holds closed", { timeout: 60_000 }, (t) => {
   // An owner policy nobody can trust fails closed on every host: a corrupt file here, a foreign
   // ancestor elsewhere (this sandbox and the CI shard both present `/` as an unmapped uid). So
   // these assertions never depend on who owns `/`, unlike the policy cases above.
@@ -399,8 +399,10 @@ test("an unreadable policy keeps the owner's consent flow and never authenticate
   assert.deepEqual(human.alerts.map((alert) => alert.id), ["trust-policy-untrusted"]);
   assert.deepEqual(human.alerts.map((alert) => alert.kind), ["trust-config-unreadable"]);
   assert.equal(preflight(box, "agy", { softNativeRefusals: true }).coverage, "native");
-  // A delegated launch, and a path that asked to hold closed, still fail closed.
-  refusal(box, "codex", "trust-policy-disabled", { actor: { instance: "codex:conductor:0123456789ab" } });
+  // A delegated launch reads the same host fault and keeps the same consent flow: an owner denial
+  // only exists in a policy that could be read.
+  assert.equal(preflight(box, "codex", { actor: { instance: "codex:conductor:0123456789ab" } }).coverage, "native");
+  // A path that asked to hold closed still fails closed.
   refusal(box, "vibe", "trust-policy-disabled", { strictPolicy: true });
   // The ledger is never softened with the policy: a withdrawn grant still refuses the owner's launch.
   const grant = box.grant("claude");

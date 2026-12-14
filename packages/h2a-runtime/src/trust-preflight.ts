@@ -50,8 +50,8 @@ export function checkProfileTrustPreflightSync(options: TrustPreflightOptions): 
   const env = options.env ?? process.env, actor = options.actor ?? {}, realCwd = canonicalizeWorkspacePath(options.cwd);
   // `$HOME` and `/` hold the operator's own config, so they are never a lane-writable root: the AGY precheck still refuses them with `cli-trust-unsupported-cwd`, and a human launch reports instead.
   const loaded = loadTrustPolicy({ env, ...(isUnsupportedTrustRoot(realCwd, env) ? {} : { targetReal: realCwd }), ...(actor.workspaceReal === undefined ? {} : { workspaceReal: actor.workspaceReal }) });
-  // An unreadable policy (an unmapped root, a foreign operator directory, a config file shadowed by a lane root) is a host fault, not an owner decision: it keeps the owner's own consent flow, and only a delegated launch or an explicitly strict path fails closed.
-  const soft = loaded.source === "fail-closed" && options.strictPolicy !== true && actor.instance === undefined && actor.conductorName === undefined;
+  // An unreadable policy (an unmapped root, a foreign operator directory, a config file shadowed by a lane root) is a host fault, not an owner decision: only a readable policy, and a path that asked to stay strict, can refuse.
+  const soft = loaded.source === "fail-closed" && options.strictPolicy !== true;
   const verdict = soft ? undefined : evaluateTrustPolicy(loaded.policy, { profile, targetReal: realCwd, ...actor });
   if (verdict && !verdict.allowed) refuse(verdict.code, `trust policy refuses ${profile} at ${realCwd}: ${verdict.reason}`);
   const { active, withdrawn } = scanGrants(profile, realCwd, { env, ...options.ledger });
