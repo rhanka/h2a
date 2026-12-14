@@ -85,11 +85,36 @@ const DURABLE_GIT_TIMEOUT_MS = 5000, DURABLE_WORKSPACE_CACHE_MAX = 128;
 const durableWorkspaceCache = new Map<string, { id: string; stamp: string; expiresAt: number }>();
 const durableWorkspaceInflight = new Map<string, Promise<string | undefined>>();
 
+/** A real repository that could not be read: central answers an error, never a
+ * path-derived id no peer, conductor or election ever reads (review #947 B4). */
+export class DurableWorkspaceIdError extends Error {
+  constructor(path: string, cause: unknown) { super(`durable workspace id unavailable for ${path}: ${cause instanceof Error ? cause.message : String(cause)}`); this.name = "DurableWorkspaceIdError"; }
+}
+
 export function clearDurableWorkspaceIdCache(): void { durableWorkspaceCache.clear(); durableWorkspaceInflight.clear(); }
 
-function durableCacheKey(resolvedCwd: string): string { return [resolvedCwd, process.env.GIT_DIR ?? "", process.env.GIT_WORK_TREE ?? "", process.env.GIT_COMMON_DIR ?? ""].join("\n"); }
+/** `GIT_*` environment that moves the repository out of the plain-directory model. */
+const gitEnv = (): string => ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"].map((name) => process.env[name] ?? "").join("\n");
 
-function durableGitStamp(resolvedCwd: string): string | null { if (process.env.GIT_DIR || process.env.GIT_WORK_TREE || process.env.GIT_COMMON_DIR) return null;
+function durableCacheKey(resolvedCwd: string): string { return `${resolvedCwd}\n${gitEnv()}`; }
+
+/** dev:ino:mtime:size — a repository recreated at the same path changes it. */
+function fsIdent(path: string): string { try { const s = statSync(path); return `${s.dev}:${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return "none"; } }
+
+/** HEAD's ref as a SHA, from the loose file or `packed-refs`; "" while unborn. */
+function readRef(commonDir: string, gitDir: string, ref: string): string {
+  for (const base of [commonDir, gitDir]) {
+    try { return readFileSync(join(base, ref), "utf8").trim(); } catch { /* packed or unborn */ }
+    try { const hit = readFileSync(join(base, "packed-refs"), "utf8").split("\n").find((line) => line.startsWith(`${ref} `)); if (hit) return hit.slice(ref.length + 1).trim(); } catch { /* no packed-refs */ }
+  }
+  return "";
+}
+
+/** Repository identity a cached id must not outlive (B1): the git dirs' filesystem
+ * identity, HEAD, its ref resolved from loose OR packed, and `packed-refs`. `nogit`:
+ * no repository (legacy fallback is right). null: `GIT_*` overrides move it out of
+ * reach, so cache nothing and claim nothing (M2). */
+function durableGitStamp(resolvedCwd: string): string | null { if (gitEnv().replaceAll("\n", "") !== "") return null;
   try {
     let dir = resolvedCwd, gitDir: string | undefined;
     for (;;) {
@@ -103,22 +128,22 @@ function durableGitStamp(resolvedCwd: string): string | null { if (process.env.G
     if (!gitDir) return "nogit";
     let commonDir = gitDir; try { const common = readFileSync(join(gitDir, "commondir"), "utf8").trim(); if (common) commonDir = resolvePath(gitDir, common); } catch { /* main worktree */ }
     const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
-    let refStamp = ""; const ref = head.startsWith("ref:") ? head.slice(4).trim() : "";
-    if (ref) for (const base of [commonDir, gitDir]) { try { refStamp = readFileSync(join(base, ref), "utf8").trim(); break; } catch { /* packed or unborn */ } }
-    return `${gitDir}\n${commonDir}\n${head}\n${refStamp}`;
+    const ref = head.startsWith("ref:") ? head.slice(4).trim() : "", sha = ref === "" ? "" : readRef(commonDir, gitDir, ref);
+    return `${gitDir}\n${commonDir}\n${fsIdent(gitDir)}\n${fsIdent(commonDir)}\n${head}\n${sha}\n${fsIdent(join(commonDir, "packed-refs"))}${ref !== "" && sha === "" ? "\nunborn" : ""}`;
   } catch { return null; }
 }
 
 function durableCacheGet(key: string, stamp: string | null): string | undefined {
-  const entry = stamp === null ? undefined : durableWorkspaceCache.get(key);
-  if (!entry || entry.stamp !== stamp || Date.now() >= entry.expiresAt) { if (entry) durableWorkspaceCache.delete(key); return undefined; }
+  const entry = durableWorkspaceCache.get(key);
+  if (!entry || stamp === null || entry.stamp !== stamp || Date.now() >= entry.expiresAt) { durableWorkspaceCache.delete(key); return undefined; }
   durableWorkspaceCache.delete(key); durableWorkspaceCache.set(key, entry);
   return entry.id;
 }
 
-function durableCacheSet(key: string, resolvedCwd: string, id: string): void {
+/** Cache `id` only if the repository still carries the stamp `id` came from (B2). */
+function durableCacheSet(key: string, resolvedCwd: string, id: string, before: string | null): void {
   const stamp = durableGitStamp(resolvedCwd);
-  if (stamp === null) return;
+  if (before === null || stamp !== before) return;
   durableWorkspaceCache.delete(key);
   durableWorkspaceCache.set(key, { id, stamp, expiresAt: Date.now() + 30_000 });
   while (durableWorkspaceCache.size > DURABLE_WORKSPACE_CACHE_MAX) durableWorkspaceCache.delete(durableWorkspaceCache.keys().next().value as string);
@@ -173,29 +198,45 @@ export function durableWorkspaceId(cwd: string): string | undefined {
   } catch { return undefined; }
   return computeDurableWorkspaceId(rootCommitSHA, relPath);
 }
-
+/** One git command under `timeoutMs`. execFile waits for the stdio pipes, which a
+ * hook or wrapper can hold open indefinitely, so the deadline kills AND drops our
+ * ends of those pipes (B3). */
 function execGitAsync(resolvedCwd: string, args: readonly string[], timeoutMs: number): Promise<string> {
-  return new Promise((resolvePromise, reject) => execFile("git", [...args], { cwd: resolvedCwd, encoding: "utf8", timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
-    (error, stdout) => error ? reject(error) : resolvePromise(stdout)));
+  return new Promise((resolvePromise, reject) => {
+    const child = execFile("git", [...args], { cwd: resolvedCwd, encoding: "utf8", windowsHide: true, maxBuffer: 1024 * 1024 },
+      (error, stdout) => error ? reject(error) : resolvePromise(stdout));
+    setTimeout(() => { child.kill("SIGKILL"); child.stdout?.destroy(); child.stderr?.destroy(); }, timeoutMs).unref();
+  });
 }
+
+/** Unborn or non-git: no durable id to fail closed TO, the legacy path id stands.
+ * A repository WITH commits gets no such exemption (B4). */
+function failClosed(stamp: string | null, resolvedCwd: string, error: unknown): undefined {
+  if (stamp === null || stamp === "nogit" || stamp.endsWith("\nunborn")) return undefined;
+  throw new DurableWorkspaceIdError(resolvedCwd, error);
+}
+
+/** Async counterpart of `durableWorkspaceId` on ONE bounded deadline, throwing
+ * `DurableWorkspaceIdError` rather than degrading to a path-derived id (B3/B4). */
 export async function durableWorkspaceIdAsync(cwd: string, options?: { timeoutMs?: number }): Promise<string | undefined> {
   let resolvedCwd: string;
   try { resolvedCwd = realpathSync(cwd); } catch { resolvedCwd = cwd; }
-  const cacheKey = durableCacheKey(resolvedCwd);
-  const cachedId = durableCacheGet(cacheKey, durableGitStamp(resolvedCwd)); if (cachedId !== undefined) return cachedId;
-  const inflight = durableWorkspaceInflight.get(cacheKey);
+  const requested = options?.timeoutMs, timeoutMs = typeof requested === "number" && Number.isFinite(requested) && requested > 0 ? requested : DURABLE_GIT_TIMEOUT_MS;
+  const stampBefore = durableGitStamp(resolvedCwd), cacheKey = durableCacheKey(resolvedCwd);
+  const cachedId = durableCacheGet(cacheKey, stampBefore); if (cachedId !== undefined) return cachedId;
+  const inflightKey = `${cacheKey}\0${stampBefore ?? ""}\0${timeoutMs}`, inflight = durableWorkspaceInflight.get(inflightKey);
   if (inflight) return inflight;
-  const timeoutMs = options?.timeoutMs ?? DURABLE_GIT_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs, remaining = (): number => Math.max(1, deadline - Date.now());
   const task = (async (): Promise<string | undefined> => {
     try {
-      const root = rootCommitSha(await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-list", "--max-parents=0", "HEAD"], timeoutMs));
+      const root = rootCommitSha(await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-list", "--max-parents=0", "HEAD"], remaining()));
       if (!root) return undefined;
-      const relPath = worktreeRelPath(resolvedCwd, await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-parse", "--git-dir"], timeoutMs), await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-parse", "--git-common-dir"], timeoutMs));
-      const id = computeDurableWorkspaceId(root, relPath);
-      durableCacheSet(cacheKey, resolvedCwd, id);
-      return id;
-    } catch { return undefined; }
+      const dirs = (await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-parse", "--git-dir", "--git-common-dir"], remaining())).trim().split(/\r?\n/);
+      const id = computeDurableWorkspaceId(root, worktreeRelPath(resolvedCwd, dirs[0] ?? "", dirs[1] ?? dirs[0] ?? ""));
+      durableCacheSet(cacheKey, resolvedCwd, id, stampBefore); return id;
+    } catch (error) { return failClosed(stampBefore, resolvedCwd, error); }
   })();
-  durableWorkspaceInflight.set(cacheKey, task); void task.finally(() => { durableWorkspaceInflight.delete(cacheKey); });
+  const settle = (): void => { if (durableWorkspaceInflight.get(inflightKey) === task) durableWorkspaceInflight.delete(inflightKey); };
+  durableWorkspaceInflight.set(inflightKey, task); void task.then(settle, settle);
   return task;
 }
