@@ -1925,8 +1925,6 @@ export function resolveAutoOpen(
   refreshDisplayName?: () => string | undefined;
   /** Only a locally-derived identity may attest an MCP delegation. */
   delegationEligible?: true;
-  /** The instance is this identity's own binding (a `--instance` label is not). */
-  ownsInstance?: boolean;
 } | undefined {
   if (flags["auto-open"] === undefined) return undefined;
   const host = flags.host;
@@ -1981,10 +1979,7 @@ export function resolveAutoOpen(
     // An explicit --instance is an operator-provided label, not an identity
     // derived and owned by this sidecar. It may open presence, but it cannot
     // cause h2a_run to be attributed to that claimed owner in the status bar.
-    ...(flags.instance === undefined ? { delegationEligible: true as const } : {}),
-    // Same distinction for the presence guard (#913): an override may not
-    // supersede a live row of another process, a binding-derived instance may.
-    ...(identity.action !== "override" ? { ownsInstance: true as const } : {})
+    ...(flags.instance === undefined ? { delegationEligible: true as const } : {})
   };
 }
 
@@ -2634,10 +2629,7 @@ export async function runMcpServe(
       ...(flags.scope ? { scopes: [flags.scope] } : {}),
       // An explicit --instance is an operator label, not an owned identity: it
       // may open presence but never attributes an h2a_run delegation.
-      ...(flags.instance === undefined ? { delegationEligible: true as const } : {}),
-      // Same distinction for the presence guard (#913): an override may not
-      // supersede a live row of another process, a binding-derived instance may.
-      ...(identity.action !== "override" ? { ownsInstance: true as const } : {})
+      ...(flags.instance === undefined ? { delegationEligible: true as const } : {})
     };
   };
   const buildWake = (
