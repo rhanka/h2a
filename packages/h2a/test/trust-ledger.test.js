@@ -22,7 +22,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -268,9 +268,15 @@ test("ledger: a contended lock skips a touch but fails a revoke closed", { timeo
   const createdAtMs = Date.now();
   const stored = record(box, repo, { expiresAtMs: createdAtMs + 7_200_000 });
 
-  const holder = spawn("flock", ["--exclusive", `${box.ledgerPath}.lock`, "sleep", "10"], { stdio: "ignore" });
+  // Readiness handshake instead of a fixed sleep: a non-blocking probe stops
+  // succeeding exactly when the holder owns the lock. The hold is short so a
+  // SIGKILLed `flock` never leaves a `sleep` behind for long.
+  const probe = () => spawnSync("flock", ["--exclusive", "--nonblock", `${box.ledgerPath}.lock`, "true"], { stdio: "ignore" }).status === 0;
+  const holder = spawn("flock", ["--exclusive", `${box.ledgerPath}.lock`, "sleep", "2"], { stdio: "ignore" });
   t.after(() => holder.kill("SIGKILL"));
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  const holdDeadline = Date.now() + 5_000;
+  while (probe() && Date.now() < holdDeadline) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(probe(), false, "the fixture holder owns the lock before the contention assertions run");
 
   assert.equal(
     markTrustGrantUsedSync(stored.grantId, { ledgerPath: box.ledgerPath, now: () => createdAtMs + 600_000, lockTimeoutMs: 150 }),
@@ -314,7 +320,15 @@ test("ledger: two clones of one origin are isolated", { timeout: TIMEOUT_MS }, (
 
   const crossClone = revokeTrustGrantsSync({ profile: "muse", path: cloneB }, "owner", { ledgerPath: box.ledgerPath });
   assert.equal(crossClone.alreadyInactive, true, "a clone B revoke selector never reaches clone A's grant");
+
+  // Increment 6 will revoke by id; the clone key keeps that atomic and clone-scoped.
+  const foreignKey = revokeTrustGrantsSync({ grantId: stored.grantId, localCloneKey: identityB.localCloneKey }, "owner", { ledgerPath: box.ledgerPath });
+  assert.equal(foreignKey.alreadyInactive, true, "a foreign clone key never reaches this grant by id");
   assert.equal(readTrustLedgerSync({ ledgerPath: box.ledgerPath }).grants[0].state, "active");
+
+  const ownKey = revokeTrustGrantsSync({ grantId: stored.grantId, localCloneKey: identityA.localCloneKey }, "owner", { ledgerPath: box.ledgerPath });
+  assert.deepEqual(ownKey.grantIds, [stored.grantId], "the owning clone key revokes by id under the lock");
+  assert.equal(readTrustLedgerSync({ ledgerPath: box.ledgerPath }).grants[0].state, "revoked");
 });
 
 test("ledger: an unsafe document (symlink, loose mode, corrupt JSON, numeric inode) fails closed", { timeout: TIMEOUT_MS }, (t) => {
@@ -357,4 +371,147 @@ test("ledger: an unsafe document (symlink, loose mode, corrupt JSON, numeric ino
     (error) => error.code === "cli-trust-config-unreadable",
     "a numeric inode is not a valid record",
   );
+});
+
+test("ledger: a read refuses a symlinked ancestor, a loose directory and a non-canonical path", { timeout: TIMEOUT_MS }, (t) => {
+  const box = makeCase(t, "read-guard");
+  const repo = join(box.dir, "repo");
+  initCommittedRepo(repo);
+  record(box, repo);
+
+  // The document is a plain 0600 file in a 0700 directory, but the only way in
+  // now traverses `state -> state-real`. POSIX O_NOFOLLOW stops at the last
+  // component, so every ancestor has to be walked explicitly.
+  const stateReal = join(box.dir, "state-real");
+  renameSync(box.xdgState, stateReal);
+  symlinkSync(stateReal, box.xdgState);
+  assert.throws(
+    () => readTrustLedgerSync({ ledgerPath: box.ledgerPath }),
+    (error) => error.code === "cli-trust-config-unreadable",
+    "a symlinked ancestor is never followed on read",
+  );
+  rmSync(box.xdgState);
+  renameSync(stateReal, box.xdgState);
+
+  // 0600 in a 0755 directory is still a disclosure: refused on read, tightened on write.
+  const ledgerDir = join(box.xdgState, "h2a");
+  chmodSync(ledgerDir, 0o755);
+  assert.throws(
+    () => readTrustLedgerSync({ ledgerPath: box.ledgerPath }),
+    (error) => error.code === "cli-trust-config-unreadable",
+    "a group/world-readable ledger directory is refused on read",
+  );
+  record(box, repo);
+  assert.equal(statSync(ledgerDir).mode & 0o777, 0o700, "a write tightens the directory back to 0700");
+  assert.equal(readTrustLedgerSync({ ledgerPath: box.ledgerPath }).grants.length, 2);
+
+  // The write path has always refused these; the read path must agree.
+  for (const bad of ["relative/trust-grants.json", `${box.xdgState}/h2a/../h2a/trust-grants.json`, `${box.dir}/belligerent\u0007.json`]) {
+    assert.throws(
+      () => readTrustLedgerSync({ ledgerPath: bad }),
+      (error) => error.code === "cli-trust-config-unreadable",
+      `read must refuse ${JSON.stringify(bad)} exactly as write does`,
+    );
+  }
+});
+
+test("ledger: a malformed grant is refused, so one bad record cannot brick the document", { timeout: TIMEOUT_MS }, (t) => {
+  const box = makeCase(t, "malformed");
+  const repo = join(box.dir, "repo");
+  initCommittedRepo(repo);
+  const good = record(box, repo);
+  const expiresAtMs = Date.now() + 3_600_000;
+  const refused = (error) => error.code === "cli-trust-refused";
+
+  // `JSON.stringify(NaN)` and `JSON.stringify(Infinity)` are both `null`: for a
+  // conductor grant that fails validRecord on EVERY later read, and for an
+  // owner-tty grant it silently turns a lease into a permanent grant.
+  for (const malformed of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, expiresAtMs + 0.5]) {
+    assert.throws(() => record(box, repo, { expiresAtMs: malformed }), refused, `expiresAtMs ${String(malformed)} must be refused`);
+  }
+  assert.throws(
+    () => record(box, repo, { expiresAtMs: Number.NaN, grantor: { kind: "owner-tty", actor: "owner" } }),
+    refused,
+    "a malformed lease is refused for owner-tty too",
+  );
+  assert.throws(() => record(box, repo, { reason: "" }), refused, "an empty reason must be refused");
+  assert.throws(() => record(box, repo, { grantor: { kind: "conductor", actor: "" } }), refused, "an empty actor must be refused");
+  assert.throws(() => record(box, repo, { profile: "not-a-profile" }), refused, "an unknown profile must be refused");
+
+  const after = readTrustLedgerSync({ ledgerPath: box.ledgerPath });
+  assert.equal(after.grants.length, 1, "no refused attempt reached the document");
+  assert.equal(after.grants[0].grantId, good.grantId);
+
+  // A broken injected clock would persist `null` milliseconds; refuse it first.
+  assert.throws(
+    () =>
+      recordTrustGrantSync(
+        {
+          profile: "muse",
+          path: repo,
+          grantor: { kind: "conductor", actor: "codex:c1", conductorName: "c1" },
+          reason: "fixture grant",
+          expiresAtMs,
+          machineId: MACHINE_ID,
+        },
+        { ledgerPath: box.ledgerPath, now: () => Number.NaN },
+      ),
+    (error) => error.code === "cli-trust-config-unreadable",
+    "an invalid ledger clock fails closed",
+  );
+  assert.equal(readTrustLedgerSync({ ledgerPath: box.ledgerPath }).grants.length, 1);
+});
+
+test("ledger: a throttled touch or a no-op revoke leaves the document untouched", { timeout: TIMEOUT_MS }, (t) => {
+  const box = makeCase(t, "no-write");
+  assert.equal(markTrustGrantUsedSync("tg:missing", { ledgerPath: box.ledgerPath }), false, "an unknown grant is a skip");
+  assert.equal(existsSync(box.ledgerPath), false, "a skip never materializes an empty ledger");
+
+  const repo = join(box.dir, "repo");
+  initCommittedRepo(repo);
+  const createdAtMs = Date.now();
+  const stored = record(box, repo, { expiresAtMs: createdAtMs + 7_200_000 });
+  const before = statSync(box.ledgerPath);
+
+  assert.equal(markTrustGrantUsedSync(stored.grantId, { ledgerPath: box.ledgerPath, now: () => stored.lastUsedAtMs + 1_000 }), false);
+  assert.equal(revokeTrustGrantsSync({ grantId: "tg:unknown" }, "owner", { ledgerPath: box.ledgerPath }).alreadyInactive, true);
+
+  const after = statSync(box.ledgerPath);
+  assert.equal(after.ino, before.ino, "a no-op must not rewrite the ledger (an atomic rename would change the inode)");
+  assert.equal(after.mtimeMs, before.mtimeMs, "a no-op must not touch the ledger");
+});
+
+test("ledger: a ledger inside the granted lane, its git dir or the main checkout is refused before anything is created", { timeout: TIMEOUT_MS }, (t) => {
+  const box = makeCase(t, "mounts");
+  const repo = join(box.dir, "repo");
+  initCommittedRepo(repo);
+
+  const insideRepo = join(repo, "state", "trust-grants.json");
+  assert.throws(
+    () => recordTrustGrantSync(
+      { profile: "muse", path: repo, grantor: { kind: "conductor", actor: "codex:c1" }, reason: "fixture grant", expiresAtMs: Date.now() + 3_600_000, machineId: MACHINE_ID },
+      { ledgerPath: insideRepo },
+    ),
+    (error) => error.code === "cli-trust-config-unreadable",
+    "the ledger may not live inside the lane it grants",
+  );
+  assert.equal(existsSync(join(repo, "state")), false, "a refused ledger leaves no directory and no .lock inside the lane");
+
+  // A linked worktree grant also spans the main checkout, which sits outside
+  // the worktree directory: `repoMainRoot` is the root the guard was missing.
+  const worktree = join(box.dir, "wt");
+  const added = spawnSync("git", ["-C", repo, "worktree", "add", "--quiet", "-b", "wt-branch", worktree], { encoding: "utf8", env: scrubbedGitEnv(), timeout: GIT_TIMEOUT_MS });
+  assert.equal(added.status, 0, `git worktree add failed: ${added.stderr}`);
+  assert.equal(captureTrustGrantTarget(worktree, { machineId: MACHINE_ID }).identity.worktreeName, "wt", "precondition: a linked worktree target");
+
+  const mainCheckoutLedger = join(repo, "ledger", "trust-grants.json");
+  assert.throws(
+    () => recordTrustGrantSync(
+      { profile: "muse", path: worktree, grantor: { kind: "conductor", actor: "codex:c1" }, reason: "fixture grant", expiresAtMs: Date.now() + 3_600_000, machineId: MACHINE_ID },
+      { ledgerPath: mainCheckoutLedger },
+    ),
+    (error) => error.code === "cli-trust-config-unreadable",
+    "the main root of a linked worktree is a lane mount too",
+  );
+  assert.equal(existsSync(join(repo, "ledger")), false);
 });
