@@ -166,12 +166,6 @@ export interface RunMcpStdioOptions {
     readonly refreshDisplayName?: () => string | undefined;
     /** Set only for a locally-derived sidecar identity (not --instance). */
     readonly delegationEligible?: true;
-    /**
-     * The identity layer resolved `instance` from this caller's own conversation
-     * binding (or minted it), so a live row of the same instance held by another
-     * process is a sibling attachment, not a fork (#913).
-     */
-    readonly ownsInstance?: boolean;
   };
   /**
    * Internal structured-launch readiness handshake. When present, auto-open is
@@ -919,8 +913,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           negotiations: []
         }
       }, binding),
-      ...(lc ? { launchContext: lc } : {}),
-      ...(cfg.ownsInstance === true ? { ownsInstance: true } : {})
+      ...(lc ? { launchContext: lc } : {})
     });
     trace?.phase("session_open");
     // Spec 2026-07-25-h2a-lane-addressing §D1b: follow the host-native title
@@ -984,8 +977,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           negotiations: []
         }
       }, autoOpenWorkspaceBinding(cfg)),
-      ...(lc ? { launchContext: lc } : {}),
-      ...(cfg.ownsInstance === true ? { ownsInstance: true } : {})
+      ...(lc ? { launchContext: lc } : {})
     };
     const opened = await withRequestLockBudget(
       { deadline: performance.now() + BACKGROUND_SESSION_OPEN_LOCK_BUDGET_MS },
