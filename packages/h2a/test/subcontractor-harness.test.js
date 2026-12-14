@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -14,6 +14,7 @@ import { durableWorkspaceId, resolveLocalWorkspace } from '../dist/runtime/ident
 import { createMcpServer } from '../dist/runtime/mcp/server.js';
 import { deriveTrustWorkspaceId } from '../dist/runtime/onboarding-core.js';
 import { resolveConductorTrustContextSync } from '@sentropic/h2a-runtime/conductor-trust';
+import { TRUST_POLICY_BASE } from '../../h2a-runtime/dist/trust-policy.js';
 import { ALL_CAPABILITIES, subcontractorPaths, writeHarnessGrant } from '../dist/runtime/subcontractors/grants.js';
 import { runSubcontractorOperation } from '../dist/runtime/subcontractors/service.js';
 import { fixtureIdentity } from './helpers/identity-proof-fixture.mjs';
@@ -99,7 +100,11 @@ function fixture(t) {
       if (enabled) hook.trustStatus = 'trusted';
     },
   };
-  const options = { store, trustDeps: { env, machineId: machine, now: () => Date.now(), startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') },
+  const options = { store, trustDeps: { env, machineId: machine, now: () => Date.now(), startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock'),
+    // The protected owner-policy read is covered by its own suite; this one pins
+    // folder adapters and the journal, so it injects the documented base policy
+    // instead of depending on the runner's /home ownership.
+    trustPolicy: TRUST_POLICY_BASE },
     hooks, channel: 'mcp', launch: async () => {
       launched++;
       worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -124,15 +129,23 @@ test('all folder adapters are scoped and the signed conductor journal records ap
   mkdirSync(vibeHome);
   const vibeFile = join(vibeHome, 'trusted_folders.toml');
   writeFileSync(vibeFile, 'trusted = [\n    "example-directory",\n]\nuntrusted = []\n', { mode: 0o600 });
-  for (const profile of ['codex', 'muse', 'claude', 'vibe', 'agy']) {
+  for (const profile of ['codex', 'muse', 'claude', 'vibe']) {
     await assertDenied(x.act('trust', { profile, workspace: x.foreign }), /outside/);
     assert.deepEqual(await x.act('trust', { profile }), { profile, trust: 'trusted' });
   }
+  // A conductor agy approval records a repo-bound ledger grant, so a fixture
+  // repository without any commit cannot be bound and stays untrusted (#913 inc 6).
+  await assertDenied(x.act('trust', { profile: 'agy', workspace: x.foreign }), /outside/);
+  await assertDenied(x.act('trust', { profile: 'agy' }), /cannot bind trust target to a git worktree/);
+  assert.equal(existsSync(join(x.env.HOME, '.gemini', 'antigravity-cli', 'settings.json')), false);
   assert.match(readFileSync(join(x.env.CODEX_HOME, 'config.toml'), 'utf8'), /trust_level = "trusted"/);
   assert.match(readFileSync(vibeFile, 'utf8'), /example-directory/);
   const audit = await x.act('audit');
-  assert.equal(audit.events.filter(event => event.action === 'trust' && event.phase === 'applied').length, 5);
+  assert.equal(audit.events.filter(event => event.action === 'trust' && event.phase === 'applied').length, 4);
   assert.equal(audit.events.filter(event => event.action === 'trust' && event.phase === 'denied').length, 5);
+  const refusedAgy = audit.events.filter(event => event.action === 'trust' && event.phase === 'uncertain');
+  assert.equal(refusedAgy.length, 1);
+  assert.match(refusedAgy[0].after.error, /cannot bind trust target to a git worktree/);
   assert.ok(audit.events.every(event => event.actor.scope === x.scope && event.actor.conductorName === NAME && event.at &&
     Object.hasOwn(event, 'before') && Object.hasOwn(event, 'after')));
   await assertDenied(x.act('audit', { workspace: x.foreign }), /outside/);
