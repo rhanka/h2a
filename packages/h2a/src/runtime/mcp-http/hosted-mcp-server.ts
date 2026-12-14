@@ -42,7 +42,7 @@ export function dispatchHostedTool(
   // recovery ref); a hosted read never emits a frame over the budget.
   return boundCallToolResult(shaped as never, h2a.frameBudget, (j) => {
     try {
-      return h2a.payloadStore.persistOutput(Buffer.from(j, "utf8"));
+      return h2a.payloadStore.persistOutput(Buffer.from(j, "utf8"), { nonBlocking: true });
     } catch {
       return undefined;
     }
