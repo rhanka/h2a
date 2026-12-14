@@ -348,3 +348,103 @@ test('should still close a completed memo with incomplete bookkeeping once its l
     assert.equal(operation.result.reason, 'execution_owner_dead');
   }
 });
+
+test('field case (#941): a wake settled unknown by execution_owner_dead never blocks a reopened ledger', async t => {
+  const directory = stateDirectory(t, 'settled-field');
+  const deadOwner = await deadIdentity();
+  // The old central admits the stuck wake, and the swap drain settles it
+  // terminally unknown because its execution owner is proven dead.
+  const oldCentral = open(directory, deadOwner);
+  const token = oldCentral.registry.claim({ attachmentId: 'old-central', presenceSessionId: 'old-session', expectedInstance: 'old-instance' });
+  const wake = oldCentral.ledger.begin(token, 'wake:fixture:4399', 'wake');
+  assert.deepEqual(counts(oldCentral.ledger.drain()), DRAINED);
+  const settled = operationOnDisk(oldCentral.ledger, wake.operationId);
+  assert.equal(settled.state, 'unknown');
+  assert.deepEqual(settled.result, { state: 'unknown', reason: 'execution_owner_dead' });
+  // A second terminal settlement whose owner liveness cannot be decided from
+  // here (foreign machine): the durable settlement alone must carry it, so a
+  // later liveness verdict of unknown can never resurrect it as a blocker.
+  assert.equal(liveness(foreignIdentity), 'unknown');
+  const foreign = open(directory, foreignIdentity);
+  const foreignToken = foreign.registry.claim({ attachmentId: 'foreign-central', presenceSessionId: 'foreign-session', expectedInstance: 'foreign-instance' });
+  const foreignWake = foreign.ledger.begin(foreignToken, 'wake:fixture:foreign', 'wake');
+  foreign.ledger.finish(foreignWake, { state: 'unknown', reason: 'execution_owner_dead' }, true);
+
+  // The successor central reopens the ledger after a restart. Before any
+  // drain runs, status must not list either settled wake as a live blocker.
+  const reopened = open(directory, currentIdentity()).ledger;
+  assert.deepEqual(reopened.drainBlockers(), []);
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(reopened.drainBlockers(), []);
+  assert.equal(reopened.hasPendingForAttachment('old-central'), false);
+  assert.equal(reopened.hasPendingForAttachment('foreign-central'), false);
+  assert.deepEqual(reopened.pendingOperationIdsForAttachment('old-central'), []);
+  // The durable record stays honest: unknown, never delivered.
+  for (const operationId of [wake.operationId, foreignWake.operationId]) {
+    const op = operationOnDisk(reopened, operationId);
+    assert.equal(op.state, 'unknown');
+    assert.equal(op.result.reason, 'execution_owner_dead');
+    assert.notEqual(op.result.state, 'delivered');
+  }
+  // Reading a settled operation back must not resurrect it as a blocker.
+  assert.equal(reopened.getOperation(wake.operationId)?.state, 'unknown');
+  assert.equal(reopened.getOperation(foreignWake.operationId)?.result.reason, 'execution_owner_dead');
+  assert.deepEqual(reopened.drainBlockers(), []);
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+});
+
+test('a pending operation of a dead previous pid shows owner-dead in status (#941)', async t => {
+  const directory = stateDirectory(t, 'pending-dead');
+  const deadOwner = await deadIdentity();
+  const previous = open(directory, deadOwner);
+  const token = previous.registry.claim({ attachmentId: 'prev-central', presenceSessionId: 'prev-session', expectedInstance: 'prev-instance' });
+  const wake = previous.ledger.begin(token, 'wake:fixture:4400', 'wake');
+  const child = previous.ledger.begin(token, 'fixture-launch-x:child', 'child');
+  const lost = previous.ledger.begin(token, 'wake:fixture:lost', 'wake');
+  previous.ledger.finish(lost, { state: 'unknown', error: 'fixture wake lost' }, true);
+
+  // The successor reopens the ledger before any drain: status must present
+  // the dead owner's work as owner-dead residue, not as a live wait.
+  const reopened = open(directory, currentIdentity()).ledger;
+  const blockers = reopened.drainBlockers();
+  assert.deepEqual(blockers.map(op => op.operationId).sort(), [wake.operationId, child.operationId, lost.operationId].sort());
+  const byId = Object.fromEntries(blockers.map(op => [op.operationId, op]));
+  for (const operationId of [wake.operationId, child.operationId]) {
+    assert.equal(byId[operationId].ownerLiveness, 'dead', operationId);
+    assert.equal(byId[operationId].ownerDead, true, operationId);
+    assert.equal(byId[operationId].settlesAtNextDrain, true, operationId);
+    assert.equal(byId[operationId].settlementReason, null, operationId);
+    assert.equal(byId[operationId].effectUnknown, false, operationId);
+  }
+  // A non-terminal unknown settlement names its reason; with a dead owner it
+  // still settles (is released) at the next drain.
+  assert.equal(byId[lost.operationId].settlementReason, 'fixture wake lost');
+  assert.equal(byId[lost.operationId].ownerLiveness, 'dead');
+  assert.equal(byId[lost.operationId].effectUnknown, true);
+
+  // The next drain settles the pending work unknown; nothing is delivered.
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(reopened.drainBlockers(), []);
+  for (const operationId of [wake.operationId, child.operationId]) {
+    const op = operationOnDisk(reopened, operationId);
+    assert.equal(op.state, 'unknown');
+    assert.deepEqual(op.result, { state: 'unknown', reason: 'execution_owner_dead' });
+  }
+  assert.equal(operationOnDisk(reopened, lost.operationId).result.error, 'fixture wake lost');
+
+  // Contrast: a live owner's pending work is a live wait, with its liveness
+  // and (absent) settlement reason exposed as such.
+  const liveDirectory = stateDirectory(t, 'pending-alive');
+  const live = await fixtureProcess();
+  t.after(() => live.stop());
+  const livePrevious = open(liveDirectory, live.identity);
+  const liveToken = livePrevious.registry.claim({ attachmentId: 'live-central', presenceSessionId: 'live-session', expectedInstance: 'live-instance' });
+  const liveWake = livePrevious.ledger.begin(liveToken, 'wake:fixture:live', 'wake');
+  const liveBlocker = open(liveDirectory, currentIdentity()).ledger.drainBlockers()
+    .find(op => op.operationId === liveWake.operationId);
+  assert.ok(liveBlocker);
+  assert.equal(liveBlocker.ownerLiveness, 'alive');
+  assert.equal(liveBlocker.ownerDead, false);
+  assert.equal(liveBlocker.settlesAtNextDrain, false);
+  assert.equal(liveBlocker.settlementReason, null);
+});
