@@ -28,6 +28,8 @@ const PRECREATE_ONBOARDING_CODES = new Set([
   "cli-trust-audit-mismatch",
   "cli-trust-unsupported-cwd",
   "cli-trust-refused",
+  "cli-trust-expired", "cli-trust-stale", "cli-trust-revoked", "trust-policy-disabled",
+  "trust-profile-denied", "trust-conductor-denied", "trust-path-denied",
   "agy-auth-required",
   "cli-auth-required",
   "cli-permission-prompt-required",
