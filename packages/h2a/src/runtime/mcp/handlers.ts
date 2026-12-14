@@ -45,7 +45,8 @@ import {
   resolveBlockage
 } from "../blockage/registry.js";
 import { conductorFor } from "../governance/conductor.js";
-import { resolveLocalWorkspace } from "../identity/workspace-id.js";
+import { resolveLocalRepoBinding, resolveLocalWorkspace } from "../identity/workspace-id.js";
+import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
 import { appendConductorClaim } from "../governance/claims.js";
 import {
   conductorLaunchCheck,
@@ -1308,10 +1309,21 @@ export function handleConductor(
  */
 export function handleConductorClaim(
   root: string,
-  args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined
+  args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined,
+  options?: { identity?: { state?: string; instance?: string }; env?: Readonly<Record<string, string | undefined>> }
 ): McpToolResult | McpErrorResult {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
     return { error: "h2a_conductor_claim: missing 'instance'" };
+  }
+  const claimInstance = args.instance;
+  if (args.instance.includes("~")) {
+    return { error: "h2a_conductor_claim: trust-caller-subagent-forbidden: subagent instances cannot claim the conductor role" };
+  }
+  if ((options?.env ?? process.env).H2A_SESSION_CLASS === "background") {
+    return { error: "h2a_conductor_claim: trust-caller-subagent-forbidden: background sessions cannot claim the conductor role" };
+  }
+  if (options?.identity?.instance !== undefined && canonicalAddress(options.identity.instance) !== canonicalAddress(args.instance)) {
+    return { error: "h2a_conductor_claim: trust-caller-unverified: caller instance does not match the claimed instance" };
   }
 
   const workspaceId = conductorWorkspaceId(args);
@@ -1320,14 +1332,38 @@ export function handleConductorClaim(
     return { error: "h2a_conductor_claim: provide workspaceId or workspacePath" };
   }
 
+  // #913 gate: a git binding requires a live main-root presence of the same
+  // clone and stamps gitCommonDir; non-git workspaces keep the pre-existing path.
+  const machineId = readTrustMachineId();
+  const presence = listPresence(root, { sweep: false }).find((s) =>
+    s.mirroredAt === undefined && s.workspace?.path !== undefined && s.workspace?.id !== undefined &&
+    (s.pid === undefined || hasLivePresenceOwner(s)) &&
+    canonicalAddress(s.instance) === canonicalAddress(claimInstance) &&
+    canonicalAddress(s.workspace!.id!) === canonicalAddress(workspaceId));
+  const claimPath = args.workspacePath ?? presence?.workspace?.path;
+  const binding = claimPath && machineId ? resolveLocalRepoBinding(claimPath, machineId) : undefined;
+  const gitCommonDir = binding?.gitCommonDir;
+  if (binding) {
+    if (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot) {
+      return { error: "h2a_conductor_claim: trust-not-main-root: claims require the main worktree, not a linked worktree" };
+    }
+    if (!presence || presence.pid === undefined || safeRealpath(presence.workspace!.path!) !== binding.repoMainRoot ||
+        canonicalAddress(presence.workspace!.id!) !== canonicalAddress(binding.workspaceId)) {
+      return { error: "h2a_conductor_claim: trust-presence-not-live: no live main-root presence for this instance" };
+    }
+  } else if (/^ws:[a-f0-9]{64}$/i.test(workspaceId)) {
+    return { error: "h2a_conductor_claim: trust-presence-not-live: no live main-root presence for this instance" };
+  }
+
   try {
     appendConductorClaim(root, {
       type: "claim",
       workspaceId,
       instance: args.instance,
-      at: new Date().toISOString()
+      at: new Date().toISOString(),
+      ...(gitCommonDir !== undefined ? { gitCommonDir } : {})
     });
-    const result = conductorFor({ root, workspaceId });
+    const result = conductorFor({ root, workspaceId, ...(gitCommonDir !== undefined ? { gitCommonDir } : {}) });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
