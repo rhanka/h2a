@@ -116,7 +116,14 @@ export async function createClusterMeshMessaging(
           }
           // Persist the original signed envelope. Existing inbox consumers and wake
           // code see only messages that crossed both signature boundaries.
-          local.putInboxMessage(identity.instance, envelope);
+          // #917 RC-2: drain runs on the central event loop (1 s mesh timer),
+          // so persist via the async twin — never a spawnSync flock wait.
+          // Stores without the async twin (test doubles) keep the sync put.
+          if (typeof local.putInboxMessageAsync === "function") {
+            await local.putInboxMessageAsync(identity.instance, envelope);
+          } else {
+            local.putInboxMessage(identity.instance, envelope);
+          }
           const ack = await client.ack(message.messageId);
           if (!ack.ok) throw new Error(`cluster-mesh: acknowledgement failed: ${ack.reason}`);
           accepted.push(message.messageId);
