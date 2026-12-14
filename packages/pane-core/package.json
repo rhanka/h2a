@@ -1,0 +1,13 @@
+{
+  "name": "@sentropic/pane-core",
+  "version": "0.1.0",
+  "description": "One pane model for the terminal station and the remote client: pure TypeScript, no I/O, browser-safe.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/rhanka/h2a.git", "directory": "packages/pane-core" },
+  "type": "module",
+  "sideEffects": false,
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }, "./package.json": "./package.json" },
+  "files": ["dist"],
+  "scripts": { "build": "tsc -b", "test": "vitest run" },
+  "devDependencies": { "typescript": "^5.9.3", "vitest": "^4.1.11" }
+}
