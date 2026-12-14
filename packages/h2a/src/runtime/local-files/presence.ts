@@ -36,6 +36,7 @@ import {
   presenceFile,
   type LocalStorePaths
 } from "./paths.js";
+import { observeProcess } from "../handover/admission.js";
 import { sweepOrphanFiles } from "./orphan-gc.js";
 import { randomBytes } from "node:crypto";
 import { listRecipientHints, rememberRecipient } from "./recipient-hints.js";
@@ -702,19 +703,44 @@ export function sameInstanceWorkspace(left: H2ASession, right: H2ASession): bool
 
 export interface SupersedingWriteResult extends PresenceWriteResult {
   readonly superseded: readonly string[];
+  /** SessionId of a competing row owned by another LIVE process: nothing was written or deleted. */
+  readonly liveConflict?: string;
+}
+
+/**
+ * True when a fresh row belongs to a live process other than the publisher
+ * (#913 fork guard): a provably dead handle — the pid, or the CLI a `stop`
+ * killed while its wrapper lingers (#936) — is supersedable, as is another
+ * boot; anything else, including an unprovable incarnation, conflicts.
+ */
+function liveForeignOwner(row: H2ASession, session: H2ASession): boolean {
+  if (row.mirroredAt !== undefined) return false;
+  const cliPid = row.launchContext?.nativePty?.cliPid;
+  if (cliPid !== undefined && !defaultPidAlive(cliPid)) return false;
+  if (row.pid !== undefined && row.pid === session.pid && row.startTime === session.startTime &&
+    (row.bootId === undefined || row.bootId === (session.bootId ?? readKernelBootId()))) return false;
+  if (presenceFromAnotherBoot(row)) return false;
+  const beat = Date.parse(row.heartbeatAt);
+  if (row.state === "closed" || row.state === "expired" || !(beat > 0 && Date.now() - beat <= H2A_SESSION_DEFAULT_EXPIRY_MS)) return false;
+  if (row.pid === undefined) return true;
+  const observed = observeProcess(row.pid);
+  if (observed.absent) return false;
+  if (observed.startTime !== undefined) return row.startTime === undefined || observed.startTime === row.startTime;
+  return defaultPidAlive(row.pid);
 }
 
 /**
  * Publish `session` and extinguish every older row for the same instance +
- * workspace, under ONE presence lock (mutation lock only when ownership is
- * pending, same order as `mutationLockAsync({ bothLocks: true })`).
- * `ifCurrent` refuses instead of superseding: a guard read outside the lock
- * cannot decide it, and recreating the row there resurrects a superseded one.
+ * workspace, under ONE presence lock; `ifCurrent` refuses instead of superseding.
  */
 function publishLocked(root: string, session: H2ASession, ifCurrent: boolean): SupersedingWriteResult {
-  const superseded = listPresence(root, { includeExpired: true, sweep: false })
-    .filter((row) => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session))
-    .map((row) => row.sessionId);
+  const rows = listPresence(root, { includeExpired: true, sweep: false })
+    .filter((row) => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session));
+  const conflict = rows.find((row) => liveForeignOwner(row, session));
+  if (conflict) {
+    return { path: presenceFile(localStorePaths(root), conflict.sessionId), superseded: [], liveConflict: conflict.sessionId };
+  }
+  const superseded = rows.map((row) => row.sessionId);
   if (ifCurrent && superseded.length > 0) {
     return { path: presenceFile(localStorePaths(root), session.sessionId), superseded };
   }
