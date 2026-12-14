@@ -94,10 +94,18 @@ export class DurableWorkspaceIdError extends Error {
   constructor(path: string, cause: unknown) { super(`durable workspace id unavailable for ${path}: ${cause instanceof Error ? cause.message : String(cause)}`); this.name = "DurableWorkspaceIdError"; }
 }
 
-export function clearDurableWorkspaceIdState(): void { durableWorkspaceCache.clear(); durableWorkspaceInflight.clear(); }
+/** Bumped by every clear: a derivation that started before one keeps its id but stores
+ * nothing, so a cleared cache is never repopulated with a pre-clear value (B3). */
+let durableCacheGeneration = 0;
 
-/** `GIT_*` environment that moves the repository out of the plain-directory model. */
-const gitEnv = (): string => ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"].map((name) => process.env[name] ?? "").filter(Boolean).join("\n");
+export function clearDurableWorkspaceIdState(): void { durableCacheGeneration += 1; durableWorkspaceCache.clear(); durableWorkspaceInflight.clear(); }
+
+/** `GIT_*` environment that moves the repository out of the plain-directory model: which
+ * repository git discovers, and which objects it reads. */
+const GIT_ENV_KEYS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE"] as const;
+
+/** Name AND value, so `GIT_DIR=x` and `GIT_CEILING_DIRECTORIES=x` are different identities (M1). */
+const gitEnv = (): string => GIT_ENV_KEYS.map((name) => process.env[name] ? `${name}=${process.env[name]}` : "").filter(Boolean).join("\0");
 
 /** Cache identity of a path: the `GIT_*` overrides change what git answers for it (M2). */
 function durableCacheKey(resolvedCwd: string): string { return `${resolvedCwd}\n${gitEnv()}`; }
@@ -105,13 +113,27 @@ function durableCacheKey(resolvedCwd: string): string { return `${resolvedCwd}\n
 /** dev:ino:mtime:size — a repository recreated at the same path changes it. */
 function fsIdent(path: string): string { try { const s = statSync(path); return `${s.dev}:${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return "none"; } }
 
-/** HEAD's ref as a SHA, from the loose file or `packed-refs`; "" while unborn. */
+/** HEAD's ref as a SHA: the loose ref first (git resolves those first, and a linked
+ * worktree's own refs live in its git dir), then `packed-refs`, whose rows are
+ * `<sha> <ref>` under `#` headers and `^` peel lines. "" while unborn (B1/M2). */
 function readRef(commonDir: string, gitDir: string, ref: string): string {
-  for (const base of [commonDir, gitDir]) {
+  for (const base of [gitDir, commonDir]) {
     try { return readFileSync(join(base, ref), "utf8").trim(); } catch { /* packed or unborn */ }
-    try { const hit = readFileSync(join(base, "packed-refs"), "utf8").split("\n").find((line) => line.startsWith(`${ref} `)); if (hit) return hit.slice(ref.length + 1).trim(); } catch { /* no packed-refs */ }
   }
+  try {
+    for (const row of readFileSync(join(commonDir, "packed-refs"), "utf8").split(/\r?\n/)) {
+      if (row === "" || row[0] === "#" || row[0] === "^") continue;
+      const space = row.indexOf(" ");
+      if (space > 0 && row.slice(space + 1).trim() === ref) return row.slice(0, space);
+    }
+  } catch { /* no packed-refs */ }
   return "";
+}
+
+/** Git's own "this directory IS a repository" test, which a bare repository passes
+ * with no `.git` entry for the walk to find (B2). */
+function isGitDir(dir: string): boolean {
+  try { return statSync(join(dir, "objects")).isDirectory() && statSync(join(dir, "refs")).isDirectory() && statSync(join(dir, "HEAD")).isFile(); } catch { return false; }
 }
 
 /** Repository identity a cached id must never outlive (B1): the git dirs' and
@@ -128,7 +150,10 @@ function durableGitStamp(resolvedCwd: string): string | null { if (gitEnv() !== 
     for (;;) {
       const candidate = join(dir, ".git");
       try { gitDir = statSync(candidate).isFile() ? resolvePath(dir, /^gitdir:\s*(.+)$/m.exec(readFileSync(candidate, "utf8"))?.[1]?.trim() ?? "") : candidate; break; }
-      catch { const up = dirname(dir); if (up === dir || statSync(up).dev !== dev) break; dir = up; }
+      catch {
+        if (isGitDir(dir)) { gitDir = dir; break; }
+        const up = dirname(dir); if (up === dir || statSync(up).dev !== dev) break; dir = up;
+      }
     }
     if (!gitDir) return "nogit";
     const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim(), ref = head.startsWith("ref:") ? head.slice(4).trim() : "";
@@ -147,10 +172,13 @@ function durableCacheGet(key: string, stamp: string | null): string | undefined 
   return entry.id;
 }
 
-/** Cache `id` only if the repository still carries the stamp `id` came from (B2). */
-function durableCacheSet(key: string, resolvedCwd: string, id: string, before: string | null): void {
+/** Cache `id` only if the repository still carries the stamp `id` came from, and only if
+ * no clear happened since the derivation started (B2/B3). `nogit` is never a stamp an id
+ * may be stored under: git found a repository our walk could not see, so nothing about
+ * that id — HEAD moves, replacement, deletion — can be validated against it. */
+function durableCacheSet(key: string, resolvedCwd: string, id: string, before: string | null, generation: number): void {
   const stamp = durableGitStamp(resolvedCwd);
-  if (before === null || stamp !== before) return;
+  if (before === null || before === "nogit" || stamp !== before || generation !== durableCacheGeneration) return;
   durableWorkspaceCache.delete(key);
   durableWorkspaceCache.set(key, { id, stamp, expiresAt: Date.now() + DURABLE_WORKSPACE_CACHE_TTL_MS });
   while (durableWorkspaceCache.size > DURABLE_WORKSPACE_CACHE_MAX) durableWorkspaceCache.delete(durableWorkspaceCache.keys().next().value as string);
@@ -296,7 +324,7 @@ export async function durableWorkspaceIdAsync(cwd: string, options?: { timeoutMs
   let resolvedCwd: string;
   try { resolvedCwd = realpathSync(cwd); } catch { resolvedCwd = cwd; }
   const requested = options?.timeoutMs, timeoutMs = typeof requested === "number" && Number.isFinite(requested) && requested > 0 ? requested : DURABLE_GIT_TIMEOUT_MS;
-  const stampBefore = durableGitStamp(resolvedCwd), cacheKey = durableCacheKey(resolvedCwd);
+  const stampBefore = durableGitStamp(resolvedCwd), generation = durableCacheGeneration, cacheKey = durableCacheKey(resolvedCwd);
   const cachedId = durableCacheGet(cacheKey, stampBefore); if (cachedId !== undefined) return cachedId;
   const inflightKey = `${cacheKey}\0${stampBefore ?? ""}\0${timeoutMs}`, inflight = durableWorkspaceInflight.get(inflightKey);
   if (inflight) return inflight;
@@ -307,7 +335,7 @@ export async function durableWorkspaceIdAsync(cwd: string, options?: { timeoutMs
       if (!root) return undefined;
       const dirs = (await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-parse", "--git-dir", "--git-common-dir"], remaining())).trim().split(/\r?\n/);
       const id = computeDurableWorkspaceId(root, worktreeRelPath(resolvedCwd, dirs[0] ?? "", dirs[1] ?? dirs[0] ?? ""));
-      durableCacheSet(cacheKey, resolvedCwd, id, stampBefore); return id;
+      durableCacheSet(cacheKey, resolvedCwd, id, stampBefore, generation); return id;
     } catch (error) { return failClosed(stampBefore, resolvedCwd, error); }
   })();
   const settle = (): void => { if (durableWorkspaceInflight.get(inflightKey) === task) durableWorkspaceInflight.delete(inflightKey); };
