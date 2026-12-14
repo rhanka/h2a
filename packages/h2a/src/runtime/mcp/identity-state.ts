@@ -27,11 +27,16 @@ import { identityBlockerSnapshot } from './identity-blocker-snapshot.js';
 import { IDENTITY_LOCK_BUSY, diagnosticMessage, type IdentityBlockerInfo, type IdentityLockDiagnostic } from '../local-files/identity-fence.js';
 
 import type { H2ASendSigner } from "../send.js";
+import { withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { identityKeyPaths } from "../identity/live.js";
 import { getActiveMcpTrace } from "./phase-trace.js";
 
 /** The single identity deadline (ms), measured from entering identity_pending. */
 export const MCP_IDENTITY_TIMEOUT_MS = 20_000;
+
+/** Detach background identity work from any caller request lock budget/signal or lock ownership. */
+const runWithoutRequestBudget = <T>(fn: () => T): T =>
+  withoutLockOwnership(() => withRequestLockBudget(undefined, fn));
 
 /**
  * How long a cancelled identity worker gets to leave on its own before it is
@@ -89,12 +94,13 @@ function busyMessageFor(diagnostic: IdentityLockDiagnostic): string | undefined 
  */
 const TRANSIENT_FAILURE_CAUSES: ReadonlySet<IdentityFailureCode> = new Set(["identity_timeout", "identity_registry_read_interrupted"]);
 /**
- * A session open refused by a contended store lock (mutation_lock_unavailable,
+ * A session open refused or aborted by store lock contention or a closed
+ * client request (mutation_lock_unavailable, mutation_lock_aborted,
  * lock_timeout) is transient too: twenty conductors re-activating on a fresh
- * central after a handover or restart contend for the same lock. Classifying
- * it permanent stranded that session without identity until a reconnect.
+ * central after a handover or restart contend for the same lock, and a closed
+ * request must never strand that session without identity until a reconnect.
  */
-const TRANSIENT_SESSION_OPEN = /\b(?:mutation_lock_unavailable|lock_timeout)\b/;
+const TRANSIENT_SESSION_OPEN = /\b(?:mutation_lock_unavailable|mutation_lock_aborted|lock_timeout)\b/;
 function transientFailure(cause: IdentityFailureCode, message: string | undefined): boolean {
   return TRANSIENT_FAILURE_CAUSES.has(cause) || (cause === "session_open_failed" && TRANSIENT_SESSION_OPEN.test(message ?? ""));
 }
@@ -808,7 +814,7 @@ export function createIdentityController<P = unknown>(
       commit(identity, prepared);
     };
     try {
-      void options.prepare(identity, preparation.signal).then(
+      void runWithoutRequestBudget(() => options.prepare!(identity, preparation.signal)).then(
         (prepared) => settled(prepared),
         (error) => settled(undefined, error ?? new Error("messaging preparation failed"))
       );
@@ -853,7 +859,7 @@ export function createIdentityController<P = unknown>(
     };
     let result: ActivationResult | Promise<ActivationResult>;
     try {
-      result = options.activate(identity, prepared);
+      result = runWithoutRequestBudget(() => options.activate(identity, prepared));
     } catch (err) {
       fail("session_open_failed", err instanceof Error ? err.message : String(err));
       return;
@@ -874,7 +880,7 @@ export function createIdentityController<P = unknown>(
   // Launch ONE identity attempt: fresh attemptId, pending state, deadline timer, worker.
   // Every callback and the deadline are gated on the attemptId captured here, so a late
   // callback from a superseded attempt (after a retry) can never act on the current one.
-  const beginAttempt = (startupRetry = false): void => {
+  const beginAttempt = (startupRetry = false): void => runWithoutRequestBudget(() => {
     phase = 'worker';
     lastObservation=undefined;observationStable=true;observationCount=0;
     failedBlockerBytes=undefined;blockerChanged=false;
@@ -893,7 +899,7 @@ export function createIdentityController<P = unknown>(
     getActiveMcpTrace()?.phase("identity_pending");
     armDeadline(thisAttempt);
     launchWorker(thisAttempt);
-  };
+  });
 
   function armDeadline(thisAttempt: string): void {
     const onDeadline = (): void => {
@@ -1056,6 +1062,7 @@ export function createIdentityController<P = unknown>(
       return readyWaiters!;
     },
     retry(): boolean {
+      return runWithoutRequestBudget(() => {
       if (cancelled || workerOff) return false;
       // Only a TRANSIENT failure re-attempts; permanent stays terminal, pending/ready/disabled
       // never re-attempt here.
@@ -1099,6 +1106,7 @@ export function createIdentityController<P = unknown>(
       // One attempt at a time is guaranteed: we only enter from identity_failed, never pending.
       beginAttempt();
       return true;
+      });
     },
     cancel(reason): void {
       cancelled = true;

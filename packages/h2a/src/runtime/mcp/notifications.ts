@@ -6,7 +6,7 @@ import {
 } from "@sentropic/h2a";
 
 import { listBlockages } from "../blockage/registry.js";
-import { withoutLockOwnership } from "../handover/mutation.js";
+import { withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { digest } from "../handover/wire.js";
 import type { LocalStore } from "../local-files/store.js";
 import type { SessionRegistry } from "./sessions.js";
@@ -126,8 +126,8 @@ export class NotificationDispatcher {
 
   start(): void {
     if (this.timer) return;
-    // R2-04: never capture an ambient lockOwnership ALS context in the interval timer.
-    withoutLockOwnership(() => {
+    // R2-04 / #922: never capture an ambient lockOwnership or requestLockBudget ALS context in the interval timer.
+    withoutLockOwnership(() => withRequestLockBudget(undefined, () => {
       this.timer = setInterval(() => {
         try {
           this.tick();
@@ -138,7 +138,7 @@ export class NotificationDispatcher {
         }
       }, this.intervalMs);
       this.timer.unref?.();
-    });
+    }));
   }
 
   stop(): void {
