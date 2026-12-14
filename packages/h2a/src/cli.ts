@@ -2679,7 +2679,15 @@ export async function runMcpServe(
       ? async (signer, signal) => {
           const { loadClusterMeshMessaging } = await import("./runtime/cluster-mesh-messaging.js");
           signal.throwIfAborted();
-          return loadClusterMeshMessaging(createLocalStore({ root, initialize: false }), signer, modulePath);
+          // #917 RC-2: reuse the central shared store when present; a fresh
+          // store on a central attachment gets the 25 ms sync-wait cap so its
+          // remaining sync reads cannot stall the central loop for 5 s.
+          return loadClusterMeshMessaging(
+            io.sharedStore ?? createLocalStore({
+              root, initialize: false,
+              ...(io.centralAttachment ? { centralEventLoopMaxSyncWaitMs: 25 } : {})
+            }),
+            signer, modulePath);
         }
       : undefined;
     trace?.phase("transport_enter");
