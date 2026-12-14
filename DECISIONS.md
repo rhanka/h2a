@@ -1083,10 +1083,14 @@ The shipped `remote` profile encodes:
 
 ### Dockerfile
 
-Repository-root `Dockerfile` uses a two-stage `node:22-alpine` build:
+Repository-root `Dockerfile` builds on the **hardened base images** of the owner decision 2026-11-07 (`ghcr.io/rhanka/base/*`, apko + Wolfi, cosign-signed, always pinned by digest — digests from `rhanka/base-images` `rollout.json`; Node 26 track):
 
-1. **`builder`** copies the workspace, runs `npm ci` then `npm run build`. Produces `dist/` for both `@sentropic/h2a` and `@sentropic/h2a-cli`.
-2. **`runtime`** copies only `node_modules/` + `packages/` from the builder, symlinks `/opt/h2a/packages/h2a-cli/dist/bin.js` to `/usr/local/bin/h2a`, switches to a non-root `h2a:h2a` user (UID 1001), and sets `ENTRYPOINT ["h2a"]`. `WORKDIR /workspace` matches the documented sidecar mount point. `CMD ["--help"]` keeps the image directly runnable for a sanity check.
+1. **`manifests`** carries the workspace manifests the lockfile installs, shared by the two install stages.
+2. **`builder`** (`base/node-dev`) runs `npm ci --ignore-scripts` then `npm run build`, producing `dist/` for the built workspaces.
+3. **`prod`** (`base/node-dev`) runs `npm ci --omit=dev --ignore-scripts`, drops `node-pty` (no Linux prebuild; a source build would need node-gyp, a compiler and Python) and keeps only `dist/` plus the published runtime assets — no `src/`, no tests, no dev dependencies.
+4. **`runtime`** (`base/node`, **no shell**: not a single `RUN`) copies that tree to `/opt/h2a`, keeps the base image's uid/gid 65532, and sets `ENTRYPOINT ["/usr/bin/node", "/opt/h2a/packages/h2a/dist/bin.js"]`. `CMD ["--help"]` keeps the image directly runnable for a sanity check. No Python and no compiler in any stage.
+
+`WORKDIR /workspace` matches the documented sidecar mount point; `h2a` is no longer on `PATH` (no `/usr/bin/env` in the shell-less base), so a consumer must either use the image entrypoint or run the bin file with node.
 
 The image is built for both `linux/amd64` and `linux/arm64` so it runs on Apple Silicon dev clusters and on Scaleway DEV1-M without a translation layer. SBOM + provenance attestations are emitted by `docker/build-push-action@v6`.
 

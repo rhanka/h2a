@@ -1,23 +1,17 @@
 # h2a-cli container image (DEC-060)
 #
-# Two-stage build:
-#   1. `builder` installs all workspace dependencies and runs `tsc -b` to
-#      produce the dist/ output of @sentropic/h2a and @sentropic/h2a-cli.
-#   2. `runtime` is a minimal alpine image carrying only the built CLI +
-#      its production dependency closure, with `h2a` on PATH.
+# Hardened base images (owner decision 2026-11-07): ghcr.io/rhanka/base/node for
+# the runtime (no shell, no package manager), .../node-dev for the build stages,
+# pinned by digest from rhanka/base-images `rollout.json`, Node major 26
+# (packages/track: `engines.node >= 20`, the only engine constraint here). No
+# Python and no compiler in any stage. node-pty is dropped: it ships no Linux
+# prebuild, and a source build needs node-gyp + a compiler + Python; its lazy
+# `nativePtyRequirements()` probe reports it as unavailable.
 #
-# Build locally:
-#   docker build -t h2a-cli:dev .
-#   docker run --rm h2a-cli:dev --help
-#
-# In CI (.github/workflows/docker.yml) the same Dockerfile is built and
-# pushed to ghcr.io/rhanka/h2a-cli on every vX.Y.Z tag.
+# Build: docker build -t h2a-cli:dev . && docker run --rm h2a-cli:dev --help
 
-FROM node:22-alpine AS builder
-WORKDIR /src
-# h2a-runtime pulls node-pty; Alpine needs a native build toolchain when no
-# matching prebuild is available. Kept in the builder stage only.
-RUN apk add --no-cache python3 make g++
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS manifests
+WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json tsconfig.json ./
 COPY packages/focus/package.json packages/focus/
 COPY packages/focus-interactive/package.json packages/focus-interactive/
@@ -26,7 +20,12 @@ COPY packages/h2a/package.json packages/h2a/
 COPY packages/h2a-cli/package.json packages/h2a-cli/
 COPY packages/h2a-runtime/package.json packages/h2a-runtime/
 COPY packages/track/package.json packages/track/
-RUN npm ci --no-audit --no-fund
+
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS builder
+USER 0
+WORKDIR /app
+COPY --from=manifests /app/ ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY packages/focus packages/focus
 COPY packages/focus-interactive packages/focus-interactive
 COPY packages/agent-stats packages/agent-stats
@@ -34,28 +33,30 @@ COPY packages/h2a packages/h2a
 COPY packages/h2a-cli packages/h2a-cli
 COPY packages/h2a-runtime packages/h2a-runtime
 COPY packages/track packages/track
-COPY scripts/clean-workspace-dist.mjs scripts/
+COPY scripts/clean-workspace-dist.mjs scripts/copy-vendored-engram-live.mjs scripts/generate-mcp-descriptor.mjs scripts/
 RUN npm run build
 
-# ---
+FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df12f084959d41b5cde687e2fc5b51 AS prod
+USER 0
+WORKDIR /app
+COPY --from=manifests /app/ ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+RUN rm -rf node_modules/node-pty node_modules/node-addon-api
+COPY --from=builder /app/packages ./packages
+# Published surface only: dist/ plus the registry, schema, skills and fixture
+# assets. No sources, no tests, no TypeScript or test-runner configuration.
+RUN rm -rf packages/*/src packages/*/test packages/*/tests packages/h2a/focus-kit/test \
+ && rm -f packages/*/tsconfig*.json packages/*/vitest.config.* \
+    packages/*/vitest.native-isolation.mjs packages/*/*.tsbuildinfo
 
-FROM node:22-alpine AS runtime
-WORKDIR /opt/h2a
-# Carry the entire workspace install — node_modules + the two built packages.
-# The image is then small enough (~150MB) and the runtime can `node dist/bin.js`
-# directly without needing npm at runtime.
-COPY --from=builder /src/node_modules /opt/h2a/node_modules
-COPY --from=builder /src/packages /opt/h2a/packages
-
-# Make `h2a` resolvable on PATH. The shipped bin already carries the shebang.
-RUN ln -s /opt/h2a/packages/h2a/dist/bin.js /usr/local/bin/h2a \
-    && chmod +x /opt/h2a/packages/h2a/dist/bin.js
-
-# Non-root user keeps the image safe to use as a sidecar in restricted
-# Pod Security Standards namespaces.
-RUN addgroup -g 1001 -S h2a && adduser -u 1001 -S h2a -G h2a
-USER h2a:h2a
-
+FROM ghcr.io/rhanka/base/node:26@sha256:f1c4092f4e76e2aabea0e664a63e2f87be4939e8ac9d68e40d420adda87ccaf0 AS runtime
+# No RUN here: base/node has no shell. The tree is prepared in `prod` and
+# copied as-is, so this stage only declares paths, identity and the entrypoint.
+# `h2a` is not on PATH: the base has no /usr/bin/env, so a shebang'd symlink
+# could not run — the entrypoint execs node on the bin file directly.
 WORKDIR /workspace
-ENTRYPOINT ["h2a"]
+COPY --from=prod /app/node_modules /opt/h2a/node_modules
+COPY --from=prod /app/packages /opt/h2a/packages
+USER 65532:65532
+ENTRYPOINT ["/usr/bin/node", "/opt/h2a/packages/h2a/dist/bin.js"]
 CMD ["--help"]
