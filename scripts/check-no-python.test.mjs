@@ -396,12 +396,16 @@ describe('allowlist: exact lines with expected counts', () => {
     assert.deepEqual(r.unexcused, []);
     assert.equal(r.problems.length, 1);
   });
-  it('the shipped allowlist parses with one entry', () => {
+  // The shipped count is 0 since the hardened base images: the sole entry, the
+  // Dockerfile `RUN apk add --no-cache python3 make g++` builder toolchain, went
+  // away with node-pty (installed `--ignore-scripts`, then removed from the prod
+  // stage), so the guard at HEAD finds nothing to excuse. Pinning the count
+  // keeps a new entry an explicit owner supply-chain decision, not a silent one.
+  it('the shipped allowlist carries no entries', () => {
     const text = readFileSync(join(ROOT, ALLOWLIST_REL), 'utf8');
     const { entries, errors } = parseAllowlist(text);
     assert.deepEqual(errors, []);
-    assert.equal(entries.length, 1);
-    assert.equal(entries[0].expected, 1);
+    assert.deepEqual(entries, []);
   });
 });
 
