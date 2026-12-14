@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import type { ConductorTrustContext, NativeTrustHost, TrustCliDeps } from "@sentropic/h2a-runtime/conductor-trust";
 import { currentIdentity, observeProcess, ownerLiveness } from "../handover/admission.js";
 import { ensureDurableDirectory } from "../identity/durable.js";
-import { appendOperatorAudit, readOperatorJournal } from "../identity/operator-grant.js";
+import { appendOperatorAudit, operatorKeyId, readOperatorJournal, verifyOperatorPossession } from "../identity/operator-grant.js";
 import { withLocksAsync } from "../local-files/locks.js";
 import type { LocalStore } from "../local-files/store.js";
 import { executeH2aRun, validateH2aRunRequest, type H2aRunDelegation, type H2aRunExecutor, type H2aRunRequest } from "../mcp/agent-launch.js";
@@ -249,6 +249,11 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
     const proof = verifyConductorRoleProofSync({ root: paths.root, instance: caller.signer.instance, channel: "mcp",
       sessionId: caller.sessionId, env, now: now(), ...(deps.machineId ? { machineId: deps.machineId } : {}) });
     if (!proof.ok) throw new Error(`${proof.code}: ${proof.message}`);
+    // Design r2 §1 check 1: an ACTIVE registered key it can prove, so a key-revoked process cannot grant.
+    const keys = store.listInstanceKeys(caller.signer.instance);
+    if (keys.length === 0) throw new Error("trust-caller-unverified: the caller has no active registered key");
+    try { verifyOperatorPossession({ instance: caller.signer.instance, sessionId: caller.sessionId, action }, caller.signer, operatorKeyId(keys[0]!), keys); }
+    catch { throw new Error("trust-caller-unverified: the caller does not possess an active registered key"); }
     base.actor = { instance: proof.incarnation.instance, conductorName: proof.presence.name ?? null, scope: proof.binding.legacyWorkspaceId };
     return { instance: proof.incarnation.instance, root: paths.root, workspaceReal: proof.binding.targetReal,
       workspaceId: proof.binding.legacyWorkspaceId, localCloneKey: proof.binding.localCloneKey,
@@ -353,19 +358,10 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
         }
         if (action === "trust.revoke") {
           if (!identity.localCloneKey) throw new Error("trust revoke requires the conductor clone binding");
-          const cloneKey = identity.localCloneKey;
-          const ledger = trust.readTrustLedgerSync(ledgerDeps).grants.filter(grant => grant.localCloneKey === cloneKey);
-          const grantId = typeof args.grantId === "string" && args.grantId ? args.grantId : undefined;
-          const matches = grantId !== undefined ? ledger.filter(grant => grant.grantId === grantId)
-            : ledger.filter(grant => grant.profile === profileOf(args) && grant.path === target);
-          if (matches.length === 0) {
-            throw new Error(grantId !== undefined ? `unknown trust grant ${grantId} in this clone`
-              : "no trust grant for this profile and workspace in this clone");
-          }
-          const revoked = trust.revokeTrustGrantsSync(grantId !== undefined ? { grantId, localCloneKey: cloneKey }
-            : { profile: profileOf(args), path: target, localCloneKey: cloneKey }, identity.instance, ledgerDeps);
-          return apply({ grantIds: matches.map(grant => grant.grantId) },
-            { revoked: revoked.grantIds, alreadyInactive: revoked.alreadyInactive });
+          const selected = typeof args.grantId === "string" && args.grantId ? { grantId: args.grantId, localCloneKey: identity.localCloneKey } : { profile: profileOf(args), path: target, localCloneKey: identity.localCloneKey };
+          const revoked = trust.revokeConductorFolderTrustSync(selected, identity, reason, { ...deps,
+            auditSink: (file, event) => (deps.auditSink ?? appendJsonlPrivate)(file, { ...event, harnessOperationId: base.id }) });
+          return apply({ grantIds: revoked.grantIds }, { revoked: revoked.grantIds, alreadyInactive: revoked.alreadyInactive });
         }
         const profile = profileOf(args);
         if (args.refuse !== undefined) throw new Error("folder refusals are reserved for the owner");
