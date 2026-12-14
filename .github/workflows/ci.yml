@@ -63,8 +63,7 @@ jobs:
     # Owner standing rule: 0 Python in repos and jobs (supply-chain: a Python
     # job means a new unvalidated container image). This gate fails on any
     # tracked *.py file or python/pip invocation outside the explicit
-    # owner-approved allowlist (scripts/no-python-allowlist.txt — currently
-    # only the Dockerfile node-pty toolchain line, pending owner decision).
+    # owner-approved allowlist (scripts/no-python-allowlist.txt, no Dockerfile entry).
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
