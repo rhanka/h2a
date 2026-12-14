@@ -1046,9 +1046,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       ...(options.participant ? { journal: options.participant.wake } : {}),
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
       resolveLaunchContext: ownLaunchContext,
-      // #939: a driver that can only deliver into this process's own pane/PTY
-      // has nothing to prove with when there is none — refuse it with a code
-      // instead of re-driving `false` on every tick.
+      // #939: drivers needing our own pane/PTY refuse instead of re-driving `false` every tick.
       ...(wakeCfg.selfWakeTargetRequired
         ? { selfTargetReachable: () => Boolean(wakeCfg.nativeSessionId) || Boolean(ownLaunchContext()?.tmux) }
         : {}),

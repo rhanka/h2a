@@ -49,12 +49,7 @@ export interface InboxWakeHandlerDeps {
    * behind a journal, pin the handover drain.
    */
   readonly injectDeadlineMs?: number;
-  /**
-   * #939: can this process deliver a self-addressed wake into a local target of
-   * its own (a PTY session or a tmux pane)? `false` means every driver attempt
-   * could only repeat `false` — the field loop — so the wake is refused with a
-   * code rather than driven, never reported delivered. Undefined = unprobed.
-   */
+  /** #939: `false` = no local PTY/pane of our own, so a self-wake can only repeat `false`; refuse it. Undefined = unprobed. */
   readonly selfTargetReachable?: () => boolean;
   readonly log?: (line: string) => void;
 }
@@ -67,9 +62,10 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     : WAKE_INJECT_DEADLINE_MS;
   // Seed from the current inbox: boot backlog must not trigger a wake.
   let seen: string[] = deps.restoredSeen ? [...deps.restoredSeen] : deps.readInbox().map((e) => e.id);
+  const refused = new Set<string>();
   let pending: Promise<boolean> | undefined;
   const perform = async () => {
-    const inbox = deps.readInbox();
+    const inbox = deps.readInbox().filter(e => !refused.has(e.id));
     const eligible = deps.journal ? new Set(deps.journal.eligibleEnvelopeIds(inbox.map(e => e.id))) : undefined;
     const decision = decideInboxWake({
       seen,
@@ -96,11 +92,10 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     });
     let ok: boolean;
     let failureDetail = "";
-    if (deps.journal && deps.selfTargetReachable?.() === false) {
-      // #939: the wake is addressed to its own author and there is no local
-      // target to prove it in, so it is refused with a code rather than driven.
-      // One durable record costs the storm nothing, tick after tick.
-      await deps.journal.refuse(decision.fresh.map(e => e.id), instructionLine, WAKE_SELF_UNREACHABLE);
+    if (deps.selfTargetReachable?.() === false) {
+      // #939: no local target to prove a self-wake in, so refuse it with a code, never drive it. Without a journal, remember it in memory (kept out of `seen`).
+      if (deps.journal) await deps.journal.refuse(decision.fresh.map(e => e.id), instructionLine, WAKE_SELF_UNREACHABLE);
+      else decision.fresh.forEach(e => refused.add(e.id));
       deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → refused (${WAKE_SELF_UNREACHABLE})`);
       return false;
     }

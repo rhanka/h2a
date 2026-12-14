@@ -576,10 +576,7 @@ function terminalUnknownSettlement(op) {
 }
 
 function wakeAttemptsExhausted(op) {
-  // #939: the last admitted wake attempt for one envelope set settled the
-  // intent `undeliverable` and itself terminally with this reason. Same release
-  // as #938/#941: the intent is never driven again and the operation never
-  // waits, whatever liveness is decided later on this or a reopened ledger.
+  // #939: as #938/#941, this terminal settlement never blocks a drain, on this or a reopened ledger.
   return op.kind === 'wake' && op.state === 'unknown' && op.result?.reason === WAKE_ATTEMPTS_EXHAUSTED;
 }
 
@@ -820,10 +817,7 @@ export class OperationLedger {
       this.registry.rootFileStamps.set(name, stamp);
     }
     if (wakeAbandonedAtDeadline(value) || deadOwnerSettled(value) || wakeAttemptsExhausted(value)) {
-      // Terminal unknown settlements leave the active set at recording time,
-      // so a reopened ledger hydrating the durable file never resurrects them
-      // as blockers (#941, as #938 for wake abandonment, #939 for an exhausted
-      // wake bound). The file and its effect stay readable via getOperation().
+      // Terminal settlements leave the active set here, so a reopened ledger never resurrects them as blockers; the file stays readable via getOperation().
       this.activeById.delete(value.operationId);
       this.retainedCompleted.delete(value.operationId);
     } else if (value.state === 'completed') {
