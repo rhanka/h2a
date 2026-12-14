@@ -16,9 +16,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { createLocalStore, createMcpServer } from "../dist/index.js";
 import { observeProcess } from "../dist/runtime/handover/admission.js";
@@ -106,8 +106,14 @@ function writeRow(root, session) {
   writeFileSync(presencePath(root, session.sessionId), `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
 }
 
+/** Fixtures never live under the OS temp dir: the role proof refuses such a
+ * store root (#913 §1.2), so a fixture there could only test the refusal. */
+const STATE_ROOT = process.env.H2A_TEST_STATE_ROOT?.trim() || join(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."), "tmp");
+
 function fixture(t) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "h2a-inc3-")));
+  const base = join(STATE_ROOT, "trust-role-proof");
+  mkdirSync(base, { recursive: true });
+  const dir = realpathSync(mkdtempSync(join(base, "inc3-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = initRepo(join(dir, "repo"));
   const root = join(repo, ".h2a");
@@ -997,4 +1003,148 @@ test("G1 (GREEN b): the reader supersedes the CLI-side row, with and without its
     assert.deepEqual([...anchored.superseded].sort(), ["sess:central-mcp-two", "sess:reader"]);
     assert.equal(readPresence(fx.root, "sess:reader-two")?.instance, RESUMED);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Review of PR #948 (increment 3b): B1-B3 and M1-M3.
+// Every ambiguous, unreadable or recycled state refuses the claim, and a valid
+// main-root workspacePath claim is still accepted next to a sibling clone.
+// ---------------------------------------------------------------------------
+
+test("R1 (B1): the role proof refuses a store root under an OS temporary directory", (t) => {
+  const fx = fixture(t);
+  const alive = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, alive));
+  seedClaim(fx);
+  assert.equal(verifyConductorRoleProofSync(mcpInput(fx)).ok, true, "the fixture store still proves the role");
+  const forged = verifyConductorRoleProofSync(mcpInput(fx, { root: "/tmp/h2a-forged-store" }));
+  assert.deepEqual([forged.ok, forged.code], [false, "trust-presence-unproven"]);
+});
+
+test("R2 (B2): a workspaceId-only claim is refused when two live clones share that id", (t) => {
+  const fx = clonePair(t);
+  const aliveA = spawnAlive(t);
+  const aliveB = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, aliveA, { sessionId: "sess:a" }));
+  writeRow(fx.root, row({
+    sessionId: "sess:b",
+    instance: INSTANCE,
+    pid: aliveB.pid,
+    startTime: aliveB.startTime,
+    bootId: REAL_BOOT,
+    workspace: { id: fx.bindingB.workspaceId, path: fx.repoB, host: "claude", label: "clone-b" },
+  }));
+  const result = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
+  assert.match(String(result.error), /trust-presence-not-live/);
+  assert.deepEqual(listConductorClaims(fx.root).filter((c) => c.type === "claim"), [], "no claim appended on an ambiguous workspaceId");
+});
+
+test("R3 (B2): a valid main-root workspacePath claim is accepted next to a sibling clone", (t) => {
+  const fx = clonePair(t);
+  const aliveA = spawnAlive(t);
+  const aliveB = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, aliveA, { sessionId: "sess:a" }));
+  writeRow(fx.root, row({
+    sessionId: "sess:b",
+    instance: INSTANCE,
+    pid: aliveB.pid,
+    startTime: aliveB.startTime,
+    bootId: REAL_BOOT,
+    workspace: { id: fx.bindingB.workspaceId, path: fx.repoB, host: "claude", label: "clone-b" },
+  }));
+  const result = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo });
+  assert.ok(!("error" in result), JSON.stringify(result));
+  assert.equal(result.conductor, INSTANCE);
+  const claims = listConductorClaims(fx.root).filter((c) => c.type === "claim");
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].gitCommonDir, fx.binding.gitCommonDir, "the stamp names clone A, never the sibling");
+});
+
+test("R4 (B2): duplicate live presences of one instance at the main root refuse the claim", (t) => {
+  const fx = fixture(t);
+  const alive = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, alive, { sessionId: "sess:one" }));
+  writeRow(fx.root, liveMainRow(fx, alive, { sessionId: "sess:two" }));
+  const byPath = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo });
+  assert.match(String(byPath.error), /trust-presence-not-live/);
+  const byId = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
+  assert.match(String(byId.error), /trust-presence-not-live/);
+  assert.deepEqual(listConductorClaims(fx.root).filter((c) => c.type === "claim"), [], "no claim appended for a duplicate presence");
+});
+
+test("R5 (B2): a presence whose pid was recycled cannot claim", (t) => {
+  const fx = fixture(t);
+  const alive = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, alive, { startTime: alive.startTime + 999_999 }));
+  const byId = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
+  assert.match(String(byId.error), /trust-presence-not-live/);
+  const byPath = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo });
+  assert.match(String(byPath.error), /trust-presence-not-live/);
+  assert.deepEqual(listConductorClaims(fx.root).filter((c) => c.type === "claim"), [], "no claim appended for a recycled pid");
+});
+
+test("R6 (B2): a presence with a future heartbeat cannot claim", (t) => {
+  const fx = fixture(t);
+  const alive = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, alive, { heartbeatAt: new Date(Date.now() + 3_600_000).toISOString() }));
+  const result = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
+  assert.match(String(result.error), /trust-presence-not-live/);
+  assert.deepEqual(listConductorClaims(fx.root).filter((c) => c.type === "claim"), [], "no claim appended for a future heartbeat");
+});
+
+test("R7 (B3): a legacy workspaceId over a git path cannot claim when the binding is unavailable", (t) => {
+  const fx = fixture(t);
+  const legacyId = legacyPathWorkspaceId(fx.repo);
+  const alive = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, alive, {
+    workspace: { id: legacyId, path: fx.repo, host: "claude", label: "main" },
+  }));
+  // An env without git stands in for an unreadable machine id: the binding
+  // cannot resolve, and the git path must still fail closed.
+  const result = claim(
+    fx.root,
+    { instance: INSTANCE, workspaceId: legacyId, workspacePath: fx.repo },
+    { env: { PATH: "/nonexistent-git" } },
+  );
+  assert.match(String(result.error), /trust-presence-not-live/);
+  assert.deepEqual(listConductorClaims(fx.root).filter((c) => c.type === "claim"), [], "no claim appended without a binding");
+});
+
+test("R8 (M1): child markers, a failed identity and a foreign identity session cannot claim", (t) => {
+  const fx = fixture(t);
+  const alive = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, alive));
+  const args = { instance: INSTANCE, workspaceId: fx.binding.workspaceId };
+  for (const marker of ["H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"]) {
+    const refused = claim(fx.root, args, { env: { [marker]: "1" } });
+    assert.match(String(refused.error), /trust-caller-subagent-forbidden/, marker);
+  }
+  const failed = claim(fx.root, args, { identity: { state: "identity_failed" } });
+  assert.match(String(failed.error), /trust-caller-unverified/);
+  const foreign = claim(fx.root, args, { identity: { state: "identity_ready", instance: INSTANCE, sessionId: "sess:other" } });
+  assert.match(String(foreign.error), /trust-caller-unverified/);
+  assert.deepEqual(listConductorClaims(fx.root).filter((c) => c.type === "claim"), [], "no claim appended on an identity refusal");
+  const ready = claim(fx.root, args, { identity: { state: "identity_ready", instance: INSTANCE, sessionId: "sess:main" } });
+  assert.ok(!("error" in ready), JSON.stringify(ready));
+});
+
+test("R9 (M2): an unreadable presence store answers an error instead of throwing", (t) => {
+  const fx = fixture(t);
+  rmSync(join(fx.root, "presence"), { recursive: true, force: true });
+  writeFileSync(join(fx.root, "presence"), "not a directory\n");
+  const result = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo });
+  assert.match(String(result?.error), /ENOTDIR|h2a_conductor_claim/);
+  assert.deepEqual(listConductorClaims(fx.root).filter((c) => c.type === "claim"), [], "no claim appended on an unreadable store");
+});
+
+test("R10 (M3): an MCP caller carrying a child marker cannot prove the conductor role", (t) => {
+  const fx = fixture(t);
+  const alive = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, alive));
+  seedClaim(fx);
+  assert.equal(verifyConductorRoleProofSync(mcpInput(fx)).ok, true, "the plain MCP caller still proves the role");
+  for (const marker of ["H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"]) {
+    const result = verifyConductorRoleProofSync(mcpInput(fx, { env: { [marker]: "1" } }));
+    assert.deepEqual([result.ok, result.code], [false, "trust-caller-subagent-forbidden"], marker);
+  }
 });
