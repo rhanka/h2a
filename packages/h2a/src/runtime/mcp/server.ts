@@ -770,7 +770,10 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_conductor":
         return handleConductor(store.paths.root, args as never);
       case "h2a_conductor_claim":
-        return handleConductorClaim(store.paths.root, args as never);
+        return handleConductorClaim(store.paths.root, args as never, {
+          identity: identityStatus(),
+          ...(options.focusEnv !== undefined ? { env: options.focusEnv } : {}),
+        });
       case "h2a_conductor_release":
         return handleConductorRelease(store.paths.root, args as never);
       case "h2a_conductor_launch_check":
