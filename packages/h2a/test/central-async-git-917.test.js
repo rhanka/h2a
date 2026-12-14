@@ -1,20 +1,22 @@
 /**
  * #917 RC-3: the central must never run a synchronous git subprocess on a
  * request path. `resolveLocalWorkspaceAsync` derives the workspace id with async
- * `execFile` under one hard deadline with a real kill, coalesces concurrent
- * callers, and keeps the loop responsive while a slow git is in flight. A fake
- * slow `git` on PATH (inside the worktree tmp/ folder) proves the property by
- * timer settlement order and tick counts, never by a wall-clock gap (see
- * probeLoopService); the synchronous API keeps its behaviour.
+ * `execFile` under one hard deadline with a real kill, serves repeats from a
+ * bounded stamp-validated cache, coalesces concurrent callers, and keeps the loop
+ * responsive while a slow git is in flight. A fake slow `git` on PATH (inside the
+ * worktree tmp/ folder) proves the property by timer settlement order and tick
+ * counts, never by a wall-clock gap (see probeLoopService); the synchronous API
+ * keeps its behaviour.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
+  clearDurableWorkspaceIdState,
   computeDurableWorkspaceId,
   durableWorkspaceId,
   durableWorkspaceIdAsync,
@@ -85,6 +87,7 @@ function gitIn(lab, ...args) {
 /** Put the lab's shim dir first on PATH for the duration of `fn`. */
 async function withShimmedPath(lab, fn) {
   const saved = { PATH: process.env.PATH, FAKE_GIT_COUNT: process.env.FAKE_GIT_COUNT };
+  clearDurableWorkspaceIdState();
   process.env.PATH = `${lab.binDir}:${saved.PATH ?? ""}`;
   process.env.FAKE_GIT_COUNT = lab.countFile;
   try {
@@ -93,6 +96,7 @@ async function withShimmedPath(lab, fn) {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
+    clearDurableWorkspaceIdState();
   }
 }
 
@@ -102,6 +106,7 @@ async function withFakeGit(lab, sleepSeconds, fn) {
     FAKE_GIT_SLEEP: process.env.FAKE_GIT_SLEEP,
     FAKE_GIT_COUNT: process.env.FAKE_GIT_COUNT
   };
+  clearDurableWorkspaceIdState();
   process.env.PATH = `${lab.binDir}:${saved.PATH ?? ""}`;
   process.env.FAKE_GIT_SLEEP = sleepSeconds;
   process.env.FAKE_GIT_COUNT = lab.countFile;
@@ -111,6 +116,7 @@ async function withFakeGit(lab, sleepSeconds, fn) {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
+    clearDurableWorkspaceIdState();
   }
 }
 
@@ -441,6 +447,299 @@ test("RC-3/M5: concurrent lookups coalesce into a single derivation", { timeout:
       assert.equal(gitCount(lab), 2, "five concurrent lookups must share one derivation (rev-list + rev-parse)");
     });
   } finally {
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Review #947 B1/B2/M1/M2: the bounded cache, the stamp a cached id cannot
+// outlive, and the in-flight key a HEAD change must not share.
+// ---------------------------------------------------------------------------
+
+test("RC-3: second async lookup hits the cache (0 new git invocations)", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    await withFakeGit(lab, "0.02", async () => {
+      const first = await resolveLocalWorkspaceAsync(lab.repo);
+      assert.equal(first.id, lab.expectedId);
+      assert.equal(gitCount(lab), 2);
+      const second = await resolveLocalWorkspaceAsync(lab.repo);
+      assert.equal(second.id, lab.expectedId);
+      assert.equal(gitCount(lab), 2, "cached lookup must not spawn git again");
+      // The synchronous API keeps its exact behaviour and value.
+      assert.equal(durableWorkspaceId(lab.repo), lab.expectedId);
+      assert.equal(resolveLocalWorkspace(lab.repo).id, lab.expectedId);
+    });
+  } finally {
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3: the cache invalidates when the root commit changes (orphan branch)", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    clearDurableWorkspaceIdState();
+    const first = await durableWorkspaceIdAsync(lab.repo);
+    assert.equal(first, lab.expectedId);
+    gitIn(lab, "checkout", "-q", "--orphan", "other");
+    writeFileSync(join(lab.repo, "g.txt"), "y\n");
+    gitIn(lab, "add", "-A");
+    gitIn(lab, "commit", "-qm", "new-root");
+    const newRoot = gitIn(lab, "rev-list", "--max-parents=0", "HEAD");
+    const second = await durableWorkspaceIdAsync(lab.repo);
+    assert.notEqual(second, first);
+    assert.equal(second, computeDurableWorkspaceId(newRoot, ""));
+  } finally {
+    clearDurableWorkspaceIdState();
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/B1: a repository replaced at the same path is re-derived, never served from the cache", { timeout: 30_000 }, async () => {
+  const lab = makeLab();
+  try {
+    // Pack the ref so the loose-ref file is gone, exactly as it is right after
+    // `git clone` / `git gc`.
+    gitIn(lab, "pack-refs", "--all");
+    clearDurableWorkspaceIdState();
+    const first = await durableWorkspaceIdAsync(lab.repo);
+    assert.equal(first, lab.expectedId);
+    // Replace the repository IN PLACE with one that has a different root commit
+    // and pack its refs too: same git dir path, same HEAD line. Only the
+    // filesystem identity of the git dirs and packed-refs differ.
+    rmSync(lab.repo, { recursive: true, force: true });
+    mkdirSync(lab.repo, { recursive: true });
+    gitIn(lab, "init", "-q");
+    writeFileSync(join(lab.repo, "other.txt"), "z\n");
+    gitIn(lab, "add", "-A");
+    gitIn(lab, "commit", "-qm", "other-root");
+    gitIn(lab, "pack-refs", "--all");
+    const otherRoot = gitIn(lab, "rev-list", "--max-parents=0", "HEAD");
+    const second = await durableWorkspaceIdAsync(lab.repo);
+    assert.notEqual(second, first, "a replaced repository must not be served from the cache");
+    assert.equal(second, computeDurableWorkspaceId(otherRoot, ""));
+  } finally {
+    clearDurableWorkspaceIdState();
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/B2: an id derived across a mid-flight HEAD change is never cached under the new stamp", { timeout: 30_000 }, async () => {
+  const lab = makeLab();
+  try {
+    const mainBranch = gitIn(lab, "rev-parse", "--abbrev-ref", "HEAD");
+    gitIn(lab, "checkout", "-q", "--orphan", "other");
+    writeFileSync(join(lab.repo, "other.txt"), "z\n");
+    gitIn(lab, "add", "-A");
+    gitIn(lab, "commit", "-qm", "other-root");
+    const otherRoot = gitIn(lab, "rev-list", "--max-parents=0", "HEAD");
+    gitIn(lab, "checkout", "-q", "-f", mainBranch);
+    // The shim produces git's output for the CURRENT head, then moves HEAD
+    // before the derivation re-stamps the repository: the id describes the old
+    // head while the stamp describes the new one. Caching that pair poisons the
+    // cache for the new head.
+    writeShim(lab, `out=$("${lab.realGit}" "$@") || exit $?\n"${lab.realGit}" -C "${lab.repo}" symbolic-ref HEAD refs/heads/other\nprintf '%s' "$out"\n`);
+    const [stale, fresh] = await withShimmedPath(lab, async () => [
+      await durableWorkspaceIdAsync(lab.repo),
+      await durableWorkspaceIdAsync(lab.repo)
+    ]);
+    assert.equal(stale, lab.expectedId, "the first derivation still reports the head it read");
+    assert.equal(fresh, computeDurableWorkspaceId(otherRoot, ""),
+      "a lookup after the HEAD change must re-derive, not replay the stale pair");
+  } finally {
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/M1: a caller that starts after a HEAD change does not join the previous head's derivation", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    writeShim(lab, passthroughShim(lab).replace('"${FAKE_GIT_SLEEP:-0}"', "0.6"));
+    await withShimmedPath(lab, async () => {
+      // `stampBefore` is read synchronously, before the first await, so moving
+      // HEAD right here is exactly the mid-flight change the in-flight key must
+      // see. Detaching keeps the root commit identical, so the two derivations
+      // agree on the id and only the coalescing differs.
+      const detaching = durableWorkspaceIdAsync(lab.repo);
+      gitIn(lab, "checkout", "-q", "--detach");
+      const afterDetach = durableWorkspaceIdAsync(lab.repo);
+      assert.equal(await detaching, lab.expectedId);
+      assert.equal(await afterDetach, lab.expectedId);
+      assert.equal(gitCount(lab), 4,
+        "a caller arriving after the HEAD change must derive for itself, not join the stale one");
+    });
+  } finally {
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/M2: GIT_CEILING_DIRECTORIES is part of the cache identity", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    const sub = join(lab.repo, "sub");
+    mkdirSync(sub, { recursive: true });
+    clearDurableWorkspaceIdState();
+    assert.equal(await durableWorkspaceIdAsync(sub), lab.expectedId);
+    const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
+    try {
+      // The ceiling is the directory git may not ascend from, so naming the repo
+      // root hides the repository from `sub`. The answer changes, so the cached
+      // durable id must not be served for this environment.
+      process.env.GIT_CEILING_DIRECTORIES = lab.repo;
+      assert.equal(await durableWorkspaceIdAsync(sub), undefined,
+        "with the repository ceilinged away the derivation must not answer from the cache");
+    } finally {
+      if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
+    }
+    clearDurableWorkspaceIdState();
+  } finally {
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Review #951 B1/B2/B3: the three ways a cached id could still outlive the
+// repository state it describes.
+// ---------------------------------------------------------------------------
+test("RC-3/B1: a packed-refs repository still fails closed — the head sha is read, never empty", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    const branch = gitIn(lab, "rev-parse", "--abbrev-ref", "HEAD");
+    // A git failure that is NOT git's "not a git repository" verdict must stay
+    // closed on every repository shape.
+    writeShim(lab, `printf 'fatal: unable to read tree\\n' >&2\nexit 128\n`);
+    await withShimmedPath(lab, async () => {
+      await assert.rejects(() => durableWorkspaceIdAsync(lab.repo), /durable workspace id unavailable/,
+        "loose ref (baseline): a readable repository fails closed");
+      // Exactly the state `git clone` and `git gc` leave: the commit lives only in
+      // packed-refs as `<sha> <ref>`, with no loose ref file to read.
+      gitIn(lab, "pack-refs", "--all");
+      assert.ok(!existsSync(join(lab.repo, ".git", "refs", "heads", branch)),
+        `the loose ref must be gone for this to be the packed case: ${join(lab.repo, ".git", "refs", "heads", branch)}`);
+      await assert.rejects(() => durableWorkspaceIdAsync(lab.repo), /durable workspace id unavailable/,
+        "packed ref: a readable repository still fails closed, it must not answer with a path id");
+      // And the same repository still derives its real id with a working git.
+      writeShim(lab, passthroughShim(lab));
+      clearDurableWorkspaceIdState();
+      assert.equal(await durableWorkspaceIdAsync(lab.repo), lab.expectedId,
+        "a packed-refs repository derives the same durable id");
+    });
+  } finally {
+    clearDurableWorkspaceIdState();
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/B2: a bare repository is stamped as the repository git reads, so its cached id is invalidated", { timeout: 30_000 }, async () => {
+  const lab = makeLab();
+  try {
+    const mainBranch = gitIn(lab, "rev-parse", "--abbrev-ref", "HEAD");
+    gitIn(lab, "checkout", "-q", "--orphan", "other");
+    writeFileSync(join(lab.repo, "g.txt"), "y\n");
+    gitIn(lab, "add", "-A");
+    gitIn(lab, "commit", "-qm", "other-root");
+    const otherRoot = gitIn(lab, "rev-list", "--max-parents=0", "HEAD");
+    gitIn(lab, "checkout", "-q", "-f", mainBranch);
+    const bare = join(lab.base, "bare.git");
+    gitIn(lab, "clone", "-q", "--bare", lab.repo, bare);
+    clearDurableWorkspaceIdState();
+    const first = await durableWorkspaceIdAsync(bare);
+    assert.equal(first, lab.expectedId, "a bare repository derives the id of the commits it holds");
+    // Move the bare repository's HEAD to another root commit: no `.git` entry ever
+    // changes here, so only a stamp taken on the real repository can see it.
+    gitIn(lab, "fetch", "-q", lab.repo, "refs/heads/other:refs/heads/other");
+    execFileSync(lab.realGit, ["-C", bare, "symbolic-ref", "HEAD", "refs/heads/other"], { stdio: "ignore", timeout: 10_000 });
+    assert.equal(await durableWorkspaceIdAsync(bare), computeDurableWorkspaceId(otherRoot, ""),
+      "a HEAD move in a bare repository must re-derive, never serve the cached id");
+  } finally {
+    clearDurableWorkspaceIdState();
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/B2: GIT_DISCOVERY_ACROSS_FILESYSTEM is part of the cache identity and caches nothing under it", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    writeShim(lab, passthroughShim(lab));
+    await withShimmedPath(lab, async () => {
+      assert.equal(await durableWorkspaceIdAsync(lab.repo), lab.expectedId);
+      assert.equal(gitCount(lab), 2, "the first lookup derives and caches");
+      process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM = "1";
+      try {
+        assert.equal(await durableWorkspaceIdAsync(lab.repo), lab.expectedId);
+        assert.equal(gitCount(lab), 4,
+          "an environment that changes which repository git discovers must not read another environment's entry");
+        assert.equal(await durableWorkspaceIdAsync(lab.repo), lab.expectedId);
+        assert.equal(gitCount(lab), 6,
+          "nothing may be cached under an environment whose repository the stamp cannot describe");
+      } finally {
+        delete process.env.GIT_DISCOVERY_ACROSS_FILESYSTEM;
+      }
+    });
+  } finally {
+    clearDurableWorkspaceIdState();
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/B3: a clear during an in-flight derivation keeps that derivation out of the cache", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    writeShim(lab, passthroughShim(lab).replace('"${FAKE_GIT_SLEEP:-0}"', "0.4"));
+    await withShimmedPath(lab, async () => {
+      const inFlight = durableWorkspaceIdAsync(lab.repo);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      clearDurableWorkspaceIdState();
+      assert.equal(await inFlight, lab.expectedId, "the caller that started before the clear still gets its id");
+      assert.equal(await durableWorkspaceIdAsync(lab.repo), lab.expectedId);
+      assert.equal(gitCount(lab), 4,
+        "a derivation that started before the clear must not repopulate the cache it was cleared from");
+    });
+  } finally {
+    clearDurableWorkspaceIdState();
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/M3: a repository the stamp cannot read drops its cached entry instead of serving it", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    assert.equal(await durableWorkspaceIdAsync(lab.repo), lab.expectedId);
+    const legacy = legacyPathWorkspaceId(realpathSync(lab.repo));
+    assert.notEqual(legacy, lab.expectedId, "the legacy id must differ for this to discriminate");
+    // An unreadable `.git` gives no stamp at all: the cached id describes a
+    // repository state nobody can validate, so it must go rather than be served.
+    // (A deleted .git/HEAD is NOT this case: git's own is_git_directory test
+    // requires HEAD, so git climbs to the enclosing repository and answers for it,
+    // which is the answer the derivation is supposed to report.)
+    const gitDirPath = join(lab.repo, ".git");
+    renameSync(gitDirPath, `${gitDirPath}-moved`);
+    writeFileSync(gitDirPath, "garbage\n");
+    assert.equal((await resolveLocalWorkspaceAsync(lab.repo)).id, legacy,
+      "a repository whose stamp cannot be read must not answer from the cache");
+    rmSync(gitDirPath);
+    renameSync(`${gitDirPath}-moved`, gitDirPath);
+    assert.equal(await durableWorkspaceIdAsync(lab.repo), lab.expectedId,
+      "a restored repository derives its id again");
+  } finally {
+    clearDurableWorkspaceIdState();
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
+test("RC-3/M3: a removed linked worktree is not served from the cache", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    const worktree = join(lab.base, "linked");
+    gitIn(lab, "worktree", "add", "-q", "--detach", worktree, "HEAD");
+    const linkedId = await durableWorkspaceIdAsync(worktree);
+    assert.ok(linkedId && linkedId !== lab.expectedId,
+      `a linked worktree has its own id: ${linkedId} vs ${lab.expectedId}`);
+    rmSync(worktree, { recursive: true, force: true });
+    assert.notEqual((await resolveLocalWorkspaceAsync(worktree)).id, linkedId,
+      "a worktree that no longer exists must not answer with the id it had");
+  } finally {
+    clearDurableWorkspaceIdState();
     rmSync(lab.base, { recursive: true, force: true });
   }
 });
