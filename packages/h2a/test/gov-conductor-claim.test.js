@@ -327,6 +327,12 @@ test("CLI conductor claim without --instance exits 1", () => {
 test("MCP h2a_conductor_claim sets conductor=self; h2a_conductor_release frees it", () => {
   const root = tmpRoot("h2a-claim-mcp-");
   const dir = root.replace("/.h2a", "");
+  // The #913 gate reads the ambient session class and child markers: this suite
+  // may itself run inside a background h2a session or a job, where a claim is
+  // refused by design.
+  const MARKERS = ["H2A_SESSION_CLASS", "H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"];
+  const savedEnv = Object.fromEntries(MARKERS.map((k) => [k, process.env[k]]));
+  for (const marker of MARKERS) delete process.env[marker];
   try {
     const store = createLocalStore({ root });
     const instance = "claude:mcp-self:dddddddddddd";
@@ -359,6 +365,10 @@ test("MCP h2a_conductor_claim sets conductor=self; h2a_conductor_release frees i
     assert.equal(releaseResult.conductor, null, "after release, conductor=null");
     assert.equal(releaseResult.claimedBy, null, "claimedBy=null");
   } finally {
+    for (const marker of MARKERS) {
+      if (savedEnv[marker] === undefined) delete process.env[marker];
+      else process.env[marker] = savedEnv[marker];
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });
