@@ -27,7 +27,7 @@ import {
   writePresenceSupersedingAsync
 } from "../local-files/presence.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
-import { MutationLockUnavailableError, withoutLockOwnership } from "../handover/mutation.js";
+import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { appendConductorClaim, listConductorClaims } from "../governance/claims.js";
 import {
   liveWorkspaceInstances,
@@ -473,13 +473,13 @@ export class SessionRegistry {
   }
 
   private armHeartbeat(sessionId: string, entry: SessionEntry): void {
-    // R2-04: never arm long-lived timers while lockOwnership ALS is bound.
-    withoutLockOwnership(() => {
+    // R2-04 / #922: never arm long-lived timers while lockOwnership or requestLockBudget ALS is bound.
+    withoutLockOwnership(() => withRequestLockBudget(undefined, () => {
       entry.heartbeatHandle = setInterval(() => {
         void this.scheduleHeartbeat(sessionId, entry);
       }, this.heartbeatIntervalMs);
       entry.heartbeatHandle.unref?.();
-    });
+    }));
   }
 
   /**
