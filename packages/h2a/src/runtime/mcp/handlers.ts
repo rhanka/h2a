@@ -45,7 +45,7 @@ import {
   resolveBlockage
 } from "../blockage/registry.js";
 import { conductorFor } from "../governance/conductor.js";
-import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace } from "../identity/workspace-id.js";
+import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
 import { appendConductorClaim } from "../governance/claims.js";
 import {
@@ -865,11 +865,12 @@ export interface SessionOpenArgs {
  */
 export function sessionOpenWorkspaceRef(
   binding: SessionOpenBinding | undefined,
-  args: { readonly instance: string; readonly host?: string | undefined; readonly workspace?: H2AWorkspaceRef | undefined }
+  args: { readonly instance: string; readonly host?: string | undefined; readonly workspace?: H2AWorkspaceRef | undefined },
+  preResolved?: { id: string; path: string }
 ): H2AWorkspaceRef | undefined {
   if (binding?.workspaceRoot === undefined) return undefined;
   if (binding.instance !== undefined && canonicalAddress(binding.instance) !== canonicalAddress(args.instance)) return undefined;
-  const resolved = resolveLocalWorkspace(binding.workspaceRoot);
+  const resolved = preResolved ?? resolveLocalWorkspace(binding.workspaceRoot);
   const supplied = args.workspace;
   const host = args.host ?? (supplied?.id === resolved.id ? supplied.host : undefined) ?? "agent";
   const label = supplied?.id === resolved.id && supplied.label ? supplied.label : basename(resolved.path);
@@ -882,11 +883,11 @@ export function sessionOpenWorkspaceRef(
   };
 }
 
-export function sessionOpenRequest(args: SessionOpenArgs, binding: SessionOpenBinding | undefined) {
+export function sessionOpenRequest(args: SessionOpenArgs, binding: SessionOpenBinding | undefined, identityRefOverride?: H2AWorkspaceRef | undefined) {
   // The identity ref is BOTH the binding (authority) and the default workspace;
   // a caller-supplied workspace is passed through so the registry can refuse a
   // ref that names another path instead of silently publishing it.
-  const identityRef = sessionOpenWorkspaceRef(binding, {
+  const identityRef = identityRefOverride ?? sessionOpenWorkspaceRef(binding, {
     instance: args.instance!,
     ...(args.host !== undefined ? { host: args.host } : {}),
     ...(args.workspace !== undefined ? { workspace: args.workspace } : {})
@@ -907,6 +908,11 @@ export function sessionOpenRequest(args: SessionOpenArgs, binding: SessionOpenBi
       : {}),
     ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {})
   };
+}
+
+export async function sessionOpenRequestAsync(args: SessionOpenArgs, binding: SessionOpenBinding | undefined) {
+  const refCall = { instance: args.instance!, ...(args.host !== undefined ? { host: args.host } : {}), ...(args.workspace !== undefined ? { workspace: args.workspace } : {}) };
+  return sessionOpenRequest(args, binding, binding?.workspaceRoot === undefined ? undefined : sessionOpenWorkspaceRef(binding, refCall, await resolveLocalWorkspaceAsync(binding.workspaceRoot)));
 }
 
 export function handleSessionOpen(
@@ -988,7 +994,7 @@ export async function handleSessionOpenAsync(
     };
   }
   try {
-    const session = await sessions.openAsync(sessionOpenRequest(args, binding));
+    const session = await sessions.openAsync(await sessionOpenRequestAsync(args, binding));
     const peers = sessions
       .scanFresh()
       .filter((peer) => peer.sessionId !== session.sessionId);
@@ -1283,6 +1289,16 @@ function conductorWorkspaceId(args?: { workspaceId?: string; workspacePath?: str
   return undefined;
 }
 
+async function conductorWorkspaceIdAsync(args?: { workspaceId?: string; workspacePath?: string }): Promise<string | undefined> {
+  if (typeof args?.workspaceId === "string" && args.workspaceId.length > 0) return args.workspaceId;
+  return typeof args?.workspacePath === "string" && args.workspacePath.length > 0 ? (await resolveLocalWorkspaceAsync(args.workspacePath)).id : undefined;
+}
+
+/** Answer a fail-closed workspace lookup with an error result, never a rejection (review #947 B4). */
+async function conductorResult<T>(fn: () => Promise<T>): Promise<T | McpErrorResult> {
+  try { return await fn(); } catch (err) { return safeError(err); }
+}
+
 /**
  * h2a_conductor — resolve the live conductor/owner of a workspace (WP-G1).
  * Mirrors `h2a conductor` CLI. Read-only.
@@ -1304,6 +1320,8 @@ export function handleConductor(
     return safeError(err);
   }
 }
+
+export async function handleConductorAsync(root: string, args: { workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return conductorResult(async () => handleConductor(root, { workspaceId: await conductorWorkspaceIdAsync(args) })); }
 
 /**
  * h2a_conductor_claim — append a conductor claim for (workspaceId, instance)
@@ -1365,6 +1383,8 @@ export function handleConductorClaim(
   }
 }
 
+export async function handleConductorClaimAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_claim: missing 'instance'" } : conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
+
 /**
  * h2a_conductor_release — append a conductor release for (workspaceId, instance)
  * and return the post-release conductorFor resolution (WP-G1b).
@@ -1396,6 +1416,8 @@ export function handleConductorRelease(
     return safeError(err);
   }
 }
+
+export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
 
 /**
  * h2a_conductor_launch_check — DRY-RUN conductor launch recommendation (D3).
@@ -1437,11 +1459,8 @@ export async function handleConductorLaunchCheckAsync(
   root: string,
   args: { workspaceId?: string; workspacePath?: string; idleMs?: number } | undefined
 ): Promise<McpToolResult | McpErrorResult> {
-  const workspaceId = conductorWorkspaceId(args);
-
-  if (!workspaceId) {
-    return { error: "h2a_conductor_launch_check: provide workspaceId or workspacePath" };
-  }
+  const workspaceId = await conductorResult(() => conductorWorkspaceIdAsync(args));
+  if (typeof workspaceId !== "string") return workspaceId ?? { error: "h2a_conductor_launch_check: provide workspaceId or workspacePath" };
 
   let idleMs: number | undefined;
   if (args?.idleMs !== undefined) {
@@ -1467,19 +1486,19 @@ export async function handleConductorLaunchCheckAsync(
  */
 export async function prefetchConductorTrackActivityAsync(
   args: { workspaceId?: string; workspacePath?: string; idleMs?: number } | undefined
-): Promise<{ runTrackActivity: NonNullable<ConductorLaunchCheckOpts["runTrackActivity"]> } | undefined> {
-  const workspaceId = conductorWorkspaceId(args);
+): Promise<{ workspaceId: string; runTrackActivity: NonNullable<ConductorLaunchCheckOpts["runTrackActivity"]> } | undefined> {
+  const workspaceId = await conductorWorkspaceIdAsync(args);
   if (!workspaceId) return undefined;
 
   let idleMs = 86_400_000;
   if (args?.idleMs !== undefined) {
     const parsed = Number(args.idleMs);
-    if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+    if (!Number.isFinite(parsed) || parsed <= 0) return { workspaceId, runTrackActivity: () => undefined };
     idleMs = parsed;
   }
 
   const activity = await runTrackActivityAsync(workspaceId, idleMs);
-  return { runTrackActivity: () => activity };
+  return { workspaceId, runTrackActivity: () => activity };
 }
 
 /**
@@ -1501,11 +1520,10 @@ export function handleConductorLaunch(
         instance?: string;
       }
     | undefined,
-  deps?: { runTrackActivity?: ConductorLaunchCheckOpts["runTrackActivity"] }
+  deps?: { workspaceId?: string; runTrackActivity?: ConductorLaunchCheckOpts["runTrackActivity"] }
 ): McpToolResult | McpErrorResult {
   const root = typeof storeOrRoot === "string" ? storeOrRoot : storeOrRoot.paths.root;
-  // Resolve workspace id (mirrors handleConductorLaunchCheck)
-  const workspaceId = conductorWorkspaceId(args);
+  const workspaceId = deps?.workspaceId ?? conductorWorkspaceId(args);
 
   if (!workspaceId) {
     return { error: "h2a_conductor_launch: provide workspaceId or workspacePath" };
