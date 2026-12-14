@@ -6,7 +6,6 @@
 # (0 hits) or a duplicated/injected line both fail the gate.
 # Lines starting with `#` and empty lines are ignored.
 #
-# Pending owner supply-chain decision (node-pty build): the Dockerfile builder
-# stage installs `python3 make g++` for node-gyp (node-pty 1.1.0 has no Linux
-# prebuild). Options documented in the zero-python report; Dockerfile unchanged.
-Dockerfile|RUN apk add --no-cache python3 make g++|1
+# The Dockerfile entry for `apk add python3 make g++` is gone: the image builds
+# on the hardened base images (ghcr.io/rhanka/base/*, no Python, no compiler)
+# and drops node-pty, which has no Linux prebuild.

@@ -71,9 +71,8 @@ test("renderK8sSidecar honors explicit image + cli-version + custom paths", () =
   assert.equal(fragment.container.image, "ghcr.io/rhanka/h2a-cli:0.1.20");
   assert.equal(fragment.container.name, "h2a");
   // No npm install line when a concrete image is provided.
-  assert.equal(fragment.container.args.length, 1);
-  assert.doesNotMatch(fragment.container.args[0], /npm i -g/);
-  assert.match(fragment.container.args[0], /h2a mcp-serve --root \/data\/\.h2a/);
+  assert.equal(fragment.container.args.length, 3);
+  assert.doesNotMatch(JSON.stringify(fragment.container.args), /npm i -g/);
   // Identity envs propagated.
   const env = Object.fromEntries(
     fragment.container.env.map((e) => [e.name, e.value])
@@ -82,6 +81,29 @@ test("renderK8sSidecar honors explicit image + cli-version + custom paths", () =
   assert.equal(env.H2A_HOST, "remote");
   assert.equal(env.H2A_ROOT, "/data/.h2a");
   assert.equal(fragment.volume.name, "shared");
+});
+
+test("renderK8sSidecar explicit image runs exec-form: no shell, no h2a on PATH", () => {
+  const fragment = renderK8sSidecar({
+    image: "ghcr.io/rhanka/h2a-cli:0.1.28",
+    root: "/workspace/.h2a"
+  });
+  // base/node has no shell and no `/usr/bin/env`, and `h2a` is not on PATH:
+  // a Pod must exec the bin file with the image's node.
+  assert.deepEqual(fragment.container.command, [
+    "/usr/bin/node",
+    "/opt/h2a/packages/h2a/dist/bin.js"
+  ]);
+  assert.deepEqual(fragment.container.args, [
+    "mcp-serve",
+    "--root",
+    "/workspace/.h2a"
+  ]);
+  // `mcp-serve` creates and initialises the store root in Node
+  // (createMcpServer → createLocalStore → ensureLayout), so the renderer has
+  // no `mkdir -p`, no `h2a init` and nothing to hand to a shell.
+  assert.doesNotMatch(JSON.stringify(fragment.container), /mkdir|h2a init|"sh"/);
+  assert.doesNotMatch(fragment.yaml, /mkdir|h2a init|"sh"/);
 });
 
 test("renderK8sSidecar embeds the SESSION_ID placeholder by default for remote", () => {
