@@ -1291,6 +1291,11 @@ async function conductorWorkspaceIdAsync(args?: { workspaceId?: string; workspac
   return typeof args?.workspacePath === "string" && args.workspacePath.length > 0 ? (await resolveLocalWorkspaceAsync(args.workspacePath)).id : undefined;
 }
 
+/** Answer a fail-closed workspace lookup with an error result, never a rejection (review #947 B4). */
+async function conductorResult<T>(fn: () => Promise<T>): Promise<T | McpErrorResult> {
+  try { return await fn(); } catch (err) { return safeError(err); }
+}
+
 /**
  * h2a_conductor — resolve the live conductor/owner of a workspace (WP-G1).
  * Mirrors `h2a conductor` CLI. Read-only.
@@ -1313,7 +1318,7 @@ export function handleConductor(
   }
 }
 
-export async function handleConductorAsync(root: string, args: { workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return handleConductor(root, { workspaceId: await conductorWorkspaceIdAsync(args) }); }
+export async function handleConductorAsync(root: string, args: { workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return conductorResult(async () => handleConductor(root, { workspaceId: await conductorWorkspaceIdAsync(args) })); }
 
 /**
  * h2a_conductor_claim — append a conductor claim for (workspaceId, instance)
@@ -1348,7 +1353,7 @@ export function handleConductorClaim(
 }
 
 export async function handleConductorClaimAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> {
-  return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_claim: missing 'instance'" } : handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) });
+  return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_claim: missing 'instance'" } : conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) }));
 }
 
 /**
@@ -1384,7 +1389,7 @@ export function handleConductorRelease(
 }
 
 export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> {
-  return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) });
+  return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) }));
 }
 
 /**
@@ -1427,11 +1432,8 @@ export async function handleConductorLaunchCheckAsync(
   root: string,
   args: { workspaceId?: string; workspacePath?: string; idleMs?: number } | undefined
 ): Promise<McpToolResult | McpErrorResult> {
-  const workspaceId = await conductorWorkspaceIdAsync(args);
-
-  if (!workspaceId) {
-    return { error: "h2a_conductor_launch_check: provide workspaceId or workspacePath" };
-  }
+  const workspaceId = await conductorResult(() => conductorWorkspaceIdAsync(args));
+  if (typeof workspaceId !== "string") return workspaceId ?? { error: "h2a_conductor_launch_check: provide workspaceId or workspacePath" };
 
   let idleMs: number | undefined;
   if (args?.idleMs !== undefined) {
