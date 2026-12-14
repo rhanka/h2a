@@ -6,6 +6,7 @@
  *    with no filesystem dependency.
  *  - The I/O function `durableWorkspaceId` runs git commands (execFileSync) and
  *    returns undefined on any error (git absent / not a repo / command failure).
+ *  - `durableWorkspaceIdAsync` is every central path (async git, one deadline, fail-closed).
  *  - The core package (@sentropic/h2a) stays pure — no git/fs is added there.
  *
  * DERIVATION (pinned with track):
@@ -21,10 +22,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { hostname } from "node:os";
-import { basename } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { deriveWorkspaceId } from "../../identity.js";
 export { resolveLocalRepoBinding, type LocalRepoBinding } from "../onboarding-core.js";
 
@@ -50,6 +51,11 @@ export function resolveLocalWorkspace(path: string, workspaceHint?: string): { i
   return { id, path };
 }
 
+export async function resolveLocalWorkspaceAsync(path: string, workspaceHint?: string, options?: { timeoutMs?: number }): Promise<{ id: string; path: string }> {
+  try { path = realpathSync(path); } catch { /* retain the supplied path */ }
+  return { id: (await durableWorkspaceIdAsync(path, options)) ?? workspaceHint ?? legacyPathWorkspaceId(path), path };
+}
+
 // ---------------------------------------------------------------------------
 // Pure (unit-testable, no I/O)
 // ---------------------------------------------------------------------------
@@ -73,8 +79,56 @@ export function computeDurableWorkspaceId(
 }
 
 // ---------------------------------------------------------------------------
-// I/O (git commands, never throws)
+// I/O (git commands; the synchronous path never throws)
 // ---------------------------------------------------------------------------
+
+const DURABLE_GIT_TIMEOUT_MS = 5000;
+const durableWorkspaceInflight = new Map<string, Promise<string | undefined>>();
+
+/** A readable repository we could not read: answer an error, never a path-derived id
+ * no peer, conductor or election ever reads (review #947 B4). */
+export class DurableWorkspaceIdError extends Error {
+  constructor(path: string, cause: unknown) { super(`durable workspace id unavailable for ${path}: ${cause instanceof Error ? cause.message : String(cause)}`); this.name = "DurableWorkspaceIdError"; }
+}
+
+/** `GIT_*` environment that moves the repository out of the plain-directory model. */
+const gitEnv = (): string => ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"].map((name) => process.env[name] ?? "").filter(Boolean).join("\n");
+
+/** HEAD's ref as a SHA, from the loose file or `packed-refs`; "" while unborn. */
+function readRef(commonDir: string, gitDir: string, ref: string): string {
+  for (const base of [commonDir, gitDir]) {
+    try { return readFileSync(join(base, ref), "utf8").trim(); } catch { /* packed or unborn */ }
+    try { const hit = readFileSync(join(base, "packed-refs"), "utf8").split("\n").find((line) => line.startsWith(`${ref} `)); if (hit) return hit.slice(ref.length + 1).trim(); } catch { /* no packed-refs */ }
+  }
+  return "";
+}
+
+/** What a failed derivation may fall back on: `nogit` (no repository), `unborn` (HEAD
+ * does not resolve yet), null (`GIT_*` out of reach). Commits get no exemption (B4). */
+function repoState(resolvedCwd: string): string | null { if (gitEnv() !== "") return null;
+  try {
+    let dir = resolvedCwd, gitDir: string | undefined;
+    // Git stops discovery at a filesystem boundary (CI sandbox mounts its workspaces),
+    // so a walk that climbs past one disagrees with git about being in a repository.
+    const dev = statSync(resolvedCwd).dev;
+    for (;;) {
+      const candidate = join(dir, ".git");
+      try { gitDir = statSync(candidate).isFile() ? resolvePath(dir, /^gitdir:\s*(.+)$/m.exec(readFileSync(candidate, "utf8"))?.[1]?.trim() ?? "") : candidate; break; }
+      catch { const up = dirname(dir); if (up === dir || statSync(up).dev !== dev) break; dir = up; }
+    }
+    if (!gitDir) return "nogit";
+    const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim(), ref = head.startsWith("ref:") ? head.slice(4).trim() : "";
+    let commonDir = gitDir; try { const common = readFileSync(join(gitDir, "commondir"), "utf8").trim(); if (common) commonDir = resolvePath(gitDir, common); } catch { /* main worktree */ }
+    return ref !== "" && readRef(commonDir, gitDir, ref) === "" ? "unborn" : "commits";
+  } catch { return null; }
+}
+
+function rootCommitSha(raw: string): string | undefined { const lines = raw.trim().split(/\r?\n/).filter(Boolean).sort(); return lines.length > 0 ? lines.join(",") : undefined; }
+
+function worktreeRelPath(resolvedCwd: string, gitDir: string, gitCommonDir: string): string {
+  const resolveOne = (raw: string): string => { const value = raw.trim(); try { return realpathSync(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) ? value : `${resolvedCwd}/${value}`); } catch { return value; } };
+  return resolveOne(gitDir) === resolveOne(gitCommonDir) ? "" : basename(resolveOne(gitDir));
+}
 
 /**
  * Run git commands to derive the durable workspace id for `cwd`.
@@ -183,4 +237,43 @@ export function durableWorkspaceId(cwd: string): string | undefined {
   }
 
   return computeDurableWorkspaceId(rootCommitSHA, worktreeRelPath);
+}
+
+/** One git command under `timeoutMs`; the deadline kills it AND drops the pipes a
+ * wrapper can hold open forever, which is what execFile waits on (B3). */
+function execGitAsync(resolvedCwd: string, args: readonly string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    const child = execFile("git", [...args], { cwd: resolvedCwd, encoding: "utf8", windowsHide: true, maxBuffer: 1024 * 1024 },
+      (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolvePromise(stdout));
+    setTimeout(() => { child.kill("SIGKILL"); child.stdout?.destroy(); child.stderr?.destroy(); }, timeoutMs).unref();
+  });
+}
+
+/** No durable id to fail closed TO (unborn, no repo, git's own verdict): legacy (B4). */
+function failClosed(state: string | null, resolvedCwd: string, error: unknown): undefined {
+  const stderr = String((error as { stderr?: string } | null)?.stderr ?? "");
+  if (state !== "commits" || /not a git repository/i.test(stderr)) return undefined;
+  throw new DurableWorkspaceIdError(resolvedCwd, error);
+}
+
+/** `durableWorkspaceId` async: ONE deadline for the whole derivation, coalesced callers,
+ * throws instead of degrading to a path id (B3/B4). */
+export async function durableWorkspaceIdAsync(cwd: string, options?: { timeoutMs?: number }): Promise<string | undefined> {
+  let resolvedCwd: string;
+  try { resolvedCwd = realpathSync(cwd); } catch { resolvedCwd = cwd; }
+  const requested = options?.timeoutMs, timeoutMs = typeof requested === "number" && Number.isFinite(requested) && requested > 0 ? requested : DURABLE_GIT_TIMEOUT_MS;
+  const inflightKey = `${resolvedCwd}\0${gitEnv()}\0${timeoutMs}`, inflight = durableWorkspaceInflight.get(inflightKey);
+  if (inflight) return inflight;
+  const state = repoState(resolvedCwd), deadline = Date.now() + timeoutMs, remaining = (): number => Math.max(1, deadline - Date.now());
+  const task = (async (): Promise<string | undefined> => {
+    try {
+      const root = rootCommitSha(await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-list", "--max-parents=0", "HEAD"], remaining()));
+      if (!root) return undefined;
+      const dirs = (await execGitAsync(resolvedCwd, ["-C", resolvedCwd, "rev-parse", "--git-dir", "--git-common-dir"], remaining())).trim().split(/\r?\n/);
+      return computeDurableWorkspaceId(root, worktreeRelPath(resolvedCwd, dirs[0] ?? "", dirs[1] ?? dirs[0] ?? ""));
+    } catch (error) { return failClosed(state, resolvedCwd, error); }
+  })();
+  const settle = (): void => { if (durableWorkspaceInflight.get(inflightKey) === task) durableWorkspaceInflight.delete(inflightKey); };
+  durableWorkspaceInflight.set(inflightKey, task); void task.then(settle, settle);
+  return task;
 }
