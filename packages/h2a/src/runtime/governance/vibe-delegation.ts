@@ -6,7 +6,7 @@ import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { localSessionOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { H2ASession } from "../../session.js";
-import { conductorFor } from "./conductor.js";
+import { conductorFor, type ConductorForOptions } from "./conductor.js";
 // Golden rule: the core CLI (help, focus build/serve help, tarball install)
 // must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
 // loaded by dynamic `import()` at the single call site below, never
@@ -44,14 +44,16 @@ function isAllowedAncestor(workspace: string, main: string, home: string | null)
   return isStrictAncestor(workspace, main);
 }
 
-function hasCloserConductor(
+export function hasCloserConductor(
   root: string,
   live: readonly H2ASession[],
   ancestor: string,
   main: string,
   caller: string,
+  options?: Pick<ConductorForOptions, "gitCommonDir" | "now" | "bootId" | "bootTimeMs">,
 ): boolean {
   const checked = new Set<string>();
+  const canonicalCaller = canonicalAddress(caller);
   for (const session of live) {
     if (!session.workspace?.path || !session.workspace?.id) continue;
     const path = safeRealpath(session.workspace.path);
@@ -60,8 +62,8 @@ function hasCloserConductor(
     const workspaceId = canonicalAddress(session.workspace.id);
     if (checked.has(workspaceId)) continue;
     checked.add(workspaceId);
-    const elected = conductorFor({ root, workspaceId }).conductor;
-    if (elected !== null && canonicalAddress(elected) !== caller) return true;
+    const elected = conductorFor({ root, workspaceId, ...options }).conductor;
+    if (elected !== null && canonicalAddress(elected) !== canonicalCaller) return true;
   }
   return false;
 }
