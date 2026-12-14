@@ -2,7 +2,7 @@ import { Participants } from "./handover/participants.js";
 import { MutationLockUnavailableError, mutationLockAsync, readLockQueueSnapshot, updateWriterControlAsync, writerDirectory, withRequestLockBudget } from "./handover/mutation.js";
 import { createCentralProgress, type CentralProgressSnapshot } from "./central-progress.js";
 import { CentralCallDrain, HANDOVER_CALL_CANCELLED, type WaitFor } from "./central-call-drain.js";
-import { LockTimeoutError } from "./local-files/locks.js";
+import { LockTimeoutError, lockTimeoutMessage } from "./local-files/locks.js";
 import { startPresenceJanitor } from "./local-files/presence.js";
 /**
  * Machine-local central MCP server. Election is independent of endpoint and
@@ -134,10 +134,27 @@ function lockRefusalFields(error: unknown): Record<string, unknown> {
 }
 
 function isLockUnavailableError(error: unknown): boolean {
-  return (
-    error instanceof MutationLockUnavailableError ||
-    (error as { code?: string } | undefined)?.code === "mutation_lock_unavailable"
-  );
+  if (error instanceof MutationLockUnavailableError) return true;
+  if (error === null || typeof error !== "object") return false;
+  const candidate = error as { code?: unknown; name?: unknown };
+  // A cross-realm or duplicate-module refusal is not `instanceof` this class:
+  // recognise its code and its name too, the way the daemon registry rethrows it.
+  return candidate.code === "mutation_lock_unavailable" || candidate.name === "MutationLockUnavailableError";
+}
+
+function isLockTimeoutError(error: unknown): boolean {
+  if (error instanceof LockTimeoutError) return true;
+  if (error === null || typeof error !== "object") return false;
+  const candidate = error as { code?: unknown; name?: unknown };
+  return candidate.code === "lock_timeout" || candidate.name === "LockTimeoutError";
+}
+
+function lockRefusalMessage(error: unknown): string {
+  // `LockTimeoutError.message` embeds the absolute lock path: a returned refusal
+  // names the lock by its logical id and leaves the path to local logs.
+  const lock = error as { lockPath?: unknown } | undefined;
+  if (isLockTimeoutError(error) && typeof lock?.lockPath === "string") return lockTimeoutMessage({ lockPath: lock.lockPath });
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function centralToolResult(
@@ -266,14 +283,15 @@ export function createCentralProtocolServer(
         if ((error as Error)?.message === HANDOVER_CALL_CANCELLED) {
           return { content: [{ type: "text", text: JSON.stringify({ error: HANDOVER_CALL_CANCELLED, retrySafe: true }) }], isError: true };
         }
-        if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
+        if (isLockUnavailableError(error) || isLockTimeoutError(error)) {
+          const lockCode = isLockTimeoutError(error) ? "lock_timeout" : "mutation_lock_unavailable";
           return {
             content: [{
               type: "text",
               text: JSON.stringify({
-                error: error instanceof LockTimeoutError ? "lock_timeout" : "mutation_lock_unavailable",
-                code: error instanceof LockTimeoutError ? "lock_timeout" : "mutation_lock_unavailable",
-                message: error instanceof Error ? error.message : String(error),
+                error: lockCode,
+                code: lockCode,
+                message: lockRefusalMessage(error),
                 retryable: true,
                 ...lockRefusalFields(error)
               })
@@ -997,8 +1015,8 @@ function createCentralApp(
     }
     catch (error) {
       if (!requestedSessionId) { await closeParticipantResilient(attachment.participant, () => attachment.handle.close()).catch(() => {}); await attachment.transport.close().catch(() => {}); }
-      if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
-        return context.json({ error: error instanceof LockTimeoutError ? "lock_timeout" : "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
+      if (isLockUnavailableError(error) || isLockTimeoutError(error)) {
+        return context.json({ error: isLockTimeoutError(error) ? "lock_timeout" : "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
       }
       throw error;
     }
