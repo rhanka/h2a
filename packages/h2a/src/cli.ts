@@ -465,6 +465,8 @@ export interface H2ACliOptions {
   readonly runnerWorkerEntry?: string;
   /** Machine identity seam for subcontractor CLI fixtures. */
   readonly subcontractorMachineId?: string;
+  /** Owner trust-policy seam for subcontractor CLI fixtures (tests only). */
+  readonly subcontractorTrustPolicy?: import("@sentropic/h2a-runtime/conductor-trust").TrustCliDeps["trustPolicy"];
 }
 
 const CLI_HOSTS = [
@@ -8805,7 +8807,7 @@ export function runCli(
     const root = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
     return import("./runtime/subcontractors/cli.js").then(({ runSubcontractorCli }) =>
       runSubcontractorCli(argv.slice(1), root, streams, { env: options.env, machineId: options.subcontractorMachineId,
-        stdinIsTTY: options.ttys?.stdin, stdoutIsTTY: options.ttys?.stdout }));
+        trustPolicy: options.subcontractorTrustPolicy, stdinIsTTY: options.ttys?.stdin, stdoutIsTTY: options.ttys?.stdout }));
   }
   if (command === "conductor") return cmdConductor(argv.slice(1), streams);
   if (command === "conductor-launch-check") return cmdConductorLaunchCheck(argv.slice(1), streams);

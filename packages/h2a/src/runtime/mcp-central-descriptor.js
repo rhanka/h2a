@@ -1247,16 +1247,19 @@ export const embeddedTools = [
   },
   {
     "name": "h2a_trust",
-    "description": "Approve exact folder trust in the signed conductor's workspace or a registered internal worktree.",
+    "description": "Grant, list or revoke exact folder trust in the signed conductor's workspace or a registered internal worktree. Grant and revoke require the claimed conductor role proof bound to the caller session (no owner-signed folder.trust grant); list and revoke only see this clone's ledger grants — the owner's grants are visible there but never withdrawable by a conductor. Grant requires workspace, profile and reason; revoke requires reason plus grantId or profile+workspace.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "workspace",
-        "profile",
-        "reason"
-      ],
       "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "grant",
+            "list",
+            "revoke"
+          ]
+        },
         "workspace": {
           "type": "string"
         },
@@ -1272,6 +1275,15 @@ export const embeddedTools = [
         },
         "reason": {
           "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "pathPrefix": {
+          "type": "string"
+        },
+        "includeInactive": {
+          "type": "boolean"
         }
       }
     }
