@@ -36,6 +36,7 @@ import {
   presenceFile,
   type LocalStorePaths
 } from "./paths.js";
+import { observeProcess } from "../handover/admission.js";
 import { sweepOrphanFiles } from "./orphan-gc.js";
 import { randomBytes } from "node:crypto";
 import { listRecipientHints, rememberRecipient } from "./recipient-hints.js";
@@ -702,19 +703,113 @@ export function sameInstanceWorkspace(left: H2ASession, right: H2ASession): bool
 
 export interface SupersedingWriteResult extends PresenceWriteResult {
   readonly superseded: readonly string[];
+  /** SessionId of a competing row owned by another LIVE process: nothing was written or deleted. */
+  readonly liveConflict?: string;
+}
+
+/** `{ ppid, startTime }` of a live pid, or undefined when /proc cannot answer. */
+function readProcFrame(pid: number): { ppid: number; startTime: number } | undefined {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = raw.slice(raw.lastIndexOf(")") + 2).trim().split(/\s+/); // [0]=state, [1]=ppid, [19]=starttime
+    const [ppid, startTime] = [Number(fields[1]), Number(fields[19])];
+    return Number.isInteger(ppid) && ppid > 0 && Number.isSafeInteger(startTime) ? { ppid, startTime } : undefined;
+  } catch { return undefined; }
+}
+
+/** A `/proc/<pid>/<name>` field, or "" when unreadable (fail closed upstream). */
+function readProcFile(pid: number, name: "cmdline" | "comm"): string {
+  try { return readFileSync(`/proc/${pid}/${name}`, "utf8"); } catch { return ""; }
+}
+
+/** The live process that OWNS an attachment: its parent, or one hop further up
+ * over the central bridge shim relay. A session manager or init parents
+ * unrelated processes, so sharing it proves nothing. */
+function hostParent(pid: number): { pid: number; startTime: number } | undefined {
+  const self = readProcFrame(pid);
+  if (self === undefined || self.ppid <= 1) return undefined;
+  let [parentPid, frame] = [self.ppid, readProcFrame(self.ppid)];
+  if (frame !== undefined && readProcFile(parentPid, "cmdline").includes("h2a-bridge-shim.mjs")) {
+    [parentPid, frame] = frame.ppid > 1 ? [frame.ppid, readProcFrame(frame.ppid)] : [0, undefined];
+  }
+  const comm = readProcFile(parentPid, "comm").trim();
+  return frame === undefined || comm === "systemd" || comm === "init" ? undefined : { pid: parentPid, startTime: frame.startTime };
+}
+
+/** The #913 sibling proofs: kernel facts that hold only when both rows are two
+ * attachments of ONE agent — two bridges under one host CLI (A), or a native
+ * wrapper's reader with the CLI's own MCP (B). Any doubt keeps the pair foreign. */
+function siblingAttachment(row: H2ASession, session: H2ASession): boolean {
+  const [rowPid, sessionPid] = [row.pid, session.pid];
+  if (rowPid === undefined || sessionPid === undefined) return false;
+  const [rowFrame, sessionFrame] = [readProcFrame(rowPid), readProcFrame(sessionPid)];
+  if (rowFrame === undefined || sessionFrame === undefined) return false;
+  // The publisher's own pid must still be the incarnation it claims.
+  if (session.startTime !== undefined && sessionFrame.startTime !== session.startTime) return false;
+  const [rowParent, sessionParent] = [hostParent(rowPid), hostParent(sessionPid)];
+  if (rowParent && sessionParent && rowParent.pid === sessionParent.pid && rowParent.startTime === sessionParent.startTime) return true;
+  const rowCli = row.launchContext?.nativePty?.cliPid;
+  const cliPid = rowCli ?? session.launchContext?.nativePty?.cliPid;
+  const cli = cliPid === undefined ? undefined : readProcFrame(cliPid);
+  if (cli === undefined) return false;
+  // Below the CLI, or its wrapper-side reader: a SIBLING that reaches the CLI's
+  // parent and claims that same CLI itself.
+  const anchored = (pid: number, frame: { ppid: number }, ownCli: number | undefined) => {
+    if (ownCli === cliPid && frame.ppid > 1 && frame.ppid === cli.ppid) return true;
+    for (let hop = 0, at = pid; at > 1 && hop < 32; hop += 1) {
+      if (at === cliPid) return true;
+      at = readProcFrame(at)?.ppid ?? 0;
+    }
+    return false;
+  };
+  return anchored(rowPid, rowFrame, rowCli) && anchored(sessionPid, sessionFrame, session.launchContext?.nativePty?.cliPid);
+}
+
+/**
+ * True when a fresh row belongs to a live process other than the publisher
+ * (#913 fork guard): a provably dead handle — the pid, or the CLI a `stop`
+ * killed while its wrapper lingers (#936) — is supersedable, as is another
+ * boot; so is the same agent attaching twice (see `siblingAttachment`).
+ * Anything else, including an unprovable incarnation, conflicts.
+ */
+function liveForeignOwner(row: H2ASession, session: H2ASession): boolean {
+  if (row.mirroredAt !== undefined) return false;
+  const cliPid = row.launchContext?.nativePty?.cliPid;
+  if (cliPid !== undefined && !defaultPidAlive(cliPid)) return false;
+  if (row.pid !== undefined && row.pid === session.pid && row.startTime === session.startTime &&
+    (row.bootId === undefined || row.bootId === (session.bootId ?? readKernelBootId()))) return false;
+  if (presenceFromAnotherBoot(row)) return false;
+  const beat = Date.parse(row.heartbeatAt);
+  if (row.state === "closed" || row.state === "expired" || !(beat > 0 && Date.now() - beat <= H2A_SESSION_DEFAULT_EXPIRY_MS)) return false;
+  if (row.pid === undefined) return true;
+  const observed = observeProcess(row.pid);
+  if (observed.absent) return false;
+  // A recycled pid is a dead incarnation; a live one claims the row below.
+  if (observed.startTime !== undefined && row.startTime !== undefined && observed.startTime !== row.startTime) return false;
+  // The same-pid allow above needs BOTH the startTime and the boot id (M1).
+  if (session.pid === undefined || row.pid === session.pid) return true;
+  // Two terminals never share an attachment: a coordinate both sides name and
+  // disagree on is two agents.
+  const [mine, theirs] = [row.launchContext, session.launchContext];
+  const terminals = [[mine?.nativePty?.session, theirs?.nativePty?.session], [mine?.tmux?.pane, theirs?.tmux?.pane],
+    [mine?.nativePty?.cliPid, theirs?.nativePty?.cliPid]];
+  if (terminals.some(([left, right]) => left !== undefined && right !== undefined && left !== right)) return true;
+  if (siblingAttachment(row, session)) return false;
+  return observed.startTime !== undefined || defaultPidAlive(row.pid);
 }
 
 /**
  * Publish `session` and extinguish every older row for the same instance +
- * workspace, under ONE presence lock (mutation lock only when ownership is
- * pending, same order as `mutationLockAsync({ bothLocks: true })`).
- * `ifCurrent` refuses instead of superseding: a guard read outside the lock
- * cannot decide it, and recreating the row there resurrects a superseded one.
+ * workspace, under ONE presence lock; `ifCurrent` refuses instead of superseding.
  */
 function publishLocked(root: string, session: H2ASession, ifCurrent: boolean): SupersedingWriteResult {
-  const superseded = listPresence(root, { includeExpired: true, sweep: false })
-    .filter((row) => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session))
-    .map((row) => row.sessionId);
+  const rows = listPresence(root, { includeExpired: true, sweep: false })
+    .filter((row) => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session));
+  const conflict = rows.find((row) => liveForeignOwner(row, session));
+  if (conflict) {
+    return { path: presenceFile(localStorePaths(root), conflict.sessionId), superseded: [], liveConflict: conflict.sessionId };
+  }
+  const superseded = rows.map((row) => row.sessionId);
   if (ifCurrent && superseded.length > 0) {
     return { path: presenceFile(localStorePaths(root), session.sessionId), superseded };
   }

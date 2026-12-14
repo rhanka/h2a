@@ -4,8 +4,13 @@ import fs from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {generateKeyPairSync} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
 import {OwnershipRegistry,OperationLedger} from '../src/runtime/handover/ownership.js';
+import {currentIdentity} from '../src/runtime/handover/admission.js';
 import {WakeJournal} from '../src/runtime/handover/wake.js';
+import {readState} from '../src/runtime/handover/state.js';
 import {createInboxWakeHandler} from '../dist/runtime/drive/inbox-wake.js';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 const envelope=id=>({protocol:'sentropic.h2a',version:'0.1',id,type:'event',actor:{instance:'peer',role:'AGENTS',scope:'scope:default'},body:{kind:'message',topic:'MESSAGE',text:'hello'},createdAt:new Date().toISOString()});
@@ -30,6 +35,82 @@ test('should serialize wakes, persist intent before injection and suppress unkno
  } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
 
+test('should bound a wake inject with a deadline, settle the intent unknown and release the drain (#938)',async()=>{
+ const directory=fs.mkdtempSync(join(tmpdir(),'mh-l4-wake-'));
+ // The deadline timer is unref'd (B2): keep this process alive while awaiting it.
+ const keepAlive=setTimeout(()=>{},10_000);
+ try {
+  const registry=new OwnershipRegistry({directory,generation:marker().generation,processIdentity:identity});
+  const token=registry.claim({attachmentId:'a',presenceSessionId:'s',expectedInstance:'i'}),ledger=new OperationLedger(registry);
+  const journal=new WakeJournal({registry,token,ledger,injectDeadlineMs:60});
+  let injections=0,late;
+  const started=Date.now();
+  // A driver whose inject never resolves: without a deadline this promise is
+  // never settled, so the ledger operation stays pending under a live owner.
+  const performed=journal.perform(['e'],'signed line',()=>{injections++;return new Promise(resolve=>{late=resolve;});});
+  assert.equal(await performed,false);
+  assert.ok(Date.now()-started<10_000,'the inject must be bounded by its deadline, not awaited forever');
+  assert.equal(injections,1);
+  // Never reported delivered: the intent stays unknown, so the envelope is
+  // neither delivered nor replayed on this attachment.
+  assert.equal(journal.snapshot().intents[0].state,'unknown');
+  assert.deepEqual(journal.eligibleEnvelopeIds(['e','new']),['new']);
+  assert.equal(ledger.drain().complete,true);
+  assert.equal(ledger.drain().effects,0);
+  assert.deepEqual(ledger.drainBlockers(),[]);
+  // The durable record is honest: the operation is settled, its effect unknown.
+  const operationFile=fs.readdirSync(directory).find(name=>name.startsWith('operation-'));
+  const settled=readState(join(directory,operationFile),'admittedOperation').value;
+  assert.equal(settled.state,'unknown');
+  assert.deepEqual(settled.result,{state:'unknown',reason:'inject_deadline_exceeded'});
+  // B1: reading the settled operation back on this live ledger must not
+  // re-insert it into the active set and re-block the drain.
+  assert.equal(ledger.getOperation(settled.operationId)?.state,'unknown');
+  assert.equal(ledger.getOperation(settled.operationId)?.result?.reason,'inject_deadline_exceeded');
+  assert.equal(ledger.drain().effects,0);
+  assert.equal(ledger.drain().complete,true);
+  assert.deepEqual(ledger.drainBlockers(),[]);
+  assert.equal(ledger.hasPendingForAttachment('a'),false);
+  assert.deepEqual(ledger.pendingOperationIdsForAttachment('a'),[]);
+  // B1: a freshly reopened ledger (live current process) hydrates the same
+  // durable record and must likewise leave the drain complete.
+  const reopened=new OperationLedger(new OwnershipRegistry({directory,generation:marker().generation,processIdentity:currentIdentity()}));
+  assert.equal(reopened.drain().complete,true);
+  assert.equal(reopened.drain().effects,0);
+  assert.deepEqual(reopened.drainBlockers(),[]);
+  assert.equal(reopened.hasPendingForAttachment('a'),false);
+  assert.deepEqual(reopened.pendingOperationIdsForAttachment('a'),[]);
+  assert.equal(reopened.getOperation(settled.operationId)?.state,'unknown');
+  assert.equal(reopened.drain().complete,true);
+  // A late driver answer after expiry is dropped: it can never deliver the intent.
+  late(true);
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(journal.snapshot().intents[0].state,'unknown');
+  assert.equal(ledger.drain().complete,true);
+  // No replay after a restart either.
+  const restarted=new WakeJournal({registry,token,ledger});
+  assert.deepEqual(restarted.eligibleEnvelopeIds(['e','new']),['new']);
+  assert.equal(await restarted.perform(['e'],'line',async()=>{injections++;return true;}),false);
+  assert.equal(injections,1);
+  // M4: a late driver rejection after expiry is observed and dropped — no
+  // unhandled rejection, and the drain stays released.
+  const unhandled=[];
+  const onUnhandled=error=>unhandled.push(error);
+  process.on('unhandledRejection',onUnhandled);
+  try {
+   let lateReject;
+   const rejected=journal.perform(['e2'],'signed line',()=>new Promise((_,reject)=>{lateReject=reject;}));
+   assert.equal(await rejected,false);
+   lateReject(new Error('late drive failure'));
+   await new Promise(resolve=>setTimeout(resolve,25));
+   assert.deepEqual(unhandled,[]);
+   assert.equal(ledger.drain().effects,0);
+   assert.equal(ledger.drain().complete,true);
+   assert.deepEqual(ledger.drainBlockers(),[]);
+  } finally {process.removeListener('unhandledRejection',onUnhandled);}
+ } finally {clearTimeout(keepAlive);fs.rmSync(directory,{recursive:true,force:true});}
+});
+
 test('should retry a proven deferred wake but never inject from a frozen owner',async()=>{
  const directory=fs.mkdtempSync(join(tmpdir(),'mh-l4-wake-'));
  try {
@@ -43,4 +124,16 @@ test('should retry a proven deferred wake but never inject from a frozen owner',
   await assert.rejects(()=>journal.perform(['new'],'line',async()=>{calls++;return true;}),/ownership_fenced/);
   assert.equal(calls,2);
  } finally {fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('should not keep a process alive on a pending wake deadline timer (B2, #938)',{timeout:15_000},async()=>{
+ // A child whose only pending handle is the deadline timer must exit at
+ // once when that timer is unref'd, not linger until the 4 s deadline.
+ const wakePath=fileURLToPath(new URL('../src/runtime/handover/wake.js',import.meta.url));
+ const code=`import {settleWithinDeadline} from ${JSON.stringify(wakePath)};\nsettleWithinDeadline(()=>new Promise(()=>{}),4_000).then(()=>console.log('settled'));\n`;
+ const started=Date.now();
+ const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',code],{timeout:12_000});
+ const elapsed=Date.now()-started;
+ assert.ok(elapsed<2_500,`child lingered ${elapsed}ms on the ref'd deadline timer`);
+ assert.equal(stdout.includes('settled'),false,'child exited before the deadline instead of being held by it');
 });
