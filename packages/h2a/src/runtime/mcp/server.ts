@@ -411,7 +411,7 @@ export function createMcpRunExecutor(
     // a runtime too old to answer it fails closed instead of launching unvetted.
     const runtimePackage: string = "@sentropic/h2a-runtime";
     const runtime = await import(runtimePackage) as {
-      checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string }) => unknown;
+      checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string; env?: Readonly<NodeJS.ProcessEnv>; actor?: { instance?: string } }) => unknown;
       launchVibeHeadless?: (
         run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] },
         authorize: (lane: string, main: string) => void,
@@ -419,7 +419,7 @@ export function createMcpRunExecutor(
       ) => Promise<unknown>;
     };
     if (typeof runtime.checkProfileTrustPreflightSync !== "function") throw new Error("h2a_run: runtime does not support the trust preflight");
-    runtime.checkProfileTrustPreflightSync({ profile: request.profile, cwd: request.workspace });
+    runtime.checkProfileTrustPreflightSync({ profile: request.profile, cwd: request.workspace, env: delegationEnv, ...(request.delegation?.delegatorInstance ? { actor: { instance: request.delegation.delegatorInstance } } : {}) });
     if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
     if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
     return runtime.launchVibeHeadless({
