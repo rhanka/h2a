@@ -515,6 +515,11 @@ export type ClaudeAuthStatusRunner = (environment: ClaudeAccountEnvironmentBindi
 type ObservationPayload = Omit<ClaudeBoundAccountEvidence, "bindingVersion" | "session" | "environment" | "bindingDigest">;
 const BOUND_EVIDENCE_KEYS = ["bindingVersion", "session", "environment", "contextKey", "generation", "identity", "previousIdentity", "outcome", "switched", "bindingDigest"] as const;
 const isExactStr = (v: unknown): v is string => typeof v === "string" && v !== "" && !/^\s|\s$/.test(v) && !v.includes("\0");
+/** Exact source-session identity: the R5 triple, host and workspace. */
+function sameSourceSession(a: ClaudeAccountSourceSession, b: ClaudeAccountSourceSession): boolean {
+  return a.sessionId === b.sessionId && a.hostGeneration === b.hostGeneration && a.incarnation === b.incarnation
+    && a.host === b.host && a.workspace === b.workspace;
+}
 const hasExactKeys = (rec: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean =>
   Object.keys(rec).length === keys.length && keys.every((k) => Object.hasOwn(rec, k));
 function parseSourceSession(value: unknown): ClaudeAccountSourceSession | null {
@@ -748,11 +753,7 @@ function executeGuardedRcAction<E extends ClaudeRcEligibilityMatch, R extends st
   let fenced: ClaudeAccountSourceSession | null;
   try { fenced = parseSourceSession(params.readLiveSession()); } catch { fenced = null; }
   if (!fenced) return Object.freeze({ ok: false, reason: "invalid-session-binding" });
-  const prior = eligibility.session;
-  if (fenced.sessionId !== prior.sessionId || fenced.hostGeneration !== prior.hostGeneration
-    || fenced.incarnation !== prior.incarnation || fenced.host !== prior.host || fenced.workspace !== prior.workspace) {
-    return Object.freeze({ ok: false, reason: "session-changed" });
-  }
+  if (!sameSourceSession(fenced, eligibility.session)) return Object.freeze({ ok: false, reason: "session-changed" });
   let fencedOptIn: ClaudeRcOptInTuple | null | undefined;
   try { fencedOptIn = params.readOptIn(); } catch { return Object.freeze({ ok: false, reason: "not_opted_in" }); }
   const rechecked = checkClaudeRcOptInEligibility({ optIn: fencedOptIn, liveSession: fenced });
@@ -853,7 +854,7 @@ export function verifyLiveClaudeRcState(params: Readonly<{
 export function runClaudeRcForkAction<T>(params: Readonly<{
   readOptIn: () => ClaudeRcOptInTuple | null | undefined; readLiveSession: () => ClaudeAccountSourceSession;
   observeRcState: ClaudeLiveRcStateObserver; terminalAction: (verified: ClaudeRcForkMatch) => T;
-  controlRequest?: unknown; audit?: ClaudeRcPreActionAudit; now?: () => number;
+  controlRequest?: unknown; audit?: ClaudeRcPreActionAudit | undefined; now?: (() => number) | undefined;
 }>): ClaudeRcForkActionResult<T> {
   return executeGuardedRcAction({
     ...params,
@@ -872,4 +873,135 @@ export function runClaudeRcForkAction<T>(params: Readonly<{
       return { ok: true, match };
     },
   });
+}
+
+// --- Step 7: complete native guarded exit and advertise working support (RULING R6, AMEND-1). ---
+
+/** The one host operation the guarded exit submits: the first and only write. */
+export const CLAUDE_GUARDED_EXIT_OPERATION = "submit-claude-exit";
+/** The one session profile that runs a standard direct native Claude pane. */
+const CLAUDE_GUARDED_EXIT_PROFILE = "claude";
+
+/** Owner-side state read twice per attempt — at preflight and at the last moment
+ * before the write. `inputRevision` is a monotonic count of owner input into the
+ * session, so any movement between the two reads means input arrived. */
+export type ClaudeGuardedExitOwnerState = Readonly<{ questionPending: boolean; inputRevision: number }>;
+export type ClaudeGuardedExitOwnerStateReader = (session: ClaudeAccountSourceSession) => unknown;
+export type ClaudeGuardedExitRefusal =
+  | "missing-guarded-path" | "owner-state-unproven" | "question_pending" | "input_after_preflight" | "session-changed";
+export type ClaudeGuardedExitWrite = Readonly<{
+  operation: typeof CLAUDE_GUARDED_EXIT_OPERATION;
+  session: ClaudeAccountSourceSession;
+  ownerState: ClaudeGuardedExitOwnerState;
+}>;
+export type ClaudeGuardedExitResult<T> =
+  | Readonly<{ ok: true; eligibility: ClaudeRcForkMatch; preflight: ClaudeGuardedExitOwnerState; result: T }>
+  | Readonly<{ ok: false; reason: ClaudeRcForkActionRefusal | ClaudeGuardedExitRefusal }>;
+type ClaudeGuardedExitWriteOutcome<T> =
+  | Readonly<{ ok: true; result: T }> | Readonly<{ ok: false; reason: ClaudeRcEligibilityRefusal | ClaudeGuardedExitRefusal }>;
+
+function readSyncValue(read: unknown, arg?: ClaudeAccountSourceSession): unknown {
+  if (typeof read !== "function") return undefined;
+  try {
+    const raw = arg !== undefined ? (read as (s: ClaudeAccountSourceSession) => unknown)(arg) : (read as () => unknown)();
+    if (typeof (raw as PromiseLike<unknown> | undefined)?.then === "function") { void Promise.resolve(raw).catch(() => {}); return undefined; }
+    return raw;
+  } catch { return undefined; }
+}
+const readSafeSourceSession = (read: unknown): ClaudeAccountSourceSession | null => { try { return parseSourceSession(readSyncValue(read)); } catch { return null; } };
+
+/** Exact, fail-closed owner state: a boolean question flag and a non-negative
+ * integer revision, no extra field, no async answer — anything else proves nothing. */
+function parseGuardedExitOwnerState(value: unknown): ClaudeGuardedExitOwnerState | null {
+  const rec = asRecord(value);
+  if (!rec || !hasExactKeys(rec, ["questionPending", "inputRevision"])) return null;
+  const questionPending = rec.questionPending, revision = rec.inputRevision;
+  if (typeof questionPending !== "boolean" || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) return null;
+  return Object.freeze({ questionPending, inputRevision: revision === 0 ? 0 : revision });
+}
+
+const readGuardedExitOwnerState = (read: unknown, session: ClaudeAccountSourceSession): ClaudeGuardedExitOwnerState | null => { try { return parseGuardedExitOwnerState(readSyncValue(read, session)); } catch { return null; } };
+
+/** Run the step 4-6 authorization, then re-check at the last moment before the
+ * first terminal write that no owner question is pending and no input arrived
+ * since preflight, fenced against the same frozen session snapshot that step 6
+ * fenced. Any change, an unprovable owner state or a missing write yields zero
+ * terminal writes and a typed refusal; a clean attempt performs exactly one. */
+export function runClaudeGuardedExit<T>(params: Readonly<{
+  readOptIn: () => ClaudeRcOptInTuple | null | undefined; readLiveSession: () => ClaudeAccountSourceSession;
+  observeRcState: ClaudeLiveRcStateObserver; readOwnerState: ClaudeGuardedExitOwnerStateReader;
+  exit: (write: ClaudeGuardedExitWrite) => T;
+  controlRequest?: unknown; audit?: ClaudeRcPreActionAudit | undefined; now?: (() => number) | undefined;
+}>): ClaudeGuardedExitResult<T> {
+  if (typeof params?.exit !== "function" || typeof params?.readOwnerState !== "function") return Object.freeze({ ok: false, reason: "missing-guarded-path" });
+  const preflightRead = readSafeSourceSession(params.readLiveSession);
+  if (!preflightRead) return Object.freeze({ ok: false, reason: "invalid-session-binding" });
+  const preflightSession: ClaudeAccountSourceSession = Object.freeze(preflightRead);
+  const preflight = readGuardedExitOwnerState(params.readOwnerState, preflightSession);
+  if (!preflight) return Object.freeze({ ok: false, reason: "owner-state-unproven" });
+  if (preflight.questionPending) return Object.freeze({ ok: false, reason: "question_pending" });
+  const authorized = runClaudeRcForkAction({
+    readOptIn: params.readOptIn, readLiveSession: params.readLiveSession, observeRcState: params.observeRcState,
+    controlRequest: params.controlRequest, audit: params.audit, now: params.now,
+    terminalAction: (verified: ClaudeRcForkMatch): ClaudeGuardedExitWriteOutcome<T> => {
+      if (!sameSourceSession(preflightSession, verified.session)) return Object.freeze({ ok: false, reason: "session-changed" });
+      const state = readGuardedExitOwnerState(params.readOwnerState, verified.session);
+      if (!state) return Object.freeze({ ok: false, reason: "owner-state-unproven" });
+      if (state.questionPending) return Object.freeze({ ok: false, reason: "question_pending" });
+      if (state.inputRevision !== preflight.inputRevision) return Object.freeze({ ok: false, reason: "input_after_preflight" });
+      const current = readSafeSourceSession(params.readLiveSession);
+      if (!current) return Object.freeze({ ok: false, reason: "invalid-session-binding" });
+      if (!sameSourceSession(current, verified.session)) return Object.freeze({ ok: false, reason: "session-changed" });
+      let rechecked: ClaudeRcEligibilityDecision;
+      try { rechecked = checkClaudeRcOptInEligibility({ optIn: readSyncValue(params.readOptIn) as ClaudeRcOptInTuple | null | undefined, liveSession: current }); }
+      catch { return Object.freeze({ ok: false, reason: "not_opted_in" }); }
+      if (!rechecked.eligible) return Object.freeze({ ok: false, reason: rechecked.reason });
+      const write = Object.freeze({ operation: CLAUDE_GUARDED_EXIT_OPERATION, session: verified.session, ownerState: state });
+      return Object.freeze({ ok: true, result: params.exit(write) });
+    },
+  });
+  if (!authorized.ok) return Object.freeze({ ok: false, reason: authorized.reason });
+  if (!authorized.result.ok) return Object.freeze({ ok: false, reason: authorized.result.reason });
+  return Object.freeze({ ok: true, eligibility: authorized.eligibility, preflight, result: authorized.result.result });
+}
+
+// --- Step 7: advertise the guarded exit only where the whole path exists. ---
+
+export type ClaudeGuardedExitAdvertRefusal =
+  | "host-does-not-advertise" | "host-does-not-serve" | "unsupported-profile" | "incomplete-wiring";
+export type ClaudeGuardedExitSupport =
+  | Readonly<{ claudeGuardedExit: true }> | Readonly<{ claudeGuardedExit: false; reason: ClaudeGuardedExitAdvertRefusal }>;
+export type ClaudeGuardedExitWiring = Readonly<{
+  readOptIn?: unknown; readLiveSession?: unknown; observeRcState?: unknown; readOwnerState?: unknown; exit?: unknown; audit?: unknown;
+}>;
+export type ClaudeGuardedExitSupportInput = Readonly<{
+  ping?: unknown; servedOperations?: unknown; profile?: unknown; wiring?: ClaudeGuardedExitWiring | undefined;
+}>;
+
+const ownProp = (rec: Readonly<Record<string, unknown>>, key: string): unknown => Object.hasOwn(rec, key) ? rec[key] : undefined;
+
+function isCompleteGuardedExitWiring(wiring: unknown): boolean {
+  try {
+    const rec = asRecord(wiring);
+    if (!rec || !["readOptIn", "readLiveSession", "observeRcState", "readOwnerState", "exit"].every((k) => typeof ownProp(rec, k) === "function")) return false;
+    const audit = asRecord(ownProp(rec, "audit"));
+    return !!audit && typeof ownProp(audit, "write") === "function" && isExactStr(ownProp(audit, "actor")) && isExactStr(ownProp(audit, "action"));
+  } catch { return false; }
+}
+
+/** The exact `claudeGuardedExit` value to publish for one host and profile.
+ * `true` only where the host advertises guarded shell respawn and serves
+ * `submit-claude-exit`, the pane is a standard direct native Claude pane, and
+ * every reader and the single write are wired. Every other host, profile or
+ * partial wiring publishes `false`: a host that cannot prove the whole path
+ * never advertises working support. */
+export function claudeGuardedExitSupport(params: ClaudeGuardedExitSupportInput): ClaudeGuardedExitSupport {
+  const guard = (reason: ClaudeGuardedExitAdvertRefusal, ok: () => boolean): ClaudeGuardedExitSupport | null => {
+    try { return ok() ? null : Object.freeze({ claudeGuardedExit: false, reason }); } catch { return Object.freeze({ claudeGuardedExit: false, reason }); }
+  };
+  return guard("host-does-not-advertise", () => { const p = asRecord(params?.ping); return !!p && ownProp(p, "shellGuardedRespawn") === true; })
+    ?? guard("host-does-not-serve", () => Array.isArray(params?.servedOperations) && params.servedOperations.includes(CLAUDE_GUARDED_EXIT_OPERATION))
+    ?? guard("unsupported-profile", () => params?.profile === CLAUDE_GUARDED_EXIT_PROFILE)
+    ?? guard("incomplete-wiring", () => isCompleteGuardedExitWiring(params?.wiring))
+    ?? Object.freeze({ claudeGuardedExit: true });
 }
