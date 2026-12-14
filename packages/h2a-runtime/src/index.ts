@@ -44,8 +44,17 @@ import {
 } from "./onboarding-core.js";
 import { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
 
-// A human launch keeps the host's own consent flow: an untrusted folder or a protected root is
-// reported, not refused. Policy and ledger refusals still throw.
+/** A trust refusal is reported once, on the host's stderr, with the run-failure JSON when asked for it. */
+function reportTrustRefusal(error: unknown, opts: { json?: boolean | undefined; name?: string | undefined }, cwd: string): boolean {
+  if (!(error instanceof OnboardingLaunchError)) return false;
+  process.stderr.write(`[h2a] ${error.message}\n`);
+  if (error.hint) process.stderr.write(`[h2a] fix: ${error.hint}\n`);
+  if (opts.json) process.stdout.write(`${JSON.stringify(error.toRunFailure(opts.name ?? slugify(cwd)))}\n`);
+  process.exitCode = 1;
+  return true;
+}
+
+// A human launch keeps the host's own consent flow: an untrusted folder or a protected root is reported, not refused. Policy and ledger refusals still throw.
 function resolveHumanTrustPreflight(profile: string, cwd: string): ProfileTrustPreflight | undefined {
   const preflight = checkProfileTrustPreflightSync({ profile, cwd, softNativeRefusals: true });
   for (const line of formatTrustOwnerAlertLines(preflight?.alerts ?? [])) process.stderr.write(`[h2a] ${line}\n`);
@@ -1788,7 +1797,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   // Pin the shared dependency tree right after the checkout. An unavailable store keeps the private install.
   await attachLaneStore(lane, probeLaneStore);
   try {
-    const preflight = checkProfileTrustPreflightSync({ profile: job.tool, cwd: runCwd });
+    const preflight = checkProfileTrustPreflightSync({ profile: job.tool, cwd: runCwd, ...(conductor ? { actor: { instance: conductor } } : {}) });
     if (preflight) {
       runCwd = preflight.realCwd;
       argv = { ...argv, args: [...argv.args, ...trustPreflightArgs(preflight)] };
@@ -2195,8 +2204,8 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
     return { started: false, error: (err as Error).message };
   }
   try {
-    const preflight = checkProfileTrustPreflightSync({ profile: job.tool, cwd: runCwd });
-    if (preflight) runCwd = preflight.realCwd;
+    const preflight = checkProfileTrustPreflightSync({ profile: job.tool, cwd: runCwd, ...(job.delegatorInstance ? { actor: { instance: job.delegatorInstance } } : {}) });
+    if (preflight) { runCwd = preflight.realCwd; argv = { ...argv, args: [...argv.args, ...trustPreflightArgs(preflight)] }; }
   } catch (err) {
     return { started: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -6816,13 +6825,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             resumeArgs = [...args, ...trustPreflightArgs(preflight)];
           }
         } catch (error) {
-          if (error instanceof OnboardingLaunchError) {
-            process.stderr.write(`[h2a] ${error.message}\n`);
-            if (error.hint) process.stderr.write(`[h2a] fix: ${error.hint}\n`);
-            process.exitCode = 1;
-            return;
-          }
-          throw error;
+          if (!reportTrustRefusal(error, {}, resumeCwd)) throw error;
+          return;
         }
         // The native start REPORTS the pty leader, which is the launch wrapper —
         // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
@@ -7159,8 +7163,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 2;
             return;
           }
+          // #913 increment 5: the CLI headless path asks the same preflight as the MCP launcher, before anything is resolved.
+          const vibeWorkspace = path ? resolve(path) : process.cwd();
+          try { checkProfileTrustPreflightSync({ profile: "vibe", cwd: vibeWorkspace }); }
+          catch (error) { if (!reportTrustRefusal(error, opts, vibeWorkspace)) throw error; return; }
           const result = await launchVibeHeadless({
-            workspace: path ? resolve(path) : process.cwd(), name: opts.name ?? "", prompt: readFileSync(0, "utf8"),
+            workspace: vibeWorkspace, name: opts.name ?? "", prompt: readFileSync(0, "utf8"),
             detached: opts.attach === false, h2aSidecar: opts.h2a === true,
             ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}),
             ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: Number(opts.idleTimeoutMs) } : {}),
@@ -7515,16 +7523,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             }
           }
         } catch (error) {
-          if (error instanceof OnboardingLaunchError) {
-            process.stderr.write(`[h2a] ${error.message}\n`);
-            if (error.hint) process.stderr.write(`[h2a] fix: ${error.hint}\n`);
-            if (opts.json) {
-              process.stdout.write(`${JSON.stringify(error.toRunFailure(opts.name ?? slugify(cwd)))}\n`);
-            }
-            process.exitCode = 1;
-            return;
-          }
-          throw error;
+          if (!reportTrustRefusal(error, opts, cwd)) throw error;
+          return;
         }
         let activeGateway: string | undefined;
         const h2a = getH2aConfig();
