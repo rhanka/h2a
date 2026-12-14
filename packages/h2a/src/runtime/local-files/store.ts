@@ -635,7 +635,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         // #917 RC-2 item 3: pre-acquire the signer outbox lock too, so any
         // outbox write inside the handler bypasses the sync Atomics.wait path.
         const signer = str(signerInstance);
-        if (signer) lockPaths.push(outboxLock(signer));
+        if (signer && recipient) lockPaths.push(outboxLock(signer));
         return { domain: "inbox", lockPaths };
       }
       case "h2a_conductor_launch": {
@@ -731,6 +731,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     const deadline = performance.now() + lockTimeoutMs;
     const lockPath = inboxLock(actor);
     if (!readOnly) ensureDir(dirname(lockPath));
+    const observe = lockObserver();
     let lastRefusal: MutationLockUnavailableError | undefined;
     while (true) {
       const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
@@ -747,7 +748,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
             throw error;
           }
         },
-        { timeoutMs: remaining }
+        observe ? { timeoutMs: remaining, observe } : { timeoutMs: remaining }
       );
       if (attempt.ok) return;
       lastRefusal = attempt.refusal;
@@ -757,7 +758,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       }
       const wdir = writerDirectory(paths.root);
       if (existsSync(wdir)) {
-        await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)) });
+        await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)), label: "inbox-put" });
       } else {
         await new Promise((resolve) => setTimeout(resolve, Math.min(25, waitRemaining)));
       }

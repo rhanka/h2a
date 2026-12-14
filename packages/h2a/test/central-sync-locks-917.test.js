@@ -18,6 +18,7 @@ import {
   MutationLockUnavailableError,
   mutationLock,
   mutationLockAsync,
+  readLockQueueSnapshot,
   resolveMutationFlock,
   writerDirectory
 } from "../dist/runtime/handover/mutation.js";
@@ -432,7 +433,13 @@ test("#917 RC-2: sync mutationLock warns when an async bothLocks turn is queued"
     // Holder pauses between .mutation.lock and .presence.lock — the exact
     // RC-2 self-deadlock window for any sync mutationLock caller.
     const holder = mutationLockAsync(wdir, () => "held", { bothLocks: true, label: "rc2-holder", timeoutMs: 5_000 });
-    await delay(120);
+    // Poll the FIFO snapshot instead of a fixed sleep (M-5): under CI CPU
+    // contention a sleep can end before the holder queues, or long after.
+    const pollDeadline = performance.now() + 10_000;
+    while (readLockQueueSnapshot(wdir, ".mutation.lock").depth < 1) {
+      if (performance.now() > pollDeadline) throw new Error("async holder never queued on .mutation.lock");
+      await delay(5);
+    }
     process.stderr.write = (chunk, ...rest) => {
       captured.push(String(chunk));
       const cb = rest.find((arg) => typeof arg === "function");
@@ -452,6 +459,82 @@ test("#917 RC-2: sync mutationLock warns when an async bothLocks turn is queued"
       `expected the RC-2 sync-wait warning, got: ${JSON.stringify(captured)}`);
     presenceHolder.release();
     assert.equal(await holder, "held");
+  } finally {
+    process.stderr.write = originalWrite;
+    presenceHolder.release();
+    await delay(50);
+    rmSync(dirname(dir), { recursive: true, force: true });
+  }
+});
+
+test("#917 RC-2: nonBlocking sync mutationLock refuses via the local queue with holder diagnosis and no false warning", {
+  timeout: 30_000,
+  ...LINUX_FLOCK
+}, async () => {
+  const dir = freshRoot();
+  const wdir = join(dir, "writer");
+  mkdirSync(wdir, { recursive: true, mode: 0o700 });
+  const presenceHolder = holdFlockInChild(wdir, ".presence.lock");
+  const originalWrite = process.stderr.write.bind(process.stderr);
+  const captured = [];
+  try {
+    await delay(120);
+    // Holder parks between .mutation.lock and .presence.lock: it owns the
+    // mutation FIFO turn while the presence flock is still refused.
+    const holder = mutationLockAsync(wdir, () => "held", { bothLocks: true, label: "rc2-holder", timeoutMs: 5_000 });
+    const pollDeadline = performance.now() + 10_000;
+    while (readLockQueueSnapshot(wdir, ".mutation.lock").depth < 1) {
+      if (performance.now() > pollDeadline) throw new Error("async holder never queued on .mutation.lock");
+      await delay(5);
+    }
+    process.stderr.write = (chunk, ...rest) => {
+      captured.push(String(chunk));
+      const cb = rest.find((arg) => typeof arg === "function");
+      if (cb) cb();
+      return true;
+    };
+    let caught;
+    let fnRan = false;
+    const started = performance.now();
+    try {
+      mutationLock(wdir, () => { fnRan = true; return "unreachable"; }, { nonBlocking: true });
+    } catch (err) {
+      caught = err;
+    } finally {
+      process.stderr.write = originalWrite;
+    }
+    assert.equal(fnRan, false, "nonBlocking sync lock must not jump the in-process FIFO queue");
+    assert.ok(caught instanceof MutationLockUnavailableError, String(caught));
+    assert.equal(caught.source, "local-queue",
+      JSON.stringify({ source: caught.source, holder: caught.holder, holderAgeMs: caught.holderAgeMs }));
+    assert.equal(caught.holder, "rc2-holder");
+    assert.equal(typeof caught.holderAgeMs, "number");
+    assert.ok(!captured.some((line) => line.includes("sync flock wait")),
+      `nonBlocking refusal must not warn about a sync wait that never happens: ${JSON.stringify(captured)}`);
+    assert.ok(performance.now() - started < 2_500, "nonBlocking refusal must be immediate, not a flock wait");
+    presenceHolder.release();
+    assert.equal(await holder, "held");
+    const drainDeadline = performance.now() + 10_000;
+    while (readLockQueueSnapshot(wdir, ".mutation.lock").depth > 0) {
+      if (performance.now() > drainDeadline) throw new Error(".mutation.lock queue never drained");
+      await delay(5);
+    }
+    // Once the queue drains, the same nonBlocking call acquires in-process.
+    assert.equal(mutationLock(wdir, () => "acquired", { nonBlocking: true }), "acquired");
+    // Genuine external contention names an external holder, never null.
+    const mutationHolder = holdFlockInChild(wdir, ".mutation.lock");
+    try {
+      await delay(150);
+      let external;
+      try {
+        mutationLock(wdir, () => "unreachable", { nonBlocking: true });
+      } catch (err) { external = err; }
+      assert.ok(external instanceof MutationLockUnavailableError, String(external));
+      assert.equal(external.source, "kernel-flock");
+      assert.equal(external.holder, "external-process");
+    } finally {
+      mutationHolder.release();
+    }
   } finally {
     process.stderr.write = originalWrite;
     presenceHolder.release();

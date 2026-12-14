@@ -654,7 +654,10 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       return server.payloadStore.persistOutput(
         Buffer.from(intactJson, "utf8"),
         options.centralAttachment ? { nonBlocking: true } : undefined);
-    } catch {
+    } catch (error) {
+      // Let boundNotificationFrame record the real cause instead of "unknown";
+      // boundResponseFrame catches it and simply drops the recovery ref.
+      if (error instanceof MutationLockUnavailableError) throw error;
       return undefined;
     }
   };
