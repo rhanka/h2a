@@ -10,7 +10,11 @@ import { createLocalStore, runCli } from '../dist/index.js';
 import { identityKeyPaths } from '../dist/runtime/identity/live.js';
 import { ensureDurableDirectory } from '../dist/runtime/identity/durable.js';
 import { readOperatorJournal } from '../dist/runtime/identity/operator-grant.js';
-import { durableWorkspaceId, resolveLocalWorkspace } from '../dist/runtime/identity/workspace-id.js';
+import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace } from '../dist/runtime/identity/workspace-id.js';
+import { observeProcess } from '../dist/runtime/handover/admission.js';
+import { readBootId } from '../dist/runtime/handover/proc-identity.js';
+import { appendConductorClaim } from '../dist/runtime/governance/claims.js';
+import { readTrustLedgerSync } from '../../h2a-runtime/dist/trust-ledger.js';
 import { createMcpServer } from '../dist/runtime/mcp/server.js';
 import { deriveTrustWorkspaceId } from '../dist/runtime/onboarding-core.js';
 import { resolveConductorTrustContextSync } from '@sentropic/h2a-runtime/conductor-trust';
@@ -42,6 +46,11 @@ function fixture(t) {
   for (const path of [workspace, foreign, control]) {
     const git = spawnSync('git', ['init', '--quiet', path], { encoding: 'utf8' });
     assert.equal(git.status, 0, git.stderr);
+    // A commit binds the repo for the role proof (#913 inc 7): an unborn HEAD
+    // has no local repo binding, so no presence could ever prove the role.
+    const commit = spawnSync('git', ['-C', path, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
+      'commit', '--allow-empty', '-qm', 'fixture'], { encoding: 'utf8' });
+    assert.equal(commit.status, 0, commit.stderr);
   }
   mkdirSync(home);
   const env = { HOME: home, CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(dir, 'config'),
@@ -60,14 +69,19 @@ function fixture(t) {
     mkdirSync(join(root, 'presence'), { recursive: true });
     const sessionId = `session-${instance.split(':').at(-1)}`;
     writeFileSync(sessionPath(instance), JSON.stringify({ instance, name, state: 'live', sessionId, heartbeatAt: at,
-      startedAt: at, interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
-      workspace: { id: deriveTrustWorkspaceId(machine, path), path, host: 'codex', label: name } }), { mode: 0o600 });
+      startedAt: at, pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
+      interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+      workspace: { id: resolveLocalWorkspace(path).id, path, host: 'codex', label: name } }), { mode: 0o600 });
     const identity = resolveConductorTrustContextSync(env, instance, now, root, machine, false);
     const signer = { instance, privateKeyPem: readFileSync(identityKeyPaths(root, instance).privateKeyPath, 'utf8') };
     contexts.set(instance, { signer, identity, sessionId });
     return signer;
   }
   addActor(HOLDER, NAME, workspace);
+  const holderBinding = resolveLocalRepoBinding(workspace, machine);
+  assert.ok(holderBinding && !holderBinding.isLinkedWorktree, 'holder main-root binding');
+  appendConductorClaim(root, { type: 'claim', workspaceId: holderBinding.workspaceId, instance: HOLDER, at,
+    gitCommonDir: holderBinding.gitCommonDir });
   addActor(OTHER, 'Other-Conductor', foreign);
   addActor(OFFICER, 'Test-Swarm', control);
   const attachCli = instance => {
@@ -133,19 +147,21 @@ test('all folder adapters are scoped and the signed conductor journal records ap
     await assertDenied(x.act('trust', { profile, workspace: x.foreign }), /outside/);
     assert.deepEqual(await x.act('trust', { profile }), { profile, trust: 'trusted' });
   }
-  // A conductor agy approval records a repo-bound ledger grant, so a fixture
-  // repository without any commit cannot be bound and stays untrusted (#913 inc 6).
+  // A conductor agy approval records a repo-bound ledger grant through the
+  // inc 6 writer behind the inc 7 role proof; settings.json stays untouched.
   await assertDenied(x.act('trust', { profile: 'agy', workspace: x.foreign }), /outside/);
-  await assertDenied(x.act('trust', { profile: 'agy' }), /cannot bind trust target to a git worktree/);
+  assert.deepEqual(await x.act('trust', { profile: 'agy' }), { profile: 'agy', trust: 'trusted' });
+  const ledger = readTrustLedgerSync({ env: x.env }).grants.filter(grant => grant.profile === 'agy' && grant.state === 'active');
+  assert.equal(ledger.length, 1, 'the agy approval is an active ledger grant');
+  assert.equal(ledger[0].path, realpathSync(x.workspace));
+  assert.equal(ledger[0].grantor.actor, HOLDER);
   assert.equal(existsSync(join(x.env.HOME, '.gemini', 'antigravity-cli', 'settings.json')), false);
   assert.match(readFileSync(join(x.env.CODEX_HOME, 'config.toml'), 'utf8'), /trust_level = "trusted"/);
   assert.match(readFileSync(vibeFile, 'utf8'), /example-directory/);
   const audit = await x.act('audit');
-  assert.equal(audit.events.filter(event => event.action === 'trust' && event.phase === 'applied').length, 4);
+  assert.equal(audit.events.filter(event => event.action === 'trust' && event.phase === 'applied').length, 5);
   assert.equal(audit.events.filter(event => event.action === 'trust' && event.phase === 'denied').length, 5);
-  const refusedAgy = audit.events.filter(event => event.action === 'trust' && event.phase === 'uncertain');
-  assert.equal(refusedAgy.length, 1);
-  assert.match(refusedAgy[0].after.error, /cannot bind trust target to a git worktree/);
+  assert.equal(audit.events.filter(event => event.action === 'trust' && event.phase === 'uncertain').length, 0);
   assert.ok(audit.events.every(event => event.actor.scope === x.scope && event.actor.conductorName === NAME && event.at &&
     Object.hasOwn(event, 'before') && Object.hasOwn(event, 'after')));
   await assertDenied(x.act('audit', { workspace: x.foreign }), /outside/);
@@ -247,7 +263,10 @@ test('identity proof, stale presence, tampered grant and signed revocation all f
   const folderGrants = readOperatorJournal(x.paths.grants).map(event => event.body).filter(event => event.capability === 'folder.trust');
   assert.ok(folderGrants.some(event => event.id === grant.id));
   for (const event of folderGrants) writeHarnessGrant(x.store, x.paths, x.owner, x.at, { revoke: event.id });
-  await assertDenied(x.act('trust', { profile: 'codex' }), /owner-signed folder.trust grant/);
+  // Inc 7 retired folder.trust for h2a_trust: with every signed grant revoked
+  // the role-proven conductor still grants, while other caps keep their gate
+  // (seat.read above was still refused on a superseded session).
+  assert.deepEqual(await x.act('trust', { profile: 'codex' }), { profile: 'codex', trust: 'trusted' });
   rmSync(x.sessionPath(HOLDER));
   await assertDenied(x.act('seat.read'), /no fresh presence/);
 });
@@ -257,7 +276,7 @@ async function cli(x, args, options = {}) {
   let stderr = '';
   const streams = { cwd: () => x.workspace, stdout: { write: value => { out += value; } }, stderr: { write: value => { stderr += value; } } };
   const code = await runCli(['subcontractor', ...args, '--root', x.root, '--reason', REASON], streams,
-    { env: x.env, subcontractorMachineId: machine, ...options });
+    { env: x.env, subcontractorMachineId: machine, subcontractorTrustPolicy: TRUST_POLICY_BASE, ...options });
   return { code, out, stderr };
 }
 
@@ -364,10 +383,17 @@ test('the CLI and MCP share the evaluator with a fictitious machine identity', a
   const server = mcp(x);
   const names = server.listTools().map(tool => tool.name);
   assert.ok(names.includes('h2a_trust') && names.includes('h2a_subcontractor_launch'));
-  await assertDenied(server.callTool('h2a_trust', { workspace: x.foreign, reason: REASON, profile: 'codex', as: OTHER }), /outside/);
+  // The MCP server here carries no ready identity session, so the role proof
+  // refuses before any scope check (inc 7 mandatory caller.sessionId).
+  await assertDenied(server.callTool('h2a_trust', { workspace: x.foreign, reason: REASON, profile: 'codex', as: OTHER }), /live signing session/);
   const audit = await server.callTool('h2a_subcontractor_audit', { reason: REASON });
   assert.ok(audit.events.some(event => event.channel === 'cli' && event.phase === 'applied'));
-  assert.ok(audit.events.some(event => event.channel === 'mcp' && event.phase === 'denied'));
+  // A refusal before identity exists carries no workspace scope (as with the
+  // legacy live-session refusal), so it stays out of the scoped audit but is
+  // journaled: the workstation journal keeps the denied MCP attempt.
+  const journal = readOperatorJournal(x.paths.audit);
+  assert.ok(journal.some(event => event.channel === 'mcp' && event.phase === 'denied' && event.action === 'trust' &&
+    /live signing session/.test(event.after?.error ?? '')));
 });
 
 test('issue #911: conductor presence using presence-form workspace id is verified, keeps grant scope, and enforces worktree scope', async t => {
@@ -427,6 +453,7 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
     mkdirSync(join(root, 'presence'), { recursive: true });
     writeFileSync(sessionFile, JSON.stringify({
       instance: HOLDER, name: NAME, state: 'live', sessionId, heartbeatAt: at, startedAt: at,
+      pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
       interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
       workspace: { id: wsId, path: workspace, host: 'codex', label: NAME },
     }), { mode: 0o600 });
@@ -448,7 +475,11 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
 
   // Existing signed grant keyed on deriveTrustWorkspaceId works with the presence-form id.
   writeHarnessGrant(store, paths, owner, at, { identity: ctx, capability: 'folder.trust', expiresAt });
-  const trustDeps = { env, machineId: machine, now: () => now, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') };
+  const mainBinding = resolveLocalRepoBinding(workspace, machine);
+  assert.ok(mainBinding && !mainBinding.isLinkedWorktree, 'main-root binding');
+  appendConductorClaim(root, { type: 'claim', workspaceId: mainBinding.workspaceId, instance: HOLDER, at,
+    gitCommonDir: mainBinding.gitCommonDir });
+  const trustDeps = { env, machineId: machine, now: () => now, trustPolicy: TRUST_POLICY_BASE, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') };
   const callTrust = (target, profile = 'codex') =>
     runSubcontractorOperation({ store, channel: 'mcp', trustDeps, caller: () => ({ signer, sessionId }) },
       { action: 'trust', workspace: target, profile, reason: REASON });
@@ -472,7 +503,9 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
         err.message === `conductor workspace id mismatch for ${HOLDER} (presence ${wrongId} !== derived ${presenceIdW})`,
     );
     const denied = await callTrust(workspace, 'codex');
-    assert.equal(denied.error, `conductor workspace id mismatch for ${HOLDER} (presence ${wrongId} !== derived ${presenceIdW})`);
+    // The MCP trust verb proves the role first (inc 7), so a presence carrying
+    // another workspace id is refused as not-main-root before the legacy path.
+    assert.equal(denied.error, 'trust-not-main-root: presence is not at the repository main root');
   }
 
   // 4) Fail closed if derivation fails (missing machine id, unresolvable workspace path, or durable id without git history).
@@ -569,6 +602,7 @@ test('issue #911 review fixes: fail closed on git failure/damaged .git and scrub
     mkdirSync(join(root, 'presence'), { recursive: true });
     writeFileSync(sessionFile, JSON.stringify({
       instance: HOLDER, name: NAME, state: 'live', sessionId, heartbeatAt: at, startedAt: at,
+      pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
       interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
       workspace: { id: wsId, path: wsPath, host: 'codex', label: NAME },
     }), { mode: 0o600 });
@@ -632,13 +666,15 @@ test('issue #911 review fixes: fail closed on git failure/damaged .git and scrub
   assert.equal(plainCtx.workspaceReal, plainReal);
   assert.equal(plainCtx.workspaceId, plainUuid);
   writeHarnessGrant(store, paths, owner, at, { identity: plainCtx, capability: 'folder.trust', expiresAt });
+  // The MCP trust verb refuses earlier than the scope check (inc 7): a
+  // non-git presence workspace carries no repo binding and is not a main root.
   await assertDenied(
     runSubcontractorOperation(
       { store, channel: 'mcp', trustDeps: { env, machineId: machine, now: () => now, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') },
         caller: () => ({ signer, sessionId }) },
       { action: 'trust', workspace: plainDir, profile: 'codex', reason: REASON },
     ),
-    /non-git workspaces are not supported/,
+    /trust-not-main-root: presence workspace is not a bound git repository/,
   );
   assert.throws(
     () => resolveConductorTrustContextSync(noGitEnv, HOLDER, now, root, machine, false),

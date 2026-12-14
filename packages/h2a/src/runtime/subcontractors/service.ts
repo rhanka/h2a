@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { ConductorTrustContext, NativeTrustHost, TrustCliDeps } from "@sentropic/h2a-runtime/conductor-trust";
 import { currentIdentity, observeProcess, ownerLiveness } from "../handover/admission.js";
 import { ensureDurableDirectory } from "../identity/durable.js";
@@ -10,13 +10,14 @@ import type { LocalStore } from "../local-files/store.js";
 import { executeH2aRun, validateH2aRunRequest, type H2aRunDelegation, type H2aRunExecutor, type H2aRunRequest } from "../mcp/agent-launch.js";
 import type { H2ASendSigner } from "../send.js";
 import { appendJsonlPrivate, h2aTrustAuditPath, readTrustAuditEventsStrict } from "../onboarding-core.js";
+import { verifyConductorRoleProofSync } from "../trust/role-proof.js";
 import { codexHookAdapter, hookDefinition, isWorkspaceHook, type HookAdapter } from "./codex-hooks.js";
 import { authorizeHarnessOperation, operationDigest, readGrants, subcontractorPaths, verifiesHarnessResult,
   type Capability, type Reserve } from "./grants.js";
 
 export const TRUST_HOSTS = ["codex", "muse", "claude", "vibe", "agy"] as const;
 const capabilities: Readonly<Partial<Record<string, Capability>>> = {
-  trust: "folder.trust", "hooks.list": "hook.review", "hooks.approve": "hook.review", "hooks.refuse": "hook.review",
+  trust: "folder.trust", "trust.list": "folder.trust", "trust.revoke": "folder.trust", "hooks.list": "hook.review", "hooks.approve": "hook.review", "hooks.refuse": "hook.review",
   "hooks.activate": "hook.activate", "seat.read": "seat.read", "seat.request": "seat.request", "seat.release": "seat.release",
   "seat.apply": "seat.assign", launch: "agent.launch", audit: "audit.read", "audit.workstation": "audit.workstation",
 };
@@ -236,6 +237,26 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
     return ctx;
   }
 
+  // MCP h2a_trust (#913 inc 7, design §1/§5.7): the caller must prove the
+  // claimed main-root conductor role for THIS live session, so the legacy
+  // owner-signed folder.trust capability no longer gates the trust verbs.
+  function requireRoleIdentity(): ConductorTrustContext {
+    const live = options.caller();
+    if (!caller || !live || live.signer.instance !== caller.signer.instance || live.sessionId !== caller.sessionId || !caller.sessionId) {
+      throw new Error("a live signing session is required");
+    }
+    if (deps.machineId === null) throw new Error("trust-presence-unproven: machine identity is unreadable");
+    const proof = verifyConductorRoleProofSync({ root: paths.root, instance: caller.signer.instance, channel: "mcp",
+      sessionId: caller.sessionId, env, now: now(), ...(deps.machineId ? { machineId: deps.machineId } : {}) });
+    if (!proof.ok) throw new Error(`${proof.code}: ${proof.message}`);
+    base.actor = { instance: proof.incarnation.instance, conductorName: proof.presence.name ?? null, scope: proof.binding.legacyWorkspaceId };
+    return { instance: proof.incarnation.instance, root: paths.root, workspaceReal: proof.binding.targetReal,
+      workspaceId: proof.binding.legacyWorkspaceId, localCloneKey: proof.binding.localCloneKey,
+      legacyWorkspaceId: proof.binding.legacyWorkspaceId, repoWorkspaceId: proof.binding.repoWorkspaceId,
+      gitCommonDir: proof.binding.gitCommonDir, ...(proof.presence.name ? { conductorName: proof.presence.name } : {}),
+      sessionId: proof.incarnation.sessionId };
+  }
+
   const result = await runWithLock(async () => {
     const history = readOperatorJournal<HarnessAudit>(paths.audit);
     const record = (phase: HarnessAudit["phase"], before: unknown, after: unknown) =>
@@ -247,7 +268,9 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       const delegatedSeat = delegatedRun && delegatedSeats && mostRecent([...delegatedSeats.values()], seat =>
         seat.name === delegatedRun.name && seat.profile === delegatedRun.profile && seat.workspace === delegatedRun.workspace);
       if (delegatedRun && !delegatedSeat) return undefined;
-      const identity = requireIdentity();
+      const trustAction = action === "trust" || action === "trust.list" || action === "trust.revoke";
+      const roleTrust = trustAction && options.channel === "mcp";
+      const identity = roleTrust ? requireRoleIdentity() : requireIdentity();
       const workstation = action === "audit.workstation" || action === "seat.apply";
       if (!workstation) base.workspaceScope = identity.workspaceId;
       const signed = delegatedGrants ?? readGrants(paths);
@@ -262,11 +285,19 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       };
       const capability = Object.hasOwn(capabilities, action) ? capabilities[action] : undefined;
       if (!capability) throw new Error("unsupported conductor operation. Purchases, cap changes and transfers are owner operations");
-      const reason = text(args, "reason", 1024);
+      const reason = action === "trust.list" && typeof args.reason !== "string" ? "list trust grants" : text(args, "reason", 1024);
       base.reason = reason;
       const workspace = workstation ? paths.root : typeof args.workspace === "string" ? args.workspace : identity.workspaceReal;
       base.target = workspace;
-      base.proof = authorize(capability);
+      if (!roleTrust) base.proof = authorize(capability);
+      // Owner policy is evaluated before the scope check (design §5.7 order:
+      // role proof, policy, scope, writer); the writer re-evaluates it under
+      // its own locks, so a policy flipped in between still fails closed.
+      if (roleTrust && action === "trust") {
+        let policyTarget = resolve(workspace);
+        try { policyTarget = realpathSync(policyTarget); } catch { /* the scope check refuses the missing target */ }
+        trust.enforceTrustPolicySync(profileOf(args), policyTarget, identity, deps);
+      }
       const target = workstation ? paths.root : trust.checkConductorTargetScopeSync(env, identity, workspace, deps.worktreeLister).targetReal;
       if (options.workspaceRoot && !workstation) {
         const startup = realpathSync(options.workspaceRoot);
@@ -274,7 +305,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       }
       base.target = target;
       if (action === "launch" && options.readPrompt) args = { ...args, prompt: options.readPrompt() };
-      base.proof = authorize(capability);
+      if (!roleTrust) base.proof = authorize(capability);
       const apply = <T>(before: unknown, after: T): T => {
         if (seatChanges.has(action)) base.proof = authorize(capability, operationDigest({ before, after }));
         record("applied", before, after);
@@ -300,7 +331,42 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
         apply(null, { count: events.length });
         return { events, ...(end > events.length ? { before: events[0]?.id } : {}) };
       }
-      if (action === "trust") {
+      if (trustAction) {
+        const ledgerDeps = { env, ...(deps.now ? { now: deps.now } : {}),
+          ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) };
+        if (action === "trust.list") {
+          if (!identity.localCloneKey) throw new Error("trust list requires the conductor clone binding");
+          let prefix: string | undefined;
+          if (typeof args.pathPrefix === "string") {
+            prefix = resolve(args.pathPrefix);
+            try { prefix = realpathSync(prefix); } catch { /* an unknown prefix simply matches nothing */ }
+          }
+          const profile = args.profile === undefined ? undefined : profileOf(args);
+          const nowMs = now();
+          const grants = trust.readTrustLedgerSync(ledgerDeps).grants
+            .filter(grant => grant.localCloneKey === identity.localCloneKey && (profile === undefined || grant.profile === profile) &&
+              (prefix === undefined || grant.path === prefix || grant.path.startsWith(`${prefix}/`)))
+            .map(grant => ({ ...grant, state: trust.trustGrantState(grant,
+              trust.captureTrustGrantTarget(grant.path, { env, ...(deps.machineId ? { machineId: deps.machineId } : {}) })?.identity, nowMs) }))
+            .filter(grant => args.includeInactive === true || grant.state === "active");
+          return apply(null, { grants });
+        }
+        if (action === "trust.revoke") {
+          if (!identity.localCloneKey) throw new Error("trust revoke requires the conductor clone binding");
+          const cloneKey = identity.localCloneKey;
+          const ledger = trust.readTrustLedgerSync(ledgerDeps).grants.filter(grant => grant.localCloneKey === cloneKey);
+          const grantId = typeof args.grantId === "string" && args.grantId ? args.grantId : undefined;
+          const matches = grantId !== undefined ? ledger.filter(grant => grant.grantId === grantId)
+            : ledger.filter(grant => grant.profile === profileOf(args) && grant.path === target);
+          if (matches.length === 0) {
+            throw new Error(grantId !== undefined ? `unknown trust grant ${grantId} in this clone`
+              : "no trust grant for this profile and workspace in this clone");
+          }
+          const revoked = trust.revokeTrustGrantsSync(grantId !== undefined ? { grantId, localCloneKey: cloneKey }
+            : { profile: profileOf(args), path: target, localCloneKey: cloneKey }, identity.instance, ledgerDeps);
+          return apply({ grantIds: matches.map(grant => grant.grantId) },
+            { revoked: revoked.grantIds, alreadyInactive: revoked.alreadyInactive });
+        }
         const profile = profileOf(args);
         if (args.refuse !== undefined) throw new Error("folder refusals are reserved for the owner");
         const before = trust.conductorFolderTrustSync(profile, target, deps);
@@ -368,7 +434,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
         if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error("invalid subcontractor name");
         const units = args.units === undefined ? 1 : unitsOf(args.units, "units");
         if (units > 1) base.quotaProof = authorize("quota.reserve");
-        const { actor: holder, grantId } = base.proof.admission;
+        const { actor: holder, grantId } = base.proof!.admission;
         const candidate: Seat = { id: randomUUID(), scope: identity.workspaceId, holder: holder.conductorName,
           holderUuid: holder.agentUuid, grantIds: [grantId, ...(base.quotaProof ? [base.quotaProof.admission.grantId] : [])],
           workspace: target, profile, units, name, state: "requested",
@@ -391,7 +457,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
 
       const seat = delegatedSeat ?? seats.get(text(args, "lease", 64));
       if (!seat || (!workstation && (!sameScope(seat, identity) || seat.holder !== identity.conductorName ||
-          seat.holderUuid !== base.proof.admission.actor.agentUuid || seat.workspace !== target))) {
+          seat.holderUuid !== base.proof!.admission.actor.agentUuid || seat.workspace !== target))) {
         throw new Error("seat request is outside the caller's authority");
       }
       if (action !== "launch") {

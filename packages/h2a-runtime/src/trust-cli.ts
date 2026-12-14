@@ -74,6 +74,7 @@ import { SESSION_CLASS_ENV } from "./session-class.js";
 import { formatTrustOwnerAlertLine } from "./trust-alerts.js";
 import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPolicyDocument, type TrustPolicyProfile, type TrustPolicySetOptions } from "./trust-policy.js";
 import { captureTrustGrantTarget, readTrustLedgerSync, recordTrustGrantSync, revokeTrustGrantsSync, trustGrantState } from "./trust-ledger.js";
+export { captureTrustGrantTarget, readTrustLedgerSync, revokeTrustGrantsSync, trustGrantState } from "./trust-ledger.js";
 
 export interface TrustCliDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -1331,7 +1332,7 @@ export function conductorFolderTrustSync(cli: NativeTrustHost, targetReal: strin
   return trustDecision(readCurrentTrustContentSync(cli, env, trustUid()), cli, targetReal) === "trusted";
 }
 
-function enforceTrustPolicySync(cli: NativeTrustHost, targetReal: string, actor: { instance?: string; conductorName?: string; workspaceReal?: string }, deps: TrustCliDeps): TrustPolicyDocument {
+export function enforceTrustPolicySync(cli: NativeTrustHost, targetReal: string, actor: { instance?: string; conductorName?: string; workspaceReal?: string }, deps: TrustCliDeps): TrustPolicyDocument {
   const env = deps.env ?? process.env;
   const res: { policy: TrustPolicyDocument; alert?: TrustOwnerAlert } = deps.trustPolicy !== undefined ? { policy: deps.trustPolicy }
     : loadTrustPolicy({ env, ...(actor.workspaceReal ? { workspaceReal: actor.workspaceReal } : {}), targetReal });

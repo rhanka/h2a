@@ -815,7 +815,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_subcontractor_audit": {
         const input = args ?? {};
         const inputAction = typeof input.action === "string" ? input.action : "";
-        const action = toolName === "h2a_trust" ? "trust" : toolName === "h2a_subcontractor_hooks" ? `hooks.${inputAction}` :
+        const action = toolName === "h2a_trust" ? (inputAction === "list" ? "trust.list" : inputAction === "revoke" ? "trust.revoke" : "trust") : toolName === "h2a_subcontractor_hooks" ? `hooks.${inputAction}` :
           toolName === "h2a_subcontractor_seats" ? `seat.${inputAction}` : toolName === "h2a_subcontractor_launch" ? "launch" :
           input.workstation === true ? "audit.workstation" : "audit";
         return import("../subcontractors/service.js").then(({ runSubcontractorOperation }) =>
