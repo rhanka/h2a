@@ -108,6 +108,11 @@ export function logicalLockId(lockPath: string): string {
   }
 }
 
+/** Path-free refusal text: a returned message names the lock, never its location. */
+export function lockTimeoutMessage(lock: { readonly lockPath: string }): string {
+  return `LockTimeoutError: could not acquire ${logicalLockId(lock.lockPath)} lock`;
+}
+
 export function notifyObserver(
   observe: ((event: LockObservation) => void) | undefined,
   event: LockObservation
