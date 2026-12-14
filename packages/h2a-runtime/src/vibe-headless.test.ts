@@ -4,20 +4,25 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless, resolveVibeApiKey, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
+import { buildVibeHeadlessArgs, createVibeIdleWatchdog, launchVibeHeadless, reapVibeGroup, resolveVibeApiKey, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
 
 let root: string;
 let checkout: string;
 let lane: string;
 let vibeHome: string;
+// 60 s, not 1 s: a fake Vibe is a whole node process, and on a loaded runner
+// its boot alone can idle past a one-second watchdog and report a stall.
+const FIXTURE_IDLE_MS = 60_000;
 const fixture = (workspace = lane, name = "fixture") => ({ workspace, name, prompt: "Fictitious brief",
-  detached: true, h2aSidecar: false, idleTimeoutMs: 1000, model: "deepseek-4.1-flash" });
+  detached: true, h2aSidecar: false, idleTimeoutMs: FIXTURE_IDLE_MS, model: "deepseek-4.1-flash" });
 const authorize = () => {};
 /** Supervisor pids started by the current case; teardown awaits every one. */
 const supervisors = new Set<number>();
 
 async function waitProcessExit(pid: number): Promise<void> {
-  for (let attempt = 0; attempt < 1000; attempt++) {
+  // 500 x 10 ms: bounded well inside the hook timeout, so a hung supervisor is
+  // SIGKILLed by the fallback below instead of timing the hook out first.
+  for (let attempt = 0; attempt < 500; attempt++) {
     try { process.kill(pid, 0); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return; }
     await delay(10);
@@ -25,7 +30,7 @@ async function waitProcessExit(pid: number): Promise<void> {
   try { process.kill(-pid, "SIGKILL"); } catch { /* Already gone. */ }
   for (let attempt = 0; attempt < 200; attempt++) {
     try { process.kill(pid, 0); }
-    catch { return; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return; }
     await delay(10);
   }
 }
@@ -40,11 +45,23 @@ function git(...args: string[]) {
 }
 
 async function receipt(path: string) {
-  for (let attempt = 0; attempt < 160; attempt++) {
+  // 400 x 25 ms: a deadline run legitimately needs its budget plus the 2 s
+  // SIGKILL grace before it can publish, so 4 s was a false failure waiting
+  // to happen on a loaded runner.
+  for (let attempt = 0; attempt < 400; attempt++) {
     if (existsSync(path)) return JSON.parse(readFileSync(path, "utf8"));
     await delay(25);
   }
   throw new Error(`Missing Vibe result ${path}`);
+}
+
+/** Wait until the supervised child has written something: it is up from then on. */
+async function childOutput(path: string) {
+  for (let attempt = 0; attempt < 160; attempt++) {
+    try { const text = readFileSync(path, "utf8"); if (text) return text; } catch { /* Not opened yet. */ }
+    await delay(25);
+  }
+  throw new Error(`Missing Vibe output ${path}`);
 }
 
 function fakeVibe(code: string, symlinked = false) {
@@ -114,6 +131,28 @@ it("cannot certify that Vibe is idle without a CPU reading", () => {
   expect(stalled(2800, 0, 0)).toBe(true);
 });
 
+it("reaps the Vibe process group fail-closed on a monotonic clock", async () => {
+  const failure = (code: string) => Object.assign(new Error(code), { code });
+  // Nothing was spawned, so there is no group to prove gone.
+  expect(await reapVibeGroup(undefined)).toBe(true);
+  // ESRCH is the only answer that proves the group is empty.
+  expect(await reapVibeGroup(4_000_000, { probe: () => { throw failure("ESRCH"); } })).toBe(true);
+  // A persistent EPERM never proves it: the caller must be told reaping failed.
+  let clock = 0;
+  expect(await reapVibeGroup(4_000_000, { now: () => clock,
+    sleep: ms => { clock += ms; return Promise.resolve(); }, probe: () => { throw failure("EPERM"); } })).toBe(false);
+  // An unexpected probe error is not a proof of death either.
+  expect(await reapVibeGroup(4_000_000, { probe: () => { throw failure("EIO"); } })).toBe(false);
+  // The bound is measured on the injected monotonic clock: one wait that jumps
+  // past it ends the loop at once, where a wall clock would keep re-probing.
+  let jumped = 0;
+  let probes = 0;
+  expect(await reapVibeGroup(4_000_000, { now: () => jumped,
+    sleep: () => { jumped += 60_000; return Promise.resolve(); }, probe: () => { probes++; throw failure("EPERM"); } }))
+    .toBe(false);
+  expect(probes).toBe(1);
+});
+
 describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
   beforeEach(() => {
     supervisors.clear();
@@ -146,7 +185,9 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     await Promise.all([...supervisors].map(waitProcessExit));
     supervisors.clear();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  });
+    // The teardown itself is bounded by waitProcessExit; the explicit hook
+    // timeout keeps a hung supervisor inside this hook instead of Vitest's 10 s.
+  }, 20_000);
 
   it("refuses main, a plain directory, MCP-enabled and attached launches before creating output", async () => {
     for (const [run, message] of [
@@ -215,8 +256,8 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     ] as const) {
       const launch = await launchTracked({ ...fixture(lane, name), ...(maxDurationMs ? { maxDurationMs } : {}) }, authorize);
       if (launch.state !== "started") throw new Error(launch.error);
-      expect(launch.limits).toEqual({ maxDurationMs: expected, effectiveMaxDurationMs: expected, idleTimeoutMs: 1000 });
-      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", maxDurationMs: expected, idleTimeoutMs: 1000 });
+      expect(launch.limits).toEqual({ maxDurationMs: expected, effectiveMaxDurationMs: expected, idleTimeoutMs: FIXTURE_IDLE_MS });
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", maxDurationMs: expected, idleTimeoutMs: FIXTURE_IDLE_MS });
     }
   });
 
@@ -330,6 +371,174 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     if (launch.state !== "started") throw new Error(launch.error);
     expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
   });
+
+  it("reaps by supervisor liveness, not the launcher's, once the claim is stamped", async () => {
+    const claim = join(lane, ".tmp", "vibe-active", "claim");
+    mkdirSync(join(lane, ".tmp", "vibe-active"), { recursive: true });
+    const stamp = (holder: number, supervisor: number) => writeFileSync(claim, JSON.stringify({
+      lane, main: checkout, holder, token: "b".repeat(32), delegation: { depth: 1 }, supervisor,
+    }));
+    // A live supervisor blocks even after the launcher that reserved it exited.
+    stamp(2 ** 22 + 7, process.pid);
+    expect(await launchTracked(fixture(lane, "supervisor-live"), authorize)).toMatchObject({
+      state: "not-started", error: "This worktree already has a Vibe run reservation in .tmp/vibe-active",
+    });
+    // A dead supervisor is reaped even while its launcher is still alive.
+    stamp(process.pid, 2 ** 22 + 7);
+    fakeVibe("console.log('orphaned by a dead supervisor');");
+    const launch = await launchTracked(fixture(lane, "supervisor-dead"), authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+  });
+
+  it("stamps the supervisor pid into the claim it proved, never trusting the launcher", async () => {
+    const directory = join(lane, ".h2a", "runs", "stamped");
+    const active = join(lane, ".tmp", "vibe-active");
+    mkdirSync(directory, { recursive: true });
+    mkdirSync(active, { recursive: true });
+    // A directly invoked supervisor was never stamped by a launcher: only the
+    // process that proves the reservation may record its own pid in it.
+    const claim = JSON.stringify({ lane, main: checkout, holder: process.pid,
+      token: "c".repeat(32), delegation: { depth: 1 } });
+    writeFileSync(join(active, "claim"), claim);
+    fakeVibe(`
+      import { readFileSync } from 'node:fs';
+      const claim = JSON.parse(readFileSync('.tmp/vibe-active/claim', 'utf8'));
+      process.stdout.write(JSON.stringify({ stampedByParent: claim.supervisor === process.ppid,
+        alive: claim.supervisor > 1, holder: claim.holder }));
+    `);
+    execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+      directory, "1000", "5000", claim], {
+      cwd: lane, stdio: "pipe", timeout: 15_000,
+      env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: join(lane, ".tmp"),
+        TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp"), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" },
+    });
+    expect(await receipt(join(directory, "result.json"))).toMatchObject({ state: "done", exitCode: 0 });
+    expect(JSON.parse(readFileSync(join(directory, "output.log"), "utf8")))
+      .toEqual({ stampedByParent: true, alive: true, holder: process.pid });
+    expect(existsSync(active)).toBe(false);
+  });
+
+  it("never clobbers a foreign reservation when the handed token differs", async () => {
+    const directory = join(lane, ".h2a", "runs", "foreign-token");
+    const active = join(lane, ".tmp", "vibe-active");
+    mkdirSync(directory, { recursive: true });
+    mkdirSync(active, { recursive: true });
+    // A live claim belonging to someone else, and a supervisor handed a
+    // different token: the proof must refuse and the claim must survive as is.
+    const foreign = JSON.stringify({ lane, main: checkout, holder: 2 ** 22 + 7,
+      token: "d".repeat(32), delegation: { depth: 1 } });
+    writeFileSync(join(active, "claim"), foreign);
+    const handed = JSON.stringify({ lane, main: checkout, holder: process.pid,
+      token: "e".repeat(32), delegation: { depth: 1 } });
+    execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+      directory, "1000", "5000", handed], {
+      cwd: lane, stdio: "pipe", timeout: 15_000,
+      env: { ...process.env, MISTRAL_API_KEY: "fictitious-key" },
+    });
+    expect(await receipt(join(directory, "result.json"))).toMatchObject({
+      state: "failed", error: expect.stringMatching(/valid worktree reservation/),
+    });
+    expect(readFileSync(join(active, "claim"), "utf8")).toBe(foreign);
+  });
+
+  it("releases the reservation when its own cleanup throws after the child exits", async () => {
+    const directory = join(lane, ".h2a", "runs", "cleanup-throws");
+    const active = join(lane, ".tmp", "vibe-active");
+    mkdirSync(directory, { recursive: true });
+    // rmSync(force) on a directory throws EISDIR: the supervisor's cleanup
+    // fails after a successful child, and the reservation must still be freed.
+    mkdirSync(join(directory, "prompt"), { recursive: true });
+    writeFileSync(join(directory, "prompt", "kept"), "not a file");
+    mkdirSync(active, { recursive: true });
+    const claim = JSON.stringify({ lane, main: checkout, holder: process.pid,
+      token: "f".repeat(32), delegation: { depth: 1 } });
+    writeFileSync(join(active, "claim"), claim);
+    fakeVibe("console.log('cleanup throws');");
+    expect(() => execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+      directory, "1000", "5000", claim], {
+      cwd: lane, stdio: "pipe", timeout: 15_000,
+      env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: join(lane, ".tmp"),
+        TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp"), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" },
+    })).toThrow(/EISDIR/);
+    expect(existsSync(active)).toBe(false);
+  });
+
+  it("kills a detached descendant before the receipt becomes visible", async () => {
+    const pidFile = join(root, "descendant.pid");
+    // Same process group, stdio closed, SIGTERM ignored: only the group kill
+    // reaches it, and the receipt must not be published while it still runs.
+    fakeVibe(`
+      import { spawn } from 'node:child_process';
+      import { writeFileSync } from 'node:fs';
+      const descendant = spawn(process.execPath,
+        ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: 'ignore' });
+      writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
+      descendant.unref();
+      process.stdout.write('spawned a descendant');
+    `);
+    const launch = await launchTracked(fixture(lane, "descendant"), authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+    // A receipt is a teardown contract: the descendant is gone when it appears.
+    const descendant = Number(readFileSync(pidFile, "utf8"));
+    expect(descendant).toBeGreaterThan(1);
+    let probe: string | undefined;
+    try { process.kill(descendant, 0); } catch (error) { probe = (error as NodeJS.ErrnoException).code; }
+    expect(probe).toBe("ESRCH");
+  }, 25_000);
+
+  it("publishes a receipt and releases after a repeated SIGTERM during the grace delay", async () => {
+    // The fake build ignores SIGTERM, so the supervisor waits out its fixed
+    // grace delay with its signal handling already exercised once.
+    fakeVibe("process.on('SIGTERM', () => {}); process.stdout.write('working'); setInterval(() => {}, 1000);");
+    const launch = await launchTracked(fixture(lane, "repeat-signal"), authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    const active = join(lane, ".tmp", "vibe-active");
+    expect(existsSync(active)).toBe(true);
+    // The child is up, so the supervisor is past startup and in its grace path.
+    await childOutput(launch.logs.path);
+    process.kill(launch.session.pid, "SIGTERM");
+    await delay(300);
+    // A second identical signal must not kill the supervisor outright: the run
+    // still ends through its own escalation and teardown.
+    process.kill(launch.session.pid, "SIGTERM");
+    expect(await receipt(launch.result.path)).toMatchObject({ kind: "h2a.run.failure", state: "failed",
+      code: "vibe-process-failed", signal: "SIGKILL", error: "Vibe stopped: interrupted" });
+    expect(existsSync(active)).toBe(false);
+  }, 20_000);
+
+  it("publishes a receipt and releases when the signal arrives during startup", async () => {
+    // A slow git widens the supervisor's startup window (worktree proof and
+    // lane journal). The shim records each caller's parent, so the signal is
+    // sent only once the SUPERVISOR is inside its proof — past process boot,
+    // before its child exists, which is the window this test is about.
+    const realGit = (process.env.PATH ?? "").split(":").filter(Boolean)
+      .map(dir => join(dir, "git")).find(path => existsSync(path));
+    if (!realGit) throw new Error("fixture requires a real git on PATH");
+    const shimDir = join(root, "startup-git-shim");
+    const callers = join(root, "git-callers");
+    mkdirSync(shimDir);
+    writeFileSync(join(shimDir, "git"),
+      `#!/bin/sh\nprintf '%s\\n' "$PPID" >> '${callers}'\nsleep 0.25\nexec '${realGit}' "$@"\n`, { mode: 0o700 });
+    vi.stubEnv("PATH", `${shimDir}:${process.env.PATH}`);
+    fakeVibe("console.log('started after the signal');");
+    const launch = await launchTracked(fixture(lane, "startup-signal"), authorize);
+    if (launch.state !== "started") throw new Error(launch.error);
+    const active = join(lane, ".tmp", "vibe-active");
+    let supervisorInProof = false;
+    for (let attempt = 0; attempt < 200 && !supervisorInProof; attempt++) {
+      try {
+        supervisorInProof = readFileSync(callers, "utf8").split("\n").some(pid => pid && pid !== String(process.pid));
+      } catch { /* The launcher's own git has not run yet. */ }
+      if (!supervisorInProof) await delay(10);
+    }
+    expect(supervisorInProof).toBe(true);
+    process.kill(launch.session.pid, "SIGTERM");
+    expect(await receipt(launch.result.path)).toMatchObject({ kind: "h2a.run.failure", state: "failed",
+      error: "Vibe stopped: interrupted" });
+    expect(existsSync(active)).toBe(false);
+  }, 25_000);
 
   it("refuses auto-approval while a Vibe config layer still enables MCP", async () => {
     const reasons = [
@@ -620,7 +829,7 @@ exec "$@"
       // file: the gate shim can only see it if the supervisor writes it first.
       execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
         directory, "1000", "5000", claim], {
-        cwd: lane, stdio: "pipe",
+        cwd: lane, stdio: "pipe", timeout: 15_000,
         env: { ...process.env, MISTRAL_API_KEY: secret, TMPDIR: temp, TMP: temp, TEMP: temp,
           VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]", VIBE_GATE: gate },
       });
@@ -644,7 +853,7 @@ exec "$@"
       if (status === "malformed") writeFileSync(keyFile, "");
       execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
         directory, "1000", "5000", claim], {
-        cwd: lane, env: { ...process.env, MISTRAL_API_KEY: undefined }, stdio: "pipe",
+        cwd: lane, env: { ...process.env, MISTRAL_API_KEY: undefined }, stdio: "pipe", timeout: 15_000,
       });
       expect(await receipt(join(directory, "result.json"))).toMatchObject({
         state: "failed", error: status === "malformed" ? "MISTRAL_API_KEY is malformed"
@@ -689,10 +898,10 @@ exec "$@"
     writeFileSync(join(directory, "result.json.pending"), "");
     expect(() => execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
       directory, "1000", "5000", claim], {
-      cwd: lane, stdio: "pipe",
+      cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: "fictitious-key",
         TMPDIR: temp, TMP: temp, TEMP: temp, VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" },
-    })).toThrow();
+    })).toThrow(/EEXIST/);
     expect(existsSync(active)).toBe(false);
   });
 
@@ -706,7 +915,7 @@ exec "$@"
     writeFileSync(join(active, "claim"), claim);
     execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
       directory, "1000", "5000", claim], {
-      cwd: lane, stdio: "pipe",
+      cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: undefined },
     });
     expect(await receipt(join(directory, "result.json"))).toMatchObject({
