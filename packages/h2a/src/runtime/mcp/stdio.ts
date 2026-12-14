@@ -646,8 +646,18 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   const frameBudget = server.frameBudget;
   const recover = (intactJson: string): PayloadRecoveryRef | undefined => {
     try {
-      return server.payloadStore.persistOutput(Buffer.from(intactJson, "utf8"));
-    } catch {
+      // #917 RC-2 item 1: on a central attachment the persist must never wait
+      // on flock (spawnSync, up to 5 s, self-deadlocking against an async
+      // bothLocks holder). Non-blocking: contention fails closed with no
+      // recovery ref and the dispatcher retries next tick. Standalone stdio
+      // keeps the blocking persist so CLI callers still get a recovery ref.
+      return server.payloadStore.persistOutput(
+        Buffer.from(intactJson, "utf8"),
+        options.centralAttachment ? { nonBlocking: true } : undefined);
+    } catch (error) {
+      // Let boundNotificationFrame record the real cause instead of "unknown";
+      // boundResponseFrame catches it and simply drops the recovery ref.
+      if (error instanceof MutationLockUnavailableError) throw error;
       return undefined;
     }
   };
