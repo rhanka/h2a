@@ -77,11 +77,13 @@ vi.mocked(fsyncSync).mockImplementation((fd: number) => {
 import { loadClaudeAccountOwnerPolicy } from "./claude-account-owner-policy-file.js";
 
 import {
+  CLAUDE_RC_OBSERVATION_FRESHNESS_MS,
   LOT0_CAPABILITIES,
   accountIdentityKey,
   bindClaudeAccountObservation,
   checkClaudeRcOptInEligibility,
   claudeAccountEnvironmentKey,
+  claudeGuardedExitSupport,
   computeClaudeAccountBindingDigest,
   createClaudeAccountGenerationTracker,
   isClaudeAccountInOwnerPolicy,
@@ -92,19 +94,30 @@ import {
   observeRemoteControlScreen,
   parseClaudeAuthStatus,
   resolveCanonicalRcName,
+  runClaudeGuardedExit,
+  runClaudeRcForkAction,
   runClaudeRcTerminalAction,
   sameClaudeAccount,
   validateClaudeAccountOwnerPolicy,
   verifyBoundClaudeAccountEvidence,
+  verifyLiveClaudeRcState,
   type ClaudeAccountEnvironmentBinding,
   type ClaudeAccountOwnerPolicy,
   type ClaudeAccountSourceSession,
   type ClaudeAuthStatusParse,
   type ClaudeAuthStatusRunner,
+  type ClaudeGuardedExitAdvertRefusal,
+  type ClaudeGuardedExitOwnerState,
+  type ClaudeGuardedExitSupportInput,
+  type ClaudeGuardedExitWiring,
+  type ClaudeGuardedExitWrite,
+  type ClaudeLiveRcStateObservation,
+  type ClaudeLiveRcStateObserver,
   type ClaudeRcOptInTuple,
   type ClaudeRcPreActionAudit,
 } from "./claude-account-rc-observe.js";
 import { appendClaudeRcPreActionAudit, type ClaudeRcPreActionAuditRecord } from "./claude-account-rc-audit.js";
+import { parseNativeTerminalRequest } from "./protocol.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, "..", "fixtures", "claude-account-rc");
@@ -2377,3 +2390,1315 @@ describe("Step 5 — Lot 4 durable pre-action audit before any RC terminal actio
   });
 });
 
+describe("Step 6 — Extend Lot 7 with proven live RC state", () => {
+  const LIVE_SESSION: ClaudeAccountSourceSession = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+    host: "fixture-host-1",
+    workspace: "/fixture/workspace-a",
+  };
+  const EXACT_OPT_IN: ClaudeRcOptInTuple = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+  };
+  const NOW = Date.parse("2026-12-13T10:00:00.000Z");
+  const PROVEN_DISCONNECT: ClaudeLiveRcStateObservation = {
+    provenance: "live-rc-state",
+    state: "recoverable-disconnect",
+    session: LIVE_SESSION,
+    observedAt: NOW,
+  };
+
+  let root: string;
+  let auditPath: string;
+  beforeEach(() => {
+    const stateRoot = process.env.H2A_TEST_STATE_ROOT;
+    if (!stateRoot) throw new Error("H2A_TEST_STATE_ROOT is required");
+    root = realpathSync(mkdtempSync(join(stateRoot, "claude-rc-live-")));
+    auditPath = join(root, "audit", "claude-rc-pre-action.jsonl");
+  });
+  afterEach(() => {
+    FS_DURABILITY_CALLS.length = 0;
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  const durableWrite = (record: ClaudeRcPreActionAuditRecord): void => appendClaudeRcPreActionAudit(auditPath, record);
+  const auditWith = (write: (record: ClaudeRcPreActionAuditRecord) => void): ClaudeRcPreActionAudit => ({
+    actor: "owner@example.invalid",
+    action: "rc-fork",
+    now: () => NOW,
+    write,
+  });
+
+  it("History and unknown state cannot authorize a fork", () => {
+    const screenFixtures = [
+      "rc-screen-disconnected-bottom-synthetic.txt",
+      "rc-screen-disconnected-scrollback-synthetic.txt",
+      "rc-screen-disconnected-then-connected-synthetic.txt",
+      "rc-screen-historical-just-above-prompt-synthetic.txt",
+      "rc-screen-isolated-historical-synthetic.txt",
+      "rc-screen-title-visible-synthetic.txt",
+    ];
+
+    for (const name of screenFixtures) {
+      const screenObs = observeRemoteControlScreen(fixture(name));
+      expect(verifyLiveClaudeRcState({
+        observation: screenObs,
+        liveSession: LIVE_SESSION,
+        now: () => NOW,
+      })).toEqual({
+        ok: false,
+        forkAuthorized: false,
+        reason: "history-only-rc-state",
+      });
+
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => screenObs,
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "history-only-rc-state" });
+      expect(auditSpy.mock.calls).toEqual([]);
+      expect(actionSpy.mock.calls).toEqual([]);
+
+      // Raw screen/transcript text without live provenance also refuses.
+      const rawAuditSpy = vi.fn();
+      const rawActionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => fixture(name),
+        terminalAction: rawActionSpy,
+        audit: auditWith(rawAuditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "unparseable-rc-state" });
+      expect(rawAuditSpy.mock.calls).toEqual([]);
+      expect(rawActionSpy.mock.calls).toEqual([]);
+    }
+
+    // Even a transcript-history object claiming recoverable-disconnect is refused.
+    for (const provenance of ["screen-text-only", "transcript-history", "history"] as const) {
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(verifyLiveClaudeRcState({
+        observation: {
+          provenance,
+          state: "recoverable-disconnect",
+          session: LIVE_SESSION,
+          observedAt: NOW,
+        },
+        liveSession: LIVE_SESSION,
+        now: () => NOW,
+      })).toEqual({
+        ok: false,
+        forkAuthorized: false,
+        reason: "history-only-rc-state",
+      });
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => ({
+          provenance,
+          state: "recoverable-disconnect",
+          session: LIVE_SESSION,
+          observedAt: NOW,
+        }),
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "history-only-rc-state" });
+      expect(auditSpy.mock.calls).toEqual([]);
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+
+    // Proven live unknown state refuses with zero audits and zero actions.
+    const unknownObs = {
+      provenance: "live-rc-state",
+      state: "unknown",
+      session: LIVE_SESSION,
+      observedAt: NOW,
+    } as const;
+    expect(verifyLiveClaudeRcState({
+      observation: unknownObs,
+      liveSession: LIVE_SESSION,
+      now: () => NOW,
+    })).toEqual({
+      ok: false,
+      forkAuthorized: false,
+      reason: "unknown-rc-state",
+    });
+    const unknownAuditSpy = vi.fn();
+    const unknownActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => unknownObs,
+      terminalAction: unknownActionSpy,
+      audit: auditWith(unknownAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "unknown-rc-state" });
+    expect(unknownAuditSpy.mock.calls).toEqual([]);
+    expect(unknownActionSpy.mock.calls).toEqual([]);
+
+    // Throwing observer refuses as unknown-rc-state with zero actions.
+    const throwActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => { throw new Error("rc probe unavailable"); },
+      terminalAction: throwActionSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "unknown-rc-state" });
+    expect(throwActionSpy.mock.calls).toEqual([]);
+  });
+
+  it("unknown/unparseable payloads and non-forkable live states refuse with typed reasons", async () => {
+    const unparseableInputs: readonly unknown[] = [
+      null,
+      undefined,
+      42,
+      [],
+      "not-json",
+      "{}",
+      "\"recoverable-disconnect\"",
+      "null",
+      { provenance: "live-rc-state", state: "recoverable-disconnect", session: LIVE_SESSION },
+      { ...PROVEN_DISCONNECT, extra: "leak" },
+      { ...PROVEN_DISCONNECT, state: "disconnected-visible" },
+      { ...PROVEN_DISCONNECT, state: "bogus" },
+      { ...PROVEN_DISCONNECT, observedAt: Number.NaN },
+      { ...PROVEN_DISCONNECT, observedAt: Number.POSITIVE_INFINITY },
+      { ...PROVEN_DISCONNECT, observedAt: -1 },
+      { ...PROVEN_DISCONNECT, observedAt: NOW + 1 },
+      { ...PROVEN_DISCONNECT, observedAt: "2026-12-13T10:00:00.000Z" },
+    ];
+
+    for (const bad of unparseableInputs) {
+      expect(verifyLiveClaudeRcState({
+        observation: bad,
+        liveSession: LIVE_SESSION,
+        now: () => NOW,
+      })).toEqual({
+        ok: false,
+        forkAuthorized: false,
+        reason: "unparseable-rc-state",
+      });
+
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => bad,
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "unparseable-rc-state" });
+      expect(auditSpy.mock.calls).toEqual([]);
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+
+    // Missing or async observer fails closed without unhandled rejections.
+    const asyncRejectObserver = async (): Promise<ClaudeLiveRcStateObservation> => {
+      await Promise.resolve();
+      throw new Error("async observer failed");
+    };
+    const missingAuditSpy = vi.fn();
+    const missingActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: undefined as unknown as ClaudeLiveRcStateObserver,
+      terminalAction: missingActionSpy,
+      audit: auditWith(missingAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "unproven-rc-state" });
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: asyncRejectObserver,
+      terminalAction: missingActionSpy,
+      audit: auditWith(missingAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "unproven-rc-state" });
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => ({ ...PROVEN_DISCONNECT, provenance: "untrusted-probe" }),
+      terminalAction: missingActionSpy,
+      audit: auditWith(missingAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "unproven-rc-state" });
+    expect(missingAuditSpy.mock.calls).toEqual([]);
+    expect(missingActionSpy.mock.calls).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Non-recoverable live states refuse per RULING R6/R8/R10.
+    const nonForkableStates = [
+      ["connected", "already_healthy"],
+      ["reconnecting", "rc-reconnecting"],
+      ["manual-disconnect", "manual_disconnect"],
+    ] as const;
+    for (const [state, expectedReason] of nonForkableStates) {
+      const obs = { ...PROVEN_DISCONNECT, state };
+      expect(verifyLiveClaudeRcState({
+        observation: obs,
+        liveSession: LIVE_SESSION,
+        now: () => NOW,
+      })).toEqual({
+        ok: false,
+        forkAuthorized: false,
+        reason: expectedReason,
+      });
+
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => obs,
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: expectedReason });
+      expect(auditSpy.mock.calls).toEqual([]);
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+  });
+
+  it("cached or stale observation (older incarnation or older than RULING 15s freshness bound) is refused", () => {
+    expect(CLAUDE_RC_OBSERVATION_FRESHNESS_MS).toEqual(15_000);
+
+    // Explicitly cached observations are always refused.
+    const cachedPayloads: readonly unknown[] = [
+      { ...PROVEN_DISCONNECT, provenance: "cached" },
+      { ...PROVEN_DISCONNECT, cached: true },
+    ];
+    for (const cached of cachedPayloads) {
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(verifyLiveClaudeRcState({
+        observation: cached,
+        liveSession: LIVE_SESSION,
+        now: () => NOW,
+      })).toEqual({
+        ok: false,
+        forkAuthorized: false,
+        reason: "cached-rc-state",
+      });
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => cached,
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "cached-rc-state" });
+      expect(auditSpy.mock.calls).toEqual([]);
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+
+    // Stale observations: older than 15s freshness bound (RULING R7).
+    const staleObs: ClaudeLiveRcStateObservation = {
+      ...PROVEN_DISCONNECT,
+      observedAt: NOW - (CLAUDE_RC_OBSERVATION_FRESHNESS_MS + 1),
+    };
+    expect(verifyLiveClaudeRcState({
+      observation: staleObs,
+      liveSession: LIVE_SESSION,
+      now: () => NOW,
+    })).toEqual({
+      ok: false,
+      forkAuthorized: false,
+      reason: "stale-rc-state",
+    });
+
+    const staleAuditSpy = vi.fn();
+    const staleActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => staleObs,
+      terminalAction: staleActionSpy,
+      audit: auditWith(staleAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "stale-rc-state" });
+    expect(staleAuditSpy.mock.calls).toEqual([]);
+    expect(staleActionSpy.mock.calls).toEqual([]);
+
+    // Reusing an earlier observation after time advances past 15s is stale.
+    let clock = NOW;
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      terminalAction: staleActionSpy,
+      audit: auditWith(staleAuditSpy),
+      now: () => (clock += 15_001),
+    })).toEqual({ ok: false, reason: "stale-rc-state" });
+    expect(staleAuditSpy.mock.calls).toEqual([]);
+    expect(staleActionSpy.mock.calls).toEqual([]);
+
+    // Non-finite clock cannot prove freshness.
+    expect(verifyLiveClaudeRcState({
+      observation: PROVEN_DISCONNECT,
+      liveSession: LIVE_SESSION,
+      now: () => Number.NaN,
+    })).toEqual({
+      ok: false,
+      forkAuthorized: false,
+      reason: "stale-rc-state",
+    });
+
+    // Older incarnation, hostGeneration, or mismatched session/host/workspace refuses.
+    const sessionMismatches: ReadonlyArray<readonly [ClaudeAccountSourceSession, "stale_incarnation" | "stale-host-generation" | "session-mismatch" | "invalid-session-binding"]> = [
+      [{ ...LIVE_SESSION, incarnation: "inc-fixture-1" }, "stale_incarnation"],
+      [{ ...LIVE_SESSION, hostGeneration: "gen-fixture-1" }, "stale-host-generation"],
+      [{ ...LIVE_SESSION, sessionId: "fixture-conv-other" }, "session-mismatch"],
+      [{ ...LIVE_SESSION, host: "fixture-host-2" }, "session-mismatch"],
+      [{ ...LIVE_SESSION, workspace: "/fixture/workspace-b" }, "session-mismatch"],
+      [{ ...LIVE_SESSION, incarnation: "" }, "invalid-session-binding"],
+    ];
+    for (const [badSession, expectedReason] of sessionMismatches) {
+      const obs = { ...PROVEN_DISCONNECT, session: badSession };
+      expect(verifyLiveClaudeRcState({
+        observation: obs,
+        liveSession: LIVE_SESSION,
+        now: () => NOW,
+      })).toEqual({
+        ok: false,
+        forkAuthorized: false,
+        reason: expectedReason,
+      });
+
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => obs,
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: expectedReason });
+      expect(auditSpy.mock.calls).toEqual([]);
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+
+    // Incarnation moving during observation trips the post-observation identity fence.
+    let sessionReads = 0;
+    const fencedAuditSpy = vi.fn();
+    const fencedActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => (sessionReads++ === 0 ? LIVE_SESSION : { ...LIVE_SESSION, incarnation: "inc-fixture-3" }),
+      observeRcState: () => PROVEN_DISCONNECT,
+      terminalAction: fencedActionSpy,
+      audit: auditWith(fencedAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "session-changed" });
+    expect(sessionReads).toEqual(2);
+    expect(fencedAuditSpy.mock.calls).toEqual([]);
+    expect(fencedActionSpy.mock.calls).toEqual([]);
+  });
+
+  it("proven live state for the exact session authorizes a fork", () => {
+    const boundaryAge = CLAUDE_RC_OBSERVATION_FRESHNESS_MS;
+    const boundaryObs: ClaudeLiveRcStateObservation = {
+      ...PROVEN_DISCONNECT,
+      observedAt: NOW - boundaryAge,
+    };
+    const boundaryVerified = verifyLiveClaudeRcState({
+      observation: JSON.stringify(boundaryObs),
+      liveSession: LIVE_SESSION,
+      now: () => NOW,
+    });
+    expect(boundaryVerified).toEqual({
+      ok: true,
+      forkAuthorized: true,
+      observation: boundaryObs,
+      ageMs: boundaryAge,
+    });
+    if (!boundaryVerified.ok) throw new Error("expected verified live RC state");
+    expect(Object.isFrozen(boundaryVerified)).toBe(true);
+    expect(Object.isFrozen(boundaryVerified.observation)).toBe(true);
+    expect(Object.isFrozen(boundaryVerified.observation.session)).toBe(true);
+
+    // Mutating the caller's object does not leak into or alter verified output.
+    const mutableObs = {
+      provenance: "live-rc-state",
+      state: "recoverable-disconnect",
+      session: { ...LIVE_SESSION },
+      observedAt: NOW,
+    };
+    const freshVerified = verifyLiveClaudeRcState({
+      observation: mutableObs,
+      liveSession: LIVE_SESSION,
+      now: () => NOW,
+    });
+    mutableObs.session.incarnation = "inc-fixture-tampered";
+    expect(freshVerified).toEqual({
+      ok: true,
+      forkAuthorized: true,
+      observation: PROVEN_DISCONNECT,
+      ageMs: 0,
+    });
+
+    // End-to-end fork action: opt-in + live RC observation + identity fence + durable audit -> terminal action.
+    FS_DURABILITY_CALLS.length = 0;
+    const observedSessions: ClaudeAccountSourceSession[] = [];
+    const forkSpy = vi.fn((verified) => {
+      FS_DURABILITY_CALLS.push("action");
+      return `forked:${verified.session.incarnation}`;
+    });
+    const result = runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: (session) => {
+        observedSessions.push(session);
+        return PROVEN_DISCONNECT;
+      },
+      terminalAction: forkSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    });
+    expect(observedSessions).toEqual([LIVE_SESSION]);
+    expect(result).toEqual({
+      ok: true,
+      eligibility: {
+        eligible: true,
+        optIn: EXACT_OPT_IN,
+        session: LIVE_SESSION,
+        rcState: {
+          ok: true,
+          forkAuthorized: true,
+          observation: PROVEN_DISCONNECT,
+          ageMs: 0,
+        },
+      },
+      result: "forked:inc-fixture-2",
+    });
+    expect(forkSpy.mock.calls).toEqual([
+      [{
+        eligible: true,
+        optIn: EXACT_OPT_IN,
+        session: LIVE_SESSION,
+        rcState: {
+          ok: true,
+          forkAuthorized: true,
+          observation: PROVEN_DISCONNECT,
+          ageMs: 0,
+        },
+      }],
+    ]);
+    expect(FS_DURABILITY_CALLS).toEqual([root, auditPath, dirname(auditPath), "action"]);
+
+    // Ineligible opt-in refuses before probing RC state or running the fork.
+    const skippedProbeSpy = vi.fn(() => PROVEN_DISCONNECT);
+    const skippedActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => ({ ...EXACT_OPT_IN, incarnation: "inc-fixture-1" }),
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: skippedProbeSpy,
+      terminalAction: skippedActionSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "stale_incarnation" });
+    expect(skippedProbeSpy.mock.calls).toEqual([]);
+    expect(skippedActionSpy.mock.calls).toEqual([]);
+  }, 30_000);
+
+  it("refuses with session-changed when a mutable liveSession object is mutated in place during observation (B1)", () => {
+    const mutableFields: ReadonlyArray<readonly [keyof ClaudeAccountSourceSession, string]> = [
+      ["incarnation", "inc-fixture-3"],
+      ["hostGeneration", "gen-fixture-3"],
+      ["sessionId", "fixture-conv-b"],
+      ["host", "fixture-host-2"],
+      ["workspace", "/fixture/workspace-b"],
+    ];
+
+    for (const [field, nextValue] of mutableFields) {
+      const mutableSession: ClaudeAccountSourceSession = { ...LIVE_SESSION };
+      const auditSpy = vi.fn();
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => mutableSession,
+        observeRcState: () => {
+          (mutableSession as Record<string, string>)[field] = nextValue;
+          return PROVEN_DISCONNECT;
+        },
+        terminalAction: actionSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), field).toEqual({ ok: false, reason: "session-changed" });
+      expect(auditSpy.mock.calls, field).toEqual([]);
+      expect(actionSpy.mock.calls, field).toEqual([]);
+    }
+  });
+
+  it("refuses with zero audit records and zero actions when opt-in is revoked or changed during observeRcState (B2)", async () => {
+    // 1. Revocation to null during observation.
+    let currentOptIn: ClaudeRcOptInTuple | null = { ...EXACT_OPT_IN };
+    const revokeAuditSpy = vi.fn((record: ClaudeRcPreActionAuditRecord) => durableWrite(record));
+    const revokeActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => currentOptIn,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => {
+        currentOptIn = null;
+        return PROVEN_DISCONNECT;
+      },
+      terminalAction: revokeActionSpy,
+      audit: auditWith(revokeAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "not_opted_in" });
+    expect(revokeAuditSpy.mock.calls).toEqual([]);
+    expect(revokeActionSpy.mock.calls).toEqual([]);
+    expect(realFs.existsSync(auditPath)).toBe(false);
+
+    // 2. Opt-in replaced with a stale incarnation during observation.
+    let rotatedOptIn: ClaudeRcOptInTuple | null = { ...EXACT_OPT_IN };
+    const staleAuditSpy = vi.fn((record: ClaudeRcPreActionAuditRecord) => durableWrite(record));
+    const staleActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => rotatedOptIn,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => {
+        rotatedOptIn = { ...EXACT_OPT_IN, incarnation: "inc-fixture-1" };
+        return PROVEN_DISCONNECT;
+      },
+      terminalAction: staleActionSpy,
+      audit: auditWith(staleAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "stale_incarnation" });
+    expect(staleAuditSpy.mock.calls).toEqual([]);
+    expect(staleActionSpy.mock.calls).toEqual([]);
+    expect(realFs.existsSync(auditPath)).toBe(false);
+
+    // 3. Opt-in store starts throwing on post-observation re-read.
+    let optInReadCount = 0;
+    const throwAuditSpy = vi.fn((record: ClaudeRcPreActionAuditRecord) => durableWrite(record));
+    const throwActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => {
+        optInReadCount += 1;
+        if (optInReadCount > 1) throw new Error("opt-in store unavailable");
+        return EXACT_OPT_IN;
+      },
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      terminalAction: throwActionSpy,
+      audit: auditWith(throwAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "not_opted_in" });
+    expect(throwAuditSpy.mock.calls).toEqual([]);
+    expect(throwActionSpy.mock.calls).toEqual([]);
+    expect(realFs.existsSync(auditPath)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("enforces Step 4/5 audit, controlRequest, and throwing-clock guards on runClaudeRcForkAction (M3)", async () => {
+    // 1. Missing, throwing, and async audit sinks refuse before terminalAction.
+    const asyncSink = async () => {
+      await Promise.resolve();
+      throw new Error("async audit failed");
+    };
+    for (const badAudit of [undefined, auditWith(() => { throw new Error("disk full"); }), auditWith(asyncSink)]) {
+      const actionSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeRcForkAction({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        terminalAction: actionSpy,
+        audit: badAudit,
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "audit-failed" });
+      expect(actionSpy.mock.calls).toEqual([]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // 2. Forbidden controlRequest opt-in mutation refuses before probing RC state.
+    const probeSpy = vi.fn(() => PROVEN_DISCONNECT);
+    const controlAuditSpy = vi.fn();
+    const controlActionSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: probeSpy,
+      terminalAction: controlActionSpy,
+      audit: auditWith(controlAuditSpy),
+      controlRequest: { role: "CONTROL", verb: "reconcile", grantOptIn: true },
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "control-opt-in-forbidden" });
+    expect(probeSpy.mock.calls).toEqual([]);
+    expect(controlAuditSpy.mock.calls).toEqual([]);
+    expect(controlActionSpy.mock.calls).toEqual([]);
+
+    // 3. Throwing now() clock refuses as stale-rc-state with zero audit/terminal actions.
+    const clockAuditSpy = vi.fn();
+    const clockActionSpy = vi.fn(() => "should-not-run");
+    expect(verifyLiveClaudeRcState({
+      observation: PROVEN_DISCONNECT,
+      liveSession: LIVE_SESSION,
+      now: () => { throw new Error("clock unavailable"); },
+    })).toEqual({ ok: false, forkAuthorized: false, reason: "stale-rc-state" });
+    expect(runClaudeRcForkAction({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      terminalAction: clockActionSpy,
+      audit: auditWith(clockAuditSpy),
+      now: () => { throw new Error("clock unavailable"); },
+    })).toEqual({ ok: false, reason: "stale-rc-state" });
+    expect(clockAuditSpy.mock.calls).toEqual([]);
+    expect(clockActionSpy.mock.calls).toEqual([]);
+  });
+});
+
+describe("Step 7 — complete native guarded exit and advertise working support", () => {
+  const LIVE_SESSION: ClaudeAccountSourceSession = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+    host: "fixture-host-1",
+    workspace: "/fixture/workspace-a",
+  };
+  const EXACT_OPT_IN: ClaudeRcOptInTuple = {
+    sessionId: "fixture-conv-a",
+    hostGeneration: "gen-fixture-2",
+    incarnation: "inc-fixture-2",
+  };
+  const NOW = Date.parse("2026-12-13T11:00:00.000Z");
+  const PROVEN_DISCONNECT: ClaudeLiveRcStateObservation = {
+    provenance: "live-rc-state",
+    state: "recoverable-disconnect",
+    session: LIVE_SESSION,
+    observedAt: NOW,
+  };
+  const CLEAN_OWNER_STATE: ClaudeGuardedExitOwnerState = { questionPending: false, inputRevision: 7 };
+
+  /** The ping the merged host answers today (native-terminal/server.ts): it
+   * does not advertise `claudeGuardedExit`, so nothing may advertise it. */
+  const MERGED_HOST_PING = Object.freeze({
+    applicationFacetVersion: 1,
+    launchFence: true,
+    softRespawn: true,
+    shellGuardedRespawn: true,
+    hostIsolated: true,
+    screenSnapshot: true,
+    generation: "gen-fixture-2",
+    hostPid: 4242,
+    protocolVersion: 1,
+  });
+  /** The operations the merged protocol parser accepts; `submit-claude-exit`
+   * is absent, so no merged host can serve the guarded exit. */
+  const MERGED_HOST_SERVED_OPERATIONS = [
+    "ping", "create", "list", "state", "read-output", "attach-observer",
+    "acquire-controller", "set-controller-responder", "acquire-controller-if-no-recent-human",
+    "acquire-remote-controller-if-no-recent-human", "release-controller", "write", "resize",
+    "stop", "stop-if-incarnation", "respawn-if-incarnation", "snapshot", "read-history",
+  ] as const;
+
+  let root: string;
+  let auditPath: string;
+  beforeEach(() => {
+    const stateRoot = process.env.H2A_TEST_STATE_ROOT;
+    if (!stateRoot) throw new Error("H2A_TEST_STATE_ROOT is required");
+    root = realpathSync(mkdtempSync(join(stateRoot, "claude-rc-guarded-exit-")));
+    auditPath = join(root, "audit", "claude-rc-pre-action.jsonl");
+    FS_DURABILITY_CALLS.length = 0;
+  });
+  afterEach(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  const durableWrite = (record: ClaudeRcPreActionAuditRecord): void => appendClaudeRcPreActionAudit(auditPath, record);
+  const auditWith = (write: (record: ClaudeRcPreActionAuditRecord) => void): ClaudeRcPreActionAudit => ({
+    actor: "owner@example.invalid",
+    action: "rc-fork",
+    now: () => NOW,
+    write,
+  });
+  /** First read is the preflight, second read is the last moment before the write. */
+  const ownerStateSequence = (...states: readonly unknown[]) => {
+    let index = 0;
+    return (): unknown => states[Math.min(index++, states.length - 1)];
+  };
+  /** The exact guarded exit wiring: every reader and the single write. */
+  const guardedExitWiring = (): ClaudeGuardedExitWiring => ({
+    readOptIn: () => EXACT_OPT_IN,
+    readLiveSession: () => LIVE_SESSION,
+    observeRcState: () => PROVEN_DISCONNECT,
+    readOwnerState: () => CLEAN_OWNER_STATE,
+    exit: () => "exited",
+    audit: auditWith(durableWrite),
+  });
+
+  it("a question arriving after preflight yields zero terminal writes", () => {
+    const exitSpy = vi.fn(() => "should-not-run");
+    const auditSpy = vi.fn(durableWrite);
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: ownerStateSequence(CLEAN_OWNER_STATE, { questionPending: true, inputRevision: 7 }),
+      exit: exitSpy,
+      audit: auditWith(auditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "question_pending" });
+    expect(exitSpy.mock.calls).toEqual([]);
+    // The refusal is the LAST gate: the durable pre-action record exists before it, no write does.
+    expect(auditSpy.mock.calls).toHaveLength(1);
+    expect(auditSpy.mock.calls[0]?.[0].decision).toBe("allowed");
+    expect(realFs.existsSync(auditPath)).toBe(true);
+
+    // A question that arrives together with input is still reported as a question.
+    const bothExitSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: ownerStateSequence(CLEAN_OWNER_STATE, { questionPending: true, inputRevision: 8 }),
+      exit: bothExitSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "question_pending" });
+    expect(bothExitSpy.mock.calls).toEqual([]);
+  });
+
+  it("refuses a pending question at preflight with zero audits, zero RC checks, and zero writes (B1)", () => {
+    for (const sequence of [
+      [{ questionPending: true, inputRevision: 7 }, { questionPending: true, inputRevision: 7 }],
+      [{ questionPending: true, inputRevision: 7 }, { questionPending: false, inputRevision: 7 }],
+    ]) {
+      const observeSpy = vi.fn(() => PROVEN_DISCONNECT);
+      const auditSpy = vi.fn(durableWrite);
+      const exitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: observeSpy,
+        readOwnerState: ownerStateSequence(...sequence),
+        exit: exitSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), JSON.stringify(sequence)).toEqual({ ok: false, reason: "question_pending" });
+      expect(observeSpy.mock.calls, JSON.stringify(sequence)).toEqual([]);
+      expect(auditSpy.mock.calls, JSON.stringify(sequence)).toEqual([]);
+      expect(realFs.existsSync(auditPath), JSON.stringify(sequence)).toBe(false);
+      expect(exitSpy.mock.calls, JSON.stringify(sequence)).toEqual([]);
+    }
+  });
+
+  it("input arriving after preflight yields zero terminal writes", () => {
+    for (const inputRevision of [8, 6]) {
+      const exitSpy = vi.fn(() => "should-not-run");
+      const auditSpy = vi.fn(durableWrite);
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: ownerStateSequence(CLEAN_OWNER_STATE, { questionPending: false, inputRevision }),
+        exit: exitSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), String(inputRevision)).toEqual({ ok: false, reason: "input_after_preflight" });
+      expect(exitSpy.mock.calls, String(inputRevision)).toEqual([]);
+      expect(auditSpy.mock.calls, String(inputRevision)).toHaveLength(1);
+    }
+
+    // Multiple inputs between preflight and write (7 -> 9), and a repeat attempt (8 -> 9), both refuse.
+    for (const [firstRev, secondRev] of [[7, 9], [8, 9]] as const) {
+      const multiExitSpy = vi.fn(() => "should-not-run");
+      const multiAuditSpy = vi.fn(durableWrite);
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: ownerStateSequence(
+          { questionPending: false, inputRevision: firstRev },
+          { questionPending: false, inputRevision: secondRev },
+        ),
+        exit: multiExitSpy,
+        audit: auditWith(multiAuditSpy),
+        now: () => NOW,
+      }), `${firstRev}->${secondRev}`).toEqual({ ok: false, reason: "input_after_preflight" });
+      expect(multiExitSpy.mock.calls).toEqual([]);
+      expect(multiAuditSpy.mock.calls).toHaveLength(1);
+    }
+  });
+
+  it("a session that changes after preflight yields zero terminal writes", () => {
+    // The step-6 identity fence read is stable; only the last-moment 4th read moves.
+    const lateSession: ClaudeAccountSourceSession = { ...LIVE_SESSION, incarnation: "inc-fixture-3" };
+    const reads: ClaudeAccountSourceSession[] = [LIVE_SESSION, LIVE_SESSION, LIVE_SESSION, lateSession];
+    let index = 0;
+    const exitSpy = vi.fn(() => "should-not-run");
+    const lateAuditSpy = vi.fn(durableWrite);
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => reads[Math.min(index++, reads.length - 1)]!,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: () => CLEAN_OWNER_STATE,
+      exit: exitSpy,
+      audit: auditWith(lateAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "session-changed" });
+    expect(index).toBe(4);
+    expect(lateAuditSpy.mock.calls).toHaveLength(1);
+    expect(exitSpy.mock.calls).toEqual([]);
+
+    // A preflight snapshot that no longer matches the authorized session refuses up front after audit.
+    const movedPreflight: ClaudeAccountSourceSession[] = [{ ...LIVE_SESSION, hostGeneration: "gen-fixture-3" }, LIVE_SESSION, LIVE_SESSION, LIVE_SESSION];
+    let movedIndex = 0;
+    const movedExitSpy = vi.fn(() => "should-not-run");
+    const movedAuditSpy = vi.fn(durableWrite);
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => movedPreflight[Math.min(movedIndex++, movedPreflight.length - 1)]!,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: () => CLEAN_OWNER_STATE,
+      exit: movedExitSpy,
+      audit: auditWith(movedAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "session-changed" });
+    expect(movedIndex).toBe(3);
+    expect(movedAuditSpy.mock.calls).toHaveLength(1);
+    expect(movedExitSpy.mock.calls).toEqual([]);
+  });
+
+  it("revalidates opt-in and live session after audit and owner-state reads before the write (B3)", () => {
+    for (const [thirdOptIn, expectedReason] of [
+      [() => null, "not_opted_in"],
+      [() => ({ ...EXACT_OPT_IN, incarnation: "inc-fixture-3" }), "stale_incarnation"],
+      [() => { throw new Error("opt-in store unavailable"); }, "not_opted_in"],
+    ] as const) {
+      let optInReads = 0;
+      const auditSpy = vi.fn(durableWrite);
+      const exitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => (++optInReads >= 3 ? thirdOptIn() : EXACT_OPT_IN),
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => CLEAN_OWNER_STATE,
+        exit: exitSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), expectedReason).toEqual({ ok: false, reason: expectedReason });
+      expect(optInReads, expectedReason).toBe(3);
+      expect(auditSpy.mock.calls, expectedReason).toHaveLength(1);
+      expect(exitSpy.mock.calls, expectedReason).toEqual([]);
+    }
+
+    // If the session incarnation changes while the second readOwnerState executes, the post-owner readLiveSession catches it.
+    let currentSession: ClaudeAccountSourceSession = LIVE_SESSION;
+    let ownerReads = 0;
+    let sessionReads = 0;
+    const overlapAuditSpy = vi.fn(durableWrite);
+    const overlapExitSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => { sessionReads++; return currentSession; },
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: () => {
+        if (++ownerReads === 2) currentSession = { ...LIVE_SESSION, incarnation: "inc-fixture-3" };
+        return CLEAN_OWNER_STATE;
+      },
+      exit: overlapExitSpy,
+      audit: auditWith(overlapAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "session-changed" });
+    expect(sessionReads).toBe(4);
+    expect(overlapAuditSpy.mock.calls).toHaveLength(1);
+    expect(overlapExitSpy.mock.calls).toEqual([]);
+  });
+
+  it("a clean guarded exit performs exactly the one expected write", () => {
+    const writes: ClaudeGuardedExitWrite[] = [];
+    const ownerStateSessions: ClaudeAccountSourceSession[] = [];
+    const exitSpy = vi.fn((write: ClaudeGuardedExitWrite) => {
+      FS_DURABILITY_CALLS.push("exit-write");
+      writes.push(write);
+      return "exited";
+    });
+    const result = runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: (session) => {
+        ownerStateSessions.push(session);
+        return CLEAN_OWNER_STATE;
+      },
+      exit: exitSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      eligibility: {
+        eligible: true,
+        optIn: EXACT_OPT_IN,
+        session: LIVE_SESSION,
+        rcState: { ok: true, forkAuthorized: true, observation: PROVEN_DISCONNECT, ageMs: 0 },
+      },
+      preflight: CLEAN_OWNER_STATE,
+      result: "exited",
+    });
+    expect(exitSpy.mock.calls).toEqual([[
+      { operation: "submit-claude-exit", session: LIVE_SESSION, ownerState: CLEAN_OWNER_STATE },
+    ]]);
+    expect(writes).toHaveLength(1);
+    expect(Object.isFrozen(writes[0])).toBe(true);
+    expect(Object.isFrozen(writes[0]!.session)).toBe(true);
+    expect(Object.isFrozen(writes[0]!.ownerState)).toBe(true);
+    if (!result.ok) throw new Error("expected a guarded exit");
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.preflight)).toBe(true);
+    // Both owner-state reads receive the frozen snapshot; preflight comes first.
+    expect(ownerStateSessions).toEqual([LIVE_SESSION, LIVE_SESSION]);
+    expect(ownerStateSessions.every((session) => Object.isFrozen(session))).toBe(true);
+    // The durable record is synced before the single terminal write.
+    expect(FS_DURABILITY_CALLS).toEqual([root, auditPath, dirname(auditPath), "exit-write"]);
+
+    // A holistic no-write: one write per attempt, never a second one on a refusal.
+    exitSpy.mockClear();
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: ownerStateSequence(CLEAN_OWNER_STATE, { questionPending: true, inputRevision: 7 }),
+      exit: exitSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "question_pending" });
+    expect(exitSpy.mock.calls).toEqual([]);
+  });
+
+  it("an unproven owner state refuses with zero writes and zero audits", () => {
+    const unprovableStates: readonly unknown[] = [
+      null, undefined, 42, "clean", [], {},
+      { questionPending: false },
+      { inputRevision: 7 },
+      { questionPending: "no", inputRevision: 7 },
+      { questionPending: false, inputRevision: 7.5 },
+      { questionPending: false, inputRevision: -1 },
+      { questionPending: false, inputRevision: "7" },
+      { questionPending: false, inputRevision: 7, extra: "leak" },
+    ];
+    for (const state of unprovableStates) {
+      const exitSpy = vi.fn(() => "should-not-run");
+      const auditSpy = vi.fn(durableWrite);
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => state,
+        exit: exitSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), JSON.stringify(state) ?? String(state)).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(exitSpy.mock.calls, JSON.stringify(state)).toEqual([]);
+      expect(auditSpy.mock.calls, JSON.stringify(state)).toEqual([]);
+      expect(realFs.existsSync(auditPath), JSON.stringify(state)).toBe(false);
+    }
+
+    // A reader that throws, or answers asynchronously, proves nothing.
+    for (const readOwnerState of [() => { throw new Error("question watcher unavailable"); }, async () => CLEAN_OWNER_STATE]) {
+      const exitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState,
+        exit: exitSpy,
+        audit: auditWith(durableWrite),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(exitSpy.mock.calls).toEqual([]);
+    }
+
+    // An exit with no wired write or no wired reader is not a guarded path at all.
+    for (const wiringPatch of [{ exit: undefined }, { readOwnerState: undefined }]) {
+      const auditSpy = vi.fn(durableWrite);
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => CLEAN_OWNER_STATE,
+        exit: () => "exited",
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+        ...wiringPatch,
+      } as never)).toEqual({ ok: false, reason: "missing-guarded-path" });
+      expect(auditSpy.mock.calls).toEqual([]);
+    }
+  });
+
+  it("fails closed on throwing owner-state getters, flipping questionPending getter, and last-moment owner-state failures (B2, M3)", () => {
+    const throwingRaw = (field: "then" | "questionPending" | "inputRevision") => {
+      const obj: Record<string, unknown> = { questionPending: false, inputRevision: 7 };
+      Object.defineProperty(obj, field, {
+        enumerable: field !== "then",
+        configurable: true,
+        get() { throw new Error(`getter ${field} boom`); },
+      });
+      return obj;
+    };
+    for (const field of ["then", "questionPending", "inputRevision"] as const) {
+      const preAuditSpy = vi.fn(durableWrite);
+      const preExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => throwingRaw(field),
+        exit: preExitSpy,
+        audit: auditWith(preAuditSpy),
+        now: () => NOW,
+      }), `preflight-${field}`).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(preAuditSpy.mock.calls).toEqual([]);
+      expect(preExitSpy.mock.calls).toEqual([]);
+
+      const lateAuditSpy = vi.fn(durableWrite);
+      const lateExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: ownerStateSequence(CLEAN_OWNER_STATE, throwingRaw(field)),
+        exit: lateExitSpy,
+        audit: auditWith(lateAuditSpy),
+        now: () => NOW,
+      }), `last-moment-${field}`).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(lateAuditSpy.mock.calls).toHaveLength(1);
+      expect(lateExitSpy.mock.calls).toEqual([]);
+    }
+
+    // Flipping questionPending getter is read once (no double-read TOCTOU) and -0 revision normalizes to 0.
+    let getterReads = 0;
+    const flippingState = {
+      get questionPending(): unknown {
+        getterReads++;
+        return getterReads === 1 ? false : true;
+      },
+      inputRevision: -0,
+    };
+    const exitSpy = vi.fn((write: ClaudeGuardedExitWrite) => write.ownerState);
+    const result = runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: ownerStateSequence(flippingState, { questionPending: false, inputRevision: 0 }),
+      exit: exitSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    });
+    expect(getterReads).toBe(1);
+    expect(result).toEqual({
+      ok: true,
+      eligibility: {
+        eligible: true,
+        optIn: EXACT_OPT_IN,
+        session: LIVE_SESSION,
+        rcState: { ok: true, forkAuthorized: true, observation: PROVEN_DISCONNECT, ageMs: 0 },
+      },
+      preflight: { questionPending: false, inputRevision: 0 },
+      result: { questionPending: false, inputRevision: 0 },
+    });
+    if (!result.ok) throw new Error("expected clean guarded exit");
+    expect(Object.is(result.preflight.inputRevision, 0)).toBe(true);
+
+    // Last-moment throwing, async (resolved or rejected), and malformed owner-state reads all fail closed.
+    let lateCall = 0;
+    const lastMomentFailures: readonly (() => unknown)[] = [
+      () => { throw new Error("late watcher unavailable"); },
+      () => Promise.resolve(CLEAN_OWNER_STATE),
+      () => Promise.reject(new Error("late watcher rejected")),
+      () => ({ questionPending: false, inputRevision: 7, extra: "leak" }),
+    ];
+    for (const lateReader of lastMomentFailures) {
+      lateCall = 0;
+      const failAuditSpy = vi.fn(durableWrite);
+      const failExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => (++lateCall === 1 ? CLEAN_OWNER_STATE : lateReader()),
+        exit: failExitSpy,
+        audit: auditWith(failAuditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(failAuditSpy.mock.calls).toHaveLength(1);
+      expect(failExitSpy.mock.calls).toEqual([]);
+    }
+  });
+
+  it("fails closed with invalid-session-binding and suppresses rejected Promises on readLiveSession (M2, M3, M4)", () => {
+    for (const badReader of [
+      () => { throw new Error("session vanished"); },
+      () => Promise.reject(new Error("async session error")) as never,
+    ]) {
+      const preAuditSpy = vi.fn(durableWrite);
+      const preExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: badReader,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => CLEAN_OWNER_STATE,
+        exit: preExitSpy,
+        audit: auditWith(preAuditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "invalid-session-binding" });
+      expect(preAuditSpy.mock.calls).toEqual([]);
+      expect(preExitSpy.mock.calls).toEqual([]);
+
+      let reads = 0;
+      const lateAuditSpy = vi.fn(durableWrite);
+      const lateExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => (++reads < 4 ? LIVE_SESSION : badReader()),
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => CLEAN_OWNER_STATE,
+        exit: lateExitSpy,
+        audit: auditWith(lateAuditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "invalid-session-binding" });
+      expect(reads).toBe(4);
+      expect(lateAuditSpy.mock.calls).toHaveLength(1);
+      expect(lateExitSpy.mock.calls).toEqual([]);
+    }
+
+    // M4: explicit `undefined` optional properties are accepted under exactOptionalPropertyTypes.
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => ({ ...PROVEN_DISCONNECT, observedAt: Date.now() }),
+      readOwnerState: () => CLEAN_OWNER_STATE,
+      exit: () => "should-not-run",
+      audit: undefined,
+      now: undefined,
+    })).toEqual({ ok: false, reason: "audit-failed" });
+  });
+
+  it("advertises working support only where the full guarded path exists", () => {
+    const wiring = guardedExitWiring();
+    const servedWithExit = [...MERGED_HOST_SERVED_OPERATIONS, "submit-claude-exit"];
+    const supportedPing = { shellGuardedRespawn: true };
+
+    expect(claudeGuardedExitSupport({
+      ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring,
+    })).toEqual({ claudeGuardedExit: true });
+    expect(claudeGuardedExitSupport({
+      ping: { claudeGuardedExit: false, shellGuardedRespawn: true }, servedOperations: servedWithExit, profile: "claude", wiring,
+    })).toEqual({ claudeGuardedExit: true });
+
+    // The merged host advertises shellGuardedRespawn, does not serve submit-claude-exit (step 7b),
+    // and the parser rejects the operation: so the gate computes host-does-not-serve.
+    for (const operation of MERGED_HOST_SERVED_OPERATIONS) {
+      expect(() => parseNativeTerminalRequest({ version: 1, id: "req-1", operation, params: {} }), operation).not.toThrow();
+    }
+    expect(() => parseNativeTerminalRequest({ version: 1, id: "req-1", operation: "submit-claude-exit", params: {} }))
+      .toThrow("unknown terminal operation");
+    expect(claudeGuardedExitSupport({
+      ping: MERGED_HOST_PING, servedOperations: MERGED_HOST_SERVED_OPERATIONS, profile: "claude", wiring,
+    })).toEqual({ claudeGuardedExit: false, reason: "host-does-not-serve" });
+
+    // Without guarded shell respawn after exit, or via prototype inheritance, the host does not advertise.
+    const protoPing = Object.create({ shellGuardedRespawn: true });
+    for (const ping of [
+      {},
+      { claudeGuardedExit: true },
+      { claudeGuardedExit: true, shellGuardedRespawn: false },
+      { shellGuardedRespawn: false },
+      { shellGuardedRespawn: "true" },
+      protoPing,
+    ]) {
+      expect(claudeGuardedExitSupport({ ping, servedOperations: servedWithExit, profile: "claude", wiring }), JSON.stringify(ping))
+        .toEqual({ claudeGuardedExit: false, reason: "host-does-not-advertise" });
+    }
+
+    // A host that does not serve the operation is not working support.
+    expect(claudeGuardedExitSupport({
+      ping: supportedPing, servedOperations: MERGED_HOST_SERVED_OPERATIONS, profile: "claude", wiring,
+    })).toEqual({ claudeGuardedExit: false, reason: "host-does-not-serve" });
+
+    // No profile other than a standard direct native Claude pane.
+    const unsupportedProfiles: readonly unknown[] = ["codex", "agy", "muse", "vibe", "shell", "", undefined, null, 42];
+    for (const profile of unsupportedProfiles) {
+      expect(claudeGuardedExitSupport({ ping: supportedPing, servedOperations: servedWithExit, profile, wiring }), String(profile))
+        .toEqual({ claudeGuardedExit: false, reason: "unsupported-profile" });
+    }
+
+    // Any missing, prototype-inherited, or malformed reader/writer leaves the guarded path incomplete.
+    for (const missing of ["readOptIn", "readLiveSession", "observeRcState", "readOwnerState", "exit", "audit"]) {
+      const partial: ClaudeGuardedExitWiring = { ...wiring };
+      delete partial[missing];
+      expect(claudeGuardedExitSupport({
+        ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: partial,
+      }), missing).toEqual({ claudeGuardedExit: false, reason: "incomplete-wiring" });
+    }
+    const protoWiring = Object.assign(Object.create({ exit: wiring.exit }), { ...wiring });
+    delete protoWiring.exit;
+    const protoAudit = Object.assign(Object.create({ write: durableWrite }), { actor: "owner@example.invalid", action: "rc-fork" });
+    for (const badWiring of [protoWiring, { ...wiring, audit: protoAudit }]) {
+      expect(claudeGuardedExitSupport({
+        ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: badWiring,
+      })).toEqual({ claudeGuardedExit: false, reason: "incomplete-wiring" });
+    }
+    for (const audit of [
+      { actor: "owner@example.invalid", action: "rc-fork" },
+      { actor: "owner@example.invalid", action: "rc-fork", write: "not-a-function" },
+      { actor: "", action: "rc-fork", write: durableWrite },
+      "not-an-audit",
+    ]) {
+      expect(claudeGuardedExitSupport({
+        ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: { ...wiring, audit },
+      }), JSON.stringify(audit)).toEqual({ claudeGuardedExit: false, reason: "incomplete-wiring" });
+    }
+
+    // Throwing getters fail closed under their corresponding typed refusal (M1).
+    const throwingPing = Object.defineProperty({}, "shellGuardedRespawn", { get() { throw new Error("ping getter"); } });
+    const throwingServed = Object.defineProperty([], 0, { get() { throw new Error("served getter"); } });
+    const throwingWiring = Object.defineProperty({ ...wiring }, "exit", { get() { throw new Error("exit getter"); } });
+    const throwingAudit = Object.defineProperty({ actor: "owner@example.invalid", action: "rc-fork" }, "write", { get() { throw new Error("audit getter"); } });
+    const getterRefusals: ReadonlyArray<readonly [ClaudeGuardedExitSupportInput, ClaudeGuardedExitAdvertRefusal]> = [
+      [{ ping: throwingPing, servedOperations: servedWithExit, profile: "claude", wiring }, "host-does-not-advertise"],
+      [{ ping: supportedPing, servedOperations: throwingServed, profile: "claude", wiring }, "host-does-not-serve"],
+      [{ ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: throwingWiring }, "incomplete-wiring"],
+      [{ ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: { ...wiring, audit: throwingAudit } }, "incomplete-wiring"],
+    ];
+    for (const [input, expectedReason] of getterRefusals) {
+      expect(claudeGuardedExitSupport(input), expectedReason).toEqual({ claudeGuardedExit: false, reason: expectedReason });
+    }
+
+    // Malformed inputs never advertise: no ping proves nothing, a ping without a
+    // served operation list is not serving the guarded exit.
+    const malformed: readonly ClaudeGuardedExitSupportInput[] = [
+      undefined as never, null as never, 42 as never, {} as never, { wiring } as never,
+    ];
+    for (const input of malformed) {
+      expect(claudeGuardedExitSupport(input)).toEqual({ claudeGuardedExit: false, reason: "host-does-not-advertise" });
+    }
+    expect(claudeGuardedExitSupport({ ping: supportedPing } as never))
+      .toEqual({ claudeGuardedExit: false, reason: "host-does-not-serve" });
+    expect(Object.isFrozen(claudeGuardedExitSupport({
+      ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring,
+    }))).toBe(true);
+
+    // The publication value is exactly the protocol field the fork client requires.
+    expect(Object.keys(claudeGuardedExitSupport({
+      ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring,
+    }))).toEqual(["claudeGuardedExit"]);
+  });
+});
