@@ -359,3 +359,212 @@ test("M1: a same-pid row with another startTime is still a live foreign owner", 
   assert.deepEqual(result.superseded, []);
   assert.ok(readPresence(fx.root, "sess:old"), "original row kept");
 });
+
+/**
+ * G1 — the two CI regressions of this guard (#913, run 49285973171) are
+ * concurrent SIBLING attachments of one live agent, not forks, and the identity
+ * layer cannot tell them apart (two live CLIs resuming one conversation both
+ * reclaim). The discriminator is therefore the kernel: these tests build real
+ * process topologies and let `liveForeignOwner` read them through /proc, so a
+ * two-terminal fork is RED and one agent's two attachments are GREEN.
+ */
+const linuxTopology = process.platform === "linux" ? {} : { skip: "kernel proofs need Linux /proc" };
+const SLEEPER = "setTimeout(()=>{},60000)";
+const BRIDGE_SHIM = "h2a-bridge-shim.mjs";
+const TREE_NODE_SRC = `
+import { spawn } from "node:child_process";
+const kid = spawn(process.execPath, ["-e", process.env.H2A_TREE_SLEEPER], { stdio: "ignore" });
+process.stdout.write(JSON.stringify({ node: process.pid, ppid: process.ppid, kid: kid.pid }) + "\\n");
+setTimeout(() => {}, 60_000);
+`;
+const TREE_ROOT_SRC = `
+import { spawn } from "node:child_process";
+const kids = (process.env.H2A_TREE_SPEC || "leaf").split(",").map((role) => role === "leaf"
+  ? spawn(process.execPath, ["-e", process.env.H2A_TREE_SLEEPER], { stdio: "ignore" })
+  : spawn(process.execPath, ["--input-type=module", "-e", process.env.H2A_TREE_NODE,
+      ...(role === "shim" ? [process.env.H2A_TREE_MARKER] : [])], { stdio: "inherit" }));
+process.stdout.write(JSON.stringify({ root: process.pid, ppid: process.ppid, kids: kids.map((kid) => kid.pid) }) + "\\n");
+setTimeout(() => {}, 60_000);
+`;
+
+/** Collect the `{root|node, kids|kid}` lines a tree writes on its stdout. */
+function readTreeRecords(child, expected) {
+  return new Promise((resolve, reject) => {
+    const records = [];
+    let buffered = "";
+    const timer = setTimeout(() => {
+      child.stdout.off("data", onData);
+      reject(new Error(`process tree reported ${records.length}/${expected} records`));
+    }, 15_000);
+    function onData(chunk) {
+      buffered += chunk;
+      for (let cut = buffered.indexOf("\n"); cut >= 0; cut = buffered.indexOf("\n")) {
+        const line = buffered.slice(0, cut).trim();
+        buffered = buffered.slice(cut + 1);
+        if (line) records.push(JSON.parse(line));
+        if (records.length < expected) continue;
+        clearTimeout(timer);
+        child.stdout.off("data", onData);
+        resolve(records);
+        return;
+      }
+    }
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", onData);
+  });
+}
+
+/**
+ * Spawn real process trees and hand their records to `body`. `spec` is one role
+ * per child of the tree root: `leaf` (the MCP stand-in), `cli` (a node that
+ * spawns one, as an agent CLI does) or `shim` (the same, with the central
+ * bridge shim's argv). Every process is killed in the `finally`.
+ */
+async function withTrees(specs, body) {
+  const pids = [];
+  const trees = [];
+  try {
+    for (const { spec, records = 1 } of specs) {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", TREE_ROOT_SRC], {
+        stdio: ["ignore", "pipe", "ignore"],
+        env: {
+          ...process.env, H2A_TREE_SPEC: spec, H2A_TREE_NODE: TREE_NODE_SRC,
+          H2A_TREE_SLEEPER: SLEEPER, H2A_TREE_MARKER: BRIDGE_SHIM
+        },
+      });
+      if (typeof child.pid === "number") pids.push(child.pid);
+      trees.push(await readTreeRecords(child, records));
+    }
+    for (const record of trees.flat()) {
+      for (const pid of [record.root, record.node, record.kid, ...(record.kids ?? [])]) {
+        if (typeof pid === "number") pids.push(pid);
+      }
+    }
+    return await body(trees);
+  } finally {
+    for (const pid of pids) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
+}
+
+/** A live handle for an already-running pid, as `liveMainRow` wants it. */
+function pinned(pid) {
+  const startTime = observeProcess(pid).startTime;
+  assert.ok(Number.isSafeInteger(startTime), `pid ${pid} has an observable startTime`);
+  return { pid, startTime };
+}
+
+test("G1 (RED): two host CLIs of one conversation are a fork, not siblings", linuxTopology, async (t) => {
+  const fx = fixture(t);
+  await withTrees([{ spec: "leaf" }, { spec: "leaf" }], async ([[first], [second]]) => {
+    writeRow(fx.root, liveMainRow(fx, pinned(first.kids[0]), { sessionId: "sess:mcp-one" }));
+    const registry = new SessionRegistry(fx.root, { autoHeartbeat: false });
+    try {
+      assert.throws(
+        () => registry.open(registryRequest(fx, { sessionId: "sess:mcp-two", ...pinned(second.kids[0]) })),
+        /session_concurrent_instance_conflict/,
+        "a different terminal cannot take the instance",
+      );
+    } finally {
+      registry.closeAll();
+    }
+    assert.ok(readPresence(fx.root, "sess:mcp-one"), "the first terminal keeps the row");
+    assert.equal(readPresence(fx.root, "sess:mcp-two"), undefined, "the fork is never published");
+  });
+});
+
+test("G1 (RED): a process spoofing another terminal's H2A_NATIVE_* pair is still refused", linuxTopology, async (t) => {
+  const fx = fixture(t);
+  await withTrees([{ spec: "leaf,leaf" }, { spec: "leaf" }], async ([[wrapper], [spoofer]]) => {
+    const [reader, cli] = wrapper.kids;
+    const launchContext = {
+      cwd: fx.repo, command: "h2a mcp-serve --host codex",
+      nativePty: { session: "h2a-orchard", cliPid: cli },
+    };
+    writeRow(fx.root, liveMainRow(fx, pinned(reader), {
+      sessionId: "sess:reader", instance: RESUMED, host: "codex", name: "resumed", launchContext,
+    }));
+    const spoof = writePresenceSuperseding(fx.root, row({
+      sessionId: "sess:spoof", instance: RESUMED, host: "codex", name: "resumed",
+      ...pinned(spoofer.kids[0]), bootId: REAL_BOOT,
+      workspace: { id: fx.binding.workspaceId, path: fx.repo, host: "codex", label: "resumed" },
+      launchContext: { ...launchContext, nativePty: { session: "h2a-orchard", cliPid: cli } },
+    }));
+    assert.equal(spoof.liveConflict, "sess:reader", "a claimed terminal coordinate proves nothing");
+    assert.deepEqual(spoof.superseded, []);
+    assert.ok(readPresence(fx.root, "sess:reader"), "the live reader keeps the row");
+  });
+});
+
+test("G1 (GREEN a): two attachments under one host CLI supersede as one agent", linuxTopology, async (t) => {
+  const fx = fixture(t);
+  await withTrees([{ spec: "leaf,leaf" }], async ([[host]]) => {
+    const [bridgeOne, bridgeTwo] = host.kids;
+    writeRow(fx.root, liveMainRow(fx, pinned(bridgeOne), { sessionId: "sess:bridge-one", name: "inc3" }));
+    const written = writePresenceSuperseding(fx.root, liveMainRow(fx, pinned(bridgeTwo), { sessionId: "sess:bridge-two", name: "inc3" }));
+    assert.equal(written.liveConflict, undefined, "one host CLI, two bridges, one agent");
+    assert.deepEqual(written.superseded, ["sess:bridge-one"]);
+    assert.equal(readPresence(fx.root, "sess:bridge-two")?.instance, INSTANCE);
+  });
+});
+
+test("G1 (GREEN a): two bridges under one host through the central shim supersede", linuxTopology, async (t) => {
+  const fx = fixture(t);
+  await withTrees([{ spec: "shim,shim", records: 3 }], async ([[host, shimOne, shimTwo]]) => {
+    writeRow(fx.root, liveMainRow(fx, pinned(shimOne.kid), { sessionId: "sess:shim-one" }));
+    const written = writePresenceSuperseding(fx.root, liveMainRow(fx, pinned(shimTwo.kid), { sessionId: "sess:shim-two" }));
+    assert.equal(written.liveConflict, undefined, "the shim relay is hopped over, not compared");
+    assert.deepEqual(written.superseded, ["sess:shim-one"]);
+    assert.equal(readPresence(fx.root, "sess:shim-two")?.instance, INSTANCE);
+  });
+});
+
+test("G1 (GREEN b): a resumed CLI supersedes the stale MCP reader of its own wrapper", linuxTopology, async (t) => {
+  const fx = fixture(t);
+  await withTrees([{ spec: "leaf,cli", records: 2 }], async ([[wrapper, cli]]) => {
+    const [reader, agentCli] = wrapper.kids;
+    const nativePty = { session: "h2a-orchard-resumed", cliPid: agentCli };
+    const launchContext = { cwd: fx.repo, command: "h2a mcp-serve --host codex", nativePty };
+    const workspace = { id: fx.binding.workspaceId, path: fx.repo, host: "codex", label: "resumed" };
+    writeRow(fx.root, liveMainRow(fx, pinned(reader), {
+      sessionId: "sess:reader", instance: RESUMED, host: "codex", name: "resumed", launchContext,
+    }));
+    const resumed = writePresenceSuperseding(fx.root, row({
+      sessionId: "sess:resumed-cli", instance: RESUMED, host: "codex", name: "resumed",
+      ...pinned(cli.kid), bootId: REAL_BOOT, workspace, launchContext,
+    }));
+    assert.equal(resumed.liveConflict, undefined, "the CLI's own MCP supersedes the wrapper's reader");
+    assert.deepEqual(resumed.superseded, ["sess:reader"]);
+    assert.equal(readPresence(fx.root, "sess:resumed-cli")?.instance, RESUMED);
+  });
+});
+
+test("G1 (GREEN b): the reader supersedes the CLI-side row, with and without its launchContext", linuxTopology, async (t) => {
+  const fx = fixture(t);
+  await withTrees([{ spec: "leaf,cli", records: 2 }], async ([[wrapper, cli]]) => {
+    const [reader, agentCli] = wrapper.kids;
+    const workspace = { id: fx.binding.workspaceId, path: fx.repo, host: "codex", label: "resumed" };
+    const launchContext = {
+      cwd: fx.repo, command: "h2a mcp-serve --host codex",
+      nativePty: { session: "h2a-orchard-resumed", cliPid: agentCli },
+    };
+    const readerRow = (sessionId) => row({
+      sessionId, instance: RESUMED, host: "codex", name: "resumed",
+      ...pinned(reader), bootId: REAL_BOOT, workspace, launchContext,
+    });
+    writeRow(fx.root, liveMainRow(fx, pinned(cli.kid), {
+      sessionId: "sess:central-mcp", instance: RESUMED, host: "codex", name: "resumed",
+    }));
+    const bare = writePresenceSuperseding(fx.root, readerRow("sess:reader"));
+    assert.equal(bare.liveConflict, undefined, "the CLI pid anchors both sides without a launchContext");
+    assert.deepEqual(bare.superseded, ["sess:central-mcp"]);
+    writeRow(fx.root, liveMainRow(fx, pinned(cli.kid), {
+      sessionId: "sess:central-mcp-two", instance: RESUMED, host: "codex", name: "resumed", launchContext,
+    }));
+    const anchored = writePresenceSuperseding(fx.root, readerRow("sess:reader-two"));
+    assert.equal(anchored.liveConflict, undefined, "the reader is the CLI's sibling, not its fork");
+    assert.deepEqual([...anchored.superseded].sort(), ["sess:central-mcp-two", "sess:reader"]);
+    assert.equal(readPresence(fx.root, "sess:reader-two")?.instance, RESUMED);
+  });
+});
