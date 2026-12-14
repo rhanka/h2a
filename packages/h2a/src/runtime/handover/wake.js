@@ -2,8 +2,65 @@ import { join } from 'node:path';
 import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
 
+// #938: the ledger records a possible wake effect BEFORE the driver runs, so an
+// inject that never settles is the one failure the drain cannot recover from:
+// the operation stays pending under a live execution owner and pins every
+// later handover drain (DEFERRED_BUSY). Every inject is therefore bounded.
+// The bound is a safety valve, not a latency budget: a wake cut here is never
+// reported delivered and is never replayed on this attachment (its intent stays
+// UNKNOWN), so it must stay well above a slow host's real injection time.
+// Versus #934: each subprocess in an `auto` wake chain is bounded at 5.5 s
+// (5.0 s + 0.5 s grace), so healthy slow chains finish well under 30 s while a
+// fully wedged sequential chain (33–49.5 s of timeouts) is cut at 30 s.
+export const WAKE_INJECT_DEADLINE_MS = 30_000;
+
+/**
+ * Runs `fn` and settles once it resolves, rejects, or `deadlineMs` elapses.
+ * The losing side is observed and dropped, so a driver that answers after the
+ * deadline can neither win the race nor raise an unhandled rejection.
+ * @template T
+ * @param {() => T | Promise<T>} fn
+ * @param {number} deadlineMs
+ * @returns {Promise<{state: 'settled', value: T} | {state: 'failed', error: unknown} | {state: 'expired'}>}
+ */
+export function settleWithinDeadline(fn, deadlineMs) {
+  return new Promise(resolve => {
+    let settled = false;
+    const settle = outcome => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => settle({ state: 'expired' }), deadlineMs);
+    timer.unref?.();
+    new Promise(ready => ready(fn())).then(
+      value => settle({ state: 'settled', value }),
+      error => settle({ state: 'failed', error })
+    );
+  });
+}
+
+/**
+ * Injects one signed wake line under a deadline.
+ * `delivered` is true only when the driver answered `true` in time; an expiry
+ * and a failure both leave the effect unproven, and the outcome says which.
+ * @param {(line: string) => boolean | Promise<boolean>} inject
+ * @param {string} line
+ * @param {number} deadlineMs
+ */
+export async function injectWithinDeadline(inject, line, deadlineMs) {
+  const outcome = await settleWithinDeadline(() => inject(line), deadlineMs);
+  return { delivered: outcome.state === 'settled' && outcome.value === true, outcome };
+}
+
 export class WakeJournal {
-  constructor({ registry, token, ledger }) { this.registry = registry; this.token = token; this.ledger = ledger; this.pending = undefined; }
+  constructor({ registry, token, ledger, injectDeadlineMs = WAKE_INJECT_DEADLINE_MS }) {
+    this.registry = registry; this.token = token; this.ledger = ledger; this.pending = undefined;
+    // A non-finite or non-positive bound would restore the unbounded await this
+    // deadline exists to remove, so it falls back to the default instead.
+    this.injectDeadlineMs = Number.isFinite(injectDeadlineMs) && injectDeadlineMs > 0 ? injectDeadlineMs : WAKE_INJECT_DEADLINE_MS;
+  }
   intents() {
     this.registry.syncIfExternalChange();
     const map = this.registry.wakesByAttachment.get(this.token.attachmentId);
@@ -41,22 +98,30 @@ export class WakeJournal {
       return { path, started, operation, instructionLine: started.value.instructionLine };
     });
     if (!ticket) return false;
-    let result;
-    try { result = await inject(ticket.instructionLine); }
-    catch (error) {
-      await this.ledger.finishAsync(ticket.operation, { state: 'unknown', error: String(error) }, true);
+    const { delivered, outcome } = await injectWithinDeadline(inject, ticket.instructionLine, this.injectDeadlineMs);
+    if (outcome.state === 'expired') {
+      // Expiry is not a delivery: the intent was committed UNKNOWN before the
+      // driver ran and stays UNKNOWN, so the wake is never reported delivered
+      // and never replayed on this attachment. Retiring the operation from the
+      // active set is what lets a later drain complete instead of waiting
+      // forever on a promise that can no longer be settled (#938).
+      await this.ledger.abandonAsync(ticket.operation, { state: 'unknown', reason: 'inject_deadline_exceeded' });
       return false;
     }
-    if (result !== true && result !== false) {
+    if (outcome.state === 'failed') {
+      await this.ledger.finishAsync(ticket.operation, { state: 'unknown', error: String(outcome.error) }, true);
+      return false;
+    }
+    if (outcome.value !== true && outcome.value !== false) {
       await this.ledger.finishAsync(ticket.operation, { state: 'unknown' }, true); return false;
     }
     await this.registry.withLockAsync(() => {
       const updated = replaceState(ticket.path, { ...ticket.started.value, revision: ticket.started.value.revision + 1,
-        state: result ? 'delivered' : 'deferred', result }, 'wakeIntent', ticket.started);
+        state: delivered ? 'delivered' : 'deferred', result: outcome.value }, 'wakeIntent', ticket.started);
       this.registry.recordWakeIntent(ticket.path, updated.value);
       this.registry.bump();
-      this.ledger.finish(ticket.operation, { delivered: result });
+      this.ledger.finish(ticket.operation, { delivered });
     });
-    return result;
+    return delivered;
   }
 }
