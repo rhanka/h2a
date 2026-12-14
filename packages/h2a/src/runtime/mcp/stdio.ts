@@ -25,7 +25,7 @@ import {
   isMcpTransportResult,
   type McpServer
 } from "./server.js";
-import { sessionOpenRequest } from "./handlers.js";
+import { sessionOpenRequest, sessionOpenRequestAsync } from "./handlers.js";
 import { HEARTBEAT_RECOVERED, type HeartbeatFailureReport } from "./sessions.js";
 import {
   createIdentityController,
@@ -965,7 +965,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     const pid = autoOpenPid();
     const startTime = autoOpenStartTime();
     const openReq = {
-      ...sessionOpenRequest({
+      ...(await sessionOpenRequestAsync({
         instance: cfg.instance,
         ...(cfg.host !== undefined ? { host: cfg.host } : {}),
         ...(cfg.workspace !== undefined ? { workspace: cfg.workspace } : {}),
@@ -976,7 +976,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           scopes: [...(cfg.scopes ?? ["scope:default"])],
           negotiations: []
         }
-      }, autoOpenWorkspaceBinding(cfg)),
+      }, autoOpenWorkspaceBinding(cfg))),
       ...(lc ? { launchContext: lc } : {})
     };
     const opened = await withRequestLockBudget(
