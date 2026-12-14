@@ -46,8 +46,7 @@ export function inspectAgyWorktree(path: string, scopeRoot: string): { repo: str
     if (!exactPath(path) || !exactPath(scopeRoot) || path === scopeRoot || !isPathUnderPrefix(path, scopeRoot)) return undefined;
     const { lane, main } = dedicatedRunWorktree(path);
     const enclosingRepo = findEnclosingGitRoot(dirname(lane));
-    if (lane !== path || isPathUnderPrefix(lane, main) ||
-        (enclosingRepo && isPathUnderPrefix(enclosingRepo, scopeRoot))) return undefined;
+    if (lane !== path || (enclosingRepo && enclosingRepo !== main && isPathUnderPrefix(enclosingRepo, scopeRoot))) return undefined;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
     const [top, common, gitDir, ...extra] = execFileSync("git", [
       "-C", lane, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir",
