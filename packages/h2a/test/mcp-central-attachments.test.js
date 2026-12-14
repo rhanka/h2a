@@ -516,8 +516,8 @@ for (const terminal of ["native", "tmux"])
       assert.equal(sent.result.isError, false);
       const wakeDeadline = Date.now() + 3000;
       while (!stderr.includes("inbox-wake: 1 new envelope(s)") && Date.now() < wakeDeadline) await delay(25);
-      assert.match(stderr, /inbox-wake: 1 new envelope\(s\) → drive failed/, "wake must refuse an absent client terminal target");
-      assert.ok(stderr.includes(`drive[native-pty]: ${status.instance} (failed)`), `wake uses only the client's identity when no terminal is supplied: ${stderr}`);
+      assert.match(stderr, /inbox-wake: 1 new envelope\(s\) → refused \(self_addressed_unreachable\)/, "wake must refuse an absent client terminal target");
+      assert.doesNotMatch(stderr, /drive\[native-pty\]/, "a refused wake is never driven, so the daemon launcher context is never used");
       assert.doesNotMatch(stderr, /daemon-launcher|%42/);
 
       const ownedShim = spawn(process.execPath, [bin, "mcp-serve", "--host", "claude", "--auto-open"], {
