@@ -32,8 +32,10 @@ import { listPresence } from "../local-files/index.js";
 import {
   defaultRelauncherRuntime,
   paneHasRecentHumanActivity,
+  paneHasRecentHumanActivityAsync,
   tmuxTarget,
   tmuxSendSubmit,
+  tmuxSendSubmitAsync,
   type RelauncherRuntime
 } from "../drumbeat/relaunchers.js";
 
@@ -442,15 +444,19 @@ export function nativeBackchannelDriver(
   const runtime = options.runtime ?? defaultRelauncherRuntime;
   return {
     drive(request) {
-      const fallback = (): boolean => {
+      const finish = (ok: boolean): boolean => {
+        options.log?.(`drive[native]: ${request.to} (${ok ? "ok" : "failed"})`);
+        return ok;
+      };
+      const fallback = (): boolean | Promise<boolean> => {
         const command = nativeDriveCommand(request);
         if (!command) {
           options.log?.(`drive[native]: no native backchannel for ${request.to}`);
           return false;
         }
-        const ok = runtime.run(command[0], command.slice(1));
-        options.log?.(`drive[native]: ${request.to} (${ok ? "ok" : "failed"})`);
-        return ok;
+        return runtime.runAsync
+          ? runtime.runAsync(command[0], command.slice(1)).then(finish)
+          : finish(runtime.run(command[0], command.slice(1)));
       };
       const injected = options.send?.(request);
       if (injected !== undefined) {
@@ -517,6 +523,16 @@ export function localTmuxDriver(options: DriverRuntimeOptions = {}): H2ADriver {
       const tmux = request.launchContext?.tmux;
       if (!tmux) return false;
       const target = tmuxTarget(tmux);
+      const profile = request.host ?? (request.launchContext?.command ? classifyCliCommand(request.launchContext.command) : undefined);
+      const submitOpts = { ...(profile && profile !== "unknown" ? { profile } : {}), mode: "cli-input" as const };
+      if (runtime.runAsync || runtime.captureAsync) {
+        return (async () => {
+          if (await paneHasRecentHumanActivityAsync(runtime, target)) { options.log?.(`drive[local-tmux]: ${request.to} -> ${target} DEFERRED (human active in pane)`); return false; }
+          const ok = await tmuxSendSubmitAsync(runtime, target, request.instructionLine, submitOpts);
+          options.log?.(`drive[local-tmux]: ${request.to} -> ${target} (${ok ? "ok" : "failed"})`);
+          return ok;
+        })();
+      }
       // Don't clobber a human mid-type: if a client attached to this pane's
       // session was active within the defer window, DEFER (return false). The
       // inbox-wake dispatcher re-fires each tick while the inbox is non-empty,
@@ -530,11 +546,7 @@ export function localTmuxDriver(options: DriverRuntimeOptions = {}): H2ADriver {
         return false;
       }
       // shared submit path: literal text + separate Enter(s) (see tmuxSendSubmit).
-      const profile = request.host ?? (request.launchContext?.command ? classifyCliCommand(request.launchContext.command) : undefined);
-      const ok = tmuxSendSubmit(runtime, target, request.instructionLine, {
-        ...(profile && profile !== "unknown" ? { profile } : {}),
-        mode: "cli-input",
-      });
+      const ok = tmuxSendSubmit(runtime, target, request.instructionLine, submitOpts);
       options.log?.(`drive[local-tmux]: ${request.to} -> ${target} (${ok ? "ok" : "failed"})`);
       return ok;
     }
