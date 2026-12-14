@@ -1083,14 +1083,20 @@ The shipped `remote` profile encodes:
 
 ### Dockerfile
 
-Repository-root `Dockerfile` uses a two-stage `node:22-alpine` build:
+Repository-root `Dockerfile` builds on the **hardened base images** of the owner decision 2026-11-07 (`ghcr.io/rhanka/base/*`, apko + Wolfi, cosign-signed, always pinned by digest — digests from `rhanka/base-images` `rollout.json`; Node 26 track):
 
-1. **`builder`** copies the workspace, runs `npm ci` then `npm run build`. Produces `dist/` for both `@sentropic/h2a` and `@sentropic/h2a-cli`.
-2. **`runtime`** copies only `node_modules/` + `packages/` from the builder, symlinks `/opt/h2a/packages/h2a-cli/dist/bin.js` to `/usr/local/bin/h2a`, switches to a non-root `h2a:h2a` user (UID 1001), and sets `ENTRYPOINT ["h2a"]`. `WORKDIR /workspace` matches the documented sidecar mount point. `CMD ["--help"]` keeps the image directly runnable for a sanity check.
+1. **`manifests`** carries the workspace manifests the lockfile installs, shared by the two install stages.
+2. **`builder`** (`base/node-dev`) runs `npm ci --ignore-scripts` then `npm run build`, producing `dist/` for the built workspaces.
+3. **`prod`** (`base/node-dev`) runs `npm ci --omit=dev --ignore-scripts`, drops `node-pty` (no Linux prebuild; a source build would need node-gyp, a compiler and Python) and keeps only `dist/` plus the published runtime assets — no `src/`, no tests, no dev dependencies.
+4. **`runtime`** (`base/node`, **no shell**: not a single `RUN`) copies that tree to `/opt/h2a`, keeps the base image's uid/gid 65532, and sets `ENTRYPOINT ["/usr/bin/node", "/opt/h2a/packages/h2a/dist/bin.js"]`. `CMD ["--help"]` keeps the image directly runnable for a sanity check. No Python and no compiler in any stage.
+
+`WORKDIR /workspace` matches the documented sidecar mount point; `h2a` is no longer on `PATH` (no `/usr/bin/env` in the shell-less base), so a consumer must either use the image entrypoint or run the bin file with node.
 
 The image is built for both `linux/amd64` and `linux/arm64` so it runs on Apple Silicon dev clusters and on Scaleway DEV1-M without a translation layer. SBOM + provenance attestations are emitted by `docker/build-push-action@v6`.
 
-A `.dockerignore` keeps the build context tight: only `package*.json`, `tsconfig*.json` and the two workspace packages enter; node_modules, docs, examples, scripts and the various host-specific dotfolders are excluded.
+A `.dockerignore` keeps the build context tight: the root `package*.json` and `tsconfig*.json`, the `package.json` of the seven workspaces the two images build (plus, for the control-plane image, its three), and the three root build scripts `npm run build` calls (`clean-workspace-dist.mjs`, `copy-vendored-engram-live.mjs`, `generate-mcp-descriptor.mjs`) enter; node_modules, dist, docs, examples, the rest of scripts/ and the various host-specific dotfolders are excluded.
+
+**Scope of the image — no local PTY hosting.** `ghcr.io/rhanka/h2a-cli` is the DEC-060 coordination/MCP surface described above: `h2a mcp-serve` next to an agent runtime container, plus the coordination verbs. It is **not** a PTY multiplexer, and it ships no `node-pty`, no `bash` and no `setpriv` — the three things the native terminal host needs (`packages/h2a-runtime/src/pty.ts`). Inside the image, `h2a run` / `resume` / `restart` / `delegate` on the native session host and `h2a <profile> --local` therefore report `node-pty native module is not loadable` instead of hosting a PTY; containerised PTY hosting would need a different base (compiler for a source build, `bash`, `/usr/bin/setpriv`) and is explicitly out of scope here. The `node-pty` removal lives in the `prod` stage and is asserted by `packages/h2a/test/dockerfile-build-context.test.js`.
 
 ### `.github/workflows/docker.yml`
 
@@ -1103,9 +1109,13 @@ Each tag push produces two tags on the image:
 
 The repo owner is lowercased before being injected into the image ref (GHCR rejects mixed case).
 
+**Node 26 evidence (review B3/B4b).** The same workflow carries a `build-and-smoke` job that runs on `pull_request` when `Dockerfile`, `apps/control-plane/Dockerfile` or the workflow itself changes: it builds both images with `push: false` on the GitHub runner and smoke-tests them — `h2a-cli --version`, `--help`, `init --root /workspace/.h2a`, an `initialize` round-trip on `mcp-serve` stdio, and the control-plane `/healthz`. That job is the Node 26 evidence for the image runtime: no container build or pull happens on the owner's hosts, so nothing else exercises the two Dockerfiles before a release tag. The `build-and-push` job is guarded by `startsWith(github.ref, 'refs/tags/v')` so a pull request never attempts a push.
+
 ### Renderer default unchanged
 
 `renderK8sSidecar` keeps `image: "npm-runtime"` as the default. Reason: the OCI image only starts existing from v0.1.23+, so silently switching the default would make any sidecar fragment rendered against the new CLI fail when applied alongside an older release tagged before the image existed. The user must opt in explicitly via `--image ghcr.io/rhanka/h2a-cli:<version>` or `:latest`. The documentation in `docs/k8s-sidecar.md` is updated to describe both strategies and to call out the multi-arch, non-root, SBOM-attested build.
+
+**Both renderers' explicit-image branch is exec-form.** `renderK8sSidecar` and `renderK8sTenant` emit `command: ["/usr/bin/node", "/opt/h2a/packages/h2a/dist/bin.js"]` and `args: ["mcp-serve", "--root", <root>]` for a concrete image: the hardened runtime has no `sh` and no `h2a` on `PATH`. The former `mkdir -p <root> && h2a init --root <root>` prologue is dropped on purpose — `h2a mcp-serve` creates and initialises the store root itself (`createMcpServer` → `createLocalStore(root)` → `ensureLayout`). The `npm-runtime` branch keeps its shell form, because `node:22-alpine` has one.
 
 **Why**: (a) the ~10 s npm install at Pod start is acceptable for PoC but blocks any pretense of production-grade K8s use; (b) publishing the image is a one-shot infrastructure decision — keeping it out forever would have meant carrying the npm-runtime tradeoff indefinitely; (c) the workflow runs **in parallel** with `release.yml`, not coupled to it, so a docker build failure does not block npm publish and vice-versa; (d) GHCR + GITHUB_TOKEN avoids introducing a new credential surface (no Docker Hub PAT, no Scaleway CR account); (e) multi-arch matters because Apple Silicon devs are common consumers and Scaleway DEV1-M is amd64 — a single tag works in both; (f) running as non-root inside the image keeps the sidecar compatible with restrictive Pod Security Standards namespaces, which is the V1 reality of `poc-k8s` per DEC-056.
 

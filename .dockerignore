@@ -16,6 +16,9 @@ docs
 examples
 scripts/*
 !scripts/clean-workspace-dist.mjs
+# The root `npm run build` also runs these two (docker.yml run 49207896863).
+!scripts/copy-vendored-engram-live.mjs
+!scripts/generate-mcp-descriptor.mjs
 .dockerignore
 Dockerfile
 README.md
