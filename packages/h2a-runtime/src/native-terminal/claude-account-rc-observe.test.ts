@@ -3174,6 +3174,30 @@ describe("Step 7 — complete native guarded exit and advertise working support"
     expect(bothExitSpy.mock.calls).toEqual([]);
   });
 
+  it("refuses a pending question at preflight with zero audits, zero RC checks, and zero writes (B1)", () => {
+    for (const sequence of [
+      [{ questionPending: true, inputRevision: 7 }, { questionPending: true, inputRevision: 7 }],
+      [{ questionPending: true, inputRevision: 7 }, { questionPending: false, inputRevision: 7 }],
+    ]) {
+      const observeSpy = vi.fn(() => PROVEN_DISCONNECT);
+      const auditSpy = vi.fn(durableWrite);
+      const exitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: observeSpy,
+        readOwnerState: ownerStateSequence(...sequence),
+        exit: exitSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), JSON.stringify(sequence)).toEqual({ ok: false, reason: "question_pending" });
+      expect(observeSpy.mock.calls, JSON.stringify(sequence)).toEqual([]);
+      expect(auditSpy.mock.calls, JSON.stringify(sequence)).toEqual([]);
+      expect(realFs.existsSync(auditPath), JSON.stringify(sequence)).toBe(false);
+      expect(exitSpy.mock.calls, JSON.stringify(sequence)).toEqual([]);
+    }
+  });
+
   it("input arriving after preflight yields zero terminal writes", () => {
     for (const inputRevision of [8, 6]) {
       const exitSpy = vi.fn(() => "should-not-run");
@@ -3191,53 +3215,110 @@ describe("Step 7 — complete native guarded exit and advertise working support"
       expect(auditSpy.mock.calls, String(inputRevision)).toHaveLength(1);
     }
 
-    // Input that moves twice still refuses: only an unchanged revision proves no input arrived.
-    const counter: number[] = [7, 8];
-    let read = 0;
-    const twiceExitSpy = vi.fn(() => "should-not-run");
-    expect(runClaudeGuardedExit({
-      readOptIn: () => EXACT_OPT_IN,
-      readLiveSession: () => LIVE_SESSION,
-      observeRcState: () => PROVEN_DISCONNECT,
-      readOwnerState: () => ({ questionPending: false, inputRevision: counter[Math.min(read++, counter.length - 1)]! }),
-      exit: twiceExitSpy,
-      audit: auditWith(durableWrite),
-      now: () => NOW,
-    })).toEqual({ ok: false, reason: "input_after_preflight" });
-    expect(twiceExitSpy.mock.calls).toEqual([]);
+    // Multiple inputs between preflight and write (7 -> 9), and a repeat attempt (8 -> 9), both refuse.
+    for (const [firstRev, secondRev] of [[7, 9], [8, 9]] as const) {
+      const multiExitSpy = vi.fn(() => "should-not-run");
+      const multiAuditSpy = vi.fn(durableWrite);
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: ownerStateSequence(
+          { questionPending: false, inputRevision: firstRev },
+          { questionPending: false, inputRevision: secondRev },
+        ),
+        exit: multiExitSpy,
+        audit: auditWith(multiAuditSpy),
+        now: () => NOW,
+      }), `${firstRev}->${secondRev}`).toEqual({ ok: false, reason: "input_after_preflight" });
+      expect(multiExitSpy.mock.calls).toEqual([]);
+      expect(multiAuditSpy.mock.calls).toHaveLength(1);
+    }
   });
 
   it("a session that changes after preflight yields zero terminal writes", () => {
-    // The step-6 identity fence read is stable; only the last-moment read moves.
+    // The step-6 identity fence read is stable; only the last-moment 4th read moves.
     const lateSession: ClaudeAccountSourceSession = { ...LIVE_SESSION, incarnation: "inc-fixture-3" };
     const reads: ClaudeAccountSourceSession[] = [LIVE_SESSION, LIVE_SESSION, LIVE_SESSION, lateSession];
     let index = 0;
     const exitSpy = vi.fn(() => "should-not-run");
+    const lateAuditSpy = vi.fn(durableWrite);
     expect(runClaudeGuardedExit({
       readOptIn: () => EXACT_OPT_IN,
       readLiveSession: () => reads[Math.min(index++, reads.length - 1)]!,
       observeRcState: () => PROVEN_DISCONNECT,
       readOwnerState: () => CLEAN_OWNER_STATE,
       exit: exitSpy,
-      audit: auditWith(durableWrite),
+      audit: auditWith(lateAuditSpy),
       now: () => NOW,
     })).toEqual({ ok: false, reason: "session-changed" });
+    expect(index).toBe(4);
+    expect(lateAuditSpy.mock.calls).toHaveLength(1);
     expect(exitSpy.mock.calls).toEqual([]);
 
-    // A preflight snapshot that no longer matches the authorized session also refuses.
+    // A preflight snapshot that no longer matches the authorized session refuses up front after audit.
     const movedPreflight: ClaudeAccountSourceSession[] = [{ ...LIVE_SESSION, hostGeneration: "gen-fixture-3" }, LIVE_SESSION, LIVE_SESSION, LIVE_SESSION];
     let movedIndex = 0;
     const movedExitSpy = vi.fn(() => "should-not-run");
+    const movedAuditSpy = vi.fn(durableWrite);
     expect(runClaudeGuardedExit({
       readOptIn: () => EXACT_OPT_IN,
       readLiveSession: () => movedPreflight[Math.min(movedIndex++, movedPreflight.length - 1)]!,
       observeRcState: () => PROVEN_DISCONNECT,
       readOwnerState: () => CLEAN_OWNER_STATE,
       exit: movedExitSpy,
-      audit: auditWith(durableWrite),
+      audit: auditWith(movedAuditSpy),
       now: () => NOW,
     })).toEqual({ ok: false, reason: "session-changed" });
+    expect(movedIndex).toBe(3);
+    expect(movedAuditSpy.mock.calls).toHaveLength(1);
     expect(movedExitSpy.mock.calls).toEqual([]);
+  });
+
+  it("revalidates opt-in and live session after audit and owner-state reads before the write (B3)", () => {
+    for (const [thirdOptIn, expectedReason] of [
+      [() => null, "not_opted_in"],
+      [() => ({ ...EXACT_OPT_IN, incarnation: "inc-fixture-3" }), "stale_incarnation"],
+      [() => { throw new Error("opt-in store unavailable"); }, "not_opted_in"],
+    ] as const) {
+      let optInReads = 0;
+      const auditSpy = vi.fn(durableWrite);
+      const exitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => (++optInReads >= 3 ? thirdOptIn() : EXACT_OPT_IN),
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => CLEAN_OWNER_STATE,
+        exit: exitSpy,
+        audit: auditWith(auditSpy),
+        now: () => NOW,
+      }), expectedReason).toEqual({ ok: false, reason: expectedReason });
+      expect(optInReads, expectedReason).toBe(3);
+      expect(auditSpy.mock.calls, expectedReason).toHaveLength(1);
+      expect(exitSpy.mock.calls, expectedReason).toEqual([]);
+    }
+
+    // If the session incarnation changes while the second readOwnerState executes, the post-owner readLiveSession catches it.
+    let currentSession: ClaudeAccountSourceSession = LIVE_SESSION;
+    let ownerReads = 0;
+    let sessionReads = 0;
+    const overlapAuditSpy = vi.fn(durableWrite);
+    const overlapExitSpy = vi.fn(() => "should-not-run");
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => { sessionReads++; return currentSession; },
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: () => {
+        if (++ownerReads === 2) currentSession = { ...LIVE_SESSION, incarnation: "inc-fixture-3" };
+        return CLEAN_OWNER_STATE;
+      },
+      exit: overlapExitSpy,
+      audit: auditWith(overlapAuditSpy),
+      now: () => NOW,
+    })).toEqual({ ok: false, reason: "session-changed" });
+    expect(sessionReads).toBe(4);
+    expect(overlapAuditSpy.mock.calls).toHaveLength(1);
+    expect(overlapExitSpy.mock.calls).toEqual([]);
   });
 
   it("a clean guarded exit performs exactly the one expected write", () => {
@@ -3362,16 +3443,168 @@ describe("Step 7 — complete native guarded exit and advertise working support"
     }
   });
 
+  it("fails closed on throwing owner-state getters, flipping questionPending getter, and last-moment owner-state failures (B2, M3)", () => {
+    const throwingRaw = (field: "then" | "questionPending" | "inputRevision") => {
+      const obj: Record<string, unknown> = { questionPending: false, inputRevision: 7 };
+      Object.defineProperty(obj, field, {
+        enumerable: field !== "then",
+        configurable: true,
+        get() { throw new Error(`getter ${field} boom`); },
+      });
+      return obj;
+    };
+    for (const field of ["then", "questionPending", "inputRevision"] as const) {
+      const preAuditSpy = vi.fn(durableWrite);
+      const preExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => throwingRaw(field),
+        exit: preExitSpy,
+        audit: auditWith(preAuditSpy),
+        now: () => NOW,
+      }), `preflight-${field}`).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(preAuditSpy.mock.calls).toEqual([]);
+      expect(preExitSpy.mock.calls).toEqual([]);
+
+      const lateAuditSpy = vi.fn(durableWrite);
+      const lateExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: ownerStateSequence(CLEAN_OWNER_STATE, throwingRaw(field)),
+        exit: lateExitSpy,
+        audit: auditWith(lateAuditSpy),
+        now: () => NOW,
+      }), `last-moment-${field}`).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(lateAuditSpy.mock.calls).toHaveLength(1);
+      expect(lateExitSpy.mock.calls).toEqual([]);
+    }
+
+    // Flipping questionPending getter is read once (no double-read TOCTOU) and -0 revision normalizes to 0.
+    let getterReads = 0;
+    const flippingState = {
+      get questionPending(): unknown {
+        getterReads++;
+        return getterReads === 1 ? false : true;
+      },
+      inputRevision: -0,
+    };
+    const exitSpy = vi.fn((write: ClaudeGuardedExitWrite) => write.ownerState);
+    const result = runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: ownerStateSequence(flippingState, CLEAN_OWNER_STATE),
+      exit: exitSpy,
+      audit: auditWith(durableWrite),
+      now: () => NOW,
+    });
+    expect(getterReads).toBe(1);
+    expect(result).toEqual({
+      ok: true,
+      eligibility: {
+        eligible: true,
+        optIn: EXACT_OPT_IN,
+        session: LIVE_SESSION,
+        rcState: { ok: true, forkAuthorized: true, observation: PROVEN_DISCONNECT, ageMs: 0 },
+      },
+      preflight: { questionPending: false, inputRevision: 0 },
+      result: CLEAN_OWNER_STATE,
+    });
+    if (!result.ok) throw new Error("expected clean guarded exit");
+    expect(Object.is(result.preflight.inputRevision, 0)).toBe(true);
+
+    // Last-moment throwing, async (resolved or rejected), and malformed owner-state reads all fail closed.
+    let lateCall = 0;
+    const lastMomentFailures: readonly (() => unknown)[] = [
+      () => { throw new Error("late watcher unavailable"); },
+      () => Promise.resolve(CLEAN_OWNER_STATE),
+      () => Promise.reject(new Error("late watcher rejected")),
+      () => ({ questionPending: false, inputRevision: 7, extra: "leak" }),
+    ];
+    for (const lateReader of lastMomentFailures) {
+      lateCall = 0;
+      const failAuditSpy = vi.fn(durableWrite);
+      const failExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => LIVE_SESSION,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => (++lateCall === 1 ? CLEAN_OWNER_STATE : lateReader()),
+        exit: failExitSpy,
+        audit: auditWith(failAuditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "owner-state-unproven" });
+      expect(failAuditSpy.mock.calls).toHaveLength(1);
+      expect(failExitSpy.mock.calls).toEqual([]);
+    }
+  });
+
+  it("fails closed with invalid-session-binding and suppresses rejected Promises on readLiveSession (M2, M3, M4)", () => {
+    for (const badReader of [
+      () => { throw new Error("session vanished"); },
+      () => Promise.reject(new Error("async session error")) as never,
+    ]) {
+      const preAuditSpy = vi.fn(durableWrite);
+      const preExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: badReader,
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => CLEAN_OWNER_STATE,
+        exit: preExitSpy,
+        audit: auditWith(preAuditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "invalid-session-binding" });
+      expect(preAuditSpy.mock.calls).toEqual([]);
+      expect(preExitSpy.mock.calls).toEqual([]);
+
+      let reads = 0;
+      const lateAuditSpy = vi.fn(durableWrite);
+      const lateExitSpy = vi.fn(() => "should-not-run");
+      expect(runClaudeGuardedExit({
+        readOptIn: () => EXACT_OPT_IN,
+        readLiveSession: () => (++reads < 4 ? LIVE_SESSION : badReader()),
+        observeRcState: () => PROVEN_DISCONNECT,
+        readOwnerState: () => CLEAN_OWNER_STATE,
+        exit: lateExitSpy,
+        audit: auditWith(lateAuditSpy),
+        now: () => NOW,
+      })).toEqual({ ok: false, reason: "invalid-session-binding" });
+      expect(reads).toBe(4);
+      expect(lateAuditSpy.mock.calls).toHaveLength(1);
+      expect(lateExitSpy.mock.calls).toEqual([]);
+    }
+
+    // M4: explicit `undefined` optional properties are accepted under exactOptionalPropertyTypes.
+    expect(runClaudeGuardedExit({
+      readOptIn: () => EXACT_OPT_IN,
+      readLiveSession: () => LIVE_SESSION,
+      observeRcState: () => PROVEN_DISCONNECT,
+      readOwnerState: () => CLEAN_OWNER_STATE,
+      exit: () => "should-not-run",
+      audit: undefined,
+      now: undefined,
+    })).toEqual({ ok: false, reason: "audit-failed" });
+  });
+
   it("advertises working support only where the full guarded path exists", () => {
     const wiring = guardedExitWiring();
     const servedWithExit = [...MERGED_HOST_SERVED_OPERATIONS, "submit-claude-exit"];
-    const supportedPing = { claudeGuardedExit: true, shellGuardedRespawn: true };
+    const supportedPing = { shellGuardedRespawn: true };
 
     expect(claudeGuardedExitSupport({
       ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring,
     })).toEqual({ claudeGuardedExit: true });
+    expect(claudeGuardedExitSupport({
+      ping: { claudeGuardedExit: false, shellGuardedRespawn: true }, servedOperations: servedWithExit, profile: "claude", wiring,
+    })).toEqual({ claudeGuardedExit: true });
 
-    // The merged host advertises nothing: no guarded exit, and the parser rejects the operation.
+    // The merged host advertises shellGuardedRespawn, does not serve submit-claude-exit (step 7b),
+    // and the parser rejects the operation: so the gate computes host-does-not-serve.
     for (const operation of MERGED_HOST_SERVED_OPERATIONS) {
       expect(() => parseNativeTerminalRequest({ version: 1, id: "req-1", operation, params: {} }), operation).not.toThrow();
     }
@@ -3379,20 +3612,23 @@ describe("Step 7 — complete native guarded exit and advertise working support"
       .toThrow("unknown terminal operation");
     expect(claudeGuardedExitSupport({
       ping: MERGED_HOST_PING, servedOperations: MERGED_HOST_SERVED_OPERATIONS, profile: "claude", wiring,
-    })).toEqual({ claudeGuardedExit: false, reason: "host-does-not-advertise" });
+    })).toEqual({ claudeGuardedExit: false, reason: "host-does-not-serve" });
 
-    // A claim without the guarded shell respawn after exit is not the full path.
+    // Without guarded shell respawn after exit, or via prototype inheritance, the host does not advertise.
+    const protoPing = Object.create({ shellGuardedRespawn: true });
     for (const ping of [
+      {},
       { claudeGuardedExit: true },
       { claudeGuardedExit: true, shellGuardedRespawn: false },
-      { claudeGuardedExit: "true", shellGuardedRespawn: true },
-      { shellGuardedRespawn: true },
+      { shellGuardedRespawn: false },
+      { shellGuardedRespawn: "true" },
+      protoPing,
     ]) {
       expect(claudeGuardedExitSupport({ ping, servedOperations: servedWithExit, profile: "claude", wiring }), JSON.stringify(ping))
         .toEqual({ claudeGuardedExit: false, reason: "host-does-not-advertise" });
     }
 
-    // A host that claims the capability but does not serve the operation is not working support.
+    // A host that does not serve the operation is not working support.
     expect(claudeGuardedExitSupport({
       ping: supportedPing, servedOperations: MERGED_HOST_SERVED_OPERATIONS, profile: "claude", wiring,
     })).toEqual({ claudeGuardedExit: false, reason: "host-does-not-serve" });
@@ -3404,13 +3640,21 @@ describe("Step 7 — complete native guarded exit and advertise working support"
         .toEqual({ claudeGuardedExit: false, reason: "unsupported-profile" });
     }
 
-    // Any missing reader or writer leaves the guarded path incomplete.
+    // Any missing, prototype-inherited, or malformed reader/writer leaves the guarded path incomplete.
     for (const missing of ["readOptIn", "readLiveSession", "observeRcState", "readOwnerState", "exit", "audit"]) {
       const partial: ClaudeGuardedExitWiring = { ...wiring };
       delete partial[missing];
       expect(claudeGuardedExitSupport({
         ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: partial,
       }), missing).toEqual({ claudeGuardedExit: false, reason: "incomplete-wiring" });
+    }
+    const protoWiring = Object.assign(Object.create({ exit: wiring.exit }), { ...wiring });
+    delete protoWiring.exit;
+    const protoAudit = Object.assign(Object.create({ write: durableWrite }), { actor: "owner@example.invalid", action: "rc-fork" });
+    for (const badWiring of [protoWiring, { ...wiring, audit: protoAudit }]) {
+      expect(claudeGuardedExitSupport({
+        ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: badWiring,
+      })).toEqual({ claudeGuardedExit: false, reason: "incomplete-wiring" });
     }
     for (const audit of [
       { actor: "owner@example.invalid", action: "rc-fork" },
@@ -3421,6 +3665,21 @@ describe("Step 7 — complete native guarded exit and advertise working support"
       expect(claudeGuardedExitSupport({
         ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: { ...wiring, audit },
       }), JSON.stringify(audit)).toEqual({ claudeGuardedExit: false, reason: "incomplete-wiring" });
+    }
+
+    // Throwing getters fail closed under their corresponding typed refusal (M1).
+    const throwingPing = Object.defineProperty({}, "shellGuardedRespawn", { get() { throw new Error("ping getter"); } });
+    const throwingServed = Object.defineProperty([], 0, { get() { throw new Error("served getter"); } });
+    const throwingWiring = Object.defineProperty({ ...wiring }, "exit", { get() { throw new Error("exit getter"); } });
+    const throwingAudit = Object.defineProperty({ actor: "owner@example.invalid", action: "rc-fork" }, "write", { get() { throw new Error("audit getter"); } });
+    const getterRefusals: ReadonlyArray<readonly [ClaudeGuardedExitSupportInput, ClaudeGuardedExitAdvertRefusal]> = [
+      [{ ping: throwingPing, servedOperations: servedWithExit, profile: "claude", wiring }, "host-does-not-advertise"],
+      [{ ping: supportedPing, servedOperations: throwingServed, profile: "claude", wiring }, "host-does-not-serve"],
+      [{ ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: throwingWiring }, "incomplete-wiring"],
+      [{ ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring: { ...wiring, audit: throwingAudit } }, "incomplete-wiring"],
+    ];
+    for (const [input, expectedReason] of getterRefusals) {
+      expect(claudeGuardedExitSupport(input), expectedReason).toEqual({ claudeGuardedExit: false, reason: expectedReason });
     }
 
     // Malformed inputs never advertise: no ping proves nothing, a ping without a
@@ -3441,11 +3700,5 @@ describe("Step 7 — complete native guarded exit and advertise working support"
     expect(Object.keys(claudeGuardedExitSupport({
       ping: supportedPing, servedOperations: servedWithExit, profile: "claude", wiring,
     }))).toEqual(["claudeGuardedExit"]);
-
-    // The typed refusal union is closed: every refusal the gate can emit is one of these.
-    const refusals: readonly ClaudeGuardedExitAdvertRefusal[] = [
-      "host-does-not-advertise", "host-does-not-serve", "unsupported-profile", "incomplete-wiring",
-    ];
-    expect(new Set(refusals).size).toBe(4);
   });
 });
