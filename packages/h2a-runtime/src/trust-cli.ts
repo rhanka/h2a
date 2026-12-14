@@ -72,7 +72,8 @@ import {
 } from "./onboarding-core.js";
 import { SESSION_CLASS_ENV } from "./session-class.js";
 import { formatTrustOwnerAlertLine } from "./trust-alerts.js";
-import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPolicyProfile, type TrustPolicySetOptions } from "./trust-policy.js";
+import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPolicyDocument, type TrustPolicyProfile, type TrustPolicySetOptions } from "./trust-policy.js";
+import { captureTrustGrantTarget, readTrustLedgerSync, recordTrustGrantSync, revokeTrustGrantsSync, trustGrantState } from "./trust-ledger.js";
 
 export interface TrustCliDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -95,6 +96,11 @@ export interface TrustCliDeps {
    * `null` simulates an unreadable machine identity (fail closed).
    */
   readonly machineId?: string | null;
+  /**
+   * Already-loaded owner policy (tests only): production always reads the
+   * protected `trust-policy.json`, and a denied policy still fails closed here.
+   */
+  readonly trustPolicy?: TrustPolicyDocument;
 }
 
 export function isInsideH2aSessionEnv(
@@ -1325,12 +1331,14 @@ export function conductorFolderTrustSync(cli: NativeTrustHost, targetReal: strin
   return trustDecision(readCurrentTrustContentSync(cli, env, trustUid()), cli, targetReal) === "trusted";
 }
 
-function enforceTrustPolicySync(cli: NativeTrustHost, targetReal: string, actor: { instance?: string; conductorName?: string; workspaceReal?: string }, deps: TrustCliDeps): void {
+function enforceTrustPolicySync(cli: NativeTrustHost, targetReal: string, actor: { instance?: string; conductorName?: string; workspaceReal?: string }, deps: TrustCliDeps): TrustPolicyDocument {
   const env = deps.env ?? process.env;
-  const res = loadTrustPolicy({ env, ...(actor.workspaceReal ? { workspaceReal: actor.workspaceReal } : {}), targetReal });
+  const res: { policy: TrustPolicyDocument; alert?: TrustOwnerAlert } = deps.trustPolicy !== undefined ? { policy: deps.trustPolicy }
+    : loadTrustPolicy({ env, ...(actor.workspaceReal ? { workspaceReal: actor.workspaceReal } : {}), targetReal });
   if (res.alert) try { (deps.alertSink ?? defaultAlertSink)(h2aOwnerAlertsPath(env), res.alert); } catch { /* fail closed below */ }
   const ev = evaluateTrustPolicy(res.policy, { profile: cli as TrustPolicyProfile, targetReal, ...actor });
   if (!ev.allowed) failTrust("cli-trust-refused", `${ev.code}: ${ev.reason}`);
+  return res.policy;
 }
 
 export function approveConductorFolderTrustSync(
@@ -1342,36 +1350,53 @@ export function approveConductorFolderTrustSync(
   const nowMs = (deps.now ?? Date.now)();
   const instance = ctx.instance;
   if (cli === "agy") {
-    return withTrustMutationLocksSync(deps, () => {
-      const config = agySettingsPath(env);
-      const approvalsPath = h2aTrustApprovalsPath(env);
-      const previousRaw = readNativeTrustFile(config);
-      const previousApprovals = readNativeTrustFile(approvalsPath);
-      const obj = readSettingsRawStrict(config);
-      const approvals = readApprovalsMutable(approvalsPath);
-      if (approvals.agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal)) {
-        failTrust("cli-trust-refused", "the owner has refused this agy folder");
-      }
-      const before = conductorFolderTrustSync(cli, targetReal, deps);
-      const trusted = obj.trustedWorkspaces as string[] | undefined ?? [];
-      obj.trustedWorkspaces = [...new Set([...trusted, targetReal])];
-      if (!approvals.agy.exact.includes(targetReal)) approvals.agy.exact.push(targetReal);
-      probeTrustAuditSinksSync(env, uid);
-      try {
-        writeTrustConfigVerifiedSync(config, previousRaw, JSON.stringify(obj, null, 2) + "\n", nowMs);
+    // Design r2 §3 (AGY 1): a conductor writes the LEDGER, `agy.exact` and the
+    // audit trail — never the agy `settings.json`. Lock order: policy read,
+    // ledger lock, then the trust-file mutation locks; the ledger grant is
+    // revoked if a later step fails, so no partial grant survives.
+    const policy = enforceTrustPolicySync(cli, targetReal, ctx, deps);
+    const approvalsPath = h2aTrustApprovalsPath(env);
+    if (readApprovalsMutable(approvalsPath).agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal)) {
+      failTrust("cli-trust-refused", "the owner has refused this agy folder");
+    }
+    const before = conductorFolderTrustSync(cli, targetReal, deps);
+    probeTrustAuditSinksSync(env, uid);
+    if (deps.machineId === null) failTrust("trust-caller-unverified", "machine identity is unreadable; refusing to record a trust grant");
+    const ledgerDeps = { env, ...(deps.now ? { now: deps.now } : {}), ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) };
+    const expiresAtMs = nowMs + policy.defaultLeaseSeconds * 1000;
+    const grant = recordTrustGrantSync({
+      profile: "agy", path: targetReal, reason, expiresAtMs,
+      grantor: { kind: "conductor", actor: instance, ...(ctx.conductorName ? { conductorName: ctx.conductorName } : {}), ...(ctx.sessionId ? { incarnation: ctx.sessionId } : {}) },
+      ...(deps.machineId ? { machineId: deps.machineId } : {}),
+    }, ledgerDeps);
+    try {
+      return withTrustMutationLocksSync(deps, () => {
+        const previousApprovals = readNativeTrustFile(approvalsPath);
+        const approvals = readApprovalsMutable(approvalsPath);
+        if (approvals.agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal)) {
+          failTrust("cli-trust-refused", "the owner has refused this agy folder");
+        }
+        if (!approvals.agy.exact.includes(targetReal)) approvals.agy.exact.push(targetReal);
         writeFileAtomicPrivate(approvalsPath, JSON.stringify(approvals, null, 2) + "\n");
-        (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), {
-          id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli, action: "approve",
-          path: targetReal, scope: "exact", actor: instance, workspaceId: ctx.workspaceId, reason,
-          ...(ctx.conductorName ? { conductorName: ctx.conductorName } : {}), before, after: "trusted",
-        });
-      } catch (error) {
-        restoreTrustConfigSync(config, previousRaw);
-        restoreTrustConfigSync(approvalsPath, previousApprovals);
-        throw error;
-      }
-      return { before, after: "trusted" };
-    });
+        try {
+          (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), {
+            id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli, action: "approve",
+            path: targetReal, scope: "exact", actor: instance, workspaceId: ctx.workspaceId, reason,
+            ...(ctx.conductorName ? { conductorName: ctx.conductorName } : {}), before, after: "trusted", settingsWritten: false,
+            grantId: grant.grantId, localCloneKey: grant.localCloneKey,
+            dirIdentity: `${grant.dirIdentity.dev}:${grant.dirIdentity.ino}:${grant.dirIdentity.dotGitIno}`,
+            ...(ctx.sessionId ? { incarnation: ctx.sessionId } : {}), expiresAt: new Date(expiresAtMs).toISOString(),
+          });
+        } catch (error) {
+          restoreTrustConfigSync(approvalsPath, previousApprovals);
+          throw error;
+        }
+        return { before, after: "trusted" as const };
+      });
+    } catch (error) {
+      try { revokeTrustGrantsSync({ grantId: grant.grantId }, instance, ledgerDeps); } catch { /* the original failure already fails closed */ }
+      throw error;
+    }
   }
   if (cli === "claude" || cli === "vibe") {
     const file = nativeTrustPath(cli, env);
@@ -1805,6 +1830,46 @@ export async function runTrustAgyCommand(
   return 0;
 }
 
+/** Remove the owner's native agy entries for a folder (design r2 §3, revoke ordering). */
+function withdrawAgyTrustSync(env: Readonly<Record<string, string | undefined>>, targetReal: string, nowMs: number): boolean {
+  const settingsFile = agySettingsPath(env), approvalsFile = h2aTrustApprovalsPath(env), same = (path: string) => (safeRealpath(path) ?? resolve(path)) === targetReal;
+  const settingsObj = readSettingsRawStrict(settingsFile), approvals = readApprovalsMutable(approvalsFile);
+  approvals.agy.subtrees = approvals.agy.subtrees.filter((path) => !same(path)); approvals.agy.exact = approvals.agy.exact.filter((path) => !same(path));
+  const existing = Array.isArray(settingsObj["trustedWorkspaces"]) ? (settingsObj["trustedWorkspaces"] as string[]) : [], filtered = existing.filter((path) => !same(path));
+  if (filtered.length !== existing.length) { backupSettingsIfPresent(settingsFile, nowMs); settingsObj["trustedWorkspaces"] = filtered; writeFileAtomicPrivate(settingsFile, `${JSON.stringify(settingsObj, null, 2)}\n`); }
+  writeFileAtomicPrivate(approvalsFile, `${JSON.stringify(approvals, null, 2)}\n`);
+  return filtered.length !== existing.length;
+}
+
+export async function runTrustListCommand(
+  options: { readonly profile?: string; readonly prefix?: string; readonly all?: boolean; readonly json?: boolean } = {}, deps: TrustCliDeps = {},
+): Promise<number> {
+  const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); }), nowMs = (deps.now ?? Date.now)();
+  emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
+  const prefix = options.prefix === undefined ? undefined : (safeRealpath(options.prefix) ?? resolve(options.prefix));
+  const grants = readTrustLedgerSync({ env }).grants.filter((grant) => (options.profile === undefined || grant.profile === options.profile) && (prefix === undefined || isPathUnderPrefix(grant.path, prefix)))
+    .map((grant) => ({ ...grant, state: trustGrantState(grant, captureTrustGrantTarget(grant.path, { env })?.identity, nowMs) })).filter((grant) => options.all === true || grant.state === "active");
+  if (options.json) { stdout(`${JSON.stringify({ grants }, null, 2)}\n`); return 0; }
+  if (grants.length === 0) stdout("[h2a trust] no grants.\n");
+  else stdout(`Trust grants (${grants.length}):\n${grants.map((grant) => `  ${grant.state} ${grant.profile} ${grant.path} ${grant.grantId} expires=${grant.expiresAtMs === null ? "never" : new Date(grant.expiresAtMs).toISOString()}\n`).join("")}`);
+  return 0;
+}
+
+/** Revoke persists `revoked` in the ledger FIRST, then withdraws the native entry, then audits. */
+export async function runTrustRevokeCommand(grantId: string, options: { readonly reason?: string } = {}, deps: TrustCliDeps = {}): Promise<number> {
+  const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); }), nowMs = (deps.now ?? Date.now)();
+  emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
+  const grant = readTrustLedgerSync({ env }).grants.find((record) => record.grantId === grantId);
+  if (!grant) failTrust("cli-trust-refused", `unknown trust grant ${grantId}`);
+  if (grant.profile !== "agy") failTrust("cli-trust-refused", `a ${grant.profile} grant also lives in the native config; withdraw it with: h2a trust ${grant.profile} ${grant.path} --refuse`);
+  probeTrustAuditSinksSync(env, trustUid());
+  const { alreadyInactive } = revokeTrustGrantsSync({ grantId }, "owner-tty", { env, ...(deps.now ? { now: deps.now } : {}), ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) });
+  const settingsWritten = withTrustMutationLocksSync(deps, () => withdrawAgyTrustSync(env, grant.path, nowMs));
+  (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), { id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli: "agy", action: "revoke", path: grant.path, scope: "exact", actor: "owner-tty", channel: "owner-tty", grantId, settingsWritten, ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}) });
+  stdout(`[h2a trust] ${alreadyInactive ? "already revoked" : "revoked"} agy grant ${grantId}: ${grant.path}\n`);
+  return 0;
+}
+
 export async function runTrustInitBaselineCommand(
   deps: TrustCliDeps = {},
 ): Promise<number> {
@@ -2095,6 +2160,15 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
         }
       });
   }
+
+  const runVerb = (fn: () => Promise<number>) => fn().then((code) => { process.exitCode = code; }, (err) => { process.stderr.write(`[h2a trust] ${err instanceof Error ? err.message : String(err)}\n`); process.exitCode = 1; });
+  trust.command("list").description("List ledger trust grants (five profiles; active by default)")
+    .option("--profile <profile>", "only this profile").option("--prefix <dir>", "only grants under <dir>")
+    .option("--all", "include expired, stale and revoked grants").option("--json", "output JSON")
+    .action((opts: { profile?: string; prefix?: string; all?: boolean; json?: boolean }) => runVerb(() => runTrustListCommand(opts, deps)));
+  trust.command("revoke <grantId>").description("Revoke a ledger trust grant (owner TTY); the agy grant leaves no native trust behind")
+    .option("--reason <text>", "why the grant is revoked")
+    .action((grantId: string, opts: { reason?: string }) => runVerb(() => runTrustRevokeCommand(grantId, opts, deps)));
 
   trust
     .command("init-baseline")

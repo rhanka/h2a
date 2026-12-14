@@ -1598,7 +1598,7 @@ export interface TrustApprovalsFile {
 export interface TrustAuditEvent {
   readonly id: string;
   readonly timestamp: string;
-  readonly cli: "agy" | "muse" | "codex";
+  readonly cli: "agy" | "muse" | "codex" | "claude" | "vibe" | "policy";
   readonly action:
     | "approve"
     | "baseline-import"
@@ -1607,7 +1607,11 @@ export interface TrustAuditEvent {
     | "ack"
     | "denied"
     | "grant-conductor"
-    | "revoke-conductor";
+    | "revoke-conductor"
+    | "revoke"
+    | "expire"
+    | "policy-update"
+    | "kill-switch";
   readonly path: string;
   readonly scope?: "subtree" | "exact";
   readonly actor: string;
@@ -1619,6 +1623,13 @@ export interface TrustAuditEvent {
   readonly reason?: string;
   readonly settingsWritten?: boolean;
   readonly ackedAlertId?: string;
+  /** Grant-ledger identity (#912): `dev:ino:dotGitIno`, bigint decimals, no truncation. */
+  readonly dirIdentity?: string;
+  readonly grantId?: string;
+  readonly localCloneKey?: string;
+  readonly incarnation?: string;
+  readonly channel?: "cli" | "mcp" | "owner-tty";
+  readonly expiresAt?: string;
 }
 
 export interface TrustOwnerAlert {
