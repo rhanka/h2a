@@ -117,13 +117,16 @@ function readRef(commonDir: string, gitDir: string, ref: string): string {
 function durableGitStamp(resolvedCwd: string): string | null { if (gitEnv().replaceAll("\n", "") !== "") return null;
   try {
     let dir = resolvedCwd, gitDir: string | undefined;
+    // Git stops discovery at a filesystem boundary (CI sandbox mounts its workspaces),
+    // so a walk that climbs past one disagrees with git about being in a repository.
+    const dev = statSync(resolvedCwd).dev;
     for (;;) {
       const candidate = join(dir, ".git");
       try {
         gitDir = statSync(candidate).isFile() ? resolvePath(dir, /^gitdir:\s*(.+)$/m.exec(readFileSync(candidate, "utf8"))?.[1]?.trim() ?? "") : candidate;
         if (gitDir === dir) return null;
         break;
-      } catch { if (dirname(dir) === dir) break; dir = dirname(dir); }
+      } catch { const up = dirname(dir); if (up === dir || statSync(up).dev !== dev) break; dir = up; }
     }
     if (!gitDir) return "nogit";
     let commonDir = gitDir; try { const common = readFileSync(join(gitDir, "commondir"), "utf8").trim(); if (common) commonDir = resolvePath(gitDir, common); } catch { /* main worktree */ }
@@ -204,15 +207,17 @@ export function durableWorkspaceId(cwd: string): string | undefined {
 function execGitAsync(resolvedCwd: string, args: readonly string[], timeoutMs: number): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     const child = execFile("git", [...args], { cwd: resolvedCwd, encoding: "utf8", windowsHide: true, maxBuffer: 1024 * 1024 },
-      (error, stdout) => error ? reject(error) : resolvePromise(stdout));
+      (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolvePromise(stdout));
     setTimeout(() => { child.kill("SIGKILL"); child.stdout?.destroy(); child.stderr?.destroy(); }, timeoutMs).unref();
   });
 }
 
-/** Unborn or non-git: no durable id to fail closed TO, the legacy path id stands.
- * A repository WITH commits gets no such exemption (B4). */
+/** Unborn, non-git, or a path git itself reports outside every repository (no durable
+ * id to fail closed TO, the legacy path id stands). A readable repository WITH commits
+ * gets no such exemption (B4). */
 function failClosed(stamp: string | null, resolvedCwd: string, error: unknown): undefined {
-  if (stamp === null || stamp === "nogit" || stamp.endsWith("\nunborn")) return undefined;
+  const stderr = String((error as { stderr?: string } | null)?.stderr ?? "");
+  if (stamp === null || stamp === "nogit" || stamp.endsWith("\nunborn") || /not a git repository/i.test(stderr)) return undefined;
   throw new DurableWorkspaceIdError(resolvedCwd, error);
 }
 

@@ -541,6 +541,25 @@ test("RC-3/M2: GIT_CEILING_DIRECTORIES is part of the cache identity", { timeout
   }
 });
 
+test("RC-3/B4: git's own 'not a git repository' verdict stays a legacy fallback, other failures stay closed", { timeout: 20_000 }, async () => {
+  const lab = makeLab();
+  try {
+    // Same repository, same stamp: the only difference is what git says. A path git
+    // reads as outside every repository (a sandbox mount under the checkout) is the
+    // ordinary non-repo case; any other failure inside a readable repo must not mint
+    // a path-derived id.
+    writeShim(lab, `printf 'fatal: not a git repository (or any parent up to mount point /)\\n' >&2\nexit 128\n`);
+    assert.equal(await withShimmedPath(lab, () => durableWorkspaceIdAsync(lab.repo)), undefined,
+      "a directory git cannot reach keeps the legacy fallback");
+    writeShim(lab, `printf 'fatal: unable to read tree\\n' >&2\nexit 128\n`);
+    await assert.rejects(withShimmedPath(lab, () => durableWorkspaceIdAsync(lab.repo)),
+      /durable workspace id unavailable/,
+      "another git failure in a readable repository still fails closed");
+  } finally {
+    rmSync(lab.base, { recursive: true, force: true });
+  }
+});
+
 test("RC-3/M5: concurrent lookups coalesce into a single derivation", { timeout: 20_000 }, async () => {
   const lab = makeLab();
   try {
