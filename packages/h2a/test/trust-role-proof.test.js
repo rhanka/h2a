@@ -15,7 +15,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -1019,6 +1019,10 @@ test("R1 (B1): the role proof refuses a store root under an OS temporary directo
   assert.equal(verifyConductorRoleProofSync(mcpInput(fx)).ok, true, "the fixture store still proves the role");
   const forged = verifyConductorRoleProofSync(mcpInput(fx, { root: "/tmp/h2a-forged-store" }));
   assert.deepEqual([forged.ok, forged.code], [false, "trust-presence-unproven"]);
+  const escape = join(fx.dir, "tmp-escape");
+  symlinkSync("/tmp", escape);
+  const throughLink = verifyConductorRoleProofSync(mcpInput(fx, { root: join(escape, "h2a-forged-store") }));
+  assert.deepEqual([throughLink.ok, throughLink.code], [false, "trust-presence-unproven"], "a symlink into the OS temp dir is refused");
 });
 
 test("R2 (B2): a workspaceId-only claim is refused when two live clones share that id", (t) => {
