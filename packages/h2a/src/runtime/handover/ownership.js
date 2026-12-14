@@ -550,6 +550,13 @@ function callSettledWithUnknownEffects(op) {
   return op.kind === 'call' && op.state === 'unknown' && typeof op.result?.error === 'string';
 }
 
+function wakeAbandonedAtDeadline(op) {
+  // #938: a wake inject cut at its deadline settles durable state 'unknown'
+  // with this reason. It is terminal for the drain: never re-blocks, whatever
+  // the execution owner's liveness, on this ledger or a reopened one.
+  return op.kind === 'wake' && op.state === 'unknown' && op.result?.reason === 'inject_deadline_exceeded';
+}
+
 export class OperationLedger {
   constructor(registry, options = {}) {
     this.registry = registry;
@@ -756,7 +763,10 @@ export class OperationLedger {
     if (stamp !== null && stamp !== undefined) {
       this.registry.rootFileStamps.set(name, stamp);
     }
-    if (value.state === 'completed') {
+    if (wakeAbandonedAtDeadline(value)) {
+      this.activeById.delete(value.operationId);
+      this.retainedCompleted.delete(value.operationId);
+    } else if (value.state === 'completed') {
       this.activeById.delete(value.operationId);
       // FIFO bounded to MAX_RETAINED_TERMINAL_PER_FAMILY
       this.retainedCompleted.delete(value.operationId);
@@ -904,7 +914,7 @@ export class OperationLedger {
   hasPendingForAttachment(attachmentId) {
     this.registry.syncIfExternalChange();
     for (const op of this.activeById.values()) {
-      if (op.attachmentId === attachmentId && op.state !== 'completed') return true;
+      if (op.attachmentId === attachmentId && op.state !== 'completed' && !wakeAbandonedAtDeadline(op)) return true;
     }
     return false;
   }
@@ -913,7 +923,7 @@ export class OperationLedger {
     this.registry.syncIfExternalChange();
     const out = [];
     for (const op of this.activeById.values()) {
-      if (op.attachmentId === attachmentId && op.state !== 'completed') out.push(op.operationId);
+      if (op.attachmentId === attachmentId && op.state !== 'completed' && !wakeAbandonedAtDeadline(op)) out.push(op.operationId);
     }
     return out;
   }
@@ -1014,6 +1024,19 @@ export class OperationLedger {
     return this.registry.withLockAsync(() => this._finishLocked(operation, result, unknown), options);
   }
 
+  // Settles an operation abandoned before its effect could be proven (a wake
+  // inject stopped at its deadline). The unknown record and its owner effect
+  // stay durable, but the operation leaves the active set: nothing can finish
+  // it later, and a pending-looking entry under a live execution owner would
+  // pin every later drain forever (#938). Same release as a proven-dead owner.
+  abandonAsync(operation, result) {
+    return this.registry.withLockAsync(() => {
+      const settled = this._finishLocked(operation, result, true);
+      this.activeById.delete(operation.operationId);
+      return settled;
+    });
+  }
+
   operations() {
     this.registry.syncIfExternalChange();
     return [...this.activeById.values(), ...this.retainedCompleted.values()];
@@ -1052,7 +1075,7 @@ export class OperationLedger {
   }
 
   drainBlockers() {
-    return [...this.activeById.values()].filter(op => op.state !== 'completed' && !callSettledWithUnknownEffects(op)).map(op => ({
+    return [...this.activeById.values()].filter(op => op.state !== 'completed' && !callSettledWithUnknownEffects(op) && !wakeAbandonedAtDeadline(op)).map(op => ({
       operationId: op.operationId, attachmentId: op.attachmentId, kind: op.kind, state: op.state,
       ...(op.kind === 'brief' || op.kind === 'child' ? { tool: 'h2a_run' } : {}),
       wait: op.state === 'unknown' ? 'settlement' : op.kind === 'child' ? 'child' : 'unclassified',
@@ -1108,7 +1131,7 @@ export class OperationLedger {
         this.activeById.delete(op.operationId);
         continue;
       }
-      if (callSettledWithUnknownEffects(op)) continue;
+      if (callSettledWithUnknownEffects(op) || wakeAbandonedAtDeadline(op)) continue;
       value[keys[op.kind]]++;
       if (op.state === 'unknown' && op.kind !== 'wake') value.effects++;
     }
