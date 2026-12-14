@@ -56,6 +56,36 @@ test("explicit image opts out of the npm runtime install", () => {
   assert.doesNotMatch(m.yaml, /npm i -g/);
 });
 
+test("explicit image runs exec-form: no shell, no h2a on PATH, no mkdir/init step", () => {
+  const m = renderK8sTenant({
+    image: "ghcr.io/rhanka/h2a-cli:0.1.28",
+    root: "/data/.h2a"
+  });
+  const container = m.documents.find((d) => d.kind === "Deployment").spec
+    .template.spec.containers[0];
+  // base/node has no shell and `h2a` is not on PATH (DEC-060 image).
+  assert.deepEqual(container.command, [
+    "/usr/bin/node",
+    "/opt/h2a/packages/h2a/dist/bin.js"
+  ]);
+  assert.deepEqual(container.args, ["mcp-serve", "--root", "/data/.h2a"]);
+  // `mcp-serve` creates and initialises the root in Node.
+  assert.doesNotMatch(JSON.stringify(container), /mkdir|h2a init|"sh"/);
+  assert.doesNotMatch(m.yaml, /mkdir|h2a init|"sh"/);
+});
+
+test("npm-runtime keeps the shell form: node:22-alpine ships sh", () => {
+  const m = renderK8sTenant();
+  const container = m.documents.find((d) => d.kind === "Deployment").spec
+    .template.spec.containers[0];
+  assert.deepEqual(container.command, ["sh", "-c"]);
+  assert.equal(container.args.length, 1);
+  assert.match(
+    container.args[0],
+    /exec h2a mcp-serve --root \/workspace\/\.h2a$/
+  );
+});
+
 test("storageClass is only emitted when provided (portable by default)", () => {
   const without = renderK8sTenant();
   assert.doesNotMatch(without.yaml, /storageClassName/);

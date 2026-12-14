@@ -40,8 +40,11 @@ FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df
 USER 0
 WORKDIR /app
 COPY --from=manifests /app/ ./
+# `--ignore-scripts` skips @sentropic/engram's postinstall, which only guards a
+# nested `engram-memory` install the published package does not ship (measured).
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 RUN rm -rf node_modules/node-pty node_modules/node-addon-api
+RUN mkdir -p /opt/empty-workspace
 COPY --from=builder /app/packages ./packages
 # Published surface only: dist/ plus the registry, schema, skills and fixture
 # assets. No sources, no tests, no TypeScript or test-runner configuration.
@@ -54,6 +57,9 @@ FROM ghcr.io/rhanka/base/node:26@sha256:f1c4092f4e76e2aabea0e664a63e2f87be4939e8
 # copied as-is, so this stage only declares paths, identity and the entrypoint.
 # `h2a` is not on PATH: the base has no /usr/bin/env, so a shebang'd symlink
 # could not run — the entrypoint execs node on the bin file directly.
+# `/workspace` is copied with the base image's uid/gid BEFORE `WORKDIR` (which
+# would create it root-owned and break a standalone `docker run … init`).
+COPY --from=prod --chown=65532:65532 /opt/empty-workspace /workspace
 WORKDIR /workspace
 COPY --from=prod /app/node_modules /opt/h2a/node_modules
 COPY --from=prod /app/packages /opt/h2a/packages
