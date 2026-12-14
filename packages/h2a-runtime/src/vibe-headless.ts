@@ -34,6 +34,8 @@ const MAX_DURATION_MS = 180 * 60_000;
 const KILL_GRACE_MS = 2_000;
 const FAILURE_CODE = "vibe-headless-refused";
 const VIBE_KEY_VAR = "MISTRAL_API_KEY";
+/** Bound on proving a SIGKILLed Vibe process group is gone before teardown. */
+const GROUP_REAP_MS = 5_000;
 
 export type VibeDelegationCheck = (lane: string, main: string) => void;
 
@@ -51,6 +53,8 @@ type VibeReservation = {
   readonly holder: number;
   readonly token: string;
   readonly delegation: { readonly depth: number };
+  /** Supervisor pid, stamped by the supervisor itself once it proves the claim; reap liveness prefers it over `holder`. */
+  supervisor?: number;
 };
 
 type VibeRun = {
@@ -355,10 +359,20 @@ function reserveWorktree(lane: string, main: string, temp: string, depth: number
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     const previous = readOptional(claim);
     let holder: number | undefined;
-    try { holder = previous === undefined ? undefined : (JSON.parse(previous) as { holder?: number }).holder; }
+    let supervisor: number | undefined;
+    try {
+      const parsed = previous === undefined ? undefined : JSON.parse(previous) as { holder?: number; supervisor?: number };
+      holder = parsed?.holder;
+      supervisor = parsed?.supervisor;
+    }
     catch { throw new Error("This worktree holds an unreadable Vibe run reservation in .tmp/vibe-active"); }
     if (holder === undefined) throw new Error("This worktree already has a Vibe run reservation in .tmp/vibe-active");
-    if (processAlive(holder)) throw new Error("This worktree already has a Vibe run reservation in .tmp/vibe-active");
+    // The supervisor outlives the launcher by design, so its pid is the
+    // liveness that matters when the launcher stamped it: a dead supervisor
+    // is reaped even while its launcher lives on, a live one blocks even
+    // after its launcher exits.
+    const livePid = Number.isSafeInteger(supervisor) && supervisor! > 1 ? supervisor! : holder;
+    if (processAlive(livePid)) throw new Error("This worktree already has a Vibe run reservation in .tmp/vibe-active");
     rmSync(active, { recursive: true, force: true });
     mkdirSync(active, { mode: 0o700 });
   }
@@ -368,6 +382,41 @@ function reserveWorktree(lane: string, main: string, temp: string, depth: number
     throw error;
   }
   return reservation;
+}
+
+/** The token a supervisor was handed, when its serialized claim still parses. */
+function reservationToken(serialized: string): string | undefined {
+  try {
+    const token = (JSON.parse(serialized) as { token?: unknown }).token;
+    return typeof token === "string" && /^[0-9a-f]{32}$/.test(token) ? token : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Release a reservation only while the claim on disk is still ours: a
+ * successor that reaped a dead holder must never lose its claim to a late
+ * cleanup from the run it replaced.
+ */
+function releaseReservation(active: string, token: string): void {
+  let current: unknown;
+  try { current = JSON.parse(readFileSync(join(active, "claim"), "utf8")); }
+  catch { return; }
+  if ((current as { token?: unknown })?.token !== token) return;
+  rmSync(active, { recursive: true, force: true });
+}
+
+/** Record this supervisor's pid in the claim it proved: the supervisor is the
+ * single writer to `.tmp/vibe-active`, so a launcher can no longer race its
+ * release of a fast-exiting run (ENOTEMPTY, then a missing receipt, #767). */
+function stampSupervisor(active: string, token: string): void {
+  const claim = join(active, "claim");
+  try {
+    const current = JSON.parse(readFileSync(claim, "utf8")) as VibeReservation;
+    if (current.token !== token) return;
+    const staged = `${claim}.supervisor`;
+    writeFileSync(staged, `${JSON.stringify({ ...current, supervisor: process.pid })}\n`, { mode: 0o600, flag: "wx" });
+    renameSync(staged, claim);
+  } catch { /* The holder pid remains the liveness fallback. */ }
 }
 
 /**
@@ -391,6 +440,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
   let apiKey: string | undefined;
   let runDir: string | undefined;
   let reserved: string | undefined;
+  let reservedToken: string | undefined;
   try {
     if (process.platform !== "linux") throw new Error("Vibe headless currently requires the Linux process watchdog");
     if (!run.detached) throw new Error("Vibe headless requires --no-attach");
@@ -424,6 +474,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const args = buildVibeHeadlessArgs(promptFile, lane, run.model, run.effort, maxDurationMs);
     const reservation = reserveWorktree(lane, main, temp, depth);
     reserved = join(temp, "vibe-active");
+    reservedToken = reservation.token;
     // Exclusive name reservation shared by MCP and CLI. A prior receipt is immutable.
     mkdirSync(directory, { mode: 0o700 });
     runDir = directory;
@@ -443,6 +494,7 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     child.unref();
     runDir = undefined; // The supervisor exclusively owns the output and prompt from here.
     reserved = undefined;
+    reservedToken = undefined;
     try { onSpawn?.(pid); } catch { /* A started supervisor still owns its durable receipt. */ }
     return { kind: "h2a.run.result", version: 1, apiVersion: "h2a.run/v1", ok: true, state: "started",
       session: { id: run.name, host: "process", profile: "vibe", workspace: lane, mode: "headless",
@@ -452,7 +504,8 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
       result: { path: join(directory, "result.json") },
       limits: { maxDurationMs, effectiveMaxDurationMs: maxDurationMs, idleTimeoutMs: idleMs } } as const;
   } catch (error) {
-    if (reserved) rmSync(reserved, { recursive: true, force: true });
+    // Same token-checked release as every other path: never remove another launch's claim.
+    if (reserved && reservedToken) releaseReservation(reserved, reservedToken);
     if (runDir) rmSync(runDir, { recursive: true, force: true });
     const raw = (error as NodeJS.ErrnoException).code === "EEXIST"
       ? "Vibe headless name already exists in this worktree; choose a new name" : (error as Error).message;
@@ -478,13 +531,36 @@ export function createVibeIdleWatchdog(idleMs: number) {
   };
 }
 
+/** Wait, bounded on the monotonic clock, until a SIGKILLed Vibe process group is
+ * gone: only ESRCH proves it, so a deadline, a persistent EPERM or an
+ * unexpected error all report failure, never a success over a live child. */
+export async function reapVibeGroup(group: number | undefined, deps: {
+  now?: () => number; probe?: (group: number) => void; sleep?: (ms: number) => Promise<void>;
+} = {}): Promise<boolean> {
+  if (!group) return true;
+  const now = deps.now ?? (() => performance.now());
+  const probe = deps.probe ?? ((target: number) => process.kill(-target, 0));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
+  const deadline = now() + GROUP_REAP_MS;
+  while (now() < deadline) {
+    try { probe(group); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return true;
+      if (code !== "EPERM") return false;
+    }
+    await sleep(10);
+  }
+  return false;
+}
+
 /**
  * The supervisor is a separate executable entry point, so it re-proves what the
  * launcher proved instead of trusting inherited argv: a direct invocation gets
  * the same workspace guard, the same claim identity and a run directory that
  * belongs to the lane it claims to supervise.
  */
-function proveReservation(directory: string, serialized: string): { lane: string; main: string; active: string } {
+function proveReservation(directory: string, serialized: string): { lane: string; main: string; active: string; token: string } {
   const refusal = "Vibe headless supervisor requires a valid worktree reservation";
   let reservation: VibeReservation;
   try { reservation = JSON.parse(serialized) as VibeReservation; }
@@ -509,7 +585,7 @@ function proveReservation(directory: string, serialized: string): { lane: string
   }
   const runs = join(lane, ".h2a", "runs");
   if (dirname(directory) !== runs) throw new Error(refusal);
-  return { lane, main, active };
+  return { lane, main, active, token: reservation.token };
 }
 
 async function supervise(directory: string, idleMs: number, maxDurationMs: number, serialized: string, args: string[]): Promise<void> {
@@ -526,12 +602,42 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   let stdoutFd: number | undefined;
   let stderrFd: number | undefined;
   let active: string | undefined;
+  let token: string | undefined;
+  let groupGone = true;
+  // Release exactly once, on every exit path: a cleanup throw, a failed publish
+  // and a signal at any point all free the worktree (#767), token-checked so a
+  // successor that reaped a dead holder never loses its own claim.
+  let released = false;
+  const release = () => {
+    if (released) return;
+    let target = active;
+    if (target === undefined) {
+      // The proof refused the run: re-derive the claim path, but only via a local `.tmp`.
+      try {
+        const temporary = join(realpathSync(process.cwd()), ".tmp");
+        if (lstatSync(temporary).isDirectory() && realpathSync(temporary) === temporary) target = join(temporary, "vibe-active");
+      } catch { target = undefined; }
+    }
+    const claimToken = token ?? reservationToken(serialized);
+    if (target && claimToken) releaseReservation(target, claimToken);
+    released = true;
+  };
+  // A signal is honoured for the whole run — proof, reap, journal close — and a
+  // repeat must not kill this supervisor with the default disposition mid-teardown.
+  let interrupt: (() => void) | undefined;
+  let interrupted = false;
+  const onSignal = () => { if (interrupt) interrupt(); else interrupted = true; };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
   try {
     // Scrub the key from this environment before any auxiliary command can inherit it.
     const fromEnvironment = Object.keys(process.env).filter(key => key.toUpperCase() === VIBE_KEY_VAR)
       .map(key => { const value = process.env[key]; delete process.env[key]; return value; }).find(value => value !== undefined);
     const proven = proveReservation(directory, serialized);
     active = proven.active;
+    token = proven.token;
+    // The supervisor owns `.tmp/vibe-active` now: it publishes the liveness the next launch reaps on.
+    stampSupervisor(proven.active, proven.token);
     const key = readKeyFile(keyFile) ?? fromEnvironment;
     if (key === undefined) throw new Error(`${VIBE_KEY_VAR} is missing from the private handoff file`);
     apiKey = validApiKey(key);
@@ -585,9 +691,8 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       killGroup("SIGTERM");
       escalation = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
     };
-    const onSignal = () => stop("interrupted");
-    process.once("SIGTERM", onSignal);
-    process.once("SIGINT", onSignal);
+    interrupt = () => stop("interrupted");
+    if (interrupted) interrupt?.();
     const isStalled = createVibeIdleWatchdog(idleMs);
     const watchdog = setInterval(() => {
       if (!child.pid || stopReason) return;
@@ -609,10 +714,12 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       clearInterval(watchdog);
       clearTimeout(wallTimer);
       clearTimeout(escalation);
-      process.removeListener("SIGTERM", onSignal);
-      process.removeListener("SIGINT", onSignal);
-      // Reap any remaining command descendants in the Vibe process group.
+      // Reap any remaining command descendants in the Vibe process group,
+      // then wait (bounded) until the group is actually gone: publishing
+      // while a descendant still writes into the worktree lets callers race
+      // their own teardown against a live child.
       killGroup("SIGKILL");
+      groupGone = await reapVibeGroup(child.pid);
     }
     // A budget that is up is a failure even when the process exits cleanly
     // while it is being stopped: only the deadline itself decides success.
@@ -630,28 +737,38 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
       gateRebuffed = true;
       error = `the Vibe fleet gate waited past its timeout (exit ${exitCode}); Vibe was not started, wait for a lane to finish and launch again`;
     } else if (exitCode !== 0) error = `Vibe exited with ${signal ?? `code ${exitCode}`}`;
+    // An unproven reap is never a success: a live descendant must not be handed back.
+    else if (!groupGone) error = `Vibe child process group did not exit within ${GROUP_REAP_MS} ms after SIGKILL`;
     else if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
     else state = "done";
   } catch (cause) {
     error = scrubSecret((cause as Error).message, apiKey);
-  } finally {
+  }
+  const final = join(directory, "result.json");
+  const temporary = `${final}.pending`;
+  // One exit path from cleanup to publish: a throw anywhere here still frees the worktree.
+  try {
     if (stdoutFd !== undefined) closeSync(stdoutFd);
     if (stderrFd !== undefined) closeSync(stderrFd);
     rmSync(join(directory, "prompt"), { force: true });
     try { rmSync(keyFile, { force: true }); }
     catch { error ??= `${VIBE_KEY_VAR} private handoff file could not be removed`; state = "failed"; }
     if (shimDir !== undefined) rmSync(shimDir, { recursive: true, force: true });
+    if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: state });
+    writeFileSync(temporary, `${JSON.stringify({ kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
+      version: 1, state, exitCode, signal, maxDurationMs, idleTimeoutMs: idleMs,
+      ...(error ? { error, code: gateRebuffed ? VIBE_GATE_TIMEOUT_CODE : state === "stalled" ? "vibe-stalled" : "vibe-process-failed",
+        retrySafe: false } : {}) })}\n`,
+    { mode: 0o600, flag: "wx" });
+    // The receipt is the next caller's licence: publish it only once the reservation is gone.
+    release();
+    renameSync(temporary, final);
+  } finally {
+    try { release(); } finally {
+      process.removeListener("SIGTERM", onSignal);
+      process.removeListener("SIGINT", onSignal);
+    }
   }
-  const final = join(directory, "result.json");
-  const temporary = `${final}.pending`;
-  writeFileSync(temporary, `${JSON.stringify({ kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
-    version: 1, state, exitCode, signal, maxDurationMs, idleTimeoutMs: idleMs,
-    ...(error ? { error, code: gateRebuffed ? VIBE_GATE_TIMEOUT_CODE : state === "stalled" ? "vibe-stalled" : "vibe-process-failed",
-      retrySafe: false } : {}) })}\n`,
-  { mode: 0o600, flag: "wx" });
-  renameSync(temporary, final);
-  if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: state });
-  if (active) rmSync(active, { recursive: true, force: true });
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

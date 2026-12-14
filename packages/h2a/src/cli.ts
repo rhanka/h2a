@@ -260,7 +260,7 @@ import {
   type H2ARelauncherKind,
   type ReflexiveDecider
 } from "./runtime/drumbeat/index.js";
-import { createRelauncherRuntime } from "./runtime/drumbeat/relaunchers.js";
+import { createAsyncRelauncherRuntime, createRelauncherRuntime, runCommandAsync } from "./runtime/drumbeat/relaunchers.js";
 import { gatherNhiSnapshot } from "./runtime/nhi.js";
 import {
   raiseBlockage,
@@ -2652,13 +2652,14 @@ export async function runMcpServe(
       const log = (line: string) => io.stderr.write(`${line}\n`);
       const driver =
         wakeKind === "auto"
-          ? chainDriver(nativePtyBackchannelDriver(log, readinessEnv), localTmuxDriver({ log, runtime: createRelauncherRuntime(readinessEnv) }))
+          ? chainDriver(nativePtyBackchannelDriver(log, readinessEnv, { async: true }), localTmuxDriver({ log, runtime: createAsyncRelauncherRuntime(readinessEnv) }))
           : buildDriveDriver(
               nativeSessionId !== undefined && wakeKind === "local-tmux"
                 ? "native"
                 : (wakeKind as H2ADriverKind),
               log,
-              readinessEnv
+              readinessEnv,
+              { async: true }
             );
       void host;
       return {
@@ -4579,31 +4580,23 @@ function latestLaunchContext(root: string, instance: string): H2ALaunchContext |
     .sort((a, b) => Date.parse(b.heartbeatAt) - Date.parse(a.heartbeatAt))[0]?.launchContext;
 }
 
-function buildDriveDriver(kind: H2ADriverKind, log: (line: string) => void, env: NodeJS.ProcessEnv = process.env): H2ADriver {
-  const runtime = createRelauncherRuntime(env);
+export type DriveDriverOptions = { readonly async?: boolean; readonly timeoutMs?: number; readonly killGraceMs?: number; readonly opPath?: string };
+
+export function buildDriveDriver(kind: H2ADriverKind, log: (line: string) => void, env: NodeJS.ProcessEnv = process.env, options: DriveDriverOptions = {}): H2ADriver {
+  const runtime = options.async ? createAsyncRelauncherRuntime(env, options) : createRelauncherRuntime(env);
   switch (kind) {
     case "logging":
       return loggingDriver(log);
     case "native":
-      return nativePtyBackchannelDriver(log, env);
+      return nativePtyBackchannelDriver(log, env, options);
     case "local-tmux":
       return localTmuxDriver({ log, runtime });
     case "headless":
       return headlessDriver({ log, runtime });
-    case "auto":
-      return {
-        drive(request) {
-          for (const driver of [
-            nativePtyBackchannelDriver(log, env),
-            localTmuxDriver({ log, runtime }),
-            headlessDriver({ log, runtime })
-          ]) {
-            const result = driver.drive(request);
-            if (result === true) return true;
-          }
-          return false;
-        }
-      };
+    case "auto": {
+      const drivers = [nativePtyBackchannelDriver(log, env, options), localTmuxDriver({ log, runtime }), headlessDriver({ log, runtime })];
+      return options.async ? chainDriver(...drivers) : { drive(request) { for (const driver of drivers) if (driver.drive(request) === true) return true; return false; } };
+    }
   }
 }
 
@@ -4636,42 +4629,24 @@ function nativeTerminalOpPath(): string | undefined {
   return existsSync(operation) ? operation : undefined;
 }
 
-function nativePtyBackchannelDriver(log: (line: string) => void, env: NodeJS.ProcessEnv = process.env): H2ADriver {
+export function nativePtyBackchannelDriver(log: (line: string) => void, env: NodeJS.ProcessEnv = process.env, options: DriveDriverOptions = {}): H2ADriver {
+  const parse = (status: number | null, stdout: string, to: string): boolean | undefined => {
+    let outcome: string | undefined;
+    if (status === 0) try { const p = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as { outcome?: unknown }; outcome = typeof p.outcome === "string" ? p.outcome : undefined; } catch { outcome = undefined; }
+    const ok = outcome === "driven";
+    log(`drive[native-pty]: ${to} (${ok ? "ok" : "failed"})`);
+    return outcome === "unresolved" ? undefined : ok;
+  };
   return nativeBackchannelDriver({
     log,
-    runtime: createRelauncherRuntime(env),
+    runtime: options.async ? createAsyncRelauncherRuntime(env, options) : createRelauncherRuntime(env),
     send(request) {
-      const operation = nativeTerminalOpPath();
-      if (operation === undefined) {
-        log(`drive[native-pty]: runtime unavailable for ${request.to}`);
-        return undefined;
-      }
-      const result = spawnSync(
-        process.execPath,
-        [
-          operation,
-          "drive",
-          "--target",
-          request.to,
-          "--b64",
-          Buffer.from(request.instructionLine, "utf8").toString("base64"),
-        ],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env },
-      );
-      let outcome: string | undefined;
-      if (result.status === 0) {
-        try {
-          const line = result.stdout.trim().split("\n").at(-1);
-          const payload = line ? JSON.parse(line) as { outcome?: unknown } : undefined;
-          outcome = typeof payload?.outcome === "string" ? payload.outcome : undefined;
-        } catch {
-          outcome = undefined;
-        }
-      }
-      const ok = outcome === "driven";
-      log(`drive[native-pty]: ${request.to} (${ok ? "ok" : "failed"})`);
-      if (outcome === "unresolved") return undefined;
-      return ok;
+      const operation = options.opPath ?? nativeTerminalOpPath();
+      if (operation === undefined) { log(`drive[native-pty]: runtime unavailable for ${request.to}`); return undefined; }
+      const args = [operation, "drive", "--target", request.to, "--b64", Buffer.from(request.instructionLine, "utf8").toString("base64")];
+      if (options.async) return runCommandAsync(process.execPath, args, { env, captureStdout: true, timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs }).then((r) => parse(r.status, r.stdout, request.to));
+      const res = spawnSync(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
+      return parse(res.status, res.stdout, request.to);
     },
   });
 }
