@@ -1014,6 +1014,19 @@ export class OperationLedger {
     return this.registry.withLockAsync(() => this._finishLocked(operation, result, unknown), options);
   }
 
+  // Settles an operation abandoned before its effect could be proven (a wake
+  // inject stopped at its deadline). The unknown record and its owner effect
+  // stay durable, but the operation leaves the active set: nothing can finish
+  // it later, and a pending-looking entry under a live execution owner would
+  // pin every later drain forever (#938). Same release as a proven-dead owner.
+  abandonAsync(operation, result) {
+    return this.registry.withLockAsync(() => {
+      const settled = this._finishLocked(operation, result, true);
+      this.activeById.delete(operation.operationId);
+      return settled;
+    });
+  }
+
   operations() {
     this.registry.syncIfExternalChange();
     return [...this.activeById.values(), ...this.retainedCompleted.values()];
