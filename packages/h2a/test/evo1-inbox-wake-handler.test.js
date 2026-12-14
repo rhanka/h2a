@@ -109,3 +109,31 @@ test("inbox-wake handler injects a signed wake on a NEW envelope, dedups, and ig
   assert.equal(await handler(), false);
   assert.equal(calls.length, 1, "must not re-wake on already-seen envelopes");
 });
+
+test("inbox-wake handler bounds an inject that never answers instead of wedging its in-flight slot (#938)", async () => {
+  const inbox = [];
+  let calls = 0;
+  const handler = createInboxWakeHandler({
+    instance: INSTANCE,
+    readInbox: () => inbox,
+    privateKeyPem: priv(),
+    driver: {
+      drive() {
+        calls += 1;
+        return new Promise(() => {});
+      }
+    },
+    injectDeadlineMs: 25,
+    now
+  });
+
+  inbox.push(env("stuck1", "codex:peer:2", "RELANCE"));
+  const started = Date.now();
+  assert.equal(await handler(), false, "an unanswered inject is never a delivered wake");
+  assert.ok(Date.now() - started < 5_000, "the inject must settle at its deadline, not hang the handler");
+  assert.equal(calls, 1);
+
+  // The next tick still runs: the abandoned inject does not own the slot forever.
+  assert.equal(await handler(), false);
+  assert.equal(calls, 2, "a bounded handler must reach its next tick");
+});

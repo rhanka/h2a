@@ -12,6 +12,7 @@
 import { decideInboxWake, type H2AEnvelope, type H2ALaunchContext } from "@sentropic/h2a";
 
 import { formatSignedDriveInstruction, type H2ADriver } from "./index.js";
+import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS } from "../handover/wake.js";
 import type { WakeJournal } from "../handover/wake.js";
 
 export interface InboxWakeHandlerDeps {
@@ -39,12 +40,21 @@ export interface InboxWakeHandlerDeps {
   readonly resolveNativeSessionId?: () => string | undefined;
   /** Clock (drive nonce/at + wake tag). Defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Hard bound on one injection (ms). Defaults to `WAKE_INJECT_DEADLINE_MS`: an
+   * inject with no deadline can hold the handler's single in-flight slot for
+   * the life of the attachment and, behind a journal, pin the handover drain.
+   */
+  readonly injectDeadlineMs?: number;
   readonly log?: (line: string) => void;
 }
 
 /** Returns a handler; calling it injects a wake iff new inbox envelopes exist. */
 export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promise<boolean>) & { checkpointState(): { seen: string[] } } {
   const now = deps.now ?? Date.now;
+  const injectDeadlineMs = Number.isFinite(deps.injectDeadlineMs) && Number(deps.injectDeadlineMs) > 0
+    ? Number(deps.injectDeadlineMs)
+    : WAKE_INJECT_DEADLINE_MS;
   // Seed from the current inbox: boot backlog must not trigger a wake.
   let seen: string[] = deps.restoredSeen ? [...deps.restoredSeen] : deps.readInbox().map((e) => e.id);
   let pending: Promise<boolean> | undefined;
@@ -76,7 +86,11 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     });
     const ok = deps.journal
       ? await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject)
-      : await inject(instructionLine);
+      // No journal behind this handler, so there is nothing to settle in the
+      // ledger — but the inject is still bounded: a driver that never answers
+      // would otherwise hold the single in-flight slot for the life of the
+      // attachment (#938).
+      : (await injectWithinDeadline(inject, instructionLine, injectDeadlineMs)).delivered;
     // Advance `seen` ONLY on a successful drive: a transient failure (no pane,
     // tmux hiccup) must leave the envelope fresh so the next tick retries it,
     // instead of marking it seen and never waking on it again.

@@ -236,6 +236,13 @@ every 30 s), `entryDigest`/`installedEntryDigest` and `driftDetected`.
    process is proven dead. The operation files, their owner effects and the
    launch memo stay in the ledger as the durable trace. An alive or unknown
    executor keeps blocking.
+   Every wake `inject` is bounded by a deadline
+   (`WAKE_INJECT_DEADLINE_MS`, 30 s). At expiry the ledger operation settles to
+   `unknown` (`inject_deadline_exceeded`) and leaves the active set: the wake
+   intent stays `unknown`, so it is never reported delivered and never replayed
+   on that attachment, and a driver that answers after the deadline is dropped.
+   That is what keeps an inject promise which never settles from pinning every
+   later drain (`DEFERRED_BUSY`).
 3. **Standby.** The source writes `unmanaged-handover-standby.json` and closes
    its own component control (`ownerState: CLOSED`, same generation), then
    waits (default 5 s; it resolves itself if the coordinator vanishes: forward
