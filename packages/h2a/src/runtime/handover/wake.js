@@ -99,8 +99,8 @@ export class WakeJournal {
     return this.retryDelaysMs[Math.min(attempts - 1, this.retryDelaysMs.length - 1)] ?? 0;
   }
   eligibleEnvelopeIds(ids) {
-    const blocked = new Set(this.intents().filter(v => ['unknown', 'delivered', 'undeliverable'].includes(v.state))
-      .flatMap(v => v.envelopeIds));
+    const blocked = new Set(this.intents().filter(v => ['unknown', 'delivered'].includes(v.state) ||
+      v.state === 'undeliverable').flatMap(v => v.envelopeIds));
     return ids.filter(id => !blocked.has(id));
   }
   // #939: a self-addressed wake with no local target is refused with a code
@@ -151,7 +151,7 @@ export class WakeJournal {
       // remains UNKNOWN even when a restart sees that no outcome was written.
       const operation = this.ledger.begin(this.token, `wake:${key}:${old.value.revision}`, 'wake');
       const started = replaceState(path, { ...old.value, instructionLine, revision: old.value.revision + 1,
-        state: 'unknown', result: null, attempts: attempts + 1, nextAttemptAt: 0, reason: null }, 'wakeIntent', old);
+        attempts: attempts + 1, nextAttemptAt: 0, reason: null, state: 'unknown', result: null }, 'wakeIntent', old);
       this.registry.recordWakeIntent(path, started.value);
       this.registry.bump();
       return { path, started, operation, instructionLine: started.value.instructionLine, attempts: attempts + 1 };
