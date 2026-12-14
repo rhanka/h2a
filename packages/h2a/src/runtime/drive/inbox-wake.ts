@@ -41,9 +41,12 @@ export interface InboxWakeHandlerDeps {
   /** Clock (drive nonce/at + wake tag). Defaults to `Date.now`. */
   readonly now?: () => number;
   /**
-   * Hard bound on one injection (ms). Defaults to `WAKE_INJECT_DEADLINE_MS`: an
-   * inject with no deadline can hold the handler's single in-flight slot for
-   * the life of the attachment and, behind a journal, pin the handover drain.
+   * Hard bound on one injection (ms), applied only when no `journal` is
+   * supplied. With a journal, the deadline is configured on `WakeJournal`
+   * (`injectDeadlineMs` there) and this field is ignored. Defaults to
+   * `WAKE_INJECT_DEADLINE_MS`: an inject with no deadline can hold the
+   * handler's single in-flight slot for the life of the attachment and,
+   * behind a journal, pin the handover drain.
    */
   readonly injectDeadlineMs?: number;
   readonly log?: (line: string) => void;
@@ -84,18 +87,28 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
       ...(deps.host ? { host: deps.host } : {}),
       ...(launchContext ? { launchContext } : {})
     });
-    const ok = deps.journal
-      ? await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject)
+    let ok: boolean;
+    let failureDetail = "";
+    if (deps.journal) {
+      ok = await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject);
+    } else {
       // No journal behind this handler, so there is nothing to settle in the
       // ledger — but the inject is still bounded: a driver that never answers
       // would otherwise hold the single in-flight slot for the life of the
       // attachment (#938).
-      : (await injectWithinDeadline(inject, instructionLine, injectDeadlineMs)).delivered;
+      const outcome = await injectWithinDeadline(inject, instructionLine, injectDeadlineMs);
+      ok = outcome.delivered;
+      if (!ok) {
+        failureDetail = outcome.outcome.state === "expired"
+          ? ` (deadline ${injectDeadlineMs}ms exceeded)`
+          : outcome.outcome.state === "failed" ? ` (${String(outcome.outcome.error)})` : "";
+      }
+    }
     // Advance `seen` ONLY on a successful drive: a transient failure (no pane,
     // tmux hiccup) must leave the envelope fresh so the next tick retries it,
     // instead of marking it seen and never waking on it again.
     if (ok) seen = decision.seen;
-    deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → drive ${ok ? "ok" : "failed"}`);
+    deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → drive ${ok ? "ok" : `failed${failureDetail}`}`);
     return ok;
   };
   const handler = () => pending ??= perform().finally(() => { pending = undefined; });
