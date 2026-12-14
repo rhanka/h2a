@@ -72,6 +72,17 @@ export class MutationLockUnavailableError extends Error {
   }
 }
 
+/** Refusal for in-process FIFO contention, shared by the sync and async paths. */
+function localQueueUnavailable(path, prevEntry) {
+  const live = localQueueProgress.get(path);
+  const startedAt = live?.holderStartedAt ?? prevEntry?.startedAt ?? null;
+  return new MutationLockUnavailableError({
+    status: 1, signal: null, source: 'local-queue',
+    holder: live?.holderLabel ?? prevEntry?.label ?? null,
+    holderAgeMs: startedAt !== null ? Math.max(0, Math.round(performance.now() - startedAt)) : null,
+  });
+}
+
 function abortedError() {
   const error = new Error('mutation_lock_aborted');
   error.name = 'AbortError';
@@ -156,14 +167,25 @@ export function mutationLock(directory, fn, options = {}) {
   if (request?.signal?.aborted) throw abortedError();
   const remaining = (request?.deadline ?? Infinity) - performance.now();
   if (remaining <= 0) throw new MutationLockUnavailableError({ source: 'request-budget' });
-  if (localQueues.has(path)) warnSyncWaitBehindAsyncTurn(lockFile, path);
+  const queued = localQueues.get(path);
+  if (queued) {
+    // A nonBlocking caller never waits and never warns: refuse in memory
+    // through the FIFO diagnosis instead of spawning flock on this loop.
+    if (nonBlocking) throw localQueueUnavailable(path, queued);
+    warnSyncWaitBehindAsyncTurn(lockFile, path);
+  }
   const fd = openPrivateLockFd(path);
   try {
     const tool = resolveMutationFlock();
     const wait = nonBlocking ? ['--nonblock'] : ['--timeout', (Math.min(remaining, Math.max(50, timeoutMs)) / 1000).toFixed(3)];
     const result = spawnSync(tool, ['--exclusive', ...wait, '3'],
       { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
-    if (result.status !== 0) throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock' });
+    if (result.status !== 0) {
+      const live = localQueueProgress.get(path);
+      throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock',
+        holder: live?.holderLabel ?? 'external-process',
+        holderAgeMs: live?.holderStartedAt != null ? Math.max(0, Math.round(performance.now() - live.holderStartedAt)) : null });
+    }
     if (request && performance.now() >= request.deadline) throw new MutationLockUnavailableError({ source: 'request-budget' });
     const nextMap = new Map(store ?? undefined);
     nextMap.set(path, Symbol(lockFile));
@@ -197,15 +219,7 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
   const prev = prevEntry?.tail ?? null;
   // `prevEntry` is the FIFO TAIL, so it is a waiter whenever the queue is
   // deeper than one: name the live holder first and fall back to the tail.
-  const unavailable = () => {
-    const live = localQueueProgress.get(path);
-    const startedAt = live?.holderStartedAt ?? prevEntry?.startedAt ?? null;
-    return new MutationLockUnavailableError({
-      status: 1, signal: null, source: 'local-queue',
-      holder: live?.holderLabel ?? prevEntry?.label ?? null,
-      holderAgeMs: startedAt !== null ? Math.max(0, Math.round(performance.now() - startedAt)) : null,
-    });
-  };
+  const unavailable = () => localQueueUnavailable(path, prevEntry);
   if (nonBlocking && !bounded && prev) {
     onLockAttempt?.(lockKind, 'refused');
     throw unavailable();
