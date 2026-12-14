@@ -26,6 +26,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename } from "node:path";
 import { deriveWorkspaceId } from "../../identity.js";
+export { resolveLocalRepoBinding, type LocalRepoBinding } from "../onboarding-core.js";
 
 function readMachineId(): string {
   for (const path of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
