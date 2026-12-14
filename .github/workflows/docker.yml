@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v*.*.*"
+  pull_request:
+    paths:
+      - Dockerfile
+      - apps/control-plane/Dockerfile
+      - .github/workflows/docker.yml
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +20,35 @@ permissions:
   packages: write
 
 jobs:
+  build-and-smoke:
+    # Node 26 evidence (B3/B4b of the minimal-images review): no container build
+    # or pull happens on the owner's hosts, so this runner is the only place
+    # both Dockerfiles and their shell-less entrypoints are ever exercised.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with: {context: ., file: Dockerfile, load: true, push: false, tags: h2a-cli:ci}
+      - uses: docker/build-push-action@v6
+        with: {context: ., file: apps/control-plane/Dockerfile, load: true, push: false, tags: h2a-control-plane:ci}
+      - name: CLI smoke (--version, --help, init, mcp-serve)
+        run: |
+          docker run --rm h2a-cli:ci --version
+          docker run --rm h2a-cli:ci --help >/dev/null
+          docker run --rm h2a-cli:ci init --root /workspace/.h2a
+          out="$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' | timeout 120 docker run --rm -i h2a-cli:ci mcp-serve --root /workspace/.h2a)"
+          grep -q serverInfo <<< "$out"
+      - name: Control-plane smoke (/healthz)
+        run: |
+          docker run --rm -d --name cp -p 8080:8080 h2a-control-plane:ci
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null && exit 0; sleep 1; done
+          docker logs cp >&2; exit 1
+
   build-and-push:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

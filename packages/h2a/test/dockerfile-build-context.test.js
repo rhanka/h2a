@@ -34,11 +34,19 @@ const BASE_PIN = /^ghcr\.io\/rhanka\/base\/([a-z0-9][a-z0-9-]*):26@sha256:[0-9a-
 /** Tokens that would reintroduce a Python interpreter, a compiler or a package manager. */
 const FORBIDDEN = [
   [/\bpython[0-9.]*\b/, "Python interpreter"],
+  [/\bpip3?\b/, "pip"],
+  [/\buv\b/, "uv"],
   [/\bmake\b/, "make"],
   [/g\+\+/, "g++"],
+  [/\bgcc\b/, "gcc"],
+  [/\bclang\b/, "clang"],
+  [/\bzig\b/, "zig"],
   [/\bapk\b/, "apk (package manager)"],
   [/\bapt(-get)?\b/, "apt (package manager)"],
+  [/\bdnf\b/, "dnf (package manager)"],
+  [/\byum\b/, "yum (package manager)"],
   [/\bnode-gyp\b/, "node-gyp"],
+  [/\bcorepack\b/, "corepack"],
 ];
 
 /** Split a Dockerfile into logical instructions, dropping comments and continuations. */
@@ -80,9 +88,23 @@ function stageByName(stages, name) {
   return stage;
 }
 
+/** Every command a single RUN chains together: `RUN a && b || c; d` → [a, b, c, d]. */
+function runSegments(instruction) {
+  return instruction
+    .replace(/^RUN\s+/i, "")
+    .split(/&&|\|\||;/)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== "");
+}
+
+const controlPlaneDockerfile = readFileSync(
+  new URL("../../../apps/control-plane/Dockerfile", import.meta.url),
+  "utf8",
+);
+
 const DOCKERFILES = [
   ["Dockerfile", dockerfile],
-  ["apps/control-plane/Dockerfile", readFileSync(new URL("../../../apps/control-plane/Dockerfile", import.meta.url), "utf8")],
+  ["apps/control-plane/Dockerfile", controlPlaneDockerfile],
 ];
 
 for (const [label, text] of DOCKERFILES) {
@@ -124,23 +146,35 @@ for (const [label, text] of DOCKERFILES) {
     const entrypoint = runtime.instructions.filter((instruction) => /^ENTRYPOINT\b/i.test(instruction));
     assert.equal(entrypoint.length, 1);
     assert.match(entrypoint[0], /^ENTRYPOINT \["\/usr\/bin\/node", /, "ENTRYPOINT must exec node on a file");
+    for (const cmd of runtime.instructions.filter((instruction) => /^CMD\b/i.test(instruction))) {
+      assert.match(cmd, /^CMD \[/, `CMD must be exec JSON form: the runtime has no shell to hand it to: ${cmd}`);
+    }
+    assert.ok(
+      runtime.instructions.some((instruction) => /^USER 65532:65532$/.test(instruction)),
+      "the runtime must keep the base image's non-root identity (uid/gid 65532)",
+    );
   });
 
-  test(`${label}: installs are npm ci --ignore-scripts, and only prod prunes devDependencies`, () => {
+  test(`${label}: every npm invocation is a --ignore-scripts npm ci, chained or not`, () => {
     const stages = parseStages(text);
-    const installs = stages.flatMap((stage) =>
+    const segments = stages.flatMap((stage) =>
       stage.instructions
-        .filter((instruction) => /^RUN\s+npm\s+(ci|install)\b/.test(instruction))
-        .map((instruction) => ({ stage: stage.name, instruction })),
+        .filter((instruction) => /^RUN\b/i.test(instruction))
+        .flatMap(runSegments)
+        .filter((segment) => /\bnpm\s+(ci|i|install)\b/.test(segment))
+        .map((segment) => ({ stage: stage.name, segment })),
     );
-    assert.ok(installs.length >= 2, "expected a build install and a production install");
-    for (const { stage, instruction } of installs) {
-      assert.match(instruction, /^RUN\s+npm ci\b/, `stage "${stage}" must use npm ci: ${instruction}`);
-      assert.match(instruction, /--ignore-scripts\b/, `stage "${stage}" must not run install scripts: ${instruction}`);
+    assert.ok(segments.length >= 2, "expected a build install and a production install");
+    for (const { stage, segment } of segments) {
+      assert.match(segment, /\bnpm ci\b/, `stage "${stage}" must install with npm ci: ${segment}`);
+      assert.match(segment, /--ignore-scripts\b/, `stage "${stage}" must not run install scripts: ${segment}`);
     }
     const prod = stageByName(stages, "prod");
     assert.ok(
-      prod.instructions.some((instruction) => /^RUN\s+npm ci\b/.test(instruction) && instruction.includes("--omit=dev")),
+      prod.instructions
+        .filter((instruction) => /^RUN\b/i.test(instruction))
+        .flatMap(runSegments)
+        .some((segment) => /\bnpm ci\b/.test(segment) && /--omit=dev\b/.test(segment)),
       "the prod stage must install the production dependency closure only",
     );
   });
@@ -157,12 +191,43 @@ for (const [label, text] of DOCKERFILES) {
   });
 }
 
-test("Dockerfile: node-pty is excluded from the image instead of built by node-gyp", () => {
-  const stages = parseStages(dockerfile);
-  const removals = stages.flatMap((stage) =>
-    stage.instructions.filter((instruction) => /^RUN\b/.test(instruction) && /rm -rf .*node_modules\/node-pty\b/.test(instruction)),
+test("apps/control-plane/Dockerfile: the prod install is scoped to the three workspaces the image ships", () => {
+  const prod = stageByName(parseStages(controlPlaneDockerfile), "prod");
+  const install = prod.instructions
+    .filter((instruction) => /^RUN\b/i.test(instruction))
+    .flatMap(runSegments)
+    .find((segment) => /\bnpm\s+ci\b/.test(segment));
+  assert.ok(install, "the prod stage must install the production closure");
+  assert.match(install, /--omit=dev\b/);
+  assert.match(install, /--include-workspace-root\b/, "the root package.json's own closure must be installed");
+  for (const workspace of [
+    "@sentropic/remote-control-plane",
+    "@sentropic/remote-protocol",
+    "@sentropic/remote-k8s-orchestrator",
+  ]) {
+    assert.match(install, new RegExp(`(^|\\s)-w ${workspace}(\\s|$)`), `the prod install must name ${workspace}`);
+  }
+  assert.doesNotMatch(
+    install,
+    /--workspaces\b/,
+    "`--workspaces` installs all 11 workspaces of the lockfile, including the uncompiled node-pty sources",
   );
-  assert.equal(removals.length, 1, "one build stage must drop node-pty (no Linux prebuild, no compiler, zero Python)");
-  const runtimeUsage = stageByName(stages, "runtime").instructions.filter((instruction) => /node-pty/.test(instruction));
-  assert.deepEqual(runtimeUsage, [], "the runtime cannot depend on node-pty: it is lazy and reports itself unavailable");
 });
+
+for (const [label, text] of DOCKERFILES) {
+  test(`${label}: node-pty is dropped in the prod stage, never built by node-gyp`, () => {
+    const stages = parseStages(text);
+    const removals = stages
+      .filter((stage) =>
+        stage.instructions.some(
+          (instruction) =>
+            /^RUN\b/i.test(instruction) &&
+            runSegments(instruction).some((segment) => /^rm\s+(-[a-z]+\s+)*node_modules\/node-pty\b/.test(segment)),
+        ),
+      )
+      .map((stage) => stage.name);
+    assert.deepEqual(removals, ["prod"], "only the prod stage drops node-pty (no Linux prebuild, no compiler, zero Python)");
+    const runtimeUsage = stageByName(stages, "runtime").instructions.filter((instruction) => /node-pty/.test(instruction));
+    assert.deepEqual(runtimeUsage, [], "the runtime cannot depend on node-pty: it is lazy and reports itself unavailable");
+  });
+}

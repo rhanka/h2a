@@ -28,7 +28,12 @@ FROM ghcr.io/rhanka/base/node-dev:26@sha256:c5040cd55a12d3a71cda6e9cdab192daf9df
 USER 0
 WORKDIR /app
 COPY --from=manifests /app/ ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+# Scoped to the three workspaces this image ships: an unscoped `npm ci` installs
+# the production closure of all 11 workspaces, including the uncompiled node-pty.
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund --include-workspace-root \
+    -w @sentropic/remote-control-plane -w @sentropic/remote-protocol \
+    -w @sentropic/remote-k8s-orchestrator
+RUN rm -rf node_modules/node-pty node_modules/node-addon-api
 COPY --from=builder /app/apps/control-plane/dist apps/control-plane/dist
 COPY --from=builder /app/packages/remote-protocol/dist packages/remote-protocol/dist
 COPY --from=builder /app/packages/remote-k8s-orchestrator/dist packages/remote-k8s-orchestrator/dist
