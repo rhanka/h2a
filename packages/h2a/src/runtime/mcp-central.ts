@@ -396,6 +396,7 @@ function createCentralApp(
   let activeCalls = 0;
   const calls = new CentralCallDrain();
   const blockers = () => [...calls.blockers(), ...(participants()?.ledger.drainBlockers() ?? [])];
+  const wakeResidue = () => participants()?.wakeResidue() ?? [];
   let refusing = 0;
   let drainRevision = 1;
   let inventoryRevision = 1;
@@ -642,6 +643,9 @@ function createCentralApp(
   app.get("/_h2a-central/status", context => context.json({ generation, root, pid: process.pid, attachments: sessions.size, attachmentLimit: options.maxAttachments, protocol: 2,
     ledgerMigrationComplete: options.precheck ? true : Boolean(participants()?.ledger.ledgerMigrationComplete),
     ...(context.req.header("x-h2a-auth-attachment-id") === "control" ? { blockers: blockers() } : {}),
+    // #939: wake residue — the attempt count that made each wake terminal. Only
+    // present when there is some, so an ordinary status body is unchanged.
+    ...(wakeResidue().length > 0 ? { wakeResidue: wakeResidue() } : {}),
     transports: [...transports.attachments.values()].map(a => ({ attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state })),
     eventLoopLagMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
     ...(options.handover ? options.handover.status() : {})
