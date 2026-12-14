@@ -9,6 +9,9 @@ import { readState, publishState, replaceState } from './state.js';
 // The bound is a safety valve, not a latency budget: a wake cut here is never
 // reported delivered and is never replayed on this attachment (its intent stays
 // UNKNOWN), so it must stay well above a slow host's real injection time.
+// Versus #934: each subprocess in an `auto` wake chain is bounded at 5.5 s
+// (5.0 s + 0.5 s grace), so healthy slow chains finish well under 30 s while a
+// fully wedged sequential chain (33–49.5 s of timeouts) is cut at 30 s.
 export const WAKE_INJECT_DEADLINE_MS = 30_000;
 
 /**
@@ -30,6 +33,7 @@ export function settleWithinDeadline(fn, deadlineMs) {
       resolve(outcome);
     };
     const timer = setTimeout(() => settle({ state: 'expired' }), deadlineMs);
+    timer.unref?.();
     new Promise(ready => ready(fn())).then(
       value => settle({ state: 'settled', value }),
       error => settle({ state: 'failed', error })
