@@ -11,12 +11,17 @@
  *      carrying `grantId`, `localCloneKey`, `incarnation` and `expiresAt`;
  *   2. it never writes the told-apart agy `settings.json`: a pre-existing
  *      settings document keeps its exact bytes and never learns the folder;
- *   3. a failure after the ledger write (audit sink down) rolls back to no
- *      partial state: no approval entry, no active grant, no audit event;
+ *   3. an approval failure (audit sink down) rolls back to no partial state: no
+ *      approval entry, NO grant record at all (not even a `revoked` tombstone,
+ *      which PR #952's preflight would read as a revocation) and no audit event,
+ *      and an aborted re-approval leaves the earlier active grant untouched;
  *   4. an owner refusal wins over any conductor approval, and the owner policy
  *      kill switch refuses BEFORE the ledger write;
  *   5. the owner-TTY agy gesture keeps writing `settings.json`
- *      (`settingsWritten: true`, `actor: "owner-tty"`).
+ *      (`settingsWritten: true`, `actor: "owner-tty"`);
+ *   6. audit integrity honours the new fields: an approve that wrote no settings
+ *      never authorizes a `settings.json` entry, and a `revoke` withdraws the
+ *      path from the approved sets, so later tampering still raises alerts.
  *
  * Every root lives under the worktree's `.tmp/` (never `/tmp`, never the real
  * host trust state) so no test can observe or mutate `~/.gemini`.
@@ -24,10 +29,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { agySettingsPath, deriveTrustWorkspaceId, h2aTrustApprovalsPath, h2aTrustAuditPath } from "../../h2a-runtime/dist/onboarding-core.js";
+import { agySettingsPath, collectTrustAlertsReadOnly, deriveTrustWorkspaceId, h2aTrustApprovalsPath, h2aTrustAuditPath } from "../../h2a-runtime/dist/onboarding-core.js";
 import { approveConductorFolderTrustSync, runTrustAgyCommand, runTrustListCommand, runTrustRevokeCommand } from "../../h2a-runtime/dist/trust-cli.js";
 import { readTrustLedgerSync, recordTrustGrantSync } from "../../h2a-runtime/dist/trust-ledger.js";
 import { TRUST_POLICY_BASE } from "../../h2a-runtime/dist/trust-policy.js";
@@ -180,7 +185,7 @@ test("a conductor agy approval records an active ledger grant and never touches 
   assert.equal(event.expiresAt, new Date(grant.expiresAtMs).toISOString());
 });
 
-test("a failure after the ledger write rolls back to no partial state", { timeout: TEST_TIMEOUT_MS }, (t) => {
+test("a failed approval rolls back to no partial state and no revoked tombstone", { timeout: TEST_TIMEOUT_MS }, (t) => {
   const box = makeBox(t);
 
   assert.throws(
@@ -190,9 +195,78 @@ test("a failure after the ledger write rolls back to no partial state", { timeou
 
   const approvalsFile = h2aTrustApprovalsPath(box.env);
   assert.deepEqual(existsSync(approvalsFile) ? approvals(box).agy.exact : [], [], "no approval survives the rollback");
-  assert.deepEqual(ledgerGrants(box).filter((grant) => grant.state === "active"), [], "no active grant survives the rollback");
+  assert.deepEqual(ledgerGrants(box), [], "no grant record (active or revoked) survives the rollback");
   assert.deepEqual(auditEvents(box), [], "no audit event is recorded");
   assert.equal(sha256File(agySettingsPath(box.env)), "ABSENT", "settings.json is still absent");
+});
+
+test("a failed re-approval keeps the earlier active grant and appends no tombstone", { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const box = makeBox(t);
+  seedSettings(box, { trustedWorkspaces: [] });
+
+  approveConductorFolderTrustSync("agy", box.repoReal, box.ctx(), REASON, box.deps());
+  const first = { ...ledgerGrants(box)[0] };
+  assert.equal(first.state, "active");
+  const eventsBefore = auditEvents(box).length;
+  const approvalsBefore = sha256File(h2aTrustApprovalsPath(box.env));
+
+  assert.throws(
+    () => approveConductorFolderTrustSync("agy", box.repoReal, box.ctx(), REASON, box.deps({ auditSink: () => { throw new Error("audit sink down"); } })),
+    /audit sink down/,
+  );
+
+  const grants = ledgerGrants(box);
+  assert.deepEqual(grants.map((grant) => [grant.grantId, grant.state]), [[first.grantId, "active"]], "the earlier grant stays active and the aborted grant leaves no record");
+  assert.equal(sha256File(h2aTrustApprovalsPath(box.env)), approvalsBefore, "trust-approvals.json keeps its exact bytes");
+  assert.equal(auditEvents(box).length, eventsBefore, "no audit event for the aborted grant");
+});
+
+test("audit integrity counts neither a conductor settings-free approval nor a revoke as a settings write", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  const owner = { ...box.ownerDeps(), stdout: () => {} };
+  seedSettings(box, { trustedWorkspaces: [] });
+
+  approveConductorFolderTrustSync("agy", box.repoReal, box.ctx(), REASON, box.deps());
+  seedSettings(box, { trustedWorkspaces: [box.repoReal] });
+  const outOfBand = collectTrustAlertsReadOnly(box.env).alerts;
+  assert.ok(
+    outOfBand.some((alert) => alert.kind === "out-of-band-trust" && alert.path === box.repoReal),
+    "a conductor approval never wrote settings.json, so the entry is out of band",
+  );
+
+  const [grant] = ledgerGrants(box);
+  assert.equal(await runTrustRevokeCommand(grant.grantId, {}, owner), 0);
+  assert.deepEqual(approvals(box).agy.exact, []);
+
+  seedApprovals(box, { exact: [box.repoReal] });
+  const relisted = collectTrustAlertsReadOnly(box.env).alerts;
+  assert.ok(
+    relisted.some((alert) => alert.kind === "trust-audit-mismatch" && alert.path === box.repoReal),
+    "a revoked folder cannot be re-listed in trust-approvals.json without an approval audit entry",
+  );
+  seedSettings(box, { trustedWorkspaces: [box.repoReal] });
+  const relistedSettings = collectTrustAlertsReadOnly(box.env).alerts;
+  assert.ok(
+    relistedSettings.some((alert) => alert.kind === "out-of-band-trust" && alert.path === box.repoReal),
+    "a revoked folder cannot reappear in settings.json as an audited trust entry",
+  );
+});
+
+test("the ledger grant is committed only after approvals and audit are durable", { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const box = makeBox(t);
+  seedSettings(box, { trustedWorkspaces: [] });
+  const seen = [];
+
+  approveConductorFolderTrustSync("agy", box.repoReal, box.ctx(), REASON, box.deps({
+    auditSink: (file, event) => {
+      seen.push({ grants: ledgerGrants(box), approvals: approvals(box).agy.exact, action: event.action });
+      appendFileSync(file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
+    },
+  }));
+
+  assert.deepEqual(seen.map((snapshot) => [snapshot.action, snapshot.grants, snapshot.approvals]), [["approve", [], [box.repoReal]]], "no grant record is visible before the approvals and audit writes land");
+  assert.deepEqual(ledgerGrants(box).map((grant) => grant.state), ["active"], "the committed grant is active once all three writes returned");
+  assert.equal(auditEvents(box).length, 1);
 });
 
 test("an owner refusal wins and writes nothing", { timeout: TEST_TIMEOUT_MS }, (t) => {

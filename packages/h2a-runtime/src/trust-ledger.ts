@@ -108,7 +108,8 @@ function withLedgerLock<T>(deps: TrustLedgerDeps, shouldWrite: (out: T) => boole
 
 export const readTrustLedgerSync = (deps: TrustLedgerDeps = {}): TrustLedgerData => ({ schema: TRUST_LEDGER_SCHEMA, grants: loadLedger(deps.ledgerPath ?? defaultTrustLedgerPath(deps.env ?? process.env), ownerUid(deps)) });
 
-export function recordTrustGrantSync(input: TrustGrantInput, deps: TrustLedgerDeps = {}): TrustGrantRecord {
+/** `commit` runs under the ledger lock and before the ledger write, so a throw leaves no record. */
+export function recordTrustGrantSync(input: TrustGrantInput, deps: TrustLedgerDeps = {}, commit?: (record: TrustGrantRecord) => void): TrustGrantRecord {
   const target = captureTrustGrantTarget(input.path, { machineId: input.machineId, env: deps.env });
   if (!target) return fail("trust-scope-foreign-repo", `cannot bind trust target to a git worktree: ${input.path}`);
   if (ledgerInsideMounts(deps.ledgerPath ?? defaultTrustLedgerPath(deps.env ?? process.env), [target.path, target.identity.gitCommonDir, target.repoMainRoot])) fail("cli-trust-config-unreadable", "trust ledger must reside outside lane mounts");
@@ -116,7 +117,8 @@ export function recordTrustGrantSync(input: TrustGrantInput, deps: TrustLedgerDe
     if (input.expiresAtMs === null && input.grantor.kind !== "owner-tty") fail("cli-trust-refused", "conductor trust grants require a finite expiry");
     if (input.expiresAtMs !== null && (!isMs(input.expiresAtMs) || input.expiresAtMs <= now)) fail("cli-trust-refused", "trust grant expiry must be a future timestamp");
     const record: TrustGrantRecord = { grantId: `tg:${randomUUID()}`, profile: input.profile, path: target.path, scope: "exact", workspaceId: target.workspaceId, localCloneKey: target.localCloneKey, dirIdentity: target.identity, grantor: input.grantor, reason: input.reason, createdAtMs: now, expiresAtMs: input.expiresAtMs, lastUsedAtMs: now, state: "active" };
-    if (!validRecord(record)) fail("cli-trust-refused", "invalid trust grant record"); grants.push(record); return record;
+    if (!validRecord(record)) fail("cli-trust-refused", "invalid trust grant record");
+    commit?.(record); grants.push(record); return record;
   });
 }
 
