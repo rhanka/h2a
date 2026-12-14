@@ -7163,9 +7163,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 2;
             return;
           }
-          // #913 increment 5: the CLI headless path asks the same preflight as the MCP launcher, before anything is resolved.
+          // #913 increment 5: the CLI headless path asks the same preflight as the MCP launcher, before anything is resolved, and holds closed on an unreadable policy.
           const vibeWorkspace = path ? resolve(path) : process.cwd();
-          try { checkProfileTrustPreflightSync({ profile: "vibe", cwd: vibeWorkspace }); }
+          try { checkProfileTrustPreflightSync({ profile: "vibe", cwd: vibeWorkspace, strictPolicy: true }); }
           catch (error) { if (!reportTrustRefusal(error, opts, vibeWorkspace)) throw error; return; }
           const result = await launchVibeHeadless({
             workspace: vibeWorkspace, name: opts.name ?? "", prompt: readFileSync(0, "utf8"),
