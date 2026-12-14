@@ -24,7 +24,7 @@ function queueKey(directory, lockFile) { return join(directory, lockFile); }
 
 function queueProgressFor(key) {
   let entry = localQueueProgress.get(key);
-  if (!entry) localQueueProgress.set(key, (entry = { depth: 0, holderSeq: 0, holderLabel: null, watched: false }));
+  if (!entry) localQueueProgress.set(key, (entry = { depth: 0, holderSeq: 0, holderLabel: null, holderStartedAt: null, watched: false }));
   return entry;
 }
 
@@ -180,11 +180,17 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
   if (signal?.aborted) throw abortedError();
   const prevEntry = localQueues.get(path);
   const prev = prevEntry?.tail ?? null;
-  const unavailable = () => new MutationLockUnavailableError({
-    status: 1, signal: null, source: 'local-queue',
-    holder: prevEntry?.label ?? null,
-    holderAgeMs: prevEntry ? Math.max(0, Math.round(performance.now() - prevEntry.startedAt)) : null,
-  });
+  // `prevEntry` is the FIFO TAIL, so it is a waiter whenever the queue is
+  // deeper than one: name the live holder first and fall back to the tail.
+  const unavailable = () => {
+    const live = localQueueProgress.get(path);
+    const startedAt = live?.holderStartedAt ?? prevEntry?.startedAt ?? null;
+    return new MutationLockUnavailableError({
+      status: 1, signal: null, source: 'local-queue',
+      holder: live?.holderLabel ?? prevEntry?.label ?? null,
+      holderAgeMs: startedAt !== null ? Math.max(0, Math.round(performance.now() - startedAt)) : null,
+    });
+  };
   if (nonBlocking && !bounded && prev) {
     onLockAttempt?.(lockKind, 'refused');
     throw unavailable();
@@ -215,7 +221,10 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
     progress.depth = Math.max(0, progress.depth - 1);
     // Only the turn that was granted owns the label: a waiter that times out
     // must never clear a live holder.
-    if (granted) progress.holderLabel = null;
+    if (granted) {
+      progress.holderLabel = null;
+      progress.holderStartedAt = null;
+    }
     // Departing: drop the slot BEFORE signalling, so a caller that arrives on
     // the same tick as the release never reads a departing turn as an active
     // predecessor (it would wait out its whole budget behind a dead holder).
@@ -300,7 +309,8 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
     // An abort during the flock wait must not enter the section: the catch
     // closes the fd and releases the turn.
     if (signal?.aborted) throw abortedError();
-    if (performance.now() >= requestDeadline) throw unavailable();
+    // Order matters: a flock that refused already names the layer that refused,
+    // so checking the budget first would relabel a kernel refusal as a local-queue one.
     if (result.status !== 0) {
       // A refused or timed-out flock leaves the file untouched: report it, so a
       // caller that asked for `nonBlocking` can tell contention from "no work".
@@ -308,9 +318,13 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
       throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock',
         holder: progress.holderLabel ?? 'external-process', holderAgeMs: Math.max(0, Math.round(performance.now() - entry.startedAt)) });
     }
+    // The turn was granted on the very tick the budget expired: no lock is held
+    // here (the fd closes in the catch), and the budget is what refused.
+    if (performance.now() >= requestDeadline) throw new MutationLockUnavailableError({ source: 'request-budget' });
     onLockAttempt?.(lockKind, 'taken');
     progress.holderSeq += 1;
     progress.holderLabel = entryLabel;
+    progress.holderStartedAt = performance.now();
     granted = true;
     const acquiredFd = fd;
     fd = undefined;

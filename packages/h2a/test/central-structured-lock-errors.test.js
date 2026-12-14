@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -32,6 +32,28 @@ const returnedLock = () => ({
   retrySafe: false,
   ...LOCK
 });
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Hold `lockFile` from this process. util-linux' `flock <fd>` form takes the
+ * lock on the INHERITED descriptor and exits at once, so the open file
+ * description kept here is what holds it until `release()` closes it. Closing
+ * the descriptor right after spawn would silently release the lock.
+ */
+function holdFlockInChild(dir, lockFile) {
+  const fd = openSync(join(dir, lockFile), "w+", 0o600);
+  spawn(resolveMutationFlock(), ["--exclusive", "3"],
+    { stdio: ["ignore", "ignore", "ignore", fd], env: {} });
+  let held = true;
+  return {
+    release: () => {
+      if (!held) return;
+      held = false;
+      closeSync(fd);
+    }
+  };
+}
 
 function assertLockFields(payload) {
   assert.equal(payload.code, "mutation_lock_unavailable", JSON.stringify(payload));
@@ -80,6 +102,30 @@ test("RC-6: returned lock_timeout refusal keeps its fields through the daemon re
     assert.equal(result.holder, "registry-writer", JSON.stringify(result));
     assert.equal(result.holderAgeMs, 1234, JSON.stringify(result));
     assert.equal(result.source, "advisory-lock", JSON.stringify(result));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("RC-6: an isError transport payload carrying a lock refusal stays structured", { timeout: 60_000 }, async () => {
+  const root = freshRepoDir();
+  try {
+    const rawCallTool = async () => ({ isError: true, content: [{ type: "text", text: JSON.stringify(returnedLock()) }] });
+    const composed = await composeDaemonRegistryForServer(rawCallTool, { view: "coordination", root });
+    const dispatched = await composed.dispatch("h2a_run", {});
+    assert.equal(dispatched.ok, true, "a lock refusal is a passthrough, not handler_error");
+    assertLockFields(JSON.parse(dispatched.output.text));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("RC-6: a non-lock isError transport payload still flattens to handler_error", { timeout: 60_000 }, async () => {
+  const root = freshRepoDir();
+  try {
+    const rawCallTool = async () => ({ isError: true, content: [{ type: "text", text: JSON.stringify({ error: "boom" }) }] });
+    const composed = await composeDaemonRegistryForServer(rawCallTool, { view: "coordination", root });
+    await assert.rejects(() => composed.dispatch("h2a_run", {}), /handler_error/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -144,6 +190,44 @@ test("RC-6: lock refusal thrown from participant.callAsync keeps its fields in t
   assertLockFields(JSON.parse(result.content[0].text));
 });
 
+test("RC-6: a duck-typed lock_timeout from a participant stays a structured refusal", { timeout: 60_000 }, async (t) => {
+  // A cross-realm or duplicate-module LockTimeoutError is not `instanceof` the
+  // class this process imported: the boundary must still recognise it, and the
+  // returned message must not carry the absolute lock path.
+  const root = freshRepoDir();
+  const lockPath = join(root, "registry", ".lock");
+  const duck = Object.assign(new Error(`LockTimeoutError: could not acquire ${lockPath} within 5000ms`), {
+    name: "LockTimeoutError", code: "lock_timeout", lockPath,
+    holder: "registry-writer", holderAgeMs: 1234, source: "advisory-lock"
+  });
+  const participant = {
+    token: { attachmentId: "lock-err-duck" },
+    callAsync: async () => { throw duck; }
+  };
+  const mcp = {
+    sessions: { list: () => [], markActivity: () => {} },
+    listTools: () => [], listResources: () => ({ resources: [] }),
+    frameBudget: { maxBytes: 4096 },
+    payloadStore: { persistOutputAsync: async () => ({}) },
+    callTool: async () => { throw duck; }
+  };
+  const protocol = createCentralProtocolServer(mcp, participant);
+  const client = new Client({ name: "lock-err-duck-test", version: "1" });
+  t.after(async () => { await client.close(); await protocol.close(); rmSync(root, { recursive: true, force: true }); });
+  const [central, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([protocol.connect(central), client.connect(peer)]);
+
+  const result = await client.callTool({ name: "h2a_run", arguments: {} });
+  assert.equal(result.isError, true, JSON.stringify(result));
+  const payload = JSON.parse(result.content[0].text);
+  assert.equal(payload.code, "lock_timeout", JSON.stringify(payload));
+  assert.equal(payload.holder, "registry-writer", JSON.stringify(payload));
+  assert.equal(payload.holderAgeMs, 1234, JSON.stringify(payload));
+  assert.equal(payload.source, "advisory-lock", JSON.stringify(payload));
+  assert.ok(!String(payload.message).includes(lockPath),
+    `returned message must not carry the absolute lock path: ${payload.message}`);
+});
+
 test("RC-6: kernel-flock refusal does not report the caller as its own holder", {
   timeout: 30_000,
   skip: process.platform !== "linux" && "Linux flock qualification path"
@@ -151,9 +235,8 @@ test("RC-6: kernel-flock refusal does not report the caller as its own holder", 
   const dir = freshRepoDir();
   let holder;
   try {
-    holder = spawn(resolveMutationFlock(), ["--exclusive", "--timeout", "4.000", "3"],
-      { stdio: ["ignore", "ignore", "inherit", openSync(join(dir, ".mutation.lock"), "w+", 0o600)], env: {} });
-    await new Promise(resolve => setTimeout(resolve, 120));
+    holder = holdFlockInChild(dir, ".mutation.lock");
+    await delay(120);
     let caught;
     try {
       await mutationLockAsync(dir, () => "x", { timeoutMs: 150, waitMs: 150, label: "waiter-caller" });
@@ -167,8 +250,71 @@ test("RC-6: kernel-flock refusal does not report the caller as its own holder", 
       `holder identifies the external holder, got ${JSON.stringify(caught.holder)}`);
     assert.equal(typeof caught.holderAgeMs, "number");
   } finally {
-    holder?.kill("SIGKILL");
-    await new Promise(resolve => setTimeout(resolve, 15));
+    holder?.release();
+    await delay(15);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RC-6: a waiter timing out behind another waiter reports the live holder", {
+  timeout: 30_000,
+  skip: process.platform !== "linux" && "Linux flock qualification path"
+}, async () => {
+  const dir = freshRepoDir();
+  const presenceHolder = holdFlockInChild(dir, ".presence.lock");
+  try {
+    await delay(120);
+    // The holder takes .mutation.lock and stays inside its turn on the
+    // kernel-held .presence.lock, so both waiters queue behind a LIVE holder.
+    const holder = mutationLockAsync(dir, () => "held", { bothLocks: true, label: "holder", timeoutMs: 5000 });
+    await delay(80);
+    const waiter1 = mutationLockAsync(dir, () => "waiter-1 ran", { label: "waiter-1", timeoutMs: 3000, waitMs: 3000 });
+    await delay(40);
+    let caught;
+    try {
+      await mutationLockAsync(dir, () => "waiter-2 ran", { label: "waiter-2", timeoutMs: 200, waitMs: 200 });
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof MutationLockUnavailableError, String(caught));
+    assert.equal(caught.source, "local-queue", JSON.stringify(caught.source));
+    assert.equal(caught.holder, "holder",
+      `holder must name the live holder, got ${JSON.stringify(caught.holder)}`);
+    assert.notEqual(caught.holder, "waiter-1", "holder must never name another waiter");
+    assert.equal(typeof caught.holderAgeMs, "number", "holderAgeMs measures the live holder's turn");
+    presenceHolder.release();
+    assert.equal(await holder, "held");
+    assert.equal(await waiter1, "waiter-1 ran");
+  } finally {
+    presenceHolder.release();
+    await delay(50);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RC-6: a kernel refusal after the request budget elapsed keeps source kernel-flock", {
+  timeout: 30_000,
+  skip: process.platform !== "linux" && "Linux flock qualification path"
+}, async () => {
+  const dir = freshRepoDir();
+  const external = holdFlockInChild(dir, ".mutation.lock");
+  try {
+    await delay(120);
+    let caught;
+    try {
+      // The flock child is floored at 50 ms, so it refuses AFTER this 40 ms
+      // request budget: the refusal must keep the layer that produced it.
+      await mutationLockAsync(dir, () => "x", { deadline: performance.now() + 40 });
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof MutationLockUnavailableError, String(caught));
+    assert.equal(caught.source, "kernel-flock", `got source ${JSON.stringify(caught.source)}`);
+    assert.equal(caught.holder, "external-process", `got holder ${JSON.stringify(caught.holder)}`);
+    assert.equal(typeof caught.holderAgeMs, "number");
+  } finally {
+    external.release();
+    await delay(50);
     rmSync(dir, { recursive: true, force: true });
   }
 });
