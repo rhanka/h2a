@@ -29,6 +29,7 @@ import {
 } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { computeDurableWorkspaceId } from "@sentropic/track";
 import { Command } from "commander";
 
 import {
@@ -68,6 +69,7 @@ import {
 } from "./onboarding-core.js";
 import { SESSION_CLASS_ENV } from "./session-class.js";
 import { formatTrustOwnerAlertLine } from "./trust-alerts.js";
+import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPolicyProfile, type TrustPolicySetOptions } from "./trust-policy.js";
 
 export interface TrustCliDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -694,26 +696,52 @@ function restoreTrustConfigSync(configPath: string, previousRaw: string | undefi
   }
 }
 
-function defaultWorktreeLister(
-  workspaceRootReal: string,
+const TRUST_GIT_TIMEOUT_MS = 5000;
+
+function scrubGitEnv(
   env: Readonly<Record<string, string | undefined>>,
-): readonly string[] {
+): Record<string, string | undefined> {
   const scrubbed: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(env)) {
     if (!key.startsWith("GIT_")) scrubbed[key] = value;
   }
-  if (!scrubbed["PATH"]) scrubbed["PATH"] = process.env.PATH;
-  const result = spawnSync("git", ["-C", workspaceRootReal, "worktree", "list", "--porcelain"], {
+  if (!Object.hasOwn(env, "PATH")) scrubbed["PATH"] = process.env.PATH;
+  else if (scrubbed["PATH"] === undefined) scrubbed["PATH"] = "";
+  return scrubbed;
+}
+
+function runScrubbedGitSync(
+  cwd: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const scrubbed = scrubGitEnv(env);
+  scrubbed["LC_ALL"] = "C";
+  return spawnSync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
     env: scrubbed,
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: TRUST_GIT_TIMEOUT_MS,
+    windowsHide: true,
   });
-  if (result.error || result.status !== 0) {
-    const detail =
-      result.error instanceof Error ? result.error.message : String(result.stderr ?? "").trim();
+}
+
+function gitFailureDetail(result: ReturnType<typeof runScrubbedGitSync>): string {
+  if (result.error instanceof Error) return result.error.message;
+  if (result.signal) return `signal ${result.signal}`;
+  const stderr = String(result.stderr ?? "").trim();
+  return stderr || `exit ${String(result.status)}`;
+}
+
+function defaultWorktreeLister(
+  workspaceRootReal: string,
+  env: Readonly<Record<string, string | undefined>>,
+): readonly string[] {
+  const result = runScrubbedGitSync(workspaceRootReal, ["worktree", "list", "--porcelain"], env);
+  if (result.error || result.signal || result.status !== 0) {
     failTrust(
       "trust-scope-foreign-repo",
-      `git worktree list failed under ${workspaceRootReal} (${detail || `exit ${String(result.status)}`}); refusing (non-git workspaces are not supported)`,
+      `git worktree list failed under ${workspaceRootReal} (${gitFailureDetail(result)}); refusing (non-git workspaces are not supported)`,
     );
   }
   const roots: string[] = [];
@@ -722,6 +750,63 @@ function defaultWorktreeLister(
     if (match) roots.push(match[1]!);
   }
   return roots;
+}
+
+/**
+ * Derive the presence-form workspace id (`ws:<64-hex>` for git repos with commits)
+ * using the caller-provided `env` with every `GIT_*` variable scrubbed.
+ * Fails closed on any git invocation failure (missing/unexecutable/timed-out git,
+ * damaged `.git`, corrupt refs/objects); only a genuinely non-git directory (or an
+ * unborn `git init` repo with 0 commits, where `resolveLocalWorkspace` also emits
+ * the legacy path id) falls back to `fallbackWorkspaceId`.
+ */
+function derivePresenceWorkspaceIdSync(
+  workspaceReal: string,
+  env: Readonly<Record<string, string | undefined>>,
+  fallbackWorkspaceId: string,
+  instance: string,
+): string {
+  const fail = (reason: string): never =>
+    failTrust("trust-caller-not-conductor", `cannot verify conductor workspace id for ${instance} (${workspaceReal}): ${reason}`);
+  const enclosing = findEnclosingGitRoot(workspaceReal);
+  const revParseRes = runScrubbedGitSync(workspaceReal, ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"], env);
+  if (revParseRes.error || revParseRes.signal) return fail(`git unavailable (${gitFailureDetail(revParseRes)})`);
+  if (revParseRes.status !== 0) {
+    const stderr = String(revParseRes.stderr ?? "").trim();
+    if (
+      revParseRes.status === 128 &&
+      /not a git repository \(or any (?:of the parent directories|parent up to mount point)/i.test(stderr) &&
+      enclosing === undefined
+    ) {
+      return fallbackWorkspaceId;
+    }
+    return fail(`git failed (${gitFailureDetail(revParseRes)})`);
+  }
+  const [topLevel, gitDir, commonDir] = String(revParseRes.stdout ?? "").split(/\r?\n/).map((line) => line.trim());
+  const canon = (dir: string) => {
+    const abs = resolve(workspaceReal, dir);
+    return safeRealpath(abs) ?? abs;
+  };
+  if (!topLevel || !gitDir || !commonDir || (enclosing !== undefined && canon(topLevel) !== enclosing)) {
+    return fail(`damaged or mismatched git metadata (${topLevel || "empty toplevel"})`);
+  }
+  const revListRes = runScrubbedGitSync(workspaceReal, ["rev-list", "--max-parents=0", "HEAD"], env);
+  if (revListRes.error || revListRes.signal) return fail(`git rev-list unavailable (${gitFailureDetail(revListRes)})`);
+  if (revListRes.status !== 0) {
+    const symRef = runScrubbedGitSync(workspaceReal, ["symbolic-ref", "-q", "HEAD"], env);
+    const headRef = String(symRef.stdout ?? "").trim();
+    if (!symRef.error && !symRef.signal && symRef.status === 0 && headRef.startsWith("refs/heads/")) {
+      const showRef = runScrubbedGitSync(workspaceReal, ["show-ref", "--verify", "-q", headRef], env);
+      if (!showRef.error && !showRef.signal && showRef.status === 1 && String(showRef.stderr ?? "").trim() === "") {
+        return fallbackWorkspaceId;
+      }
+    }
+    return fail(`git rev-list failed (${gitFailureDetail(revListRes)})`);
+  }
+  const roots = String(revListRes.stdout ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean).sort();
+  if (roots.length === 0) return fail("git rev-list returned no root commits");
+  const worktreeRelPath = canon(gitDir) === canon(commonDir) ? "" : basename(gitDir.replace(/[\\/]+$/, ""));
+  return computeDurableWorkspaceId(roots.join(","), worktreeRelPath);
 }
 
 interface ConductorPresence {
@@ -825,9 +910,11 @@ export interface ConductorTrustContext {
 
 /**
  * T0 garde conductor (point 3): session h2a requise, instance déclarée sans
- * `~`, présence fraîche ≤ 90 s, `workspace.id` conforme à
- * `deriveWorkspaceId(machineId, realpath(workspace.path))` (G5, path absent =
- * refus), et grant CONDUCTOR déclaré pour ce workspace.
+ * `~`, présence fraîche ≤ 90 s, `workspace.id` vérifié avec la dérivation de
+ * présence (`derivePresenceWorkspaceIdSync`: git avec `env` purgé de `GIT_*`,
+ * échec git ou `.git` endommagé = refus ; seul un dossier sans `.git` ou dépôt
+ * vierge sans commit retombe sur `deriveTrustWorkspaceId`), et grant CONDUCTOR
+ * déclaré sur le scope `deriveTrustWorkspaceId(machineId, workspaceReal)`.
  */
 export function resolveConductorTrustContextSync(
   env: Readonly<Record<string, string | undefined>>,
@@ -876,10 +963,11 @@ export function resolveConductorTrustContextSync(
     );
   }
   const workspaceId = deriveTrustWorkspaceId(machineId, workspaceReal);
-  if (presence.workspaceId !== workspaceId) {
+  const presenceWorkspaceId = derivePresenceWorkspaceIdSync(workspaceReal, env, workspaceId, instance);
+  if (presence.workspaceId !== presenceWorkspaceId) {
     failTrust(
       "trust-caller-not-conductor",
-      `conductor workspace id mismatch for ${instance} (presence ${presence.workspaceId} !== derived ${workspaceId})`,
+      `conductor workspace id mismatch for ${instance} (presence ${presence.workspaceId} !== derived ${presenceWorkspaceId})`,
     );
   }
   const grants = readConductorGrantsSync(trustConductorsPath(env), trustUid());
@@ -1264,9 +1352,18 @@ export function conductorFolderTrustSync(cli: NativeTrustHost, targetReal: strin
   return trustDecision(readCurrentTrustContentSync(cli, env, trustUid()), cli, targetReal) === "trusted";
 }
 
+function enforceTrustPolicySync(cli: NativeTrustHost, targetReal: string, actor: { instance?: string; conductorName?: string; workspaceReal?: string }, deps: TrustCliDeps): void {
+  const env = deps.env ?? process.env;
+  const res = loadTrustPolicy({ env, ...(actor.workspaceReal ? { workspaceReal: actor.workspaceReal } : {}), targetReal });
+  if (res.alert) try { (deps.alertSink ?? defaultAlertSink)(h2aOwnerAlertsPath(env), res.alert); } catch { /* fail closed below */ }
+  const ev = evaluateTrustPolicy(res.policy, { profile: cli as TrustPolicyProfile, targetReal, ...actor });
+  if (!ev.allowed) failTrust("cli-trust-refused", `${ev.code}: ${ev.reason}`);
+}
+
 export function approveConductorFolderTrustSync(
   cli: NativeTrustHost, targetReal: string, ctx: ConductorTrustContext, reason: string, deps: TrustCliDeps = {},
 ): { before: unknown; after: "trusted" } {
+  enforceTrustPolicySync(cli, targetReal, ctx, deps);
   const env = deps.env ?? process.env;
   const uid = trustUid();
   const nowMs = (deps.now ?? Date.now)();
@@ -1443,6 +1540,7 @@ async function runTrustConductorCliFlow(
       throw error;
     }
     try {
+      enforceTrustPolicySync(cli, scope.targetReal, ctx, deps);
       assertTrustNotRefusedSync(cli, scope.targetReal, env, uid);
     } catch (error) {
       if (error instanceof OnboardingLaunchError) deny(error.code as OnboardingFailureCode, error.message, error.hint, scope.targetReal, ctx.workspaceId);
@@ -1946,6 +2044,15 @@ export async function runTrustAuditCommand(
   return 0;
 }
 
+export async function runTrustPolicyCommand(action: "show" | "disable" | "enable" | "set", opts: TrustPolicySetOptions & { readonly json?: boolean } = {}, deps: TrustCliDeps = {}): Promise<number> {
+  const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); });
+  emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
+  if (action === "show") { const r = loadTrustPolicy({ env }); stdout(opts.json ? `${JSON.stringify(r, null, 2)}\n` : `enabled=${r.policy.enabled} source=${r.source} path=${r.path} profiles=${r.policy.allowedProfiles.join(",")}\n`); return 0; }
+  withTrustMutationLocksSync(deps, () => { try { mutateTrustPolicy(action, opts, { env }); } catch (e) { failTrust("cli-trust-config-unreadable", e instanceof Error ? e.message : String(e)); } });
+  stdout(`[h2a trust] policy ${action} applied\n`);
+  return 0;
+}
+
 export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}): void {
   const trust = program
     .command("trust")
@@ -2041,4 +2148,14 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
         process.exitCode = 1;
       }
     });
+
+  const pol = trust.command("policy").description("Inspect or update owner-level trust policy and kill switch");
+  const runPol = (a: "show" | "disable" | "enable" | "set", o: Record<string, unknown> = {}) =>
+    runTrustPolicyCommand(a, o, deps).then((c) => { process.exitCode = c; }, (e) => { process.stderr.write(`[h2a trust] ${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = 1; });
+  pol.command("show").option("--json", "output JSON").action((o) => runPol("show", o));
+  pol.command("disable").action(() => runPol("disable"));
+  pol.command("enable").action(() => runPol("enable"));
+  pol.command("set").option("--profiles <list>").option("--deny-profile <p...>").option("--deny-conductor <id...>")
+    .option("--allow-conductor <id...>").option("--deny-path <p...>").option("--default-ttl <sec>").option("--max-ttl <sec>").option("--reset")
+    .action((o) => runPol("set", o));
 }

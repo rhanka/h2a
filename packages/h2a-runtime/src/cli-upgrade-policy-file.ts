@@ -30,6 +30,7 @@ export interface CliUpgradePolicyReadOptions {
   /** Owner tests pass a foreign uid; production uses the workstation user. Root is allowed for
    * the directories only, as in the resolver: h2a also runs under a system-owned prefix. */
   readonly ownerUid?: number;
+  readonly allowUnmappedRootUserns?: boolean;
 }
 export class CliUpgradePolicyPathError extends Error {
   constructor(message: string) {
@@ -120,7 +121,7 @@ export function readProtectedOperatorFile(path: string, options: CliUpgradePolic
       const lane = matchLane(st);
       if (lane !== undefined) return untrusted(4, `refusing a policy path inside the lane-writable root ${lane.label}: ${file}`);
       if (st.mode & 0o022) return untrusted(2, `refusing a group- or other-writable policy directory: ${at}`);
-      return ownerRefusal(st, owner, "policy directory", at);
+      return options.allowUnmappedRootUserns && at === rootPath && st.uid === 65534 && (() => { try { return !readFileSync("/proc/self/uid_map", "utf8").split("\n").some((l) => /^\s*0\s+/.test(l)); } catch { return false; } })() ? undefined : ownerRefusal(st, owner, "policy directory", at);
     };
     walkReady = true;
     let walked = rootPath;
