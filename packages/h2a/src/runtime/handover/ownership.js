@@ -557,6 +557,52 @@ function wakeAbandonedAtDeadline(op) {
   return op.kind === 'wake' && op.state === 'unknown' && op.result?.reason === 'inject_deadline_exceeded';
 }
 
+function deadOwnerSettled(op) {
+  // #941: a drain already settled this operation terminally `unknown` because
+  // its execution owner was proven dead at settlement time. The durable
+  // settlement alone is the proof: it must never block a later drain or show
+  // as a live blocker on this ledger or a reopened one, whatever liveness
+  // can be decided now. The effect stays unknown, never delivered.
+  return op.state === 'unknown' && op.result?.reason === 'execution_owner_dead';
+}
+
+function terminalUnknownSettlement(op) {
+  // Every recognised terminal `unknown` settlement: recorded once, durable,
+  // and never a live wait again. Non-terminal unknown operations are absent
+  // here and keep blocking until their owner settles or is proven dead.
+  return callSettledWithUnknownEffects(op) || wakeAbandonedAtDeadline(op) || deadOwnerSettled(op);
+}
+
+function settlementReasonOf(op) {
+  if (typeof op.result?.reason === 'string') return op.result.reason;
+  if (typeof op.result?.error === 'string') return op.result.error;
+  return null;
+}
+
+// One /proc observation per distinct execution owner per probe: liveness is
+// a fact about the owner at observation time, decidable or not ('unknown'
+// when the frame cannot be compared), never a guess from the generation.
+function executionOwnerLivenessProbe() {
+  let frame;
+  let frameResolved = false;
+  const byOwner = new Map();
+  return (executionOwner) => {
+    let key;
+    try { key = digest(executionOwner); } catch { return 'unknown'; }
+    let liveness = byOwner.get(key);
+    if (liveness === undefined) {
+      if (!frameResolved) {
+        frameResolved = true;
+        try { frame = currentIdentity(); } catch { frame = null; }
+      }
+      try { liveness = frame ? ownerLiveness({ processIdentity: executionOwner }, frame) : 'unknown'; }
+      catch { liveness = 'unknown'; }
+      byOwner.set(key, liveness);
+    }
+    return liveness;
+  };
+}
+
 export class OperationLedger {
   constructor(registry, options = {}) {
     this.registry = registry;
@@ -763,7 +809,11 @@ export class OperationLedger {
     if (stamp !== null && stamp !== undefined) {
       this.registry.rootFileStamps.set(name, stamp);
     }
-    if (wakeAbandonedAtDeadline(value)) {
+    if (wakeAbandonedAtDeadline(value) || deadOwnerSettled(value)) {
+      // Terminal unknown settlements leave the active set at recording time,
+      // so a reopened ledger hydrating the durable file never resurrects
+      // them as blockers (#941, as #938 for wake abandonment). The file and
+      // its owner effect stay durable and readable via getOperation().
       this.activeById.delete(value.operationId);
       this.retainedCompleted.delete(value.operationId);
     } else if (value.state === 'completed') {
@@ -914,7 +964,7 @@ export class OperationLedger {
   hasPendingForAttachment(attachmentId) {
     this.registry.syncIfExternalChange();
     for (const op of this.activeById.values()) {
-      if (op.attachmentId === attachmentId && op.state !== 'completed' && !wakeAbandonedAtDeadline(op)) return true;
+      if (op.attachmentId === attachmentId && op.state !== 'completed' && !terminalUnknownSettlement(op)) return true;
     }
     return false;
   }
@@ -923,7 +973,7 @@ export class OperationLedger {
     this.registry.syncIfExternalChange();
     const out = [];
     for (const op of this.activeById.values()) {
-      if (op.attachmentId === attachmentId && op.state !== 'completed' && !wakeAbandonedAtDeadline(op)) out.push(op.operationId);
+      if (op.attachmentId === attachmentId && op.state !== 'completed' && !terminalUnknownSettlement(op)) out.push(op.operationId);
     }
     return out;
   }
@@ -1075,12 +1125,28 @@ export class OperationLedger {
   }
 
   drainBlockers() {
-    return [...this.activeById.values()].filter(op => op.state !== 'completed' && !callSettledWithUnknownEffects(op) && !wakeAbandonedAtDeadline(op)).map(op => ({
-      operationId: op.operationId, attachmentId: op.attachmentId, kind: op.kind, state: op.state,
-      ...(op.kind === 'brief' || op.kind === 'child' ? { tool: 'h2a_run' } : {}),
-      wait: op.state === 'unknown' ? 'settlement' : op.kind === 'child' ? 'child' : 'unclassified',
-      effectUnknown: op.state === 'unknown'
-    }));
+    // Status surface (#941): only live waits are blockers. Terminal unknown
+    // settlements are residue, never listed. Each listed blocker carries its
+    // settlement reason (null while pending) and its execution owner's
+    // liveness, so an operator can tell a dead owner's residue — settled by
+    // the next drain — apart from a live wait that still blocks handovers.
+    const ownerLivenessOf = executionOwnerLivenessProbe();
+    return [...this.activeById.values()]
+      .filter(op => op.state !== 'completed' && !terminalUnknownSettlement(op))
+      .map(op => {
+        const ownerLiveness = ownerLivenessOf(op.executionOwner);
+        const ownerDead = ownerLiveness === 'dead';
+        return {
+          operationId: op.operationId, attachmentId: op.attachmentId, kind: op.kind, state: op.state,
+          ...(op.kind === 'brief' || op.kind === 'child' ? { tool: 'h2a_run' } : {}),
+          wait: op.state === 'unknown' ? 'settlement' : op.kind === 'child' ? 'child' : 'unclassified',
+          effectUnknown: op.state === 'unknown',
+          settlementReason: settlementReasonOf(op),
+          ownerLiveness,
+          ownerDead,
+          settlesAtNextDrain: ownerDead
+        };
+      });
   }
 
   _drainLocked(scope = undefined) {
@@ -1090,32 +1156,18 @@ export class OperationLedger {
       return { ...value, complete: false };
     }
     const keys = { call: 'calls', child: 'children', brief: 'briefs', callback: 'callbacks', wake: 'effects' };
-    let currentId;
-    let currentIdResolved = false;
-    const getCurrentId = () => {
-      if (!currentIdResolved) {
-        currentIdResolved = true;
-        try { currentId = currentIdentity(); } catch { currentId = null; }
-      }
-      return currentId;
-    };
     // One /proc observation per distinct execution owner and per drain.
-    const livenessByOwner = new Map();
-    const executionOwnerLiveness = (executionOwner) => {
-      const key = digest(executionOwner);
-      let liveness = livenessByOwner.get(key);
-      if (liveness === undefined) {
-        const frame = getCurrentId();
-        try { liveness = frame ? ownerLiveness({ processIdentity: executionOwner }, frame) : 'unknown'; }
-        catch { liveness = 'unknown'; }
-        livenessByOwner.set(key, liveness);
-      }
-      return liveness;
-    };
+    const executionOwnerLiveness = executionOwnerLivenessProbe();
     let settledAny = false;
     for (const op of [...this.activeById.values()]) {
       if (scope && (op.ownerGeneration !== scope.generation || digest(op.executionOwner) !== digest(scope.processIdentity))) continue;
       if (op.state === 'completed') continue;
+      // A terminal unknown settlement is already durable truth (#941): it
+      // never counts, whatever liveness can be decided now. This check runs
+      // before the dead-owner release below so a settlement recorded under a
+      // proven-dead owner cannot be resurrected by an undecidable or
+      // recycled owner identity on a reopened ledger.
+      if (terminalUnknownSettlement(op)) continue;
       // The generation is not a liveness proof: an operation of the current
       // generation whose execution owner is provably dead can never be
       // finished by that owner. Only a proven death releases the drain; an
@@ -1131,7 +1183,6 @@ export class OperationLedger {
         this.activeById.delete(op.operationId);
         continue;
       }
-      if (callSettledWithUnknownEffects(op) || wakeAbandonedAtDeadline(op)) continue;
       value[keys[op.kind]]++;
       if (op.state === 'unknown' && op.kind !== 'wake') value.effects++;
     }
