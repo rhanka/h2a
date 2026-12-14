@@ -12,6 +12,7 @@
 import { decideInboxWake, type H2AEnvelope, type H2ALaunchContext } from "@sentropic/h2a";
 
 import { formatSignedDriveInstruction, type H2ADriver } from "./index.js";
+import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS } from "../handover/wake.js";
 import type { WakeJournal } from "../handover/wake.js";
 
 export interface InboxWakeHandlerDeps {
@@ -39,12 +40,24 @@ export interface InboxWakeHandlerDeps {
   readonly resolveNativeSessionId?: () => string | undefined;
   /** Clock (drive nonce/at + wake tag). Defaults to `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Hard bound on one injection (ms), applied only when no `journal` is
+   * supplied. With a journal, the deadline is configured on `WakeJournal`
+   * (`injectDeadlineMs` there) and this field is ignored. Defaults to
+   * `WAKE_INJECT_DEADLINE_MS`: an inject with no deadline can hold the
+   * handler's single in-flight slot for the life of the attachment and,
+   * behind a journal, pin the handover drain.
+   */
+  readonly injectDeadlineMs?: number;
   readonly log?: (line: string) => void;
 }
 
 /** Returns a handler; calling it injects a wake iff new inbox envelopes exist. */
 export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promise<boolean>) & { checkpointState(): { seen: string[] } } {
   const now = deps.now ?? Date.now;
+  const injectDeadlineMs = Number.isFinite(deps.injectDeadlineMs) && Number(deps.injectDeadlineMs) > 0
+    ? Number(deps.injectDeadlineMs)
+    : WAKE_INJECT_DEADLINE_MS;
   // Seed from the current inbox: boot backlog must not trigger a wake.
   let seen: string[] = deps.restoredSeen ? [...deps.restoredSeen] : deps.readInbox().map((e) => e.id);
   let pending: Promise<boolean> | undefined;
@@ -74,14 +87,28 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
       ...(deps.host ? { host: deps.host } : {}),
       ...(launchContext ? { launchContext } : {})
     });
-    const ok = deps.journal
-      ? await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject)
-      : await inject(instructionLine);
+    let ok: boolean;
+    let failureDetail = "";
+    if (deps.journal) {
+      ok = await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject);
+    } else {
+      // No journal behind this handler, so there is nothing to settle in the
+      // ledger — but the inject is still bounded: a driver that never answers
+      // would otherwise hold the single in-flight slot for the life of the
+      // attachment (#938).
+      const outcome = await injectWithinDeadline(inject, instructionLine, injectDeadlineMs);
+      ok = outcome.delivered;
+      if (!ok) {
+        failureDetail = outcome.outcome.state === "expired"
+          ? ` (deadline ${injectDeadlineMs}ms exceeded)`
+          : outcome.outcome.state === "failed" ? ` (${String(outcome.outcome.error)})` : "";
+      }
+    }
     // Advance `seen` ONLY on a successful drive: a transient failure (no pane,
     // tmux hiccup) must leave the envelope fresh so the next tick retries it,
     // instead of marking it seen and never waking on it again.
     if (ok) seen = decision.seen;
-    deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → drive ${ok ? "ok" : "failed"}`);
+    deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → drive ${ok ? "ok" : `failed${failureDetail}`}`);
     return ok;
   };
   const handler = () => pending ??= perform().finally(() => { pending = undefined; });
