@@ -193,11 +193,9 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
       expect(existsSync(dirname(badJournal))).toBe(badJournal === insideGit);
     }
 
-    const nested = join(fx.repo, "nested-wt");
-    fx.addWorktree(nested);
     const alias = join(fx.scopeRoot, "lane-alias");
     symlinkSync(fx.lane, alias);
-    for (const badPath of [fx.repo, fx.scopeRoot, nested, alias, `${fx.lane}/.`]) {
+    for (const badPath of [fx.repo, fx.scopeRoot, alias, `${fx.lane}/.`]) {
       expect(() =>
         bindAgyProvisionerGrantSync(
           { runId: "r-bad-p", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: badPath, expiresAtMs: fx.now() + 60_000 },
@@ -213,6 +211,25 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
         fx.deps(),
       ),
     ).toThrowError(expect.objectContaining({ code: "cli-trust-refused" }));
+  });
+
+  it("binds a linked worktree nested inside the repository as an internal lane", () => {
+    const fx = makeFixture();
+    const nested = join(fx.repo, "internal-lane");
+    fx.addWorktree(nested);
+    const nestedStat = statSync(nested, { bigint: true });
+    expect(bindAgyProvisionerGrantSync(
+      { runId: "r-nested", actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: nested, expiresAtMs: fx.now() + 60_000 },
+      fx.deps(),
+    )).toMatchObject({
+      runId: "r-nested",
+      path: nested,
+      repo: fx.repo,
+      gitCommonDir: realpathSync(join(fx.repo, ".git")),
+      dev: nestedStat.dev,
+      ino: nestedStat.ino,
+      state: "available",
+    });
   });
 
   it("consumes a grant atomically into the sole slot and prevents double consumption even after settlement and expiry", () => {

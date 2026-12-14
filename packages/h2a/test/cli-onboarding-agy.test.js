@@ -332,7 +332,7 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
     ["packages/h2a-runtime/src/tmux.ts", /guardTmuxPaneBeforeInput/],
     ["packages/h2a-runtime/src/tmux.ts", /export function relaunchInSession\([\s\S]{0,600}guardTmuxPaneBeforeInput/],
     ["packages/h2a-runtime/src/tmux.ts", /export function sendKeysLiteral\([\s\S]{0,200}guardTmuxPaneBeforeInput/],
-    ["packages/h2a-runtime/src/index.ts", /checkAgyTrustPrecheckSync/],
+    ["packages/h2a-runtime/src/index.ts", /checkProfileTrustPreflightSync/],
     ["packages/h2a-runtime/src/index.ts", /withAgyStartQueueSync/],
     ["packages/h2a-runtime/src/index.ts", /guardTmuxPaneBeforeInput/],
     ["packages/h2a-runtime/src/index.ts", /guardTmuxPaneBeforeInput\([^)]+\)[\s\S]{0,400}spawnSync\("tmux",\s*\["send-keys"/],

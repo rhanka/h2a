@@ -73,6 +73,7 @@ import {
 import { SESSION_CLASS_ENV } from "./session-class.js";
 import { formatTrustOwnerAlertLine } from "./trust-alerts.js";
 import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPolicyDocument, type TrustPolicyProfile, type TrustPolicySetOptions } from "./trust-policy.js";
+import { hasActiveProfileGrantSync } from "./trust-preflight.js";
 import { captureTrustGrantTarget, readTrustLedgerSync, recordTrustGrantSync, revokeTrustGrantsSync, trustGrantState, type TrustGrantSelector } from "./trust-ledger.js";
 export { captureTrustGrantTarget, readTrustLedgerSync, revokeTrustGrantsSync, trustGrantState } from "./trust-ledger.js";
 
@@ -1318,9 +1319,10 @@ export function conductorFolderTrustSync(cli: NativeTrustHost, targetReal: strin
   const env = deps.env ?? process.env;
   if (cli === "agy") {
     const { agy } = readApprovalsMutable(h2aTrustApprovalsPath(env));
+    if (agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal)) return false;
+    if (hasActiveProfileGrantSync(cli, targetReal, { env })) return true;
     const native = readSettingsRawStrict(agySettingsPath(env)).trustedWorkspaces as string[] | undefined;
-    return agy.exact.includes(targetReal) && native?.includes(targetReal) === true &&
-      !agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal);
+    return agy.exact.includes(targetReal) && native?.includes(targetReal) === true;
   }
   if (cli === "claude" || cli === "vibe") {
     const raw = readNativeTrustFile(nativeTrustPath(cli, env));
