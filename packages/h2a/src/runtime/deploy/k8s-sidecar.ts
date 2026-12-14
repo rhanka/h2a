@@ -14,8 +14,8 @@
  *   PoC and demos.
  *
  * - explicit image reference (e.g. `ghcr.io/rhanka/h2a-cli:0.1.20`) — uses
- *   the given image which is expected to provide `h2a` on PATH. No install
- *   at runtime. Suitable for production once a real image is published.
+ *   the given image exec'd without a shell (`base/node` has none, and `h2a`
+ *   is not on PATH). No install at runtime. Suitable for production.
  *
  * The renderer is pure: no I/O, no filesystem access. The caller decides
  * whether to print the YAML or merge it into an existing manifest.
@@ -105,18 +105,9 @@ function buildCommand(
       ]
     };
   }
-  // Pre-built image case: assume `h2a` is on PATH.
-  return {
-    command: ["sh", "-c"],
-    args: [
-      [
-        "set -euo pipefail",
-        `mkdir -p ${root}`,
-        `h2a init --root ${root} || true`,
-        `exec h2a mcp-serve --root ${root}`
-      ].join(" && ")
-    ]
-  };
+  // Exec form (DEC-060): no shell in `base/node`, no `h2a` on PATH, and
+  // `h2a mcp-serve` creates and initialises `<root>` itself (createLocalStore).
+  return { command: ["/usr/bin/node", "/opt/h2a/packages/h2a/dist/bin.js"], args: ["mcp-serve", "--root", root] };
 }
 
 function renderYamlFragment(
