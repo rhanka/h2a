@@ -12,10 +12,13 @@
  */
 
 import { canonicalAddress, listPresence } from "../local-files/index.js";
+import { hasLivePresenceOwner } from "../local-files/presence.js";
+import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
 import { runScrubbedGitSync } from "../onboarding-core.js";
 import { activeConductorClaims, normalizeGitCommonDir } from "./claims.js";
+import type { H2ASession } from "../../session.js";
 
 /** One live in-workspace agent. */
 export interface ConductorCandidate {
@@ -91,6 +94,16 @@ export interface ConductorForOptions {
  * 6. claimedBy = the instance resolved via path (a), or null.
  * 7. live = candidates.length > 0.
  */
+/** A candidate needs an owner that still exists: a stopped session whose dead
+ * presence lingers inside its TTL must never keep the election (#936). Pid-less
+ * legacy rows stay eligible, and an unreadable probe never kills one. */
+function liveOwner(session: H2ASession, bootId: string | null | undefined, bootTimeMs: number | null | undefined): boolean {
+  if (session.pid === undefined) return true;
+  const epoch = { ...(bootId !== undefined ? { bootId } : {}), ...(bootTimeMs !== undefined ? { bootTimeMs } : {}) };
+  const seen = observeProcess(session.pid).startTime;
+  return hasLivePresenceOwner(session, epoch) && (seen === undefined || session.startTime === undefined || seen === session.startTime);
+}
+
 export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const { root, expiryMs, now, bootId, bootTimeMs } = opts;
   const targetId = canonicalAddress(opts.workspaceId);
@@ -114,6 +127,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   };
   const inWorkspace = sessions.filter((s) => {
     if (!s.workspace?.id) return false;
+    if (!liveOwner(s, bootId, bootTimeMs)) return false;
     if (commonDirTarget === undefined) return canonicalAddress(s.workspace.id) === targetId;
     const wsPath = s.workspace.path;
     return s.mirroredAt === undefined && wsPath !== undefined && wsPath.length > 0 &&
