@@ -11,12 +11,11 @@
  * 3. null (the common state: agents auto-register as AGENTS).
  */
 
-import { resolve } from "node:path";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
-import { runScrubbedGitSync, safeRealpath } from "../onboarding-core.js";
-import { activeConductorClaims } from "./claims.js";
+import { runScrubbedGitSync } from "../onboarding-core.js";
+import { activeConductorClaims, normalizeGitCommonDir } from "./claims.js";
 
 /** One live in-workspace agent. */
 export interface ConductorCandidate {
@@ -104,11 +103,14 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     ...(bootTimeMs !== undefined ? { bootTimeMs } : {})
   });
 
-  const commonDirTarget = opts.gitCommonDir !== undefined ? (safeRealpath(opts.gitCommonDir) ?? resolve(opts.gitCommonDir)) : undefined;
+  const commonDirTarget = normalizeGitCommonDir(opts.gitCommonDir);
+  if (opts.gitCommonDir !== undefined && commonDirTarget === undefined) return { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
+  const commonCache = new Map<string, string | undefined>();
   const sessionCommonDir = (p: string): string | undefined => {
+    if (commonCache.has(p)) return commonCache.get(p);
     const r = runScrubbedGitSync(p, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    const raw = !r.error && !r.signal && r.status === 0 ? String(r.stdout ?? "").trim() : "";
-    return raw ? (safeRealpath(raw) ?? resolve(p, raw)) : undefined;
+    const dir = !r.error && !r.signal && r.status === 0 ? normalizeGitCommonDir(String(r.stdout ?? "").replace(/\r?\n$/, "")) : undefined;
+    commonCache.set(p, dir); return dir;
   };
   const inWorkspace = sessions.filter((s) => {
     if (!s.workspace?.id) return false;
