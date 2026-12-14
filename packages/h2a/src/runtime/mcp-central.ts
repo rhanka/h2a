@@ -124,6 +124,15 @@ export async function centralMcpPing(
   return handoverCentralMcpPing(canonicalEndpoint, timeoutMs) as Promise<CentralMcpPingResult>;
 }
 
+function lockRefusalFields(error: unknown): Record<string, unknown> {
+  const lock = error as { holder?: unknown; holderAgeMs?: unknown; source?: unknown } | undefined;
+  return {
+    ...(lock?.holder != null ? { holder: lock.holder } : {}),
+    ...(lock?.holderAgeMs != null ? { holderAgeMs: lock.holderAgeMs } : {}),
+    ...(lock?.source != null ? { source: lock.source } : {})
+  };
+}
+
 function isLockUnavailableError(error: unknown): boolean {
   return (
     error instanceof MutationLockUnavailableError ||
@@ -265,7 +274,8 @@ export function createCentralProtocolServer(
                 error: error instanceof LockTimeoutError ? "lock_timeout" : "mutation_lock_unavailable",
                 code: error instanceof LockTimeoutError ? "lock_timeout" : "mutation_lock_unavailable",
                 message: error instanceof Error ? error.message : String(error),
-                retryable: true
+                retryable: true,
+                ...lockRefusalFields(error)
               })
             }],
             isError: true
@@ -630,7 +640,7 @@ function createCentralApp(
       const result = await options.handover.handle(body, { quiesceDrain, blockers, attachments: () => sessions.size });
       return context.json(result.body, result.status as 200);
     } catch (error) {
-      if (isLockUnavailableError(error)) return context.json({ error: "mutation_lock_unavailable", retrySafe: true }, 503);
+      if (isLockUnavailableError(error)) return context.json({ error: "mutation_lock_unavailable", retrySafe: true, ...lockRefusalFields(error) }, 503);
       return context.json({ error: (error as Error).message }, 409);
     }
   });
@@ -670,7 +680,7 @@ function createCentralApp(
       return context.json({ challengeNonce: a.challengeNonce, sourceView: a.sourceView, inventoryRevision: transports.revision });
     } catch (error) {
       if (isLockUnavailableError(error)) {
-        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
+        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
       }
       return context.json({ error: (error as Error).message }, 409);
     }
@@ -737,7 +747,7 @@ function createCentralApp(
       return context.json(reply);
     } catch (error) {
       if (isLockUnavailableError(error)) {
-        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
+        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
       }
       return context.json({ error: (error as Error).message }, 409);
     }
@@ -752,7 +762,7 @@ function createCentralApp(
       return context.json(result);
     } catch (error) {
       if (isLockUnavailableError(error)) {
-        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
+        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
       }
       return context.json({ error: (error as Error).message }, 409);
     }
@@ -769,7 +779,7 @@ function createCentralApp(
       return context.json(result);
     } catch (error) {
       if (isLockUnavailableError(error)) {
-        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
+        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
       }
       return context.json({ error: (error as Error).message }, 409);
     }
@@ -822,7 +832,7 @@ function createCentralApp(
       admissionsOpen = Boolean(await administration()?.admissionsOpenAsync(lockBudget));
     } catch (error) {
       if (isLockUnavailableError(error)) {
-        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
+        return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
       }
       throw error;
     }
@@ -891,7 +901,7 @@ function createCentralApp(
         participant = await participants()!.attachAsync(logicalId, { workspace, ...(captured ? { attachment: captured } : {}) });
       } catch (error) {
         if (isLockUnavailableError(error)) {
-          return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
+          return context.json({ error: "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
         }
         throw error;
       }
@@ -988,7 +998,7 @@ function createCentralApp(
     catch (error) {
       if (!requestedSessionId) { await closeParticipantResilient(attachment.participant, () => attachment.handle.close()).catch(() => {}); await attachment.transport.close().catch(() => {}); }
       if (isLockUnavailableError(error) || error instanceof LockTimeoutError) {
-        return context.json({ error: error instanceof LockTimeoutError ? "lock_timeout" : "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true }, 503);
+        return context.json({ error: error instanceof LockTimeoutError ? "lock_timeout" : "mutation_lock_unavailable", accepted: false, execution: "not_started", retrySafe: true, ...lockRefusalFields(error) }, 503);
       }
       throw error;
     }

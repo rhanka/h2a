@@ -141,15 +141,15 @@ export function mutationLock(directory, fn, options = {}) {
   const request = currentRequestLockBudget();
   if (request?.signal?.aborted) throw abortedError();
   const remaining = (request?.deadline ?? Infinity) - performance.now();
-  if (remaining <= 0) throw new MutationLockUnavailableError();
+  if (remaining <= 0) throw new MutationLockUnavailableError({ source: 'request-budget' });
   const fd = openPrivateLockFd(path);
   try {
     const tool = resolveMutationFlock();
     const wait = nonBlocking ? ['--nonblock'] : ['--timeout', (Math.min(remaining, Math.max(50, timeoutMs)) / 1000).toFixed(3)];
     const result = spawnSync(tool, ['--exclusive', ...wait, '3'],
       { stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
-    if (result.status !== 0) throw new MutationLockUnavailableError(result);
-    if (request && performance.now() >= request.deadline) throw new MutationLockUnavailableError();
+    if (result.status !== 0) throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock' });
+    if (request && performance.now() >= request.deadline) throw new MutationLockUnavailableError({ source: 'request-budget' });
     const nextMap = new Map(store ?? undefined);
     nextMap.set(path, Symbol(lockFile));
     const value = lockOwnership.run(nextMap, fn);
@@ -306,7 +306,7 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
       // caller that asked for `nonBlocking` can tell contention from "no work".
       onLockAttempt?.(lockKind, 'refused');
       throw new MutationLockUnavailableError({ ...result, source: 'kernel-flock',
-        holder: entryLabel, holderAgeMs: Math.max(0, Math.round(performance.now() - entry.startedAt)) });
+        holder: progress.holderLabel ?? 'external-process', holderAgeMs: Math.max(0, Math.round(performance.now() - entry.startedAt)) });
     }
     onLockAttempt?.(lockKind, 'taken');
     progress.holderSeq += 1;
@@ -338,7 +338,7 @@ export async function mutationLockAsync(directory, fn, options = {}) {
   const request = currentRequestLockBudget();
   const signal = options.signal ?? request?.signal;
   const requestDeadline = options.deadline ?? request?.deadline ?? Infinity;
-  if (performance.now() >= requestDeadline) throw new MutationLockUnavailableError();
+  if (performance.now() >= requestDeadline) throw new MutationLockUnavailableError({ source: 'request-budget' });
   const deadline = Math.min(requestDeadline, performance.now() + (waitMs > 0 ? waitMs : timeoutMs));
   const acquire = lock => acquireFlockFdAsync(directory, lock, { nonBlocking, waitMs, deadline, requestDeadline, onLockAttempt, label, signal });
   if (bothLocks) {
