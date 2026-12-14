@@ -22,11 +22,14 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { createLocalStore } from "../dist/index.js";
+import { createLocalStore, createMcpServer } from "../dist/index.js";
+import { h2aTrustApprovalsPath, h2aTrustAuditPath } from "../dist/runtime/onboarding-core.js";
+import { captureCentralAttachment, parseCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { identityKeyPaths } from "../dist/runtime/identity/live.js";
 import { ensureDurableDirectory } from "../dist/runtime/identity/durable.js";
 import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
@@ -124,12 +127,21 @@ function makeBox(t, options = {}) {
     startLockPath: join(run, "agy-start.lock"),
   });
   const caller = { signer, sessionId: SESSION };
-  const act = (args, call = caller) => runSubcontractorOperation(
-    { store, channel: "mcp", workspaceRoot: repoReal, trustDeps: trustDeps(), caller: () => call },
+  const actWith = (env, args, call = caller) => runSubcontractorOperation(
+    { store, channel: "mcp", workspaceRoot: repoReal, trustDeps: { ...trustDeps(), env }, caller: () => call },
     { reason: REASON, ...args });
+  const act = (args, call = caller) => actWith(env, args, call);
+  const status = () => ({ state: "identity_ready", attemptId: "inc7", instance: HOLDER, sessionId: SESSION, signingAvailable: true });
+  const server = (focusEnv = env) => createMcpServer({
+    root: storeRoot, store, workspaceRoot: repoReal, sendContext: signer, focusEnv,
+    identity: { status, start: () => {}, ensureReady: async () => status(), retry: () => false, cancel: () => {}, signer: () => signer },
+    subcontractor: { trustDeps: { ...trustDeps(), env: focusEnv } },
+  });
+  const approvals = () => JSON.parse(readFileSync(h2aTrustApprovalsPath(env), "utf8")).agy.exact;
+  const auditEvents = () => readFileSync(h2aTrustAuditPath(env), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
   const box = {
     base, home, env, store, storeRoot, repoReal, wtInternal, wtInternalReal: realpathSync(wtInternal),
-    otherRepo, otherRepoReal: realpathSync(otherRepo), binding, now, signer, caller, act,
+    otherRepo, otherRepoReal: realpathSync(otherRepo), binding, now, signer, caller, act, actWith, server, approvals, auditEvents,
     ledger: () => readTrustLedgerSync({ env }).grants,
   };
   return box;
@@ -232,4 +244,89 @@ test("the h2a_trust MCP schema carries grant|list|revoke and stays closed", { ti
     assert.ok(field in tool.inputSchema.properties, `schema carries ${field}`);
   }
   assert.equal(tool.inputSchema.additionalProperties, false);
+});
+
+// B2 (review #957): `tools/call` arguments reach `server.callTool` with no JSON-schema
+// validation, so an unknown or misspelled verb must fail closed instead of granting.
+test("a misspelled h2a_trust action is refused through the MCP dispatch, never granting", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  const mcp = box.server();
+  for (const action of ["revok", "trust", "GRANT"]) {
+    const refused = await mcp.callTool("h2a_trust", { action, workspace: box.wtInternal, profile: "agy", reason: REASON });
+    assert.match(JSON.stringify(refused), /unsupported conductor operation/, `action ${action}: ${JSON.stringify(refused)}`);
+    assert.deepEqual(box.ledger(), [], `action ${action} writes no grant`);
+    assert.equal(existsSync(h2aTrustApprovalsPath(box.env)), false, `action ${action} writes no agy approval`);
+  }
+  const granted = await mcp.callTool("h2a_trust", { action: "grant", workspace: box.wtInternal, profile: "agy", reason: REASON });
+  assert.doesNotMatch(JSON.stringify(granted), /unsupported conductor operation|\berror\b/);
+  assert.equal(box.ledger().length, 1, "the documented verb still grants through the same dispatch");
+});
+
+// B4 (review #957): `mcp-central` forwards a closed env list; the background/child
+// gate of `verifyConductorRoleProofSync` reads it, so the markers must survive.
+test("the central attachment keeps the session class and child markers the background gate reads", { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const box = makeBox(t);
+  const shimEnv = { ...box.env, H2A_SESSION_CLASS: "background", H2A_JOB_ID: "job-inc7", REMOTE_JOB_ID: "remote-inc7",
+    CLAUDE_CODE_CHILD_SESSION: "1", H2A_SUBAGENT: "sub-inc7" };
+  const context = captureCentralAttachment(box.storeRoot, box.repoReal, { host: "agy" }, shimEnv);
+  assert.equal(context.env.H2A_SESSION_CLASS, "background");
+  for (const marker of ["H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"]) {
+    assert.equal(context.env[marker], shimEnv[marker], `${marker} survives capture`);
+  }
+  const decoded = parseCentralAttachment(Buffer.from(JSON.stringify(context)).toString("base64url"), box.storeRoot);
+  assert.deepEqual(decoded.env, context.env, "the recorded launch context round-trips through the shim");
+});
+
+test("h2a_trust refuses a background or child caller reached through the central attachment", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  for (const markers of [{ H2A_SESSION_CLASS: "background" }, { H2A_JOB_ID: "job-inc7" }, { H2A_SUBAGENT: "sub-inc7" }]) {
+    const env = { ...box.env, ...markers };
+    await assertDenied(box.actWith(env, { action: "trust", workspace: box.wtInternal, profile: "agy" }), /trust-caller-subagent-forbidden/);
+  }
+  assert.deepEqual(box.ledger(), [], "no grant is recorded for a background or child caller");
+});
+
+// B5 (review #957, design r2 §1 check 1): the role identity needs an ACTIVE
+// registered key and proven Ed25519 possession — never just a claimed instance.
+test("h2a_trust requires an active registered key and proven possession", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  const publicPem = readFileSync(join(box.storeRoot, "keys", `${HOLDER.replace(/[:/]/g, "-")}.pub.pem`), "utf8");
+  const stranger = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
+  await assertDenied(box.act({ action: "trust", workspace: box.wtInternal, profile: "agy" }, { signer: { instance: HOLDER, privateKeyPem: stranger }, sessionId: SESSION }),
+    /trust-caller-unverified/);
+  assert.deepEqual(box.ledger(), [], "an unregistered key proves nothing");
+
+  box.store.revokeInstanceKey(HOLDER, publicPem);
+  assert.deepEqual(box.store.listInstanceKeys(HOLDER), [], "the offboarded instance keeps no active key");
+  await assertDenied(box.act({ action: "trust", workspace: box.wtInternal, profile: "agy" }), /trust-caller-unverified/);
+  assert.deepEqual(box.ledger(), [], "an offboarded live MCP process can no longer grant");
+});
+
+// B3 (review #957, design r2 §3): a conductor never withdraws an owner grant, and
+// its own revoke clears `agy.exact` and journals the revoke — never `settings.json`.
+test("h2a_trust revoke refuses an owner-tty grant co-located in the same clone", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  const owner = recordTrustGrantSync(
+    { profile: "agy", path: box.wtInternal, grantor: { kind: "owner-tty", actor: "owner-tty" }, reason: "owner grant", expiresAtMs: null, machineId: MACHINE },
+    { env: box.env, now: () => box.now },
+  );
+  await assertDenied(box.act({ action: "trust.revoke", grantId: owner.grantId }), /owner/);
+  await assertDenied(box.act({ action: "trust.revoke", profile: "agy", workspace: box.wtInternal }), /owner/);
+  assert.equal(box.ledger().find((grant) => grant.grantId === owner.grantId).state, "active", "the owner grant survives");
+});
+
+test("h2a_trust revoke withdraws agy.exact and journals a settingsWritten:false revoke", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  assert.deepEqual(await box.act({ action: "trust", workspace: box.wtInternal, profile: "agy" }), { profile: "agy", trust: "trusted" });
+  assert.deepEqual(box.approvals(), [box.wtInternalReal], "the grant mirrors into agy.exact");
+  const [grant] = box.ledger();
+
+  const revoked = await box.act({ action: "trust.revoke", grantId: grant.grantId });
+  assert.deepEqual(revoked.revoked, [grant.grantId]);
+  assert.deepEqual(box.approvals(), [], "the conductor revoke withdraws agy.exact");
+  assert.equal(existsSync(join(box.home, ".gemini", "antigravity-cli", "settings.json")), false, "a conductor never writes agy settings.json");
+
+  const events = box.auditEvents();
+  assert.deepEqual(events.filter((event) => event.action === "revoke").map((event) => ({ grantId: event.grantId, path: event.path, scope: event.scope, channel: event.channel, settingsWritten: event.settingsWritten })),
+    [{ grantId: grant.grantId, path: box.wtInternalReal, scope: "exact", channel: "mcp", settingsWritten: false }]);
 });

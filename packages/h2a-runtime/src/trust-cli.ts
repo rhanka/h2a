@@ -73,7 +73,7 @@ import {
 import { SESSION_CLASS_ENV } from "./session-class.js";
 import { formatTrustOwnerAlertLine } from "./trust-alerts.js";
 import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPolicyDocument, type TrustPolicyProfile, type TrustPolicySetOptions } from "./trust-policy.js";
-import { captureTrustGrantTarget, readTrustLedgerSync, recordTrustGrantSync, revokeTrustGrantsSync, trustGrantState } from "./trust-ledger.js";
+import { captureTrustGrantTarget, readTrustLedgerSync, recordTrustGrantSync, revokeTrustGrantsSync, trustGrantState, type TrustGrantSelector } from "./trust-ledger.js";
 export { captureTrustGrantTarget, readTrustLedgerSync, revokeTrustGrantsSync, trustGrantState } from "./trust-ledger.js";
 
 export interface TrustCliDeps {
@@ -1834,6 +1834,29 @@ function withdrawAgyTrustSync(env: Readonly<Record<string, string | undefined>>,
   if (filtered.length !== existing.length) { backupSettingsIfPresent(settingsFile, nowMs); settingsObj["trustedWorkspaces"] = filtered; writeFileAtomicPrivate(settingsFile, `${JSON.stringify(settingsObj, null, 2)}\n`); }
   writeFileAtomicPrivate(approvalsFile, `${JSON.stringify(approvals, null, 2)}\n`);
   return filtered.length !== existing.length;
+}
+
+/** Conductor revoke (#913 inc 7, design r2 §3): ledger `revoked` FIRST, then `agy.exact`, then the audit
+ *  event — never `settings.json`, never an `owner-tty` grant, never a non-agy config it cannot withdraw. */
+export function revokeConductorFolderTrustSync(selector: TrustGrantSelector, ctx: ConductorTrustContext, reason: string, deps: TrustCliDeps = {}): { readonly grantIds: readonly string[]; readonly alreadyInactive: boolean } {
+  const env = deps.env ?? process.env, nowMs = (deps.now ?? Date.now)(), owned = readTrustLedgerSync({ env }).grants.filter((grant) => grant.localCloneKey === selector.localCloneKey && (selector.grantId !== undefined ? grant.grantId === selector.grantId : grant.profile === selector.profile && grant.path === selector.path));
+  if (owned.length === 0) failTrust("cli-trust-refused", selector.grantId !== undefined ? `unknown trust grant ${selector.grantId} in this clone` : "no trust grant for this profile and workspace in this clone");
+  const selected = owned.filter((grant) => grant.state === "active");
+  for (const grant of selected) { if (grant.grantor.kind !== "conductor") failTrust("cli-trust-refused", "a conductor cannot revoke an owner trust grant"); if (grant.profile !== "agy") failTrust("cli-trust-refused", `a ${grant.profile} grant also lives in the native config; withdraw it with: h2a trust ${grant.profile} ${grant.path} --refuse`); }
+  probeTrustAuditSinksSync(env, trustUid());
+  const out = revokeTrustGrantsSync(selector, ctx.instance, { env, ...(deps.now ? { now: deps.now } : {}), ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) }); if (out.alreadyInactive) return out;
+  withTrustMutationLocksSync(deps, () => {
+    const approvalsPath = h2aTrustApprovalsPath(env), previous = readNativeTrustFile(approvalsPath), approvals = readApprovalsMutable(approvalsPath);
+    const active = new Set(readTrustLedgerSync({ env }).grants.filter((other) => trustGrantState(other, captureTrustGrantTarget(other.path, { env, ...(deps.machineId ? { machineId: deps.machineId } : {}) })?.identity, nowMs) === "active").map((other) => other.path));
+    try {
+      for (const grant of selected) {
+        if (!active.has(grant.path)) approvals.agy.exact = approvals.agy.exact.filter((path) => (safeRealpath(path) ?? resolve(path)) !== grant.path);
+        (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), { id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli: "agy", action: "revoke", path: grant.path, scope: "exact", actor: ctx.instance, channel: "mcp", ...(ctx.conductorName ? { conductorName: ctx.conductorName } : {}), ...(ctx.workspaceId ? { workspaceId: ctx.workspaceId } : {}), ...(ctx.sessionId ? { incarnation: ctx.sessionId } : {}), reason, settingsWritten: false, grantId: grant.grantId, localCloneKey: grant.localCloneKey });
+      }
+      writeFileAtomicPrivate(approvalsPath, `${JSON.stringify(approvals, null, 2)}\n`);
+    } catch (error) { restoreTrustConfigSync(approvalsPath, previous); throw error; }
+  });
+  return out;
 }
 
 export async function runTrustListCommand(
