@@ -384,6 +384,29 @@ test("a human launch from $HOME or / keeps the host consent flow instead of a di
   assert.equal(checkProfileTrustPreflightSync({ profile: "codex", cwd: "/", env: box.env, softNativeRefusals: true }).coverage, "native");
 });
 
+test("a folder that no longer resolves is passed through for a native profile, and AGY still refuses it", { timeout: 30_000 }, (t) => {
+  // A registry row outlives the directory it names (`h2a resume <slug>` after a cleanup): the cwd
+  // cannot be re-identified, so no grant can hold an identity there, and only AGY — whose precheck
+  // refuses an absent workspace — holds closed. Refusing the four native profiles here turned every
+  // ordinary resume of a dead folder into a trust refusal of a profile that has no native check.
+  const box = makeBox(t);
+  const gone = join(box.base, "gone");
+  assert.equal(existsSync(gone), false);
+
+  for (const profile of NATIVE_PROFILES) {
+    const human = checkProfileTrustPreflightSync({ profile, cwd: gone, env: box.env, softNativeRefusals: true });
+    assert.equal(human.realCwd, gone);
+    assert.equal(human.coverage, "native");
+    assert.deepEqual(trustPreflightArgs(human), [], `${profile} gains no override from an absent folder`);
+    assert.equal(checkProfileTrustPreflightSync({ profile, cwd: gone, env: box.env }).coverage, "native");
+  }
+  assert.throws(
+    () => checkProfileTrustPreflightSync({ profile: "agy", cwd: gone, env: box.env }),
+    (error) => error?.code === "cli-workspace-not-trusted",
+    "an automated AGY launch of an absent workspace still refuses",
+  );
+});
+
 test("an unreadable policy is reported rather than refused, and a strict path still holds closed", { timeout: 60_000 }, (t) => {
   // An owner policy nobody can trust fails closed on every host: a corrupt file here, a foreign
   // ancestor elsewhere (this sandbox and the CI shard both present `/` as an unmapped uid). So

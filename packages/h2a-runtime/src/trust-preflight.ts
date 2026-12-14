@@ -1,6 +1,6 @@
 /** Five-profile trust preflight (#913 increment 5, design r2 §3/§5): the owner policy, the grant ledger and the AGY native precheck, composed OUTSIDE `onboarding-core.ts`, so no profile runs on a withdrawn grant or a kill switch. */
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { canonicalizeWorkspacePath, checkAgyTrustPrecheckSync, isUnsupportedTrustRoot, OnboardingLaunchError, type OnboardingFailureCode, type TrustOwnerAlert } from "./onboarding-core.js";
 import { evaluateTrustPolicy, loadTrustPolicy, TRUST_POLICY_PROFILES, type TrustPolicyProfile } from "./trust-policy.js";
 import { readTrustLedgerSync, trustGrantState, type TrustGrantRecord, type TrustLedgerDeps } from "./trust-ledger.js";
@@ -19,9 +19,7 @@ export interface TrustPreflightOptions {
 const WITHDRAWN = ["revoked", "expired", "stale"] as const;
 const STATE_CODES: Record<(typeof WITHDRAWN)[number], OnboardingFailureCode> = { revoked: "cli-trust-revoked", expired: "cli-trust-expired", stale: "cli-trust-stale" };
 
-const refuse = (code: OnboardingFailureCode, message: string): never => {
-  throw new OnboardingLaunchError({ code, phase: "onboarding", message, retrySafe: true });
-};
+const refuse = (code: OnboardingFailureCode, message: string): never => { throw new OnboardingLaunchError({ code, phase: "onboarding", message, retrySafe: true }); };
 
 /** Re-identify the live directory, reusing only the record's own git fields: a recreated inode reads `stale`. */
 function liveIdentity(record: TrustGrantRecord, path: string) {
@@ -41,13 +39,16 @@ function scanGrants(profile: string, realCwd: string, deps: TrustLedgerDeps) {
 /** `conductorFolderTrustSync("agy")` accepts the exact ledger grant a conductor was granted. */
 export const hasActiveProfileGrantSync = (profile: string, realCwd: string, deps: TrustLedgerDeps): boolean => scanGrants(profile, realCwd, deps).active !== undefined;
 
+/** A folder that no longer resolves (a registry row outliving its directory) has no grant identity, so only AGY holds closed on it — as its own precheck always did. */
+const resolvableCwd = (cwd: string, profile: TrustPolicyProfile): string => { try { return canonicalizeWorkspacePath(cwd); } catch (error) { if (profile === "agy") throw error; return resolve(cwd); } };
+
 /** The exact-folder override AGY runs with, and nothing else — interactive and headless alike. */
 export const trustPreflightArgs = (preflight: ProfileTrustPreflight | undefined): string[] => preflight?.settingsOverrideJson === undefined ? [] : ["--settings", preflight.settingsOverrideJson];
 
 export function checkProfileTrustPreflightSync(options: TrustPreflightOptions): ProfileTrustPreflight | undefined {
   if (!(TRUST_POLICY_PROFILES as readonly string[]).includes(options.profile)) return undefined;
   const profile = options.profile as TrustPolicyProfile;
-  const env = options.env ?? process.env, actor = options.actor ?? {}, realCwd = canonicalizeWorkspacePath(options.cwd);
+  const env = options.env ?? process.env, actor = options.actor ?? {}, realCwd = resolvableCwd(options.cwd, profile);
   // `$HOME` and `/` hold the operator's own config, so they are never a lane-writable root: the AGY precheck still refuses them with `cli-trust-unsupported-cwd`, and a human launch reports instead.
   const loaded = loadTrustPolicy({ env, ...(isUnsupportedTrustRoot(realCwd, env) ? {} : { targetReal: realCwd }), ...(actor.workspaceReal === undefined ? {} : { workspaceReal: actor.workspaceReal }) });
   // An unreadable policy (an unmapped root, a foreign operator directory, a config file shadowed by a lane root) is a host fault, not an owner decision: only a readable policy, and a path that asked to stay strict, can refuse.
