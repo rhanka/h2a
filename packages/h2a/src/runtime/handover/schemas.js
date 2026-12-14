@@ -17,6 +17,8 @@ export const record = (additionalProperties) => ({ type: 'object', additionalPro
 export const object = (properties) => ({ type: 'object', properties,
   required: Object.keys(properties), additionalProperties: false });
 export const versioned = (properties) => object({ schemaVersion: literal(1), ...properties });
+// Fields added later stay in `properties` but out of `required`, so older files still validate.
+export const optional = (schema, keys) => ({ ...schema, required: schema.required.filter(key => !keys.includes(key)) });
 export const identity = object({ machineId: { ...text, pattern: '^(?!0+$)[0-9a-f]{32}$' },
   bootId: uuid, pidNamespace: { ...text, pattern: '^[0-9]+$' }, nsNet: { ...text, pattern: '^[0-9]+$' },
   pid: positive, startTime: integer });
@@ -58,8 +60,11 @@ export const schemas = {
     ownerGeneration: uuid, executionOwner: identity, kind: choice('call', 'child', 'brief', 'callback', 'wake'),
     state: choice('pending', 'unknown', 'completed'), result: nullable(json) }),
   ownerEffect: versioned({ operationId: text, attachmentId: text, destination: literal('current-owner'), result: json }),
-  wakeIntent: versioned({ revision: positive, attachmentId: text, key: hash, envelopeIds: list(text),
-    instructionLine: text, state: choice('intent', 'unknown', 'delivered', 'deferred'), result: nullable(boolean) }),
+  // #939: wake bound fields, optional so older intents still validate.
+  wakeIntent: optional(versioned({ revision: positive, attachmentId: text, key: hash, envelopeIds: list(text),
+    instructionLine: text, state: choice('intent', 'unknown', 'delivered', 'deferred', 'undeliverable'),
+    result: nullable(boolean), attempts: integer, nextAttemptAt: integer, reason: nullable(text) }),
+  ['attempts', 'nextAttemptAt', 'reason']),
   secret: versioned({ authorityBinding: hash, purpose: choice('lock', 'authentication'), key: { ...text, pattern: '^[0-9a-f]{64}$' } }),
   epochs: versioned({ revision: positive, bootId: uuid, counter: integer }),
   pause: versioned({ revision: positive, paused: boolean, requestedAt: integer, generation: nullable(uuid) }),

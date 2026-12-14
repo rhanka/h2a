@@ -12,7 +12,7 @@
 import { decideInboxWake, type H2AEnvelope, type H2ALaunchContext } from "@sentropic/h2a";
 
 import { formatSignedDriveInstruction, type H2ADriver } from "./index.js";
-import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS } from "../handover/wake.js";
+import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS, WAKE_SELF_UNREACHABLE } from "../handover/wake.js";
 import type { WakeJournal } from "../handover/wake.js";
 
 export interface InboxWakeHandlerDeps {
@@ -49,6 +49,8 @@ export interface InboxWakeHandlerDeps {
    * behind a journal, pin the handover drain.
    */
   readonly injectDeadlineMs?: number;
+  /** #939: `false` = no local PTY/pane of our own, so a self-wake can only repeat `false`; refuse it. Undefined = unprobed. */
+  readonly selfTargetReachable?: () => boolean;
   readonly log?: (line: string) => void;
 }
 
@@ -60,9 +62,10 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     : WAKE_INJECT_DEADLINE_MS;
   // Seed from the current inbox: boot backlog must not trigger a wake.
   let seen: string[] = deps.restoredSeen ? [...deps.restoredSeen] : deps.readInbox().map((e) => e.id);
+  const refused = new Set<string>();
   let pending: Promise<boolean> | undefined;
   const perform = async () => {
-    const inbox = deps.readInbox();
+    const inbox = deps.readInbox().filter(e => !refused.has(e.id));
     const eligible = deps.journal ? new Set(deps.journal.eligibleEnvelopeIds(inbox.map(e => e.id))) : undefined;
     const decision = decideInboxWake({
       seen,
@@ -89,6 +92,13 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     });
     let ok: boolean;
     let failureDetail = "";
+    if (deps.selfTargetReachable?.() === false) {
+      // #939: no local target to prove a self-wake in, so refuse it with a code, never drive it. Without a journal, remember it in memory (kept out of `seen`).
+      if (deps.journal) await deps.journal.refuse(decision.fresh.map(e => e.id), instructionLine, WAKE_SELF_UNREACHABLE);
+      else decision.fresh.forEach(e => refused.add(e.id));
+      deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → refused (${WAKE_SELF_UNREACHABLE})`);
+      return false;
+    }
     if (deps.journal) {
       ok = await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject);
     } else {

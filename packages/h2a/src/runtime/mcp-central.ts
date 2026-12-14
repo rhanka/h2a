@@ -396,6 +396,7 @@ function createCentralApp(
   let activeCalls = 0;
   const calls = new CentralCallDrain();
   const blockers = () => [...calls.blockers(), ...(participants()?.ledger.drainBlockers() ?? [])];
+  const wakeResidue = (caller?: string) => participants()?.wakeResidue(caller) ?? [];
   let refusing = 0;
   let drainRevision = 1;
   let inventoryRevision = 1;
@@ -639,13 +640,18 @@ function createCentralApp(
       loopLagP99Ms: lag.percentile(99) / 1e6, attachments: sessions.size, attachmentLimit: options.maxAttachments,
       activeTransaction: transactionState && !["ABORTED", "READY"].includes(transactionState) ? transactionState : null });
   });
-  app.get("/_h2a-central/status", context => context.json({ generation, root, pid: process.pid, attachments: sessions.size, attachmentLimit: options.maxAttachments, protocol: 2,
+  app.get("/_h2a-central/status", context => {
+    const authId = context.req.header("x-h2a-auth-attachment-id");
+    const residue = authId ? wakeResidue(authId) : [];
+    return context.json({ generation, root, pid: process.pid, attachments: sessions.size, attachmentLimit: options.maxAttachments, protocol: 2,
     ledgerMigrationComplete: options.precheck ? true : Boolean(participants()?.ledger.ledgerMigrationComplete),
-    ...(context.req.header("x-h2a-auth-attachment-id") === "control" ? { blockers: blockers() } : {}),
+    ...(authId === "control" ? { blockers: blockers() } : {}),
+    ...(residue.length > 0 ? { wakeResidue: residue } : {}),
     transports: [...transports.attachments.values()].map(a => ({ attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state })),
     eventLoopLagMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
     ...(options.handover ? options.handover.status() : {})
-  }));
+    });
+  });
   // Unmanaged quiesce-and-swap control. Same authenticated regime as
   // /_h2a-central/admin/:operation (signed proof over the private root key),
   // and restricted to the control principal: an attachment cannot drive it.
