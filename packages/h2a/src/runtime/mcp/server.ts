@@ -15,8 +15,11 @@ import {
   handleBlockageResolve,
   handleConflictPosture,
   handleConductor,
+  handleConductorAsync,
   handleConductorClaim,
+  handleConductorClaimAsync,
   handleConductorRelease,
+  handleConductorReleaseAsync,
   handleConductorLaunchCheck,
   handleConductorLaunchCheckAsync,
   handleConductorLaunch,
@@ -890,7 +893,18 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     }
     if (!options.participant || name === 'h2a_identity_status') return callToolUnfenced(name, args, context);
     if (isCentralLockFreeRead(name, args) && typeof options.participant.read === "function") {
-      return options.participant.read(() => callToolUnfenced(name, args, context));
+      return options.participant.read(() => {
+        if (name !== "h2a_conductor") return callToolUnfenced(name, args, context);
+        const direct = () => guardIdentity(name, args) ?? handleConductorAsync(store.paths.root, args as never);
+        if (needsActivation(name, args)) {
+          const activation = activateLazily();
+          if (activation) return activation.then(() => {
+            const state = options.identity!.status().state;
+            return state === "identity_ready" || state === "identity_failed" ? direct() : guardIdentity(name, args) ?? identityPendingError();
+          });
+        }
+        return direct();
+      });
     }
     if (needsActivation(name, args)) {
       const activation = activateLazily();
@@ -920,6 +934,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       if (name === "h2a_session_close") {
         return withoutLockOwnership(() => handleSessionCloseAsync(sessions, args as never));
       }
+      if (name === "h2a_conductor") return handleConductorAsync(store.paths.root, args as never);
+      if (name === "h2a_conductor_claim") return handleConductorClaimAsync(store.paths.root, args as never);
+      if (name === "h2a_conductor_release") return handleConductorReleaseAsync(store.paths.root, args as never);
       if (name === "h2a_conductor_launch_check") {
         return handleConductorLaunchCheckAsync(store.paths.root, args as never);
       }
