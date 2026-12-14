@@ -3497,7 +3497,7 @@ describe("Step 7 — complete native guarded exit and advertise working support"
       readOptIn: () => EXACT_OPT_IN,
       readLiveSession: () => LIVE_SESSION,
       observeRcState: () => PROVEN_DISCONNECT,
-      readOwnerState: ownerStateSequence(flippingState, CLEAN_OWNER_STATE),
+      readOwnerState: ownerStateSequence(flippingState, { questionPending: false, inputRevision: 0 }),
       exit: exitSpy,
       audit: auditWith(durableWrite),
       now: () => NOW,
@@ -3512,7 +3512,7 @@ describe("Step 7 — complete native guarded exit and advertise working support"
         rcState: { ok: true, forkAuthorized: true, observation: PROVEN_DISCONNECT, ageMs: 0 },
       },
       preflight: { questionPending: false, inputRevision: 0 },
-      result: CLEAN_OWNER_STATE,
+      result: { questionPending: false, inputRevision: 0 },
     });
     if (!result.ok) throw new Error("expected clean guarded exit");
     expect(Object.is(result.preflight.inputRevision, 0)).toBe(true);
@@ -3583,7 +3583,7 @@ describe("Step 7 — complete native guarded exit and advertise working support"
     expect(runClaudeGuardedExit({
       readOptIn: () => EXACT_OPT_IN,
       readLiveSession: () => LIVE_SESSION,
-      observeRcState: () => PROVEN_DISCONNECT,
+      observeRcState: () => ({ ...PROVEN_DISCONNECT, observedAt: Date.now() }),
       readOwnerState: () => CLEAN_OWNER_STATE,
       exit: () => "should-not-run",
       audit: undefined,
