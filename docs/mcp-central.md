@@ -235,7 +235,15 @@ every 30 s), `entryDigest`/`installedEntryDigest` and `driftDetected`.
    and `brief` admissions closed with the same reason once its launcher
    process is proven dead. The operation files, their owner effects and the
    launch memo stay in the ledger as the durable trace. An alive or unknown
-   executor keeps blocking.
+   executor keeps blocking. An operation already settled terminally `unknown`
+   for a recognised reason (`execution_owner_dead`,
+   `inject_deadline_exceeded`, a recorded call exception) is durable residue:
+   it never blocks a later drain or lists as a live blocker, on the settling
+   ledger or a reopened one after a restart, whatever liveness can be decided
+   later (#941). Central status lists only live waits, each with its
+   `settlementReason` and its execution owner's `ownerLiveness`;
+   `ownerDead`/`settlesAtNextDrain` mark a still-pending dead owner's work
+   that the next drain settles as `unknown`.
    Every wake `inject` is bounded by a deadline
    (`WAKE_INJECT_DEADLINE_MS`, 30 s). At expiry the ledger operation settles to
    `unknown` (`inject_deadline_exceeded`) and leaves the active set: the wake
