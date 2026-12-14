@@ -31,7 +31,7 @@ h2a deploy k8s-sidecar --write ./deploy/h2a-sidecar.yaml
 | Strategy | Trigger | What runs | When to use |
 |---|---|---|---|
 | `npm-runtime` (default) | omit `--image` | `node:22-alpine` + `npm i -g @sentropic/h2a-cli@<cliVersion>` at Pod start | PoC, demos, dev clusters. Trade-off: ~10s install latency. |
-| Pre-built OCI image | `--image ghcr.io/rhanka/h2a-cli:<version>` | The published image (DEC-060), `h2a` already on PATH | Production. No install latency, deterministic image. |
+| Pre-built OCI image | `--image ghcr.io/rhanka/h2a-cli:<version>` | The published image (DEC-060), exec'd as `/usr/bin/node /opt/h2a/packages/h2a/dist/bin.js mcp-serve --root <root>` — no shell, `h2a` is not on `PATH` | Production. No install latency, deterministic image. |
 
 `--cli-version` only applies to `npm-runtime` and defaults to `latest`. Pin it for reproducible Pods.
 
@@ -42,7 +42,9 @@ From v0.1.23 onward, every released tag is also built and pushed to GitHub Conta
 - `ghcr.io/rhanka/h2a-cli:<version>` — pinned to a specific release, e.g. `ghcr.io/rhanka/h2a-cli:0.1.23`.
 - `ghcr.io/rhanka/h2a-cli:latest` — tracks the most recent published release.
 
-The image is multi-arch (`linux/amd64`, `linux/arm64`), runs as a non-root `h2a` user (UID 1001), and carries the built dist/ of both `@sentropic/h2a` and `@sentropic/h2a-cli` plus their production dependency closure — about 150 MB total.
+The image is multi-arch (`linux/amd64`, `linux/arm64`), runs as a non-root user (uid/gid `65532` from the base image), and carries the built dist/ of both `@sentropic/h2a` and `@sentropic/h2a-cli` plus their production dependency closure, with no TypeScript sources and no dev dependencies.
+
+Since the hardened base-image adoption, the published image runs on `ghcr.io/rhanka/base/node` (Node 26, pinned by digest): **no shell, no package manager, no `h2a` on `PATH`**, uid/gid `65532`. The renderer therefore never renders `sh -c` for an explicit image: it emits the exec form below. `h2a mcp-serve --root <root>` creates and initialises `<root>` itself in Node, so the old `mkdir -p` + `h2a init` prologue is gone (it only ever mattered for the shell).
 
 Switching the sidecar to the pre-built image:
 
@@ -118,14 +120,23 @@ spec:
       emptyDir: {}
 ```
 
+With the pre-built image (`--image ghcr.io/rhanka/h2a-cli:<version>`) the container is exec-form — the shell-less `base/node` runtime has no `sh`, and `h2a mcp-serve` initialises the store root itself:
+
+```yaml
+    - name: h2a-mcp
+      image: ghcr.io/rhanka/h2a-cli:0.1.28
+      command: ["/usr/bin/node", "/opt/h2a/packages/h2a/dist/bin.js"]
+      args: ["mcp-serve", "--root", "/workspace/.h2a"]
+```
+
 ## Limits and out-of-scope
 
 - **Single Pod only.** This fragment only enables h2a coordination *within one Pod*. Two `remote` sessions in different Pods will not see each other through their `emptyDir` sidecars. For cross-Pod coordination use [Scenario B](./k8s-tenant.md) (cluster-wide tenant with an RWX store + lease lock, shipped in DEC-067); Scenario C (network broker) remains deferred to V2 — see [DEC-056](../DECISIONS.md#dec-056--instruction-note-k8s-deployment--remote-interop).
-- **No image is published yet.** The default `npm-runtime` strategy works today; an explicit `ghcr.io/rhanka/h2a-cli` image is a future deliverable.
+- **The image is a coordination/MCP surface, not a PTY host.** `ghcr.io/rhanka/h2a-cli` carries no `node-pty` and no shell, so it serves `h2a mcp-serve` / the coordination verbs; running a local agent CLI inside it is out of scope (see DEC-060).
 - **No NetworkPolicy.** The sidecar speaks stdio to the runtime container in the same Pod. There is no cross-Pod traffic and therefore nothing to allow/deny at the network layer. If you later move to a broker, that page needs to be reopened.
 
 ## Related
 
 - [DEC-056](../DECISIONS.md#dec-056--instruction-note-k8s-deployment--remote-interop) — full instruction note with the three scenarios.
 - [`docs/tutorial-cross-cli.md`](./tutorial-cross-cli.md) — local-machine equivalent walkthrough.
-- [`packages/h2a-cli/src/runtime/deploy/k8s-sidecar.ts`](../packages/h2a-cli/src/runtime/deploy/k8s-sidecar.ts) — the renderer source.
+- [`packages/h2a/src/runtime/deploy/k8s-sidecar.ts`](../packages/h2a/src/runtime/deploy/k8s-sidecar.ts) — the renderer source.

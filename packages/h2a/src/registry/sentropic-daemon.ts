@@ -184,6 +184,27 @@ export type DaemonRawCallTool = (
   context?: McpCallContext
 ) => unknown | Promise<unknown>;
 
+const LOCK_REFUSAL_CODES = new Set(["mutation_lock_unavailable", "lock_timeout"]);
+
+function lockRefusalCode(value: unknown): string | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const code = (value as { code?: unknown }).code;
+  if (typeof code === "string" && LOCK_REFUSAL_CODES.has(code)) return code;
+  const error = (value as { error?: unknown }).error;
+  return typeof error === "string" && LOCK_REFUSAL_CODES.has(error) ? error : undefined;
+}
+
+function isLockRefusalError(error: unknown): boolean {
+  if (error instanceof Error && (error.name === "MutationLockUnavailableError" || error.name === "LockTimeoutError")) return true;
+  return lockRefusalCode(error) !== undefined;
+}
+
+function transportLockRefusal(raw: unknown): boolean {
+  const parsed = contentText(raw);
+  if (!parsed) return false;
+  try { return lockRefusalCode(JSON.parse(parsed.text)) !== undefined; } catch { return false; }
+}
+
 function contentText(raw: unknown): { text: string; hint?: string } | null {
   if (raw === null || typeof raw !== "object" || !("content" in raw)) return null;
   const content = (raw as { content: unknown }).content;
@@ -222,6 +243,9 @@ function buildAdapter(manifest: Manifest, connectorId: string, rawCallTool: Daem
         raw = await rawCallTool(name, (req.input ?? {}) as Record<string, unknown>, daemonCallContext.getStore());
       } catch (error) {
         if ((error as Error)?.message === HANDOVER_CALL_CANCELLED) throw error;
+        // Structured lock refusals keep holder/holderAgeMs/source: rethrow so
+        // the central boundary formats them instead of handler_failed flattening.
+        if (isLockRefusalError(error)) throw error;
         return {
           ok: false,
           auditId: "h2a-daemon-local",
@@ -231,7 +255,8 @@ function buildAdapter(manifest: Manifest, connectorId: string, rawCallTool: Daem
       }
       if (
         raw !== null && typeof raw === "object" && "isError" in raw &&
-        (raw as { isError?: unknown }).isError === true
+        (raw as { isError?: unknown }).isError === true &&
+        !transportLockRefusal(raw)
       ) {
         const parsed = contentText(raw);
         return {
@@ -253,9 +278,11 @@ function buildAdapter(manifest: Manifest, connectorId: string, rawCallTool: Daem
         "ok" in raw &&
         (raw as { ok?: unknown }).ok === false &&
         Array.isArray((raw as { refusals?: unknown }).refusals);
+      // Lock refusals are structured too: bypass below returns them untouched
+      // (ok:true transport) so code/holder/holderAgeMs/source survive dispatch.
       if (
         raw !== null && typeof raw === "object" && !isMcpTransportResult(raw) &&
-        !isStructuredRefusal &&
+        !isStructuredRefusal && !lockRefusalCode(raw) &&
         typeof (raw as { error?: unknown }).error === "string"
       ) {
         return {

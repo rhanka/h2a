@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {computeHash,signCanonical,type H2AJournalPayload} from '@sentropic/h2a';
 import {MutationLockUnavailableError} from '../handover/mutation.js';
-import {LockTimeoutError} from '../local-files/locks.js';
+import {LockTimeoutError,lockTimeoutMessage} from '../local-files/locks.js';
 import type {LocalStore} from '../local-files/store.js';
 import type {H2ASendSigner} from '../send.js';
 import {consentPairId,consentScope,evidence,instant,verified,DRIVE_CONSENT_MAX_ANSWER_MS,DRIVE_CONSENT_MAX_GRANT_MS} from './consent.js';
@@ -70,11 +70,20 @@ export function handleDriveConsent(store:LocalStore,signer:H2ASendSigner|undefin
     const projection=store.recordDriveConsentEnvelope({id:randomUUID(),type,actor:{instance:signer.instance,role:identity.roles[0]??'AGENTS',scope:'drive-consent'},negotiationId:consentPairId(from,to),createdAt:at,body:{kind:String(payload.kind),payload,signature}});
     return result({payload,projection});
   }catch(error){
-    if(error instanceof LockTimeoutError || error instanceof MutationLockUnavailableError || (error as {code?:string}|undefined)?.code==='mutation_lock_unavailable'){
-      const code=error instanceof LockTimeoutError?'lock_timeout':'mutation_lock_unavailable';
-      return {isError:true as const,content:[{type:'text' as const,text:JSON.stringify({error:code,code,message:error instanceof Error?error.message:String(error),retryable:true})}]};
+    if(isLockTimeout(error) || error instanceof MutationLockUnavailableError || (error as {code?:string}|undefined)?.code==='mutation_lock_unavailable'){
+      const code=isLockTimeout(error)?'lock_timeout':'mutation_lock_unavailable';
+      const message=isLockTimeout(error)?lockTimeoutMessage(error as {lockPath:string}):error instanceof Error?error.message:String(error);
+      return {isError:true as const,content:[{type:'text' as const,text:JSON.stringify({error:code,code,message,retryable:true,...lockRefusalFields(error)})}]};
     }
     return {isError:true as const,content:[{type:'text' as const,text:error instanceof Error?error.message:String(error)}]};
   }
+}
+function isLockTimeout(error:unknown):boolean{
+  return error instanceof LockTimeoutError || (error as {code?:string;name?:string}|undefined)?.code==='lock_timeout' || (error as {name?:string}|undefined)?.name==='LockTimeoutError';
+}
+/** Diagnosis of a refusal survives this boundary: only logical labels, never a path. */
+function lockRefusalFields(error:unknown):Record<string,unknown>{
+  const lock=error as {holder?:unknown;holderAgeMs?:unknown;source?:unknown}|undefined;
+  return {...(lock?.holder!=null?{holder:lock.holder}:{}),...(lock?.holderAgeMs!=null?{holderAgeMs:lock.holderAgeMs}:{}),...(lock?.source!=null?{source:lock.source}:{})};
 }
 function result(value:unknown){return {content:[{type:'text' as const,text:JSON.stringify(value)}]};}

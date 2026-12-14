@@ -67,7 +67,7 @@ Identical to the [sidecar](./k8s-sidecar.md#two-image-strategies):
 | Strategy | Trigger | What runs | When to use |
 |---|---|---|---|
 | `npm-runtime` (default) | omit `--image` | `node:22-alpine` + `npm i -g @sentropic/h2a-cli@<cliVersion>` at Pod start | PoC, demos, dev clusters. ~10s install latency. |
-| Pre-built OCI image | `--image ghcr.io/rhanka/h2a-cli:<version>` | The published image (DEC-060), `h2a` already on PATH | Production. No install latency, deterministic. |
+| Pre-built OCI image | `--image ghcr.io/rhanka/h2a-cli:<version>` | The published image (DEC-060), exec'd as `/usr/bin/node /opt/h2a/packages/h2a/dist/bin.js mcp-serve --root <root>` — no shell, `h2a` is not on `PATH` | Production. No install latency, deterministic. |
 
 `--cli-version` only applies to `npm-runtime` and defaults to `latest`. Pin it for reproducible Pods.
 
