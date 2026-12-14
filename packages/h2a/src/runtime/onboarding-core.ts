@@ -1834,7 +1834,7 @@ function buildAuditedPathSets(events: readonly TrustAuditEvent[]): {
     }
     const norm = safeRealpath(ev.path) ?? resolve(ev.path);
     if (ev.action === "approve") {
-      auditedSettingsPaths.add(norm);
+      if (ev.settingsWritten !== false) auditedSettingsPaths.add(norm);
       approvedExactPaths.add(norm);
       if (ev.scope === "subtree") {
         approvedSubtreePaths.add(norm);
@@ -1845,7 +1845,7 @@ function buildAuditedPathSets(events: readonly TrustAuditEvent[]): {
       // Initial baseline-import records existing settings.json entries without
       // authorizing entries in h2a's trust-approvals.json.
       auditedSettingsPaths.add(norm);
-    } else if (ev.action === "remove" || ev.action === "refuse") {
+    } else if (ev.action === "remove" || ev.action === "refuse" || ev.action === "revoke") {
       approvedExactPaths.delete(norm);
       approvedSubtreePaths.delete(norm);
       auditedSettingsPaths.delete(norm);

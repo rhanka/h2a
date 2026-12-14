@@ -1353,7 +1353,7 @@ export function approveConductorFolderTrustSync(
     // Design r2 §3 (AGY 1): a conductor writes the LEDGER, `agy.exact` and the
     // audit trail — never the agy `settings.json`. Lock order: policy read,
     // ledger lock, then the trust-file mutation locks; the ledger grant is
-    // revoked if a later step fails, so no partial grant survives.
+    // written last under that lock, so a failure leaves no partial grant or tombstone.
     const approvalsPath = h2aTrustApprovalsPath(env);
     if (readApprovalsMutable(approvalsPath).agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal)) {
       failTrust("cli-trust-refused", "the owner has refused this agy folder");
@@ -1363,13 +1363,12 @@ export function approveConductorFolderTrustSync(
     if (deps.machineId === null) failTrust("trust-caller-unverified", "machine identity is unreadable; refusing to record a trust grant");
     const ledgerDeps = { env, ...(deps.now ? { now: deps.now } : {}), ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) };
     const expiresAtMs = nowMs + policy.defaultLeaseSeconds * 1000;
-    const grant = recordTrustGrantSync({
+    recordTrustGrantSync({
       profile: "agy", path: targetReal, reason, expiresAtMs,
       grantor: { kind: "conductor", actor: instance, ...(ctx.conductorName ? { conductorName: ctx.conductorName } : {}), ...(ctx.sessionId ? { incarnation: ctx.sessionId } : {}) },
       ...(deps.machineId ? { machineId: deps.machineId } : {}),
-    }, ledgerDeps);
-    try {
-      return withTrustMutationLocksSync(deps, () => {
+    }, ledgerDeps,
+      (grant) => withTrustMutationLocksSync(deps, () => {
         const previousApprovals = readNativeTrustFile(approvalsPath);
         const approvals = readApprovalsMutable(approvalsPath);
         if (approvals.agy.refused.some(path => (safeRealpath(path) ?? resolve(path)) === targetReal)) {
@@ -1390,12 +1389,8 @@ export function approveConductorFolderTrustSync(
           restoreTrustConfigSync(approvalsPath, previousApprovals);
           throw error;
         }
-        return { before, after: "trusted" as const };
-      });
-    } catch (error) {
-      try { revokeTrustGrantsSync({ grantId: grant.grantId }, instance, ledgerDeps); } catch { /* the original failure already fails closed */ }
-      throw error;
-    }
+      }));
+    return { before, after: "trusted" as const };
   }
   if (cli === "claude" || cli === "vibe") {
     const file = nativeTrustPath(cli, env);
@@ -1847,7 +1842,7 @@ export async function runTrustListCommand(
   emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
   const prefix = options.prefix === undefined ? undefined : (safeRealpath(options.prefix) ?? resolve(options.prefix));
   const grants = readTrustLedgerSync({ env }).grants.filter((grant) => (options.profile === undefined || grant.profile === options.profile) && (prefix === undefined || isPathUnderPrefix(grant.path, prefix)))
-    .map((grant) => ({ ...grant, state: trustGrantState(grant, captureTrustGrantTarget(grant.path, { env })?.identity, nowMs) })).filter((grant) => options.all === true || grant.state === "active");
+    .map((grant) => ({ ...grant, state: trustGrantState(grant, captureTrustGrantTarget(grant.path, { env, ...(deps.machineId ? { machineId: deps.machineId } : {}) })?.identity, nowMs) })).filter((grant) => options.all === true || grant.state === "active");
   if (options.json) { stdout(`${JSON.stringify({ grants }, null, 2)}\n`); return 0; }
   if (grants.length === 0) stdout("[h2a trust] no grants.\n");
   else stdout(`Trust grants (${grants.length}):\n${grants.map((grant) => `  ${grant.state} ${grant.profile} ${grant.path} ${grant.grantId} expires=${grant.expiresAtMs === null ? "never" : new Date(grant.expiresAtMs).toISOString()}\n`).join("")}`);
