@@ -10,6 +10,20 @@ const requestLockBudget = new AsyncLocalStorage();
 export const withRequestLockBudget = (budget, fn) => requestLockBudget.run(budget, fn);
 export const currentRequestLockBudget = () => requestLockBudget.getStore();
 const localQueues = new Map();
+// #917 RC-2 item 4: a sync flock wait entered while an async turn is queued
+// on this process can self-deadlock (the async holder's flock child cannot
+// release until this loop runs). Warn, throttled per lock path, instead of
+// freezing silently. Diagnostic only — the wait proceeds as before.
+const syncWaitWarnings = new Map();
+function warnSyncWaitBehindAsyncTurn(lockFile, path) {
+  const now = performance.now();
+  const last = syncWaitWarnings.get(path);
+  if (last !== undefined && now - last < 60_000) return;
+  syncWaitWarnings.set(path, now);
+  try {
+    process.stderr.write(`h2a mutation_lock: sync flock wait on ${lockFile} entered while an async local turn is queued; prefer mutationLockAsync on this loop\n`);
+  } catch { /* diagnostic only */ }
+}
 // #826 A1: passive progress view of the local FIFO. Memory only, never a lock
 // attempt, so a reader outside a wedged critical section still gets an answer.
 // Only a queue a reader asked about keeps its counters for good; every other
@@ -142,6 +156,7 @@ export function mutationLock(directory, fn, options = {}) {
   if (request?.signal?.aborted) throw abortedError();
   const remaining = (request?.deadline ?? Infinity) - performance.now();
   if (remaining <= 0) throw new MutationLockUnavailableError({ source: 'request-budget' });
+  if (localQueues.has(path)) warnSyncWaitBehindAsyncTurn(lockFile, path);
   const fd = openPrivateLockFd(path);
   try {
     const tool = resolveMutationFlock();

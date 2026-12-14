@@ -254,6 +254,8 @@ export interface LocalStore {
     artifactPath: string;
   };
   putInboxMessage(actor: string, envelope: H2AEnvelope): void;
+  /** #917 RC-2: async twin of putInboxMessage for event-loop owners (central drain). */
+  putInboxMessageAsync?(actor: string, envelope: H2AEnvelope): Promise<void>;
   readInbox(actor: string): H2AEnvelope[];
   popInboxMessage(actor: string, envelopeId: string): H2AEnvelope | undefined;
   putOutboxMessage(actor: string, envelope: H2AEnvelope): void;
@@ -629,7 +631,12 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       case "h2a_send": {
         const rawTo = str(args?.to);
         const recipient = rawTo ? resolveSendLockTarget(rawTo) : undefined;
-        return { domain: "inbox", lockPaths: recipient ? [inboxLock(recipient)] : [] };
+        const lockPaths = recipient ? [inboxLock(recipient)] : [];
+        // #917 RC-2 item 3: pre-acquire the signer outbox lock too, so any
+        // outbox write inside the handler bypasses the sync Atomics.wait path.
+        const signer = str(signerInstance);
+        if (signer) lockPaths.push(outboxLock(signer));
+        return { domain: "inbox", lockPaths };
       }
       case "h2a_conductor_launch": {
         if (!args?.confirm) return { domain: "inbox", lockPaths: [] };
@@ -706,6 +713,53 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       if (existsSync(wdir)) {
         // Sleep in the kernel on .mutation.lock without holding any locks.ts lock (zero AB-BA deadlock).
         await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)), signal });
+      }
+    }
+  }
+
+  // #917 RC-2 item 2: async inbox persist for event-loop owners (cluster-mesh
+  // drain on central). Mirrors acquireMutationLocksForToolAsync ordering —
+  // advisory inbox lock first, mutation lock non-blocking inside, retry after
+  // an async kernel sleep — so no spawnSync flock or Atomics.wait ever runs.
+  // The synchronous twin stays the CLI path, behaviour unchanged.
+  async function putInboxMessageAsync(actor: string, envelope: H2AEnvelope): Promise<void> {
+    assertWritable("putInboxMessageAsync");
+    if (lockMode === "lease") {
+      await withWriterMutationAsync(paths.root, "inbox", () => putInboxMessage(actor, envelope), { label: "inbox-put" });
+      return;
+    }
+    const deadline = performance.now() + lockTimeoutMs;
+    const lockPath = inboxLock(actor);
+    if (!readOnly) ensureDir(dirname(lockPath));
+    let lastRefusal: MutationLockUnavailableError | undefined;
+    while (true) {
+      const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+      const attempt = await withLocksAsync(
+        [lockPath],
+        async () => {
+          try {
+            await withWriterMutationAsync(paths.root, "inbox", () => putInboxMessage(actor, envelope), { nonBlocking: true, label: "inbox-put" });
+            return { ok: true as const };
+          } catch (error) {
+            if (error instanceof MutationLockUnavailableError || (error as { code?: string })?.code === "mutation_lock_unavailable") {
+              return { ok: false as const, refusal: error as MutationLockUnavailableError };
+            }
+            throw error;
+          }
+        },
+        { timeoutMs: remaining }
+      );
+      if (attempt.ok) return;
+      lastRefusal = attempt.refusal;
+      const waitRemaining = deadline - performance.now();
+      if (waitRemaining <= 0) {
+        throw lastRefusal ?? new MutationLockUnavailableError({ status: 1, signal: null, source: "request-budget" });
+      }
+      const wdir = writerDirectory(paths.root);
+      if (existsSync(wdir)) {
+        await mutationLockAsync(wdir, () => {}, { timeoutMs: Math.max(50, Math.ceil(waitRemaining)) });
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(25, waitRemaining)));
       }
     }
   }
@@ -2587,6 +2641,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     derivePostureConfiance,
     stabilizeNegotiation,
     putInboxMessage,
+    putInboxMessageAsync,
     readInbox,
     popInboxMessage,
     putOutboxMessage,
