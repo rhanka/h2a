@@ -181,20 +181,32 @@ describe("private AGY run trust preparation", () => {
     const sibling = join(scopeRoot, "sibling");
     const child = join(lane, "child");
     const alias = join(scopeRoot, "alias");
-    const nested = join(repo, "nested");
     mkdirSync(child);
     addWorktree(sibling);
-    addWorktree(nested);
     symlinkSync(lane, alias);
     const refused = (path: string, creation = record) => expect(() => prepareAgyRunTrustSync(
       { ...request, path }, { ...deps, readCreation: () => creation },
     )).toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
     for (const path of [repo, scopeRoot, sibling, child, alias, `${lane}/.`, `${lane}/`, `${lane}/*`]) refused(path);
-    for (const path of [repo, scopeRoot, child, alias, nested]) refused(path, { ...record, ...recordPath(path) });
+    for (const path of [repo, scopeRoot, child, alias]) refused(path, { ...record, ...recordPath(path) });
     renameSync(lane, `${lane}-old`);
     mkdirSync(lane);
     writeFileSync(join(lane, ".git"), readFileSync(join(`${lane}-old`, ".git")));
     refused(lane);
+  });
+
+  it("accepts a linked worktree nested inside the repository as an internal lane", () => {
+    const { request, record, recordPath, repo, scopeRoot, deps, addWorktree } = fixture();
+    const nested = join(repo, "internal-lane");
+    addWorktree(nested);
+    const result = prepareAgyRunTrustSync(
+      { ...request, path: nested },
+      { ...deps, readCreation: () => ({ ...record, ...recordPath(nested) }) },
+    );
+    expect(result.audit).toMatchObject({
+      path: nested, scopeRoot, repo, gitCommonDir: realpathSync(join(repo, ".git")), scope: "exact", settingsWritten: false,
+    });
+    expect(JSON.parse(result.settingsJson)).toEqual({ trustedWorkspaces: [nested] });
   });
 
   it("refuses a wildcard even when it is the literal name in the creation record", () => {

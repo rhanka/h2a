@@ -36,35 +36,20 @@ import {
   readTrustOwnerAlerts,
 } from "./trust-alerts.js";
 import {
-  canonicalizeWorkspacePath,
   checkAgyQualifiedVersionWarning,
-  checkAgyTrustPrecheckSync,
   classifyCliCommand,
   OnboardingLaunchError,
   withAgyStartQueueSync,
-  type AgyTrustPrecheckResult,
   type PaneGuardMode,
 } from "./onboarding-core.js";
+import { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
 
-function resolveHumanAgyTrustPrecheck(cwd: string): AgyTrustPrecheckResult | undefined {
-  try {
-    const precheck = checkAgyTrustPrecheckSync({ cwd });
-    for (const line of formatTrustOwnerAlertLines(precheck.alerts)) {
-      process.stderr.write(`[h2a] ${line}\n`);
-    }
-    return precheck;
-  } catch (error) {
-    if (
-      error instanceof OnboardingLaunchError &&
-      (error.code === "cli-workspace-not-trusted" || error.code === "cli-trust-unsupported-cwd")
-    ) {
-      for (const line of formatTrustOwnerAlertLines(readTrustOwnerAlerts())) {
-        process.stderr.write(`[h2a] ${line}\n`);
-      }
-      return undefined;
-    }
-    throw error;
-  }
+// A human launch keeps the host's own consent flow: an untrusted folder or a protected root is
+// reported, not refused. Policy and ledger refusals still throw.
+function resolveHumanTrustPreflight(profile: string, cwd: string): ProfileTrustPreflight | undefined {
+  const preflight = checkProfileTrustPreflightSync({ profile, cwd, softNativeRefusals: true });
+  for (const line of formatTrustOwnerAlertLines(preflight?.alerts ?? [])) process.stderr.write(`[h2a] ${line}\n`);
+  return preflight;
 }
 import {
   emitResumeArchiveNotices,
@@ -1802,17 +1787,15 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   recordLane(lane);
   // Pin the shared dependency tree right after the checkout. An unavailable store keeps the private install.
   await attachLaneStore(lane, probeLaneStore);
-  if (job.tool === "agy") {
-    try {
-      const precheck = checkAgyTrustPrecheckSync({ cwd: runCwd });
-      runCwd = precheck.realCwd;
-      if (!headless && precheck.needsSettingsOverride && precheck.settingsOverrideJson) {
-        argv = { ...argv, args: [...argv.args, "--settings", precheck.settingsOverrideJson] };
-      }
-    } catch (err) {
-      recordLane({ ...lane, close_reason: "precheck-failed" });
-      return { started: false, error: err instanceof Error ? err.message : String(err) };
+  try {
+    const preflight = checkProfileTrustPreflightSync({ profile: job.tool, cwd: runCwd });
+    if (preflight) {
+      runCwd = preflight.realCwd;
+      argv = { ...argv, args: [...argv.args, ...trustPreflightArgs(preflight)] };
     }
+  } catch (err) {
+    recordLane({ ...lane, close_reason: "precheck-failed" });
+    return { started: false, error: err instanceof Error ? err.message : String(err) };
   }
 
   // Propagate the child's remaining spawn-depth budget through the env so a job
@@ -2211,13 +2194,11 @@ export function resumeThrottledJob(job: RegistryEntry): StartJobResult {
   } catch (err) {
     return { started: false, error: (err as Error).message };
   }
-  if (job.tool === "agy") {
-    try {
-      const precheck = checkAgyTrustPrecheckSync({ cwd: runCwd });
-      runCwd = precheck.realCwd;
-    } catch (err) {
-      return { started: false, error: err instanceof Error ? err.message : String(err) };
-    }
+  try {
+    const preflight = checkProfileTrustPreflightSync({ profile: job.tool, cwd: runCwd });
+    if (preflight) runCwd = preflight.realCwd;
+  } catch (err) {
+    return { started: false, error: err instanceof Error ? err.message : String(err) };
   }
 
   // Same env plumbing as startJob (depth budget + REMOTE_JOB_ID). Provider
@@ -6822,32 +6803,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...process.env, ...scopedLaunchEnv(process.env, resumeCwd, "agy-probe"),
           });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
-          try {
-            resumeCwd = canonicalizeWorkspacePath(entry.cwd);
-            const precheck =
-              sessionClass === "background"
-                ? checkAgyTrustPrecheckSync({ cwd: resumeCwd })
-                : resolveHumanAgyTrustPrecheck(resumeCwd);
-            if (precheck) {
-              resumeCwd = precheck.realCwd;
-              if (sessionClass === "background") {
-                for (const line of formatTrustOwnerAlertLines(precheck.alerts)) {
-                  process.stderr.write(`[h2a] ${line}\n`);
-                }
-              }
-              if (precheck.needsSettingsOverride && precheck.settingsOverrideJson) {
-                resumeArgs = [...args, "--settings", precheck.settingsOverrideJson];
+        }
+        try {
+          const preflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd: resumeCwd }) : resolveHumanTrustPreflight(profile, resumeCwd);
+          if (preflight) {
+            resumeCwd = preflight.realCwd;
+            if (sessionClass === "background") {
+              for (const line of formatTrustOwnerAlertLines(preflight.alerts)) {
+                process.stderr.write(`[h2a] ${line}\n`);
               }
             }
-          } catch (error) {
-            if (error instanceof OnboardingLaunchError) {
-              process.stderr.write(`[h2a] ${error.message}\n`);
-              if (error.hint) process.stderr.write(`[h2a] fix: ${error.hint}\n`);
-              process.exitCode = 1;
-              return;
-            }
-            throw error;
+            resumeArgs = [...args, ...trustPreflightArgs(preflight)];
           }
+        } catch (error) {
+          if (error instanceof OnboardingLaunchError) {
+            process.stderr.write(`[h2a] ${error.message}\n`);
+            if (error.hint) process.stderr.write(`[h2a] fix: ${error.hint}\n`);
+            process.exitCode = 1;
+            return;
+          }
+          throw error;
         }
         // The native start REPORTS the pty leader, which is the launch wrapper —
         // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
@@ -7522,38 +7497,34 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 headless: opts.headless === true,
                 humanTerminal: opts.attachedTerminal !== false,
               });
-        let agyPrecheck: ReturnType<typeof checkAgyTrustPrecheckSync> | undefined;
+        let trustPreflight: ProfileTrustPreflight | undefined;
         if (profile === "agy") {
           const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
             ...process.env, ...scopedLaunchEnv(process.env, cwd, "agy-probe"),
           });
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
-          try {
-            cwd = canonicalizeWorkspacePath(cwd);
+        }
+        try {
+          trustPreflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd }) : resolveHumanTrustPreflight(profile, cwd);
+          if (trustPreflight) {
+            cwd = trustPreflight.realCwd;
             if (sessionClass === "background") {
-              agyPrecheck = checkAgyTrustPrecheckSync({ cwd });
-              cwd = agyPrecheck.realCwd;
-              for (const line of formatTrustOwnerAlertLines(agyPrecheck.alerts)) {
+              for (const line of formatTrustOwnerAlertLines(trustPreflight.alerts)) {
                 process.stderr.write(`[h2a] ${line}\n`);
               }
-            } else {
-              agyPrecheck = resolveHumanAgyTrustPrecheck(cwd);
-              if (agyPrecheck) {
-                cwd = agyPrecheck.realCwd;
-              }
             }
-          } catch (error) {
-            if (error instanceof OnboardingLaunchError) {
-              process.stderr.write(`[h2a] ${error.message}\n`);
-              if (error.hint) process.stderr.write(`[h2a] fix: ${error.hint}\n`);
-              if (opts.json) {
-                process.stdout.write(`${JSON.stringify(error.toRunFailure(opts.name ?? slugify(cwd)))}\n`);
-              }
-              process.exitCode = 1;
-              return;
-            }
-            throw error;
           }
+        } catch (error) {
+          if (error instanceof OnboardingLaunchError) {
+            process.stderr.write(`[h2a] ${error.message}\n`);
+            if (error.hint) process.stderr.write(`[h2a] fix: ${error.hint}\n`);
+            if (opts.json) {
+              process.stdout.write(`${JSON.stringify(error.toRunFailure(opts.name ?? slugify(cwd)))}\n`);
+            }
+            process.exitCode = 1;
+            return;
+          }
+          throw error;
         }
         let activeGateway: string | undefined;
         const h2a = getH2aConfig();
@@ -7654,9 +7625,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 2;
             return;
           }
-          if (profile === "agy" && !opts.headless && agyPrecheck?.needsSettingsOverride && agyPrecheck.settingsOverrideJson) {
-            args = [...args, "--settings", agyPrecheck.settingsOverrideJson];
-          }
+          args = [...args, ...trustPreflightArgs(trustPreflight)];
           if (opts.resume && args.length === 0) {
             process.stderr.write(
               `[h2a] profile "${profile}" has no verified local resume argv; start it without -r/--resume\n`,
@@ -10692,10 +10661,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               : relaunchInSession(action.name, retypeCmd);
           let relaunched = false;
           try {
+            if (retypeEntry?.cwd) checkProfileTrustPreflightSync({ profile: retypeEntry.tool ?? classifyCliCommand(retypeCmd), cwd: retypeEntry.cwd });
             if (isAgyRetype) {
-              if (retypeEntry?.cwd) {
-                checkAgyTrustPrecheckSync({ cwd: retypeEntry.cwd });
-              }
               relaunched = withAgyStartQueueSync(() => ({
                 result: runRetype(),
                 workerPid: localSessionPanePid(resolveAgentPane(action.name) ?? ""),
@@ -13085,6 +13052,7 @@ if (isEntryPoint()) {
 
 export { main as dispatchH2a, launchVibeHeadless, queryLanes };
 export { dedicatedRunWorktree } from "./vibe-headless.js";
+export { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
 export { getH2aConfig, resolveConfigPath } from "./config.js";
 /** Vibe fleet gate: configurable path, exact-argv wrapping, typed timeout. */
 export {
