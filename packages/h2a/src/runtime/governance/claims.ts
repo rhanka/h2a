@@ -11,7 +11,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 import { canonicalAddress, localStorePaths } from "../local-files/index.js";
 import { safeRealpath } from "../onboarding-core.js";
@@ -28,8 +28,8 @@ export interface ConductorClaimEvent {
   readonly at: string;
   readonly gitCommonDir?: string;
 }
-export type ConductorClaim = ConductorClaimEvent;
 export type ClaimFilterOptions = { readonly gitCommonDir?: string; readonly legacyClaimants?: ReadonlySet<string> };
+export const normalizeGitCommonDir = (dir: unknown): string | undefined => typeof dir === "string" && isAbsolute(dir) ? (safeRealpath(dir) ?? resolve(dir)) : undefined;
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -101,15 +101,16 @@ export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspa
   // Compare workspace ids CANONICALLY so a claim stored raw still matches a
   // canonicalized lookup (conductorFor passes canonicalAddress(workspaceId)).
   const workspaceIds = new Set([workspaceId, ...legacyIds].map(canonicalAddress));
-  const normCommon = opts?.gitCommonDir !== undefined ? (safeRealpath(opts.gitCommonDir) ?? resolve(opts.gitCommonDir)) : undefined;
+  const normCommon = normalizeGitCommonDir(opts?.gitCommonDir);
+  if (opts?.gitCommonDir !== undefined && normCommon === undefined) return [];
 
   const latest = new Map<string, ConductorClaimEvent>();
   for (const ev of events) {
     if (!workspaceIds.has(canonicalAddress(ev.workspaceId))) continue;
     const instance = canonicalAddress(ev.instance);
     if (normCommon !== undefined) {
-      const evDir = ev.gitCommonDir !== undefined ? (safeRealpath(ev.gitCommonDir) ?? resolve(ev.gitCommonDir)) : undefined;
-      if (evDir !== normCommon && !(evDir === undefined && opts?.legacyClaimants?.has(instance))) continue;
+      const evDir = normalizeGitCommonDir(ev.gitCommonDir);
+      if (ev.gitCommonDir !== undefined ? evDir !== normCommon : !opts?.legacyClaimants?.has(instance)) continue;
     }
     const prev = latest.get(instance);
     if (!prev || ev.at >= prev.at) {
@@ -186,13 +187,8 @@ export function reassertHeldConductorClaim(input: {
   // that claimed earlier and was folded out by our own claim still owns the
   // workspace until it releases, so the conflict is read from every claim that
   // ever landed, not from the survivor.
-  const claimants = new Set(
-    events
-      .filter((event) =>
-        event.type === "claim" &&
-        canonicalAddress(event.workspaceId) === canonicalAddress(input.workspaceId))
-      .map((event) => canonicalAddress(event.instance))
-  );
+  const latestDir = normalizeGitCommonDir(latest.gitCommonDir);
+  const claimants = new Set(events.filter((e) => e.type === "claim" && canonicalAddress(e.workspaceId) === canonicalAddress(input.workspaceId) && (latestDir === undefined || (normalizeGitCommonDir(e.gitCommonDir) ?? latestDir) === latestDir)).map((e) => canonicalAddress(e.instance)));
   const other = [...claimants].find((claimant) => claimant !== instance && input.isLive(claimant));
   if (other !== undefined) {
     return { reasserted: false, conflict: { code: CLAIM_CONFLICT_CODE, instance: other } };

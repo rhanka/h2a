@@ -136,6 +136,7 @@ const scopeIds = (x: { workspaceId?: string; scope?: string; localCloneKey?: str
   [x.localCloneKey, x.workspaceId ?? x.scope, x.legacyWorkspaceId].filter((v): v is string => Boolean(v));
 const capFor = (caps: Record<string, number>, x: Parameters<typeof scopeIds>[0]) => scopeIds(x).map(k => caps[k]).find(v => v !== undefined) ?? 0;
 const sameScope = (a: Parameters<typeof scopeIds>[0], b: Parameters<typeof scopeIds>[0]) => {
+  if (a.localCloneKey && b.localCloneKey) return a.localCloneKey === b.localCloneKey;
   const set = new Set(scopeIds(a));
   return scopeIds(b).some(k => set.has(k));
 };
@@ -252,7 +253,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
       const signed = delegatedGrants ?? readGrants(paths);
       const authorize = (capability: Capability, resultDigest?: string) => {
         const fresh = requireIdentity();
-        if (fresh.sessionId !== identity.sessionId || fresh.workspaceId !== identity.workspaceId || fresh.conductorName !== identity.conductorName) {
+        if (fresh.sessionId !== identity.sessionId || fresh.workspaceId !== identity.workspaceId || fresh.conductorName !== identity.conductorName || fresh.localCloneKey !== identity.localCloneKey || fresh.gitCommonDir !== identity.gitCommonDir) {
           throw new Error("the conductor binding changed during the operation");
         }
         return authorizeHarnessOperation(store, paths, signed, caller!.signer, fresh, capability,

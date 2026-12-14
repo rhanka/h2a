@@ -960,6 +960,7 @@ export function resolveConductorTrustContextSync(
     failTrust("trust-caller-not-conductor", "conductor name is missing or claimed by multiple fresh sessions in this workspace");
   }
   const binding = resolveLocalRepoBinding(workspaceReal, machineId, env);
+  if (/^ws:[a-f0-9]{64}$/.test(presenceWorkspaceId) && !binding) failTrust("trust-caller-not-conductor", `cannot verify local repo binding for ${instance} (${workspaceReal})`);
   return { instance, root, workspaceReal, workspaceId,
     ...(binding ? { localCloneKey: binding.localCloneKey, legacyWorkspaceId: binding.legacyWorkspaceId, repoWorkspaceId: binding.repoWorkspaceId, gitCommonDir: binding.gitCommonDir } : {}),
     ...(presence.name ? { conductorName: presence.name } : {}),
