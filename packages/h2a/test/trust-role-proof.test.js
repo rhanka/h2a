@@ -359,3 +359,66 @@ test("M1: a same-pid row with another startTime is still a live foreign owner", 
   assert.deepEqual(result.superseded, []);
   assert.ok(readPresence(fx.root, "sess:old"), "original row kept");
 });
+
+/**
+ * G1 — the two CI regressions of this guard (#913, run 49285973171). A second
+ * live process for the SAME instance is not a fork when the identity layer
+ * resolved that instance from the caller's OWN conversation binding (or minted
+ * it): it is a sibling attachment — a concurrent `mcp-serve` bridge, or the
+ * resumed CLI of one conversation whose previous MCP row is still fresh. It
+ * supersedes as on main. The proof is the discriminator: an unproven writer
+ * (an operator `--instance` label, or a raw presence caller) stays refused.
+ */
+test("G1: a sibling bridge of the same instance supersedes a live one (concurrent cohort)", (t) => {
+  const fx = fixture(t);
+  const first = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, first, { sessionId: "sess:bridge-one", host: "claude", name: "inc3" }));
+  const second = spawnAlive(t);
+  const registry = new SessionRegistry(fx.root, { autoHeartbeat: false });
+  t.after(() => registry.closeAll());
+  const opened = registry.open(registryRequest(fx, {
+    sessionId: "sess:bridge-two",
+    host: "claude",
+    name: "inc3",
+    pid: second.pid,
+    startTime: second.startTime,
+    ownsInstance: true,
+  }));
+  assert.equal(opened.instance, INSTANCE, "the sibling resolves the one identity of the conversation");
+  assert.equal(readPresence(fx.root, "sess:bridge-one"), undefined, "the sibling row is superseded");
+  assert.equal(readPresence(fx.root, "sess:bridge-two")?.instance, INSTANCE);
+});
+
+test("G1: a resumed CLI of the same conversation supersedes its still-fresh previous MCP row", (t) => {
+  const fx = fixture(t);
+  const previous = spawnAlive(t);
+  writeRow(fx.root, liveMainRow(fx, previous, {
+    sessionId: "sess:previous-mcp",
+    instance: RESUMED,
+    host: "codex",
+    name: "resumed",
+    launchContext: {
+      cwd: fx.repo,
+      command: "h2a mcp-serve --host codex",
+      nativePty: { session: "h2a-orchard-resumed" }
+    }
+  }));
+  const resumed = spawnAlive(t);
+  const resumedRow = row({
+    sessionId: "sess:resumed-cli",
+    instance: RESUMED,
+    host: "codex",
+    name: "resumed",
+    pid: resumed.pid,
+    startTime: resumed.startTime,
+    bootId: REAL_BOOT,
+    workspace: { id: fx.binding.workspaceId, path: fx.repo, host: "codex", label: "resumed" }
+  });
+  const unproven = writePresenceSuperseding(fx.root, { ...resumedRow, sessionId: "sess:unproven" });
+  assert.equal(unproven.liveConflict, "sess:previous-mcp", "without the proof the fresh row still owns the instance");
+  assert.deepEqual(unproven.superseded, []);
+  const written = writePresenceSuperseding(fx.root, resumedRow, { instanceOwnedByCaller: true });
+  assert.equal(written.liveConflict, undefined, "the resumed CLI is a sibling, not a foreign owner");
+  assert.deepEqual(written.superseded, ["sess:previous-mcp"]);
+  assert.equal(readPresence(fx.root, "sess:resumed-cli")?.instance, RESUMED);
+});
