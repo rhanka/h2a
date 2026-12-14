@@ -162,7 +162,7 @@ export type TrustRoleSchemaResult<T> =
 const ID = /^[a-z0-9]+(?:[-:._][a-z0-9]+)*$/;
 const DEFINITION_KEYS = ["id", "revision", "powers", "lease", "approvalLifetime"];
 const LEASE_KEYS = ["defaultSeconds", "minSeconds", "maxSeconds", "revocable"];
-const MIN_LEASE_SECONDS = 60;
+export const MIN_LEASE_SECONDS = 60;
 
 function bag(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
