@@ -1383,9 +1383,7 @@ export function handleConductorClaim(
   }
 }
 
-export async function handleConductorClaimAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> {
-  return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_claim: missing 'instance'" } : conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) }));
-}
+export async function handleConductorClaimAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_claim: missing 'instance'" } : conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
 
 /**
  * h2a_conductor_release — append a conductor release for (workspaceId, instance)
@@ -1419,9 +1417,7 @@ export function handleConductorRelease(
   }
 }
 
-export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> {
-  return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) }));
-}
+export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
 
 /**
  * h2a_conductor_launch_check — DRY-RUN conductor launch recommendation (D3).
