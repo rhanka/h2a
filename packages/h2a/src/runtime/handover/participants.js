@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { OwnershipRegistry, OperationLedger } from './ownership.js';
-import { WakeJournal } from './wake.js';
+import { WakeJournal, isWakeResidue, wakeResidueItem } from './wake.js';
 import { LaunchJournal } from './launch-memo.js';
 import { establishWriterControl, establishWriterControlAsync, readWriterGate, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
 import { readState, publishState } from './state.js';
@@ -89,6 +89,12 @@ export class Participants {
       operations: this.ledger.inventoryOperations(), quarantines: [], launches: [...this.attachments.values()].flatMap(a => a.launches.memos().map(m => m.launchId)),
       endpointPinned: this.marker.endpointMode === 'fixed', writerRestrictions: restriction === 'qualified' ? [] : [restriction],
       managedImage: this.marker.handoverCapabilities.managedImage };
+  }
+  // #939: residue from the registry (survives restart/disconnect), not live attachments. No caller = trusted in-process; `control` = all; otherwise own only.
+  wakeResidue(caller) {
+    this.registry.syncIfExternalChange();
+    return [...this.registry.wakesByAttachment.values()].flatMap(m => [...m.values()])
+      .filter(v => isWakeResidue(v) && (!caller || caller === 'control' || v.attachmentId === caller)).map(wakeResidueItem);
   }
   barrier(handoverId) {
     return this.registry.withLock(() => {

@@ -6,6 +6,7 @@ import { validate, safeRelative } from './formats.js';
 import { privateDirectory, readState, publishState, replaceState } from './state.js';
 import { mutationLock, mutationLockAsync, readWriterGate, currentExecution } from './mutation.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
+import { WAKE_ATTEMPTS_EXHAUSTED } from './wake.js';
 
 export const MAX_RETAINED_TERMINAL_PER_FAMILY = 64;
 export const MAX_EFFECTS_PER_ACTIVE_ATTACHMENT = 256;
@@ -570,7 +571,13 @@ function terminalUnknownSettlement(op) {
   // Every recognised terminal `unknown` settlement: recorded once, durable,
   // and never a live wait again. Non-terminal unknown operations are absent
   // here and keep blocking until their owner settles or is proven dead.
-  return callSettledWithUnknownEffects(op) || wakeAbandonedAtDeadline(op) || deadOwnerSettled(op);
+  return callSettledWithUnknownEffects(op) || wakeAbandonedAtDeadline(op) || deadOwnerSettled(op) ||
+    wakeAttemptsExhausted(op);
+}
+
+function wakeAttemptsExhausted(op) {
+  // #939: as #938/#941, this terminal settlement never blocks a drain, on this or a reopened ledger.
+  return op.kind === 'wake' && op.state === 'unknown' && op.result?.reason === WAKE_ATTEMPTS_EXHAUSTED;
 }
 
 function settlementReasonOf(op) {
@@ -809,11 +816,8 @@ export class OperationLedger {
     if (stamp !== null && stamp !== undefined) {
       this.registry.rootFileStamps.set(name, stamp);
     }
-    if (wakeAbandonedAtDeadline(value) || deadOwnerSettled(value)) {
-      // Terminal unknown settlements leave the active set at recording time,
-      // so a reopened ledger hydrating the durable file never resurrects
-      // them as blockers (#941, as #938 for wake abandonment). The file and
-      // its owner effect stay durable and readable via getOperation().
+    if (wakeAbandonedAtDeadline(value) || deadOwnerSettled(value) || wakeAttemptsExhausted(value)) {
+      // Terminal settlements leave the active set here, so a reopened ledger never resurrects them as blockers; the file stays readable via getOperation().
       this.activeById.delete(value.operationId);
       this.retainedCompleted.delete(value.operationId);
     } else if (value.state === 'completed') {
