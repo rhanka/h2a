@@ -898,9 +898,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     if (isCentralLockFreeRead(name, args) && typeof options.participant.read === "function") {
       return options.participant.read(() => {
         if (name !== "h2a_conductor") return callToolUnfenced(name, args, context);
-        // `h2a_conductor` is IDENTITY_INDEPENDENT_TOOLS, so needsActivation() is
-        // always false here and guardIdentity() always passes: this branch only
-        // owes the caller the bounded background recovery the fenced path runs.
+        // `h2a_conductor` is IDENTITY_INDEPENDENT_TOOLS, so needsActivation() is always
+        // false and guardIdentity() always passes: only the fenced path's retry() is owed.
         options.identity?.retry();
         return guardIdentity(name, args) ?? handleConductorAsync(store.paths.root, args as never);
       });
