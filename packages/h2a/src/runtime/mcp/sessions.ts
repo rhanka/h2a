@@ -24,7 +24,8 @@ import {
   writePresenceIfCurrent,
   writePresenceIfCurrentAsync,
   writePresenceSuperseding,
-  writePresenceSupersedingAsync
+  writePresenceSupersedingAsync,
+  type SupersedingWriteResult
 } from "../local-files/presence.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
@@ -380,14 +381,16 @@ export class SessionRegistry {
    * registered since the guard outside it is visible. False when one won.
    */
   private republish(sessionId: string, entry: SessionEntry, row: H2ASession): boolean {
-    if (writePresenceIfCurrent(this.root, row).superseded.length === 0) return true;
+    const result = writePresenceIfCurrent(this.root, row);
+    if (!result.liveConflict && result.superseded.length === 0) return true;
     this.retireDead(sessionId, entry);
     return false;
   }
 
   private async republishAsync(sessionId: string, entry: SessionEntry, row: H2ASession,
     options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number }): Promise<boolean> {
-    if ((await writePresenceIfCurrentAsync(this.root, row, options)).superseded.length === 0) return true;
+    const result = await writePresenceIfCurrentAsync(this.root, row, options);
+    if (!result.liveConflict && result.superseded.length === 0) return true;
     this.retireDead(sessionId, entry);
     return false;
   }
@@ -396,6 +399,13 @@ export class SessionRegistry {
   private retireDead(sessionId: string, entry: SessionEntry): void {
     this.extinguishLocal([sessionId]);
     try { deletePresence(this.root, sessionId); } catch { /* best-effort */ }
+  }
+
+  /** A live foreign owner (#913 fork guard) refuses the open; otherwise retire
+   * what the superseding write extinguished. */
+  private acceptSuperseded(result: SupersedingWriteResult): void {
+    if (result.liveConflict) throw new Error(`session_concurrent_instance_conflict: live session ${result.liveConflict} already holds this instance in the workspace`);
+    this.extinguishLocal(result.superseded);
   }
 
   /** Retire locally-held entries the superseding write just extinguished. */
@@ -699,7 +709,7 @@ export class SessionRegistry {
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
     const session = this.buildSession({ ...request, workspace }, sessionId, now);
-    this.extinguishLocal(writePresenceSuperseding(this.root, session).superseded);
+    this.acceptSuperseded(writePresenceSuperseding(this.root, session));
     const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
     if (workspace !== undefined) entry.workspaceBinding = workspace;
     if (this.autoHeartbeat) {
@@ -727,7 +737,7 @@ export class SessionRegistry {
       const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
       const now = nowIso();
       const session = this.buildSession({ ...request, workspace }, sessionId, now);
-      this.extinguishLocal((await writePresenceSupersedingAsync(this.root, session)).superseded);
+      this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, session));
       const entry: SessionEntry = { session, lastActivityAt: now, lastHeartbeatMs: Date.parse(now) };
       if (workspace !== undefined) entry.workspaceBinding = workspace;
       if (this.autoHeartbeat) {
@@ -753,16 +763,19 @@ export class SessionRegistry {
   ): H2ASession {
     const workspace = this.boundWorkspace(request, "SessionRegistry.open");
     const now = nowIso();
-    this.applyRequest(entry, request, workspace, now);
     const next: H2ASession = {
-      ...entry.session,
+      ...this.applyRequest(entry.session, request),
       ...(workspace !== undefined ? { workspace } : {}),
       state: "live",
       heartbeatAt: now,
-      lastMcpActivityAt: entry.lastActivityAt
+      lastMcpActivityAt: now
     };
-    this.extinguishLocal(writePresenceSuperseding(this.root, next).superseded);
+    // Nothing is committed to the entry before the row is: a refused write
+    // (live sibling) must not leave a name or workspace behind.
+    this.acceptSuperseded(writePresenceSuperseding(this.root, next));
     entry.session = next;
+    if (workspace !== undefined) entry.workspaceBinding = workspace;
+    entry.lastActivityAt = now;
     entry.lastHeartbeatMs = Date.parse(now);
     return next;
   }
@@ -774,16 +787,17 @@ export class SessionRegistry {
   ): Promise<H2ASession> {
     const workspace = this.boundWorkspace(request, "SessionRegistry.openAsync");
     const now = nowIso();
-    this.applyRequest(entry, request, workspace, now);
     const next: H2ASession = {
-      ...entry.session,
+      ...this.applyRequest(entry.session, request),
       ...(workspace !== undefined ? { workspace } : {}),
       state: "live",
       heartbeatAt: now,
-      lastMcpActivityAt: entry.lastActivityAt
+      lastMcpActivityAt: now
     };
-    this.extinguishLocal((await writePresenceSupersedingAsync(this.root, next)).superseded);
+    this.acceptSuperseded(await writePresenceSupersedingAsync(this.root, next));
     entry.session = next;
+    if (workspace !== undefined) entry.workspaceBinding = workspace;
+    entry.lastActivityAt = now;
     entry.lastHeartbeatMs = Date.parse(now);
     return next;
   }
@@ -803,13 +817,8 @@ export class SessionRegistry {
     this.entries.set(sessionId, entry);
   }
 
-  /** Fold the mutable request fields into a held entry without dropping a name. */
-  private applyRequest(
-    entry: SessionEntry,
-    request: OpenSessionRequest,
-    workspace: H2AWorkspaceRef | undefined,
-    now: string
-  ): void {
+  /** Fold the mutable request fields into a session without dropping a name. */
+  private applyRequest(session: H2ASession, request: OpenSessionRequest): H2ASession {
     const patch: Record<string, unknown> = {};
     if (request.host !== undefined) patch.host = request.host;
     if (request.name !== undefined) patch.name = request.name;
@@ -819,16 +828,14 @@ export class SessionRegistry {
     if (request.launchContext !== undefined) patch.launchContext = request.launchContext;
     if (request.interests !== undefined) {
       patch.interests = {
-        scopes: request.interests.scopes ?? entry.session.interests.scopes,
-        negotiations: request.interests.negotiations ?? entry.session.interests.negotiations
+        scopes: request.interests.scopes ?? session.interests.scopes,
+        negotiations: request.interests.negotiations ?? session.interests.negotiations
       };
     }
     if (request.subscribedTopics !== undefined) {
       patch.subscribedTopics = normalizeTopics(request.subscribedTopics);
     }
-    if (workspace !== undefined) entry.workspaceBinding = workspace;
-    entry.session = { ...entry.session, ...patch } as H2ASession;
-    entry.lastActivityAt = now;
+    return { ...session, ...patch } as H2ASession;
   }
 
   close(sessionId: string, finalState: H2ASessionState = "closed"): H2ASession | undefined {
