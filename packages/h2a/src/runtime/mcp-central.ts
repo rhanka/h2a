@@ -359,7 +359,7 @@ function createCentralApp(
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
   options: { requestStop(): void; probeState(): { gate: string; authSlots: { used: number; limit: number } }; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
-): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(cancelExpired?: boolean): Promise<CentralQuiesceDrain>; blockers(): unknown[]; attachments(): number; inFlight(): number; progress(): CentralProgressSnapshot; close(): Promise<void> } {
+): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(cancelExpired?: boolean): Promise<CentralQuiesceDrain>; blockers(): unknown[]; attachments(): number; inFlight(): number; progress(): CentralProgressSnapshot; beginClose(): void; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
     setInterval: (fn, ms) => setInterval(fn, ms),
@@ -846,10 +846,11 @@ function createCentralApp(
         }
       }
     }
+    const stoppingRefusal = () => context.json({ error: "central MCP is stopping", reason: "admission_closed", accepted: false, execution: "not_started", retrySafe: true }, 503);
+    if (closing) return stoppingRefusal();
     activeCalls++; drainRevision++;
     try {
     if (options.precheck) return context.json({ error: "precheck_admission_closed" }, 409);
-    if (closing) return context.json({ error: "central MCP is stopping" }, 503);
     const lockBudget = { deadline: performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS, signal: context.req.raw.signal };
     let admissionsOpen: boolean;
     try {
@@ -860,6 +861,7 @@ function createCentralApp(
       }
       throw error;
     }
+    if (closing) return stoppingRefusal();
     if (!admissionsOpen) {
       let control = context.req.method === "GET";
       if (context.req.method === "POST") {
@@ -1061,16 +1063,20 @@ function createCentralApp(
     attachments: () => sessions.size,
     inFlight: () => activeCalls + refusing,
     progress: () => progress.snapshot(),
+    beginClose() {
+      if (closing) return;
+      closing = true;
+      progress.markClosing(clock.now());
+      clock.clearInterval(sweep);
+      stopPresenceJanitor();
+      lag.disable();
+    },
     async close() {
-    closing = true;
-    progress.markClosing(clock.now());
-    clock.clearInterval(sweep);
-    stopPresenceJanitor();
-    lag.disable();
-    await focusBuildManager.close().catch(() => {});
-    await Promise.all([...sessions.entries()].map(([id, attachment]) => closeAttachment(id, attachment)));
-    await options.browserDriver?.close();
-  } };
+      this.beginClose();
+      await focusBuildManager.close().catch(() => {});
+      await Promise.all([...sessions.entries()].map(([id, attachment]) => closeAttachment(id, attachment)));
+      await options.browserDriver?.close();
+    } };
 }
 
 export interface CentralLoadSample {
@@ -1712,16 +1718,32 @@ export async function startCentralMcpServer(
         if (standbyTimer) clearTimeout(standbyTimer);
         // A stop that is not a committed swap reopens held work as refusals.
         if (gate.state !== "OPEN" && gate.state !== "COMMITTED") gate.commit(null);
-        await application!.close();
         if (handedOver) {
-          // A committed swap answers every held or late request with an
-          // authenticated not_started refusal. Let those answers leave before
-          // cutting sockets (bounded), or a shim would read a dispatched
-          // request without answer as outcome_unknown.
-          const quiet = Date.now() + 2_000;
-          while ((gate.held() > 0 || application!.inFlight() > 0) && Date.now() < quiet) await sleep(25);
+          await application!.close();
+          // Give held and late requests the full drain window after teardown
+          // to receive authenticated not_started refusals before sockets close.
+          const quiet = performance.now() + 2_000;
+          while ((gate.held() > 0 || application!.inFlight() > 0) && performance.now() < quiet) await sleep(25);
           httpServer!.closeIdleConnections();
           await sleep(50);
+        } else {
+          // Keep attachments and sockets alive while admitted calls finish and
+          // pre-challenged clients receive signed non-admission refusals.
+          application!.beginClose();
+          (authentication as any).ready = false;
+          const drainBusy = () => gate.held() > 0 || application!.inFlight() > 0 ||
+            httpServer!.inFlightResponses() > 0 || httpServer!.pendingChallenges() > 0;
+          const quiet = performance.now() + 5_000;
+          let hadInFlight = drainBusy();
+          while (drainBusy() && performance.now() < quiet) await sleep(15);
+          httpServer!.closeIdleConnections();
+          await application!.close();
+          if (drainBusy()) hadInFlight = true;
+          while (drainBusy() && performance.now() < quiet) await sleep(15);
+          if (hadInFlight) {
+            httpServer!.closeIdleConnections();
+            await sleep(50);
+          }
         }
         httpServer!.closeAllConnections();
         await new Promise<void>((resolve, reject) => httpServer!.close(error => error ? reject(error) : resolve()));
