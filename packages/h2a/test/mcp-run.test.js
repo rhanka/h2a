@@ -109,7 +109,7 @@ test("routes the runtime subprocess environment for each supported agent profile
 });
 
 
-test("h2a_run descriptor is exact, background-only, and shared by the local MCP", () => {
+test("h2a_run descriptor allows name-only status and requires background launches", () => {
   withWorkspace(({ workspaceRoot, storeRoot }) => {
     const server = createMcpServer({
       root: storeRoot,
@@ -119,12 +119,10 @@ test("h2a_run descriptor is exact, background-only, and shared by the local MCP"
     const descriptor = server.listTools().find((tool) => tool.name === "h2a_run");
     assert.ok(descriptor);
     assert.equal(descriptor.inputSchema.additionalProperties, false);
-    assert.deepEqual(descriptor.inputSchema.required, [
-      "profile",
-      "name",
-      "workspace",
-      "prompt",
-      "background"
+    assert.deepEqual(descriptor.inputSchema.required, ["name"]);
+    assert.deepEqual(descriptor.inputSchema.anyOf, [
+      { maxProperties: 1 },
+      { required: ["profile", "workspace", "prompt", "background"] }
     ]);
     assert.equal(descriptor.inputSchema.properties.background.const, true);
     assert.deepEqual(descriptor.inputSchema.properties.profile.enum, [
