@@ -115,6 +115,94 @@ test("sendLocalMessage resolves a live display name and deposits a sender-signed
   assert.deepEqual(f.store.readInbox(f.recipient), [result.envelope]);
 });
 
+test("the sidecar can deliver an arrival frame without surfacing the envelope to Claude", (t) => {
+  const f = fixture(t);
+  const received = [];
+  const server = createMcpServer({ root: f.root, notifications: { sink: (notification) => {
+    received.push(notification);
+    return { accepted: true, delivered: true };
+  } } });
+  server.callTool("h2a_session_open", { instance: f.recipient });
+  server.notifications.tick();
+  const sender = createMcpServer({ root: f.root, sendContext: {
+    instance: f.sender, privateKeyPem: f.senderKeys.privateKeyPem
+  } });
+  const sent = sender.callTool("h2a_send", { to: f.recipient, message: "agent inbox", backend: "local" });
+  assert.equal(sent.recipientLive, true);
+  server.notifications.tick();
+
+  const arrival = received.find((notice) => notice.params.topic === "inbox.envelope_arrived");
+  assert.equal(arrival.method, "notifications/h2a");
+  assert.deepEqual(arrival.params.data, { instance: f.recipient, envelopeId: sent.envelope.id });
+  const transport = server.notifications.checkpointState().notifications.find((event) => event.notification === arrival);
+  assert.equal(transport.delivered, true);
+  assert.equal(transport.applicationAcknowledged, false);
+  assert.deepEqual(server.callTool("h2a_inbox", { action: "read", instance: f.recipient }).envelopes, [sent.envelope]);
+  assert.equal(f.store.readInboxEntries(f.recipient)[0].wake, "pending");
+});
+
+test("inbox_commit_preserves_pending_wake_across_restart", (t) => {
+  const f = fixture(t);
+  const sent = sendLocalMessage({
+    store: f.store, to: f.recipient, message: "pending wake",
+    signer: { instance: f.sender, privateKeyPem: f.senderKeys.privateKeyPem }
+  });
+  const restarted = createLocalStore({ root: f.root });
+  assert.deepEqual(restarted.readInbox(f.recipient), [sent.envelope]);
+  assert.equal(sent.deliveryState, "deposited");
+  assert.deepEqual(restarted.readInboxEntries(f.recipient), [
+    { id: sent.envelope.id, envelope: sent.envelope, wake: "pending" }
+  ]);
+  // An old writer replaying the same envelope must not erase the obligation.
+  restarted.putInboxMessage(f.recipient, sent.envelope);
+  assert.equal(restarted.readInboxEntries(f.recipient)[0].wake, "pending");
+  assert.throws(() => restarted.putInboxMessage(f.recipient, { ...sent.envelope, body: {} }), /conflicting envelope/);
+  assert.equal(verifyEnvelopeSignature(restarted.readInbox(f.recipient)[0], f.senderKeys.publicKeyPem), true);
+});
+
+test("attempted_notification_is_not_positive_evidence", (t) => {
+  const f = fixture(t);
+  const sent = sendLocalMessage({
+    store: f.store, to: f.recipient, message: "old unread message",
+    signer: { instance: f.sender, privateKeyPem: f.senderKeys.privateKeyPem },
+    now: () => Date.now() - 60_000
+  });
+  const attempts = [];
+  const server = createMcpServer({ root: f.root, notifications: {
+    sink: () => ({ accepted: true, delivered: true }),
+    wakePort: { attempt: (wake) => { attempts.push(wake); } }
+  } });
+  server.callTool("h2a_session_open", { instance: f.recipient });
+  server.notifications.tick();
+  server.notifications.tick();
+  assert.deepEqual(attempts, [{ recipient: f.recipient, envelopeId: sent.envelope.id }]);
+  assert.equal(f.store.readInboxEntries(f.recipient)[0].wake, "pending");
+
+  const status = server.callTool("h2a_discover_sessions", { instance: f.recipient }).inbox;
+  assert.equal(status.unreadCount, 1);
+  assert.ok(status.oldestUnreadAgeMs >= 60_000);
+  assert.equal(status.pendingWakeCount, 1);
+  assert.equal(status.wakeStatus, "unqualified: no agent-facing notification");
+  const output = capture(f.dir);
+  assert.equal(runCli(["status", "--root", f.root, "--instance", f.recipient], output.streams), 0);
+  assert.equal(JSON.parse(output.stdout()).inbox.unreadCount, 1);
+
+  const pop = { action: "pop", instance: f.recipient, envelopeId: sent.envelope.id };
+  assert.deepEqual(server.callTool("h2a_inbox", pop).envelope, sent.envelope);
+  assert.match(server.callTool("h2a_inbox", pop).error, /no envelope/);
+  const empty = server.callTool("h2a_discover_sessions", { instance: f.recipient }).inbox;
+  assert.equal(empty.unreadCount, 0);
+  assert.equal(empty.oldestUnreadAgeMs, null);
+  assert.equal(empty.pendingWakeCount, 0);
+
+  // A bare pre-upgrade inbox entry still contributes to unread status.
+  f.store.putInboxMessage(f.recipient, sent.envelope);
+  const legacy = server.callTool("h2a_discover_sessions", { instance: f.recipient }).inbox;
+  assert.equal(legacy.unreadCount, 1);
+  assert.equal(legacy.pendingWakeCount, 0);
+  assert.ok(legacy.oldestUnreadAgeMs >= 60_000);
+});
+
 test("sendLocalMessage turns a unique live alias hint into honest direct delivery", (t) => {
   const f = fixture(t);
   live(f.root, f.recipient);

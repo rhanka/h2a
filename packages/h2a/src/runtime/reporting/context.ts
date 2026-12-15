@@ -1,14 +1,10 @@
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-import {
-  isH2AEnvelope,
-  isH2ASession,
-  type H2AEnvelope,
-  type H2ASession
-} from "@sentropic/h2a";
+import { isH2ASession, type H2ASession } from "@sentropic/h2a";
 
 import { listBlockages } from "../blockage/index.js";
+import { decodeInboxEntry } from "../inbox/wake-obligation.js";
 import { listObjectiveLoops, type H2AObjectiveLoop } from "../loop/index.js";
 import {
   inboxDir,
@@ -171,8 +167,9 @@ function readInboxMetadata(
       if (!name.endsWith(".json")) continue;
       try {
         const parsed: unknown = JSON.parse(readFileSync(join(dir, name), "utf8"));
-        if (!isH2AEnvelope(parsed)) continue;
-        const envelope = parsed as H2AEnvelope;
+        const entry = decodeInboxEntry(parsed);
+        if (!entry) continue;
+        const { envelope } = entry;
         if (seen.has(envelope.id)) continue;
         seen.add(envelope.id);
         out.push({

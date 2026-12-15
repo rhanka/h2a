@@ -55,6 +55,7 @@ import {
   type ConductorLaunchCheckOpts
 } from "../governance/launch-check.js";
 import { observeProcess } from "../handover/admission.js";
+import { inboxStatus } from "../inbox/status.js";
 import { canonicalAddress, isHostQualifiedAddress, listPresence, resolveRecipient, writePresence } from "../local-files/index.js";
 import { hasLivePresenceOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
@@ -1035,7 +1036,8 @@ function discoveryNameKey(value: string): string | undefined {
 export function handleDiscoverSessions(
   sessions: SessionRegistry,
   args: { scope?: string; instance?: string; name?: string } | undefined,
-  nativeInstances: readonly Pick<H2AActorRegistration, "instance" | "name">[] = []
+  nativeInstances: readonly Pick<H2AActorRegistration, "instance" | "name">[] = [],
+  store?: LocalStore
 ): McpToolResult | McpErrorResult {
   try {
     let fresh = sessions.scanFresh().filter(session => session.pid === undefined || hasLivePresenceOwner(session));
@@ -1076,7 +1078,8 @@ export function handleDiscoverSessions(
       ...session,
       connectionConfidence: confidenceOf(session, now)
     }));
-    return { sessions: enriched };
+    const inbox = store && args?.instance ? inboxStatus(store, args.instance, now) : undefined;
+    return { sessions: enriched, ...(inbox ? { inbox } : {}) };
   } catch (err) {
     return safeError(err);
   }

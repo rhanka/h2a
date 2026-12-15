@@ -8,7 +8,9 @@ import {
 import { listBlockages } from "../blockage/registry.js";
 import { withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { digest } from "../handover/wire.js";
+import type { InboxEntry } from "../inbox/wake-obligation.js";
 import type { LocalStore } from "../local-files/store.js";
+import type { WakePort } from "../wake-port.js";
 import type { SessionRegistry } from "./sessions.js";
 
 /** JSON-RPC notification (no id, no response) emitted on push. */
@@ -62,9 +64,9 @@ function isInterestedIn(
   return session.subscribedTopics.includes(topic);
 }
 
-function readInboxIds(store: LocalStore, instance: string): string[] {
+function readInboxEntries(store: LocalStore, instance: string): InboxEntry[] {
   try {
-    return store.readInbox(instance).map((envelope) => envelope.id);
+    return store.readInboxEntries(instance);
   } catch {
     return [];
   }
@@ -107,7 +109,8 @@ export class NotificationDispatcher {
     private readonly root: string,
     private sink: NotificationSink | undefined,
     private readonly intervalMs: number,
-    private readonly onError?: (error: unknown) => void
+    private readonly onError?: (error: unknown) => void,
+    private readonly wakePort?: WakePort
   ) {}
 
   setSink(sink: NotificationSink | undefined): void {
@@ -227,16 +230,18 @@ export class NotificationDispatcher {
       }
 
       // 2. Inbox arrivals
-      const inboxIds = isInterestedIn(session, "inbox.envelope_arrived")
-        ? readInboxIds(this.store, session.instance)
+      const inbox = isInterestedIn(session, "inbox.envelope_arrived")
+        ? readInboxEntries(this.store, session.instance)
         : [];
+      const inboxIds = inbox.map(({ id }) => id);
       if (isInterestedIn(session, "inbox.envelope_arrived")) {
-        for (const envelopeId of inboxIds) {
+        for (const { id: envelopeId, wake } of inbox) {
           if (!prev.inbox.envelopeIds.has(envelopeId)) {
             accepted = this.push(session.sessionId, "inbox.envelope_arrived", {
               instance: session.instance,
               envelopeId
             }) && accepted;
+            if (wake === "pending") this.wakePort?.attempt({ recipient: session.instance, envelopeId });
           }
         }
         // EVO-1 wake (bug #3): nudge the host every tick while the inbox is
