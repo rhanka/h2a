@@ -3842,6 +3842,39 @@ test("doctor preserves a digest-bound copy across fresh processes without touchi
   }
 });
 
+test("malformed preservation state blocks both targeted actions before any write", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const target = "skills/h2a/SKILL.md";
+  const path = join(root, target);
+  const marker = join(root, "h2a-repair.json");
+  const receipt = join(root, "h2a-preserved.json");
+  try {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "local copy\n");
+    writeJson(marker, { repairedAt: "2020-01-01T00:00:00.000Z", repairedPaths: [path] });
+    writeFileSync(receipt, "{ invalid");
+    const artifactBytes = readFileSync(path);
+    const markerBytes = readFileSync(marker);
+    const before = snapshotTreeBytes(root);
+    for (const action of ["preserve", "backup-and-replace"]) {
+      for (const dryRun of [false, true]) {
+        const result = runDirectArtifactAction(home, version, "claude", action, target, { dryRun });
+        assert.equal(result.exitCode, 2, result.io.stderrText || result.io.stdoutText);
+        assert.ok(result.report.findings.some((entry) =>
+          entry.code === "preservation-state-invalid" && entry.path === receipt
+        ));
+        assert.ok(readFileSync(path).equals(artifactBytes), `${action} must preserve the artifact bytes`);
+        assert.ok(readFileSync(marker).equals(markerBytes), `${action} must preserve the marker bytes`);
+        assert.deepEqual(snapshotTreeBytes(root), before, `${action} must leave the fixture unchanged`);
+        assert.deepEqual(result.report.plannedActions, []);
+      }
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("explicit replacement removes only the selected preservation acknowledgement", () => {
   const { home, version } = cleanShippedLayoutHome();
   const root = join(home, ".claude");
