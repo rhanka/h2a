@@ -3985,6 +3985,17 @@ test("operator notices count unresolved copies by host and refresh after acknowl
     assert.equal(warnings[0].startsWith("Claude — 1 locally modified component."), true);
     assert.match(warnings[1], /^Muse — inspection warning\./);
     assert.match(warnings[1], /h2a doctor --repair --dry-run --host muse/);
+
+    unlinkSync(manifest);
+    const missing = capture();
+    assert.deepEqual(missing, [
+      warnings[0],
+      [
+        "Muse — inspection warning.",
+        `native manifest missing under ${join(muse, ".h2a-install")}`,
+        "h2a doctor --repair --dry-run --host muse"
+      ].join("\n")
+    ]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

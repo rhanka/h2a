@@ -6,6 +6,7 @@ import test from 'node:test';
 import { runCli } from '../dist/index.js';
 import { parseNativeToml } from '../dist/hosts/native-toml.js';
 import { captureHostOperatorNotices } from '../dist/hosts/operator-notices.js';
+import { isolateDirectHostConfig } from './helpers/direct-host-config.js';
 import { memorySkillConsumer, sha256 } from './helpers/memory-skill-consumer.mjs';
 
 for (const host of ['agy', 'claude', 'codex', 'muse', 'vibe']) test(`${host} refused producer upgrades preserve the skill, resources and provenance`, t => {
@@ -127,6 +128,7 @@ test('agy and Gemini share one command owner and resources outside command disco
 test('shared command notices inspect the actual Gemini artifacts and quoted roots produce valid TOML', t => {
   const { home, cli } = setup(t);
   const quoted = join(home,"three'''quotes");fs.mkdirSync(quoted);process.env.HOME=quoted;
+  isolateDirectHostConfig(t, quoted);
   const bin=join(home,'bin');fs.mkdirSync(bin);fs.writeFileSync(join(bin,'agy'),'fixture',{mode:0o700});process.env.PATH=bin;
   assert.equal(cli(['install-skills','--host','agy']).code,0);
   const command=join(quoted,'.gemini/commands/present-decision.toml');
