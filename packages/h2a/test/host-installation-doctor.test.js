@@ -480,6 +480,7 @@ test("doctor fixture repair ignores inherited host roots", (t) => {
         const path = join(home, `.${host.host}`, target);
         assert.ok(host.diagnostics.some((entry) => entry.path === path && entry.code === "locally-modified"));
       }
+      writeFileSync(join(home, "host-roots-verified"), "verified\n");
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();
@@ -514,7 +515,7 @@ test("doctor fixture repair ignores inherited host roots", (t) => {
     });
     assert.deepEqual(snapshotTreeBytes(sentinel), before);
     assert.equal(child.status, 0, child.stderr || child.stdout);
-    assert.match(child.stdout, /ok 1 - doctor fixture repair ignores inherited host roots/);
+    assert.equal(readFileSync(join(fixture.home, "host-roots-verified"), "utf8"), "verified\n");
   } finally {
     rmSync(fixture.home, { recursive: true, force: true });
   }
