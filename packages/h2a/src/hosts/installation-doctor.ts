@@ -2924,9 +2924,9 @@ function doctorDirectArtifact(
     report.findings.push(finding(
       "preservation-state-invalid", `cannot verify preservation state: ${state.error}`, state.path
     ));
+    return report;
   }
   if (action.kind === "preserve") {
-    if (state.error) return report;
     if (dryRun) {
       planAction(report, `preserve ${path} by recording its installed and expected digests at ${state.path}`);
       return report;
