@@ -6,7 +6,7 @@ import { currentCliVersion } from '../runtime/upgrade/index.js';
 import { detectDirectHost } from './installation-doctor.js';
 import { NATIVE_HOSTS, nativeRoot, stateRoot, type NativeHost } from './native-paths.js';
 import { nativeHostDetected } from './native-inspection.js';
-import { digest, readNativeManifest, snapshot } from './native-files.js';
+import { digest, findNativeManifest, snapshot } from './native-files.js';
 import { directHostArtifacts, preserveDirectArtifactCommand } from './native-skills.js';
 import { inspectPreservedDirectArtifact, readPreservedArtifacts } from './preserved-artifacts.js';
 
@@ -51,9 +51,12 @@ function inspectNativeDrift(host: NativeHost, home: string, version: string, dri
   if (!nativeHostDetected(host, root)) return;
   const state = stateRoot(host, root);
   const manifest = host === 'agy'
-    ? readNativeManifest(state, 'gemini-commands', root, '', 'shared-owner.json')
-    : readNativeManifest(state, host, root, '');
-  if (typeof manifest.version !== 'string') throw new Error(`invalid native manifest version under ${state}`);
+    ? findNativeManifest(state, 'gemini-commands', root, 'shared-owner.json')
+    : findNativeManifest(state, host, root);
+  if (!manifest) throw new Error(`native manifest missing under ${state}`);
+  if (typeof manifest.version !== 'string' || !manifest.version.trim()) {
+    throw new Error(`invalid native manifest version under ${state}`);
+  }
   drift.manifestVersionDrift = manifest.version !== version;
   for (const [path, entry] of Object.entries(manifest.files)) {
     if (!entry.selected) continue;
