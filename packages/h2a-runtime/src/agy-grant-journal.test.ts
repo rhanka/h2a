@@ -126,12 +126,13 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
       () => consumeAndReserveAgyGrantSync(fx.reserveInput("r1"), darkDeps),
       () => advanceAgySlotSync({ runId: "r1", incarnation: "inc-1", target: "go-intent" }, darkDeps),
       () => handoffAgyGoSync({ runId: "r1", incarnation: "inc-1" }, () => "ack", darkDeps),
-      () => revokeAgyGrantSync("r1", darkDeps),
       () => readAgyGrantJournalSync(darkDeps),
     ];
     for (const call of calls) {
       expect(call).toThrowError(expect.objectContaining({ code: "agy-run-trust-disabled" }));
     }
+    // Inc 8b: revocation is a safe no-op while the journal is disabled.
+    expect(() => revokeAgyGrantSync("r1", darkDeps)).not.toThrow();
     expect(existsSync(fx.journalDir)).toBe(false);
   });
 
@@ -1028,10 +1029,8 @@ describe("AGY provisioner binding and single-slot durable grant journal (inc. 2)
       expect.objectContaining({ code: "agy-grant-journal-error" }),
     );
 
-    // 4. Unknown-grant revocation refuses cleanly.
-    expect(() => revokeAgyGrantSync("unknown-run-id", fx.deps())).toThrowError(
-      expect.objectContaining({ code: "cli-workspace-not-trusted" }),
-    );
+    // 4. Unknown-grant revocation is a safe no-op (inc 8b bridge).
+    expect(() => revokeAgyGrantSync("unknown-run-id", fx.deps())).not.toThrow();
 
     // 5. Missing/invalid reservation bindings refuse without consuming the grant or occupying the slot.
     const baseReserve = fx.reserveInput("run-f4", fx.lane, "inc-f4");

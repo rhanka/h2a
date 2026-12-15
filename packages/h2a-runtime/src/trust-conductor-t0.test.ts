@@ -33,9 +33,9 @@ import { durableWorkspaceId } from "@sentropic/track";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  appendJsonlPrivate,
   codexConfigPath,
   collectTrustAlertsReadOnly,
-  conductorDelegationNoticeId,
   deriveTrustWorkspaceId,
   h2aTrustAuditPath,
   h2aOwnerAlertsPath,
@@ -48,6 +48,7 @@ import {
   runTrustCodexCommand,
   runTrustGrantConductorCommand,
   runTrustMuseCommand,
+  runTrustPolicyCommand,
   type TrustCliDeps,
 } from "./trust-cli.js";
 
@@ -184,8 +185,19 @@ function writePresence(
   writeFileSync(join(box.store, "presence", `${record.sessionId}.json`), `${JSON.stringify(record)}\n`, { mode: 0o600 });
 }
 
+// #913 inc 8b: `h2a trust grant-conductor` is deprecated and refuses; legacy setups seed
+// the retired `trust-conductors.jsonl` log directly (the read path and the
+// `revoke-conductor` deny alias stay live for migration).
+function seedConductorGrant(box: T0Box, workspaceDir: string, grant: { instance?: string; conductorName?: string }): void {
+  const workspaceReal = realpathSync(resolve(workspaceDir));
+  appendJsonlPrivate(trustConductorsPath(box.env), {
+    ...grant, role: "CONDUCTOR", scope: deriveTrustWorkspaceId(T0_MACHINE_ID, workspaceReal),
+    by: "owner-tty", at: new Date(box.now).toISOString(), workspaceReal,
+  });
+}
+
 async function grantConductor(box: T0Box, instance: string, workspaceDir: string): Promise<void> {
-  expect(await runTrustGrantConductorCommand(instance, workspaceDir, {}, ownerDeps(box, [basename(resolve(workspaceDir))]))).toBe(0);
+  seedConductorGrant(box, workspaceDir, { instance });
 }
 
 function deniedAuditEntries(box: T0Box, cli: "muse" | "codex"): unknown[] {
@@ -277,8 +289,6 @@ describe("lot T0 point 7 — refus à sha256 inchangé", () => {
     gitInitRepo(wsB);
     writePresence(box, { workspacePath: wsA });
     await grantConductor(box, CONDUCTOR_INSTANCE, wsA);
-    const auditLines = readFileSync(h2aTrustAuditPath(box.env), "utf8").split("\n").filter((l) => l.trim()).length;
-    expect(auditLines).toBeGreaterThan(0);
     await expectConductorRefusal(box, cli, wsB, {}, "trust-scope-foreign-workspace");
   });
 
@@ -445,8 +455,7 @@ describe("lot T0 point 7 — succès déclaré (Muse + Codex)", () => {
     const workspace = join(box.home, "repository");
     gitInitRepo(workspace);
     const name = "Conductor-Test";
-    const owner = ownerDeps(box, [basename(workspace)]);
-    expect(await runTrustGrantConductorCommand(name, workspace, { name: true }, owner)).toBe(0);
+    seedConductorGrant(box, workspace, { conductorName: name });
     const run = cli === "codex" ? runTrustCodexCommand : runTrustMuseCommand;
     const restarted = "h2a:conductor:restoredabcd";
     writePresence(box, { workspacePath: workspace, name });
@@ -464,7 +473,7 @@ describe("lot T0 point 7 — succès déclaré (Muse + Codex)", () => {
     const stable = { name: true };
     writePresence(box, { workspacePath: workspace, name });
     await grantConductor(box, CONDUCTOR_INSTANCE, workspace);
-    expect(await runTrustGrantConductorCommand(name, workspace, stable, ownerDeps(box, [basename(workspace)]))).toBe(0);
+    seedConductorGrant(box, workspace, { conductorName: name });
     expect(await runTrustGrantConductorCommand(name, workspace, { ...stable, revoke: true }, ownerDeps(box, [basename(workspace)]))).toBe(0);
     await expectConductorRefusal(box, "codex", workspace, {}, "trust-caller-not-conductor");
     const restarted = "h2a:conductor:restoredabcd";
@@ -478,7 +487,7 @@ describe("lot T0 point 7 — succès déclaré (Muse + Codex)", () => {
     const workspace = join(box.home, "repository");
     gitInitRepo(workspace);
     const name = "Conductor-Test";
-    expect(await runTrustGrantConductorCommand(name, workspace, { name: true }, ownerDeps(box, [basename(workspace)]))).toBe(0);
+    seedConductorGrant(box, workspace, { conductorName: name });
     for (const claim of [undefined, name.toLowerCase()]) {
       clearPresence(box);
       writePresence(box, { workspacePath: workspace, ...(claim === undefined ? {} : { name: claim }) });
@@ -689,25 +698,64 @@ describe("lot T0 — R3 sonde d'écriture + restauration .bak", () => {
 });
 
 describe("lot T0 — délégation grant-conductor / revoke-conductor", () => {
-  it("grant visible dans audit; revoke retire la délégation (conductor refusé)", async () => {
+  it("grant-conductor déprécié refuse avec un code pointant vers h2a_trust / h2a trust, sans écriture", async () => {
     const box = makeBox();
     const ws = join(box.home, "ws");
     gitInitRepo(ws);
     writePresence(box, { workspacePath: ws });
-    expect(await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)]))).toBe(0);
+    await expect(runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)])))
+      .rejects.toMatchObject({ code: "cli-trust-refused" });
+    await expect(runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)])))
+      .rejects.toThrow(/deprecated.*h2a_trust.*h2a trust|deprecated.*h2a trust.*h2a_trust/s);
+    expect(existsSync(trustConductorsPath(box.env))).toBe(false);
+
+    // #913 inc 8b: the deprecation is a FALLBACK, never a shortcut. The owner-TTY gate
+    // and the policy (kill switch, then profile/conductor deny lists) decide FIRST, so a
+    // deprecated verb can never mask a security refusal — and still writes nothing.
+    await expect(runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, { ...ownerDeps(box, [basename(ws)]), stdinIsTTY: false }))
+      .rejects.toThrow(/interactive owner TTY required/);
+    expect(existsSync(trustConductorsPath(box.env))).toBe(false);
+
+    expect(await runTrustPolicyCommand("disable", {}, ownerDeps(box, []))).toBe(0);
+    const killSwitch = await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)]))
+      .catch((e: unknown) => e);
+    expect(killSwitch).toMatchObject({ code: "cli-trust-refused" });
+    expect((killSwitch as Error).message).toMatch(/trust-policy-disabled/);
+    expect((killSwitch as Error).message).not.toMatch(/deprecated/);
+    expect(existsSync(trustConductorsPath(box.env))).toBe(false);
+
+    expect(await runTrustPolicyCommand("enable", {}, ownerDeps(box, []))).toBe(0);
+    expect(await runTrustPolicyCommand("set", { denyProfile: ["codex"] }, ownerDeps(box, []))).toBe(0);
+    const deniedProfile = await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)]))
+      .catch((e: unknown) => e);
+    expect((deniedProfile as Error).message).toMatch(/trust-profile-denied/);
+    expect((deniedProfile as Error).message).not.toMatch(/deprecated/);
+
+    expect(await runTrustPolicyCommand("set", { reset: true }, ownerDeps(box, []))).toBe(0);
+    expect(await runTrustPolicyCommand("set", { denyConductor: [CONDUCTOR_INSTANCE] }, ownerDeps(box, []))).toBe(0);
+    const deniedConductor = await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)]))
+      .catch((e: unknown) => e);
+    expect((deniedConductor as Error).message).toMatch(/trust-conductor-denied/);
+    expect((deniedConductor as Error).message).not.toMatch(/deprecated/);
+    expect(existsSync(trustConductorsPath(box.env))).toBe(false);
+  });
+
+  it("revoke-conductor (alias deny) retire la délégation seedée (conductor refusé)", async () => {
+    const box = makeBox();
+    const ws = join(box.home, "ws");
+    gitInitRepo(ws);
+    writePresence(box, { workspacePath: ws });
+    seedConductorGrant(box, ws, { instance: CONDUCTOR_INSTANCE });
     const grants = readFileSync(trustConductorsPath(box.env), "utf8")
       .split("\n")
       .filter((line) => line.trim().length > 0)
       .map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(grants).toHaveLength(1);
     expect(grants[0]).toMatchObject({ instance: CONDUCTOR_INSTANCE, role: "CONDUCTOR", by: "owner-tty" });
-    const delegationId = conductorDelegationNoticeId(CONDUCTOR_INSTANCE, realpathSync(ws));
-    expect(collectTrustAlertsReadOnly(box.env).alerts.map((alert) => alert.id)).toContain(delegationId);
     expect(await runTrustMuseCommand(ws, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box))).toBe(0);
     expect(
       await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, { revoke: true }, ownerDeps(box, [basename(ws)])),
     ).toBe(0);
-    expect(collectTrustAlertsReadOnly(box.env).alerts.map((alert) => alert.id)).not.toContain(delegationId);
     const before = snapshotConfigs(box);
     await expect(
       runTrustMuseCommand(ws, { asInstance: CONDUCTOR_INSTANCE, reason: CONDUCTOR_REASON }, conductorDeps(box)),
