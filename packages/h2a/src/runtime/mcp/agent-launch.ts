@@ -16,6 +16,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } fro
 import { fileURLToPath } from "node:url";
 
 import { isOsTemporaryPath } from "../path-safety.js";
+import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { assertAgyClaudeBuildAllowed, isAgyClaudeModel, normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "../agy-claude.js";
 import { MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
 import { VIBE_GATE_TIMEOUT_CODE } from "../vibe-gate.js";
@@ -262,7 +263,10 @@ export function validateH2aRunRequest(
     throw new Error("h2a_run: 'workspace' must be a directory");
   }
   if (!isWithin(root, workspace)) {
-    throw new Error("h2a_run: workspace must stay within the MCP startup workspace");
+    throw Object.assign(
+      new Error(workspaceOutsideStartupMessage("h2a_run: workspace", workspace, root)),
+      { code: WORKSPACE_OUTSIDE_STARTUP_CODE },
+    );
   }
   if (isOsTemporaryPath(workspace)) {
     throw new Error(`h2a_run: durable agent workspaces may not be under the OS temporary directory. ${NO_HOST_TEMP_POLICY}`);

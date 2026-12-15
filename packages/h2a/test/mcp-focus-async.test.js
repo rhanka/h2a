@@ -694,7 +694,7 @@ process.stdout.write(FOCUS_WORKER_RESULT_MARKER + JSON.stringify({
       assert.equal(badCentralSubmit.body.result.isError, true);
       const parsedRefusal = JSON.parse(badCentralSubmit.body.result.content[0].text);
       assert.equal(parsedRefusal.ok, false);
-      assert.equal(parsedRefusal.refusals?.[0]?.code, "path_policy");
+      assert.equal(parsedRefusal.refusals?.[0]?.code, "workspace-outside-startup");
     } finally {
       await centralReal.stop();
     }
