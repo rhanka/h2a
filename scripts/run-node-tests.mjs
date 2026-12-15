@@ -65,7 +65,9 @@ const standalone = ['mcp-central-attachments.test.js', 'mcp-central-election-sup
   'mh-l2-image.test.js', 'mh-l2-live-central.test.js', 'mh-l5-cold-network.test.js',
   'incident-20-resume.test.js', 'closed-focus-preflight.test.js',
   // Keep the legacy SIGTERM window probe independent of shard co-location.
-  'central-unmanaged-handover.test.js']
+  'central-unmanaged-handover.test.js',
+  // Measure the heavy Focus render's 5 s budget without parallel shard peers.
+  'mcp-focus-async.test.js']
   .flatMap(name => files.filter(file => basename(file) === name));
 // Bulk filesystem installs must not consume the bounded protocol fixtures'
 // startup budgets. The long backend has a separate reserved worker after the
