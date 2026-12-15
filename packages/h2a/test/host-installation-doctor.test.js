@@ -16,7 +16,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 
 import { runCli as runTrackCli } from "@sentropic/track";
@@ -3428,8 +3428,8 @@ test("doctor leaves an unproven stale Claude settings-only marketplace byte-iden
   }
 });
 
-for (const dryRun of [false, true]) {
-  test(`doctor reports locally modified skill and command copies during ${dryRun ? "dry-run" : "repair"}`, () => {
+for (const mode of ["inspect", "repair", "dry-run"]) {
+  test(`doctor reports actionable locally modified skill and command copies during ${mode}`, () => {
     const { home, version } = cleanShippedLayoutHome();
     const skill = collectExpectedDirectHostSkills().find((entry) => entry.installName === "h2a");
     const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -3450,9 +3450,12 @@ for (const dryRun of [false, true]) {
         writeFileSync(path, local);
       }
 
-      const report = doctorHostInstallations({ home, version, hosts, repair: true, dryRun });
+      const report = doctorHostInstallations({
+        home, version, hosts, repair: mode !== "inspect", dryRun: mode === "dry-run"
+      });
 
       assert.equal(report.ok, false);
+      assert.deepEqual(report.hosts.map((host) => host.host), hosts);
       for (const host of report.hosts) {
         for (const { path, expected } of copies.get(host.host)) {
           const diagnostics = host.diagnostics.filter((entry) => entry.path === path);
@@ -3460,6 +3463,8 @@ for (const dryRun of [false, true]) {
           assert.equal(diagnostics[0].code, "locally-modified");
           assert.equal(diagnostics[0].currentDigest, sha256(local));
           assert.equal(diagnostics[0].expectedDigest, sha256(expected));
+          const target = relative(join(home, `.${host.host}`), path);
+          assert.equal(diagnostics[0].suggestedAction, `h2a doctor --repair --host ${host.host} --preserve ${target}`);
           assert.ok(host.unrepaired.some((entry) => entry.path === path));
           assert.ok(!host.changed.includes(path));
           assert.deepEqual(readFileSync(path), local);
