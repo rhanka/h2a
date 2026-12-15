@@ -728,14 +728,14 @@ test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagno
 
 function gitFixture(cwd, args) {
   const r = spawnSync("git", ["-c", "user.name=h2a-test", "-c", "user.email=h2a-test@example.invalid", ...args], {
-    cwd, encoding: "utf8",
+    cwd, encoding: "utf8", timeout: 10_000,
   });
   assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
   return r.stdout;
 }
 
 test("focus outside-startup refusal carries code, paths and remediation, and stays strict (#930)", async (t) => {
-  if (spawnSync("git", ["--version"], { encoding: "utf8" }).status !== 0) {
+  if (spawnSync("git", ["--version"], { encoding: "utf8", timeout: 10_000 }).status !== 0) {
     t.skip("git unavailable");
     return;
   }
@@ -751,12 +751,12 @@ test("focus outside-startup refusal carries code, paths and remediation, and sta
     assert.equal(existsSync(siblingInput), true);
     const insideOutput = join(workspace, "out.html");
     const locked = (error, target, extra) => {
-      assert.equal(error.code, "workspace-outside-startup");
+      assert.equal(error.code, "path_policy");
+      assert.equal(error.reason, "workspace-outside-startup");
       assert.match(error.message, /must stay within the MCP startup workspace/);
       assert.ok(error.message.includes(target), error.message);
       assert.ok(error.message.includes(canonicalRoot), error.message);
-      assert.ok(error.message.includes(`${canonicalRoot}/tmp/worktrees/<slug>`), error.message);
-      assert.match(error.message, /git worktree add/);
+      assert.ok(error.message.includes(`git worktree add '${canonicalRoot}/tmp/worktrees/<slug>'`), error.message);
       extra(error.message);
     };
     // Linked worktree of the same repository outside startup: still refused,
@@ -775,7 +775,8 @@ test("focus outside-startup refusal carries code, paths and remediation, and sta
     // The coded refusal reaches the MCP caller surface verbatim.
     const handled = await handleH2aFocusBuild({ input: siblingInput, output: insideOutput }, workspaceRoot);
     assert.equal(handled.ok, false);
-    assert.equal(handled.refusals[0].code, "workspace-outside-startup");
+    assert.equal(handled.refusals[0].code, "path_policy");
+    assert.equal(handled.refusals[0].reason, "workspace-outside-startup");
     assert.match(handled.error, /linked worktree of the same repository/);
     // Nested foreign repository outside startup: still refused, no same-repo claim.
     const foreign = join(outsideDir, "foreign");
