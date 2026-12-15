@@ -134,11 +134,14 @@ export interface HostInstallationFinding {
     | "repair-marker-unavailable"
     | "repair-marker-write-failed"
     | "runtime-artifact-unavailable"
+    | "locally-modified"
     | "skill-missing"
     | "skill-stale"
     | "command-stale";
   readonly message: string;
   readonly path?: string;
+  readonly currentDigest?: string;
+  readonly expectedDigest?: string;
 }
 
 export interface HostRepairMarker {
@@ -1381,6 +1384,15 @@ function repairHostSkillsAndCommand(
     dryRun,
     checkTrackCommand: hasStaleCommand
   });
+  for (const { path, currentDigest, expectedDigest } of converged.skipped) {
+    report.diagnostics.push({
+      code: "locally-modified",
+      message: "Skipped this copy because its digest differs from the current version and is unknown to the catalogue.",
+      path,
+      currentDigest,
+      expectedDigest
+    });
+  }
   for (const path of converged.installed) {
     if (dryRun) planAction(report, `converge ${host} skill artifact ${path}`);
     else pushUnique(report.changed, path);
@@ -2828,6 +2840,7 @@ function combineAfterRepair(before: MutableHostReport, after: MutableHostReport)
   return {
     ...after,
     changed: before.changed,
+    diagnostics: uniqueFindings([...before.diagnostics, ...after.diagnostics]),
     preserved: [...before.preserved, ...after.preserved],
     unrepaired,
     coherencePaths: [...new Set([...before.coherencePaths, ...after.coherencePaths])],
@@ -2842,8 +2855,7 @@ function freezeReport(report: MutableHostReport): HostInstallationReport {
   const outcomes = uniqueFindings([
     ...report.preserved,
     ...report.unrepaired,
-    ...report.findings,
-    ...report.diagnostics
+    ...report.findings
   ]);
   const preserved = outcomes.filter((entry) => hostFindingBucket(entry) === "preserved");
   const failures = outcomes.filter((entry) => hostFindingBucket(entry) === "failure");
