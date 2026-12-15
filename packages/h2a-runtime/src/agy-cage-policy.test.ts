@@ -185,4 +185,56 @@ describe("AGY-CAGE-01 C1 policy", () => {
     expect(evaluateAgyCagePolicy(validRequest(worktree, { activity: "BUILD" }), deps)).toMatchObject({ allowed: true });
     expect(evaluateAgyCagePolicy(validRequest(worktree, { activity: "build" }), deps)).toMatchObject({ allowed: true });
   });
+
+  it("hydrogen-neon-exact: resolves only gemini-4-hydrogen-high and gemini-4-neon-high", () => {
+    const { repoRoot, worktree } = makeFixturePaths();
+    const deps = validDeps(repoRoot, worktree);
+
+    for (const alias of ["gemini-4-hydrogen-high", "gemini-4-hydrogen", "hydrogen", "hydrogen-high"]) {
+      expect(resolveAgyCageModel(alias)).toBe("gemini-4-hydrogen-high");
+      expect(evaluateAgyCagePolicy(validRequest(worktree, { model: alias }), deps)).toMatchObject({
+        allowed: true,
+        model: "gemini-4-hydrogen-high",
+      });
+    }
+    for (const alias of ["gemini-4-neon-high", "gemini-4-neon", "neon", "neon-high"]) {
+      expect(resolveAgyCageModel(alias)).toBe("gemini-4-neon-high");
+      expect(evaluateAgyCagePolicy(validRequest(worktree, { model: alias }), deps)).toMatchObject({
+        allowed: true,
+        model: "gemini-4-neon-high",
+      });
+    }
+    expect(resolveAgyCageModel("gemini-4-hydrogen-high", "high")).toBe("gemini-4-hydrogen-high");
+
+    for (const rejected of [
+      undefined,
+      "",
+      "argon",
+      "gemini-4-argon-high",
+      "gemini-4-carbon",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen-low",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-xhigh",
+      "gemini-4-neon-low",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-xhigh",
+      "claude-opus-5-5",
+      "gpt-6.3-astra",
+    ]) {
+      expect(resolveAgyCageModel(rejected)).toBeUndefined();
+      expect(evaluateAgyCagePolicy(validRequest(worktree, { model: rejected }), deps)).toMatchObject({
+        allowed: false,
+        code: "agy-cage-unsupported-model",
+      });
+    }
+
+    for (const badEffort of ["low", "medium", "xhigh", "max"]) {
+      expect(resolveAgyCageModel("gemini-4-hydrogen-high", badEffort)).toBeUndefined();
+      expect(evaluateAgyCagePolicy(validRequest(worktree, { model: "gemini-4-hydrogen-high", effort: badEffort }), deps)).toMatchObject({
+        allowed: false,
+        code: "agy-cage-unsupported-model",
+      });
+    }
+  });
 });
