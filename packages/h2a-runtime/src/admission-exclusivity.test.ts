@@ -4,7 +4,9 @@ import {
   DEFAULT_MAX_OBSERVATION_AGE_MS,
   EXCLUSIVE_HOST_POLICY_SCHEMA,
   EXCLUSIVE_HOST_PROOF_SCHEMA,
+  projectExclusivityFailure,
   verifyExclusiveHostProof,
+  type AdmissionExclusivityRefusal,
   type ExclusiveHostPolicyV1,
   type ExclusiveHostProofV1,
   type ExclusivityCheckpointBinding,
@@ -12,15 +14,11 @@ import {
 } from "./admission-exclusivity.js";
 
 const POLICY_DIGEST = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ALT_DIGEST = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const VERIFIER_DIGEST = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-function makeIdleReservationFixtures(): {
-  expectedPolicy: ExclusiveHostPolicyV1;
-  expectedBinding: ExclusivityCheckpointBinding;
-  clock: RuntimeMonotonicClock;
-  evidence: ExclusiveHostProofV1;
-} {
-  const expectedPolicy: ExclusiveHostPolicyV1 = {
+function makeBasePolicy(): ExclusiveHostPolicyV1 {
+  return {
     schema: EXCLUSIVE_HOST_POLICY_SCHEMA,
     hostId: "host-canary-01",
     generation: "gen-2026-12-15-001",
@@ -52,11 +50,25 @@ function makeIdleReservationFixtures(): {
       { id: "wl:sshd", managerId: "system", unitName: "sshd.service" },
     ],
   };
+}
+
+function makeFixture(checkpoint: "boot" | "reservation" | "go" = "reservation"): {
+  expectedPolicy: ExclusiveHostPolicyV1;
+  expectedBinding: ExclusivityCheckpointBinding;
+  clock: RuntimeMonotonicClock;
+  evidence: ExclusiveHostProofV1;
+} {
+  const expectedPolicy = makeBasePolicy();
+  const bootId = "boot-0001-aaaa";
+  const runId = "run:11111111-1111-4111-8111-111111111111";
+  const incarnation = "inc-0001";
+  const parkedUnit = "h2a-agy-run-1111.scope";
+  const parkedCgroup = "/h2a-agents.slice/h2a-agy-run-1111.scope";
 
   const expectedBinding: ExclusivityCheckpointBinding = {
-    checkpoint: "reservation",
+    checkpoint,
     hostId: expectedPolicy.hostId,
-    bootId: "boot-0001-aaaa",
+    bootId,
     generation: expectedPolicy.generation,
     policyId: expectedPolicy.policyId,
     approvedPolicyDigest: expectedPolicy.policyDigest,
@@ -64,33 +76,32 @@ function makeIdleReservationFixtures(): {
     verifierId: expectedPolicy.verifierId,
     verifierDigest: expectedPolicy.verifierDigest,
     enforcementEpoch: "epoch-0001",
-    challenge: "chal-reservation-0001",
-    reservationRevision: 7,
-    durableReservations: [],
-    runId: "run:11111111-1111-4111-8111-111111111111",
-    incarnation: "inc-0001",
+    challenge: `chal-${checkpoint}-0001`,
+    reservationRevision: checkpoint === "boot" ? 0 : checkpoint === "reservation" ? 7 : 8,
+    durableReservations:
+      checkpoint === "go"
+        ? [{ runId, incarnation, unitName: parkedUnit, cgroupPath: parkedCgroup, state: "parked" }]
+        : [],
+    ...(checkpoint === "boot" ? {} : { runId, incarnation }),
+    ...(checkpoint === "go" ? { parkedWorkload: { unitName: parkedUnit, cgroupPath: parkedCgroup }, remainingLeaseMs: 1_500 } : {}),
   };
 
-  const clock: RuntimeMonotonicClock = {
-    bootId: expectedBinding.bootId,
-    monotonicMs: 100_000,
-  };
+  const clock: RuntimeMonotonicClock = { bootId, monotonicMs: 100_000 };
 
   const evidence: ExclusiveHostProofV1 = {
     schema: EXCLUSIVE_HOST_PROOF_SCHEMA,
     hostId: expectedPolicy.hostId,
-    bootId: expectedBinding.bootId,
+    bootId,
     generation: expectedPolicy.generation,
     policyId: expectedPolicy.policyId,
     policyDigest: expectedPolicy.policyDigest,
     authorityId: expectedPolicy.authorityId,
     verifierId: expectedPolicy.verifierId,
     verifierDigest: expectedPolicy.verifierDigest,
-    checkpoint: "reservation",
+    checkpoint,
     challenge: expectedBinding.challenge,
     reservationRevision: expectedBinding.reservationRevision,
-    runId: expectedBinding.runId!,
-    incarnation: expectedBinding.incarnation!,
+    ...(checkpoint === "boot" ? {} : { runId, incarnation }),
     startedAtMonoMs: 99_200,
     collectedAtMonoMs: 99_600,
     enforcement: {
@@ -121,7 +132,12 @@ function makeIdleReservationFixtures(): {
       { id: "writer:stack-ctl", surface: "test-stack-writer", policyRef: "wr/stack", effectiveDisposition: "disabled", observation: "ok" },
       { id: "writer:dockerd", surface: "container-service", policyRef: "wr/container", effectiveDisposition: "verified-absent", observation: "verified-absent" },
     ],
-    workloads: [],
+    workloads: [
+      { id: "wl:sshd", managerId: "system", unitName: "sshd.service", cgroupPath: "/system.slice/sshd.service", classification: "baseline", sourcesConsistent: true },
+      ...(checkpoint === "go"
+        ? [{ id: "wl:agy-parked", managerId: "system", unitName: parkedUnit, cgroupPath: parkedCgroup, classification: "managed-p1" as const, sourcesConsistent: true, runId, incarnation, state: "parked" as const }]
+        : []),
+    ],
     activeExternalStacks: [],
     activeContainerJobs: [],
   };
@@ -131,7 +147,7 @@ function makeIdleReservationFixtures(): {
 
 describe("admission-exclusivity", () => {
   it("rejects an apparently idle host with an unaccounted launch writer", () => {
-    const fixture = makeIdleReservationFixtures();
+    const fixture = makeFixture("reservation");
     const verdict = verifyExclusiveHostProof({
       ...fixture,
       evidence: {
@@ -149,9 +165,568 @@ describe("admission-exclusivity", () => {
         ],
       },
     });
-    expect(verdict).toMatchObject({
-      ok: false,
-      reason: "admission-writer-enabled",
+    expect(verdict).toMatchObject({ ok: false, reason: "admission-writer-enabled" });
+  });
+
+  it("accepts valid boot, reservation, and GO fixtures", () => {
+    const boot = verifyExclusiveHostProof(makeFixture("boot"));
+    expect(boot).toMatchObject({
+      ok: true,
+      checkpoint: "boot",
+      managedWorkloads: 0,
+      baselineWorkloads: 1,
+      ageMs: 400,
+      collectionDurationMs: 400,
+    });
+
+    const bootReconciledFixture = makeFixture("boot");
+    const stoppingRes = { runId: "run:prior", incarnation: "inc-prior", unitName: "h2a-agy-prior.scope", cgroupPath: "/h2a-agents.slice/h2a-agy-prior.scope", state: "stopping" as const };
+    const bootReconciled = verifyExclusiveHostProof({
+      ...bootReconciledFixture,
+      expectedBinding: { ...bootReconciledFixture.expectedBinding, durableReservations: [stoppingRes] },
+      evidence: {
+        ...bootReconciledFixture.evidence,
+        workloads: [
+          ...bootReconciledFixture.evidence.workloads,
+          { id: "wl:prior", managerId: "system", unitName: stoppingRes.unitName, cgroupPath: stoppingRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: stoppingRes.runId, incarnation: stoppingRes.incarnation, state: "stopping" },
+        ],
+      },
+    });
+    expect(bootReconciled).toMatchObject({ ok: true, checkpoint: "boot", managedWorkloads: 1 });
+
+    const reservation = verifyExclusiveHostProof(makeFixture("reservation"));
+    expect(reservation).toMatchObject({
+      ok: true,
+      checkpoint: "reservation",
+      managedWorkloads: 0,
+      baselineWorkloads: 1,
+    });
+
+    const go = verifyExclusiveHostProof(makeFixture("go"));
+    expect(go).toMatchObject({
+      ok: true,
+      checkpoint: "go",
+      managedWorkloads: 1,
+      baselineWorkloads: 1,
+    });
+  });
+
+  it("rejects missing user managers and unaccounted or drifting lingering managers", () => {
+    const missingUser = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...missingUser,
+        evidence: { ...missingUser.evidence, managers: missingUser.evidence.managers.filter((m) => m.id !== "user:2001") },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+
+    const extraLingering = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...extraLingering,
+        evidence: {
+          ...extraLingering.evidence,
+          managers: [
+            ...extraLingering.evidence.managers,
+            { id: "user:2002", kind: "user-systemd", lingering: true, policyRef: "mgr/user-2002", effectiveDisposition: "enforced", observation: "ok" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+
+    const unaccountedLingeringFlag = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...unaccountedLingeringFlag,
+        evidence: {
+          ...unaccountedLingeringFlag.evidence,
+          inventory: { ...unaccountedLingeringFlag.evidence.inventory, unaccountedUserManagers: ["user:2002"] },
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+
+    const lingeringDrift = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...lingeringDrift,
+        evidence: {
+          ...lingeringDrift.evidence,
+          managers: lingeringDrift.evidence.managers.map((m) => (m.id === "user:2001" ? { ...m, lingering: false } : m)),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-drift" });
+
+    const inaccessibleManager = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...inaccessibleManager,
+        evidence: {
+          ...inaccessibleManager.evidence,
+          managers: inaccessibleManager.evidence.managers.map((m) =>
+            m.id === "user:2001" ? { ...m, effectiveDisposition: "inaccessible", observation: "inaccessible" } : m,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+  });
+
+  it("rejects duplicate observations across managers, principals, writers, workloads, and lists", () => {
+    const dupMgr = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...dupMgr,
+        evidence: { ...dupMgr.evidence, managers: [...dupMgr.evidence.managers, dupMgr.evidence.managers[0]!] },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const dupPrin = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...dupPrin,
+        evidence: { ...dupPrin.evidence, principals: [...dupPrin.evidence.principals, dupPrin.evidence.principals[0]!] },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const dupWriter = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...dupWriter,
+        evidence: { ...dupWriter.evidence, writers: [...dupWriter.evidence.writers, dupWriter.evidence.writers[0]!] },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const dupWl = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...dupWl,
+        evidence: { ...dupWl.evidence, workloads: [...dupWl.evidence.workloads, dupWl.evidence.workloads[0]!] },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const dupPolicy = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...dupPolicy,
+        expectedPolicy: { ...dupPolicy.expectedPolicy, writers: [...dupPolicy.expectedPolicy.writers, dupPolicy.expectedPolicy.writers[0]!] },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-invalid" });
+  });
+
+  it("rejects unknown, capable, escalated, or missing principals", () => {
+    const unknownCapable = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...unknownCapable,
+        evidence: {
+          ...unknownCapable.evidence,
+          principals: [...unknownCapable.evidence.principals, { id: "user:rogue", policyRef: "prin/rogue", effectiveDisposition: "capable", observation: "ok" }],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-writer-enabled" });
+
+    const unknownDisabled = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...unknownDisabled,
+        evidence: {
+          ...unknownDisabled.evidence,
+          principals: [...unknownDisabled.evidence.principals, { id: "user:extra", policyRef: "prin/extra", effectiveDisposition: "disabled", observation: "ok" }],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+
+    const escalated = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...escalated,
+        evidence: {
+          ...escalated.evidence,
+          principals: escalated.evidence.principals.map((p) =>
+            p.id === "user:operator-shell" ? { ...p, effectiveDisposition: "execution-account" } : p,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-writer-enabled" });
+
+    const missingPrin = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...missingPrin,
+        evidence: { ...missingPrin.evidence, principals: missingPrin.evidence.principals.slice(0, 2) },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+  });
+
+  it("rejects active, activatable, drifting, contradictory, or missing writers", () => {
+    const activeWriter = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...activeWriter,
+        evidence: {
+          ...activeWriter.evidence,
+          writers: activeWriter.evidence.writers.map((w) =>
+            w.id === "writer:legacy-launcher" ? { ...w, effectiveDisposition: "enabled" } : w,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-writer-enabled" });
+
+    const activatableWriter = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...activatableWriter,
+        evidence: {
+          ...activatableWriter.evidence,
+          writers: activatableWriter.evidence.writers.map((w) =>
+            w.id === "writer:nightly-timer" ? { ...w, effectiveDisposition: "activatable" } : w,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-writer-enabled" });
+
+    const unaccountedDisabledWriter = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...unaccountedDisabledWriter,
+        evidence: {
+          ...unaccountedDisabledWriter.evidence,
+          writers: [
+            ...unaccountedDisabledWriter.evidence.writers,
+            { id: "writer:extra-disabled", surface: "job-service", policyRef: "wr/extra", effectiveDisposition: "disabled", observation: "ok" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+
+    const absentDrift = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...absentDrift,
+        evidence: {
+          ...absentDrift.evidence,
+          writers: absentDrift.evidence.writers.map((w) =>
+            w.id === "writer:dockerd" ? { ...w, effectiveDisposition: "disabled", observation: "ok" } : w,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-drift" });
+
+    const contradictoryAbsent = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...contradictoryAbsent,
+        evidence: {
+          ...contradictoryAbsent.evidence,
+          writers: contradictoryAbsent.evidence.writers.map((w) =>
+            w.id === "writer:dockerd" ? { ...w, effectiveDisposition: "verified-absent", observation: "ok" } : w,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const missingWriter = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...missingWriter,
+        evidence: { ...missingWriter.evidence, writers: missingWriter.evidence.writers.slice(1) },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+  });
+
+  it("rejects incomplete inventories, active stacks, container jobs, and lost enforcement", () => {
+    for (const flag of ["cgroupHierarchyComplete", "userManagersComplete", "sourcesReconciled"] as const) {
+      const f = makeFixture("reservation");
+      expect(
+        verifyExclusiveHostProof({ ...f, evidence: { ...f.evidence, inventory: { ...f.evidence.inventory, [flag]: false } } }),
+      ).toMatchObject({ ok: false, reason: "admission-inventory-incomplete" });
+    }
+
+    const activeStack = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...activeStack, evidence: { ...activeStack.evidence, activeExternalStacks: ["stack:e2e-compose-1"] } }),
+    ).toMatchObject({ ok: false, reason: "admission-stack-active" });
+
+    const activeJob = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...activeJob, evidence: { ...activeJob.evidence, activeContainerJobs: ["podman:job-42"] } }),
+    ).toMatchObject({ ok: false, reason: "admission-job-active" });
+
+    const lostContinuous = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...lostContinuous, evidence: { ...lostContinuous.evidence, enforcement: { ...lostContinuous.evidence.enforcement, continuous: false } } }),
+    ).toMatchObject({ ok: false, reason: "admission-exclusivity-lost" });
+
+    const lostMonitoring = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...lostMonitoring, evidence: { ...lostMonitoring.evidence, enforcement: { ...lostMonitoring.evidence.enforcement, monitoringActive: false } } }),
+    ).toMatchObject({ ok: false, reason: "admission-exclusivity-lost" });
+
+    const epochDrift = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...epochDrift, evidence: { ...epochDrift.evidence, enforcement: { ...epochDrift.evidence.enforcement, epoch: "epoch-other" } } }),
+    ).toMatchObject({ ok: false, reason: "admission-exclusivity-lost" });
+
+    const degradedMgr = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...degradedMgr,
+        evidence: {
+          ...degradedMgr.evidence,
+          managers: degradedMgr.evidence.managers.map((m) => (m.id === "system" ? { ...m, effectiveDisposition: "degraded" } : m)),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-exclusivity-lost" });
+  });
+
+  it("rejects stale observations, monotonic inversions, shorter remaining lease, and replayed checkpoints", () => {
+    const boundary = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...boundary, clock: { ...boundary.clock, monotonicMs: 101_600 } }),
+    ).toMatchObject({ ok: true, ageMs: 2_000 });
+
+    const tooOld = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...tooOld, clock: { ...tooOld.clock, monotonicMs: 101_601 } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const slowCollection = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...slowCollection, evidence: { ...slowCollection.evidence, startedAtMonoMs: 97_599, collectedAtMonoMs: 99_600 } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const inverted = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...inverted, evidence: { ...inverted.evidence, startedAtMonoMs: 99_700, collectedAtMonoMs: 99_600 } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const future = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...future, evidence: { ...future.evidence, collectedAtMonoMs: 100_001 } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const shorterLease = makeFixture("go");
+    expect(
+      verifyExclusiveHostProof({ ...shorterLease, expectedBinding: { ...shorterLease.expectedBinding, remainingLeaseMs: 399 } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const expiredLease = makeFixture("go");
+    expect(
+      verifyExclusiveHostProof({ ...expiredLease, expectedBinding: { ...expiredLease.expectedBinding, remainingLeaseMs: 0 } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const staleSurface = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...staleSurface,
+        evidence: {
+          ...staleSurface.evidence,
+          writers: staleSurface.evidence.writers.map((w) => (w.id === "writer:legacy-launcher" ? { ...w, observation: "stale" } : w)),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const replayedBootAtReservation = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...replayedBootAtReservation, evidence: { ...replayedBootAtReservation.evidence, checkpoint: "boot" } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+  });
+
+  it("rejects mismatched boot, generation, policy approval, challenge, revision, and authority bindings", () => {
+    const bootMismatch = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...bootMismatch, evidence: { ...bootMismatch.evidence, bootId: "boot-0002-other" } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const clockBootMismatch = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...clockBootMismatch, clock: { ...clockBootMismatch.clock, bootId: "boot-0002-other" } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
+
+    const genMismatch = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...genMismatch, evidence: { ...genMismatch.evidence, generation: "gen-old" } }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-drift" });
+
+    const policyDigestDrift = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...policyDigestDrift, evidence: { ...policyDigestDrift.evidence, policyDigest: ALT_DIGEST } }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-drift" });
+
+    const unapprovedPolicy = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...unapprovedPolicy, expectedBinding: { ...unapprovedPolicy.expectedBinding, approvedPolicyDigest: ALT_DIGEST } }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-invalid" });
+
+    const challengeMismatch = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...challengeMismatch, evidence: { ...challengeMismatch.evidence, challenge: "chal-replayed" } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const revisionMismatch = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...revisionMismatch, evidence: { ...revisionMismatch.evidence, reservationRevision: 6 } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const verifierMismatch = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...verifierMismatch, evidence: { ...verifierMismatch.evidence, verifierDigest: ALT_DIGEST } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+  });
+
+  it("rejects foreign workloads, unreconciled workloads, and incorrect parked incarnations", () => {
+    const foreign = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...foreign,
+        evidence: {
+          ...foreign.evidence,
+          workloads: [
+            ...foreign.evidence.workloads,
+            { id: "wl:foreign-agent", managerId: "user:2001", unitName: "rogue.scope", cgroupPath: "/user.slice/rogue.scope", classification: "foreign", sourcesConsistent: true },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    const unapprovedBaseline = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...unapprovedBaseline,
+        evidence: {
+          ...unapprovedBaseline.evidence,
+          workloads: [
+            ...unapprovedBaseline.evidence.workloads,
+            { id: "wl:sneaky", managerId: "system", unitName: "sneaky.service", cgroupPath: "/system.slice/sneaky.service", classification: "baseline", sourcesConsistent: true },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    const inconsistentSources = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...inconsistentSources,
+        evidence: {
+          ...inconsistentSources.evidence,
+          workloads: inconsistentSources.evidence.workloads.map((w) => ({ ...w, sourcesConsistent: false })),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    const managedAtReservation = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...managedAtReservation,
+        evidence: {
+          ...managedAtReservation.evidence,
+          workloads: [
+            ...managedAtReservation.evidence.workloads,
+            { id: "wl:other-p1", managerId: "system", unitName: "h2a-agy-other.scope", cgroupPath: "/h2a-agents.slice/h2a-agy-other.scope", classification: "managed-p1", sourcesConsistent: true, runId: "run:other", incarnation: "inc-other", state: "running" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    const wrongParkedIncarnation = makeFixture("go");
+    expect(
+      verifyExclusiveHostProof({
+        ...wrongParkedIncarnation,
+        evidence: {
+          ...wrongParkedIncarnation.evidence,
+          workloads: wrongParkedIncarnation.evidence.workloads.map((w) =>
+            w.classification === "managed-p1" ? { ...w, incarnation: "inc-wrong" } : w,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const wrongParkedState = makeFixture("go");
+    expect(
+      verifyExclusiveHostProof({
+        ...wrongParkedState,
+        evidence: {
+          ...wrongParkedState.evidence,
+          workloads: wrongParkedState.evidence.workloads.map((w) =>
+            w.classification === "managed-p1" ? { ...w, state: "running" } : w,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const missingParked = makeFixture("go");
+    expect(
+      verifyExclusiveHostProof({
+        ...missingParked,
+        evidence: { ...missingParked.evidence, workloads: missingParked.evidence.workloads.filter((w) => w.classification !== "managed-p1") },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const extraManagedAtGo = makeFixture("go");
+    expect(
+      verifyExclusiveHostProof({
+        ...extraManagedAtGo,
+        evidence: {
+          ...extraManagedAtGo.evidence,
+          workloads: [
+            ...extraManagedAtGo.evidence.workloads,
+            { id: "wl:extra-p1", managerId: "system", unitName: "h2a-agy-extra.scope", cgroupPath: "/h2a-agents.slice/h2a-agy-extra.scope", classification: "managed-p1", sourcesConsistent: true, runId: "run:extra", incarnation: "inc-extra", state: "parked" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+  });
+
+  it("enforces closed schemas, bounds, missing evidence, and explicit retrySafe failure projection", () => {
+    const missing = makeFixture("reservation");
+    expect(verifyExclusiveHostProof({ ...missing, evidence: undefined })).toMatchObject({ ok: false, reason: "admission-proof-missing" });
+    expect(verifyExclusiveHostProof({ ...missing, evidence: null })).toMatchObject({ ok: false, reason: "admission-proof-missing" });
+
+    const unknownField = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...unknownField, evidence: { ...unknownField.evidence, extraField: true } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const missingSurfacePolicy = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...missingSurfacePolicy,
+        expectedPolicy: { ...missingSurfacePolicy.expectedPolicy, writers: missingSurfacePolicy.expectedPolicy.writers.slice(1) },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-invalid" });
+
+    const oversized = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...oversized,
+        evidence: {
+          ...oversized.evidence,
+          activeExternalStacks: Array.from({ length: 65 }, (_, i) => `stack:${i}`),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const badManagerRef = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...badManagerRef,
+        evidence: {
+          ...badManagerRef.evidence,
+          workloads: [{ ...badManagerRef.evidence.workloads[0]!, managerId: "user:missing" }],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const refusal = verifyExclusiveHostProof({ ...missing, evidence: null }) as AdmissionExclusivityRefusal;
+    expect(projectExclusivityFailure(refusal, { retrySafe: false, launchId: "launch-1" })).toEqual({
+      kind: "h2a.run.failure",
+      version: 1,
+      state: "not-started",
+      phase: "admission",
+      code: "admission-proof-missing",
+      error: refusal.message,
+      launchId: "launch-1",
+      creationAttempted: false,
+      retrySafe: false,
     });
   });
 });
