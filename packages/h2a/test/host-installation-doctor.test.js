@@ -3764,6 +3764,9 @@ test("operator notices count unresolved copies by host and refresh after acknowl
   const codex = join(home, ".codex");
   const muse = join(home, ".config", "muse");
   const manifest = join(muse, ".h2a-install", "manifest.json");
+  const musePath = "skills/h2a/SKILL.md";
+  const museCopy = join(muse, musePath);
+  const museBytes = Buffer.from("selected native skill\n");
   const commands = ["h2a", "harness-debug", "harness-plan", "harness-review", "harness-security", "harness-test"]
     .map((skill) => `skills/${skill}/SKILL.md`);
   commands.push(trackSlashCommandTarget("claude", claude).relPath);
@@ -3798,7 +3801,17 @@ test("operator notices count unresolved copies by host and refresh after acknowl
       mkdirSync(join(path, ".."), { recursive: true });
       writeFileSync(path, "locally customized copy\n");
     }
-    writeJson(manifest, { schema: 1, host: "muse", root: muse, version: "0.0.0", files: {} });
+    mkdirSync(join(museCopy, ".."), { recursive: true });
+    writeFileSync(museCopy, museBytes);
+    writeJson(manifest, {
+      schema: 1,
+      host: "muse",
+      root: muse,
+      version: "0.0.0",
+      files: { [musePath]: {
+        selected: true, source: "h2a", sha256: createHash("sha256").update(museBytes).digest("hex")
+      } }
+    });
     const preservedCodex = runDirectArtifactAction(home, version, "codex", "preserve", codexCopy.relPath);
     assert.equal(preservedCodex.exitCode, 0, preservedCodex.io.stderrText);
 
@@ -3822,6 +3835,9 @@ test("operator notices count unresolved copies by host and refresh after acknowl
       `Claude — 1 locally modified component.\nh2a doctor --repair --host claude --preserve ${commands[0]}`,
       museNotice
     ]);
+
+    writeFileSync(museCopy, "changed native skill\n");
+    assert.equal(capture()[1], "Muse — 2 components to refresh.\nh2a doctor --repair --host muse");
 
     writeFileSync(manifest, "{ invalid manifest");
     const warnings = capture();
