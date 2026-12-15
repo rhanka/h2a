@@ -43,11 +43,14 @@ interface AgyRunTrustDeps extends AgyLedgerBridgeDeps {
 
 const LEDGER_STATE_CODES = { revoked: "cli-trust-revoked", expired: "cli-trust-expired", stale: "cli-trust-stale" } as const;
 
-/** Re-check the owner policy and, when a ledger is wired, the bound ledger grant:
- * it must still exist, still cover this exact path, and still be active. A ledger
- * revoke recorded after admission therefore fails the next fence before GO. */
+/** Re-check the owner policy and the bound ledger grant: it must still exist, still cover
+ * this exact path, and still be active. Bound records always fail closed if ledger deps
+ * are missing; a ledger revoke recorded after admission fails the next fence before GO. */
 export function assertAgyLedgerBridgeSync(record: AgyWorktreeCreation, deps: AgyLedgerBridgeDeps): void {
   const env = deps.env ?? process.env;
+  if (record.ledgerGrantId !== undefined && deps.ledger === undefined) {
+    throw new OnboardingLaunchError({ code: "cli-trust-config-unreadable", phase: "onboarding", message: "AGY run trust requires a trust ledger dependency for a ledger-bound grant", retrySafe: true });
+  }
   const policy = deps.policy ?? loadTrustPolicy({ env, targetReal: record.path, workspaceReal: record.scopeRoot }).policy;
   const verdict = evaluateTrustPolicy(policy, { profile: "agy", targetReal: record.path, instance: record.actor });
   if (!verdict.allowed) {
@@ -135,7 +138,7 @@ export function prepareAgyRunTrustSync(request: AgyRunTrustRequest, deps: AgyRun
   if (!Number.isFinite(now) || !Number.isSafeInteger(record.expiresAtMs) || record.expiresAtMs <= now) {
     refuse("AGY worktree creation record has expired or has an invalid expiry");
   }
-  if (deps.ledger !== undefined || deps.policy !== undefined) assertAgyLedgerBridgeSync(record, deps);
+  if (record.ledgerGrantId !== undefined || deps.ledger !== undefined || deps.policy !== undefined) assertAgyLedgerBridgeSync(record, deps);
 
   const settingsJson = JSON.stringify({ trustedWorkspaces: [path] });
   return {

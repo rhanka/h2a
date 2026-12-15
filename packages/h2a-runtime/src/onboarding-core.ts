@@ -1630,6 +1630,8 @@ export interface TrustAuditEvent {
   readonly incarnation?: string;
   readonly channel?: "cli" | "mcp" | "owner-tty";
   readonly expiresAt?: string;
+  readonly journalSyncPending?: boolean;
+  readonly inFlightEffect?: "refused-at-next-fence" | "stopping-signaled" | "sync-pending";
 }
 
 export interface TrustOwnerAlert {
