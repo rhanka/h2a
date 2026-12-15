@@ -11,6 +11,7 @@ import { ENGRAM_STAGE_STATUS_ALIGNMENT, graphExportFromState } from '../graph-ex
 import { DomainError } from '../model/item.js'
 import { REPORT_STAGES, REPORT_STATUSES } from '../model/report-status.js'
 import { TrackReader } from '../read/contract.js'
+import { loadRelativeBudget } from '../../../h2a/test/helpers/load-relative-budget.mjs'
 import { Track } from '../track.js'
 import {
   auditOwnerTable,
@@ -1259,9 +1260,11 @@ describe('PR-B — ETA journal with slips, velocity estimator qualification (#37
     // Pure compute over several hundred journal appends: the work is fixed,
     // the 5 s default vitest timeout is not scaled to it, and on a loaded
     // runner the same work grazes past 5 s (#958: timed out at 5059 ms).
+    // The timeout is load-relative over the 20 s base this case already had:
+    // unchanged at load factor 1, ceiling 2x under load (#958 follow-up).
     // Third argument is a NUMBER in Vitest 4: an options object there throws
     // at collection time (parseArguments) and fails the tsconfig typecheck.
-  }, 20_000)
+  }, loadRelativeBudget(20_000).budgetMs)
 
   it('Round 4 P1-1, P1-2 & P3-1: per-lot stage/ETA isolation, overdue lot visibility, merged lot slip removal, and post-rebaseline slip detection', () => {
     withTempTrack(({ dir }) => {
