@@ -63,7 +63,9 @@ const progress = setInterval(() => process.stderr.write(`[node-test-progress] ${
 // unchanged.
 const standalone = ['mcp-central-attachments.test.js', 'mcp-central-election-supervisor.test.js', 'mh-l3-transfer.test.js', 'mh-l4-central.test.js', 'mcp-identity-burst.test.js', 'mh-l5-compensation.test.js',
   'mh-l2-image.test.js', 'mh-l2-live-central.test.js', 'mh-l5-cold-network.test.js',
-  'incident-20-resume.test.js', 'closed-focus-preflight.test.js']
+  'incident-20-resume.test.js', 'closed-focus-preflight.test.js',
+  // Keep the legacy SIGTERM window probe independent of shard co-location.
+  'central-unmanaged-handover.test.js']
   .flatMap(name => files.filter(file => basename(file) === name));
 // Bulk filesystem installs must not consume the bounded protocol fixtures'
 // startup budgets. The long backend has a separate reserved worker after the

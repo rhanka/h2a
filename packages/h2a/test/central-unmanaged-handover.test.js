@@ -926,13 +926,7 @@ test("Day-1 legacy source (no handover route) drains via drain-status, verified 
     install(world, "0.0.5-uh.2");
     let windowCall;
     const result = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS,
-      // Dispatch at the hook itself: it fires after the quiet window is
-      // confirmed and before SIGTERM, which is the deterministic event this
-      // window call belongs to. A fixed 300 ms delay pushed dispatch past
-      // the signal into the legacy shutdown, where the answer races socket
-      // close under load and a served-or-refused call reads outcome_unknown
-      // (#958). The assertion below is unchanged.
-      hooks: { beforeLegacySignal: () => { windowCall = shims[4].tool("h2a_identity_status"); } } });
+      hooks: { beforeLegacySignal: () => { windowCall = (async () => { await delay(300); return shims[4].tool("h2a_identity_status"); })(); } } });
     assert.equal(result.state, "CONVERGED", `${JSON.stringify(result)}\n${centralLog(world)}`);
     assert.equal(result.path, "legacy");
     assert.equal(result.servedVersion, "0.0.5-uh.2");
