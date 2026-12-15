@@ -8,9 +8,16 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createMcpServer, listPresence } from '../dist/index.js';
 import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
+import { loadRelativeBudget, resolveLoadContext } from './helpers/load-relative-budget.mjs';
+
+// One load snapshot scales every wall-clock budget in this fixture (#958):
+// bases are unchanged at load factor 1 and capped at 2x under load, so the
+// worker, poll and test budgets stay coherent with each other.
+const loadContext = resolveLoadContext();
+const budgetMs = base => loadRelativeBudget(base, { context: loadContext }).budgetMs;
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(read, accept, budget = 10_000) {
+async function until(read, accept, budget = budgetMs(10_000)) {
   const deadline = Date.now() + budget;
   let value;
   do {
@@ -21,7 +28,7 @@ async function until(read, accept, budget = 10_000) {
   assert.fail(`condition not reached within ${budget}ms: ${JSON.stringify(value)}`);
 }
 
-test('status-only retry recovers a real dead-holder v2 lock using real identity workers', { timeout: 30_000 }, async t => {
+test('status-only retry recovers a real dead-holder v2 lock using real identity workers', { timeout: budgetMs(30_000) }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'h2a-presence-recovery-'));
   const processes = [];
   const exits = [];
@@ -53,7 +60,10 @@ test('status-only retry recovers a real dead-holder v2 lock using real identity 
       providerEnv: { HOME: home, XDG_CONFIG_HOME: home, XDG_STATE_HOME: home, CLAUDE_CODE_SESSION_ID: 'presence-retry' } },
       // Both attempts fork a real worker. Give recovery time to boot and
       // reclaim the dead holder while still timing out on the live holder.
-      timeoutMs: 5_000, retryMinIntervalMs: 0, log: line => logs.push(line),
+      // The 5 s worker budget scales with host load (ceiling 2x, #958), so
+      // worker boot under shard contention is not charged as an identity
+      // timeout; the live-holder timeout assertion below is unchanged.
+      timeoutMs: budgetMs(5_000), retryMinIntervalMs: 0, log: line => logs.push(line),
       activate: identity => ({ ok: true, sessionId: server.sessions.open({ instance: identity.instance }).sessionId }) });
     server = createMcpServer({ root, identity: controller, sessions: { autoHeartbeat: false } });
     controller.start();
