@@ -10,7 +10,7 @@ import { createMcpServer, listPresence } from '../dist/index.js';
 import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(read, accept, budget = 5000) {
+async function until(read, accept, budget = 10_000) {
   const deadline = Date.now() + budget;
   let value;
   do {
@@ -21,7 +21,7 @@ async function until(read, accept, budget = 5000) {
   assert.fail(`condition not reached within ${budget}ms: ${JSON.stringify(value)}`);
 }
 
-test('status-only retry recovers a real dead-holder v2 lock using real identity workers', { timeout: 15000 }, async t => {
+test('status-only retry recovers a real dead-holder v2 lock using real identity workers', { timeout: 30_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'h2a-presence-recovery-'));
   const processes = [];
   const exits = [];
@@ -51,7 +51,9 @@ test('status-only retry recovers a real dead-holder v2 lock using real identity 
     const logs = [];
     controller = createIdentityController({ request: { root, cwd: root, host: 'claude', name: 'isolated-retry',
       providerEnv: { HOME: home, XDG_CONFIG_HOME: home, XDG_STATE_HOME: home, CLAUDE_CODE_SESSION_ID: 'presence-retry' } },
-      timeoutMs: 1500, retryMinIntervalMs: 0, log: line => logs.push(line),
+      // Both attempts fork a real worker. Give recovery time to boot and
+      // reclaim the dead holder while still timing out on the live holder.
+      timeoutMs: 5_000, retryMinIntervalMs: 0, log: line => logs.push(line),
       activate: identity => ({ ok: true, sessionId: server.sessions.open({ instance: identity.instance }).sessionId }) });
     server = createMcpServer({ root, identity: controller, sessions: { autoHeartbeat: false } });
     controller.start();
