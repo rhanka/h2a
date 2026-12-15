@@ -237,4 +237,76 @@ describe("AGY-CAGE-01 C1 policy", () => {
       });
     }
   });
+
+  it("foreign-worktree-refused: rejects foreign repos, unregistered dirs, outside worktrees, and symlink aliases", () => {
+    const { root, repoRoot, worktree, git } = initGitRepoWithWorktree();
+    const baseDeps: AgyCagePolicyDeps = {
+      platform: "linux",
+      operatorConfig: {
+        agyBuildBackend: AGY_CAGE_BACKEND,
+        conductorRoots: { "h-cond": repoRoot },
+      },
+      conductorRepo: repoRoot,
+    };
+
+    // Valid registered linked worktree inside conductor's repo succeeds.
+    expect(evaluateAgyCagePolicy(validRequest(worktree), baseDeps)).toMatchObject({
+      allowed: true,
+      worktree,
+      repoRoot,
+      gitCommonDir: join(repoRoot, ".git"),
+    });
+
+    // Foreign Git repository worktree is refused.
+    const foreign = initGitRepoWithWorktree();
+    expect(evaluateAgyCagePolicy(validRequest(foreign.worktree), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+
+    // Unregistered non-Git directory inside repo is refused.
+    const unregistered = join(repoRoot, "tmp", "not-a-worktree");
+    mkdirSync(unregistered, { recursive: true });
+    expect(evaluateAgyCagePolicy(validRequest(unregistered), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+
+    // Linked worktree physically outside conductor's repository root is refused.
+    const outsideWorktree = join(root, "outside-wt");
+    git(repoRoot, "worktree", "add", "-b", "feat/outside", outsideWorktree);
+    expect(evaluateAgyCagePolicy(validRequest(realpathSync(outsideWorktree)), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+
+    // Ambiguous symlink path alias to the valid worktree is refused.
+    const aliasPath = join(repoRoot, "tmp", "wt-alias");
+    symlinkSync(worktree, aliasPath);
+    expect(evaluateAgyCagePolicy(validRequest(aliasPath), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+
+    // Subdirectory inside a linked worktree is refused.
+    const subDir = join(worktree, "packages");
+    mkdirSync(subDir, { recursive: true });
+    expect(evaluateAgyCagePolicy(validRequest(subDir), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+
+    // Explicit registry exclusion and unregistered conductor are refused.
+    expect(evaluateAgyCagePolicy(validRequest(worktree), {
+      ...baseDeps,
+      registeredWorktrees: [],
+    })).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+    expect(evaluateAgyCagePolicy(validRequest(worktree, { conductor: "other-cond" }), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+  });
 });
