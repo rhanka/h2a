@@ -1,0 +1,144 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  AGY_CAGE_BACKEND,
+  evaluateAgyCagePolicy,
+  resolveAgyCageModel,
+  type AgyCagePolicyDeps,
+  type AgyCagePolicyRequest,
+  type AgyCageWorktreeFacts,
+} from "./agy-cage-policy.js";
+
+const tempRoots: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(dir);
+  return realpathSync(dir);
+}
+
+function makeFixturePaths() {
+  const root = makeTempDir("agy-cage-policy-");
+  const repoRoot = join(root, "repo");
+  const worktree = join(repoRoot, "tmp", "worktrees", "lane-1");
+  mkdirSync(worktree, { recursive: true });
+  return { root, repoRoot, worktree };
+}
+
+function validRequest(worktree: string, overrides: Partial<AgyCagePolicyRequest> = {}): AgyCagePolicyRequest {
+  return {
+    profile: "agy",
+    activity: "BUILD",
+    headless: true,
+    model: "gemini-4-hydrogen-high",
+    laneName: "lane-1",
+    brief: "Implement lot C1 policy checks.",
+    conductor: "h-cond",
+    worktree,
+    ...overrides,
+  };
+}
+
+function validDeps(repoRoot: string, worktree: string, overrides: Partial<AgyCagePolicyDeps> = {}): AgyCagePolicyDeps {
+  const facts: AgyCageWorktreeFacts = {
+    worktree,
+    repoRoot,
+    gitCommonDir: join(repoRoot, ".git"),
+    conductorCommonDir: join(repoRoot, ".git"),
+    isMainCheckout: false,
+    isLinkedWorktree: true,
+  };
+  return {
+    platform: "linux",
+    operatorConfig: { agyBuildBackend: AGY_CAGE_BACKEND },
+    conductorRepo: repoRoot,
+    registeredWorktrees: [worktree],
+    inspectWorktree: () => facts,
+    ...overrides,
+  };
+}
+
+function initGitRepoWithWorktree() {
+  const root = makeTempDir("agy-cage-git-");
+  const repoRoot = join(root, "repo");
+  mkdirSync(repoRoot, { recursive: true });
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe", encoding: "utf8" });
+  git(repoRoot, "init", "-b", "main");
+  git(repoRoot, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "init");
+  const worktree = join(repoRoot, "tmp", "worktrees", "lane-a");
+  mkdirSync(join(repoRoot, "tmp", "worktrees"), { recursive: true });
+  git(repoRoot, "worktree", "add", "-b", "feat/lane-a", worktree);
+  return { root, repoRoot: realpathSync(repoRoot), worktree: realpathSync(worktree), git };
+}
+
+afterEach(() => {
+  while (tempRoots.length > 0) {
+    const dir = tempRoots.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("AGY-CAGE-01 C1 policy", () => {
+  it("disabled-by-default: refuses unless trusted host config enables agyBuildBackend=agy-cage-v1", () => {
+    const { root, repoRoot, worktree } = makeFixturePaths();
+    const xdgMissing = join(root, "xdg-missing");
+    mkdirSync(xdgMissing, { recursive: true });
+    const req = validRequest(worktree);
+
+    expect(evaluateAgyCagePolicy(req, validDeps(repoRoot, worktree, {
+      operatorConfig: undefined,
+      env: { XDG_CONFIG_HOME: xdgMissing },
+      laneWritableRoots: [worktree],
+    }))).toEqual({
+      allowed: false,
+      code: "agy-cage-disabled",
+      reason: expect.any(String),
+    });
+
+    for (const cfg of [{}, { agyBuildBackend: "off" }, { agyBuildBackend: "agy-cage-v2" }, { agyBuildBackend: true }]) {
+      expect(evaluateAgyCagePolicy(req, validDeps(repoRoot, worktree, { operatorConfig: cfg }))).toMatchObject({
+        allowed: false,
+        code: "agy-cage-disabled",
+      });
+    }
+
+    // Request-level override must be refused even when host config enables the backend.
+    const forgedReq = { ...req, agyBuildBackend: AGY_CAGE_BACKEND } as unknown as AgyCagePolicyRequest;
+    expect(evaluateAgyCagePolicy(forgedReq, validDeps(repoRoot, worktree))).toMatchObject({
+      allowed: false,
+      code: "agy-cage-disabled",
+    });
+
+    // Untrusted (group-writable) config file on disk must fail closed.
+    const xdgBad = join(root, "xdg-bad");
+    const cfgDir = join(xdgBad, "sentropic", "h2a");
+    mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
+    const cfgFile = join(cfgDir, "config.json");
+    writeFileSync(cfgFile, JSON.stringify({ agyBuildBackend: AGY_CAGE_BACKEND }), { mode: 0o600 });
+    chmodSync(cfgFile, 0o620);
+    expect(evaluateAgyCagePolicy(req, validDeps(repoRoot, worktree, {
+      operatorConfig: undefined,
+      env: { XDG_CONFIG_HOME: xdgBad },
+      laneWritableRoots: [worktree],
+    }))).toMatchObject({
+      allowed: false,
+      code: "agy-cage-disabled",
+    });
+
+    // Valid protected file on disk enables the backend.
+    chmodSync(cfgFile, 0o600);
+    expect(evaluateAgyCagePolicy(req, validDeps(repoRoot, worktree, {
+      operatorConfig: undefined,
+      env: { XDG_CONFIG_HOME: xdgBad },
+      laneWritableRoots: [worktree],
+    }))).toMatchObject({
+      allowed: true,
+      backend: AGY_CAGE_BACKEND,
+      model: "gemini-4-hydrogen-high",
+    });
+  });
+});
