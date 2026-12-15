@@ -43,7 +43,12 @@ import type { RegistryEntry } from "../registry/descriptors.js";
 import { ensureLocalBinH2aFallback, readPluginDeclaration, rebootstrapMissingPluginLock, refreshUpgradedPluginLock, type LocalBinFallbackDiagnostics } from "../registry/host-bootstrap.js";
 import { registryPackageManifest } from "../registry/manifest.js";
 import { CLAUDE_NATIVE_MCP_ROOT_KEY } from "./installation-doctor-contract.js";
-import { selectDirectArtifact, type DirectArtifactAction } from "./direct-artifact-action.js";
+import {
+  assertOwnedDirectArtifact,
+  selectDirectArtifact,
+  type DirectArtifactAction
+} from "./direct-artifact-action.js";
+import { backUpDirectArtifact, replaceDirectArtifact, writePrivateFileAtomically } from "./direct-artifact-write.js";
 import {
   collectExpectedDirectHostSkills,
   convergeDirectHostSkillsAndCommand,
@@ -99,6 +104,10 @@ export interface HostInstallationDoctorOptions {
   };
   /** Injectable for hermetic tests; production writes the durable repair marker. */
   readonly writeRepairMarker?: (path: string, content: string) => void;
+  readonly testDirectArtifactWrite?: {
+    readonly beforeBackup?: (path: string) => void;
+    readonly beforeReplace?: () => void;
+  };
   /** Report host repair findings and planned actions without mutating the host. */
   readonly dryRun?: boolean;
   /** Test-only Claude uninstall requests used to exercise the native-command boundary. */
@@ -178,6 +187,7 @@ export interface HostInstallationReport {
   readonly repairMarkerPath: string;
   /** Durable fact recorded after this host installation was repaired. */
   readonly repairMarker?: HostRepairMarker;
+  readonly backupPath?: string;
   /** Plugin bridge lock status recorded when doctor --repair runs. */
   readonly bridgeLock?: {
     readonly lockPath: string;
@@ -263,6 +273,7 @@ interface MutableHostReport {
   host: Host;
   findings: HostInstallationFinding[];
   diagnostics: HostInstallationFinding[];
+  backupPath?: string;
   changed: string[];
   preserved: HostInstallationFinding[];
   unrepaired: HostInstallationFinding[];
@@ -2864,18 +2875,42 @@ function freezeReport(report: MutableHostReport): HostInstallationReport {
     plannedActions: report.plannedActions,
     repairMarkerPath: report.repairMarkerPath,
     ...(report.repairMarker ? { repairMarker: report.repairMarker } : {}),
+    ...(report.backupPath ? { backupPath: report.backupPath } : {}),
     ...(report.bridgeLock ? { bridgeLock: report.bridgeLock } : {}),
     ...(report.pathFallback ? { pathFallback: report.pathFallback } : {})
   };
 }
 
 function doctorDirectArtifact(
-  action: DirectArtifactAction, home: string, version: string, dryRun: boolean
+  action: DirectArtifactAction, home: string, version: string, dryRun: boolean, options: HostInstallationDoctorOptions
 ): MutableHostReport {
   const target = selectDirectArtifact(action, home, version);
   const report = newHostReport(home, action.host);
-  if (!dryRun) throw new Error(`--${action.kind} is not available for writes yet`);
-  planAction(report, `${action.kind} ${target.artifact.path}`);
+  const path = target.artifact.path;
+  if (action.kind === "preserve") {
+    if (!dryRun) throw new Error("--preserve is not available for writes yet");
+    planAction(report, `preserve ${path}`);
+    return report;
+  }
+  if (dryRun) {
+    planAction(report, `create a private adjacent backup of ${path}`);
+    planAction(report, `replace ${path} with current catalogue bytes`);
+    planAction(report, `record repair marker at ${report.repairMarkerPath}`);
+    return report;
+  }
+  try {
+    report.backupPath = backUpDirectArtifact(target, options.testDirectArtifactWrite?.beforeBackup);
+    replaceDirectArtifact(target, options.testDirectArtifactWrite?.beforeReplace);
+    pushUnique(report.changed, path);
+    const writeMarker = options.writeRepairMarker ?? ((markerPath, bytes) => {
+      writePrivateFileAtomically(markerPath, bytes, () => {
+        if (lstatSync(markerPath, { throwIfNoEntry: false })) assertOwnedDirectArtifact(target.root, markerPath);
+      });
+    });
+    recordRepairMarker(home, report, [path], writeMarker);
+  } catch (error) {
+    report.unrepaired.push(finding("runtime-artifact-unavailable", (error as Error).message, path));
+  }
   return report;
 }
 
@@ -2957,7 +2992,7 @@ export function doctorHostInstallations(
     throw new Error("targeted copy actions require repair and exactly one explicit matching host");
   }
   const mutable = action
-    ? [doctorDirectArtifact(action, home, version, dryRun)]
+    ? [doctorDirectArtifact(action, home, version, dryRun, options)]
     : (options.hosts ?? ["claude", "codex"]).map(inspectOrRepair);
   const hosts = mutable.map(freezeReport);
   return {
