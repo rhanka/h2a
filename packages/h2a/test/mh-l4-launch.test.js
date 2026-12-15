@@ -106,6 +106,29 @@ test('should retain an unconfirmed PID rollback when the guard receipt claims st
   assert.deepEqual(f.journal.reconcile(request), failure);
 });
 
+test('should normalize a stopped guard receipt on recovery with structured facts only', async t => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
+  const secret = 'FAKE-SECRET-TOKEN-873', brief = 'FAKE-BRIEF-TEXT-873';
+  const request = { name: 'worker', workspace: f.directory, prompt: brief };
+  await f.journal.launchAsync(request, async ({ launchAuthority }) => {
+    const directory = join(request.workspace, '.h2a', 'runs', request.name);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(join(directory, 'launch.json'), JSON.stringify({ state: 'stopped', token: launchAuthority.token,
+      reason: { process: 'launcher', code: 'launcher-disconnected', detail: secret, output: brief },
+      nativeExits: [{ process: 'worker', exitCode: 17, output: `${secret} ${brief}` }] }));
+    throw new Error('spawn ACK lost');
+  });
+  const recovered = f.journal.reconcile(request);
+  assert.equal(recovered.state, 'stopped');
+  assert.equal(recovered.retrySafe, false);
+  assert.deepEqual(recovered.reason, { process: 'launcher', code: 'launcher-disconnected' });
+  assert.deepEqual(recovered.nativeExits, [{ process: 'worker', exitCode: 17 }]);
+  assert.ok(!JSON.stringify(recovered).includes(secret));
+  assert.ok(!JSON.stringify(recovered).includes(brief));
+  assert.ok(!JSON.stringify(f.journal.memos()).includes(secret));
+});
+
 test('should release child and brief admissions after terminal launches without a delivery receipt', async t => {
   const f = fixture();
   t.after(() => fs.rmSync(f.directory, { recursive: true, force: true }));
