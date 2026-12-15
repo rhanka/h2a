@@ -267,7 +267,8 @@ export class LaunchJournal {
           workspace: resolve(this.root, memo.launchReceiptReference, '../../../..'), retrySafe: false,
           bookkeepingIncomplete: true, recoveredFromReceipt: true };
       } else if (receipt?.state === 'stopped' && !unconfirmedRollback) {
-        terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
+        terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false,
+          ...(receipt.reason ? { reason: receipt.reason } : {}), ...(receipt.nativeExits ? { nativeExits: receipt.nativeExits } : {}) };
       } else {
         this.closeOrphanedAdmissions(memo);
         return memo;

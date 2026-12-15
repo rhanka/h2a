@@ -1184,10 +1184,11 @@ export function probeNativeOutputSince(
   name: string,
   afterSeq: number,
   socketPath?: string,
+  timeoutMs?: number,
 ): NativeOutputSinceProbe | undefined {
   const { status, payload } = runOp(
     ["capture-since", "--id", name, "--after-seq", String(afterSeq)],
-    { allowFailure: true, socketPath },
+    { allowFailure: true, socketPath, timeoutMs },
   );
   if (status !== 0 || !payload || typeof payload !== "object") return undefined;
   const record = payload as Partial<NativeOutputSinceProbe>;

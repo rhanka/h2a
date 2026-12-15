@@ -290,6 +290,85 @@ test("should keep the event loop responsive while the runtime runs", async () =>
   await assert.rejects(pending, /runtime refused/);
 });
 
+test("MCP name-only polls report the stopped interactive launch and omitted options give a named conflict", async t => {
+  const root = mkdtempSync(join(tmpdir(), "mcp-run-poll-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const reason = { process: "launcher", code: "launcher-disconnected" };
+  let launches = 0;
+  const protocol = createCentralProtocolServer(createMcpServer({ root, workspaceRoot: root, runExecutor: req => {
+    launches++;
+    return executeH2aRunWithAsyncSpawn(req, (_command, _args, options) => {
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+      const directory = join(root, ".h2a", "runs", req.name);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "launch.json"), JSON.stringify({ state: "stopped", retrySafe: false,
+        token: options.env.H2A_RUN_LAUNCH_TOKEN, reason }));
+      setImmediate(() => {
+        child.stderr.end("worker never produced a process\n");
+        child.emit("close", null, "SIGTERM");
+      });
+      return child;
+    });
+  }}), { call: fn => fn() });
+  const client = new Client({ name: "run-poll-test", version: "1" });
+  t.after(async () => { await client.close(); await protocol.close(); });
+  const [central, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([protocol.connect(central), client.connect(peer)]);
+  const call = async args => JSON.parse((await client.callTool({ name: "h2a_run", arguments: args })).content[0].text);
+  const args = { ...request, workspace: root };
+  const launched = await call({ ...args, model: "gpt-6.2-sol", effort: "xhigh" });
+  const conflict = await call({ ...args, prompt: "status placeholder" });
+  assert.equal(conflict.code, "launch_arguments_conflict", JSON.stringify(conflict));
+  assert.match(conflict.error, /changed: effort, model, prompt/);
+  assert.equal(launched.state, "stopped");
+  assert.deepEqual(launched.reason, reason);
+  assert.deepEqual(launched.launcherExit, { signal: "SIGTERM", output: "worker never produced a process" });
+  assert.deepEqual(await call({ name: args.name }), launched);
+  assert.equal(launches, 1);
+});
+
+test("an interactive launcher that never closes has a bounded failure", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const workspace = mkdtempSync(join(tmpdir(), "mcp-run-timeout-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const signals = [];
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    kill: signal => signals.push(signal) });
+  let outcome;
+  void executeH2aRunWithAsyncSpawn({ ...request, workspace }, () => child, 10).then(result => { outcome = result; });
+  for (const ms of [10, 5_000, 1_000]) t.mock.timers.tick(ms);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+  assert.equal(outcome?.state, "failed");
+  assert.equal(outcome.reason.code, "runtime-timeout");
+  assert.equal(outcome.retrySafe, false);
+});
+
+test("an interactive same-name status leaves launching when bookkeeping never resolves", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const launch = createH2aRunLauncher(() => ({ state: "started" }), 1, () => new Promise(() => {}));
+  const pending = launch(request);
+  t.mock.timers.tick(1);
+  assert.equal((await pending).state, "launching");
+  t.mock.timers.tick(310_000);
+  assert.equal(launch(request).state, "failed");
+  assert.equal(launch(request).reason.code, "launch-deadline");
+});
+
+test("a timed-out interactive launcher can still prove a start with its receipt", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const workspace = mkdtempSync(join(tmpdir(), "mcp-run-started-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const directory = join(workspace, ".h2a", "runs", request.name);
+  mkdirSync(directory, { recursive: true });
+  const pending = executeH2aRunWithAsyncSpawn({ ...request, workspace }, (_command, _args, options) => {
+    writeFileSync(join(directory, "launch.json"), JSON.stringify({ state: "started", token: options.env.H2A_RUN_LAUNCH_TOKEN }));
+    return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+  }, 10);
+  for (const ms of [10, 5_000, 1_000]) t.mock.timers.tick(ms);
+  assert.equal((await pending).state, "started");
+});
+
 test("should return launching within the response budget and deliver once after a caller disconnects", async () => {
   let creates = 0, deliveries = 0, finish;
   const launch = createH2aRunLauncher(() => {
