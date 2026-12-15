@@ -311,7 +311,11 @@ test('#854: reads stay available and a mutation waits during identity reconnects
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-session-id': sid },
       body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method: 'tools/call',
         params: { name, arguments: args } }),
-      signal: AbortSignal.timeout(8_000)
+      // Client abort is only a backstop: the server's own shared request
+      // budget (8 s, #854) is the binding deadline for the mutation below,
+      // and aborting at the same 8 s races its refusal response on a loaded
+      // runner. Reads are bounded by the race further down, not by this.
+      signal: AbortSignal.timeout(20_000)
     });
     const body = await response.json();
     assert.equal(response.status, 200, JSON.stringify(body));
@@ -344,13 +348,11 @@ test('#854: reads stay available and a mutation waits during identity reconnects
     // A real external FLOCK makes the status/mutation overlap deterministic
     // even when the identity workers finish quickly on an unloaded runner.
     const holder = f.trackHolder(await holdFlockInChild(join(wdir, '.mutation.lock')));
-    const started = performance.now();
-    const mutation = call(sessionId, 'h2a_blockage_raise', {
-      instance: 'claude:lock-starve', scope: 'scope:default', reason: `lock-starve-${round}`
-    });
-    void mutation.catch(() => {}); // Observed after releasing the lock, including on assertion failure.
-    // Once the conversations exist, also probe a real reclaim worker while
-    // the writer FLOCK stays held. Presence activation is a separate write.
+    // Fork and dispatch the reclaim worker BEFORE the mutation: its boot is
+    // the load-sensitive part, and starting it after the mutation charges
+    // boot+resolve time against the mutation's shared 8 s server budget
+    // while the flock stays held for the reads below (#958). The probe
+    // still runs while the FLOCK is held; only the overlap changes.
     const worker = round === 0 ? undefined : fork(
       fileURLToPath(new URL('../dist/runtime/identity/worker.js', import.meta.url)), [], {
         env: { ...process.env, H2A_ROOT: f.root, CLAUDE_CODE_SESSION_ID: 'lock-starve-0' },
@@ -369,8 +371,16 @@ test('#854: reads stay available and a mutation waits during identity reconnects
     worker?.send({ kind: 'resolve_identity', v: 1, budgetMs: 5_000,
       request: { root: f.root, host: 'claude', cwd: f.dir,
         reclaimOnly: true, expectedInstance: priorInstances[0] } });
+    const started = performance.now();
+    const mutation = call(sessionId, 'h2a_blockage_raise', {
+      instance: 'claude:lock-starve', scope: 'scope:default', reason: `lock-starve-${round}`
+    });
+    void mutation.catch(() => {}); // Observed after releasing the lock, including on assertion failure.
     try {
-      const deadline = performance.now() + 2_000;
+      // Event wait, not a dispatch-latency guess: on a loaded runner the
+      // mutation can take seconds to reach the server queue behind the
+      // reconnect storm. The 2 s bound charged that latency as a failure.
+      const deadline = performance.now() + 10_000;
       while (mutationModule.readLockQueueSnapshot(wdir).depth === 0 && performance.now() < deadline) {
         await delay(10);
       }
@@ -443,7 +453,15 @@ test('#854: admission and mutation share the central request budget', { timeout:
     signal: AbortSignal.timeout(12_000)
   });
   void pending.catch(() => {});
-  await delay(4_250);
+  // Wait for the queue event instead of a fixed 4.25 s sleep: dispatch
+  // latency behind a loaded runner made the sleep land before the admission
+  // queued (or long after it). Releasing the writer as soon as the admission
+  // is queued still proves the shared budget: the refusal below must land
+  // on the request's 8 s deadline, not on a fresh wait after release.
+  const queueDeadline = performance.now() + 10_000;
+  while (mutationModule.readLockQueueSnapshot(wdir).depth === 0 && performance.now() < queueDeadline) {
+    await delay(10);
+  }
   assert.ok(mutationModule.readLockQueueSnapshot(wdir).depth > 0, 'admission must still be queued');
   await writer.release();
   const response = await pending;
