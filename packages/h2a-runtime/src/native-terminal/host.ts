@@ -636,6 +636,11 @@ export type NativeTerminalSessionState = Readonly<{
   exit: NativeTerminalExit | null;
   stopSignal: string | null;
   /**
+   * Present only once exited: OS-proven emptiness of the PTY process group.
+   * False means a group member survived the leader's exit.
+   */
+  processGroupEmpty?: boolean;
+  /**
    * Whether a controller currently holds this session's exclusive input lease.
    * Restore consumers need only this boolean. Attach rescue also exposes the
    * holder's diagnostic identity and epoch, never its input lease.
@@ -1834,9 +1839,20 @@ export class NativeTerminalHost {
     if (expectedGeneration !== this.#generation) {
       throw new Error("stale terminal host generation");
     }
-    const record = this.#requireControllableSession(id);
+    const record = this.#requireSession(id);
     if (record.incarnation !== expectedIncarnation) {
       throw new Error("stale terminal session incarnation");
+    }
+    if (record.status === "exited") {
+      // Fenced cleanup of survivors: the leader exited but group members may live.
+      if (signal !== "SIGKILL" || pane !== undefined) {
+        throw new Error(`terminal session is already exited: ${id}`);
+      }
+      if (supportsProcessGroupSignals() && this.#reaper.isGroupAlive(record.pty.pgid)) {
+        this.#reaper.killGroup(record.pty.pgid, signal);
+        record.stopSignal = signal;
+      }
+      return this.#snapshot(record);
     }
     if (pane !== undefined) {
       const foreground = this.#refreshApplication(record);
@@ -1862,6 +1878,10 @@ export class NativeTerminalHost {
       record.status = previousStatus;
       record.stopSignal = previousSignal;
       throw error;
+    }
+    // Signal the whole group too: a child may outlive the leader's exit.
+    if ((pane !== undefined || signal === "SIGKILL") && supportsProcessGroupSignals()) {
+      this.#reaper.killGroup(record.pty.pgid, signal);
     }
     // Invalidate an attached controller only after the fenced signal was
     // accepted. A failed signal leaves the live session and its controller
@@ -3037,6 +3057,9 @@ export class NativeTerminalHost {
       record.controllerId === null
         ? "none"
         : (record.controllerActivity ?? "human");
+    const processGroupEmpty = record.status === "exited" && supportsProcessGroupSignals()
+      ? !this.#reaper.isGroupAlive(record.pty.pgid)
+      : undefined;
     return Object.freeze({
       id: record.id,
       generation: this.#generation,
@@ -3049,6 +3072,7 @@ export class NativeTerminalHost {
       latestSeq: record.replay.latestSeq,
       exit: record.exit,
       stopSignal: record.stopSignal,
+      ...(processGroupEmpty !== undefined ? { processGroupEmpty } : {}),
       controlled: record.controllerId !== null,
       holderKind,
       controllerEpoch: record.controllerEpoch,
