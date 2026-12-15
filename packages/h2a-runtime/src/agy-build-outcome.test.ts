@@ -74,15 +74,18 @@ describe("AGY BUILD outcome v1", () => {
     expect(consumeAgyBuildOutcome([complete], 0, ["write", "write"], proof)).toMatchObject(invalid);
     expect(consumeAgyBuildOutcome([complete], 0, [""], proof)).toMatchObject(invalid);
     expect(consumeAgyBuildOutcome([complete], 0, ["a".repeat(257)], proof)).toMatchObject(invalid);
-    expect(run(identity, { ...tool, status: "failed" }, tool, done)).toMatchObject(incomplete);
+    expect(run(identity, { ...tool, status: "failed" }, tool, done)).toMatchObject(invalid);
+    expect(run(identity, { ...tool, status: "failed" }, done)).toMatchObject(invalid);
     expect(run(identity, tool, denied, done)).toMatchObject({ ok: false, reason: "agy-tool-denied" });
     expect(run(identity, { ...denied, operation: "read" }, tool, done).ok).toBe(true);
+    const quotedOp = 'a"b":c';
+    expect(consumeAgyBuildOutcome([stream(identity, { ...tool, operation: quotedOp }, done)], 0, [quotedOp], proof).ok).toBe(true);
   });
 
   it("requires successful process and terminal status", () => {
     expect(consume([complete], 7)).toMatchObject(incomplete);
     expect(consume([complete], null)).toMatchObject(incomplete);
-    expect(run(identity, tool, { ...done, status: "failed" })).toMatchObject(incomplete);
+    expect(run(identity, tool, { ...done, status: "failed" })).toMatchObject(invalid);
   });
 
   it("rejects absent, uncorroborated and conflicting claims", () => {
@@ -104,20 +107,30 @@ describe("AGY BUILD outcome v1", () => {
   });
 
   it("applies precedence independently of failure order", () => {
-    expect(run(denied, quota, null)).toMatchObject(invalid);
+    expect(run(denied, quota, null)).toMatchObject({ reason: "agy-tool-denied" });
+    expect(run(quota, null)).toMatchObject({ reason: "agy-provider-quota" });
+    expect(run(refused, null)).toMatchObject({ reason: "agy-provider-refused" });
     expect(run(quota, denied, refused, tool)).toMatchObject({ reason: "agy-tool-denied" });
     expect(run(denied, tool, quota)).toMatchObject({ reason: "agy-tool-denied" });
+    expect(run(identity, { ...tool, status: "failed" }, denied, done)).toMatchObject({ reason: "agy-tool-denied" });
+    expect(run(identity, { ...tool, status: "failed" }, quota, done)).toMatchObject({ reason: "agy-provider-quota" });
+    expect(run(identity, { ...tool, status: "failed" }, refused, done)).toMatchObject({ reason: "agy-provider-refused" });
     expect(run(refused, quota)).toMatchObject({ reason: "agy-provider-quota" });
     expect(run(quota, refused)).toMatchObject({ reason: "agy-provider-quota" });
+    expect(run(null)).toMatchObject(invalid);
     expect(run(done)).toMatchObject(incomplete);
   });
 
   it("rejects malformed UTF-8, JSON, ambiguous records and trailing events", () => {
     for (const bad of [Buffer.from([255, 10]), Buffer.from("{\n"), Buffer.from("\n"),
-      Buffer.from('{"type":"result","status":"failed","status":"ok"}\n')]) {
+      Buffer.from('{"type":"result","status":"failed","status":"ok"}\n'),
+      Buffer.from('AGY_ERROR {"status":"RESOURCE_EXHAUSTED"}\n')]) {
       expect(consume([stream(identity, tool), bad])).toMatchObject(invalid);
     }
-    for (const event of [[], null, { type: "unknown" }, { ...tool, operation: "   " }, { ...tool, status: true }, { ...quota, code: "other" }]) {
+    for (const event of [[], null, { type: "unknown" }, { model: proof.model },
+      { type: "tool_result", operation: { name: "write" }, status: "ok" },
+      { type: "event", message: { model: proof.model } },
+      { ...tool, operation: "   " }, { ...tool, status: true }, { ...quota, code: "other" }]) {
       expect(run(identity, event, tool, done)).toMatchObject(invalid);
     }
     expect(run(identity, tool, done, done)).toMatchObject(invalid);
