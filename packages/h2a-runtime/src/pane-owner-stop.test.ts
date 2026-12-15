@@ -5,7 +5,8 @@ import { expect, it, vi } from "vitest";
 import * as registry from "./registry.js";
 import type { RegistryEntry } from "./registry.js";
 import * as nativeHost from "./native-host.js";
-import type { NativeTerminalSessionState } from "./native-terminal/host.js";
+import { NativeTerminalHost, type NativeTerminalProcessGroupReaper, type NativeTerminalSessionState } from "./native-terminal/host.js";
+import type { PtyHandle, PtySpawner } from "./pty.js";
 
 vi.mock("./proc-identity.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./proc-identity.js")>(),
@@ -145,4 +146,203 @@ it("pane_stop_signal_without_verified_exit_does_not_enable_restart", async ({ on
     throw new Error("could not load stopped registry row");
   }
   expect(registry.ownerStoppedRestartIdentity(registryRead.entries[0]!)).toEqual({ state: "stop-unconfirmed" });
+});
+
+it("pane_stop_requires_verified_process_group_cleanup", async ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "pane-group-survivor-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "registry.json");
+  const captured = { ...entry, launchConfigCapturedAt: stamp, remoteControlName: "custom" };
+  const survivor = {
+    ...running,
+    status: "exited" as const,
+    exit: { exitCode: 0 },
+    processGroupEmpty: false,
+  };
+  writeFileSync(path, JSON.stringify({ version: 1, entries: [captured] }));
+  const client = {
+    state: vi.fn().mockResolvedValueOnce(running).mockResolvedValue(survivor),
+    stopPaneIfCurrent: vi.fn(async () => survivor),
+    stopIfIncarnation: vi.fn(async () => survivor),
+  };
+  const outcome = await nativeHost.stopNativePaneSession(client, fence, {
+    id: entry.id,
+    convId,
+  }, { path, bindingConvId: convId, graceMs: 0 });
+  expect(outcome).toMatchObject({ state: "effect.unknown" });
+  expect(client.stopIfIncarnation).toHaveBeenCalledOnce();
+  expect(client.stopIfIncarnation).toHaveBeenCalledWith(managedName, fence.generation, fence.incarnation, "SIGKILL");
+  const registryRead = registry.loadRegistry(path);
+  expect(registryRead).toMatchObject({
+    state: "ok",
+    entries: [{
+      restorePolicy: "manual",
+      stopIntent: { state: "effect.unknown" },
+    }],
+  });
+  if (registryRead.state !== "ok") {
+    throw new Error("could not load stopped registry row");
+  }
+  expect(registry.ownerStoppedRestartIdentity(registryRead.entries[0]!)).toEqual({ state: "stop-unconfirmed" });
+
+  const cleaned = { ...survivor, processGroupEmpty: true };
+  writeFileSync(path, JSON.stringify({ version: 1, entries: [captured] }));
+  const cleanClient = {
+    state: vi.fn().mockResolvedValueOnce(running).mockResolvedValue(cleaned),
+    stopPaneIfCurrent: vi.fn(async () => cleaned),
+    stopIfIncarnation: vi.fn(async () => cleaned),
+  };
+  const cleanOutcome = await nativeHost.stopNativePaneSession(cleanClient, fence, {
+    id: entry.id,
+    convId,
+  }, { path, bindingConvId: convId, graceMs: 0 });
+  expect(cleanOutcome).toMatchObject({ state: "effect.succeeded" });
+  expect(cleanClient.stopIfIncarnation).not.toHaveBeenCalled();
+});
+
+class FakePty implements PtyHandle {
+  static nextPid = 41_000;
+  readonly pid = FakePty.nextPid++;
+  readonly pgid = this.pid;
+  readonly cols = 80;
+  readonly rows = 24;
+  readonly write = vi.fn();
+  readonly resize = vi.fn();
+  readonly kill = vi.fn();
+  readonly #dataHandlers = new Set<(chunk: string) => void>();
+  readonly #exitHandlers = new Set<(event: { exitCode: number; signal?: number }) => void>();
+
+  onData(handler: (chunk: string) => void): { dispose(): void } {
+    this.#dataHandlers.add(handler);
+    return { dispose: () => this.#dataHandlers.delete(handler) };
+  }
+
+  onExit(handler: (event: { exitCode: number; signal?: number }) => void): { dispose(): void } {
+    this.#exitHandlers.add(handler);
+    return { dispose: () => this.#exitHandlers.delete(handler) };
+  }
+
+  emitExit(event: { exitCode: number; signal?: number }): void {
+    for (const handler of this.#exitHandlers) handler(event);
+  }
+}
+
+function fakeHostFixture(root: string) {
+  const ptys = new Map<string, FakePty>();
+  const spawner: PtySpawner = (options) => {
+    const pty = new FakePty();
+    ptys.set(options.command, pty);
+    return pty;
+  };
+  const alive = new Set<number>();
+  const killGroup = vi.fn((pgid: number, signal: string) => {
+    if (signal === "SIGKILL") alive.delete(pgid);
+  });
+  const reaper: NativeTerminalProcessGroupReaper = {
+    killGroup,
+    isGroupAlive: (pgid: number) => alive.has(pgid),
+    describeGroup: () => "fake-reaper: no real process group",
+  };
+  let foregroundPid = 81_002;
+  const host = new NativeTerminalHost({
+    generation: "fake-host-generation",
+    spawner,
+    registryPath: join(root, "host-registry.json"),
+    replayBytesPerSession: 1024,
+    reaper,
+    readLeaderStartTime: () => 1000,
+    readApplicationForeground: () => ({
+      foregroundProcessGroup: 81_001,
+      application: { pid: foregroundPid, birth: "2", state: "S", processGroup: 81_001 },
+    }),
+  });
+  return {
+    host,
+    ptys,
+    alive,
+    killGroup,
+    setForegroundPid: (pid: number) => {
+      foregroundPid = pid;
+    },
+  };
+}
+
+it("pane_stop_host_fence_refuses_foreground_or_controller_change", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "pane-host-fence-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const { host, ptys, killGroup, setForegroundPid } = fakeHostFixture(root);
+  onTestFinished(() => host.stopAll());
+  const created = host.create({
+    id: "h2a-host-fence",
+    command: "h2a-host-fence",
+    args: [],
+    cwd: "/fictitious/project",
+    env: {},
+    cols: 80,
+    rows: 24,
+  });
+  expect(created.applicationFacet).toBe("cli");
+  const pty = ptys.get("h2a-host-fence")!;
+  const pane = {
+    controllerEpoch: created.controllerEpoch!,
+    foregroundRevision: created.foregroundRevision!,
+    lease: undefined,
+  };
+  setForegroundPid(81_003);
+  expect(() => host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGTERM", pane))
+    .toThrow(/foreground changed/);
+  expect(pty.kill).not.toHaveBeenCalled();
+  expect(killGroup).not.toHaveBeenCalled();
+  expect(host.state(created.id).status).toBe("running");
+
+  setForegroundPid(81_002);
+  const settled = host.state(created.id);
+  const lease = host.acquireController(created.id, "other-controller");
+  expect(() => host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGTERM", {
+    controllerEpoch: settled.controllerEpoch!,
+    foregroundRevision: settled.foregroundRevision!,
+    lease: undefined,
+  })).toThrow(/controller changed/);
+  expect(() => host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGTERM", {
+    controllerEpoch: host.state(created.id).controllerEpoch!,
+    foregroundRevision: settled.foregroundRevision!,
+    lease: undefined,
+  })).toThrow(/controller changed/);
+  expect(pty.kill).not.toHaveBeenCalled();
+  expect(killGroup).not.toHaveBeenCalled();
+  expect(host.state(created.id).status).toBe("running");
+  host.releaseController(lease);
+});
+
+it("pane_stop_host_requires_empty_process_group_after_leader_exit", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "pane-host-group-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const { host, ptys, alive, killGroup } = fakeHostFixture(root);
+  onTestFinished(() => host.stopAll());
+  const created = host.create({
+    id: "h2a-host-group",
+    command: "h2a-host-group",
+    args: [],
+    cwd: "/fictitious/project",
+    env: {},
+    cols: 80,
+    rows: 24,
+  });
+  const pty = ptys.get("h2a-host-group")!;
+  alive.add(pty.pgid);
+  const stopping = host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGTERM", {
+    controllerEpoch: created.controllerEpoch!,
+    foregroundRevision: created.foregroundRevision!,
+    lease: undefined,
+  });
+  expect(stopping.status).toBe("stopping");
+  expect(pty.kill).toHaveBeenCalledWith("SIGTERM");
+  expect(killGroup).toHaveBeenCalledWith(pty.pgid, "SIGTERM");
+  pty.emitExit({ exitCode: 0 });
+  const exited = host.state(created.id);
+  expect(exited).toMatchObject({ status: "exited", exit: { exitCode: 0 }, processGroupEmpty: false });
+  const killed = host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGKILL");
+  expect(killed).toMatchObject({ processGroupEmpty: true });
+  expect(killGroup).toHaveBeenCalledWith(pty.pgid, "SIGKILL");
+  expect(host.state(created.id)).toMatchObject({ processGroupEmpty: true });
 });
