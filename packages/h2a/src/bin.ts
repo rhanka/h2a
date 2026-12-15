@@ -2,7 +2,6 @@
 /** Route MCP shims before importing the CLI, SDK, store or runtime. */
 import { readFileSync } from "node:fs";
 import { routeSelectedEntrypoint } from "./runtime/handover/selection.js";
-import { createDiagnosticWriter } from "./runtime/mcp/diagnostic-log.js";
 
 const argv = process.argv.slice(2);
 // Qualified Claude attachments default to central; explicit opt-outs remain authoritative.
@@ -68,7 +67,7 @@ try {
     process.env.H2A_MCP_CENTRAL !== "0" && process.env.H2A_MCP_CENTRAL !== "false";
   const initialize = inspect ? await inspectFirstInitialize(process.stdin) : undefined;
   if (inspect && !qualifiedHostInitialize(flags.host, initialize)) {
-    createDiagnosticWriter(process.stderr)(`h2a mcp: ${flags.host}_version_unqualified; using stdio\n`);
+    if (!process.stderr.isTTY) process.stderr.write(`h2a mcp: ${flags.host}_version_unqualified; using stdio\n`);
   }
   if (argv[0] === "mcp-serve" && shouldUseCentralMcp(flags, process.env, centralByDefault, initialize)) {
     process.exitCode = await runCentralShim(flags, canonicalCentralRoot());
@@ -140,8 +139,8 @@ try {
   const line = `h2a ${argv[0] ?? ""}: ${(error as Error).message}\n`;
   const isMcpInvocation = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
   const isMcpPrecheck = argv[0] === "mcp-central-precheck";
-  if (isMcpInvocation || isMcpPrecheck) createDiagnosticWriter(process.stderr)(line);
-  else process.stderr.write(line);
+  const discardOnTTY = (isMcpInvocation || isMcpPrecheck) && process.stderr.isTTY === true;
+  if (!discardOnTTY) process.stderr.write(line);
   if (argv[0] === "central" && !(error as Error).message.includes("no force mode")) {
     const { centralFailureExitCode } = await import("./runtime/mcp-central-operator.js");
     process.exitCode = centralFailureExitCode(error);
