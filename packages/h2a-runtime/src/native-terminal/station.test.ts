@@ -4253,6 +4253,7 @@ describe("explicit pane stop", () => {
   }
 
   it("pane_stop_terminates_native_pty_and_preserves_manual_conversation", async () => {
+    await import("../index.js");
     const { h, session, stop, path } = fixture("cli");
     const { entries } = JSON.parse(readFileSync(path, "utf8")) as { entries: RegistryEntry[] };
     entries[0]!.launchConfigCapturedAt = "2026-01-01T00:00:00.000Z";
@@ -4260,15 +4261,16 @@ describe("explicit pane stop", () => {
     writeFileSync(path, JSON.stringify({ version: 1, entries }));
     h.step(
       (x) => x.gesture(name, "pane-stop"),
+      h.waitUntil((x) => squashed(x.stdout.text()).includes(`Stop ${name}?`), "stop confirmation"),
       (x) => {
         expect(session.status).toBe("running");
         expect(stop).not.toHaveBeenCalled();
         x.stdin.type("\r");
       },
-      h.waitUntil((x) => x.of("gesture").some((event) => event.gesture === "pane-stop"), "pane stop outcome"),
+      h.waitUntil((x) => x.of("gesture").some((event) => event.gesture === "pane-stop"), "pane stop outcome", 4000),
     );
     await h.run();
-    expect(stop).toHaveBeenCalledOnce();
+    expect(stop, squashed(h.stdout.text()).slice(-400)).toHaveBeenCalledOnce();
     expect(session.status).toBe("exited");
     expect(session.writes).toEqual([]);
     expect(h.execCalls).toEqual([]);
@@ -4300,6 +4302,8 @@ describe("explicit pane stop", () => {
             expect(extras.map((row) => row.id)).not.toContain("pane-stop");
           }
         },
+        h.waitUntil((x) => facet !== "shell" ||
+          squashed(x.stdout.text()).includes("fallback shell (pid 4242, group 123)"), "shell confirmation"),
         (x) => {
           if (facet === "shell") {
             expect(squashed(x.stdout.text())).toContain("fallback shell (pid 4242, group 123)");

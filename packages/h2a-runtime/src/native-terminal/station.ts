@@ -18,8 +18,8 @@
  * that is never written to nor resized. The manual pin, the broker and the
  * draft vault live in the host; the station only calls them.
  *
- * The station never spawns a process itself and never starts or stops a PTY:
- * every relaunch goes through the `execH2a` effect port of its runtime
+ * Explicit Stop delegates the fenced PTY effect to the runtime.
+ * Every relaunch goes through the `execH2a` effect port of its runtime
  * (`nt/op.ts`), one call at a time, as detached `h2a` tokens.
  */
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -61,6 +61,7 @@ import {
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
   NativeTerminalRemoteError,
   type NativeTerminalPing,
+  type NativePaneStopFence,
 } from "./protocol.js";
 import type { PanelInputEvent } from "./panel-input.js";
 import {
@@ -107,7 +108,8 @@ import {
   releaseClaimL5,
   type L5ClaimKey,
 } from "../portfolio-l5.js";
-import { localSessionName, slugify } from "../tmux.js";
+import { localSessionName, parseManagedSessionName, slugify } from "../tmux.js";
+import { stopNativePaneSession } from "../native-host.js";
 import {
   collectActiveWriters,
   extractResumedConvIdFromArgv,
@@ -342,7 +344,33 @@ export type StationHostClient = NativeTerminalAttachClient & {
     options: { beforeLine?: number; count: number; atSeq?: number },
     timeoutMs?: number,
   ): Promise<NativeTerminalHistoryPage>;
-} & Partial<StationInjPort>;
+} & Partial<StationInjPort> & Partial<Pick<NativeTerminalClient, "stopPaneIfCurrent" | "stopIfIncarnation">>;
+
+function hasPaneStopPort(client: StationHostClient | undefined):
+  client is StationHostClient & Pick<NativeTerminalClient, "stopPaneIfCurrent" | "stopIfIncarnation"> {
+  return typeof client?.stopPaneIfCurrent === "function" && typeof client.stopIfIncarnation === "function";
+}
+
+function paneStopFence(state: NativeTerminalSessionState): NativePaneStopFence | undefined {
+  const { id, generation, incarnation, controllerEpoch, foregroundRevision } = state;
+  const knownForeground = state.applicationFacet === "cli" ||
+    (state.applicationFacet === "shell" && (state.foregroundProcessGroup ?? 0) > 0);
+  if (state.status !== "running" || !knownForeground || !parseManagedSessionName(id) ||
+    controllerEpoch === undefined || foregroundRevision === undefined) {
+    return undefined;
+  }
+  return { id, generation, incarnation, controllerEpoch, foregroundRevision };
+}
+
+function livePaneStopRow(snapshot: RightPanelSnapshot | undefined, id: string): RightPanelSession | undefined {
+  if (snapshot?.cached === true) {
+    return undefined;
+  }
+  return snapshot?.workspaces
+    .filter((workspace) => workspace.cached !== true && workspace.loaded !== false && !workspace.readOnlyReason)
+    .flatMap((workspace) => workspace.sessions)
+    .find((row) => row.id === id && !row.unmanaged && row.readOnlyConversation === undefined);
+}
 
 /** The real client is a station host client (compile-time proof). */
 const _realClientFits: (client: NativeTerminalClient) => StationHostClient = (client) => client;
@@ -853,6 +881,7 @@ class Station {
   readonly #chats = new Map<string | undefined, SessionChatPane>();
   #refresher!: RightPanelSnapshotRefresher;
   #rawSnapshot: RightPanelSnapshot | undefined;
+  #paneStops = new Set<string>();
   #inventory: InventoryView | undefined;
   #view: NativeSessionView | undefined;
   #bar: StationStatusBar | undefined;
@@ -1937,6 +1966,17 @@ class Station {
       }
     }
     // Contextual gestures: shown under the selected row, always confirmed.
+    if (this.#paneStops.has(row.id)) {
+      extraRows.push({ id: "pane-stopping", text: this.#t("station.stop.stopping") });
+    } else if (state && (!state.controlled || ours) && paneStopFence(state) &&
+      hasPaneStopPort(link?.client) && livePaneStopRow(this.#rawSnapshot, row.id)) {
+      extraRows.push({
+        id: "pane-stop",
+        text: this.#t(state.applicationFacet === "shell" ? "station.stop.session" : "station.stop.action"),
+        activatable: true,
+        whenSelected: true,
+      });
+    }
     if (link !== undefined && state?.status === "running") {
       if (!link.brokerProtected && !displayedHere) {
         if (guard) {
@@ -3559,8 +3599,97 @@ class Station {
     else if (rowId === "guard-keep") confirm("station.confirm.guardKeep", () => this.#keepGuard(sessionId));
     else if (rowId === "pin-set") confirm("station.confirm.pinSet", () => this.#setManualPin(sessionId, true));
     else if (rowId === "pin-remove") confirm("station.confirm.pinRemove", () => this.#setManualPin(sessionId, false));
+    else if (rowId === "pane-stop") void this.#confirmPaneStop(sessionId).catch(() => {});
     else if (rowId === "respawn-in-place") void this.#confirmRespawnInPlace(sessionId).catch(() => {});
     else if (rowId.startsWith("draft:")) void this.#openRecoveryView(sessionId, rowId).catch(() => {});
+  }
+
+  async #confirmPaneStop(id: string): Promise<void> {
+    if (!livePaneStopRow(this.#rawSnapshot, id) || this.#paneStops.has(id)) {
+      return;
+    }
+    const owner = await this.#resolveOwner(id, true);
+    if (this.#ended || !this.#inventory?.complete || owner.state !== "found") {
+      return;
+    }
+    const { session, socketPath } = owner;
+    const fence = paneStopFence(session);
+    if (!fence || !this.#paneOwnsStopTarget(session) || !hasPaneStopPort(this.#links.get(socketPath)?.client)) {
+      return;
+    }
+    const key = session.applicationFacet === "shell" ? "station.stop.confirmShell" : "station.stop.confirm";
+    const text = this.#t(key, { session: id, pid: session.pid, group: session.foregroundProcessGroup ?? "" });
+    this.#showCard([text], this.#t("station.confirm.prompt"), () => {
+      void this.#stopPaneSession(fence, socketPath).catch(() => {});
+    });
+  }
+
+  #paneOwnsStopTarget(session: NativeTerminalSessionState): boolean {
+    const active = this.#liveView()?.active?.lease;
+    const lease = active?.id === session.id ? active : this.#guards.get(session.id)?.lease;
+    return !session.controlled || (lease?.id === session.id && lease.epoch === session.controllerEpoch &&
+      lease.incarnation === session.incarnation && lease.generation === session.generation);
+  }
+
+  async #stopPaneSession(fence: NativePaneStopFence, socketPath: string): Promise<void> {
+    const { id } = fence;
+    if (this.#ended || this.#paneStops.has(id)) {
+      return;
+    }
+    this.#paneStops.add(id);
+    this.#redecorate();
+    let outcome = "refused";
+    try {
+      const previous = this.#refresher.getSnapshot();
+      const photo = await this.#refresher.maybeRefresh(true);
+      const row = photo === previous ? undefined : livePaneStopRow(photo, id);
+      const fresh = await this.#resolveOwner(id, true);
+      const client = this.#links.get(socketPath)?.client;
+      if (this.#ended || !this.#inventory?.complete || fresh.state !== "found" || fresh.socketPath !== socketPath ||
+        !this.#paneOwnsStopTarget(fresh.session) || !hasPaneStopPort(client)) {
+        throw new Error("terminal owner changed before pane stop");
+      }
+      const opts = this.#options.panel?.snapshotOptions;
+      const path = opts?.registryPath ?? resolveRegistryPath();
+      const registry = loadRegistry(path);
+      const slug = parseManagedSessionName(id)!.slug;
+      if (registry.state !== "ok" || registry.unreadable.some((e) => e.id === id || e.id === slug ||
+        e.tmuxSession === id)) {
+        throw new Error("managed session registry is unreadable");
+      }
+      const { resolveStopTargetMetadata } = await import("../index.js");
+      const meta = await resolveStopTargetMetadata({
+        resolution: { state: "recorded", kind: "local-native", name: id },
+        first: id,
+        targetSlug: slug,
+        entries: registry.entries,
+        ...(opts?.home !== undefined ? { home: opts.home } : {}),
+        probes: { nativeSessionPid: async () => fresh.session.pid },
+      });
+      if (this.#ended) {
+        return;
+      }
+      const result = await stopNativePaneSession(client, fence, {
+        id: meta.matchedRow?.id ?? slug,
+        ...(meta.convId !== undefined ? { convId: meta.convId } : {}),
+        ...(meta.cwd !== undefined ? { cwd: meta.cwd } : {}),
+      }, {
+        path,
+        ...(row?.resumeConversationVerified === true && row.convId !== undefined ? { bindingConvId: row.convId } : {}),
+      });
+      outcome = result.state;
+      if (result.detail !== undefined) {
+        this.#showCard([this.#t("station.stop.unverified", { session: id })], this.#t("station.card.dismiss"));
+      }
+    } catch (error) {
+      const code = error instanceof Error ? singleLine(error.message) : "refused";
+      this.#showCard([this.#t("station.stop.refused", { session: id, code })], this.#t("station.card.dismiss"));
+    } finally {
+      this.#paneStops.delete(id);
+      this.#emit({ type: "gesture", gesture: "pane-stop", sessionId: id, outcome });
+      this.#redecorate();
+      void this.#refresher.maybeRefresh(true);
+    }
   }
 
   /** S2 D1 availability, re-checked at gesture time (never a guessed identifier). */
