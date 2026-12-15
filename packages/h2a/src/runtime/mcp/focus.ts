@@ -148,10 +148,12 @@ const PUBLISH_FEDERATION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 
 class FocusGuardError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  readonly reason?: string;
+  constructor(code: string, message: string, reason?: string) {
     super(message);
     this.name = "FocusGuardError";
     this.code = code;
+    if (reason !== undefined) this.reason = reason;
   }
 }
 
@@ -175,8 +177,9 @@ function assertSymlinksStayWithin(
       : null;
   if (rel === null) {
     throw new FocusGuardError(
-      WORKSPACE_OUTSIDE_STARTUP_CODE,
-      workspaceOutsideStartupMessage(`${toolName}: '${field}'`, lexicalPath, canonicalRoot)
+      "path_policy",
+      workspaceOutsideStartupMessage(`${toolName}: '${field}'`, lexicalPath, canonicalRoot),
+      WORKSPACE_OUTSIDE_STARTUP_CODE
     );
   }
   const allSegments = rel.split(sep).filter((segment) => segment.length > 0 && segment !== ".");
@@ -285,8 +288,9 @@ function resolveExistingInputFile(
   }
   if (!isWithin(canonicalRoot, canonicalPath)) {
     throw new FocusGuardError(
-      WORKSPACE_OUTSIDE_STARTUP_CODE,
-      workspaceOutsideStartupMessage(`${toolName}: '${field}'`, canonicalPath, canonicalRoot)
+      "path_policy",
+      workspaceOutsideStartupMessage(`${toolName}: '${field}'`, canonicalPath, canonicalRoot),
+      WORKSPACE_OUTSIDE_STARTUP_CODE
     );
   }
   if (isOsTemporaryPath(canonicalPath)) {
@@ -357,8 +361,9 @@ function resolveWritableHtmlOutput(
   }
   if (!isWithin(canonicalRoot, canonicalOutputParent)) {
     throw new FocusGuardError(
-      WORKSPACE_OUTSIDE_STARTUP_CODE,
-      workspaceOutsideStartupMessage(`${toolName}: 'output'`, canonicalOutputParent, canonicalRoot)
+      "path_policy",
+      workspaceOutsideStartupMessage(`${toolName}: 'output'`, canonicalOutputParent, canonicalRoot),
+      WORKSPACE_OUTSIDE_STARTUP_CODE
     );
   }
   if (isOsTemporaryPath(canonicalOutputParent)) {
@@ -677,7 +682,7 @@ export function validateFocusBuildResultRequest(
 
 function extractRefusals(error: unknown): { message: string; refusals: FocusRefusal[] } {
   if (error instanceof FocusGuardError) {
-    return { message: error.message, refusals: [{ code: error.code, message: error.message }] };
+    return { message: error.message, refusals: [{ code: error.code, ...(error.reason !== undefined ? { reason: error.reason } : {}), message: error.message }] };
   }
   const extracted = extractFocusRefusals(error);
   return { message: extracted.message, refusals: extracted.refusals };
