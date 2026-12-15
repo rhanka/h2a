@@ -309,4 +309,32 @@ describe("AGY-CAGE-01 C1 policy", () => {
       code: "agy-cage-foreign-worktree-refused",
     });
   });
+
+  it("main-checkout-refused: rejects the primary checkout on both real git and injected fixtures", () => {
+    const { repoRoot } = initGitRepoWithWorktree();
+    expect(evaluateAgyCagePolicy(validRequest(repoRoot), {
+      platform: "linux",
+      operatorConfig: { agyBuildBackend: AGY_CAGE_BACKEND },
+      conductorRepo: repoRoot,
+    })).toMatchObject({
+      allowed: false,
+      code: "agy-cage-main-checkout-refused",
+    });
+
+    const fixture = makeFixturePaths();
+    expect(evaluateAgyCagePolicy(validRequest(fixture.repoRoot), validDeps(fixture.repoRoot, fixture.repoRoot, {
+      registeredWorktrees: [fixture.repoRoot],
+      inspectWorktree: () => ({
+        worktree: fixture.repoRoot,
+        repoRoot: fixture.repoRoot,
+        gitCommonDir: join(fixture.repoRoot, ".git"),
+        conductorCommonDir: join(fixture.repoRoot, ".git"),
+        isMainCheckout: true,
+        isLinkedWorktree: false,
+      }),
+    }))).toMatchObject({
+      allowed: false,
+      code: "agy-cage-main-checkout-refused",
+    });
+  });
 });
