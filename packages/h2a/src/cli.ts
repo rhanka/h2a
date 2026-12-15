@@ -202,6 +202,7 @@ import {
   type ResolvedIdentityMessage,
   type RunMcpStdioOptions
 } from "./runtime/mcp/index.js";
+import { wrapDiagnosticStream } from "./runtime/mcp/diagnostic-log.js";
 import {
   bridgeCentralMcpStdio,
   startCentralMcpServer,
@@ -2442,6 +2443,10 @@ export async function runMcpServe(
     cwd?: () => string;
     /** Test seam for the internal structured-readiness environment. */
     env?: NodeJS.ProcessEnv;
+    /** Injected TTY check for diagnostics (#873); defaults to `stderr.isTTY`. */
+    stderrIsTTY?: boolean;
+    diagnosticLogPath?: string;
+    diagnosticLogMaxBytes?: number;
     /**
      * Test seam for boot upgrade ordering: managed root the H4 automatic
      * pass adopts from. Production leaves it unset (the worker resolves the
@@ -2478,6 +2483,16 @@ export async function runMcpServe(
 ): Promise<number> {
   const trace = getActiveMcpTrace();
   trace?.phase("mcp_serve_enter");
+  // #873: route diagnostics off an inherited TTY; unchanged on a pipe.
+  io = {
+    ...io,
+    stderr: wrapDiagnosticStream(io.stderr, {
+      isTTY: io.stderrIsTTY,
+      logPath: io.diagnosticLogPath,
+      env: io.env ?? process.env,
+      maxBytes: io.diagnosticLogMaxBytes
+    }) as typeof io.stderr
+  };
   const cwd = io.cwd ?? (() => process.cwd());
   warnIfCwdRootFallback(flags, cwd, { stderr: io.stderr, stdout: io.stdout, cwd });
   const root = trace

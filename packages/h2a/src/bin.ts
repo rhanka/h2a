@@ -2,6 +2,7 @@
 /** Route MCP shims before importing the CLI, SDK, store or runtime. */
 import { readFileSync } from "node:fs";
 import { routeSelectedEntrypoint } from "./runtime/handover/selection.js";
+import { createDiagnosticWriter } from "./runtime/mcp/diagnostic-log.js";
 
 const argv = process.argv.slice(2);
 // Qualified Claude attachments default to central; explicit opt-outs remain authoritative.
@@ -67,7 +68,7 @@ try {
     process.env.H2A_MCP_CENTRAL !== "0" && process.env.H2A_MCP_CENTRAL !== "false";
   const initialize = inspect ? await inspectFirstInitialize(process.stdin) : undefined;
   if (inspect && !qualifiedHostInitialize(flags.host, initialize)) {
-    process.stderr.write(`h2a mcp: ${flags.host}_version_unqualified; using stdio\n`);
+    createDiagnosticWriter(process.stderr)(`h2a mcp: ${flags.host}_version_unqualified; using stdio\n`);
   }
   if (argv[0] === "mcp-serve" && shouldUseCentralMcp(flags, process.env, centralByDefault, initialize)) {
     process.exitCode = await runCentralShim(flags, canonicalCentralRoot());

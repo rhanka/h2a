@@ -28,6 +28,8 @@
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 
+import { createDiagnosticWriter } from "./diagnostic-log.js";
+
 /** Log line prefix; every trace event is `${TRACE_LINE_PREFIX}${json}\n` on stderr. */
 export const TRACE_LINE_PREFIX = "h2a.mcp.phase ";
 
@@ -81,6 +83,11 @@ export interface McpTraceOptions {
   /** Force detailed spans on/off; defaults to `env[H2A_MCP_TRACE] === "1"`. */
   readonly detailed?: boolean;
   readonly env?: Record<string, string | undefined>;
+  /** Injected TTY check for the default writer; defaults to `process.stderr.isTTY`. */
+  readonly stderrIsTTY?: boolean;
+  /** Diagnostic log path used when stderr is a TTY; defaults to the h2a state log. */
+  readonly diagnosticLogPath?: string;
+  readonly diagnosticLogMaxBytes?: number;
 }
 
 export interface McpTrace {
@@ -124,13 +131,14 @@ function safeId(value: unknown): string | number | undefined {
   return safeStr(value);
 }
 
-/** Default writer: never throws into the caller (a broken stderr is not fatal). */
-function defaultWriter(line: string): void {
-  try {
-    process.stderr.write(line);
-  } catch {
-    /* a measurement sink must never break the protocol */
-  }
+/** Default writer: never throws into the caller; off-TTY writes stderr unchanged, on a TTY (#873) routes to the diagnostic log. */
+function defaultWriter(options: McpTraceOptions): (line: string) => void {
+  return createDiagnosticWriter(process.stderr, {
+    isTTY: options.stderrIsTTY,
+    logPath: options.diagnosticLogPath,
+    env: options.env,
+    maxBytes: options.diagnosticLogMaxBytes
+  });
 }
 
 class Trace implements McpTrace {
@@ -148,7 +156,7 @@ class Trace implements McpTrace {
     this.role = options.role ?? "server";
     this.attemptId = options.attemptId ?? randomUUID();
     this.pid = options.pid ?? process.pid;
-    this.writer = options.writer ?? defaultWriter;
+    this.writer = options.writer ?? defaultWriter(options);
     this.now = options.now ?? (() => performance.now());
     this.detailed =
       options.detailed ?? this.env[TRACE_DETAIL_ENV] === "1";
@@ -215,13 +223,16 @@ class Trace implements McpTrace {
     }
   }
 
-  child(role: McpTraceRole, options?: Pick<McpTraceOptions, "pid" | "writer">): McpTrace {
+  child(role: McpTraceRole, options?: Pick<McpTraceOptions, "pid" | "writer" | "stderrIsTTY" | "diagnosticLogPath" | "diagnosticLogMaxBytes">): McpTrace {
     return new Trace({
       role,
       attemptId: this.attemptId,
       detailed: this.detailed,
       now: this.now,
       env: this.env,
+      stderrIsTTY: options?.stderrIsTTY,
+      diagnosticLogPath: options?.diagnosticLogPath,
+      diagnosticLogMaxBytes: options?.diagnosticLogMaxBytes,
       ...(options?.pid !== undefined ? { pid: options.pid } : {}),
       ...(options?.writer !== undefined ? { writer: options.writer } : {})
     });
