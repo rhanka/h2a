@@ -412,13 +412,19 @@ describe("AGY enforcement manifest proof consumer (#893 P1 7a)", () => {
 
     const fxCoord = makeFixture();
     const subId = { ...fxCoord.receipts[0]!.sourceIdentity, ino: "999999" };
+    const subObj = { fsId: subId.fsId, dev: subId.dev, ino: subId.ino, objectType: subId.objectType };
     fxCoord.receipts[0] = {
       ...fxCoord.receipts[0]!,
       sourceIdentity: subId,
       resultingIdentity: subId,
-      retainedIdentity: { fsId: subId.fsId, dev: subId.dev, ino: subId.ino, objectType: subId.objectType },
+      retainedIdentity: subObj,
     };
-    expect(verifyAgyEnforcementManifest(fxCoord)).toEqual(expect.objectContaining({ ok: false, reason: "agy-source-identity" }));
+    const subMounts = [...fxCoord.observation.mounts];
+    subMounts[4] = { ...subMounts[4]!, underlyingObject: subObj };
+    expect(verifyAgyEnforcementManifest({
+      ...fxCoord,
+      observation: { ...fxCoord.observation, mounts: subMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-source-identity" }));
 
     const fxUid = makeFixture();
     const uidId = { ...fxUid.receipts[0]!.sourceIdentity, uid: 1000 };
@@ -526,6 +532,17 @@ describe("AGY enforcement manifest proof consumer (#893 P1 7a)", () => {
     dupIdMounts[8] = { ...dupIdMounts[8]!, mountId: "905" };
     expect(verifyAgyEnforcementManifest({ ...fxDupId, observation: { ...fxDupId.observation, mounts: dupIdMounts } }))
       .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
+
+    const fxDupTarget = makeFixture();
+    const dupTargetMounts = [...fxDupTarget.observation.mounts, {
+      ...fxDupTarget.observation.mounts[4]!,
+      mountId: "997",
+      parentMountId: "905",
+    }];
+    expect(verifyAgyEnforcementManifest({
+      ...fxDupTarget,
+      observation: { ...fxDupTarget.observation, mounts: dupTargetMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
 
     const fxBadParent = makeFixture();
     const badParentMounts = [...fxBadParent.observation.mounts];
