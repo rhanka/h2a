@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   DEFAULT_MAX_LOAD_FACTOR,
   assertWithinBudget,
+  formatBudgetDiagnostics,
   loadRelativeBudget,
   resolveLoadContext
 } from './helpers/load-relative-budget.mjs';
@@ -64,13 +65,43 @@ test('a custom ceiling factor bounds the scaling', () => {
 });
 
 test('invalid base budgets and ceilings are rejected loudly', () => {
-  for (const baseMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+  // Fractional bases are rejected: rounding a scaled budget could otherwise
+  // shrink it below the intended base. Unsafe integers are rejected too.
+  for (const baseMs of [0, -1, 1.5, 5_000.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => loadRelativeBudget(baseMs, { loadSource: at(0, 4) }), RangeError);
   }
-  for (const maxFactor of [0, 0.5, Number.NaN]) {
+  assert.throws(
+    () => loadRelativeBudget(5_000.5, { loadSource: at(0, 4) }),
+    error => error instanceof RangeError && error.message.includes('positive safe-integer')
+  );
+  // A custom ceiling above the default 2 is rejected: it would weaken
+  // regression detection by buying more than the bounded 2x headroom.
+  for (const maxFactor of [0, 0.5, Number.NaN, 2.01, 3, Number.POSITIVE_INFINITY]) {
     assert.throws(() => loadRelativeBudget(5_000, { loadSource: at(0, 4), maxFactor }), RangeError);
     assert.throws(() => resolveLoadContext({ loadSource: at(0, 4), maxFactor }), RangeError);
   }
+  assert.throws(
+    () => loadRelativeBudget(5_000, { loadSource: at(0, 4), maxFactor: 3 }),
+    error => error instanceof RangeError && error.message.includes('between 1 and 2')
+  );
+  // The ceiling itself stays accepted, and a context carrying a ceiling
+  // above 2 is rejected through the same check.
+  assert.equal(loadRelativeBudget(5_000, { loadSource: at(40, 4), maxFactor: 2 }).budgetMs, 10_000);
+  assert.throws(
+    () => loadRelativeBudget(5_000, { context: { loadFactor: 1, maxFactor: 3 } }),
+    RangeError
+  );
+});
+
+test('budget diagnostics print base, factor, load average, parallelism and computed budget', () => {
+  const budget = loadRelativeBudget(5_000, { loadSource: at(6, 4) });
+  const diagnostics = formatBudgetDiagnostics(budget);
+  assert.ok(diagnostics.includes('budget 7500ms = base 5000ms x loadFactor 1.50'));
+  assert.ok(diagnostics.includes('loadavg1=6.00, cpuCount=4, parallelism=4, ratio=1.50'));
+  assert.ok(diagnostics.includes('ceiling 10000ms (maxFactor=2.00)'));
+  const unknown = loadRelativeBudget(5_000, { loadSource: () => undefined });
+  assert.ok(formatBudgetDiagnostics(unknown).includes('loadavg1=unavailable'));
+  assert.ok(formatBudgetDiagnostics(unknown).includes('parallelism=unavailable'));
 });
 
 test('scaled budgets round to whole milliseconds', () => {
@@ -97,7 +128,7 @@ test('the assertion is strict and prints the computed budget on failure', () => 
       && error.message.includes('heavy render must stay within the load-relative budget')
       && error.message.includes('took 8000.0ms')
       && error.message.includes('budget 7500ms = base 5000ms x loadFactor 1.50')
-      && error.message.includes('loadavg1=6.00, cpuCount=4, ratio=1.50')
+      && error.message.includes('loadavg1=6.00, cpuCount=4, parallelism=4, ratio=1.50')
       && error.message.includes('ceiling 10000ms')
   );
 });

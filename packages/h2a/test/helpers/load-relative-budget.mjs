@@ -32,8 +32,10 @@ function defaultLoadSource() {
 }
 
 function checkedMaxFactor(maxFactor) {
-  if (!Number.isFinite(maxFactor) || maxFactor < 1) {
-    throw new RangeError(`maxFactor must be a finite number >= 1, got ${maxFactor}`);
+  if (!Number.isFinite(maxFactor) || maxFactor < 1 || maxFactor > DEFAULT_MAX_LOAD_FACTOR) {
+    throw new RangeError(
+      `maxFactor must be a finite number between 1 and ${DEFAULT_MAX_LOAD_FACTOR} (the ceiling), got ${maxFactor}`
+    );
   }
   return maxFactor;
 }
@@ -85,8 +87,8 @@ function contextOf({ context, loadSource, maxFactor }) {
  * messages can print it.
  */
 export function loadRelativeBudget(baseMs, { context, loadSource, maxFactor = DEFAULT_MAX_LOAD_FACTOR } = {}) {
-  if (!Number.isFinite(baseMs) || baseMs <= 0) {
-    throw new RangeError(`base budget must be a positive finite number of milliseconds, got ${baseMs}`);
+  if (!Number.isSafeInteger(baseMs) || baseMs <= 0) {
+    throw new RangeError(`base budget must be a positive safe-integer number of milliseconds, got ${baseMs}`);
   }
   const ctx = contextOf({ context, loadSource, maxFactor });
   const ceilingMs = Math.round(baseMs * ctx.maxFactor);
@@ -106,7 +108,24 @@ export function loadRelativeBudget(baseMs, { context, loadSource, maxFactor = DE
 }
 
 function twoDecimals(value) {
-  return value === null ? 'unavailable' : value.toFixed(2);
+  return Number.isFinite(value) ? value.toFixed(2) : 'unavailable';
+}
+
+/**
+ * One-line diagnostics for a resolved budget: the computed budget, its base,
+ * the load factor and ceiling, the load average it scaled from, and the
+ * parallelism (cpuCount) that load average was measured against. Use it in
+ * every failure message and in test names whose timeout is load-relative, so
+ * a native runner timeout still reports the load snapshot behind the budget.
+ */
+export function formatBudgetDiagnostics(budget) {
+  assert.ok(budget && Number.isFinite(budget.budgetMs) && Number.isFinite(budget.baseMs),
+    'formatBudgetDiagnostics requires a budget from loadRelativeBudget()');
+  const parallelism = budget.cpuCount ?? 'unavailable';
+  return `budget ${budget.budgetMs}ms = base ${budget.baseMs}ms x loadFactor ${twoDecimals(budget.loadFactor)} ` +
+    `(loadavg1=${twoDecimals(budget.loadavg1)}, cpuCount=${parallelism}, parallelism=${parallelism}, ` +
+    `ratio=${twoDecimals(budget.ratio)}), ceiling ${budget.ceilingMs}ms ` +
+    `(maxFactor=${twoDecimals(budget.maxFactor)})`;
 }
 
 /**
@@ -120,9 +139,7 @@ export function assertWithinBudget(elapsedMs, budget, label = 'elapsed wall-cloc
   assert.ok(
     elapsedMs < budget.budgetMs,
     `${label} must stay within the load-relative budget (took ${Number(elapsedMs).toFixed(1)}ms; ` +
-    `budget ${budget.budgetMs}ms = base ${budget.baseMs}ms x loadFactor ${twoDecimals(budget.loadFactor)} ` +
-    `(loadavg1=${twoDecimals(budget.loadavg1)}, cpuCount=${budget.cpuCount ?? 'unavailable'}, ` +
-    `ratio=${twoDecimals(budget.ratio)}), ceiling ${budget.ceilingMs}ms)`
+    `${formatBudgetDiagnostics(budget)})`
   );
   return budget;
 }

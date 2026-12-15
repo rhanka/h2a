@@ -11,7 +11,7 @@ import { ENGRAM_STAGE_STATUS_ALIGNMENT, graphExportFromState } from '../graph-ex
 import { DomainError } from '../model/item.js'
 import { REPORT_STAGES, REPORT_STATUSES } from '../model/report-status.js'
 import { TrackReader } from '../read/contract.js'
-import { loadRelativeBudget } from '../../../h2a/test/helpers/load-relative-budget.mjs'
+import { formatBudgetDiagnostics, loadRelativeBudget } from '../../../h2a/test/helpers/load-relative-budget.mjs'
 import { Track } from '../track.js'
 import {
   auditOwnerTable,
@@ -911,7 +911,11 @@ describe('PR-B — ETA journal with slips, velocity estimator qualification (#37
     })
   })
 
-  it('Round 3 P1-1, P1-2 & P2-1: owner pause freezes overdue ETAs; terminal rows drop old ETAs, reached targetStage is hidden, item go-rebaseline clears overdue ETA, and per-lot rows isolate sibling ETAs and velocityBindings', () => {
+  // A native Vitest timeout failure reports only the test name, so the
+  // load-relative budget diagnostics ride in the name below: a timeout
+  // failure shows the base, factor, load average, parallelism and budget.
+  const round3Budget = loadRelativeBudget(20_000)
+  it(`Round 3 P1-1, P1-2 & P2-1: owner pause freezes overdue ETAs; terminal rows drop old ETAs, reached targetStage is hidden, item go-rebaseline clears overdue ETA, and per-lot rows isolate sibling ETAs and velocityBindings [timeout: ${formatBudgetDiagnostics(round3Budget)}]`, () => {
     withTempTrack(({ eventsPath, track }) => {
       // 1. P1-1: Multi-lot demand with lot1 `done` + lot2 paused by owner (`go`), with an overdue demand ETA on the title row
       const d1 = track.raiseDemand({
@@ -1264,7 +1268,7 @@ describe('PR-B — ETA journal with slips, velocity estimator qualification (#37
     // unchanged at load factor 1, ceiling 2x under load (#958 follow-up).
     // Third argument is a NUMBER in Vitest 4: an options object there throws
     // at collection time (parseArguments) and fails the tsconfig typecheck.
-  }, loadRelativeBudget(20_000).budgetMs)
+  }, round3Budget.budgetMs)
 
   it('Round 4 P1-1, P1-2 & P3-1: per-lot stage/ETA isolation, overdue lot visibility, merged lot slip removal, and post-rebaseline slip detection', () => {
     withTempTrack(({ dir }) => {
