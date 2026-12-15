@@ -201,6 +201,24 @@ function probeBwrapNamespace({ unshareNet = false, probeDir, runSync = spawnSync
   };
 }
 
+const UBUNTU_APT_SOURCE_CANDIDATES = [
+  "/etc/apt/sources.list.d/ubuntu.sources",
+  "/etc/apt/sources.list",
+];
+
+function resolveUbuntuAptSourceArgs(hasFile = existsSync) {
+  const sourceFile = UBUNTU_APT_SOURCE_CANDIDATES.find((candidate) => hasFile(candidate));
+  if (!sourceFile) {
+    return [];
+  }
+  return [
+    "-o",
+    `Dir::Etc::sourcelist=${sourceFile}`,
+    "-o",
+    "Dir::Etc::sourceparts=-",
+  ];
+}
+
 export function runPrepareCi(deps = {}) {
   const {
     env = process.env,
@@ -233,11 +251,12 @@ export function runPrepareCi(deps = {}) {
     const hasBwrap = runSync("which", ["bwrap"], { encoding: "utf8" }).status === 0;
     const hasNewuidmap = runSync("which", ["newuidmap"], { encoding: "utf8" }).status === 0;
     if (!hasBwrap || !hasNewuidmap) {
+      const aptSourceArgs = resolveUbuntuAptSourceArgs(hasFile);
       let installed = false;
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         const upd = runSync(
           "sudo",
-          ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-qq"],
+          ["apt-get", "-o", "DPkg::Lock::Timeout=120", ...aptSourceArgs, "update", "-qq"],
           { stdio: "inherit", timeout: 180_000 },
         );
         if (upd.status !== 0) {
@@ -251,6 +270,7 @@ export function runPrepareCi(deps = {}) {
             "apt-get",
             "-o",
             "DPkg::Lock::Timeout=120",
+            ...aptSourceArgs,
             "install",
             "-y",
             "--no-install-recommends",
