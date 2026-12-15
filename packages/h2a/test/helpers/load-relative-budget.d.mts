@@ -40,6 +40,8 @@ export declare function loadRelativeBudget(baseMs: number, options?: {
   maxFactor?: number;
 }): LoadRelativeBudget;
 
+export declare function formatBudgetDiagnostics(budget: LoadRelativeBudget): string;
+
 export declare function assertWithinBudget(
   elapsedMs: number,
   budget: LoadRelativeBudget,

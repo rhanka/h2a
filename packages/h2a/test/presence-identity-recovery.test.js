@@ -8,27 +8,34 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createMcpServer, listPresence } from '../dist/index.js';
 import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
-import { loadRelativeBudget, resolveLoadContext } from './helpers/load-relative-budget.mjs';
+import { formatBudgetDiagnostics, loadRelativeBudget, resolveLoadContext } from './helpers/load-relative-budget.mjs';
 
 // One load snapshot scales every wall-clock budget in this fixture (#958):
 // bases are unchanged at load factor 1 and capped at 2x under load, so the
-// worker, poll and test budgets stay coherent with each other.
+// worker, poll and test budgets stay coherent with each other. Keep the full
+// budget objects and print their diagnostics (base, load factor, load
+// average, parallelism, computed budget) in every failure message below, so
+// a poll, worker or test timeout shows the load behind the verdict.
 const loadContext = resolveLoadContext();
-const budgetMs = base => loadRelativeBudget(base, { context: loadContext }).budgetMs;
+const pollBudget = loadRelativeBudget(10_000, { context: loadContext });
+const workerBudget = loadRelativeBudget(5_000, { context: loadContext });
+const testBudget = loadRelativeBudget(30_000, { context: loadContext });
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(read, accept, budget = budgetMs(10_000)) {
-  const deadline = Date.now() + budget;
+async function until(read, accept, budget = pollBudget) {
+  const deadline = Date.now() + budget.budgetMs;
   let value;
   do {
     value = await read();
     if (accept(value)) return value;
     await delay(20);
   } while (Date.now() < deadline);
-  assert.fail(`condition not reached within ${budget}ms: ${JSON.stringify(value)}`);
+  assert.fail(`condition not reached within ${formatBudgetDiagnostics(budget)}: ${JSON.stringify(value)}`);
 }
 
-test('status-only retry recovers a real dead-holder v2 lock using real identity workers', { timeout: budgetMs(30_000) }, async t => {
+// The native test timeout carries no message of its own, so the load
+// snapshot rides in the test name: a timeout failure prints it verbatim.
+test(`status-only retry recovers a real dead-holder v2 lock using real identity workers [test timeout: ${formatBudgetDiagnostics(testBudget)}]`, { timeout: testBudget.budgetMs }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'h2a-presence-recovery-'));
   const processes = [];
   const exits = [];
@@ -63,12 +70,13 @@ test('status-only retry recovers a real dead-holder v2 lock using real identity 
       // The 5 s worker budget scales with host load (ceiling 2x, #958), so
       // worker boot under shard contention is not charged as an identity
       // timeout; the live-holder timeout assertion below is unchanged.
-      timeoutMs: budgetMs(5_000), retryMinIntervalMs: 0, log: line => logs.push(line),
+      timeoutMs: workerBudget.budgetMs, retryMinIntervalMs: 0, log: line => logs.push(line),
       activate: identity => ({ ok: true, sessionId: server.sessions.open({ instance: identity.instance }).sessionId }) });
     server = createMcpServer({ root, identity: controller, sessions: { autoHeartbeat: false } });
     controller.start();
     const failed = await until(() => controller.status(), state => state.state === 'identity_failed');
-    assert.equal(failed.cause, 'identity_timeout', logs.join('\n'));
+    assert.equal(failed.cause, 'identity_timeout',
+      `worker timed out under ${formatBudgetDiagnostics(workerBudget)}\n${logs.join('\n')}`);
     assert.equal(failed.retryable, true);
     assert.equal(failed.diagnostic.reasonCode, 'holder-live');
     holder.kill('SIGKILL');
