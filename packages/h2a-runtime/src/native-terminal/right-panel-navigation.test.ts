@@ -35,6 +35,21 @@ import {
   buildLiveRightPanelSnapshot,
   type SiblingBinaryTarget,
 } from "./right-panel-snapshot.js";
+import type { UnmanagedSessionProbe } from "./unmanaged-sessions.js";
+
+/**
+ * These fixtures build live snapshots from an injected registry/inventory, so
+ * the snapshot must not also scan the host process table. Without this probe
+ * a stray agent CLI on a loaded CI runner appears as an unmanaged session in
+ * a synthetic `other` portfolio, Tab then cycles fleet -> other instead of
+ * fleet -> fleet, and portfolio-scoped decisions vanish from the frame
+ * (#955, #958: captured frames show `Suivi · other` / `Aucune décision`).
+ */
+const NO_UNMANAGED_PROCESSES: UnmanagedSessionProbe = {
+  listProcesses: () => [],
+  readUid: () => process.getuid?.(),
+  readCwd: () => undefined,
+};
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod
@@ -531,6 +546,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
           makeNativeState("h2a-orphan"),
         ]),
       trackSources: [],
+      unmanagedProbe: NO_UNMANAGED_PROCESSES,
     });
 
     const coreSessions = snap.workspaces[0]!.sessions;
@@ -955,6 +971,7 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
           makeNativeState("h2a-broken"),
         ]),
       trackCache: cache,
+      unmanagedProbe: NO_UNMANAGED_PROCESSES,
     });
 
     // 1) Both readable Track projects survive with journal-of-record citations (linked worktree cites repoA/.track!)

@@ -4,7 +4,7 @@
  * Order, and nothing in it depends on the broker:
  * 1. under the SHARED remote-control lock, remove the allowlist entry;
  * 2. signal the running remote agent on a local control channel and wait at
- *    most `500 ms` for its acknowledgement;
+ *    most `SHARE_REVOCATION_ACK_TIMEOUT_MS` for its acknowledgement;
  * 3. the agent releases the controller lease on the native host, closes every
  *    `term` channel of that `sid`, sends `cat.delta` (removed) and
  *    `term.closed { reason: 'opt-out' }`, and answers `excluded` to any
@@ -25,8 +25,15 @@ import {
   type ShareAllowlistOptions
 } from "./share-allowlist.js";
 
-/** The verb waits at most this long for the agent acknowledgement. */
-export const SHARE_REVOCATION_ACK_TIMEOUT_MS = 500 as const;
+/**
+ * The verb waits at most this long for the agent acknowledgement. The budget
+ * must span several agent watch intervals (250 ms) plus cross-process
+ * scheduling slack: at 500 ms a live, healthy agent on a loaded host missed
+ * its own ack window and an `off` reported `committed-cleanup-unconfirmed`
+ * for a cleanup that completed moments later (#958). The fail-closed latch
+ * still applies when no ack arrives inside this budget (see serving-state).
+ */
+export const SHARE_REVOCATION_ACK_TIMEOUT_MS = 2_000 as const;
 /** How often the signal file is polled while waiting for the acknowledgement. */
 export const SHARE_REVOCATION_POLL_INTERVAL_MS = 10 as const;
 /** How often a running agent looks for a revocation signal. */
@@ -208,7 +215,7 @@ export function createShareRevocationController(
 
   /**
    * Per-`sid` closure record written for the verb: `revoking` lands BEFORE the
-   * lease release, so a 500 ms acknowledgement can never claim a closure that
+   * lease release, so an acknowledgement can never claim a closure that
    * has not started, and `revoked` carries the channels actually closed.
    */
   function announce(
