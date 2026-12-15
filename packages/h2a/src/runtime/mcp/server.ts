@@ -838,8 +838,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         if (typeof args?.name === "string" && Object.keys(args).length === 1) {
           const previous = launch.request(args.name);
           if (!previous) return { error: "h2a_run: no launch with that name in this server", code: "launch_not_found", retrySafe: false };
-          return revealRemoteVerb(authorizeRun({ ...previous, delegation: options.delegationContext?.() })
-            .then(() => launch(previous)));
+          return revealRemoteVerb(authorizeRun({ ...previous, delegation: options.delegationContext?.() }).then(() => launch(previous)));
         }
         return handleH2aRun(args, workspaceRoot, async baseRequest => {
           // The client that asked may be gone: its signal fences the bookkeeping
