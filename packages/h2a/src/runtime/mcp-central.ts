@@ -1718,24 +1718,32 @@ export async function startCentralMcpServer(
         if (standbyTimer) clearTimeout(standbyTimer);
         // A stop that is not a committed swap reopens held work as refusals.
         if (gate.state !== "OPEN" && gate.state !== "COMMITTED") gate.commit(null);
-        // Close admission immediately while keeping active attachments and open
-        // sockets alive so admitted calls and signed non-admission refusals
-        // flush before connections close (same guarantee on legacy and
-        // committed shutdowns, bounded so hung calls still settle).
-        application!.beginClose();
-        if (!handedOver) (authentication as any).ready = false;
-        const drainBusy = () => gate.held() > 0 || application!.inFlight() > 0 ||
-          httpServer!.inFlightResponses() > 0 || (!handedOver && httpServer!.pendingChallenges() > 0);
-        const quiet = Date.now() + (handedOver ? 2_000 : 5_000);
-        let hadInFlight = drainBusy();
-        while (drainBusy() && Date.now() < quiet) await sleep(15);
-        if (!handedOver) httpServer!.closeIdleConnections();
-        await application!.close();
-        if (drainBusy()) hadInFlight = true;
-        while (drainBusy() && Date.now() < quiet) await sleep(15);
-        if (handedOver || hadInFlight) {
+        if (handedOver) {
+          await application!.close();
+          // Give held and late requests the full drain window after teardown
+          // to receive authenticated not_started refusals before sockets close.
+          const quiet = performance.now() + 2_000;
+          while ((gate.held() > 0 || application!.inFlight() > 0) && performance.now() < quiet) await sleep(25);
           httpServer!.closeIdleConnections();
           await sleep(50);
+        } else {
+          // Keep attachments and sockets alive while admitted calls finish and
+          // pre-challenged clients receive signed non-admission refusals.
+          application!.beginClose();
+          (authentication as any).ready = false;
+          const drainBusy = () => gate.held() > 0 || application!.inFlight() > 0 ||
+            httpServer!.inFlightResponses() > 0 || httpServer!.pendingChallenges() > 0;
+          const quiet = performance.now() + 5_000;
+          let hadInFlight = drainBusy();
+          while (drainBusy() && performance.now() < quiet) await sleep(15);
+          httpServer!.closeIdleConnections();
+          await application!.close();
+          if (drainBusy()) hadInFlight = true;
+          while (drainBusy() && performance.now() < quiet) await sleep(15);
+          if (hadInFlight) {
+            httpServer!.closeIdleConnections();
+            await sleep(50);
+          }
         }
         httpServer!.closeAllConnections();
         await new Promise<void>((resolve, reject) => httpServer!.close(error => error ? reject(error) : resolve()));
