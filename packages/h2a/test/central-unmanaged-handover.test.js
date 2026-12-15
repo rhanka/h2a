@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { Agent, request as httpRequest } from "node:http";
+import { Agent, ServerResponse, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -26,7 +26,7 @@ import { AttachmentParticipant } from "../dist/runtime/handover/participants.js"
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
 import { readState, publishState } from "../dist/runtime/handover/state.js";
-import { createAuthenticatedServer, readAuthenticationKey } from "../dist/runtime/handover/authenticated-http.js";
+import { authenticatedHttpRequest, createAuthenticatedServer, readAuthenticationKey } from "../dist/runtime/handover/authenticated-http.js";
 import { ConnectionAuthentication, FrameVerifier } from "../dist/runtime/handover/authentication.js";
 import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
 import { digest } from "../dist/runtime/handover/wire.js";
@@ -1052,6 +1052,73 @@ test("legacy shutdown flushes admitted replies and refuses late or pre-challenge
     releaseCall.resolve();
     t.mock.restoreAll();
     await server?.stop().catch(() => {});
+    await cleanupWorld(world);
+  }
+});
+
+test("committed handover flushes a refusal released during attachment teardown", { timeout: EVENT_SAFETY_MS }, async t => {
+  const world = createWorld("committed-flush-968");
+  const handoverId = randomUUID(), requestUid = randomUUID();
+  const tearingDown = Promise.withResolvers(), finishTeardown = Promise.withResolvers();
+  const framed = Promise.withResolvers(), writeReply = Promise.withResolvers();
+  let source, successor;
+  const close = AttachmentParticipant.prototype.closeAsync;
+  t.mock.method(AttachmentParticipant.prototype, "closeAsync", async function (...args) {
+    await close.apply(this, args);
+    if (source?.handoverCommitted()) {
+      tearingDown.resolve();
+      await finishTeardown.promise;
+    }
+  });
+  const end = ServerResponse.prototype.end;
+  t.mock.method(ServerResponse.prototype, "end", function (chunk, ...args) {
+    if (this.statusCode === 409 && this.req.url === "/mcp" && typeof chunk === "string" &&
+        JSON.parse(chunk).header?.requestUid === requestUid) {
+      framed.resolve();
+      void writeReply.promise.then(() => { if (!this.destroyed) end.call(this, chunk, ...args); });
+      return this;
+    }
+    return end.call(this, chunk, ...args);
+  });
+  try {
+    const options = { root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env };
+    source = await startCentralMcpServer(options);
+    assert.equal(source.kind, "started");
+    await attach(world, 1);
+    const marker = readMarker(world);
+    const post = (path, body, options = {}) => authenticatedHttpRequest(source.markerPath, marker, new URL(path, marker.endpoint), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...options
+    });
+    const control = async (op, payload) => (await post("/_h2a-central/handover", { op, handoverId, ...payload })).json();
+    assert.equal((await control("begin", { standbyTimeoutMs: 30_000 })).state, "STANDBY");
+    successor = await startCentralMcpServer({ ...options, handoverFrom: { handoverId, sourceGeneration: source.generation } });
+    assert.equal(successor.kind, "started");
+    assert.equal((await control("commit", { successorGeneration: successor.generation })).state, "COMMITTED");
+
+    const stopping = source.stop();
+    await Promise.race([tearingDown.promise, stopping.then(() => assert.fail("source stopped before attachment teardown"))]);
+    // Let any 2 s budget started before teardown expire, then dispatch to G0.
+    await delay(2_100);
+    const reply = post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { requestUid });
+    await Promise.race([framed.promise, reply.then(() => assert.fail("expected a signed refusal during teardown"))]);
+    finishTeardown.resolve();
+    // Simulate a write that outlasts the final 50 ms socket close grace.
+    await delay(120);
+    writeReply.resolve();
+    const response = await reply;
+    assert.equal(response.status, 409);
+    const refusal = await response.json();
+    assert.equal(refusal.requestUid, requestUid);
+    assert.equal(refusal.accepted, false);
+    assert.equal(refusal.execution, "not_started");
+    assert.equal(refusal.retrySafe, true);
+    assert.deepEqual(refusal.handover, { handoverId, state: "COMMITTED", successorGeneration: successor.generation });
+    await stopping;
+  } finally {
+    finishTeardown.resolve();
+    writeReply.resolve();
+    await source?.stop();
+    await successor?.stop();
     await cleanupWorld(world);
   }
 });
