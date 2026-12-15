@@ -1,10 +1,12 @@
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { ConfigurableHost } from "../runtime/host-config-root.js";
 import { withLockSync } from "../runtime/local-files/locks.js";
 import { assertOwnedDirectArtifact } from "./direct-artifact-action.js";
 import { writePrivateFileAtomically } from "./direct-artifact-write.js";
+import type { NativeArtifact } from "./native-artifacts.js";
 import { assertNativePath, jsonBytes, nativeRelativePath, sameNativeSnapshot, snapshot } from "./native-files.js";
 import type { Snapshot } from "./native-files.js";
+import { inspectDirectArtifact } from "./native-skills.js";
 
 export interface PreservedArtifact {
   readonly path: string;
@@ -68,6 +70,15 @@ export function matchingPreservation(
   return state.entries.find((entry) =>
     entry.path === path && entry.currentDigest === currentDigest && entry.expectedDigest === expectedDigest
   );
+}
+
+export function inspectPreservedDirectArtifact(root: string, artifact: NativeArtifact, state: PreservationState) {
+  const observed = inspectDirectArtifact(artifact);
+  if (observed.status === "missing" || observed.status === "current") return observed;
+  const acknowledged = matchingPreservation(
+    state, relative(root, artifact.path), observed.currentDigest, observed.expectedDigest
+  );
+  return acknowledged ? { ...observed, status: "operator-preserved" as const } : observed;
 }
 
 export function updatePreservedArtifacts(
