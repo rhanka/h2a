@@ -618,6 +618,22 @@ describe("AGY enforcement manifest proof consumer (#893 P1 7a)", () => {
       observation: { ...fxWtPath.observation, mounts: altMounts },
     })).toEqual(expect.objectContaining({ ok: false, reason: "agy-source-unapproved" }));
 
+    const fxWtPathDrift = makeFixture();
+    const driftEntries = fxWtPathDrift.manifest.entries.map((e) =>
+      e.entryId === "m-wt" ? { ...e, sourcePath: altPath } : e,
+    );
+    const driftReceipts = fxWtPathDrift.receipts.map((r) =>
+      r.entryId === "m-wt" ? { ...r, observedSourcePath: altPath, canonicalResolvedPath: altPath } : r,
+    );
+    const driftMounts = [...fxWtPathDrift.observation.mounts];
+    driftMounts[7] = { ...driftMounts[7]!, mountRoot: altPath };
+    expect(verifyAgyEnforcementManifest({
+      ...fxWtPathDrift,
+      manifest: { ...fxWtPathDrift.manifest, entries: driftEntries },
+      receipts: driftReceipts,
+      observation: { ...fxWtPathDrift.observation, mounts: driftMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-manifest-drift" }));
+
     const fxRev = makeFixture();
     fxRev.receipts[3] = { ...fxRev.receipts[3]!, worktree: { ...fxRev.receipts[3]!.worktree!, revision: "cafebabe".repeat(5) } };
     expect(verifyAgyEnforcementManifest(fxRev)).toEqual(expect.objectContaining({ ok: false, reason: "agy-verifier-binding" }));
