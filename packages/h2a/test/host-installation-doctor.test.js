@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -15,9 +16,11 @@ import {
   utimesSync,
   writeFileSync
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { runCli as runTrackCli } from "@sentropic/track";
 import {
@@ -43,17 +46,48 @@ function doctorHostInstallations(options = {}) {
   });
 }
 
-const codexCliProbe = spawnSync("codex", ["--version"], { encoding: "utf8", timeout: 10_000 });
-const claudeCliProbe = spawnSync("claude", ["--version"], { encoding: "utf8", timeout: 10_000 });
+test.beforeEach((t) => {
+  const home = mkdtempSync(join(tmpdir(), "h2a-doctor-process-home-"));
+  const keys = [
+    "HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "VIBE_HOME",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"
+  ];
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  const env = isolatedClaudeEnvironment(home);
+  delete env.CODEX_HOME;
+  for (const key of keys) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+function probeHostCli(host) {
+  const home = mkdtempSync(join(tmpdir(), "h2a-doctor-cli-probe-"));
+  try {
+    return spawnSync(host, ["--version"], {
+      cwd: home, env: isolatedClaudeEnvironment(home), encoding: "utf8", timeout: 10_000
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+const codexCliProbe = probeHostCli("codex");
+const claudeCliProbe = probeHostCli("claude");
 
 function runRealCodexMcpList(codexHome) {
   return spawnSync("codex", ["mcp", "list"], {
     cwd: codexHome,
     encoding: "utf8",
     timeout: 120_000,
-    // This child-only override is the test's isolation boundary.  It never
-    // reads or writes the owner's configured CODEX_HOME.
-    env: { ...process.env, CODEX_HOME: codexHome }
+    env: { ...isolatedClaudeEnvironment(codexHome), CODEX_HOME: codexHome }
   });
 }
 
@@ -61,10 +95,13 @@ function isolatedClaudeEnvironment(home) {
   const env = {
     ...process.env,
     HOME: home,
+    USERPROFILE: home,
     CODEX_HOME: join(home, "no-codex"),
+    VIBE_HOME: join(home, ".vibe"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_DATA_HOME: join(home, ".local", "share")
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_STATE_HOME: join(home, ".local", "state")
   };
   delete env.CLAUDE_CONFIG_DIR;
   return env;
@@ -112,7 +149,7 @@ function inspectCodexWithItsRealConfigurationOracle(home, codexHome) {
     // doctor therefore validates exactly the root the preceding Codex call
     // inspected, without touching an inherited owner root.
     env: {
-      ...process.env,
+      ...isolatedClaudeEnvironment(home),
       CODEX_HOME: codexHome,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       H2A_ORACLE_HOME: home
@@ -416,6 +453,72 @@ function snapshotTreeBytes(path) {
   }
   return entries;
 }
+
+test("doctor fixture repair ignores inherited host roots", (t) => {
+  const home = process.env.H2A_DOCTOR_FIXTURE_HOME;
+  const target = "skills/h2a/SKILL.md";
+  if (home) {
+    const sentinel = join(home, "sentinel");
+    const inspected = [];
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, "lstatSync", (path, ...args) => {
+      if (path === sentinel || String(path).startsWith(sentinel + sep)) {
+        inspected.push(path);
+      }
+      return lstat(path, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const hosts = ["claude", "codex"];
+      const version = readShippedJson(".codex-plugin/plugin.json").version;
+      const report = doctorHostInstallations({
+        home, version, hosts, repair: true, runHostCommand: repairRunner(home, [], version)
+      });
+      assert.deepEqual(inspected, [], "doctor must not inspect the inherited sentinel root");
+      assert.deepEqual(report.hosts.map((host) => host.host), hosts);
+      for (const host of report.hosts) {
+        const path = join(home, `.${host.host}`, target);
+        assert.ok(host.diagnostics.some((entry) => entry.path === path && entry.code === "locally-modified"));
+      }
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    return;
+  }
+
+  const fixture = cleanShippedLayoutHome();
+  const sentinel = join(fixture.home, "sentinel");
+  try {
+    for (const root of [sentinel, join(fixture.home, ".claude"), join(fixture.home, ".codex")]) {
+      const path = join(root, target);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "locally modified fixture copy\n");
+    }
+    const before = snapshotTreeBytes(sentinel);
+    const env = {
+      ...isolatedClaudeEnvironment(fixture.home),
+      H2A_DOCTOR_FIXTURE_HOME: fixture.home,
+      CLAUDE_CONFIG_DIR: sentinel,
+      CODEX_HOME: sentinel
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawnSync(process.execPath, [
+      "--test", "--test-name-pattern=^doctor fixture repair ignores inherited host roots$",
+      fileURLToPath(import.meta.url)
+    ], {
+      cwd: fixture.home,
+      env,
+      encoding: "utf8",
+      timeout: 20_000
+    });
+    assert.deepEqual(snapshotTreeBytes(sentinel), before);
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    assert.match(child.stdout, /ok 1 - doctor fixture repair ignores inherited host roots/);
+  } finally {
+    rmSync(fixture.home, { recursive: true, force: true });
+  }
+});
 
 function repairRunner(home, calls, version = VERSION) {
   return (command, args) => {
