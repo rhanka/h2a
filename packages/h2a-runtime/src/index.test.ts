@@ -1119,6 +1119,79 @@ describe("main", () => {
     }
   });
 
+  it("classifies a resume from a human tty without --attach as human", async () => {
+    const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    const inherited = process.env.H2A_SESSION_CLASS;
+    delete process.env.H2A_SESSION_CLASS;
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
+    try {
+      const exitCode = await main([
+        "node",
+        "remote",
+        "resume",
+        "proj",
+        "--claude",
+        "conv-1",
+      ]);
+      expect(exitCode).toBe(0);
+      expect(startLocalSession).toHaveBeenCalledWith(
+        "claude",
+        expect.any(String),
+        process.cwd(),
+        expect.any(Array),
+        "proj",
+        undefined,
+        { attachedTerminal: true, sessionClass: "human" },
+      );
+    } finally {
+      if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+      if (stdoutTty) Object.defineProperty(process.stdout, "isTTY", stdoutTty);
+      else Reflect.deleteProperty(process.stdout, "isTTY");
+      if (inherited === undefined) delete process.env.H2A_SESSION_CLASS;
+      else process.env.H2A_SESSION_CLASS = inherited;
+    }
+  });
+
+  it("keeps a tty resume background when the caller session is background", async () => {
+    const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    const inherited = process.env.H2A_SESSION_CLASS;
+    process.env.H2A_SESSION_CLASS = "background";
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
+    try {
+      const exitCode = await main([
+        "node",
+        "remote",
+        "resume",
+        "proj",
+        "--claude",
+        "conv-1",
+        "--attach",
+      ]);
+      expect(exitCode).toBe(0);
+      expect(startLocalSession).toHaveBeenCalledWith(
+        "claude",
+        expect.any(String),
+        process.cwd(),
+        expect.any(Array),
+        "proj",
+        undefined,
+        { attachedTerminal: true, sessionClass: "background" },
+      );
+    } finally {
+      if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+      if (stdoutTty) Object.defineProperty(process.stdout, "isTTY", stdoutTty);
+      else Reflect.deleteProperty(process.stdout, "isTTY");
+      if (inherited === undefined) delete process.env.H2A_SESSION_CLASS;
+      else process.env.H2A_SESSION_CLASS = inherited;
+    }
+  });
+
   it("stops a registry-only local tmux session without falling through remotely", async () => {
     getDefaultRemote.mockReturnValue("http://localhost:8080");
     const regPath = REGISTRY_PATH;
