@@ -1,5 +1,6 @@
 export interface FocusExtractedRefusal {
   readonly code: string;
+  readonly reason?: string;
   readonly message: string;
   readonly path?: string;
   readonly sectionId?: string;
@@ -52,8 +53,9 @@ export function extractFocusRefusals(error: unknown): {
       return { message, refusals };
     }
     const code = (error as { code?: unknown }).code;
+    const reason = (error as { reason?: unknown }).reason;
     if (typeof code === "string" && code.length > 0) {
-      return { message, refusals: [{ code, message }] };
+      return { message, refusals: [{ code, ...(typeof reason === "string" && reason.length > 0 ? { reason } : {}), message }] };
     }
   }
   return { message, refusals: [{ code: "build_refused", message }] };
