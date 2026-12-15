@@ -16,14 +16,17 @@ function probe(replies: NativeReply[], advances: number[] = [],
 const prefix = (ms: number) => ["--user", "--no-pager", "--no-legend", "--auto-start=no",
   "--allow-interactive-authorization=no", `--timeout=${ms}ms`];
 const okTrue: NativeReply = { code: 0, stdout: "b true\n", stderr: "" };
+const okTrueV: NativeReply = { code: 0, stdout: "v b true\n", stderr: "" };
+const okFalseV: NativeReply = { code: 0, stdout: "v b false\n", stderr: "" };
 it("lockedDesktopNeverPrompts", () => {
-  const { calls, deps } = probe([okTrue, okTrue]);
+  const { calls, deps } = probe([okTrue, okTrueV]);
   expect(checkDesktop(deps)).toEqual({ ok: false, exitCode: 75, code: "KEYRING_LOCKED" });
   expect(calls.map(c => [c.file, c.timeoutMs])).toEqual([["/usr/bin/busctl", 400], ["/usr/bin/busctl", 400]]);
   expect(calls[0]?.args).toEqual([...prefix(400), "call", "org.freedesktop.DBus",
     "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", "org.freedesktop.secrets"]);
-  expect(calls[1]?.args).toEqual([...prefix(400), "get-property", "org.freedesktop.secrets",
-    "/org/freedesktop/secrets/collection/login", "org.freedesktop.Secret.Collection", "Locked"]);
+  expect(calls[1]?.args).toEqual([...prefix(400), "call", "org.freedesktop.secrets",
+    "/org/freedesktop/secrets/collection/login", "org.freedesktop.DBus.Properties", "Get", "ss",
+    "org.freedesktop.Secret.Collection", "Locked"]);
   const joined = calls.flatMap(c => c.args).join(" ");
   expect(/Unlock|Prompt|SearchItems/.test(joined)).toBe(false);
 });
@@ -32,11 +35,11 @@ it("missingServiceFailsClosed", () => {
   expect([checkDesktop(deps), calls.length]).toEqual([{ ok: false, exitCode: 75, code: "KEYRING_UNAVAILABLE" }, 1]);
 });
 it("malformedLockedPropertyFailsClosed", () => {
-  const { deps } = probe([okTrue, { code: 0, stdout: "b maybe\n", stderr: "" }]);
+  const { deps } = probe([okTrue, { code: 0, stdout: "v b maybe\n", stderr: "" }]);
   expect(checkDesktop(deps)).toEqual({ ok: false, exitCode: 78, code: "KEYRING_PROBE_INVALID" });
 });
 it("desktopProbeHasBoundedDeadline", () => {
-  const p = probe([okTrue, { code: 0, stdout: "b false\n", stderr: "" }], [600, 400]);
+  const p = probe([okTrue, okFalseV], [600, 400]);
   expect(checkDesktop(p.deps).code).toBe("KEYRING_TIMEOUT");
   expect(p.calls.map(c => c.timeoutMs)).toEqual([400, 300]);
   expect(p.calls[1]?.args.slice(0, 6)).toEqual(prefix(300));
@@ -51,14 +54,38 @@ it("nativeOutputOverflowIsProbeInvalidNotTimeout", () => {
   expect(checkDesktop(p.deps)).toEqual({ ok: false, exitCode: 78, code: "KEYRING_PROBE_INVALID" });
 });
 it("invalidBusAddressFailsClosedWithZeroNativeCalls", () => {
-  for (const bad of ["unix:path=/run/user/1000/bus extra", "unix:path=/run/user/1000/bus\x01"]) {
-    const p = probe([okTrue, okTrue], [], { DBUS_SESSION_BUS_ADDRESS: bad });
+  const bads = ["unix:path=/run/user/1000/bus extra", "unix:path=/run/user/1000/bus\x01",
+    "tcp:host=127.0.0.1,port=1234",
+    "unix:path=/run/user/1000/bus;tcp:host=127.0.0.1,port=1234",
+    "unix:path=relative/bus", "unix:path=/run/user/1000/bus,path=/run/user/1000/bus",
+    "unix:path=/run/user/1000/bus,foo=bar", "unix:guid=0123456789abcdef0123456789abcdef",
+    "unix:path=", "unix:path=/run/user/1000/bus,abstract=/tmp/x",
+    "unix:path=/run/user/1000/bus,guid=short"];
+  for (const bad of bads) {
+    const p = probe([okTrue, okTrueV], [], { DBUS_SESSION_BUS_ADDRESS: bad });
     expect([checkDesktop(p.deps), p.calls.length]).toEqual(
       [{ ok: false, exitCode: 78, code: "KEYRING_CONFIG_INVALID" }, 0]);
   }
-  const empty = probe([okTrue, { code: 0, stdout: "b false\n", stderr: "" }], [],
-    { DBUS_SESSION_BUS_ADDRESS: "" });
+  const empty = probe([okTrue, okFalseV], [], { DBUS_SESSION_BUS_ADDRESS: "" });
   expect(checkDesktop(empty.deps).code).toBe("DESKTOP_READY");
+  const goods = ["unix:path=/run/user/1000/bus,guid=0123456789abcdef0123456789abcdef",
+    "unix:abstract=/tmp/dbus-abc,guid=0123456789ABCDEF0123456789abcdef"];
+  for (const good of goods) {
+    const p = probe([okTrue, okFalseV], [], { DBUS_SESSION_BUS_ADDRESS: good });
+    expect([checkDesktop(p.deps).code, p.calls.length]).toEqual(["DESKTOP_READY", 2]);
+  }
+});
+it("crossFormatRepliesFailClosed", () => {
+  const first = probe([{ code: 0, stdout: "v b true\n", stderr: "" }]);
+  expect([checkDesktop(first.deps), first.calls.length]).toEqual(
+    [{ ok: false, exitCode: 78, code: "KEYRING_PROBE_INVALID" }, 1]);
+  const second = probe([okTrue, { code: 0, stdout: "b false\n", stderr: "" }]);
+  expect(checkDesktop(second.deps).code).toBe("KEYRING_PROBE_INVALID");
+});
+it("serviceDisappearanceBetweenCallsFailsClosed", () => {
+  const p = probe([okTrue, { code: 1, stdout: "", stderr: "" }]);
+  expect([checkDesktop(p.deps), p.calls.length]).toEqual(
+    [{ ok: false, exitCode: 75, code: "KEYRING_UNAVAILABLE" }, 2]);
 });
 it("defaultClockIsMonotonicNotDateNow", () => {
   let fakeNow = 0;
@@ -67,14 +94,14 @@ it("defaultClockIsMonotonicNotDateNow", () => {
   const run = (file: string, args: readonly string[]) => {
     calls.push([file, ...args]);
     fakeNow = 5000;
-    return calls.length === 1 ? okTrue : { code: 0, stdout: "b false\n", stderr: "" };
+    return calls.length === 1 ? okTrue : okFalseV;
   };
   const code = checkDesktop({ env, run });
   spy.mockRestore();
   expect([code.code, calls.length]).toEqual(["DESKTOP_READY", 2]);
 });
 it("unlockedCollectionPassesWithoutReadingSecrets", () => {
-  const { calls, deps } = probe([okTrue, { code: 0, stdout: "b false\n", stderr: "" }]);
+  const { calls, deps } = probe([okTrue, okFalseV]);
   expect(checkDesktop(deps)).toEqual({ ok: true, exitCode: 0, code: "DESKTOP_READY" });
   expect(calls.flatMap(c => c.args).join(" ")).not.toMatch(/SearchItems|OpenSession|GetSecrets|Unlock|Prompt/);
 });
