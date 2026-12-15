@@ -858,3 +858,87 @@ test("h2a_run accepts --model gemini-4-carbon on agy, refuses effort max for it,
     }
   });
 });
+
+function gitFixture(cwd, args) {
+  const r = spawnSync("git", ["-c", "user.name=h2a-test", "-c", "user.email=h2a-test@example.invalid", ...args], {
+    cwd, encoding: "utf8",
+  });
+  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
+test("h2a_run outside-startup refusal carries code, paths and remediation, and stays strict (#930)", (t) => {
+  if (spawnSync("git", ["--version"], { encoding: "utf8" }).status !== 0) {
+    t.skip("git unavailable");
+    return;
+  }
+  withWorkspace(({ workspaceRoot }) => {
+    const base = mkdtempSync(join(workspaceRoot, "tmp", ".h2a-scope930-"));
+    try {
+      const startup = join(base, "startup");
+      mkdirSync(startup, { recursive: true });
+      gitFixture(startup, ["init", "-q"]);
+      writeFileSync(join(startup, "seed.txt"), "seed\n", "utf8");
+      gitFixture(startup, ["add", "."]);
+      gitFixture(startup, ["commit", "-qm", "init"]);
+      const sibling = join(base, "sibling-wt");
+      gitFixture(startup, ["worktree", "add", "-q", "--detach", sibling]);
+      const realStartup = realpathSync(startup);
+      const locked = (target, extra) => {
+        assert.throws(
+          () => validateH2aRunRequest(request(target), startup),
+          (error) => {
+            assert.equal(error.code, "workspace-outside-startup");
+            assert.match(error.message, /must stay within the MCP startup workspace/);
+            assert.ok(error.message.includes(realpathSync(target)), error.message);
+            assert.ok(error.message.includes(realStartup), error.message);
+            assert.ok(error.message.includes(`${realStartup}/tmp/worktrees/<slug>`), error.message);
+            assert.match(error.message, /git worktree add/);
+            extra(error.message);
+            return true;
+          },
+        );
+      };
+      // Sibling linked worktree of the SAME repository: still refused, and the
+      // refusal says the location is refused, not the repository (#930).
+      locked(sibling, (message) => {
+        assert.match(message, /linked worktree of the same repository/);
+        assert.match(message, /same git common dir/);
+        assert.match(message, /location is refused, not the repository/);
+      });
+      // Nested foreign repository inside the sibling worktree: still refused,
+      // with no same-repository claim for the foreign tree.
+      const nestedForeign = join(sibling, "foreign");
+      mkdirSync(nestedForeign, { recursive: true });
+      gitFixture(nestedForeign, ["init", "-q"]);
+      locked(nestedForeign, (message) => {
+        assert.doesNotMatch(message, /same repository/);
+      });
+      // Plain outside directory and a foreign repo outside the startup tree:
+      // still refused, coded, remediation named, no same-repository claim.
+      const plainOutside = join(base, "plain-outside");
+      mkdirSync(plainOutside, { recursive: true });
+      locked(plainOutside, (message) => {
+        assert.doesNotMatch(message, /same repository/);
+      });
+      const foreignRoot = join(base, "foreign-root");
+      mkdirSync(foreignRoot, { recursive: true });
+      gitFixture(foreignRoot, ["init", "-q"]);
+      const foreignDeep = join(foreignRoot, "deep");
+      mkdirSync(foreignDeep, { recursive: true });
+      locked(foreignDeep, (message) => {
+        assert.doesNotMatch(message, /same repository/);
+      });
+      // Positive controls: the remediation location and ordinary in-startup
+      // subdirectories stay accepted — strictness did not widen or narrow.
+      const remediation = join(startup, "tmp", "worktrees", "lot1");
+      mkdirSync(remediation, { recursive: true });
+      assert.equal(validateH2aRunRequest(request(remediation), startup).workspace, realpathSync(remediation));
+      const inside = join(startup, "sub");
+      mkdirSync(inside, { recursive: true });
+      assert.equal(validateH2aRunRequest(request(inside), startup).workspace, realpathSync(inside));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});

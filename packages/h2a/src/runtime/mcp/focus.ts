@@ -4,6 +4,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 
 import type { FocusAnchorEntry } from "@sentropic/focus/artifact";
 import { isOsTemporaryPath } from "../path-safety.js";
+import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { extractFocusRefusals } from "./focus-refusals.js";
 import {
   createFocusBuildManager,
@@ -174,8 +175,8 @@ function assertSymlinksStayWithin(
       : null;
   if (rel === null) {
     throw new FocusGuardError(
-      "path_policy",
-      `${toolName}: '${field}' must stay within the MCP startup workspace`
+      WORKSPACE_OUTSIDE_STARTUP_CODE,
+      workspaceOutsideStartupMessage(`${toolName}: '${field}'`, lexicalPath, canonicalRoot)
     );
   }
   const allSegments = rel.split(sep).filter((segment) => segment.length > 0 && segment !== ".");
@@ -284,8 +285,8 @@ function resolveExistingInputFile(
   }
   if (!isWithin(canonicalRoot, canonicalPath)) {
     throw new FocusGuardError(
-      "path_policy",
-      `${toolName}: '${field}' must stay within the MCP startup workspace`
+      WORKSPACE_OUTSIDE_STARTUP_CODE,
+      workspaceOutsideStartupMessage(`${toolName}: '${field}'`, canonicalPath, canonicalRoot)
     );
   }
   if (isOsTemporaryPath(canonicalPath)) {
@@ -356,8 +357,8 @@ function resolveWritableHtmlOutput(
   }
   if (!isWithin(canonicalRoot, canonicalOutputParent)) {
     throw new FocusGuardError(
-      "path_policy",
-      `${toolName}: 'output' must stay within the MCP startup workspace`
+      WORKSPACE_OUTSIDE_STARTUP_CODE,
+      workspaceOutsideStartupMessage(`${toolName}: 'output'`, canonicalOutputParent, canonicalRoot)
     );
   }
   if (isOsTemporaryPath(canonicalOutputParent)) {
