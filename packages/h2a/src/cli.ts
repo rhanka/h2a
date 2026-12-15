@@ -191,6 +191,7 @@ import {
   writePresence
 } from "./runtime/local-files/index.js";
 import { messageBackend, sendMessage } from "./runtime/send.js";
+import { inboxStatus } from "./runtime/inbox/status.js";
 import { inspectIdentitySlots, quarantineIdentitySlots, IdentityQuarantineRefusedError, RECONNECT_HINT } from "./runtime/identity/quarantine.js";
 import { writeQuarantineGrant } from "./runtime/identity/quarantine-grant.js";
 import {
@@ -6105,12 +6106,14 @@ function cmdStatus(
     }
     const indirect = sessions.filter((s) => typeof s.mirroredAt === "string");
     const direct = sessions.filter((s) => typeof s.mirroredAt !== "string");
+    const inbox = flags.instance && inboxStatus(createLocalStore({ root, initialize: false, readOnly: true }), flags.instance);
     streams.stdout.write(
       `${JSON.stringify(
         {
           ok: true,
           root,
           counts: { direct: direct.length, indirect: indirect.length, total: sessions.length },
+          ...(inbox ? { inbox } : {}),
           direct,
           indirect
         },

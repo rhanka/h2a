@@ -18,8 +18,6 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { appendLaunchRow, launchLookupKey, lookupLaunchRows } from "../local-files/launch-index.js";
 import { join } from "node:path";
 
-import type { H2AEnvelope } from "@sentropic/h2a";
-
 /**
  * Merge envelope sets, deduplicated by `envelope.id`. Pass the CURRENT inbox
  * first: on an id collision the earlier set wins (identical content is expected,
@@ -27,10 +25,10 @@ import type { H2AEnvelope } from "@sentropic/h2a";
  * result is sorted by `id` ascending, matching the single-dir reader's
  * filename `.sort()`, so a dual-read is indistinguishable from one merged dir.
  */
-export function mergeInboxDedup(
-  sets: ReadonlyArray<readonly H2AEnvelope[]>
-): H2AEnvelope[] {
-  const byId = new Map<string, H2AEnvelope>();
+export function mergeInboxDedup<T extends { id: string }>(
+  sets: ReadonlyArray<readonly T[]>
+): T[] {
+  const byId = new Map<string, T>();
   for (const set of sets) {
     for (const env of set) {
       const id = (env as { id?: unknown } | null)?.id;

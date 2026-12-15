@@ -52,7 +52,7 @@ export interface SendLocalMessageInput {
   readonly requireLive?: boolean;
 }
 
-export interface SendLocalMessageResult {
+interface PreparedMessage {
   readonly ok: true;
   readonly from: string;
   readonly requestedRecipient: string;
@@ -63,6 +63,10 @@ export interface SendLocalMessageResult {
   readonly dormant: boolean;
   readonly reason?: string;
   readonly envelope: H2AEnvelope<H2ASendMessageBody>;
+}
+
+export interface SendLocalMessageResult extends PreparedMessage {
+  readonly deliveryState: "deposited";
 }
 
 function requiredText(value: string, label: string): string {
@@ -80,7 +84,7 @@ function requiredText(value: string, label: string): string {
  * adapters share this primitive: resolution, signing and the
  * active-key check cannot drift between surfaces.
  */
-function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
+function prepareMessage(input: SendLocalMessageInput): PreparedMessage {
   const requestedRecipient = requiredText(input.to, "target").trim();
   const message = requiredText(input.message, "message");
   if (Buffer.byteLength(message, "utf8") > H2A_SEND_MAX_MESSAGE_BYTES) {
@@ -190,8 +194,8 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
 
 export function sendLocalMessage(input: SendLocalMessageInput): SendLocalMessageResult {
   const result = prepareMessage(input);
-  input.store.putInboxMessage(result.recipient, result.envelope);
-  return result;
+  input.store.putInboxMessage(result.recipient, result.envelope, "pending");
+  return { ...result, deliveryState: "deposited" };
 }
 
 export type H2AMessageBackend = "local" | "cluster-mesh";
@@ -209,7 +213,7 @@ export function sendMessage(input: SendLocalMessageInput & {
   readonly clusterMesh?: H2aClusterMeshMessaging;
   /** Internal deadline override; never a tool argument. */
   readonly timeoutMs?: number;
-}): SendLocalMessageResult | Promise<SendLocalMessageResult & {
+}): SendLocalMessageResult | Promise<PreparedMessage & {
   readonly backend: "cluster-mesh";
   readonly messageId: string;
 }> {

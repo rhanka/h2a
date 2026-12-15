@@ -49,7 +49,7 @@ import { assertValidNegotiationState } from "../../negotiation.js";
 import { computeHash } from "../../canonical.js";
 import { deriveDecisionDossier as deriveDecisionDossierCore, evaluatePresenterBias } from "../../decision-dossier.js";
 import { derivePostureConfiance as derivePostureConfianceCore } from "../../confiance.js";
-import { isH2AEnvelope, validateH2AEnvelope } from "../../envelope.js";
+import { validateH2AEnvelope } from "../../envelope.js";
 import { validateSubagentBinding } from "../../subagents.js";
 import { verifyCanonical } from "../../signature.js";
 
@@ -84,6 +84,7 @@ import {
   type H2AStoreSchemaSentinel
 } from "./schema.js";
 import { listIdentityAliases, legacyAliasOwner, mergeInboxDedup } from "../identity/migration.js";
+import { decodeInboxEntry, type InboxEntry } from "../inbox/wake-obligation.js";
 
 export interface CreateLocalStoreOptions {
   root: string;
@@ -253,10 +254,11 @@ export interface LocalStore {
     advisoryEvents: H2AJournalEntry<unknown>[];
     artifactPath: string;
   };
-  putInboxMessage(actor: string, envelope: H2AEnvelope): void;
+  putInboxMessage(actor: string, envelope: H2AEnvelope, wake?: "pending"): void;
   /** #917 RC-2: async twin of putInboxMessage for event-loop owners (central drain). */
   putInboxMessageAsync?(actor: string, envelope: H2AEnvelope): Promise<void>;
   readInbox(actor: string): H2AEnvelope[];
+  readInboxEntries(actor: string): InboxEntry[];
   popInboxMessage(actor: string, envelopeId: string): H2AEnvelope | undefined;
   putOutboxMessage(actor: string, envelope: H2AEnvelope): void;
   readOutbox(actor: string): H2AEnvelope[];
@@ -2449,7 +2451,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
 
   // Readers do not take the writer lock. Publish a complete file with one rename;
   // the .tmp suffix keeps unfinished bytes out of inbox/outbox discovery.
-  function publishEnvelope(file: string, envelope: H2AEnvelope): void {
+  function publishEnvelope(file: string, envelope: H2AEnvelope | { envelope: H2AEnvelope; wake: "pending" }): void {
     const temp = `${file}.${randomUUID()}.tmp`;
     const fd = openSync(temp, "wx");
     try {
@@ -2461,20 +2463,22 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
   }
 
-  function readEnvelopesFrom(dir: string): H2AEnvelope[] {
+  function readInboxEntriesFrom(dir: string): InboxEntry[] {
     if (!existsSync(dir)) return [];
     const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
-    const out: H2AEnvelope[] = [];
+    const out: InboxEntry[] = [];
     for (const file of files) {
-      const parsed = JSON.parse(readFileSync(join(dir, file), "utf8"));
-      if (isH2AEnvelope(parsed)) {
-        out.push(parsed as H2AEnvelope);
+      try {
+        const entry = decodeInboxEntry(JSON.parse(readFileSync(join(dir, file), "utf8")));
+        if (entry) out.push(entry);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
     return out;
   }
 
-  function putInboxMessage(actor: string, envelope: H2AEnvelope): void {
+  function putInboxMessage(actor: string, envelope: H2AEnvelope, wake?: "pending"): void {
     assertWritable("putInboxMessage");
     const validation = validateH2AEnvelope(envelope);
     if (!validation.ok) {
@@ -2485,7 +2489,15 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     lock(
       inboxLock(actor),
       () => {
-        publishEnvelope(envelopeFile(dir, envelope.id), envelope);
+        const file = envelopeFile(dir, envelope.id);
+        const existing = existsSync(file) ? decodeInboxEntry(JSON.parse(readFileSync(file, "utf8"))) : undefined;
+        if (existing && (wake || existing.wake)) {
+          if (computeHash(existing.envelope) !== computeHash(envelope)) {
+            throw new Error(`putInboxMessage: conflicting envelope ${envelope.id}`);
+          }
+          if (existing.wake) return;
+        }
+        publishEnvelope(file, wake ? { envelope, wake } : envelope);
       },
       lockOpts
     );
@@ -2517,8 +2529,12 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     return [...dirs];
   }
 
+  function readInboxEntries(actor: string): InboxEntry[] {
+    return mergeInboxDedup(inboxSourceDirs(actor).map(readInboxEntriesFrom));
+  }
+
   function readInbox(actor: string): H2AEnvelope[] {
-    return mergeInboxDedup(inboxSourceDirs(actor).map((dir) => readEnvelopesFrom(dir)));
+    return readInboxEntries(actor).map(({ envelope }) => envelope);
   }
 
   function popInboxMessage(actor: string, envelopeId: string): H2AEnvelope | undefined {
@@ -2536,7 +2552,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
           const file = envelopeFile(dir, envelopeId);
           if (!existsSync(file)) continue;
           if (found === undefined) {
-            found = JSON.parse(readFileSync(file, "utf8")) as H2AEnvelope;
+            found = decodeInboxEntry(JSON.parse(readFileSync(file, "utf8")))?.envelope;
           }
           unlinkSync(file);
         }
@@ -2566,7 +2582,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     // canonical + raw fallback (like the inbox) so pre-case-fold outbox copies
     // stay visible; deduped by envelope id.
     const dirs = new Set([outboxDir(paths, actor), outboxDirRaw(paths, actor)]);
-    return mergeInboxDedup([...dirs].map((dir) => readEnvelopesFrom(dir)));
+    return mergeInboxDedup([...dirs].map(readInboxEntriesFrom)).map(({ envelope }) => envelope);
   }
 
   // DEC-070: validated routing to a subagent address. Unlike the raw mailbox
@@ -2644,6 +2660,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     putInboxMessage,
     putInboxMessageAsync,
     readInbox,
+    readInboxEntries,
     popInboxMessage,
     putOutboxMessage,
     readOutbox,

@@ -8,9 +8,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { isH2AEnvelope } from "./envelope.js";
 import { isSessionExpired } from "./session.js";
-import type { H2AEnvelope } from "./types.js";
+import { decodeInboxEntry } from "./runtime/inbox/wake-obligation.js";
 
 import {
   canonicalAddress,
@@ -422,8 +421,9 @@ function readStoreProjection(
         const value: unknown = JSON.parse(
           readFileSync(join(directoryPath, file), "utf8"),
         );
-        if (!isH2AEnvelope(value)) throw new Error("invalid envelope");
-        const envelope = value as H2AEnvelope;
+        const entry = decodeInboxEntry(value);
+        if (!entry) throw new Error("invalid envelope");
+        const { envelope } = entry;
         const waitingKey = `${recipient}\u0000${envelope.id}`;
         if (!inboxByRecipientAndId.has(waitingKey)) {
           inboxByRecipientAndId.set(waitingKey, {
