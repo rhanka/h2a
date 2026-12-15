@@ -121,6 +121,28 @@ export function makeFixture() {
     compilerIdentity: COMPILER_ID,
     conductor: "fixture-conductor",
     policyStamp: POLICY_STAMP,
+    worktree: {
+      authority: "provisioner-worktree",
+      path: "/var/lib/h2a-lanes/lane-1",
+      repo: "/srv/git/h2a.git",
+      gitCommonDir: "/srv/git/h2a.git",
+      revision: "deadbeef".repeat(5),
+      reservationId: "res-lane-1",
+      identity: idWt,
+      treeDigest: DIGEST_WT,
+      mountRoot: "/var/lib/h2a-lanes/lane-1",
+    },
+    generatedSources: [{
+      catalogueEntryId: "synth-git",
+      authority: "synthetic-git",
+      operation: "synthetic-git-pointer",
+      sourcePath: "/run/h2a/synth/run-1/dot-git",
+      target: "/workspace/.git",
+      inputDigest: DIGEST_GIT_IN,
+      outputDigest: DIGEST_GIT,
+      resultingIdentity: idGit,
+      mountRoot: "/run/h2a/synth/run-1/dot-git",
+    }],
   };
 
   const receipts: ImportReceiptV1[] = [
@@ -161,6 +183,13 @@ export function makeFixture() {
       sourceIdentity: idWt, resultingIdentity: idWt, retainedIdentity: obj(idWt),
       contentDigest: DIGEST_WT, target: "/workspace", protectionMode: "ro",
       dirEntries: wtDirEntries,
+      worktree: {
+        authority: "provisioner-worktree",
+        repo: "/srv/git/h2a.git",
+        gitCommonDir: "/srv/git/h2a.git",
+        revision: "deadbeef".repeat(5),
+        reservationId: "res-lane-1",
+      },
     },
     {
       schema: AGY_IMPORT_RECEIPT_SCHEMA, receiptId: "r-git", runId: RUN_ID, incarnation: INCARNATION, view: "agy",
@@ -170,7 +199,7 @@ export function makeFixture() {
       symlinkTraversed: false, mountCrossing: false, submountsPresent: false,
       sourceIdentity: idGit, resultingIdentity: idGit, retainedIdentity: obj(idGit),
       contentDigest: DIGEST_GIT, target: "/workspace/.git", protectionMode: "ro",
-      generation: { operation: "synthetic-git-pointer", inputDigest: DIGEST_GIT_IN, outputDigest: DIGEST_GIT },
+      generation: { authority: "synthetic-git", operation: "synthetic-git-pointer", inputDigest: DIGEST_GIT_IN, outputDigest: DIGEST_GIT },
     },
   ];
 
@@ -550,5 +579,62 @@ describe("AGY enforcement manifest proof consumer (#893 P1 7a)", () => {
     sharedMounts[4] = { ...sharedMounts[4]!, propagation: "shared" };
     expect(verifyAgyEnforcementManifest({ ...fxSharedProp, observation: { ...fxSharedProp.observation, mounts: sharedMounts } }))
       .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-access" }));
+  });
+
+  it("binds dynamic worktree and generated sources to trusted provisioner and generation expectations (Finding 4)", () => {
+    const fxWtPath = makeFixture();
+    const altPath = "/var/lib/h2a-lanes/other-lane";
+    const altEntries = fxWtPath.manifest.entries.map((e) => e.entryId === "m-wt" ? { ...e, sourcePath: altPath } : e);
+    const altManifest = { ...fxWtPath.manifest, entries: altEntries };
+    const altManifestDigest = digestAgyEnforcementManifest(altManifest);
+    fxWtPath.receipts = fxWtPath.receipts.map((r) => ({
+      ...r,
+      manifestDigest: altManifestDigest,
+      ...(r.entryId === "m-wt" ? { observedSourcePath: altPath, canonicalResolvedPath: altPath } : {}),
+    }));
+    const altMounts = [...fxWtPath.observation.mounts];
+    altMounts[7] = { ...altMounts[7]!, mountRoot: altPath };
+    expect(verifyAgyEnforcementManifest({
+      ...fxWtPath,
+      expectation: { ...fxWtPath.expectation, expectedManifestDigest: altManifestDigest },
+      manifest: altManifest,
+      observation: { ...fxWtPath.observation, mounts: altMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-source-unapproved" }));
+
+    const fxRev = makeFixture();
+    fxRev.receipts[3] = { ...fxRev.receipts[3]!, worktree: { ...fxRev.receipts[3]!.worktree!, revision: "cafebabe".repeat(5) } };
+    expect(verifyAgyEnforcementManifest(fxRev)).toEqual(expect.objectContaining({ ok: false, reason: "agy-verifier-binding" }));
+
+    const fxWtExtra = makeFixture();
+    fxWtExtra.receipts[3] = {
+      ...fxWtExtra.receipts[3]!,
+      worktree: { ...fxWtExtra.receipts[3]!.worktree!, extra: true },
+    } as unknown as ImportReceiptV1;
+    expect(verifyAgyEnforcementManifest(fxWtExtra)).toEqual(expect.objectContaining({ ok: false, reason: "agy-import-invalid" }));
+
+    const fxWtSub = makeFixture();
+    const altWtId = { ...idWt, ino: "999111" };
+    fxWtSub.receipts[3] = {
+      ...fxWtSub.receipts[3]!,
+      sourceIdentity: altWtId, resultingIdentity: altWtId, retainedIdentity: obj(altWtId),
+    };
+    const subMounts = [...fxWtSub.observation.mounts];
+    subMounts[7] = { ...subMounts[7]!, underlyingObject: obj(altWtId) };
+    expect(verifyAgyEnforcementManifest({ ...fxWtSub, observation: { ...fxWtSub.observation, mounts: subMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-source-identity" }));
+
+    const fxGenInput = makeFixture();
+    fxGenInput.receipts[4] = {
+      ...fxGenInput.receipts[4]!,
+      generation: { ...fxGenInput.receipts[4]!.generation!, inputDigest: "0".repeat(64) },
+    };
+    expect(verifyAgyEnforcementManifest(fxGenInput)).toEqual(expect.objectContaining({ ok: false, reason: "agy-verifier-binding" }));
+
+    const fxGenAuth = makeFixture();
+    fxGenAuth.receipts[4] = {
+      ...fxGenAuth.receipts[4]!,
+      generation: { ...fxGenAuth.receipts[4]!.generation!, authority: "rogue-generator" },
+    };
+    expect(verifyAgyEnforcementManifest(fxGenAuth)).toEqual(expect.objectContaining({ ok: false, reason: "agy-verifier-binding" }));
   });
 });
