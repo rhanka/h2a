@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, win32 } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { resolveHostConfigRoot, type ConfigurableHost } from "../runtime/host-config-root.js";
 import { assertNativePath } from "./native-files.js";
 import { directHostArtifacts, inspectDirectArtifact } from "./native-skills.js";
@@ -43,12 +43,15 @@ export function parseDirectArtifactAction(args: readonly string[]) {
 }
 
 export function assertOwnedDirectArtifact(root: string, path: string): void {
-  assertNativePath(path);
+  const absolute = resolve(path);
+  const key = relative(root, absolute);
+  if (!key || isAbsolute(key) || key.split(sep)[0] === "..") throw new Error(`artifact outside host root: ${path}`);
+  assertNativePath(absolute);
   const uid = process.getuid?.();
-  for (let current = path; ; current = dirname(current)) {
+  for (let current = absolute; ; current = dirname(current)) {
     const stat = lstatSync(current);
     if (uid === undefined || stat.uid !== uid) throw new Error(`unverified ownership: ${current}`);
-    const expectedType = current === path ? stat.isFile() : stat.isDirectory();
+    const expectedType = current === absolute ? stat.isFile() : stat.isDirectory();
     if (!expectedType) throw new Error(`expected a regular artifact inside a directory: ${current}`);
     if (current === root) return;
   }
