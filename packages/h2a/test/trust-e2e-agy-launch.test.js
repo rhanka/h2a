@@ -1,0 +1,405 @@
+/**
+ * #913 increment 8 — end-to-end AGY grant -> headless launch path (design r2 §3,
+ * §5 item 8), RED first.
+ *
+ * One harness (a claimed main-root conductor with a live presence and an active
+ * registered key) drives the REAL code path in-process:
+ *   1. `h2a_trust { action: "grant", profile: "agy" }` through the MCP dispatch
+ *      (`createMcpServer` -> `subcontractors/service.ts`) on a REGISTERED
+ *      internal worktree records the ledger grant;
+ *   2. the launch preflight `h2a_run` itself calls
+ *      (`checkProfileTrustPreflightSync`) accepts that worktree from the ledger
+ *      alone (coverage `ledger-exact`), and `trustPreflightArgs` turns the
+ *      verdict into the `--settings {"trustedWorkspaces":[<worktree>]}`
+ *      override the runtime CLI appends to the AGY argv;
+ *   3. the production run-once supervisor (`headlessCommand` ->
+ *      `agy-headless.js`) executes a STUB `agy` executable, whose recorded argv
+ *      is the proof that the trust arguments reach the provider.
+ *
+ * The same harness then pins the refusals: a background lane / subagent caller,
+ * a caller without `sessionId`, an unregistered path, an expired grant, a grant
+ * the conductor revoked, and an owner-tty grant a conductor tries to revoke.
+ * Finally the two-clone case: a grant made in one clone never authorises the
+ * same RELATIVE path in a second clone of the same repository.
+ *
+ * Every root lives under the worktree `tmp/` (never `/tmp`, never the real host
+ * trust state, never `~/.gemini`), and the only provider binary on PATH is the
+ * stub.
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+
+import { createLocalStore, createMcpServer } from "../dist/index.js";
+import { h2aTrustApprovalsPath } from "../dist/runtime/onboarding-core.js";
+import { identityKeyPaths } from "../dist/runtime/identity/live.js";
+import { ensureDurableDirectory } from "../dist/runtime/identity/durable.js";
+import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
+import { resolveLocalRepoBinding } from "../dist/runtime/identity/workspace-id.js";
+import { observeProcess } from "../dist/runtime/handover/admission.js";
+import { readBootId } from "../dist/runtime/handover/proc-identity.js";
+import { subcontractorPaths } from "../dist/runtime/subcontractors/grants.js";
+import { buildAgentLaunchArgs } from "../../h2a-runtime/dist/agent-launch-args.js";
+import { headlessCommand } from "../../h2a-runtime/dist/tmux.js";
+import { checkProfileTrustPreflightSync, hasActiveProfileGrantSync, trustPreflightArgs } from "../../h2a-runtime/dist/trust-preflight.js";
+import { conductorFolderTrustSync } from "../../h2a-runtime/dist/trust-cli.js";
+import { readTrustLedgerSync, recordTrustGrantSync } from "../../h2a-runtime/dist/trust-ledger.js";
+import { TRUST_POLICY_BASE } from "../../h2a-runtime/dist/trust-policy.js";
+import { fixtureIdentity } from "./helpers/identity-proof-fixture.mjs";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
+const MACHINE = "inc8fixturemachineid0123456789abc";
+const HOLDER = "codex:conductor:inc80001";
+const NAME = "Inc8-Conductor";
+const SESSION = "sess-inc8-main";
+const REASON = "agy approval for an internal worktree";
+const PROMPT = "reply with OK";
+const MODEL = "gemini-3.7-flash-high";
+const WORKTREE_REL = join("tmp", "worktrees", "wt-agy");
+const TEST_TIMEOUT_MS = 120_000;
+const LAUNCH_TIMEOUT_MS = 60_000;
+const GIT_TIMEOUT_MS = 10_000;
+
+function git(cwd, args) {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_")) env[key] = value;
+  env.LC_ALL = "C";
+  const result = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", env, timeout: GIT_TIMEOUT_MS });
+  assert.equal(result.status, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function initialCommit(repo) {
+  mkdirSync(repo, { recursive: true });
+  git(repo, ["init", "--quiet"]);
+  git(repo, ["-c", "user.name=Fixture Author", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
+}
+
+function linkedWorktree(main, target) {
+  mkdirSync(dirname(target), { recursive: true });
+  git(main, ["worktree", "add", "--quiet", target, "HEAD"]);
+}
+
+function scratchBase() {
+  const fromBarrier = process.env.H2A_TEST_STATE_ROOT?.trim();
+  const base = fromBarrier ? join(fromBarrier, "trust-e2e-agy") : join(REPO_ROOT, "tmp", "trust-e2e-agy");
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  return base;
+}
+
+/** A stub `agy`: it records every argv it is handed and never contacts a provider. */
+function stubAgy(binDir, argvFile) {
+  mkdirSync(binDir, { recursive: true, mode: 0o700 });
+  const path = join(binDir, "agy");
+  writeFileSync(
+    path,
+    `#!/bin/sh\n{ echo "==CALL=="; for arg in "$@"; do printf '%s\\n' "$arg"; done; } >> "${argvFile}"\n` +
+      "case \"$1\" in --version|-v) echo \"0.99.0\" ;; esac\nexit 0\n",
+    { mode: 0o755 },
+  );
+  chmodSync(path, 0o755);
+  return path;
+}
+
+/** Every argv the stub recorded, one array per invocation. */
+function stubCalls(argvFile) {
+  if (!existsSync(argvFile)) return [];
+  return readFileSync(argvFile, "utf8")
+    .split("==CALL==\n")
+    .filter((block) => block.trim().length > 0)
+    .map((block) => block.trim().split("\n"));
+}
+
+function makeBox(t, options = {}) {
+  const base = realpathSync(mkdtempSync(join(scratchBase(), "inc8-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const home = join(base, "home");
+  const storeRoot = join(base, "store");
+  const run = join(base, "run");
+  const config = join(base, "config");
+  const state = join(base, "state");
+  for (const dir of [home, storeRoot, run, config, state]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+  const repo = join(base, "repo");
+  if (options.cloneFrom) git(base, ["clone", "--quiet", options.cloneFrom, repo]);
+  else initialCommit(repo);
+  const repoReal = realpathSync(repo);
+  const wt = join(repoReal, WORKTREE_REL);
+  linkedWorktree(repoReal, wt);
+  const wtReal = realpathSync(wt);
+  // A directory under the worktree root that is NOT a registered git worktree.
+  const plain = join(repoReal, "tmp", "worktrees", "plain-dir");
+  mkdirSync(plain, { recursive: true });
+  const otherRepo = join(base, "repo-other");
+  initialCommit(otherRepo);
+
+  // A SECOND clone of the same origin, with the same relative worktree path.
+  let second;
+  if (options.secondClone) {
+    const secondRepo = join(base, "repo-b");
+    git(base, ["clone", "--quiet", options.secondClone, secondRepo]);
+    const secondReal = realpathSync(secondRepo);
+    const secondWt = join(secondReal, WORKTREE_REL);
+    linkedWorktree(secondReal, secondWt);
+    second = { repo: secondReal, wt: realpathSync(secondWt), binding: resolveLocalRepoBinding(secondReal, MACHINE) };
+  }
+
+  const binDir = join(base, "bin");
+  const argvFile = join(base, "agy-argv.log");
+  const agy = stubAgy(binDir, argvFile);
+
+  const env = {
+    PATH: `${binDir}:${process.env.PATH}`,
+    HOME: home,
+    CODEX_HOME: join(home, ".codex"),
+    XDG_CONFIG_HOME: config,
+    XDG_STATE_HOME: state,
+    XDG_RUNTIME_DIR: run,
+    H2A_ROOT: storeRoot,
+    H2A_SESSION_CLASS: "agent",
+  };
+
+  const binding = resolveLocalRepoBinding(repoReal, MACHINE);
+  assert.ok(binding && !binding.isLinkedWorktree, "the fixture conductor runs from a main root");
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+  const store = createLocalStore({ root: storeRoot });
+  ensureDurableDirectory(subcontractorPaths(store).dir);
+  fixtureIdentity(storeRoot, HOLDER, "uuid-inc8-conductor");
+  const signer = { instance: HOLDER, privateKeyPem: readFileSync(identityKeyPaths(storeRoot, HOLDER).privateKeyPath, "utf8") };
+  appendConductorClaim(storeRoot, {
+    type: "claim", workspaceId: binding.workspaceId, instance: HOLDER, at, gitCommonDir: binding.gitCommonDir,
+  });
+  mkdirSync(join(storeRoot, "presence"), { recursive: true });
+  writeFileSync(join(storeRoot, "presence", `${SESSION}.json`), `${JSON.stringify({
+    instance: HOLDER, name: NAME, state: "live", sessionId: SESSION, heartbeatAt: at, startedAt: at,
+    pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
+    interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+    workspace: { id: binding.workspaceId, path: repoReal, host: "codex", label: NAME },
+  }, null, 2)}\n`, { mode: 0o600 });
+
+  const trustPolicy = options.trustPolicy ?? TRUST_POLICY_BASE;
+  const trustDeps = (focusEnv = env) => ({
+    env: focusEnv, machineId: MACHINE, now: () => now, trustPolicy,
+    startLockPath: join(run, "agy-start.lock"),
+  });
+  const status = (session) => () => ({ state: "identity_ready", attemptId: "inc8", instance: HOLDER,
+    ...(session === null ? {} : { sessionId: session }), signingAvailable: true });
+  const identity = (session) => {
+    const state = status(session);
+    return { status: state, start: () => {}, ensureReady: async () => state(), retry: () => false, cancel: () => {}, signer: () => signer };
+  };
+  const server = (focusEnv = env, session = SESSION) => createMcpServer({
+    root: storeRoot, store, workspaceRoot: repoReal, sendContext: signer, focusEnv, identity: identity(session),
+    subcontractor: { trustDeps: trustDeps(focusEnv) },
+  });
+  const ledger = () => readTrustLedgerSync({ env }).grants;
+  return {
+    base, home, env, storeRoot, repoReal, wt, wtReal, plain, otherRepo, second, binding, now, trustDeps, agy, argvFile, ledger,
+    trust: (args, focusEnv = env) => server(focusEnv).callTool("h2a_trust", { reason: REASON, ...args }),
+    trustWithoutSession: (args) => server(env, null).callTool("h2a_trust", { reason: REASON, ...args }),
+    preflight: (extra = {}) => checkProfileTrustPreflightSync({ profile: "agy", cwd: wtReal, env, ...extra }),
+  };
+}
+
+/** The launch composition the runtime CLI performs for `h2a run agy <wt> --headless`:
+ * `buildAgentLaunchArgs` + `trustPreflightArgs`, handed to the shared run-once supervisor. */
+function launchAgy(box) {
+  const target = box.wtReal;
+  const name = "inc8-agy-run";
+  const runDir = join(target, ".h2a", "runs", name);
+  mkdirSync(runDir, { recursive: true });
+  const resultPath = join(runDir, "result.json");
+  const logPath = join(runDir, "output.log");
+  const promptPath = `${resultPath}.prompt`;
+  writeFileSync(promptPath, PROMPT, { mode: 0o600 });
+  const preflight = checkProfileTrustPreflightSync({ profile: "agy", cwd: target, env: box.env });
+  const args = [...buildAgentLaunchArgs({ profile: "agy", prompt: PROMPT, headless: true, model: MODEL }), ...trustPreflightArgs(preflight)];
+  const [command, ...rest] = headlessCommand("agy", box.agy, args, resultPath, logPath, promptPath);
+  const child = spawnSync(command, rest, {
+    cwd: target, encoding: "utf8", timeout: LAUNCH_TIMEOUT_MS,
+    env: { PATH: box.env.PATH, HOME: box.env.HOME, XDG_STATE_HOME: box.env.XDG_STATE_HOME, XDG_RUNTIME_DIR: box.env.XDG_RUNTIME_DIR },
+  });
+  return { preflight, args, child, resultPath, logPath, promptPath };
+}
+
+async function trustRefusal(pending, pattern) {
+  const result = await pending;
+  assert.match(result.error ?? "", pattern, JSON.stringify(result));
+  return result;
+}
+
+function assertPolicyReadable(t, box) {
+  for (let dir = box.base; ; dir = dirname(dir)) {
+    const owner = statSync(dir).uid;
+    if (owner !== process.getuid?.() && owner !== 0) {
+      t.diagnostic(`policy-dependent assertions skipped: ${dir} is uid ${owner} (host root unmapped)`);
+      return false;
+    }
+    if (dir === "/") return true;
+  }
+}
+
+test("an MCP agy grant carries through the h2a_run headless preflight into the stub agy argv", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  assertPolicyReadable(t, box);
+
+  const granted = await box.trust({ action: "grant", workspace: box.wt, profile: "agy" });
+  assert.deepEqual(granted, { profile: "agy", trust: "trusted" });
+
+  const [grant] = box.ledger();
+  assert.equal(grant.path, box.wtReal);
+  assert.equal(grant.state, "active");
+  assert.equal(grant.grantor.kind, "conductor");
+  assert.equal(grant.localCloneKey, box.binding.localCloneKey);
+
+  // The preflight h2a_run calls: the ledger grant alone authorises the worktree.
+  const preflight = box.preflight();
+  assert.equal(preflight.profile, "agy");
+  assert.equal(preflight.realCwd, box.wtReal);
+  assert.equal(preflight.coverage, "ledger-exact", JSON.stringify(preflight));
+  assert.equal(preflight.needsSettingsOverride, true);
+  assert.equal(preflight.grantId, grant.grantId);
+  assert.deepEqual(JSON.parse(preflight.settingsOverrideJson), { trustedWorkspaces: [box.wtReal] });
+  assert.deepEqual(trustPreflightArgs(preflight), ["--settings", preflight.settingsOverrideJson]);
+
+  // The supervisor executes the stub agy with exactly that argv.
+  const launched = launchAgy(box);
+  assert.equal(launched.child.status, 0, `launch failed: ${launched.child.stderr}\n${launched.child.stdout}`);
+  const calls = stubCalls(box.argvFile);
+  assert.equal(calls.length, 1, "the stub agy ran exactly once");
+  const [call] = calls;
+  const settingsAt = call.indexOf("--settings");
+  assert.ok(settingsAt >= 0, `the trust override reached agy: ${JSON.stringify(call)}`);
+  assert.deepEqual(JSON.parse(call[settingsAt + 1]), { trustedWorkspaces: [box.wtReal] });
+  for (const expected of ["--model", MODEL, "--input-format", "stream-json", "--output-format", "stream-json"]) {
+    assert.ok(call.includes(expected), `agy argv keeps ${expected}: ${JSON.stringify(call)}`);
+  }
+  assert.equal(JSON.parse(readFileSync(launched.resultPath, "utf8")).state, "done");
+  assert.equal(existsSync(join(box.home, ".gemini", "antigravity-cli", "settings.json")), false, "a conductor never writes agy settings.json");
+  assert.deepEqual(JSON.parse(readFileSync(h2aTrustApprovalsPath(box.env), "utf8")).agy.exact, [box.wtReal], "the grant mirrors into agy.exact");
+});
+
+test("the same worktree is refused for a background lane and for a subagent caller", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  for (const markers of [{ H2A_SESSION_CLASS: "background" }, { H2A_SUBAGENT: "sub-inc8" }]) {
+    await trustRefusal(box.trust({ action: "grant", workspace: box.wt, profile: "agy" }, { ...box.env, ...markers }), /trust-caller-subagent-forbidden/);
+  }
+  assert.deepEqual(box.ledger(), [], "no grant is recorded for a background lane or a subagent");
+  assert.throws(() => box.preflight(), (error) => error?.code === "cli-workspace-not-trusted", "the launch preflight still refuses the unauthorised worktree");
+});
+
+test("h2a_trust refuses a caller without a sessionId, and the launch stays unauthorised", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  await trustRefusal(box.trustWithoutSession({ action: "grant", workspace: box.wt, profile: "agy" }), /live signing session|sessionId/);
+  assert.deepEqual(box.ledger(), [], "no grant is recorded without a sessionId");
+  assert.throws(() => box.preflight(), (error) => error?.code === "cli-workspace-not-trusted");
+});
+
+test("h2a_trust refuses an unregistered path under the worktree root and a foreign repository", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  await trustRefusal(box.trust({ action: "grant", workspace: box.plain, profile: "agy" }), /registered worktree/);
+  await trustRefusal(box.trust({ action: "grant", workspace: box.otherRepo, profile: "agy" }), /outside/);
+  assert.deepEqual(box.ledger(), [], "no grant is recorded outside the registered-worktree scope");
+  assert.equal(hasActiveProfileGrantSync("agy", realpathSync(box.plain), { env: box.env }), false);
+});
+
+test("an expired grant no longer authorises the worktree at launch time", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  assert.deepEqual(await box.trust({ action: "grant", workspace: box.wt, profile: "agy" }), { profile: "agy", trust: "trusted" });
+  const [grant] = box.ledger();
+  assert.equal(grant.state, "active");
+  assert.equal(box.preflight().coverage, "ledger-exact");
+
+  // One second past the lease the ledger grant is expired, so the launch preflight refuses.
+  const expiredAt = grant.expiresAtMs + 1_000;
+  assert.throws(
+    () => box.preflight({ ledger: { now: () => expiredAt } }),
+    (error) => error?.code === "cli-trust-expired",
+    "an expired grant refuses with cli-trust-expired",
+  );
+  assert.equal(hasActiveProfileGrantSync("agy", box.wtReal, { env: box.env, now: () => expiredAt }), false);
+});
+
+test("a grant the conductor revoked no longer authorises the worktree at launch time", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  assert.deepEqual(await box.trust({ action: "grant", workspace: box.wt, profile: "agy" }), { profile: "agy", trust: "trusted" });
+  const [grant] = box.ledger();
+  assert.equal(box.preflight().coverage, "ledger-exact");
+
+  const revoked = await box.trust({ action: "revoke", grantId: grant.grantId });
+  assert.deepEqual(revoked.revoked, [grant.grantId], JSON.stringify(revoked));
+  assert.equal(box.ledger().find((entry) => entry.grantId === grant.grantId).state, "revoked");
+  assert.throws(() => box.preflight(), (error) => error?.code === "cli-trust-revoked", "a revoked grant refuses with cli-trust-revoked");
+  assert.equal(hasActiveProfileGrantSync("agy", box.wtReal, { env: box.env }), false);
+  // The revoke reached the native approval mirror: no stale exact entry is left behind.
+  assert.deepEqual(JSON.parse(readFileSync(h2aTrustApprovalsPath(box.env), "utf8")).agy.exact, []);
+  // Replaying the launch refuses too: no override ever reaches the stub agy.
+  assert.equal(stubCalls(box.argvFile).length, 0);
+});
+
+test("a conductor cannot revoke an owner-tty grant, and that grant still authorises the launch", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const box = makeBox(t);
+  const owner = recordTrustGrantSync(
+    { profile: "agy", path: box.wt, grantor: { kind: "owner-tty", actor: "owner-tty" }, reason: "owner grant", expiresAtMs: null, machineId: MACHINE },
+    { env: box.env, now: () => box.now },
+  );
+  await trustRefusal(box.trust({ action: "revoke", grantId: owner.grantId }), /owner/);
+  await trustRefusal(box.trust({ action: "revoke", profile: "agy", workspace: box.wt }), /owner/);
+  assert.equal(box.ledger().find((entry) => entry.grantId === owner.grantId).state, "active", "the owner grant survives");
+
+  const preflight = box.preflight();
+  assert.equal(preflight.coverage, "ledger-exact");
+  assert.equal(preflight.grantId, owner.grantId);
+  const launched = launchAgy(box);
+  assert.equal(launched.child.status, 0, `launch failed: ${launched.child.stderr}`);
+  const [call] = stubCalls(box.argvFile);
+  assert.deepEqual(JSON.parse(call[call.indexOf("--settings") + 1]), { trustedWorkspaces: [box.wtReal] });
+});
+
+test("a grant in one clone does not authorise the same relative path in a second clone", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  const originBase = realpathSync(mkdtempSync(join(scratchBase(), "inc8-origin-")));
+  t.after(() => rmSync(originBase, { recursive: true, force: true }));
+  const origin = join(originBase, "origin");
+  initialCommit(origin);
+
+  const box = makeBox(t, { cloneFrom: origin, secondClone: origin });
+  const firstBinding = resolveLocalRepoBinding(box.repoReal, MACHINE);
+  const secondBinding = box.second.binding;
+  assert.equal(join(box.repoReal, WORKTREE_REL), box.wtReal);
+  assert.equal(join(box.second.repo, WORKTREE_REL), box.second.wt, "both clones carry the same relative worktree path");
+  assert.equal(firstBinding.repoWorkspaceId, secondBinding.repoWorkspaceId, "both clones carry the same durable repository identity");
+  assert.notEqual(firstBinding.localCloneKey, secondBinding.localCloneKey, "each clone has its own local clone key");
+  assert.notEqual(firstBinding.gitCommonDir, secondBinding.gitCommonDir);
+
+  assert.deepEqual(await box.trust({ action: "grant", workspace: box.wt, profile: "agy" }), { profile: "agy", trust: "trusted" });
+  assert.equal(box.preflight().coverage, "ledger-exact", "the granting clone is authorised");
+  assert.equal(hasActiveProfileGrantSync("agy", box.wtReal, { env: box.env }), true);
+
+  // Same HOME and same ledger file: only the exact path of the granting clone is bound.
+  const [grant] = readTrustLedgerSync({ env: box.env }).grants;
+  assert.equal(grant.localCloneKey, firstBinding.localCloneKey);
+  assert.equal(hasActiveProfileGrantSync("agy", box.second.wt, { env: box.env }), false);
+  assert.equal(conductorFolderTrustSync("agy", box.second.wt, box.trustDeps()), false);
+  assert.throws(
+    () => checkProfileTrustPreflightSync({ profile: "agy", cwd: box.second.wt, env: box.env }),
+    (error) => error?.code === "cli-workspace-not-trusted",
+    "the same relative path in another clone is not authorised",
+  );
+  assert.equal(stubCalls(box.argvFile).length, 0, "no provider ever ran for the unauthorised clone");
+});
+
+test("the runtime CLI appends the preflight arguments to the AGY argv before the host launch", { timeout: TEST_TIMEOUT_MS }, () => {
+  // The in-process launch above composes `buildAgentLaunchArgs` + `trustPreflightArgs`
+  // exactly as the runtime does. Pin that order in the source: a later edit must not
+  // hand the host a headless AGY argv the trust preflight never touched.
+  const runtime = readFileSync(join(REPO_ROOT, "packages", "h2a-runtime", "src", "index.ts"), "utf8");
+  const args = runtime.indexOf("structuredLaunch && isAgentLaunchProfile(profile)\n                ? buildAgentLaunchArgs({");
+  const trust = runtime.indexOf("args = [...args, ...trustPreflightArgs(trustPreflight)];");
+  const host = runtime.indexOf("({ name, slug, promptFile } = startNativeHeadlessSession(", trust);
+  assert.ok(args > 0, "the runtime builds the agent argv with buildAgentLaunchArgs");
+  assert.ok(trust > args, "the preflight arguments are appended to that argv");
+  assert.ok(host > trust, "the host launch receives the argv the preflight touched");
+});
