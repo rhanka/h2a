@@ -100,6 +100,8 @@ export {
   type McpTraceEventKind
 } from "./phase-trace.js";
 
+export { createDiagnosticWriter, diagnosticIsTTY, diagnosticLogPath, MCP_SERVE_DIAGNOSTIC_LOG_ENV, MCP_SERVE_DIAGNOSTIC_LOG_MAX_BYTES, wrapDiagnosticStream, type DiagnosticRouteOptions } from "./diagnostic-log.js";
+
 export {
   createIdentityController,
   createIdentityWorkerGate,

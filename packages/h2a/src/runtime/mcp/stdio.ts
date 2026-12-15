@@ -20,6 +20,7 @@ import { agentVersion } from "../version/agent-version.js";
 import { currentCliVersion } from "../upgrade/index.js";
 import { captureHostOperatorNotices } from '../../hosts/operator-notices.js';
 import { getActiveMcpTrace } from "./phase-trace.js";
+import { wrapDiagnosticStream } from "./diagnostic-log.js";
 import {
   createMcpServer,
   isMcpTransportResult,
@@ -129,6 +130,9 @@ export interface RunMcpStdioOptions {
   stdout: Writable;
   /** Writable stream for diagnostics (never used for protocol traffic). */
   stderr: Writable;
+  stderrIsTTY?: boolean; // injected TTY check (#873); defaults to `stderr.isTTY`
+  diagnosticLogPath?: string;
+  diagnosticLogMaxBytes?: number;
   /**
    * Optional override for the SessionRegistry heartbeat interval in ms.
    * Defaults to H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS or, if set, the
@@ -508,7 +512,14 @@ class MethodNotFoundError extends Error {
  */
 export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   const sessionEnv = options.sessionEnv ?? process.env;
-  const { root, stdin, stdout, stderr } = options;
+  const { root, stdin, stdout } = options;
+  // #873: diagnostics never paint over an inherited TTY; unchanged off-TTY.
+  const stderr = wrapDiagnosticStream(options.stderr, {
+    isTTY: options.stderrIsTTY,
+    logPath: options.diagnosticLogPath,
+    env: sessionEnv,
+    maxBytes: options.diagnosticLogMaxBytes
+  });
   // L0 trace: the ambient per-attempt trace installed by bin.ts. Undefined in
   // unit tests and normal CLI verbs → every call is a no-op. It only ever
   // writes to stderr, never to the JSON-RPC stdout stream.

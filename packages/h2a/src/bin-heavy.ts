@@ -11,6 +11,7 @@ import {
   shouldDispatchBareInteractiveRestore,
   shouldDispatchRuntime
 } from "./bin-routing.js";
+import { wrapDiagnosticStream } from "./runtime/mcp/diagnostic-log.js";
 // R3 P1: the heavy CLI monolith (`./cli.js`, 7884 lines) plus focus serve
 // and phase-trace are loaded LAZILY per verb. `run`/`restore` (runtime
 // verbs) pay only light routing + the runtime import; they never load the
@@ -139,9 +140,10 @@ if (argv[0] === "__operator-break") {
   // immediately (sessions → `closed`) rather than leaving it to expire as
   // false-live. We override the default signal terminate, so we MUST guarantee
   // the process still exits — hence the unref'd fallback timer.
+  const diagStderr = wrapDiagnosticStream(process.stderr);
   const ac = new AbortController();
   const onSignal = (sig: NodeJS.Signals): void => {
-    process.stderr.write(`h2a mcp-serve: received ${sig}, shutting down gracefully\n`);
+    diagStderr.write(`h2a mcp-serve: received ${sig}, shutting down gracefully\n`);
     ac.abort();
     setTimeout(() => process.exit(process.exitCode ?? 0), 750).unref();
   };
@@ -153,7 +155,7 @@ if (argv[0] === "__operator-break") {
     runMcpServe(parseFlagsFrom(1), {
       stdin: process.stdin,
       stdout: process.stdout,
-      stderr: process.stderr,
+      stderr: diagStderr as typeof process.stderr,
       signal: ac.signal
     })
   );
