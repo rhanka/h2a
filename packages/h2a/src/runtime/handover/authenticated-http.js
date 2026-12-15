@@ -154,7 +154,13 @@ export async function authenticatedHttpRequest(markerPath, marker, url, options 
 }
 
 export function createAuthenticatedServer(auth, fetch, getHealth) {
+  const activeResponses = new Set();
+  const pendingChallenges = new Set();
   const server = createServer(async (incoming, outgoing) => {
+    const done = () => { activeResponses.delete(outgoing); };
+    activeResponses.add(outgoing);
+    outgoing.once('finish', done);
+    outgoing.once('close', done);
     const sendPlain = (status, body) => { outgoing.writeHead(status, { 'content-type': 'application/json' }); outgoing.end(JSON.stringify(body)); };
     let admitted, ownership;
     try {
@@ -176,8 +182,11 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
       const challenge = /^\/_h2a-central\/(?:(control|probe)-)?challenge\/([^/]+)$/.exec(path);
       if (incoming.method === 'GET' && challenge) {
         if (auth.ready === false) throw new Error('readiness_unavailable');
-        sendPlain(200, auth.challenge(incoming.socket, challenge[2], challenge[1] ?? 'data', incoming.headers['x-h2a-probe-grant'])); return;
+        const proof = auth.challenge(incoming.socket, challenge[2], challenge[1] ?? 'data', incoming.headers['x-h2a-probe-grant']);
+        if (challenge[1] !== 'probe') pendingChallenges.add(incoming.socket);
+        sendPlain(200, proof); return;
       }
+      pendingChallenges.delete(incoming.socket);
       if (incoming.method !== 'POST' || incoming.headers.authorization || !incoming.headers['x-h2a-proof']) throw new Error('authentication_required');
       if (incoming.headers.host !== new URL(auth.marker.endpoint).host) throw new Error('authentication_authority_invalid');
       const envelope = JSON.parse(await bytesOf(incoming));
@@ -215,6 +224,7 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
       outgoing.writeHead(response.status, { 'content-type': 'text/event-stream',
         'x-h2a-response': Buffer.from(JSON.stringify(auth.frame(metadata, ownership))).toString('base64url') });
       outgoing.flushHeaders();
+      if (envelope.method === 'GET') done();
       let buffer = ''; const decoder = new StringDecoder('utf8'); const reader = response.body.getReader();
       const releaseReader = () => { void reader.cancel().catch(() => {}); };
       outgoing.once('close', releaseReader);
@@ -249,9 +259,12 @@ export function createAuthenticatedServer(auth, fetch, getHealth) {
       } else sendPlain(401, { error: error.message });
     }
   });
-  server.on('connection', socket => socket.once('close', () => auth.forget(socket)));
+  server.on('connection', socket => socket.once('close', () => { pendingChallenges.delete(socket); auth.forget(socket); }));
   // Upgrade / Expect paths never admit unsigned bodies.
   server.on('checkContinue', (_req, res) => { res.writeHead(401); res.end(); });
   server.on('upgrade', (_req, socket) => socket.destroy());
-  return server;
+  return Object.assign(server, {
+    inFlightResponses: () => activeResponses.size,
+    pendingChallenges: () => pendingChallenges.size
+  });
 }

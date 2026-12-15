@@ -11,6 +11,7 @@ import {
   shouldDispatchBareInteractiveRestore,
   shouldDispatchRuntime
 } from "./bin-routing.js";
+import { createDiagnosticWriter, wrapDiagnosticStream } from "./runtime/mcp/diagnostic-log.js";
 // R3 P1: the heavy CLI monolith (`./cli.js`, 7884 lines) plus focus serve
 // and phase-trace are loaded LAZILY per verb. `run`/`restore` (runtime
 // verbs) pay only light routing + the runtime import; they never load the
@@ -64,13 +65,17 @@ function parseFlagsFrom(start: number): Record<string, string> {
   return flags;
 }
 
+const MCP_FATAL_LABELS = new Set(["mcp-serve", "mcp-central-serve", "mcp-central-connect", "track-mcp"]);
+
 function runAsync(label: string, promise: Promise<number>): void {
   promise.then(
     (rc) => {
       process.exitCode = rc;
     },
     (err) => {
-      process.stderr.write(`h2a ${label}: fatal: ${(err as Error).message}\n`);
+      const line = `h2a ${label}: fatal: ${(err as Error).message}\n`;
+      if (MCP_FATAL_LABELS.has(label)) createDiagnosticWriter(process.stderr)(line);
+      else process.stderr.write(line);
       process.exitCode = 1;
     }
   );
@@ -139,9 +144,10 @@ if (argv[0] === "__operator-break") {
   // immediately (sessions → `closed`) rather than leaving it to expire as
   // false-live. We override the default signal terminate, so we MUST guarantee
   // the process still exits — hence the unref'd fallback timer.
+  const diagStderr = wrapDiagnosticStream(process.stderr);
   const ac = new AbortController();
   const onSignal = (sig: NodeJS.Signals): void => {
-    process.stderr.write(`h2a mcp-serve: received ${sig}, shutting down gracefully\n`);
+    diagStderr.write(`h2a mcp-serve: received ${sig}, shutting down gracefully\n`);
     ac.abort();
     setTimeout(() => process.exit(process.exitCode ?? 0), 750).unref();
   };
@@ -153,14 +159,14 @@ if (argv[0] === "__operator-break") {
     runMcpServe(parseFlagsFrom(1), {
       stdin: process.stdin,
       stdout: process.stdout,
-      stderr: process.stderr,
+      stderr: diagStderr as typeof process.stderr,
       signal: ac.signal
     })
   );
 } else if (argv[0] === "mcp-central-serve") {
   const ac = new AbortController();
   const onSignal = (sig: NodeJS.Signals): void => {
-    process.stderr.write(`h2a mcp-central-serve: received ${sig}, shutting down gracefully\n`);
+    createDiagnosticWriter(process.stderr)(`h2a mcp-central-serve: received ${sig}, shutting down gracefully\n`);
     ac.abort();
     setTimeout(() => process.exit(process.exitCode ?? 0), 12_000).unref();
   };
@@ -177,7 +183,7 @@ if (argv[0] === "__operator-break") {
 } else if (argv[0] === "mcp-central-connect") {
   const ac = new AbortController();
   const onSignal = (sig: NodeJS.Signals): void => {
-    process.stderr.write(`h2a mcp-central-connect: received ${sig}, shutting down gracefully\n`);
+    createDiagnosticWriter(process.stderr)(`h2a mcp-central-connect: received ${sig}, shutting down gracefully\n`);
     ac.abort();
     setTimeout(() => process.exit(process.exitCode ?? 0), 750).unref();
   };
@@ -199,7 +205,7 @@ if (argv[0] === "__operator-break") {
   // kill stops it cleanly; the unref'd fallback timer guarantees the exit.
   const ac = new AbortController();
   const onSignal = (sig: NodeJS.Signals): void => {
-    process.stderr.write(`h2a track-mcp: received ${sig}, shutting down gracefully\n`);
+    createDiagnosticWriter(process.stderr)(`h2a track-mcp: received ${sig}, shutting down gracefully\n`);
     ac.abort();
     setTimeout(() => process.exit(process.exitCode ?? 0), 500).unref();
   };

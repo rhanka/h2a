@@ -12,8 +12,16 @@ let prefix;
 test.before(()=>{
  // The published 0.98.5 peer range floats; install its original runtime explicitly.
  prefix=fs.mkdtempSync(join(tmpdir(),'published-unlock-'));
- const installed=spawnSync('npm',['install','--prefix',prefix,'--ignore-scripts','--no-audit','--no-fund','@sentropic/h2a@0.98.5','@sentropic/h2a-runtime@0.98.5'],{env:{...process.env,npm_config_ignore_scripts:'true'},encoding:'utf8',timeout:60_000});
- assert.equal(installed.status,0,installed.stdout+installed.stderr);
+ // Network-bound fixture setup: retry like registry-upgrade-prefix.test.js
+ // and say so plainly when it cannot complete, instead of failing every test
+ // in the file with a bare before-hook status mismatch (#958).
+ let installed;
+ for(let attempt=1;attempt<=3;attempt++){
+  installed=spawnSync('npm',['install','--prefix',prefix,'--ignore-scripts','--no-audit','--no-fund','@sentropic/h2a@0.98.5','@sentropic/h2a-runtime@0.98.5'],{env:{...process.env,npm_config_ignore_scripts:'true'},encoding:'utf8',timeout:180_000});
+  if(installed.status===0)break;
+  console.log(`published-version fixture install attempt ${attempt}/3 failed (status ${installed.status}${installed.error?`, ${installed.error.code??installed.error.message}`:''}); retrying while the registry is reachable is safe.`);
+ }
+ assert.equal(installed.status,0,`published-version fixture setup failed after 3 attempts (network/registry unavailable?): status=${installed.status} ${installed.error?installed.error.message+' ':''}${String(installed.stderr??'').slice(-2000)}`);
  assert.equal(JSON.parse(fs.readFileSync(join(prefix,'node_modules/@sentropic/h2a/package.json'))).version,'0.98.5');
  assert.equal(JSON.parse(fs.readFileSync(join(prefix,'node_modules/@sentropic/h2a-runtime/package.json'))).version,'0.98.5');
  console.log('Published CLI installed: npm install --prefix '+prefix+' --ignore-scripts @sentropic/h2a@0.98.5 @sentropic/h2a-runtime@0.98.5; exit '+installed.status);

@@ -101,6 +101,13 @@ export {
 } from "./phase-trace.js";
 
 export {
+  createDiagnosticWriter,
+  diagnosticIsTTY,
+  wrapDiagnosticStream,
+  type DiagnosticRouteOptions
+} from "./diagnostic-log.js";
+
+export {
   createIdentityController,
   createIdentityWorkerGate,
   DEFAULT_IDENTITY_WORKER_CONCURRENCY,
