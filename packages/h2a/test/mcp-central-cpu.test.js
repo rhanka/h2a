@@ -455,21 +455,32 @@ test('#854: admission and mutation share the central request budget', { timeout:
   void pending.catch(() => {});
   // Wait for the queue event instead of a fixed 4.25 s sleep: dispatch
   // latency behind a loaded runner made the sleep land before the admission
-  // queued (or long after it). Releasing the writer as soon as the admission
-  // is queued still proves the shared budget: the refusal below must land
-  // on the request's 8 s deadline, not on a fresh wait after release.
+  // queued (or long after it).
   const queueDeadline = performance.now() + 10_000;
   while (mutationModule.readLockQueueSnapshot(wdir).depth === 0 && performance.now() < queueDeadline) {
     await delay(10);
   }
   assert.ok(mutationModule.readLockQueueSnapshot(wdir).depth > 0, 'admission must still be queued');
+  // Anchor the elapsed check after the queue event so pre-queue HTTP dispatch
+  // jitter cannot erode the upper bound. Then hold the writer long enough that
+  // the 5 s lock wait which starts once it is released (queuedAt + 4_250 +
+  // 5_000) overshoots the shared 8 s request deadline: a refusal inside the
+  // window below can then only come from that shared budget, never from a
+  // fresh wait started after the release.
+  const queuedAt = performance.now();
+  await delay(4_250);
+  assert.ok(mutationModule.readLockQueueSnapshot(wdir).depth > 0, 'admission must still be queued after the hold');
   await writer.release();
   const response = await pending;
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
   assert.equal(body.result?.isError, true, JSON.stringify(body));
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed >= 7_500 && elapsed < 8_750, `server refused after ${elapsed} ms`);
+  assert.match(JSON.stringify(body), /lock_timeout|mutation_lock_unavailable/, 'the refusal is a lock refusal');
+  const elapsed = performance.now() - queuedAt;
+  assert.ok(
+    elapsed >= 7_500 && elapsed < 8_750,
+    `server refused after ${elapsed} ms from the queue event (${(queuedAt - started).toFixed(0)} ms of dispatch before it)`
+  );
   assert.equal(advisory.child.exitCode, null, 'the advisory lock stays held through refusal');
   await advisory.release();
   const store = createLocalStore({ root: f.root, initialize: false });

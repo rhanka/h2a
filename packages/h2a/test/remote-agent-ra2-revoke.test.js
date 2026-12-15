@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
+  SHARE_REVOCATION_ACK_TIMEOUT_MS,
+  SHARE_REVOCATION_WATCH_INTERVAL_MS,
   createShareRevocationController,
   nativeCatalogueSid,
   readShareAllowlist,
@@ -16,8 +18,10 @@ import {
 
 // RA-2 (BRIEF §6, RED test 5): immediate revocation on `h2a remote off <sid>`.
 // Under the allowlist lock the entry is removed, then the running remote agent
-// is signalled on its local control channel and the verb waits at most 500 ms
-// for the acknowledgement (the file watch is the fallback, not the path). The
+// is signalled on its local control channel and the verb waits at most
+// SHARE_REVOCATION_ACK_TIMEOUT_MS for the acknowledgement -- 2 s since #958,
+// several 250 ms watch ticks, where the original 500 ms starved a live agent
+// on a loaded host (the file watch is the fallback, not the path). The
 // agent releases the controller lease, closes the term channels, emits
 // `cat.delta` (removed) + `term.closed { reason: 'opt-out' }`, and answers
 // `excluded` to any `term.*` from that instant. None of it depends on the
@@ -225,6 +229,83 @@ test("RA-2 revocation: down and kill revoke every entry; kill writes the 0600 fl
     const signal = typeShareRevocationSignal({ sys: "sig", seq: 1, at: 7_000, scope: "acct-ra2", all: true });
     assert.equal(signal.t, "revoke");
     assert.equal(signal.all, true);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("RA-2 revocation: the default ack budget spans several watch intervals and absorbs a late tick (#958)", async () => {
+  const fx = makeFixture();
+  try {
+    // Structural half: the default budget must span several agent watch
+    // intervals. At 500 ms a 250 ms watcher had fewer than two ticks plus IPC,
+    // disk and scheduling slack, so a live healthy agent on a loaded host
+    // missed its own ack window (#958: ackWaitMs 506, `off` reported
+    // committed-cleanup-unconfirmed for a closure that completed moments
+    // later) and remote control latched closed for nothing.
+    assert.ok(
+      SHARE_REVOCATION_ACK_TIMEOUT_MS >= 4 * SHARE_REVOCATION_WATCH_INTERVAL_MS,
+      `default ack budget ${SHARE_REVOCATION_ACK_TIMEOUT_MS} ms must span at least 4 watch intervals of ${SHARE_REVOCATION_WATCH_INTERVAL_MS} ms`
+    );
+    // Behavioural half: an ack that lands after the old 500 ms budget but well
+    // inside the current one. At 500 ms this test fails twice (ratio + ack).
+    const LATE_TICK_MS = 700;
+    assert.ok(
+      LATE_TICK_MS > 500 && LATE_TICK_MS < SHARE_REVOCATION_ACK_TIMEOUT_MS,
+      "the late ack must land between the old 500 ms budget and the current one"
+    );
+
+    const triple = { sid: fx.sid, hostGeneration: "gen-1", incarnation: "inc-1" };
+    assert.equal(setShareOptIn({ ...triple, ...fx.options }).ok, true);
+
+    // A live agent whose next watch tick lands 700 ms after the SIGNAL (not
+    // after the call: the allowlist lock costs a few hundred ms before the
+    // budget even starts). The real controller applies the closure and writes
+    // the ack, only the tick is late -- a loaded host, not a dead agent. The
+    // budget is the DEFAULT one on purpose: this is the production path, not an
+    // injected timeout.
+    const signalPath = resolveShareRevocationSignalPath({ root: fx.root, scope: "acct-ra2" });
+    const agent = makeAgent(fx.sid, { root: fx.root, nowMs: 6_000 });
+    const lateTick = (async () => {
+      const observedFrom = Date.now();
+      while (!existsSync(signalPath) && Date.now() - observedFrom < 5_000) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await new Promise((resolve) => setTimeout(resolve, LATE_TICK_MS));
+      agent.controller.start();
+    })();
+    try {
+      const result = await revokeSessionShare({ ...fx.options, sid: fx.sid, scope: "acct-ra2" });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(result.entryRemoved, true);
+      assert.equal(result.acked, true, `a late but live ack must still land: ${JSON.stringify(result)}`);
+      assert.ok(result.ackWaitMs >= 500, `the ack landed past the old 500 ms budget (${result.ackWaitMs} ms)`);
+      assert.ok(
+        result.ackWaitMs < SHARE_REVOCATION_ACK_TIMEOUT_MS,
+        `the ack wait stays bounded by the default budget (${result.ackWaitMs} ms)`
+      );
+      assert.deepEqual(agent.controller.gateTerm(fx.sid, "term.in"), { allowed: false, reason: "excluded" });
+    } finally {
+      await lateTick.catch(() => {});
+      agent.controller.stop();
+    }
+
+    // The budget is raised, never unbounded: with no agent left to ack, the
+    // same default still returns inside its own ceiling and reports acked:false
+    // so the caller keeps latching serving closed (fail-closed).
+    const silentStartedAt = Date.now();
+    const silent = await revokeSessionShare({ ...fx.options, sid: fx.sid, scope: "acct-ra2" });
+    const silentElapsed = Date.now() - silentStartedAt;
+    assert.equal(silent.ok, true, JSON.stringify(silent));
+    assert.equal(silent.acked, false, `an absent ack must never be claimed: ${JSON.stringify(silent)}`);
+    assert.ok(
+      silent.ackWaitMs >= SHARE_REVOCATION_ACK_TIMEOUT_MS,
+      `the default wait must actually run to its ceiling (${silent.ackWaitMs} ms)`
+    );
+    assert.ok(
+      silentElapsed < SHARE_REVOCATION_ACK_TIMEOUT_MS + 1_000,
+      `the default wait must stay bounded (${silentElapsed} ms)`
+    );
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
