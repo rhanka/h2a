@@ -1,16 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_MAX_COLLECTION_DURATION_MS,
-  DEFAULT_MAX_OBSERVATION_AGE_MS,
   EXCLUSIVE_HOST_POLICY_SCHEMA,
   EXCLUSIVE_HOST_PROOF_SCHEMA,
   validateExclusiveHostPolicy,
   validateExclusiveHostProof,
-  validateExclusivityBinding,
   validateRuntimeClock,
   type ExclusiveHostPolicyV1,
   type ExclusiveHostProofV1,
-  type ExclusivityCheckpointBinding,
 } from "./admission-exclusivity-schema.js";
 
 const DIGEST_A = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -26,11 +22,12 @@ function makePolicy(): ExclusiveHostPolicyV1 {
     authorityId: "authority-h2a-runtime-01",
     verifierId: "verifier-host-exclusivity-v1",
     verifierDigest: DIGEST_B,
-    maxAgeMs: DEFAULT_MAX_OBSERVATION_AGE_MS,
-    maxCollectionMs: DEFAULT_MAX_COLLECTION_DURATION_MS,
+    maxAgeMs: 2_000,
+    maxCollectionMs: 2_000,
     managers: [
       { id: "system", kind: "system-systemd", lingering: false, policyRef: "mgr/system", expectedDisposition: "enforced" },
       { id: "user:2001", kind: "user-systemd", lingering: true, policyRef: "mgr/user-2001", expectedDisposition: "enforced" },
+      { id: "user:2002", kind: "user-systemd", lingering: false, policyRef: "mgr/user-2002", expectedDisposition: "verified-absent" },
     ],
     principals: [
       { id: "svc:h2a-runtime", policyRef: "prin/runtime", expectedDisposition: "authorized-runtime" },
@@ -45,35 +42,6 @@ function makePolicy(): ExclusiveHostPolicyV1 {
       { id: "w:ctr", surface: "container-service", policyRef: "wr/6", expectedDisposition: "verified-absent" },
     ],
     baselineWorkloads: [{ id: "wl:sshd", managerId: "system", unitName: "sshd.service" }],
-  };
-}
-
-function makeBinding(checkpoint: "boot" | "reservation" | "go"): ExclusivityCheckpointBinding {
-  const runId = "run:11111111-1111-4111-8111-111111111111";
-  const incarnation = "inc-0001";
-  const unitName = "h2a-agy-run-1111.scope";
-  const cgroupPath = "/h2a-agents.slice/h2a-agy-run-1111.scope";
-  return {
-    checkpoint,
-    hostId: "host-canary-01",
-    bootId: "boot-0001",
-    generation: "gen-001",
-    policyId: "exclusive-hydrogen-canary",
-    approvedPolicyDigest: DIGEST_A,
-    authorityId: "authority-h2a-runtime-01",
-    verifierId: "verifier-host-exclusivity-v1",
-    verifierDigest: DIGEST_B,
-    enforcementEpoch: "epoch-0001",
-    challenge: `chal-${checkpoint}`,
-    reservationRevision: checkpoint === "boot" ? 0 : 7,
-    durableReservations:
-      checkpoint === "go"
-        ? [{ runId, incarnation, managerId: "system", unitName, cgroupPath, state: "parked" }]
-        : [],
-    ...(checkpoint === "boot" ? {} : { runId, incarnation }),
-    ...(checkpoint === "go"
-      ? { parkedWorkload: { managerId: "system", unitName, cgroupPath }, remainingLeaseMs: 1_500 }
-      : {}),
   };
 }
 
@@ -106,6 +74,7 @@ function makeProof(checkpoint: "boot" | "reservation" | "go"): ExclusiveHostProo
     managers: [
       { id: "system", kind: "system-systemd", lingering: false, policyRef: "mgr/system", effectiveDisposition: "enforced", observation: "ok" },
       { id: "user:2001", kind: "user-systemd", lingering: true, policyRef: "mgr/user-2001", effectiveDisposition: "enforced", observation: "ok" },
+      { id: "user:2002", kind: "user-systemd", lingering: false, policyRef: "mgr/user-2002", effectiveDisposition: "verified-absent", observation: "verified-absent" },
     ],
     principals: [
       { id: "svc:h2a-runtime", policyRef: "prin/runtime", effectiveDisposition: "authorized-runtime", observation: "ok" },
@@ -121,6 +90,9 @@ function makeProof(checkpoint: "boot" | "reservation" | "go"): ExclusiveHostProo
     ],
     workloads: [
       { id: "wl:sshd", managerId: "system", unitName: "sshd.service", cgroupPath: "/system.slice/sshd.service", classification: "baseline", sourcesConsistent: true },
+      ...(checkpoint === "go"
+        ? [{ id: "wl:parked", managerId: "system", unitName: "h2a-agy-1.scope", cgroupPath: "/h2a.slice/h2a-agy-1.scope", classification: "managed-p1" as const, sourcesConsistent: true, runId, incarnation, state: "parked" as const }]
+        : []),
     ],
     activeExternalStacks: [],
     activeContainerJobs: [],
@@ -128,14 +100,99 @@ function makeProof(checkpoint: "boot" | "reservation" | "go"): ExclusiveHostProo
 }
 
 describe("admission-exclusivity-schema", () => {
-  it("validates closed policy, checkpoint bindings, clock, and proof schemas", () => {
+  it("validates closed policy, runtime clock, and boot/reservation/go proof schemas", () => {
     expect(validateExclusiveHostPolicy(makePolicy())).toBeDefined();
-    expect(validateExclusivityBinding(makeBinding("boot"))).toBeDefined();
-    expect(validateExclusivityBinding(makeBinding("reservation"))).toBeDefined();
-    expect(validateExclusivityBinding(makeBinding("go"))).toBeDefined();
     expect(validateRuntimeClock({ bootId: "boot-0001", monotonicMs: 100_000 })).toBeDefined();
     expect(validateExclusiveHostProof(makeProof("boot"))).toBeDefined();
     expect(validateExclusiveHostProof(makeProof("reservation"))).toBeDefined();
     expect(validateExclusiveHostProof(makeProof("go"))).toBeDefined();
+  });
+
+  it("rejects malformed policy schemas, missing mandatory coverage, and absent baseline managers", () => {
+    const p = makePolicy();
+    expect(validateExclusiveHostPolicy({ ...p, extra: 1 })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({ ...p, policyDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({ ...p, maxAgeMs: 0 })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({ ...p, maxCollectionMs: 60_001 })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({ ...p, managers: p.managers.filter((m) => m.kind !== "system-systemd") })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({
+      ...p,
+      managers: p.managers.map((m) => (m.id === "system" ? { ...m, lingering: true } : m)),
+    })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({
+      ...p,
+      managers: p.managers.map((m) => (m.id === "system" ? { ...m, expectedDisposition: "verified-absent" } : m)),
+    })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({ ...p, principals: p.principals.filter((r) => r.expectedDisposition !== "authorized-runtime") })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({ ...p, writers: p.writers.slice(1) })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({
+      ...p,
+      baselineWorkloads: [{ id: "wl:bad", managerId: "user:2002", unitName: "absent.service" }],
+    })).toBeUndefined();
+    expect(validateExclusiveHostPolicy({
+      ...p,
+      baselineWorkloads: [
+        { id: "wl:1", managerId: "system", unitName: "sshd.service" },
+        { id: "wl:2", managerId: "system", unitName: "sshd.service" },
+      ],
+    })).toBeUndefined();
+  });
+
+  it("rejects malformed clocks and checkpoint-mismatched run/incarnation proof fields", () => {
+    expect(validateRuntimeClock({ bootId: "boot-0001", monotonicMs: -1 })).toBeUndefined();
+    expect(validateRuntimeClock({ bootId: "boot-0001", monotonicMs: 1.5 })).toBeUndefined();
+    expect(validateRuntimeClock({ bootId: "boot-0001", monotonicMs: 10, extra: true })).toBeUndefined();
+
+    const bootWithRun = { ...makeProof("boot"), runId: "run:1", incarnation: "inc-1" };
+    expect(validateExclusiveHostProof(bootWithRun)).toBeUndefined();
+
+    const { runId: _r1, incarnation: _i1, ...resWithoutRun } = makeProof("reservation");
+    expect(validateExclusiveHostProof(resWithoutRun)).toBeUndefined();
+
+    const { runId: _r2, incarnation: _i2, ...goWithoutRun } = makeProof("go");
+    expect(validateExclusiveHostProof(goWithoutRun)).toBeUndefined();
+  });
+
+  it("rejects workloads owned by verified-absent managers, duplicate incarnations, and contradictory observations", () => {
+    const absentMgrWl = makeProof("reservation");
+    expect(validateExclusiveHostProof({
+      ...absentMgrWl,
+      workloads: [
+        ...absentMgrWl.workloads,
+        { id: "wl:ghost", managerId: "user:2002", unitName: "ghost.scope", cgroupPath: "/user.slice/ghost.scope", classification: "foreign", sourcesConsistent: true },
+      ],
+    })).toBeUndefined();
+
+    const dupIncarnation = makeProof("boot");
+    expect(validateExclusiveHostProof({
+      ...dupIncarnation,
+      workloads: [
+        ...dupIncarnation.workloads,
+        { id: "wl:a", managerId: "system", unitName: "h2a-1.scope", cgroupPath: "/h2a.slice/1.scope", classification: "managed-p1", sourcesConsistent: true, runId: "run:1", incarnation: "inc-1", state: "running" },
+        { id: "wl:b", managerId: "system", unitName: "h2a-2.scope", cgroupPath: "/h2a.slice/2.scope", classification: "managed-p1", sourcesConsistent: true, runId: "run:1", incarnation: "inc-1", state: "running" },
+      ],
+    })).toBeUndefined();
+
+    const badCgroup = makeProof("reservation");
+    expect(validateExclusiveHostProof({
+      ...badCgroup,
+      workloads: [{ ...badCgroup.workloads[0]!, cgroupPath: "/system.slice/../escape.service" }],
+    })).toBeUndefined();
+
+    const badObs = makeProof("reservation");
+    expect(validateExclusiveHostProof({
+      ...badObs,
+      writers: badObs.writers.map((w) => (w.id === "w:ctr" ? { ...w, observation: "ok" } : w)),
+    })).toBeUndefined();
+
+    const oversized = makeProof("reservation");
+    expect(validateExclusiveHostProof({
+      ...oversized,
+      activeExternalStacks: Array.from({ length: 65 }, (_, i) => `stack:${i}`),
+    })).toBeUndefined();
+
+    const symKey: Record<string | symbol, unknown> = { ...makeProof("boot") };
+    symKey[Symbol("sneaky")] = 1;
+    expect(validateExclusiveHostProof(symKey)).toBeUndefined();
   });
 });
