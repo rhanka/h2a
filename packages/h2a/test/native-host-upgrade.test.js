@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { convergeAfterExplicitUpgrade } from '../dist/hosts/upgrade-equipment.js';
 import { createMcpServer } from '../dist/index.js';
-import { HOST_UPDATE_NOTICE } from '../dist/hosts/operator-notices.js';
 test('explicit upgraded/current/deferred outcomes converge with the verified binary; failures and skip never launch', t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'upgrade-host-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -37,7 +36,7 @@ test('MCP identity/session responses preserve fields and include optional in-mem
   t.after(() => { server.notifications.stop(); server.sessions.closeAll('closed'); });
   const before = JSON.parse(server.callTool('h2a_identity_status', {}).content[0].text);
   assert.equal(before.operator_notices, undefined);
-  notices = [HOST_UPDATE_NOTICE];
+  notices = ['Vibe — 1 component to refresh.\nh2a doctor --repair --host vibe'];
   const after = JSON.parse(server.callTool('h2a_identity_status', {}).content[0].text);
   assert.deepEqual(after, { ...before, operator_notices: notices });
   const session = server.callTool('h2a_session_open', { instance: 'private-test', host: 'vibe' });
