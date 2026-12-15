@@ -729,4 +729,130 @@ describe("admission-exclusivity", () => {
       retrySafe: false,
     });
   });
+
+  it("rejects tampered policy digest, missing checkpoint bindings, absent-manager workloads, and incomplete boot reconciliation", () => {
+    // Finding 1 (L61, 91): removing a user manager from both policy and evidence while keeping approved digest.
+    const removedMgr = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...removedMgr,
+        expectedPolicy: {
+          ...removedMgr.expectedPolicy,
+          managers: removedMgr.expectedPolicy.managers.filter((m) => m.id !== "user:2001"),
+        },
+        evidence: {
+          ...removedMgr.evidence,
+          managers: removedMgr.evidence.managers.filter((m) => m.id !== "user:2001"),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-invalid" });
+
+    // Finding 2 (L73-74, 97-101): reservation omitting runId & incarnation in both inputs; GO omitting remainingLeaseMs.
+    const resNoRun = makeFixture("reservation");
+    const { runId: _bRun, incarnation: _bInc, ...bindingWithoutRun } = resNoRun.expectedBinding;
+    const { runId: _eRun, incarnation: _eInc, ...evidenceWithoutRun } = resNoRun.evidence;
+    expect(
+      verifyExclusiveHostProof({
+        ...resNoRun,
+        expectedBinding: bindingWithoutRun,
+        evidence: evidenceWithoutRun,
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const goNoLease = makeFixture("go");
+    const { remainingLeaseMs: _lease, ...goBindingWithoutLease } = goNoLease.expectedBinding;
+    expect(
+      verifyExclusiveHostProof({
+        ...goNoLease,
+        expectedBinding: goBindingWithoutLease,
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    // Finding 3 (L85, 131-137): GO parked workload reassigned to another registered manager; workload under verified-absent manager.
+    const goReassignedMgr = makeFixture("go");
+    expect(
+      verifyExclusiveHostProof({
+        ...goReassignedMgr,
+        evidence: {
+          ...goReassignedMgr.evidence,
+          workloads: goReassignedMgr.evidence.workloads.map((w) =>
+            w.classification === "managed-p1" ? { ...w, managerId: "user:2001" } : w,
+          ),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const absentMgrWl = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...absentMgrWl,
+        expectedPolicy: {
+          ...absentMgrWl.expectedPolicy,
+          managers: [
+            ...absentMgrWl.expectedPolicy.managers,
+            { id: "user:2002", kind: "user-systemd", lingering: false, policyRef: "mgr/user-2002", expectedDisposition: "verified-absent" },
+          ],
+        },
+        evidence: {
+          ...absentMgrWl.evidence,
+          managers: [
+            ...absentMgrWl.evidence.managers,
+            { id: "user:2002", kind: "user-systemd", lingering: false, policyRef: "mgr/user-2002", effectiveDisposition: "verified-absent", observation: "verified-absent" },
+          ],
+          workloads: [
+            ...absentMgrWl.evidence.workloads,
+            { id: "wl:absent-owner", managerId: "user:2002", unitName: "ghost.service", cgroupPath: "/user.slice/ghost.service", classification: "baseline", sourcesConsistent: true },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    // Finding 4 (L137): boot reconciliation — running reservation without workload, unknown workload state, duplicate incarnation IDs.
+    const runningRes = {
+      runId: "run:boot-1",
+      incarnation: "inc-boot-1",
+      unitName: "h2a-agy-boot-1.scope",
+      cgroupPath: "/h2a-agents.slice/h2a-agy-boot-1.scope",
+      state: "running" as const,
+    };
+
+    const missingObserved = makeFixture("boot");
+    expect(
+      verifyExclusiveHostProof({
+        ...missingObserved,
+        expectedBinding: { ...missingObserved.expectedBinding, durableReservations: [runningRes] },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    const unknownState = makeFixture("boot");
+    expect(
+      verifyExclusiveHostProof({
+        ...unknownState,
+        expectedBinding: { ...unknownState.expectedBinding, durableReservations: [runningRes] },
+        evidence: {
+          ...unknownState.evidence,
+          workloads: [
+            ...unknownState.evidence.workloads,
+            { id: "wl:boot-unk", managerId: "system", unitName: runningRes.unitName, cgroupPath: runningRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "unknown" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    const duplicateIncarnation = makeFixture("boot");
+    expect(
+      verifyExclusiveHostProof({
+        ...duplicateIncarnation,
+        expectedBinding: { ...duplicateIncarnation.expectedBinding, durableReservations: [runningRes] },
+        evidence: {
+          ...duplicateIncarnation.evidence,
+          workloads: [
+            ...duplicateIncarnation.evidence.workloads,
+            { id: "wl:boot-dup-a", managerId: "system", unitName: runningRes.unitName, cgroupPath: runningRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "running" },
+            { id: "wl:boot-dup-b", managerId: "system", unitName: runningRes.unitName, cgroupPath: runningRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "running" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+  });
 });
