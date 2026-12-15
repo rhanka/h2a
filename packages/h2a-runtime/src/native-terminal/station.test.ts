@@ -137,6 +137,7 @@ class FakeSession {
       exit: this.exit,
       stopSignal: this.stopSignal,
       controlled: this.controllerId !== null,
+      ...(this.status === "exited" ? { processGroupEmpty: true } : {}),
       controllerEpoch: this.controllerEpoch,
       controller: this.controller,
       lastHumanActivityAt: this.lastHumanActivityAt,
@@ -4230,7 +4231,7 @@ describe("explicit pane stop", () => {
   const name = "h2a-pane-stop";
   const socket = "/fake/host-1.sock";
 
-  function fixture(facet: "cli" | "shell" | "other" | "unknown") {
+  function fixture(facet: "cli" | "shell" | "other" | "unknown", mode?: { current: string }) {
     const h = new Harness({
       sessions: [{
         id: name,
@@ -4240,6 +4241,27 @@ describe("explicit pane stop", () => {
         mtime: 1_700_000_100_000,
         convId: S2C1,
       }],
+      ...(mode !== undefined
+        ? {
+            panel: {
+              loadSnapshot: ({ currentSessionId, seenDecisionKeys }: { currentSessionId: string | undefined; seenDecisionKeys: ReadonlySet<string> }) => {
+                if (mode.current === "failed") throw new Error("refresh unavailable");
+                return buildRightPanelSnapshot({
+                  currentSessionId: currentSessionId ?? "",
+                  seenDecisionKeys,
+                  groups: [{
+                    title: "h2a",
+                    ...(mode.current === "read-only" ? { readOnlyReason: "registry unreadable" } : {}),
+                    sessions: mode.current === "gone"
+                      ? []
+                      : [{ id: name, label: "pane stop fixture", status: "running", mtimeMs: 1_700_000_100_000 }],
+                  }],
+                  decisions: [],
+                });
+              },
+            },
+          }
+        : {}),
     });
     const session = h.fleet.session(name);
     session.facet = facet;
@@ -4287,6 +4309,34 @@ describe("explicit pane stop", () => {
       convId: S2C1,
       launch: { remoteControlName: "custom-control" },
     });
+  });
+
+  it("pane_stop_refuses_without_fresh_managed_row", async () => {
+    await import("../index.js");
+    for (const kind of ["failed", "read-only", "gone"] as const) {
+      const mode = { current: "good" };
+      const { h, session, stop, path } = fixture("cli", mode);
+      h.step(
+        h.waitUntil((x) => x.displayed().includes(name), "pane row displayed"),
+        (x) => x.gesture(name, "pane-stop"),
+        h.waitUntil((x) => squashed(x.stdout.text()).includes(`Stop ${name}?`), "stop confirmation"),
+        (x) => {
+          mode.current = kind;
+          x.stdin.type("\r");
+        },
+        h.waitUntil((x) => x.of("gesture").some((event) => event.gesture === "pane-stop"), "pane stop outcome", 4000),
+      );
+      await h.run();
+      expect(stop, kind).not.toHaveBeenCalled();
+      expect(session.status, kind).toBe("running");
+      expect(session.writes, kind).toEqual([]);
+      expect(h.execCalls, kind).toEqual([]);
+      const entries = (JSON.parse(readFileSync(path, "utf8")) as { entries: RegistryEntry[] }).entries;
+      expect(entries[0]?.stopIntent, kind).toBeUndefined();
+      expect(entries[0]?.restorePolicy, kind).toBeUndefined();
+      const gesture = h.of("gesture").find((event) => event.gesture === "pane-stop");
+      expect(gesture?.outcome, kind).toBe("refused");
+    }
   });
 
   it("pane_restart_never_writes_to_existing_shell_other_or_unknown_pty", async () => {
