@@ -24,6 +24,10 @@ Limits: at most 16,384 UTF-8 bytes including metadata and evidence index, and at
 Each substantive entry is classified observed, owner, asserted, proposed or uncertain, and cites one to four evidence references. Permitted evidence kinds: owner-message, claim, run, lane, commit, pr, ci, test, issue, document, receipt, inbox. An empty section contains the literal NONE.
 
 Exclude credentials, full prompts, private reasoning, raw transcripts, copied conversation histories and unrelated personal information. Never overwrite a published revision: a correction uses a new handover ID and names the prior ID in previous_handover. Keep this file in a private workspace-local directory outside Git tracking.
+UTF-8, LF encoding; evidence uses immutable commit identifiers, run receipts or dated observations.
+An owner entry cites the actual instruction; conductor interpretation alone is insufficient.
+If over budget, reference authorized records, cut secondary detail and declare omissions.
+Refuse publication if mandate, binding decisions, ownership, blockers or immediate next action cannot fit.
 
 ## 1. Mandate
 
