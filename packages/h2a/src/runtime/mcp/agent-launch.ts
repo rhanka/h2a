@@ -9,6 +9,7 @@ import {
 } from "../handover/mutation.js";
 import { LockTimeoutError, withLocksAsync } from "../local-files/locks.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
+import { interactiveTerminalReceipt, stoppedReceiptFacts } from "../handover/launch-receipt.js";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
@@ -763,27 +764,34 @@ export function executeH2aRunWithSpawn(
   return contracted;
 }
 
+const launchBudgetMs = (request: H2aRunRequest): number => request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000;
+const durableLaunchReceipt = (workspace: string, name: string, token?: string) => {
+  try { const receipt = JSON.parse(readFileSync(join(workspace, ".h2a", "runs", name, "launch.json"), "utf8")); if (!token || receipt.token === token) return receipt; } catch { /* Absent or foreign receipt. */ } };
+
 export async function executeH2aRunWithAsyncSpawn(
   request: H2aRunRequest,
   spawnRuntime: typeof spawn = spawn,
-  runtimeBudgetMs = request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
+  runtimeBudgetMs = launchBudgetMs(request),
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
   const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
-  const result = await new Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
+  const result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     const child = spawnRuntime(invocation.command, invocation.args, {
       cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],
       env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
     });
     let stdout = "", stderr = "", timedOut = false, overflow = false;
     let escalation: ReturnType<typeof setTimeout> | undefined;
+    let closeDeadline: ReturnType<typeof setTimeout> | undefined;
     const terminate = () => {
       child.kill("SIGTERM");
       escalation ??= setTimeout(() => child.kill("SIGKILL"), 5_000);
     };
-    const timer = setTimeout(() => { timedOut = true; terminate(); }, runtimeBudgetMs);
+    const timer = setTimeout(() => { timedOut = true;
+      if (!request.headless) closeDeadline = setTimeout(() => { child.stdout!.destroy(); child.stderr!.destroy(); child.stdin!.destroy(); resolve({ status: null, stdout, stderr, timedOut: true }); }, 6_000);
+      terminate(); }, runtimeBudgetMs);
     const collect = (stream: "stdout" | "stderr", chunk: string) => {
       if (stream === "stdout") stdout += chunk; else stderr += chunk;
       if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 1_048_576) {
@@ -795,12 +803,13 @@ export async function executeH2aRunWithAsyncSpawn(
     child.stdout!.setEncoding("utf8").on("data", (data: string) => collect("stdout", data));
     child.stderr!.setEncoding("utf8").on("data", (data: string) => collect("stderr", data));
     child.stdin!.on("error", () => {}); // A refused runtime may close stdin first.
-    child.on("error", error => { clearTimeout(timer); clearTimeout(escalation); reject(error); });
-    child.on("close", status => {
+    child.on("error", error => { clearTimeout(timer); clearTimeout(escalation); clearTimeout(closeDeadline); reject(error); });
+    child.on("close", (status, signal) => {
       clearTimeout(timer);
       clearTimeout(escalation);
+      clearTimeout(closeDeadline);
       if (overflow) reject(new Error("h2a_run: runtime output exceeded its buffer budget"));
-      else resolve({ status, stdout, stderr, timedOut: timedOut || status === null });
+      else resolve({ status, signal: signal ?? undefined, stdout, stderr, timedOut: timedOut || (request.headless && status === null) });
     });
     child.stdin!.end(invocation.input);
     if (request.launchAuthority && child.pid) {
@@ -811,34 +820,41 @@ export async function executeH2aRunWithAsyncSpawn(
     }
 
   });
+  const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
+  const readReceipt = () => durableLaunchReceipt(request.workspace, request.name, launchToken);
+  const recoveredStart = () => ({ ok: true, state: "started", launchId: request.name, workspace: request.workspace, retrySafe: false, bookkeepingWarning: { code: "launch_response_lost" } });
+  const interactiveFailure = async (error: string, outcome?: Record<string, unknown>) => {
+    const deadline = Date.now() + 30_000;
+    let receipt = readReceipt();
+    while (receipt?.state === "launching" && Date.now() < deadline) { await new Promise(resolve => setTimeout(resolve, 100)); receipt = readReceipt(); }
+    if (receipt?.state === "started") return recoveredStart();
+    return interactiveTerminalReceipt({ state: receipt?.state === "stopped" ? "stopped" : "failed", error, outcome, launchId: request.name,
+      receiptReason: receipt?.reason, nativeExits: receipt?.nativeExits, fallbackCode: result.timedOut ? "runtime-timeout" : "runtime-exit",
+      launcherExit: { ...(result.signal ? { signal: result.signal } : result.status !== null ? { exitCode: result.status } : {}) } });
+  };
   if (!result.timedOut) {
     // Share contract validation with the synchronous compatibility/test seam.
     try {
-      return executeH2aRunWithSpawn(request, () => result, true) as Record<string, unknown>;
+      const outcome = executeH2aRunWithSpawn(request, () => result, true) as Record<string, unknown>;
+      return !request.headless && typeof outcome.error === "string" && ["stopped", "cleanup-failed"].includes(readReceipt()?.state ?? "")
+        ? interactiveFailure(outcome.error, outcome) : outcome;
     } catch (error) {
-      // The CLI process is only the launcher. A token-bound started receipt
-      // can prove the lane even if the CLI's final response was lost.
-      try {
-        const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
-        const receipt = JSON.parse(readFileSync(path, "utf8"));
-        if (receipt.token === launchToken && receipt.state === "started") {
-          return { ok: true, state: "started", launchId: request.name, workspace: request.workspace,
-            retrySafe: false, bookkeepingWarning: { code: "launch_response_lost" } };
-        }
-      } catch { /* The launcher could not prove a start. */ }
+      // A started receipt can still prove the lane; every other interactive failure takes the common receipt.
+      if (readReceipt()?.state === "started") return recoveredStart();
+      if (!request.headless) return interactiveFailure("h2a_run: interactive launch failed");
       throw error;
     }
   }
   const retrySafe = retrySafeAfterTimeout(result.stderr, request.name);
+  if (!request.headless && !retrySafe) return interactiveFailure("h2a_run: runtime timed out during launch");
   if (!retrySafe) {
     const deadline = Date.now() + 30_000;
-    const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
     do {
       try {
         const receipt = JSON.parse(readFileSync(path, "utf8"));
         if (receipt.token === launchToken && receipt.state === "stopped") {
           return { error: "h2a_run: runtime timed out; the owned launch was stopped",
-            state: "stopped", launchId: request.name, retrySafe: false };
+            state: "stopped", launchId: request.name, retrySafe: false, reason: { process: "launcher", code: "runtime-timeout" } };
         }
         if (receipt.token === launchToken && receipt.state === "cleanup-failed") break;
       } catch { /* The guard may not yet have published its first receipt. */ }
@@ -914,8 +930,8 @@ function launchArgumentsConflict(name: string, previous: H2aRunRequest, next: H2
   };
   const differences = Object.keys({ ...previous, ...next })
     .filter((key) => key !== "launchAuthority" && key !== "signal")
-    .filter((key) => argumentsDigest({ [key]: (previous as Record<string, unknown>)[key] }) !==
-      argumentsDigest({ [key]: (next as Record<string, unknown>)[key] }))
+    .filter((key) => argumentsDigest([(previous as Record<string, unknown>)[key] ?? null]) !==
+      argumentsDigest([(next as Record<string, unknown>)[key] ?? null]))
     .sort()
     .slice(0, 6);
   return Object.assign(
@@ -942,12 +958,15 @@ export function createH2aRunLauncher(
   onCompleted?: (request: H2aRunRequest, result: Record<string, unknown>) => void | Promise<void>,
   onCompletionError?: (info: { launchId: string; cause: string; fenced: boolean }) => void,
   authorize?: (request: H2aRunRequest) => void,
-): H2aRunExecutor {
+) {
   const launches = new Map<string, Record<string, unknown>>();
   const previousResults = new Map<string, Stats>();
   const argumentsByName = new Map<string, string>();
   const requestsByName = new Map<string, H2aRunRequest>();
-  return request => {
+  const deadlines = new Map<string, number>();
+  const proven = new Map<string, Record<string, unknown>>();
+  const fencedStarted = new Set<string>();
+  const launch = (request: H2aRunRequest) => {
     const refused = (error: unknown): Record<string, unknown> => ({
       error: error instanceof Error ? error.message : String(error),
       ...((error as { code?: string } | undefined)?.code ? { code: (error as { code: string }).code } : {}),
@@ -967,6 +986,21 @@ export function createH2aRunLauncher(
     if (existing) {
       if (argumentsByName.get(request.name) !== digest) {
         return refused(launchArgumentsConflict(request.name, requestsByName.get(request.name)!, request));
+      }
+      if (existing.state === "launching" && Date.now() >= (deadlines.get(request.name) ?? Infinity)) {
+        // The deadline judges bookkeeping, never a proven launch (fenced starts win; the rest are unproven).
+        const receipt = durableLaunchReceipt(request.workspace, request.name, request.launchAuthority?.token), provenOutcome = proven.get(request.name);
+        if (provenOutcome?.state === "started" || receipt?.state === "started") {
+          const started = { ...(provenOutcome?.state === "started" ? provenOutcome : { state: "started", launchId: request.name, workspace: request.workspace, retrySafe: false }), bookkeepingWarning: { code: "launch_bookkeeping_stalled" } };
+          fencedStarted.add(request.name); launches.set(request.name, started); return started;
+        }
+        if (receipt?.state === "stopped" || receipt?.state === "cleanup-failed") {
+          const stoppedResult = { state: receipt.state === "stopped" ? "stopped" : "failed", launchId: request.name, retrySafe: false, ...stoppedReceiptFacts(receipt, "launch-deadline") };
+          launches.set(request.name, stoppedResult); return stoppedResult;
+        }
+        const failure = { state: "unknown", launchId: request.name, launchName: request.name, workspace: request.workspace, retrySafe: false, launchCompleted: false,
+          error: "h2a_run: launch outcome is unproven after its deadline", reason: { process: "launcher", code: "launch-deadline-unproven" }, check: `Repeat h2a_run with name ${request.name} or use h2a_workspace_lanes to inspect the workspace.` };
+        launches.set(request.name, failure); return failure;
       }
       // A run-once launch outlives the initial MCP response. Read its durable
       // completion on polling; never launch again or return stale "started".
@@ -1012,11 +1046,17 @@ export function createH2aRunLauncher(
       catch { /* No previous generation to exclude. */ }
     }
     launches.set(request.name, launching);
+    if (!request.headless) deadlines.set(request.name, Date.now() + launchBudgetMs(request) + 40_000);
     const unknown = (observation: Record<string, unknown>) => ({
       ...observation, state: "unknown", launchId: observation.launchId ?? request.name,
       launchName: request.name, workspace: request.workspace, retrySafe: false,
       check: `Repeat h2a_run with name ${request.name} or use h2a_workspace_lanes to inspect the workspace.`,
     });
+    const store = (value: Record<string, unknown>) => { // A fenced proven start never regresses.
+      const stored = launches.get(request.name);
+      if (fencedStarted.has(request.name) && stored?.state === "started" && value.state !== "started") return stored;
+      launches.set(request.name, value); return value;
+    };
     const finish = (result: unknown): Record<string, unknown> | Promise<Record<string, unknown>> => {
       const observation = result && typeof result === "object" ? result as Record<string, unknown>
         : { error: "h2a_run: launcher returned no structured result", state: "unknown" };
@@ -1024,6 +1064,7 @@ export function createH2aRunLauncher(
         (observation.state === "host-modal" || observation.state === "provider-blocked");
       const current: Record<string, unknown> = unconfirmedStop || observation.state === "unknown"
         ? unknown(observation) : observation;
+      proven.set(request.name, current);
       const resultPath = (current.result as { path?: unknown } | undefined)?.path;
       if (runOnceHeadless &&
           current.state === "started" && typeof resultPath === "string" && resultPath !== canonicalResultPath) {
@@ -1034,16 +1075,13 @@ export function createH2aRunLauncher(
         try { previousResults.set(request.name, statSync(resultPath)); }
         catch { /* No previous generation at the custom path. */ }
       }
-      const remember = () => {
-        launches.set(request.name, current);
-        return current;
-      };
+      const remember = () => store(current);
       // A completion failure is the reported outcome as well as the registry
       // entry: a later idempotent poll reads the typed failure, never the raw
       // receipt that still carries the one-shot credential.
       const report = (error: unknown): Record<string, unknown> => {
         const reported = completionFailure(current, error, request.name);
-        launches.set(request.name, reported);
+        store(reported);
         if (onCompletionError) try {
           onCompletionError({ launchId: request.name, cause: String(reported.completionError),
             fenced: reported.launchFenced === true });
@@ -1076,12 +1114,11 @@ export function createH2aRunLauncher(
           const observed = launches.get(request.name);
           const state = observed && observed.state !== "launching" ? observed
             : unknown({ launchCompleted: false, error: `h2a_run: launch completion failed: ${String(error)}` });
-          launches.set(request.name, state);
-          return state;
+          return store(state);
         };
         const settle = (value: Record<string, unknown>): void => {
           if (!settled) { settled = true; clearTimeout(timer); resolve(value); }
-          else launches.set(request.name, value);
+          else store(value);
         };
         const timer = setTimeout(() => {
           if (settled) return;
@@ -1117,6 +1154,7 @@ export function createH2aRunLauncher(
       ));
     } catch (error) { return failed(error); }
   };
+  return Object.assign(launch, { request: (name: string) => requestsByName.get(name) });
 }
 
 /**
