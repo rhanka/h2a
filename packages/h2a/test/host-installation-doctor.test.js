@@ -46,17 +46,48 @@ function doctorHostInstallations(options = {}) {
   });
 }
 
-const codexCliProbe = spawnSync("codex", ["--version"], { encoding: "utf8", timeout: 10_000 });
-const claudeCliProbe = spawnSync("claude", ["--version"], { encoding: "utf8", timeout: 10_000 });
+test.beforeEach((t) => {
+  const home = mkdtempSync(join(tmpdir(), "h2a-doctor-process-home-"));
+  const keys = [
+    "HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "VIBE_HOME",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"
+  ];
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  const env = isolatedClaudeEnvironment(home);
+  delete env.CODEX_HOME;
+  for (const key of keys) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+function probeHostCli(host) {
+  const home = mkdtempSync(join(tmpdir(), "h2a-doctor-cli-probe-"));
+  try {
+    return spawnSync(host, ["--version"], {
+      cwd: home, env: isolatedClaudeEnvironment(home), encoding: "utf8", timeout: 10_000
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+const codexCliProbe = probeHostCli("codex");
+const claudeCliProbe = probeHostCli("claude");
 
 function runRealCodexMcpList(codexHome) {
   return spawnSync("codex", ["mcp", "list"], {
     cwd: codexHome,
     encoding: "utf8",
     timeout: 120_000,
-    // This child-only override is the test's isolation boundary.  It never
-    // reads or writes the owner's configured CODEX_HOME.
-    env: { ...process.env, CODEX_HOME: codexHome }
+    env: { ...isolatedClaudeEnvironment(codexHome), CODEX_HOME: codexHome }
   });
 }
 
@@ -64,10 +95,13 @@ function isolatedClaudeEnvironment(home) {
   const env = {
     ...process.env,
     HOME: home,
+    USERPROFILE: home,
     CODEX_HOME: join(home, "no-codex"),
+    VIBE_HOME: join(home, ".vibe"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_DATA_HOME: join(home, ".local", "share")
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_STATE_HOME: join(home, ".local", "state")
   };
   delete env.CLAUDE_CONFIG_DIR;
   return env;
@@ -115,7 +149,7 @@ function inspectCodexWithItsRealConfigurationOracle(home, codexHome) {
     // doctor therefore validates exactly the root the preceding Codex call
     // inspected, without touching an inherited owner root.
     env: {
-      ...process.env,
+      ...isolatedClaudeEnvironment(home),
       CODEX_HOME: codexHome,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       H2A_ORACLE_HOME: home
