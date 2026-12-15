@@ -1256,7 +1256,12 @@ describe('PR-B — ETA journal with slips, velocity estimator qualification (#37
 
       assert.equal(auditOwnerTable(view).ok, true)
     })
-  })
+    // Pure compute over several hundred journal appends: the work is fixed,
+    // the 5 s default vitest timeout is not scaled to it, and on a loaded
+    // runner the same work grazes past 5 s (#958: timed out at 5059 ms).
+    // Third argument is a NUMBER in Vitest 4: an options object there throws
+    // at collection time (parseArguments) and fails the tsconfig typecheck.
+  }, 20_000)
 
   it('Round 4 P1-1, P1-2 & P3-1: per-lot stage/ETA isolation, overdue lot visibility, merged lot slip removal, and post-rebaseline slip detection', () => {
     withTempTrack(({ dir }) => {
