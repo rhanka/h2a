@@ -725,3 +725,79 @@ test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagno
     assert.equal(existsSync(refusedOutput), false);
   });
 });
+
+function gitFixture(cwd, args) {
+  const r = spawnSync("git", ["-c", "user.name=h2a-test", "-c", "user.email=h2a-test@example.invalid", ...args], {
+    cwd, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
+test("focus outside-startup refusal carries code, paths and remediation, and stays strict (#930)", async (t) => {
+  if (spawnSync("git", ["--version"], { encoding: "utf8", timeout: 10_000 }).status !== 0) {
+    t.skip("git unavailable");
+    return;
+  }
+  await withWorkspaceAsync(async ({ workspaceRoot, workspace, outsideDir }) => {
+    const canonicalRoot = realpathSync(workspaceRoot);
+    gitFixture(workspaceRoot, ["init", "-q"]);
+    writeFileSync(join(workspace, "dossier.json"), JSON.stringify(readFixture("dossier.template.json")), "utf8");
+    gitFixture(workspaceRoot, ["add", "."]);
+    gitFixture(workspaceRoot, ["commit", "-qm", "init"]);
+    const siblingWt = join(outsideDir, "wt-sibling");
+    gitFixture(workspaceRoot, ["worktree", "add", "-q", "--detach", siblingWt]);
+    const siblingInput = join(siblingWt, "dossier.json");
+    assert.equal(existsSync(siblingInput), true);
+    const insideOutput = join(workspace, "out.html");
+    const locked = (error, target, extra) => {
+      assert.equal(error.code, "path_policy");
+      assert.equal(error.reason, "workspace-outside-startup");
+      assert.match(error.message, /must stay within the MCP startup workspace/);
+      assert.ok(error.message.includes(target), error.message);
+      assert.ok(error.message.includes(canonicalRoot), error.message);
+      assert.ok(error.message.includes(`git worktree add '${canonicalRoot}/tmp/worktrees/<slug>'`), error.message);
+      extra(error.message);
+    };
+    // Linked worktree of the same repository outside startup: still refused,
+    // with the location-not-repository note (#930).
+    assert.throws(
+      () => validateFocusBuildRequest({ input: siblingInput, output: insideOutput }, workspaceRoot),
+      (error) => {
+        locked(error, siblingInput, (message) => {
+          assert.match(message, /linked worktree of the same repository/);
+          assert.match(message, /same git common dir/);
+          assert.match(message, /location is refused, not the repository/);
+        });
+        return true;
+      },
+    );
+    // The coded refusal reaches the MCP caller surface verbatim.
+    const handled = await handleH2aFocusBuild({ input: siblingInput, output: insideOutput }, workspaceRoot);
+    assert.equal(handled.ok, false);
+    assert.equal(handled.refusals[0].code, "path_policy");
+    assert.equal(handled.refusals[0].reason, "workspace-outside-startup");
+    assert.match(handled.error, /linked worktree of the same repository/);
+    // Nested foreign repository outside startup: still refused, no same-repo claim.
+    const foreign = join(outsideDir, "foreign");
+    mkdirSync(foreign, { recursive: true });
+    gitFixture(foreign, ["init", "-q"]);
+    const foreignInput = join(foreign, "dossier.json");
+    writeFileSync(foreignInput, JSON.stringify(readFixture("dossier.template.json")), "utf8");
+    assert.throws(
+      () => validateFocusBuildRequest({ input: foreignInput, output: insideOutput }, workspaceRoot),
+      (error) => {
+        locked(error, foreignInput, (message) => {
+          assert.doesNotMatch(message, /same repository/);
+        });
+        return true;
+      },
+    );
+    // Positive control: in-startup input and output still validate.
+    const ok = validateFocusBuildRequest(
+      { input: join(workspace, "dossier.json"), output: insideOutput },
+      workspaceRoot,
+    );
+    assert.equal(ok.input, realpathSync(join(workspace, "dossier.json")));
+  });
+});
