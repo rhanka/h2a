@@ -136,7 +136,7 @@ describe("Muse headless argv: every exec option after the exec subcommand", () =
       const execArgv = museExecArgv(launchArgs("high"), promptFile);
       const { mounts, isolationBinds } = museOuterMounts({
         workspace, runDir, privateState, masks: maskedDirectories(home, {}),
-        installRoots: ownInstallRoots(guard), dockerSocket: false,
+        installRoots: ownInstallRoots(guard),
       });
       const run = spawnSync(BWRAP, [
         "--unshare-pid", "--new-session", "--die-with-parent", ...mounts, "--chdir", workspace,
