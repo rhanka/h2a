@@ -35,6 +35,21 @@ import {
   buildLiveRightPanelSnapshot,
   type SiblingBinaryTarget,
 } from "./right-panel-snapshot.js";
+import type { UnmanagedSessionProbe } from "./unmanaged-sessions.js";
+
+/**
+ * These fixtures build live snapshots from an injected registry/inventory, so
+ * the snapshot must not also scan the host process table. Without this probe
+ * a stray agent CLI on a loaded CI runner appears as an unmanaged session in
+ * a synthetic `other` portfolio, Tab then cycles fleet -> other instead of
+ * fleet -> fleet, and portfolio-scoped decisions vanish from the frame
+ * (#955, #958: captured frames show `Suivi · other` / `Aucune décision`).
+ */
+const NO_UNMANAGED_PROCESSES: UnmanagedSessionProbe = {
+  listProcesses: () => [],
+  readUid: () => process.getuid?.(),
+  readCwd: () => undefined,
+};
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod
@@ -141,7 +156,7 @@ async function initTrackJournal(
     const { stdout } = await execFile(
       process.execPath,
       [TRACK_BIN, ...args, "--track-dir", trackDir],
-      { cwd: repoRoot, env, timeout: 10_000 },
+      { cwd: repoRoot, env, timeout: 20_000 },
     );
     return stdout.trim();
   };
@@ -531,6 +546,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
           makeNativeState("h2a-orphan"),
         ]),
       trackSources: [],
+      unmanagedProbe: NO_UNMANAGED_PROCESSES,
     });
 
     const coreSessions = snap.workspaces[0]!.sessions;
@@ -935,7 +951,7 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
       command: process.execPath,
       prefixArgs: [TRACK_BIN],
     };
-    const cache = new TrackJournalCache({ target: realTarget });
+    const cache = new TrackJournalCache({ target: realTarget, timeoutMs: 20_000 });
 
     const snap = await buildLiveRightPanelSnapshot({
       currentSessionId: "h2a-a",
@@ -955,9 +971,11 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
           makeNativeState("h2a-broken"),
         ]),
       trackCache: cache,
+      unmanagedProbe: NO_UNMANAGED_PROCESSES,
     });
 
     // 1) Both readable Track projects survive with journal-of-record citations (linked worktree cites repoA/.track!)
+    expect(snap.workspaces.map((w) => w.title)).toEqual(["fleet"]);
     const decA = snap.decisions.find((d) => d.id === jA.decisionId) as unknown as {
       title: string;
       journalOfRecord?: string;
@@ -1001,19 +1019,43 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
     // Tab selects the portfolio (`fleet`) so multi-project decisions/questions/degraded rows appear in scope.
     panel.handleInput("\t", { cliMouseEnabled: false });
     panel.handleInput("/d", { cliMouseEnabled: false });
-    const rendered = out.text();
-    expect(rendered).toContain("Decision from repo A");
-    expect(rendered).toContain("Decision from repo B");
-    expect(rendered).toContain("Confirm release channel?");
-    expect(rendered).toContain("repo-broken");
-    expect(rendered).toContain("Indisponible (repo-broken)");
+
+    // Wait for deterministic settled state and terminal screen render rather than transient pre-Tab chunks.
+    expect(panel.selectedScope()).toMatchObject({ kind: "portfolio", label: "fleet" });
+    expect(panel.bottomView()).toBe("decisions");
+    const settledFrame = out.chunks[out.chunks.length - 1] ?? "";
+    expect(settledFrame).toContain("Suivi · fleet");
+    expect(settledFrame).toContain("Decision from repo A");
+    expect(settledFrame).toContain("Decision from repo B");
+    expect(settledFrame).toContain("Confirm release channel?");
+    expect(settledFrame).toContain("repo-broken");
+    expect(settledFrame).toContain("Indisponible (repo-broken)");
+
+    const term = new XtermTerminal({ cols: 100, rows: 24, scrollback: 0, allowProposedApi: true });
+    let settledScreen = "";
+    try {
+      await new Promise<void>((r) => term.write(out.text(), r));
+      const lines: string[] = [];
+      for (let row = 0; row < 24; row += 1) {
+        lines.push(term.buffer.active.getLine(row)?.translateToString(true) ?? "");
+      }
+      settledScreen = lines.join("\n");
+    } finally {
+      term.dispose();
+    }
+    expect(settledScreen).toContain("Suivi · fleet");
+    expect(settledScreen).toContain("Decision from repo A");
+    expect(settledScreen).toContain("Decision from repo B");
+    expect(settledScreen).toContain("Confirm release channel?");
+    expect(settledScreen).toContain("repo-broken");
+    expect(settledScreen).toContain("Indisponible (repo-broken)");
 
     // 5) Zero writes on Track journals
     expect(statSync(join(jA.trackDir, "events.jsonl")).size).toBe(statABefore.size);
     expect(statSync(join(jA.trackDir, "events.jsonl")).mtimeMs).toBe(statABefore.mtimeMs);
     expect(statSync(join(jB.trackDir, "events.jsonl")).size).toBe(statBBefore.size);
     expect(statSync(join(jB.trackDir, "events.jsonl")).mtimeMs).toBe(statBBefore.mtimeMs);
-  }, 20_000);
+  }, 45_000);
 });
 
 describe("PANEL L1 Étape 4 — bounded wheel scrolling (3/notch, 0 leak) & wide/ambiguous glyph accounting", () => {

@@ -1467,7 +1467,8 @@ export const embeddedTools = [
         },
         "name": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "description": "Send only the name to read a launch's status in this MCP server."
         },
         "workspace": {
           "type": "string",
@@ -1554,11 +1555,20 @@ export const embeddedTools = [
         }
       },
       "required": [
-        "profile",
-        "name",
-        "workspace",
-        "prompt",
-        "background"
+        "name"
+      ],
+      "anyOf": [
+        {
+          "maxProperties": 1
+        },
+        {
+          "required": [
+            "profile",
+            "workspace",
+            "prompt",
+            "background"
+          ]
+        }
       ],
       "additionalProperties": false
     }

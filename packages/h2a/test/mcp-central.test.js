@@ -300,13 +300,15 @@ async function stopCentralProcess(launcher) {
 }
 
 async function slowPingProxy(target, delayMs) {
+  const pending = new Set();
   const listener = createHttpServer((request, response) => {
     if (request.url !== "/_h2a-central/ping") {
       response.writeHead(404);
       response.end();
       return;
     }
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      pending.delete(timer);
       void fetch(new URL(request.url, target))
         .then(async (upstream) => {
           response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
@@ -317,6 +319,7 @@ async function slowPingProxy(target, delayMs) {
           response.end();
         });
     }, delayMs);
+    pending.add(timer);
   });
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
@@ -325,6 +328,10 @@ async function slowPingProxy(target, delayMs) {
   return {
     endpoint: `http://127.0.0.1:${address.port}/mcp`,
     async stop() {
+      // A client that abandons its ping leaves the delayed answer armed; clear
+      // it so teardown never waits on a proxy timer that nothing reads.
+      for (const timer of pending) clearTimeout(timer);
+      pending.clear();
       await new Promise((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
     }
   };
@@ -842,14 +849,34 @@ test("F4 negative: a slow HTTP ping never overrides a proven-live process owner"
   const f = fixture(); let first; let proxy;
   try {
     first = await startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: {} });
-    proxy = await slowPingProxy(first.endpoint, 6000);
+    const PROXY_DELAY_MS = 2_000;
+    const PING_TIMEOUT_MS = 250;
+    proxy = await slowPingProxy(first.endpoint, PROXY_DELAY_MS);
     const saved = readFileSync(first.markerPath, "utf8");
     const value = JSON.parse(saved); value.endpoint = proxy.endpoint;
     writeFileSync(first.markerPath, JSON.stringify(value), { mode: 0o600 });
     try {
       const before = readFileSync(first.markerPath, "utf8");
       const next = await endpoint();
-      await assert.rejects(startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: envFor(next) }), /LIVE central MCP server is registered on/);
+      // Pin the ping policy so the ping ALWAYS times out: the default timeout
+      // scales with loadavg (3000 ms x factor, ceiling 15000 ms) and an explicit
+      // pingTimeoutMs also sets `scaled: false`, so no runner load can stretch
+      // it past the proxy delay. A timeout is what routes the launch into the
+      // unresponsive-probe path (starting/unresponsive -> admitGeneration ->
+      // evictUnresponsiveOwnerLocked) where the proven-live process owner is
+      // refused; a ping that answers instead takes the trivial healthy-reuse
+      // fast path and proves nothing. The tight startupGraceMs keeps a young
+      // marker from parking the probe in the grace loop.
+      const probeOptions = { pingTimeoutMs: PING_TIMEOUT_MS, pingAttempts: 1, pingBackoffMs: 0, startupGraceMs: 100 };
+      const probeStarted = Date.now();
+      await assert.rejects(startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: envFor(next),
+        probeOptions }), /LIVE central MCP server is registered on/);
+      const probedFor = Date.now() - probeStarted;
+      // A full ping timeout must have been burned (the verdict is not a fast
+      // path), and the proxy's late answer must never have been awaited (which
+      // is what would happen if a slower ping overrode the live owner).
+      assert.ok(probedFor >= PING_TIMEOUT_MS, `the launch must wait out one ping timeout, refused after ${probedFor} ms`);
+      assert.ok(probedFor < PROXY_DELAY_MS, `the launch must never await the slow ping, refused after ${probedFor} ms`);
       assert.equal(readFileSync(first.markerPath, "utf8"), before);
       assert.equal(await centralGeneration(first.endpoint), first.generation);
       assert.equal(await centralGeneration(next), undefined);

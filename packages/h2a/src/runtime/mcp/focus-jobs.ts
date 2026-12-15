@@ -28,6 +28,7 @@ export type FocusBuildJobState = "queued" | "running" | "succeeded" | "failed";
 
 export interface FocusRefusal {
   readonly code: string;
+  readonly reason?: string;
   readonly message: string;
   readonly path?: string;
   readonly sectionId?: string;

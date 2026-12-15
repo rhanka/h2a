@@ -35,6 +35,7 @@ import {
   startCentralMcpServer
 } from "../dist/index.js";
 import { buildFocusDossierWithDiagnostics } from "../dist/focus-build.js";
+import { assertWithinBudget, loadRelativeBudget } from "./helpers/load-relative-budget.mjs";
 import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
 const CENTRAL_PING_PATH = "/_h2a-central/ping";
 const TEMPLATE_PATH = fileURLToPath(new URL("../focus-kit/dossier.template.json", import.meta.url));
@@ -334,13 +335,13 @@ function parseEnvelopePayload(html) {
 test("async build compiles heavy 3x30x45 generic@1 dossier via submit/result with zero card problems", async () => {
   await withTempFixture(async ({ workspace, state }) => {
     const heavyDoc = buildHeavyDossier({ sceneCount: 3, nodesPerScene: 30, edgesPerScene: 45 });
+    // Load-relative budget (#958): base 5s at factor 1, ceiling 2x under load,
+    // so a healthy render on a loaded runner passes but a 3x regression fails.
+    const renderBudget = loadRelativeBudget(5_000);
     const tInProc = performance.now();
     const inProcOutcome = buildFocusDossierWithDiagnostics(heavyDoc);
     const inProcElapsed = performance.now() - tInProc;
-    assert.ok(
-      inProcElapsed < 5_000,
-      `3x30x45 in-process render must stay within 5s CI budget (took ${inProcElapsed.toFixed(1)}ms)`
-    );
+    assertWithinBudget(inProcElapsed, renderBudget, "3x30x45 in-process render");
     const inProcEnvelope = parseEnvelopePayload(inProcOutcome.html);
     for (const s of ["diagram_0", "diagram_1", "diagram_2"]) {
       assert.match(inProcEnvelope.diagrams[s].wide.expandedSvg, /^<svg\b/);
@@ -695,6 +696,7 @@ process.stdout.write(FOCUS_WORKER_RESULT_MARKER + JSON.stringify({
       const parsedRefusal = JSON.parse(badCentralSubmit.body.result.content[0].text);
       assert.equal(parsedRefusal.ok, false);
       assert.equal(parsedRefusal.refusals?.[0]?.code, "path_policy");
+      assert.equal(parsedRefusal.refusals?.[0]?.reason, "workspace-outside-startup");
     } finally {
       await centralReal.stop();
     }

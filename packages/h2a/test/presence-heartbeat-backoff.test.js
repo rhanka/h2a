@@ -132,6 +132,15 @@ test('a freerunning heartbeat on a clean store is never throttled', { timeout: 1
   const reg = new SessionRegistry(root, {
     heartbeatIntervalMs: TICK_MS,
     expiryMs: EXPIRY_MS,
+    // The default wait is tick/4 (10 ms at this compressed tick), and that
+    // budget bounds the WHOLE acquisition including the flock spawn
+    // (mutation.js: the flock child only gets what is left of the deadline).
+    // Spawn latency does not compress with the tick, so on a loaded runner
+    // a free lock still refuses and arms a spurious backoff window. 250 ms
+    // is the production wait at the real 5 s tick (see the lock-budget
+    // test below); on a clean store acquisition is immediate either way,
+    // so the never-throttled property asserted here is unchanged.
+    heartbeatLockWaitMs: 250,
     touchAttempted: attempt => touches.push(attempt),
     onHeartbeatError: report => reports.push(report)
   });
