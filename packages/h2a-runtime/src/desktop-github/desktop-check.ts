@@ -21,21 +21,24 @@ const defaultRun: NativeRun = (file, args, opts) => {
     maxBuffer: 4096, shell: false, env: opts.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const err = (r.error as NodeJS.ErrnoException | undefined)?.code;
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "",
-    timedOut: err === "ETIMEDOUT" || r.signal === "SIGKILL", tooLarge: err === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" };
+    timedOut: err === "ETIMEDOUT", tooLarge: err === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" };
 };
 export function checkDesktop(deps: DesktopDeps): DesktopResult {
   const rawCollection = clean(deps.env.H2A_SECRET_COLLECTION);
   const collection = /^\/[A-Za-z0-9_]+(\/[A-Za-z0-9_]+)*$/.test(rawCollection) ? rawCollection : "";
-  const busAddress = clean(deps.env.DBUS_SESSION_BUS_ADDRESS);
+  const rawBus = deps.env.DBUS_SESSION_BUS_ADDRESS;
+  const busInvalid = rawBus !== undefined && rawBus !== "" && /[\s\x00-\x1f\x7f]/.test(rawBus);
+  const busAddress = busInvalid ? "" : clean(rawBus);
   const runtimeDir = clean(deps.env.XDG_RUNTIME_DIR);
-  if (collection === "" || (runtimeDir !== "" && !isAbsolute(runtimeDir)) || (busAddress === "" && runtimeDir === "")) {
+  if (collection === "" || busInvalid || (runtimeDir !== "" && !isAbsolute(runtimeDir)) ||
+    (busAddress === "" && runtimeDir === "")) {
     return result("KEYRING_CONFIG_INVALID", 78);
   }
   const env: Record<string, string> = { H2A_SECRET_COLLECTION: collection };
   if (busAddress !== "") env.DBUS_SESSION_BUS_ADDRESS = busAddress;
   if (runtimeDir !== "") env.XDG_RUNTIME_DIR = runtimeDir;
   const run = deps.run ?? defaultRun;
-  const now = deps.now ?? Date.now;
+  const now = deps.now ?? (() => performance.now());
   const start = now();
   const call = (tail: readonly string[]): NativeReply | undefined => {
     const remaining = TOTAL_MS - (now() - start);
@@ -43,12 +46,13 @@ export function checkDesktop(deps: DesktopDeps): DesktopResult {
     const timeoutMs = Math.min(PER_CALL_MS, remaining);
     const reply = run(BUSCTL, ["--user", "--no-pager", "--no-legend", "--auto-start=no",
       "--allow-interactive-authorization=no", `--timeout=${timeoutMs}ms`, ...tail], { timeoutMs, env });
-    return reply.timedOut === true || now() - start > TOTAL_MS ? undefined : reply;
+    const overflow = reply.tooLarge === true || reply.stdout.length > 4096 || reply.stderr.length > 4096;
+    return !overflow && (reply.timedOut === true || now() - start > TOTAL_MS) ? undefined : reply;
   };
   const classify = (reply: NativeReply): DesktopResult | boolean => {
-    if (reply.timedOut === true) return result("KEYRING_TIMEOUT", 75);
     if (reply.tooLarge === true || reply.stdout.length > 4096 || reply.stderr.length > 4096)
       return result("KEYRING_PROBE_INVALID", 78);
+    if (reply.timedOut === true) return result("KEYRING_TIMEOUT", 75);
     if (reply.code !== 0) return result("KEYRING_UNAVAILABLE", 75);
     const parsed = parseBoolB(reply.stdout);
     return parsed === undefined ? result("KEYRING_PROBE_INVALID", 78) : parsed;
