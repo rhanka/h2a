@@ -444,7 +444,9 @@ test("a conductor cannot revoke an owner-tty grant, and that grant still authori
   assert.deepEqual(JSON.parse(call[call.indexOf("--settings") + 1]), { trustedWorkspaces: [box.wtReal] });
 });
 
-test("a presence whose pid was recycled or whose bootId is foreign is refused with no side effect", { timeout: TEST_TIMEOUT_MS }, async (t) => {
+// The pid/startTime/bootId proof is Linux-only in `verifyConductorRoleProofSync`;
+// elsewhere the same presence is admitted, so the refusals below cannot be asserted.
+test("a presence whose pid was recycled or whose bootId is foreign is refused with no side effect", { timeout: TEST_TIMEOUT_MS, skip: process.platform !== "linux" && "Linux presence proof" }, async (t) => {
   const box = makeBox(t);
   const genuine = readPresenceFile(box);
 
