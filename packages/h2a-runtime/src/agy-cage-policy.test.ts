@@ -141,4 +141,48 @@ describe("AGY-CAGE-01 C1 policy", () => {
       model: "gemini-4-hydrogen-high",
     });
   });
+
+  it("build-headless-only: accepts only Linux headless BUILD runs under profile agy", () => {
+    const { repoRoot, worktree } = makeFixturePaths();
+    const deps = validDeps(repoRoot, worktree);
+
+    expect(evaluateAgyCagePolicy(validRequest(worktree, { headless: false }), deps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-unsupported-selector",
+    });
+    for (const activity of ["review", "challenge", "interactive", ""]) {
+      expect(evaluateAgyCagePolicy(validRequest(worktree, { activity }), deps)).toMatchObject({
+        allowed: false,
+        code: "agy-cage-unsupported-selector",
+      });
+    }
+    for (const profile of ["claude", "codex", "muse", "vibe"]) {
+      expect(evaluateAgyCagePolicy(validRequest(worktree, { profile }), deps)).toMatchObject({
+        allowed: false,
+        code: "agy-cage-unsupported-selector",
+      });
+    }
+    for (const platform of ["darwin", "win32"] as const) {
+      expect(evaluateAgyCagePolicy(validRequest(worktree), validDeps(repoRoot, worktree, { platform }))).toMatchObject({
+        allowed: false,
+        code: "agy-cage-unsupported-selector",
+      });
+    }
+    for (const badReq of [
+      validRequest(worktree, { laneName: "" }),
+      validRequest(worktree, { laneName: "../escape" }),
+      validRequest(worktree, { brief: "   " }),
+      validRequest(worktree, { brief: "bad\0brief" }),
+      validRequest(worktree, { conductor: "" }),
+      validRequest(worktree, { conductor: "h-cond~sub" }),
+    ]) {
+      expect(evaluateAgyCagePolicy(badReq, deps)).toMatchObject({
+        allowed: false,
+        code: "agy-cage-unsupported-selector",
+      });
+    }
+
+    expect(evaluateAgyCagePolicy(validRequest(worktree, { activity: "BUILD" }), deps)).toMatchObject({ allowed: true });
+    expect(evaluateAgyCagePolicy(validRequest(worktree, { activity: "build" }), deps)).toMatchObject({ allowed: true });
+  });
 });
