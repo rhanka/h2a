@@ -201,22 +201,29 @@ function probeBwrapNamespace({ unshareNet = false, probeDir, runSync = spawnSync
   };
 }
 
-const UBUNTU_APT_SOURCE_CANDIDATES = [
-  "/etc/apt/sources.list.d/ubuntu.sources",
-  "/etc/apt/sources.list",
-];
+const UBUNTU_DEB822_SOURCES = "/etc/apt/sources.list.d/ubuntu.sources";
+const CLASSIC_APT_SOURCES = "/etc/apt/sources.list";
 
+// Fail closed (#999): apt-get must never run over "every configured source".
+// Only the deb822 Ubuntu file is trusted as Ubuntu-only; the classic list may
+// carry third-party repositories, so it is refused rather than filtered.
 function resolveUbuntuAptSourceArgs(hasFile = existsSync) {
-  const sourceFile = UBUNTU_APT_SOURCE_CANDIDATES.find((candidate) => hasFile(candidate));
-  if (!sourceFile) {
-    return [];
+  if (!hasFile(UBUNTU_DEB822_SOURCES)) {
+    return null;
   }
   return [
     "-o",
-    `Dir::Etc::sourcelist=${sourceFile}`,
+    `Dir::Etc::sourcelist=${UBUNTU_DEB822_SOURCES}`,
     "-o",
     "Dir::Etc::sourceparts=-",
   ];
+}
+
+function describeMissingUbuntuAptSource(hasFile = existsSync) {
+  if (hasFile(CLASSIC_APT_SOURCES)) {
+    return `classic ${CLASSIC_APT_SOURCES} may list third-party repositories`;
+  }
+  return `neither ${UBUNTU_DEB822_SOURCES} nor ${CLASSIC_APT_SOURCES} exists`;
 }
 
 export function runPrepareCi(deps = {}) {
@@ -252,6 +259,10 @@ export function runPrepareCi(deps = {}) {
     const hasNewuidmap = runSync("which", ["newuidmap"], { encoding: "utf8" }).status === 0;
     if (!hasBwrap || !hasNewuidmap) {
       const aptSourceArgs = resolveUbuntuAptSourceArgs(hasFile);
+      if (!aptSourceArgs) {
+        const detail = describeMissingUbuntuAptSource(hasFile);
+        return incomplete(`${detail}; refusing to run apt-get over unrestricted sources`);
+      }
       let installed = false;
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         const upd = runSync(
@@ -1343,13 +1354,20 @@ async function main() {
   }
 }
 
-const invokedAsMain = Boolean(process.argv[1]) && (() => {
-  try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
+function resolveInvokedAsMain() {
+  const entry = process.argv[1];
+  if (!entry) {
     return false;
   }
-})();
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch (error) {
+    process.stderr.write(`test-sandbox: cannot resolve invocation entry point ${entry}: ${error.message}\n`);
+    process.exit(1);
+  }
+}
+
+const invokedAsMain = resolveInvokedAsMain();
 
 if (invokedAsMain) {
   await main();
