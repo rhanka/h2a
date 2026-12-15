@@ -6796,14 +6796,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           return;
         }
         const sessionClass = deriveSessionClass({
-          background: opts.attach !== true,
           humanTerminal:
-            opts.attach === true &&
             process.stdin.isTTY === true &&
             process.stdout.isTTY === true,
-          ...(profile === "agy"
-            ? { inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]) }
-            : {}),
+          inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]),
         });
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
