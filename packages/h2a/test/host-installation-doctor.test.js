@@ -3639,6 +3639,125 @@ test("doctor aborts targeted replacement on backup failure or a concurrent edit"
   }
 });
 
+test("doctor preserves a digest-bound copy across fresh processes without touching its bytes or marker", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const target = "skills/h2a/SKILL.md";
+  const path = join(root, target);
+  const marker = join(root, "h2a-repair.json");
+  const receipt = join(root, "h2a-preserved.json");
+  const local = Buffer.from("operator's customized copy\n");
+  const freshInspection = ({ upgradedVersion = version, upstreamEdit = false } = {}) => {
+    const program = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { doctorHostInstallations } from ${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)};
+      const read = fs.readFileSync;
+      if (${upstreamEdit}) {
+        fs.readFileSync = (file, ...args) => {
+          const bytes = read(file, ...args);
+          if (file !== ${JSON.stringify(join(import.meta.dirname, "../skills/h2a/SKILL.md"))}) return bytes;
+          return bytes + "\\nExpected bytes now differ.\\n";
+        };
+        syncBuiltinESMExports();
+      }
+      const report = doctorHostInstallations({
+        version: ${JSON.stringify(upgradedVersion)},
+        hosts: ["claude"],
+        testHostCliReachable: () => true,
+        testClaudeConfigurationOracle: { knownGood: { ok: true }, candidate: { ok: true } }
+      });
+      process.stdout.write(JSON.stringify(report));
+    `;
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", program], {
+      cwd: home, env: isolatedClaudeEnvironment(home), encoding: "utf8", timeout: 20_000
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
+  const assertUnresolved = (result) => {
+    const host = result.hosts[0];
+    assert.equal(host.preserved.some((entry) => entry.path === path), false);
+    assert.ok(host.unrepaired.some((entry) => entry.path === path));
+    assert.ok(host.diagnostics.some((entry) => entry.path === path && entry.code === "locally-modified"));
+  };
+  try {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, local);
+    writeJson(marker, { repairedAt: "2020-01-01T00:00:00.000Z", repairedPaths: [path] });
+    const markerBytes = readFileSync(marker);
+    const before = snapshotTreeBytes(home);
+    const dryRun = runDirectArtifactAction(home, version, "claude", "preserve", target, { dryRun: true });
+    assert.equal(dryRun.exitCode, 0);
+    assert.deepEqual(snapshotTreeBytes(home), before);
+
+    const preserved = runDirectArtifactAction(home, version, "claude", "preserve", target);
+    assert.equal(preserved.exitCode, 0, preserved.io.stderrText || preserved.io.stdoutText);
+    assert.deepEqual(preserved.report.preserved.map((entry) => entry.code), ["operator-preserved"]);
+    assert.deepEqual(readFileSync(path), local);
+    assert.deepEqual(readFileSync(marker), markerBytes);
+
+    const inspected = freshInspection();
+    assert.equal(inspected.ok, true, JSON.stringify(inspected));
+    assert.deepEqual(inspected.hosts[0].preserved.map((entry) => entry.code), ["operator-preserved"]);
+    assert.deepEqual(inspected.hosts[0].diagnostics, []);
+    assert.deepEqual(inspected.hosts[0].unrepaired, []);
+    const upgraded = freshInspection({ upgradedVersion: "99.0.0" });
+    assert.ok(upgraded.hosts[0].preserved.some((entry) => entry.path === path));
+
+    const planned = doctorHostInstallations({ home, version, hosts: ["claude"], repair: true, dryRun: true });
+    assert.ok(planned.hosts[0].preserved.some((entry) => entry.path === path));
+    assert.ok(!planned.hosts[0].plannedActions.some((action) => action.includes(path)));
+    assert.deepEqual(readFileSync(marker), markerBytes);
+
+    writeFileSync(path, "another local edit");
+    assertUnresolved(freshInspection());
+    writeFileSync(path, local);
+    assertUnresolved(freshInspection({ upstreamEdit: true }));
+
+    const original = JSON.parse(readFileSync(receipt, "utf8"));
+    for (const altered of [
+      { ...original, host: "codex" },
+      { ...original, root: join(home, ".codex") },
+      { ...original, entries: [{ ...original.entries[0], path: "commands/track.md" }] }
+    ]) {
+      writeJson(receipt, altered);
+      assertUnresolved(freshInspection());
+    }
+    writeFileSync(receipt, "{ invalid");
+    const malformed = freshInspection();
+    assertUnresolved(malformed);
+    assert.ok(malformed.hosts[0].findings.some((entry) =>
+      entry.code === "preservation-state-invalid" && entry.path === receipt
+    ));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("explicit replacement removes only the selected preservation acknowledgement", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const first = "skills/h2a/SKILL.md";
+  const second = "skills/harness-track-report/SKILL.md";
+  try {
+    for (const target of [first, second]) {
+      const path = join(root, target);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "local copy");
+      const preserved = runDirectArtifactAction(home, version, "claude", "preserve", target);
+      assert.equal(preserved.exitCode, 0, preserved.io.stderrText);
+    }
+    const replaced = runDirectArtifactAction(home, version, "claude", "backup-and-replace", first);
+    assert.equal(replaced.exitCode, 0, replaced.io.stderrText || replaced.io.stdoutText);
+    const record = JSON.parse(readFileSync(join(root, "h2a-preserved.json"), "utf8"));
+    assert.deepEqual(record.entries.map((entry) => entry.path), [second]);
+    assert.equal(readFileSync(join(root, second), "utf8"), "local copy");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("doctor flags a stale skill copy and a stale track command, and passes when both are current (TD-d)", () => {
   const { home, version } = cleanShippedLayoutHome();
   const previousEnv = {
