@@ -3613,13 +3613,17 @@ test("doctor validates targeted copy actions before any general repair", () => {
     symlinkSync(join(root, target), join(root, linked));
     mkdirSync(join(root, directory));
     const before = snapshotTreeBytes(home);
-    for (const flag of ["--backup-and-replace", "--preserve"]) {
+    for (const flag of ["--preserve", "--backup-and-replace"]) {
       const { exitCode, io } = run([...explicit, "--dry-run", flag, target]);
       assert.equal(exitCode, 0, io.stderrText || io.stdoutText);
       const report = JSON.parse(io.stdoutText).checks.hostInstallations;
       assert.deepEqual(report.hosts.map((host) => host.host), ["claude"]);
       assert.ok(report.hosts[0].plannedActions.some((action) => action.includes(target)));
       assert.deepEqual(report.hosts[0].changed, []);
+      const assignment = run([...explicit, `${flag}=${target}`]);
+      assert.equal(assignment.exitCode, 2);
+      assert.match(assignment.io.stderrText, new RegExp(`use ${flag} <path> without '='`));
+      assert.deepEqual(snapshotTreeBytes(home), before);
       for (const args of [
         ["--host", "claude", flag, target],
         ["--repair", flag, target],
