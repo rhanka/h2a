@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_OBSERVATION_AGE_MS,
   EXCLUSIVE_HOST_POLICY_SCHEMA,
   EXCLUSIVE_HOST_PROOF_SCHEMA,
+  computeExclusiveHostPolicyDigest,
   projectExclusivityFailure,
   verifyExclusiveHostProof,
   type AdmissionExclusivityRefusal,
@@ -13,17 +14,15 @@ import {
   type RuntimeMonotonicClock,
 } from "./admission-exclusivity.js";
 
-const POLICY_DIGEST = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ALT_DIGEST = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const VERIFIER_DIGEST = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 function makeBasePolicy(): ExclusiveHostPolicyV1 {
-  return {
+  const body: Omit<ExclusiveHostPolicyV1, "policyDigest"> = {
     schema: EXCLUSIVE_HOST_POLICY_SCHEMA,
     hostId: "host-canary-01",
     generation: "gen-2026-12-15-001",
     policyId: "exclusive-hydrogen-canary",
-    policyDigest: POLICY_DIGEST,
     authorityId: "authority-h2a-runtime-01",
     verifierId: "verifier-host-exclusivity-v1",
     verifierDigest: VERIFIER_DIGEST,
@@ -50,6 +49,7 @@ function makeBasePolicy(): ExclusiveHostPolicyV1 {
       { id: "wl:sshd", managerId: "system", unitName: "sshd.service" },
     ],
   };
+  return { ...body, policyDigest: computeExclusiveHostPolicyDigest(body) };
 }
 
 function makeFixture(checkpoint: "boot" | "reservation" | "go" = "reservation"): {
@@ -80,10 +80,10 @@ function makeFixture(checkpoint: "boot" | "reservation" | "go" = "reservation"):
     reservationRevision: checkpoint === "boot" ? 0 : checkpoint === "reservation" ? 7 : 8,
     durableReservations:
       checkpoint === "go"
-        ? [{ runId, incarnation, unitName: parkedUnit, cgroupPath: parkedCgroup, state: "parked" }]
+        ? [{ runId, incarnation, managerId: "system", unitName: parkedUnit, cgroupPath: parkedCgroup, state: "parked" }]
         : [],
     ...(checkpoint === "boot" ? {} : { runId, incarnation }),
-    ...(checkpoint === "go" ? { parkedWorkload: { unitName: parkedUnit, cgroupPath: parkedCgroup }, remainingLeaseMs: 1_500 } : {}),
+    ...(checkpoint === "go" ? { parkedWorkload: { managerId: "system", unitName: parkedUnit, cgroupPath: parkedCgroup }, remainingLeaseMs: 1_500 } : {}),
   };
 
   const clock: RuntimeMonotonicClock = { bootId, monotonicMs: 100_000 };
@@ -180,7 +180,7 @@ describe("admission-exclusivity", () => {
     });
 
     const bootReconciledFixture = makeFixture("boot");
-    const stoppingRes = { runId: "run:prior", incarnation: "inc-prior", unitName: "h2a-agy-prior.scope", cgroupPath: "/h2a-agents.slice/h2a-agy-prior.scope", state: "stopping" as const };
+    const stoppingRes = { runId: "run:prior", incarnation: "inc-prior", managerId: "system", unitName: "h2a-agy-prior.scope", cgroupPath: "/h2a-agents.slice/h2a-agy-prior.scope", state: "stopping" as const };
     const bootReconciled = verifyExclusiveHostProof({
       ...bootReconciledFixture,
       expectedBinding: { ...bootReconciledFixture.expectedBinding, durableReservations: [stoppingRes] },
@@ -526,8 +526,9 @@ describe("admission-exclusivity", () => {
     ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
 
     const replayedBootAtReservation = makeFixture("reservation");
+    const { runId: _rBoot, incarnation: _iBoot, ...bootShapedEvidence } = replayedBootAtReservation.evidence;
     expect(
-      verifyExclusiveHostProof({ ...replayedBootAtReservation, evidence: { ...replayedBootAtReservation.evidence, checkpoint: "boot" } }),
+      verifyExclusiveHostProof({ ...replayedBootAtReservation, evidence: { ...bootShapedEvidence, checkpoint: "boot" } }),
     ).toMatchObject({ ok: false, reason: "admission-proof-stale" });
   });
 
@@ -747,6 +748,24 @@ describe("admission-exclusivity", () => {
       }),
     ).toMatchObject({ ok: false, reason: "admission-policy-invalid" });
 
+    // Also reject self-recomputed policyDigest when approvedPolicyDigest remains pinned to operator policy.
+    const selfSignedTamperBody: Omit<ExclusiveHostPolicyV1, "policyDigest"> = {
+      ...removedMgr.expectedPolicy,
+      managers: removedMgr.expectedPolicy.managers.filter((m) => m.id !== "user:2001"),
+    };
+    const tamperedDigest = computeExclusiveHostPolicyDigest(selfSignedTamperBody);
+    expect(
+      verifyExclusiveHostProof({
+        ...removedMgr,
+        expectedPolicy: { ...selfSignedTamperBody, policyDigest: tamperedDigest },
+        evidence: {
+          ...removedMgr.evidence,
+          policyDigest: tamperedDigest,
+          managers: removedMgr.evidence.managers.filter((m) => m.id !== "user:2001"),
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-invalid" });
+
     // Finding 2 (L73-74, 97-101): reservation omitting runId & incarnation in both inputs; GO omitting remainingLeaseMs.
     const resNoRun = makeFixture("reservation");
     const { runId: _bRun, incarnation: _bInc, ...bindingWithoutRun } = resNoRun.expectedBinding;
@@ -783,18 +802,22 @@ describe("admission-exclusivity", () => {
     ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
 
     const absentMgrWl = makeFixture("reservation");
+    const absentMgrPolicyBody: Omit<ExclusiveHostPolicyV1, "policyDigest"> = {
+      ...absentMgrWl.expectedPolicy,
+      managers: [
+        ...absentMgrWl.expectedPolicy.managers,
+        { id: "user:2002", kind: "user-systemd", lingering: false, policyRef: "mgr/user-2002", expectedDisposition: "verified-absent" },
+      ],
+    };
+    const absentMgrDigest = computeExclusiveHostPolicyDigest(absentMgrPolicyBody);
     expect(
       verifyExclusiveHostProof({
         ...absentMgrWl,
-        expectedPolicy: {
-          ...absentMgrWl.expectedPolicy,
-          managers: [
-            ...absentMgrWl.expectedPolicy.managers,
-            { id: "user:2002", kind: "user-systemd", lingering: false, policyRef: "mgr/user-2002", expectedDisposition: "verified-absent" },
-          ],
-        },
+        expectedPolicy: { ...absentMgrPolicyBody, policyDigest: absentMgrDigest },
+        expectedBinding: { ...absentMgrWl.expectedBinding, approvedPolicyDigest: absentMgrDigest },
         evidence: {
           ...absentMgrWl.evidence,
+          policyDigest: absentMgrDigest,
           managers: [
             ...absentMgrWl.evidence.managers,
             { id: "user:2002", kind: "user-systemd", lingering: false, policyRef: "mgr/user-2002", effectiveDisposition: "verified-absent", observation: "verified-absent" },
@@ -811,6 +834,7 @@ describe("admission-exclusivity", () => {
     const runningRes = {
       runId: "run:boot-1",
       incarnation: "inc-boot-1",
+      managerId: "system",
       unitName: "h2a-agy-boot-1.scope",
       cgroupPath: "/h2a-agents.slice/h2a-agy-boot-1.scope",
       state: "running" as const,
@@ -839,6 +863,36 @@ describe("admission-exclusivity", () => {
       }),
     ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
 
+    const mismatchedState = makeFixture("boot");
+    expect(
+      verifyExclusiveHostProof({
+        ...mismatchedState,
+        expectedBinding: { ...mismatchedState.expectedBinding, durableReservations: [runningRes] },
+        evidence: {
+          ...mismatchedState.evidence,
+          workloads: [
+            ...mismatchedState.evidence.workloads,
+            { id: "wl:boot-mismatch", managerId: "system", unitName: runningRes.unitName, cgroupPath: runningRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "stopping" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    const uncertainRes = makeFixture("boot");
+    expect(
+      verifyExclusiveHostProof({
+        ...uncertainRes,
+        expectedBinding: { ...uncertainRes.expectedBinding, durableReservations: [{ ...runningRes, state: "uncertain" as const }] },
+        evidence: {
+          ...uncertainRes.evidence,
+          workloads: [
+            ...uncertainRes.evidence.workloads,
+            { id: "wl:boot-unc", managerId: "system", unitName: runningRes.unitName, cgroupPath: runningRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "running" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
     const duplicateIncarnation = makeFixture("boot");
     expect(
       verifyExclusiveHostProof({
@@ -849,7 +903,7 @@ describe("admission-exclusivity", () => {
           workloads: [
             ...duplicateIncarnation.evidence.workloads,
             { id: "wl:boot-dup-a", managerId: "system", unitName: runningRes.unitName, cgroupPath: runningRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "running" },
-            { id: "wl:boot-dup-b", managerId: "system", unitName: runningRes.unitName, cgroupPath: runningRes.cgroupPath, classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "running" },
+            { id: "wl:boot-dup-b", managerId: "system", unitName: "h2a-agy-boot-1b.scope", cgroupPath: "/h2a-agents.slice/h2a-agy-boot-1b.scope", classification: "managed-p1", sourcesConsistent: true, runId: runningRes.runId, incarnation: runningRes.incarnation, state: "running" },
           ],
         },
       }),
