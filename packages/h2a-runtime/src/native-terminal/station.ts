@@ -3643,6 +3643,7 @@ class Station {
       const previous = this.#refresher.getSnapshot();
       const photo = await this.#refresher.maybeRefresh(true);
       const row = photo === previous ? undefined : livePaneStopRow(photo, id);
+      if (row === undefined) throw new Error("managed session row changed before pane stop");
       const fresh = await this.#resolveOwner(id, true);
       const client = this.#links.get(socketPath)?.client;
       if (this.#ended || !this.#inventory?.complete || fresh.state !== "found" || fresh.socketPath !== socketPath ||
