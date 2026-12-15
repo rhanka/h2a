@@ -1,0 +1,65 @@
+import { spawnSync } from "node:child_process";
+import { isAbsolute } from "node:path";
+export type DesktopCode =
+  | "DESKTOP_READY" | "KEYRING_LOCKED" | "KEYRING_UNAVAILABLE" | "KEYRING_TIMEOUT"
+  | "KEYRING_CONFIG_INVALID" | "KEYRING_PROBE_INVALID";
+export type DesktopResult = { readonly ok: boolean; readonly exitCode: number; readonly code: DesktopCode };
+export type NativeReply = { readonly code: number; readonly stdout: string; readonly stderr: string;
+  readonly timedOut?: boolean; readonly tooLarge?: boolean };
+export type NativeRun = (file: string, args: readonly string[],
+  opts: { readonly timeoutMs: number; readonly env: Record<string, string> }) => NativeReply;
+export type DesktopDeps = { readonly env: Readonly<Record<string, string | undefined>>;
+  readonly run?: NativeRun; readonly now?: () => number };
+const [BUSCTL, SERVICE] = ["/usr/bin/busctl", "org.freedesktop.secrets"] as const;
+const PER_CALL_MS = 400, TOTAL_MS = 900;
+const result = (code: DesktopCode, exitCode: number): DesktopResult => ({ ok: exitCode === 0, exitCode, code });
+const clean = (v: string | undefined): string => v !== undefined && v !== "" && !/[\s\x00-\x1f\x7f]/.test(v) ? v : "";
+const parseBoolB = (stdout: string): boolean | undefined =>
+  /^b (true|false)\n?$/.test(stdout) ? stdout.startsWith("b true") : undefined;
+const defaultRun: NativeRun = (file, args, opts) => {
+  const r = spawnSync(file, [...args], { encoding: "utf8", timeout: opts.timeoutMs, killSignal: "SIGKILL",
+    maxBuffer: 4096, shell: false, env: opts.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const err = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "",
+    timedOut: err === "ETIMEDOUT" || r.signal === "SIGKILL", tooLarge: err === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" };
+};
+export function checkDesktop(deps: DesktopDeps): DesktopResult {
+  const rawCollection = clean(deps.env.H2A_SECRET_COLLECTION);
+  const collection = /^\/[A-Za-z0-9_]+(\/[A-Za-z0-9_]+)*$/.test(rawCollection) ? rawCollection : "";
+  const busAddress = clean(deps.env.DBUS_SESSION_BUS_ADDRESS);
+  const runtimeDir = clean(deps.env.XDG_RUNTIME_DIR);
+  if (collection === "" || (runtimeDir !== "" && !isAbsolute(runtimeDir)) || (busAddress === "" && runtimeDir === "")) {
+    return result("KEYRING_CONFIG_INVALID", 78);
+  }
+  const env: Record<string, string> = { H2A_SECRET_COLLECTION: collection };
+  if (busAddress !== "") env.DBUS_SESSION_BUS_ADDRESS = busAddress;
+  if (runtimeDir !== "") env.XDG_RUNTIME_DIR = runtimeDir;
+  const run = deps.run ?? defaultRun;
+  const now = deps.now ?? Date.now;
+  const start = now();
+  const call = (tail: readonly string[]): NativeReply | undefined => {
+    const remaining = TOTAL_MS - (now() - start);
+    if (remaining <= 0) return undefined;
+    const timeoutMs = Math.min(PER_CALL_MS, remaining);
+    const reply = run(BUSCTL, ["--user", "--no-pager", "--no-legend", "--auto-start=no",
+      "--allow-interactive-authorization=no", `--timeout=${timeoutMs}ms`, ...tail], { timeoutMs, env });
+    return reply.timedOut === true || now() - start > TOTAL_MS ? undefined : reply;
+  };
+  const classify = (reply: NativeReply): DesktopResult | boolean => {
+    if (reply.timedOut === true) return result("KEYRING_TIMEOUT", 75);
+    if (reply.tooLarge === true || reply.stdout.length > 4096 || reply.stderr.length > 4096)
+      return result("KEYRING_PROBE_INVALID", 78);
+    if (reply.code !== 0) return result("KEYRING_UNAVAILABLE", 75);
+    const parsed = parseBoolB(reply.stdout);
+    return parsed === undefined ? result("KEYRING_PROBE_INVALID", 78) : parsed;
+  };
+  const first = call(["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+    "NameHasOwner", "s", SERVICE]);
+  if (first === undefined) return result("KEYRING_TIMEOUT", 75);
+  const present = classify(first);
+  if (present !== true) return typeof present === "boolean" ? result("KEYRING_UNAVAILABLE", 75) : present;
+  const second = call(["get-property", SERVICE, collection, "org.freedesktop.Secret.Collection", "Locked"]);
+  if (second === undefined) return result("KEYRING_TIMEOUT", 75);
+  const locked = classify(second);
+  return typeof locked !== "boolean" ? locked : locked ? result("KEYRING_LOCKED", 75) : result("DESKTOP_READY", 0);
+}
