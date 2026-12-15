@@ -47,8 +47,14 @@ const RK = ["schema", "receiptId", "runId", "incarnation", "view", "deploymentGe
   "catalogueEntryId", "importMode", "observedSourcePath", "canonicalResolvedPath", "symlinkTraversed", "mountCrossing",
   "submountsPresent", "sourceIdentity", "resultingIdentity", "retainedIdentity", "contentDigest", "target",
   "protectionMode"];
-class MErr extends Error { constructor(readonly reason: AgyManifestReason, m: string) { super(m); } }
-export function chk(ok: boolean, r: AgyManifestReason, m: string): asserts ok { if (!ok) throw new MErr(r, m); }
+class MErr extends Error {
+  constructor(readonly reason: AgyManifestReason, m: string) {
+    super(m);
+  }
+}
+export function chk(ok: boolean, r: AgyManifestReason, m: string): asserts ok {
+  if (!ok) throw new MErr(r, m);
+}
 export const isRec = (v: unknown): v is R => typeof v === "object" && v !== null
   && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 export const isStr = (v: unknown): v is string => typeof v === "string" && v.length > 0 && !/[\x00-\x1f\x7f]/.test(v);
