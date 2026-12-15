@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { isolateDirectHostConfig } from "./helpers/direct-host-config.js";
 
 const first = {
   path: "skills/h2a/SKILL.md",
@@ -12,12 +13,13 @@ const first = {
 };
 const second = { ...first, path: "commands/track.md" };
 
-test("the private preservation store upserts and removes individual entries", async () => {
-  const { readPreservedArtifacts, updatePreservedArtifacts, matchingPreservation } =
-    await import("../dist/hosts/preserved-artifacts.js");
+test("the private preservation store upserts and removes individual entries", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "h2a-preservation-store-"));
+  isolateDirectHostConfig(t, root);
   const path = join(root, "h2a-preserved.json");
   try {
+    const { readPreservedArtifacts, updatePreservedArtifacts, matchingPreservation } =
+      await import("../dist/hosts/preserved-artifacts.js");
     assert.deepEqual(readPreservedArtifacts("claude", root).entries, []);
     assert.equal(updatePreservedArtifacts("claude", root, first.path, first), true);
     assert.equal(updatePreservedArtifacts("claude", root, second.path, second), true);
@@ -39,12 +41,13 @@ test("the private preservation store upserts and removes individual entries", as
   }
 });
 
-test("malformed and mismatched preservation records produce no acknowledgement", async () => {
-  const { readPreservedArtifacts, updatePreservedArtifacts } = await import("../dist/hosts/preserved-artifacts.js");
+test("malformed and mismatched preservation records produce no acknowledgement", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "h2a-preservation-store-"));
+  isolateDirectHostConfig(t, root);
   const path = join(root, "h2a-preserved.json");
   const valid = { schemaVersion: 1, host: "claude", root, entries: [first] };
   try {
+    const { readPreservedArtifacts, updatePreservedArtifacts } = await import("../dist/hosts/preserved-artifacts.js");
     for (const invalid of [
       { ...valid, schemaVersion: 2 },
       { ...valid, host: "codex" },
