@@ -152,6 +152,7 @@ import { H2A_HERMES_HOST } from "./hosts/hermes.js";
 import { H2A_OPENCODE_HOST } from "./hosts/opencode.js";
 import { H2A_MUSE_HOST } from "./hosts/muse.js";
 import { H2A_VIBE_HOST } from "./hosts/vibe.js";
+import { parseDirectArtifactAction } from "./hosts/direct-artifact-action.js";
 import {
   doctorHostInstallations,
   findLiveSessionsPredatingHostConfig,
@@ -603,7 +604,15 @@ export function renderCliHelp(
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
     "  h2a doctor no-tmp [--audit]   (check lane processes; audit recent host temp entries and notify conductors)",
-    "  h2a doctor [--root <path>] [--scan <dir>] [--prune] [--repair] [--dry-run] [--host <name>] [--skip-hosts] [--guard on|off] [--lifecycle on|off] [--workspace-scope on|off] [--identity-quarantine [--apply] [--include-slot <name>[,<name>]]]   (--identity-quarantine diagnoses crash-orphaned identity binding slots read-only; --apply, owner terminal only, moves redundant slots and orphan tmp names to identity/commits.quarantine/<stamp>/; --repair converges detected host components; --repair --dry-run reports host findings/actions without changing them; --prune deletes host-less/phantom/orphan inbox dirs + stray buses; dry-run by default)",
+    "  h2a doctor [--root <path>] [--scan <dir>] [--prune] [--repair] [--dry-run] [--host <name>]",
+    "    [--skip-hosts] [--guard on|off] [--lifecycle on|off] [--workspace-scope on|off]",
+    "    [--identity-quarantine [--apply] [--include-slot <name>[,<name>]]]",
+    "    --repair converges detected hosts. --repair --dry-run previews changes.",
+    "    --prune removes host-less, phantom and orphan inbox dirs and stray buses.",
+    "    --identity-quarantine diagnoses crash-orphaned binding slots. --apply moves redundant or orphaned slots",
+    "    into identity/commits.quarantine/<stamp>/ and requires the owner's terminal.",
+    "  h2a doctor --repair --host <claude|codex> [--dry-run] (--backup-and-replace <path> | --preserve <path>)",
+    "    Target one locally modified host-root-relative artifact. --backup-and-replace saves a private adjacent copy.",
     "  h2a doctor --identity-quarantine [--root <path>] --owner-signing-key <pem> (--grant-operator <instance> --grant-until <ISO date> | --revoke-operator <grant-id>)   (owner terminal only; manage the MCP operator grant)",
     "  h2a keepalive [--root <path>] [--interval <ms>] [--once]   (external keepalive prober — refreshes presence for agents whose tmux pane is still alive)",
     "  h2a rename --instance <id> --name <name> [--root <path>]   (set a live session's display name so peers can find it via discover --name)",
@@ -6627,8 +6636,23 @@ function cmdDoctorIdentityQuarantine(flags: Record<string, string>, streams: H2A
 function cmdDoctor(
   flags: Record<string, string>,
   streams: H2ACliStreams,
-  options: H2ACliOptions = {}
+  options: H2ACliOptions,
+  args: readonly string[]
 ): number {
+  try {
+    const targeted = parseDirectArtifactAction(args);
+    if (targeted) {
+      const { action, dryRun } = targeted;
+      const hostInstallations = (options.doctorHostInstallations ?? doctorHostInstallations)({
+        repair: true, dryRun, hosts: [action.host], artifactAction: action, stderr: streams.stderr
+      });
+      streams.stdout.write(`${JSON.stringify({ ok: hostInstallations.ok, checks: { hostInstallations } }, null, 2)}\n`);
+      return hostInstallations.ok ? 0 : 2;
+    }
+  } catch (error) {
+    streams.stderr.write(`h2a doctor: ${(error as Error).message}\n`);
+    return 2;
+  }
   if (flags["identity-quarantine"] === "true") return cmdDoctorIdentityQuarantine(flags, streams, options);
   if (flags.host && !isNativeHost(flags.host) && !['claude', 'codex'].includes(flags.host)) {
     streams.stderr.write('h2a doctor: --host must be claude|codex|vibe|muse|agy\n'); return 1;
@@ -8803,7 +8827,7 @@ export function runCli(
       return 2;
     });
   }
-  if (command === "doctor") return cmdDoctor(flags, streams, options);
+  if (command === "doctor") return cmdDoctor(flags, streams, options, argv.slice(1));
   if (command === "presence-reap") return cmdPresenceReap(flags, streams);
   if (command === "connect") return cmdConnect(flags, streams);
   if (command === "subcontractor") {
