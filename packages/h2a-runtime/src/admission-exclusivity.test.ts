@@ -908,5 +908,143 @@ describe("admission-exclusivity", () => {
         },
       }),
     ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    // Round 3 MINOR (#979): reverse boot reconciliation — 1 observed running incarnation, 0 durable reservations.
+    const reverseBoot = makeFixture("boot");
+    expect(
+      verifyExclusiveHostProof({
+        ...reverseBoot,
+        expectedBinding: { ...reverseBoot.expectedBinding, durableReservations: [] },
+        evidence: {
+          ...reverseBoot.evidence,
+          workloads: [
+            ...reverseBoot.evidence.workloads,
+            {
+              id: "wl:boot-orphan-run",
+              managerId: "system",
+              unitName: runningRes.unitName,
+              cgroupPath: runningRes.cgroupPath,
+              classification: "managed-p1",
+              sourcesConsistent: true,
+              runId: runningRes.runId,
+              incarnation: runningRes.incarnation,
+              state: "running",
+            },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+
+    // Round 3 MINOR (#979): equal cardinality (1 vs 1) with different incarnation identities.
+    for (const alt of [
+      { runId: runningRes.runId, incarnation: "inc-boot-other" },
+      { runId: "run:boot-other", incarnation: runningRes.incarnation },
+      { runId: "run:boot-other", incarnation: "inc-boot-other" },
+    ]) {
+      const equalCard = makeFixture("boot");
+      expect(
+        verifyExclusiveHostProof({
+          ...equalCard,
+          expectedBinding: { ...equalCard.expectedBinding, durableReservations: [runningRes] },
+          evidence: {
+            ...equalCard.evidence,
+            workloads: [
+              ...equalCard.evidence.workloads,
+              {
+                id: "wl:boot-alt-inc",
+                managerId: "system",
+                unitName: runningRes.unitName,
+                cgroupPath: runningRes.cgroupPath,
+                classification: "managed-p1",
+                sourcesConsistent: true,
+                runId: alt.runId,
+                incarnation: alt.incarnation,
+                state: "running",
+              },
+            ],
+          },
+        }),
+      ).toMatchObject({ ok: false, reason: "admission-workload-unknown" });
+    }
+  });
+
+  it("refuses throwing getters, sparse lists, extra array properties, and unnormalised cgroup aliases end-to-end", () => {
+    let getterCalls = 0;
+    const withGetter = <T extends object>(obj: T, prop: string): T => {
+      const copy = { ...obj };
+      Object.defineProperty(copy, prop, {
+        enumerable: true,
+        get() {
+          getterCalls += 1;
+          throw new Error(`consumer getter ${prop} must not run`);
+        },
+      });
+      return copy;
+    };
+
+    const gPol = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...gPol, expectedPolicy: withGetter(gPol.expectedPolicy, "hostId") }),
+    ).toMatchObject({ ok: false, reason: "admission-policy-invalid" });
+
+    const gBind = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...gBind, expectedBinding: withGetter(gBind.expectedBinding, "challenge") }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
+
+    const gClk = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...gClk, clock: withGetter(gClk.clock, "bootId") }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const gProof = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...gProof, evidence: withGetter(gProof.evidence, "challenge") }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+    expect(getterCalls).toBe(0);
+
+    // Sparse string list and workload array carrying an unexpected own property.
+    const sparseStacks: string[] = [];
+    sparseStacks[1] = "stack:ghost";
+    const sFix = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({ ...sFix, evidence: { ...sFix.evidence, activeExternalStacks: sparseStacks } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const eFix = makeFixture("reservation");
+    const extraWorkloads = Object.assign([...eFix.evidence.workloads], { unexpected: 1 });
+    expect(
+      verifyExclusiveHostProof({ ...eFix, evidence: { ...eFix.evidence, workloads: extraWorkloads } }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    // Equivalent unnormalised cgroup paths across distinct workloads and durable reservations.
+    const wlFix = makeFixture("reservation");
+    expect(
+      verifyExclusiveHostProof({
+        ...wlFix,
+        evidence: {
+          ...wlFix.evidence,
+          workloads: [
+            ...wlFix.evidence.workloads,
+            { id: "wl:a", managerId: "system", unitName: "a.scope", cgroupPath: "/a.scope", classification: "foreign", sourcesConsistent: true },
+            { id: "wl:b", managerId: "system", unitName: "b.scope", cgroupPath: "/./a.scope", classification: "foreign", sourcesConsistent: true },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-invalid" });
+
+    const resFix = makeFixture("boot");
+    expect(
+      verifyExclusiveHostProof({
+        ...resFix,
+        expectedBinding: {
+          ...resFix.expectedBinding,
+          durableReservations: [
+            { runId: "r1", incarnation: "i1", managerId: "system", unitName: "a.scope", cgroupPath: "/a.scope", state: "running" },
+            { runId: "r2", incarnation: "i2", managerId: "system", unitName: "b.scope", cgroupPath: "/./a.scope", state: "running" },
+          ],
+        },
+      }),
+    ).toMatchObject({ ok: false, reason: "admission-proof-binding" });
   });
 });
