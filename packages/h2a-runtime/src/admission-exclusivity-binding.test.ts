@@ -122,4 +122,82 @@ describe("admission-exclusivity-binding", () => {
     // Unknown field rejected.
     expect(validateExclusivityBinding({ ...makeBinding("boot", digest), extra: true })).toBeUndefined();
   });
+
+  it("rejects equivalent non-canonical reservation cgroup paths, throwing getters, and malformed reservation arrays", () => {
+    const digest = computeExclusiveHostPolicyDigest(makePolicyBody());
+
+    // Equivalent cgroup paths across distinct durable reservations are rejected.
+    const resA = {
+      runId: "r1",
+      incarnation: "i1",
+      managerId: "system",
+      unitName: "a.scope",
+      cgroupPath: "/a.scope",
+      state: "running" as const,
+    };
+    const resEquivDot = {
+      runId: "r2",
+      incarnation: "i2",
+      managerId: "system",
+      unitName: "b.scope",
+      cgroupPath: "/./a.scope",
+      state: "running" as const,
+    };
+    const resEquivSlash = { ...resEquivDot, cgroupPath: "//a.scope" };
+    const resEquivTrail = { ...resEquivDot, cgroupPath: "/a.scope/" };
+    expect(
+      validateExclusivityBinding({ ...makeBinding("boot", digest), durableReservations: [resA, resEquivDot] }),
+    ).toBeUndefined();
+    expect(
+      validateExclusivityBinding({ ...makeBinding("boot", digest), durableReservations: [resA, resEquivSlash] }),
+    ).toBeUndefined();
+    expect(
+      validateExclusivityBinding({ ...makeBinding("boot", digest), durableReservations: [resA, resEquivTrail] }),
+    ).toBeUndefined();
+
+    // Non-canonical parkedWorkload cgroup path is rejected.
+    const goBadPath = makeBinding("go", digest);
+    expect(
+      validateExclusivityBinding({
+        ...goBadPath,
+        durableReservations: [{ ...goBadPath.durableReservations[0]!, cgroupPath: "/./a.scope" }],
+        parkedWorkload: { ...goBadPath.parkedWorkload!, cgroupPath: "/./a.scope" },
+      }),
+    ).toBeUndefined();
+
+    // Throwing getters on binding, parkedWorkload, or durable reservation are refused without executing.
+    let getterCalls = 0;
+    const withGetter = <T extends object>(obj: T, prop: string): T => {
+      const copy = { ...obj };
+      Object.defineProperty(copy, prop, {
+        enumerable: true,
+        get() {
+          getterCalls += 1;
+          throw new Error(`binding getter ${prop} must not run`);
+        },
+      });
+      return copy;
+    };
+    expect(validateExclusivityBinding(withGetter(makeBinding("boot", digest), "challenge"))).toBeUndefined();
+    expect(
+      validateExclusivityBinding({ ...makeBinding("boot", digest), durableReservations: [withGetter(resA, "runId")] }),
+    ).toBeUndefined();
+    const goBase = makeBinding("go", digest);
+    expect(
+      validateExclusivityBinding({ ...goBase, parkedWorkload: withGetter(goBase.parkedWorkload!, "unitName") }),
+    ).toBeUndefined();
+    expect(getterCalls).toBe(0);
+
+    // Sparse durableReservations array and durableReservations carrying unexpected own properties are rejected.
+    const sparseRes: unknown[] = [];
+    sparseRes[1] = resA;
+    expect(
+      validateExclusivityBinding({ ...makeBinding("boot", digest), durableReservations: sparseRes }),
+    ).toBeUndefined();
+
+    const extraRes = Object.assign([resA], { unexpected: 1 });
+    expect(
+      validateExclusivityBinding({ ...makeBinding("boot", digest), durableReservations: extraRes }),
+    ).toBeUndefined();
+  });
 });
