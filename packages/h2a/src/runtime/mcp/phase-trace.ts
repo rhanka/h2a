@@ -85,9 +85,6 @@ export interface McpTraceOptions {
   readonly env?: Record<string, string | undefined>;
   /** Injected TTY check for the default writer; defaults to `process.stderr.isTTY`. */
   readonly stderrIsTTY?: boolean;
-  /** Diagnostic log path used when stderr is a TTY; defaults to the h2a state log. */
-  readonly diagnosticLogPath?: string;
-  readonly diagnosticLogMaxBytes?: number;
 }
 
 export interface McpTrace {
@@ -131,14 +128,9 @@ function safeId(value: unknown): string | number | undefined {
   return safeStr(value);
 }
 
-/** Default writer: never throws into the caller; off-TTY writes stderr unchanged, on a TTY (#873) routes to the diagnostic log. */
+/** Default writer: never throws into the caller; off-TTY writes stderr unchanged, on a TTY (#873) discards. */
 function defaultWriter(options: McpTraceOptions): (line: string) => void {
-  return createDiagnosticWriter(process.stderr, {
-    isTTY: options.stderrIsTTY,
-    logPath: options.diagnosticLogPath,
-    env: options.env,
-    maxBytes: options.diagnosticLogMaxBytes
-  });
+  return createDiagnosticWriter(process.stderr, { isTTY: options.stderrIsTTY });
 }
 
 class Trace implements McpTrace {
@@ -223,7 +215,7 @@ class Trace implements McpTrace {
     }
   }
 
-  child(role: McpTraceRole, options?: Pick<McpTraceOptions, "pid" | "writer" | "stderrIsTTY" | "diagnosticLogPath" | "diagnosticLogMaxBytes">): McpTrace {
+  child(role: McpTraceRole, options?: Pick<McpTraceOptions, "pid" | "writer" | "stderrIsTTY">): McpTrace {
     return new Trace({
       role,
       attemptId: this.attemptId,
@@ -231,8 +223,6 @@ class Trace implements McpTrace {
       now: this.now,
       env: this.env,
       stderrIsTTY: options?.stderrIsTTY,
-      diagnosticLogPath: options?.diagnosticLogPath,
-      diagnosticLogMaxBytes: options?.diagnosticLogMaxBytes,
       ...(options?.pid !== undefined ? { pid: options.pid } : {}),
       ...(options?.writer !== undefined ? { writer: options.writer } : {})
     });
