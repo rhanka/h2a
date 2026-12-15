@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { convergeAfterExplicitUpgrade } from '../dist/hosts/upgrade-equipment.js';
 import { createMcpServer } from '../dist/index.js';
+import { isolateDirectHostConfig } from './helpers/direct-host-config.js';
 test('explicit upgraded/current/deferred outcomes converge with the verified binary; failures and skip never launch', t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'upgrade-host-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -30,6 +31,7 @@ test('explicit upgraded/current/deferred outcomes converge with the verified bin
 });
 test('MCP identity/session responses preserve fields and include optional in-memory notices', t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'mcp-host-notices-'));
+  isolateDirectHostConfig(t, root);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let notices = [];
   const server = createMcpServer({ root, operatorNotices: () => notices });
