@@ -137,7 +137,11 @@ try {
   }
   }
 } catch (error) {
-  process.stderr.write(`h2a ${argv[0] ?? ""}: ${(error as Error).message}\n`);
+  const line = `h2a ${argv[0] ?? ""}: ${(error as Error).message}\n`;
+  const isMcpInvocation = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
+  const isMcpPrecheck = argv[0] === "mcp-central-precheck";
+  if (isMcpInvocation || isMcpPrecheck) createDiagnosticWriter(process.stderr)(line);
+  else process.stderr.write(line);
   if (argv[0] === "central" && !(error as Error).message.includes("no force mode")) {
     const { centralFailureExitCode } = await import("./runtime/mcp-central-operator.js");
     process.exitCode = centralFailureExitCode(error);
