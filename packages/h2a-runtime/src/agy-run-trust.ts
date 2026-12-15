@@ -5,6 +5,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   findEnclosingGitRoot, isPathUnderPrefix, OnboardingLaunchError, readAgyTrustPolicySync, safeRealpath,
 } from "./onboarding-core.js";
+import { captureTrustGrantTarget, readTrustLedgerSync, trustGrantState, type TrustLedgerDeps } from "./trust-ledger.js";
+import { evaluateTrustPolicy, loadTrustPolicy, type TrustPolicyDocument } from "./trust-policy.js";
 import { dedicatedRunWorktree } from "./vibe-headless.js";
 
 interface AgyRunTrustRequest {
@@ -21,13 +23,51 @@ export interface AgyWorktreeCreation extends AgyRunTrustRequest {
   readonly ino: bigint;
   readonly expiresAtMs: number;
   readonly state: "available" | "revoked" | "consumed";
+  /** #913 inc 8b bridge: the #912 ledger grant this run is bound to (never the runId itself). */
+  readonly ledgerGrantId?: string;
 }
 
-interface AgyRunTrustDeps {
-  readonly enabled?: boolean;
-  readonly readCreation: (runId: string) => AgyWorktreeCreation | undefined;
+/** Ledger/policy bridge deps (#913 inc 8b, design r2 §3.4): when supplied, the owner
+ * policy and the grant ledger are re-checked at preparation and at every GO fence. */
+export interface AgyLedgerBridgeDeps {
+  readonly ledger?: TrustLedgerDeps;
+  readonly policy?: TrustPolicyDocument;
   readonly now?: () => number;
   readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+interface AgyRunTrustDeps extends AgyLedgerBridgeDeps {
+  readonly enabled?: boolean;
+  readonly readCreation: (runId: string) => AgyWorktreeCreation | undefined;
+}
+
+const LEDGER_STATE_CODES = { revoked: "cli-trust-revoked", expired: "cli-trust-expired", stale: "cli-trust-stale" } as const;
+
+/** Re-check the owner policy and the bound ledger grant: it must still exist, still cover
+ * this exact path, and still be active. Bound records always fail closed if ledger deps
+ * are missing; a ledger revoke recorded after admission fails the next fence before GO. */
+export function assertAgyLedgerBridgeSync(record: AgyWorktreeCreation, deps: AgyLedgerBridgeDeps): void {
+  const env = deps.env ?? process.env;
+  if (record.ledgerGrantId !== undefined && deps.ledger === undefined) {
+    throw new OnboardingLaunchError({ code: "cli-trust-config-unreadable", phase: "onboarding", message: "AGY run trust requires a trust ledger dependency for a ledger-bound grant", retrySafe: true });
+  }
+  const policy = deps.policy ?? loadTrustPolicy({ env, targetReal: record.path, workspaceReal: record.scopeRoot }).policy;
+  const verdict = evaluateTrustPolicy(policy, { profile: "agy", targetReal: record.path, instance: record.actor });
+  if (!verdict.allowed) {
+    throw new OnboardingLaunchError({ code: verdict.code, phase: "onboarding", message: `AGY run trust refused by trust policy: ${verdict.reason}`, retrySafe: true });
+  }
+  if (deps.ledger === undefined) return;
+  const refuseLedger = (code: (typeof LEDGER_STATE_CODES)[keyof typeof LEDGER_STATE_CODES], message: string): never => {
+    throw new OnboardingLaunchError({ code, phase: "onboarding", message, retrySafe: true });
+  };
+  if (!record.ledgerGrantId) refuseLedger("cli-trust-revoked", "AGY run trust has no bound ledger grant");
+  const grant = readTrustLedgerSync({ ...deps.ledger, env: deps.ledger.env ?? env }).grants.find((entry) => entry.grantId === record.ledgerGrantId);
+  if (!grant || grant.profile !== "agy" || grant.path !== record.path) {
+    refuseLedger("cli-trust-revoked", "the bound ledger grant does not cover this AGY run path");
+  }
+  const now = (deps.now ?? deps.ledger.now ?? Date.now)();
+  const state = trustGrantState(grant!, captureTrustGrantTarget(record.path, { env })?.identity, now);
+  if (state !== "active") refuseLedger(LEDGER_STATE_CODES[state], `the bound ledger grant is ${state}`);
 }
 
 function exactPath(path: string): boolean {
@@ -98,6 +138,7 @@ export function prepareAgyRunTrustSync(request: AgyRunTrustRequest, deps: AgyRun
   if (!Number.isFinite(now) || !Number.isSafeInteger(record.expiresAtMs) || record.expiresAtMs <= now) {
     refuse("AGY worktree creation record has expired or has an invalid expiry");
   }
+  if (record.ledgerGrantId !== undefined || deps.ledger !== undefined || deps.policy !== undefined) assertAgyLedgerBridgeSync(record, deps);
 
   const settingsJson = JSON.stringify({ trustedWorkspaces: [path] });
   return {

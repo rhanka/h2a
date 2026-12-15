@@ -23,6 +23,7 @@ import { durableWorkspaceId } from "@sentropic/track";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  appendJsonlPrivate,
   codexConfigPath,
   deriveTrustWorkspaceId,
   h2aOwnerAlertsPath,
@@ -145,6 +146,15 @@ function conductorDeps(box: PolicyBox, extra: Partial<TrustCliDeps> = {}): Trust
     stderr: () => {},
     ...extra,
   };
+}
+
+// #913 inc 8b: `grant-conductor` refuses (deprecated); legacy setups seed the
+// retired `trust-conductors.jsonl` log directly — the read path stays live.
+function seedConductorGrant(box: PolicyBox, instance: string, wsReal: string): void {
+  appendJsonlPrivate(trustConductorsPath(box.env), {
+    instance, role: "CONDUCTOR", scope: deriveTrustWorkspaceId(TEST_MACHINE_ID, wsReal),
+    by: "owner-tty", at: new Date(box.now).toISOString(), workspaceReal: wsReal,
+  });
 }
 
 function writePresence(box: PolicyBox, workspacePath: string, instance = CONDUCTOR_INSTANCE, name?: string): void {
@@ -480,9 +490,7 @@ describe("owner-TTY trust policy CLI & enforcement in trust-cli.ts", () => {
 
     const wsReal = realpathSync(ws);
     writePresence(box, wsReal, CONDUCTOR_INSTANCE, "lead");
-    expect(
-      await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, wsReal, {}, ownerDeps(box, [basename(wsReal)])),
-    ).toBe(0);
+    seedConductorGrant(box, CONDUCTOR_INSTANCE, wsReal);
 
     // 1. Kill switch refuses BEFORE any write
     expect(await runTrustPolicyCommand("disable", {}, ownerDeps(box))).toBe(0);
@@ -696,8 +704,8 @@ describe("owner-TTY trust policy CLI & enforcement in trust-cli.ts", () => {
     writePresence(box, wsReal, realConductor, "real-lead");
     writePresence(box, wsReal, revokedConductor, "revoked-lead");
     writePresence(box, wsReal, ungrantedConductor, "stranger");
-    expect(await runTrustGrantConductorCommand(realConductor, wsReal, {}, ownerDeps(box, [basename(wsReal)]))).toBe(0);
-    expect(await runTrustGrantConductorCommand(revokedConductor, wsReal, {}, ownerDeps(box, [basename(wsReal)]))).toBe(0);
+    seedConductorGrant(box, realConductor, wsReal);
+    seedConductorGrant(box, revokedConductor, wsReal);
     expect(await runTrustGrantConductorCommand(revokedConductor, wsReal, { revoke: true }, ownerDeps(box, [basename(wsReal)]))).toBe(0);
 
     const museBefore = sha256File(musePath);

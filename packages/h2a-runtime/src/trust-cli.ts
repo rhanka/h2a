@@ -76,6 +76,7 @@ import { evaluateTrustPolicy, loadTrustPolicy, mutateTrustPolicy, type TrustPoli
 import { hasActiveProfileGrantSync } from "./trust-preflight.js";
 import { captureTrustGrantTarget, readTrustLedgerSync, recordTrustGrantSync, revokeTrustGrantsSync, trustGrantState, type TrustGrantSelector } from "./trust-ledger.js";
 export { captureTrustGrantTarget, readTrustLedgerSync, revokeTrustGrantsSync, trustGrantState } from "./trust-ledger.js";
+import { readAgyGrantJournalSync, revokeAgyGrantSync, type AgyGrantJournalDeps, type AgyInFlightEffect } from "./agy-grant-journal.js";
 
 export interface TrustCliDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -103,6 +104,8 @@ export interface TrustCliDeps {
    * protected `trust-policy.json`, and a denied policy still fails closed here.
    */
   readonly trustPolicy?: TrustPolicyDocument;
+  /** #893 journal (inc 8b bridge): ledger revokes revoke bound journal runs best-effort. */
+  readonly agyJournal?: AgyGrantJournalDeps;
 }
 
 export function isInsideH2aSessionEnv(
@@ -959,7 +962,7 @@ export function resolveConductorTrustContextSync(
     failTrust(
       "trust-caller-not-conductor",
       `instance ${instance} holds no active CONDUCTOR grant for ${workspaceReal}`,
-      "ask the owner to run `h2a trust grant-conductor` for this instance and workspace",
+      "ask the owner to run `h2a trust <profile> <workspace> --as <instance> --reason <text>` or grant via the MCP `h2a_trust` tool",
     );
   }
   if ((latest?.conductorName || !requireTrustGrant) && (!validConductorName(presence.name) || presences.some(entry =>
@@ -1629,7 +1632,7 @@ export async function runTrustGrantConductorCommand(
   assertOwnerTerminalAccess(deps);
 
   const instance = (instanceArg ?? "").trim();
-  if (!instance) failTrust("trust-caller-not-conductor", "grant-conductor requires an instance id");
+  if (!instance) failTrust("trust-caller-not-conductor", "revoke-conductor requires an instance id");
   if (options.name && (!validConductorName(instanceArg) || instance !== instanceArg)) {
     failTrust("trust-caller-not-conductor", "a conductor name cannot contain whitespace, controls, a colon or a tilde");
   }
@@ -1648,6 +1651,21 @@ export async function runTrustGrantConductorCommand(
     );
   }
   const expectedName = basename(workspaceReal);
+  // #913 inc 8b (design r2 §4): `grant-conductor` is deprecated — delegation now flows
+  // through the five-profile ledger grant (`h2a trust --as` / MCP `h2a_trust`).
+  // The deprecation is a FALLBACK, never a shortcut: the owner-TTY gate, the
+  // caller-not-conductor checks and the policy (kill switch, profile/instance/path
+  // deny lists) all decide FIRST, and nothing is written before any of them.
+  // `revoke-conductor` stays as the deny alias for legacy delegations.
+  if (!options.revoke) {
+    const actor = { ...(options.name ? { conductorName: instance } : { instance }), workspaceReal };
+    for (const cli of ["muse", "codex"] as const) enforceTrustPolicySync(cli, workspaceReal, actor, deps);
+    failTrust(
+      "cli-trust-refused",
+      "`grant-conductor` is deprecated: delegate folder trust with `h2a trust <profile> <workspace> --as <instance> --reason <text>` or the MCP `h2a_trust` grant action",
+      "revoke-conductor remains available as a deny alias for existing delegations",
+    );
+  }
   const verb = options.revoke ? "REVOKE" : "GRANT";
   stdout(`Target: ${workspaceReal}\nScope:  conductor delegation (muse, codex; exact directory only)\n`);
   const reply = (await promptLine(`Type folder name "${expectedName}" to ${verb} CONDUCTOR delegation: `)).trim();
@@ -1838,27 +1856,59 @@ function withdrawAgyTrustSync(env: Readonly<Record<string, string | undefined>>,
   return filtered.length !== existing.length;
 }
 
+export interface AgyJournalRevokeRunEffect { readonly runId?: string; readonly ledgerGrantId: string; readonly inFlightEffect: AgyInFlightEffect; readonly error?: string }
+export interface AgyJournalRevokeResult { readonly journalSyncPending: boolean; readonly inFlightEffect: AgyInFlightEffect; readonly runs: readonly AgyJournalRevokeRunEffect[] }
+
+/** Best-effort #893 journal revocation after the ledger write (design r2 §3 lock order):
+ * keeps the ledger revoke authoritative, records any journal failure as `journalSyncPending:true`
+ * + `inFlightEffect:"sync-pending"`, and surfaces the actual per-run effect to callers. */
+export function revokeBoundJournalRunsSync(deps: TrustCliDeps, ledgerGrantIds: readonly string[]): AgyJournalRevokeResult {
+  const journal = deps.agyJournal;
+  if (journal?.enabled !== true || ledgerGrantIds.length === 0) return { journalSyncPending: false, inFlightEffect: "refused-at-next-fence", runs: [] };
+  const bound = new Set(ledgerGrantIds), runs: AgyJournalRevokeRunEffect[] = [];
+  let grants: ReturnType<typeof readAgyGrantJournalSync>["grants"];
+  try { grants = readAgyGrantJournalSync(journal).grants; } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return { journalSyncPending: true, inFlightEffect: "sync-pending", runs: [...bound].map((ledgerGrantId) => ({ ledgerGrantId, inFlightEffect: "sync-pending" as const, error: msg })) };
+  }
+  let journalSyncPending = false;
+  for (const grant of Object.values(grants)) {
+    if (grant.ledgerGrantId === undefined || !bound.has(grant.ledgerGrantId)) continue;
+    try { runs.push({ runId: grant.runId, ledgerGrantId: grant.ledgerGrantId, inFlightEffect: revokeAgyGrantSync(grant.runId, journal) }); } catch (error) {
+      journalSyncPending = true;
+      runs.push({ runId: grant.runId, ledgerGrantId: grant.ledgerGrantId, inFlightEffect: "sync-pending", error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  const inFlightEffect: AgyInFlightEffect = journalSyncPending ? "sync-pending" : runs.some((r) => r.inFlightEffect === "stopping-signaled") ? "stopping-signaled" : "refused-at-next-fence";
+  return { journalSyncPending, inFlightEffect, runs };
+}
+
 /** Conductor revoke (#913 inc 7, design r2 §3): ledger `revoked` FIRST, then `agy.exact`, then the audit
  *  event — never `settings.json`, never an `owner-tty` grant, never a non-agy config it cannot withdraw. */
-export function revokeConductorFolderTrustSync(selector: TrustGrantSelector, ctx: ConductorTrustContext, reason: string, deps: TrustCliDeps = {}): { readonly grantIds: readonly string[]; readonly alreadyInactive: boolean } {
+export function revokeConductorFolderTrustSync(selector: TrustGrantSelector, ctx: ConductorTrustContext, reason: string, deps: TrustCliDeps = {}): { readonly grantIds: readonly string[]; readonly alreadyInactive: boolean; readonly inFlightEffect: AgyInFlightEffect; readonly inFlightEffects: readonly AgyJournalRevokeRunEffect[]; readonly journalSyncPending: boolean } {
   const env = deps.env ?? process.env, nowMs = (deps.now ?? Date.now)(), owned = readTrustLedgerSync({ env }).grants.filter((grant) => grant.localCloneKey === selector.localCloneKey && (selector.grantId !== undefined ? grant.grantId === selector.grantId : grant.profile === selector.profile && grant.path === selector.path));
   if (owned.length === 0) failTrust("cli-trust-refused", selector.grantId !== undefined ? `unknown trust grant ${selector.grantId} in this clone` : "no trust grant for this profile and workspace in this clone");
   const selected = owned.filter((grant) => grant.state === "active");
   for (const grant of selected) { if (grant.grantor.kind !== "conductor") failTrust("cli-trust-refused", "a conductor cannot revoke an owner trust grant"); if (grant.profile !== "agy") failTrust("cli-trust-refused", `a ${grant.profile} grant also lives in the native config; withdraw it with: h2a trust ${grant.profile} ${grant.path} --refuse`); }
   probeTrustAuditSinksSync(env, trustUid());
-  const out = revokeTrustGrantsSync(selector, ctx.instance, { env, ...(deps.now ? { now: deps.now } : {}), ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) }); if (out.alreadyInactive) return out;
+  const out = revokeTrustGrantsSync(selector, ctx.instance, { env, ...(deps.now ? { now: deps.now } : {}), ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) });
+  const sync = revokeBoundJournalRunsSync(deps, [...out.grantIds, ...selected.map((grant) => grant.grantId)]);
+  const result = { ...out, inFlightEffect: sync.inFlightEffect, inFlightEffects: sync.runs, journalSyncPending: sync.journalSyncPending };
+  if (out.alreadyInactive) return result;
   withTrustMutationLocksSync(deps, () => {
     const approvalsPath = h2aTrustApprovalsPath(env), previous = readNativeTrustFile(approvalsPath), approvals = readApprovalsMutable(approvalsPath);
     const active = new Set(readTrustLedgerSync({ env }).grants.filter((other) => trustGrantState(other, captureTrustGrantTarget(other.path, { env, ...(deps.machineId ? { machineId: deps.machineId } : {}) })?.identity, nowMs) === "active").map((other) => other.path));
     try {
       for (const grant of selected) {
         if (!active.has(grant.path)) approvals.agy.exact = approvals.agy.exact.filter((path) => (safeRealpath(path) ?? resolve(path)) !== grant.path);
-        (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), { id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli: "agy", action: "revoke", path: grant.path, scope: "exact", actor: ctx.instance, channel: "mcp", ...(ctx.conductorName ? { conductorName: ctx.conductorName } : {}), ...(ctx.workspaceId ? { workspaceId: ctx.workspaceId } : {}), ...(ctx.sessionId ? { incarnation: ctx.sessionId } : {}), reason, settingsWritten: false, grantId: grant.grantId, localCloneKey: grant.localCloneKey });
+        const grantRuns = sync.runs.filter((r) => r.ledgerGrantId === grant.grantId), pending = grantRuns.some((r) => r.inFlightEffect === "sync-pending");
+        const inFlightEffect: AgyInFlightEffect = pending ? "sync-pending" : grantRuns.some((r) => r.inFlightEffect === "stopping-signaled") ? "stopping-signaled" : "refused-at-next-fence";
+        (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), { id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli: "agy", action: "revoke", path: grant.path, scope: "exact", actor: ctx.instance, channel: "mcp", ...(ctx.conductorName ? { conductorName: ctx.conductorName } : {}), ...(ctx.workspaceId ? { workspaceId: ctx.workspaceId } : {}), ...(ctx.sessionId ? { incarnation: ctx.sessionId } : {}), reason, settingsWritten: false, grantId: grant.grantId, localCloneKey: grant.localCloneKey, inFlightEffect, ...(pending ? { journalSyncPending: true } : {}) });
       }
       writeFileAtomicPrivate(approvalsPath, `${JSON.stringify(approvals, null, 2)}\n`);
     } catch (error) { restoreTrustConfigSync(approvalsPath, previous); throw error; }
   });
-  return out;
+  return result;
 }
 
 export async function runTrustListCommand(
@@ -1877,16 +1927,18 @@ export async function runTrustListCommand(
 
 /** Revoke persists `revoked` in the ledger FIRST, then withdraws the native entry, then audits. */
 export async function runTrustRevokeCommand(grantId: string, options: { readonly reason?: string } = {}, deps: TrustCliDeps = {}): Promise<number> {
-  const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); }), nowMs = (deps.now ?? Date.now)();
+  const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); }), stderr = deps.stderr ?? ((s: string) => { process.stderr.write(s); }), nowMs = (deps.now ?? Date.now)();
   emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
   const grant = readTrustLedgerSync({ env }).grants.find((record) => record.grantId === grantId);
   if (!grant) failTrust("cli-trust-refused", `unknown trust grant ${grantId}`);
   if (grant.profile !== "agy") failTrust("cli-trust-refused", `a ${grant.profile} grant also lives in the native config; withdraw it with: h2a trust ${grant.profile} ${grant.path} --refuse`);
   probeTrustAuditSinksSync(env, trustUid());
   const { alreadyInactive } = revokeTrustGrantsSync({ grantId }, "owner-tty", { env, ...(deps.now ? { now: deps.now } : {}), ...(deps.flockCandidates ? { flockCandidates: deps.flockCandidates } : {}) });
+  const sync = revokeBoundJournalRunsSync(deps, [grantId]);
   const settingsWritten = withTrustMutationLocksSync(deps, () => withdrawAgyTrustSync(env, grant.path, nowMs));
-  (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), { id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli: "agy", action: "revoke", path: grant.path, scope: "exact", actor: "owner-tty", channel: "owner-tty", grantId, settingsWritten, ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}) });
-  stdout(`[h2a trust] ${alreadyInactive ? "already revoked" : "revoked"} agy grant ${grantId}: ${grant.path}\n`);
+  (deps.auditSink ?? defaultAuditSink)(h2aTrustAuditPath(env), { id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli: "agy", action: "revoke", path: grant.path, scope: "exact", actor: "owner-tty", channel: "owner-tty", grantId, settingsWritten, inFlightEffect: sync.inFlightEffect, ...(sync.journalSyncPending ? { journalSyncPending: true } : {}), ...(options.reason?.trim() ? { reason: options.reason.trim() } : {}) });
+  stdout(`[h2a trust] ${alreadyInactive ? "already revoked" : "revoked"} agy grant ${grantId}: ${grant.path}${sync.runs.length > 0 ? ` (inFlightEffect=${sync.inFlightEffect}; runs=${sync.runs.map((r) => `${r.runId ?? "*"}:${r.inFlightEffect}`).join(",")})` : ""}\n`);
+  if (sync.journalSyncPending) stderr(`[h2a trust] warning: journalSyncPending=true for grant ${grantId} (${sync.runs.filter((r) => r.error).map((r) => r.error).join("; ")})\n`);
   return 0;
 }
 
@@ -2165,7 +2217,9 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
 
   for (const verb of ["grant-conductor", "revoke-conductor"] as const) {
     trust.command(`${verb} <instanceOrWorkspace> [workspaceDir]`)
-      .description("Grant or revoke folder trust delegation from the owner terminal")
+      .description(verb === "grant-conductor"
+        ? "Deprecated: refuses; delegate with `h2a trust <profile> <workspace> --as <instance> --reason <text>` or the MCP `h2a_trust` grant"
+        : "Deny alias: record a legacy conductor-delegation withdrawal (owner terminal); prefer `h2a trust revoke <grantId>`")
       .option("--name <name>", "stable conductor name, scoped to the workspace")
       .action(async (first: string, second: string | undefined, opts: { name?: string }) => {
         try {
