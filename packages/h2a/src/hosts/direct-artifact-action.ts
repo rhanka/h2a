@@ -12,9 +12,12 @@ export interface DirectArtifactAction {
 }
 
 export function parseDirectArtifactAction(args: readonly string[]) {
-  if (!args.includes("--backup-and-replace") && !args.includes("--preserve")) return undefined;
+  const actions = ["--backup-and-replace", "--preserve"];
+  const assignment = actions.find((flag) => args.some((arg) => arg.startsWith(`${flag}=`)));
+  if (assignment) throw new Error(`use ${assignment} <path> without '='`);
+  if (!actions.some((flag) => args.includes(flag))) return undefined;
   const parsed = new Map<string, string>();
-  const values = ["--host", "--backup-and-replace", "--preserve"];
+  const values = ["--host", ...actions];
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
     if (parsed.has(flag)) throw new Error(`expected one ${flag}`);
