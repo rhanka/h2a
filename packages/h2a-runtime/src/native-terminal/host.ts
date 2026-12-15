@@ -1829,6 +1829,7 @@ export class NativeTerminalHost {
     expectedGeneration: string,
     expectedIncarnation: string,
     signal: NativeTerminalStopSignal = "SIGTERM",
+    pane?: { controllerEpoch: number; foregroundRevision: number; lease: NativeTerminalControllerLease | undefined },
   ): NativeTerminalSessionState {
     if (expectedGeneration !== this.#generation) {
       throw new Error("stale terminal host generation");
@@ -1836,6 +1837,17 @@ export class NativeTerminalHost {
     const record = this.#requireControllableSession(id);
     if (record.incarnation !== expectedIncarnation) {
       throw new Error("stale terminal session incarnation");
+    }
+    if (pane !== undefined) {
+      const foreground = this.#refreshApplication(record);
+      if (record.status !== "running" || foreground.foregroundRevision !== pane.foregroundRevision ||
+        (foreground.applicationFacet !== "shell" && foreground.applicationFacet !== "cli")) {
+        throw new Error("terminal foreground changed before pane stop");
+      }
+      if (record.controllerEpoch !== pane.controllerEpoch ||
+        (record.controllerId !== null && (!pane.lease || !this.#leaseMatchesSession(record, pane.lease)))) {
+        throw new Error("terminal controller changed before pane stop or belongs to another client");
+      }
     }
     if (record.respawning) {
       throw new Error(`terminal session respawn already in progress: ${id}`);
