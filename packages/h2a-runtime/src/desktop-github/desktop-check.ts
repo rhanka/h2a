@@ -29,7 +29,8 @@ const validUnixBus = (v: string): boolean => {
     if (value === "" || seen.has(key) || !["path", "abstract", "guid"].includes(key)) return false;
     seen.add(key);
     if (key === "guid" && !/^[0-9a-fA-F]{32}$/.test(value)) return false;
-    if (key === "path" && !isAbsolute(value)) return false;
+    if (key !== "guid" && !/^(?:[0-9A-Za-z._/\\*-]|%(?!00)[0-9a-fA-F]{2})+$/.test(value)) return false;
+    if (key === "path" && !isAbsolute(value.replace(/^%2[fF]/, "/"))) return false;
     if ((key === "path" || key === "abstract") && endpoint === "") endpoint = value;
     else if (key === "path" || key === "abstract") return false;
   }
@@ -40,7 +41,7 @@ const defaultRun = (spawn: typeof spawnSync): NativeRun => (file, args, opts) =>
     maxBuffer: 4096, shell: false, env: opts.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const err = (r.error as NodeJS.ErrnoException | undefined)?.code;
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "",
-    timedOut: err === "ETIMEDOUT", tooLarge: err === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" };
+    timedOut: err === "ETIMEDOUT", tooLarge: err === "ENOBUFS" || err === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" };
 };
 export function checkDesktop(deps: DesktopDeps): DesktopResult {
   const rawCollection = clean(deps.env.H2A_SECRET_COLLECTION);
@@ -61,8 +62,8 @@ export function checkDesktop(deps: DesktopDeps): DesktopResult {
   const now = deps.now ?? (() => performance.now());
   const start = now();
   const call = (tail: readonly string[]): NativeReply | undefined => {
-    const remaining = TOTAL_MS - (now() - start);
-    if (remaining <= 0) return undefined;
+    const remaining = Math.floor(TOTAL_MS - (now() - start));
+    if (remaining < 1) return undefined;
     const timeoutMs = Math.min(PER_CALL_MS, remaining);
     const reply = run(BUSCTL, ["--user", "--no-pager", "--no-legend", "--auto-start=no",
       "--allow-interactive-authorization=no", `--timeout=${timeoutMs}ms`, ...tail], { timeoutMs, env });
