@@ -139,8 +139,9 @@ function selectHostTempBase(env = process.env) {
   return base;
 }
 
-function probeBwrapNamespace({ unshareNet = false, probeDir }) {
-  const hostTmpDevice = findCoveringMount(parseMountInfo(readFileSync("/proc/self/mountinfo", "utf8")), "/tmp")?.dev;
+function probeBwrapNamespace({ unshareNet = false, probeDir, runSync = spawnSync, readText = readFileSync }) {
+  const mountInfo = readText("/proc/self/mountinfo", "utf8");
+  const hostTmpDevice = findCoveringMount(parseMountInfo(mountInfo), "/tmp")?.dev;
   const witness = join(probeDir, "probe-ro");
   rmSync(witness, { force: true });
   writeFileSync(witness, "ro\n", { mode: 0o644 });
@@ -191,7 +192,7 @@ function probeBwrapNamespace({ unshareNet = false, probeDir }) {
       }
     `,
   ];
-  const res = spawnSync("bwrap", args, { encoding: "utf8", timeout: 15_000 });
+  const res = runSync("bwrap", args, { encoding: "utf8", timeout: 15_000 });
   return {
     ok: !res.error && res.status === 0,
     status: res.status,
@@ -200,33 +201,49 @@ function probeBwrapNamespace({ unshareNet = false, probeDir }) {
   };
 }
 
-function runPrepareCi() {
-  if (process.platform !== "linux" || !isDisposableGitHubVm(process.env)) {
-    failIncomplete("--prepare-ci is restricted to disposable Linux GitHub-hosted runners");
+export function runPrepareCi(deps = {}) {
+  const {
+    env = process.env,
+    platform = process.platform,
+    runSync = spawnSync,
+    hasFile = existsSync,
+    readText = readFileSync,
+    stdout = process.stdout,
+    stderr = process.stderr,
+    exit = process.exit,
+  } = deps;
+  const incomplete = (message) => {
+    stderr.write(`test-sandbox: qualification-incomplete: ${message}\n`);
+    return exit(QUALIFICATION_INCOMPLETE_EXIT);
+  };
+  if (platform !== "linux" || !isDisposableGitHubVm(env)) {
+    return incomplete("--prepare-ci is restricted to disposable Linux GitHub-hosted runners");
   }
-  const base = selectHostTempBase(process.env);
+  const base = selectHostTempBase(env);
   const probeDir = mkdtempSync(join(base, "prepare-probe-"));
   try {
     // 1. Short probe first: if bwrap already works, install nothing.
-    const initial = probeBwrapNamespace({ unshareNet: false, probeDir });
+    const initial = probeBwrapNamespace({ unshareNet: false, probeDir, runSync, readText });
     if (initial.ok) {
-      process.stdout.write("test-sandbox: --prepare-ci: bubblewrap barrier already verified\n");
-      process.exit(0);
+      stdout.write("test-sandbox: --prepare-ci: bubblewrap barrier already verified\n");
+      return exit(0);
     }
 
     // 2. Install bubblewrap and uidmap if absent (bounded lock wait + retries).
-    const hasBwrap = spawnSync("which", ["bwrap"], { encoding: "utf8" }).status === 0;
-    const hasNewuidmap = spawnSync("which", ["newuidmap"], { encoding: "utf8" }).status === 0;
+    const hasBwrap = runSync("which", ["bwrap"], { encoding: "utf8" }).status === 0;
+    const hasNewuidmap = runSync("which", ["newuidmap"], { encoding: "utf8" }).status === 0;
     if (!hasBwrap || !hasNewuidmap) {
       let installed = false;
       for (let attempt = 1; attempt <= 3; attempt += 1) {
-        const upd = spawnSync(
+        const upd = runSync(
           "sudo",
           ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-qq"],
           { stdio: "inherit", timeout: 180_000 },
         );
-        if (upd.status !== 0) continue;
-        const inst = spawnSync(
+        if (upd.status !== 0) {
+          continue;
+        }
+        const inst = runSync(
           "sudo",
           [
             "env",
@@ -248,23 +265,26 @@ function runPrepareCi() {
         }
       }
       if (!installed) {
-        failIncomplete("failed to install bubblewrap and uidmap via apt-get");
+        return incomplete("failed to install bubblewrap and uidmap via apt-get");
       }
     }
 
     // 3. Re-probe after package install.
-    const afterInstall = probeBwrapNamespace({ unshareNet: false, probeDir });
+    const afterInstall = probeBwrapNamespace({ unshareNet: false, probeDir, runSync, readText });
     if (afterInstall.ok) {
-      process.stdout.write("test-sandbox: --prepare-ci: bubblewrap barrier verified after install\n");
-      process.exit(0);
+      stdout.write("test-sandbox: --prepare-ci: bubblewrap barrier verified after install\n");
+      return exit(0);
     }
 
     // 4. On Ubuntu with kernel.apparmor_restrict_unprivileged_userns=1, install
     //    a scoped AppArmor profile for /usr/bin/bwrap ONLY (never relax global sysctl).
     let restricted = false;
     try {
-      restricted = readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim() === "1";
-    } catch { /* ignore */ }
+      const sysctlPath = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+      restricted = readText(sysctlPath, "utf8").trim() === "1";
+    } catch {
+      /* ignore */
+    }
     if (restricted) {
       const profile = [
         "abi <abi/4.0>,",
@@ -278,25 +298,24 @@ function runPrepareCi() {
       ].join("\n");
       const profileTmp = join(probeDir, "bwrap.apparmor");
       writeFileSync(profileTmp, profile, { mode: 0o644 });
-      spawnSync("sudo", ["install", "-m", "0644", profileTmp, "/etc/apparmor.d/bwrap"], {
+      runSync("sudo", ["install", "-m", "0644", profileTmp, "/etc/apparmor.d/bwrap"], {
         stdio: "inherit",
         timeout: 30_000,
       });
-      spawnSync("sudo", ["apparmor_parser", "-r", "/etc/apparmor.d/bwrap"], {
+      runSync("sudo", ["apparmor_parser", "-r", "/etc/apparmor.d/bwrap"], {
         stdio: "inherit",
         timeout: 30_000,
       });
     }
 
     // 5. Final mandatory verification probe.
-    const finalProbe = probeBwrapNamespace({ unshareNet: false, probeDir });
+    const finalProbe = probeBwrapNamespace({ unshareNet: false, probeDir, runSync, readText });
     if (!finalProbe.ok) {
-      failIncomplete(
-        `bubblewrap namespace probe failed after preparation: ${finalProbe.stderr || finalProbe.error || `exit ${finalProbe.status}`}`,
-      );
+      const detail = finalProbe.stderr || finalProbe.error || `exit ${finalProbe.status}`;
+      return incomplete(`bubblewrap namespace probe failed after preparation: ${detail}`);
     }
-    process.stdout.write("test-sandbox: --prepare-ci: bubblewrap barrier verified\n");
-    process.exit(0);
+    stdout.write("test-sandbox: --prepare-ci: bubblewrap barrier verified\n");
+    return exit(0);
   } finally {
     rmSync(probeDir, { recursive: true, force: true });
   }
@@ -1304,4 +1323,14 @@ async function main() {
   }
 }
 
-await main();
+const invokedAsMain = Boolean(process.argv[1]) && (() => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (invokedAsMain) {
+  await main();
+}
