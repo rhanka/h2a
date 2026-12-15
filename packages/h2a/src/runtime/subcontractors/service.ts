@@ -361,7 +361,7 @@ async function performOperation(options: SubcontractorOptions, args: Record<stri
           const selected = typeof args.grantId === "string" && args.grantId ? { grantId: args.grantId, localCloneKey: identity.localCloneKey } : { profile: profileOf(args), path: target, localCloneKey: identity.localCloneKey };
           const revoked = trust.revokeConductorFolderTrustSync(selected, identity, reason, { ...deps,
             auditSink: (file, event) => (deps.auditSink ?? appendJsonlPrivate)(file, { ...event, harnessOperationId: base.id }) });
-          return apply({ grantIds: revoked.grantIds }, { revoked: revoked.grantIds, alreadyInactive: revoked.alreadyInactive });
+          return apply({ grantIds: revoked.grantIds }, { revoked: revoked.grantIds, alreadyInactive: revoked.alreadyInactive, inFlightEffect: revoked.inFlightEffect, inFlightEffects: revoked.inFlightEffects, ...(revoked.journalSyncPending ? { journalSyncPending: true } : {}) });
         }
         const profile = profileOf(args);
         if (args.refuse !== undefined) throw new Error("folder refusals are reserved for the owner");

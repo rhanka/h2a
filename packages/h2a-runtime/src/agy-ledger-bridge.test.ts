@@ -5,11 +5,12 @@
  * Roots live under the attested sandbox root (worktree `tmp/`) or the worktree
  * `.tmp/` on an unconfined run; HOME/XDG are fixture-local; no real agy binary. */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  advanceAgySlotSync,
   bindAgyProvisionerGrantSync,
   consumeAndReserveAgyGrantSync,
   handoffAgyGoSync,
@@ -17,9 +18,11 @@ import {
   revokeAgyGrantSync,
   type AgyGrantJournalDeps,
 } from "./agy-grant-journal.js";
-import { recordTrustGrantSync, revokeTrustGrantsSync } from "./trust-ledger.js";
+import { prepareAgyRunTrustSync } from "./agy-run-trust.js";
+import { type TrustAuditEvent } from "./onboarding-core.js";
+import { readTrustLedgerSync, recordTrustGrantSync, revokeTrustGrantsSync } from "./trust-ledger.js";
 import { TRUST_POLICY_BASE, type TrustPolicyDocument } from "./trust-policy.js";
-import { runTrustRevokeCommand } from "./trust-cli.js";
+import { revokeConductorFolderTrustSync, runTrustRevokeCommand } from "./trust-cli.js";
 
 // Confined runs write under the attested state root; unconfined local runs fall back
 // to the worktree `.tmp/` — never the host temp dir. (`dirname` on a trailing-slash
@@ -123,16 +126,36 @@ describe("AGY ledger bridge (#913 inc 8b)", () => {
       .toThrowError(expect.objectContaining({ code: "trust-policy-disabled" }));
   });
 
-  it("revokeAgyGrantSync is a safe no-op when disabled, unknown, or settled", () => {
+  it("revokeAgyGrantSync is a safe no-op with zero writes when disabled, unknown, already revoked, or settled", () => {
     const fx = makeFixture();
-    expect(() => revokeAgyGrantSync("run-x", { journalPath: fx.journalPath, env: fx.env, now: fx.now })).not.toThrow();
-    expect(() => revokeAgyGrantSync("unknown-run-id", fx.deps())).not.toThrow();
+    let writes = 0;
+    const noWritePersist = () => { writes += 1; throw new Error("unexpected journal write on no-op"); };
+    expect(revokeAgyGrantSync("run-x", { journalPath: fx.journalPath, env: fx.env, now: fx.now, persist: noWritePersist })).toBe("refused-at-next-fence");
+    expect(existsSync(fx.journalPath)).toBe(false);
+    expect(revokeAgyGrantSync("unknown-run-id", fx.deps({ persist: noWritePersist }))).toBe("refused-at-next-fence");
+    expect(existsSync(fx.journalPath)).toBe(false);
+    expect(writes).toBe(0);
+
     const creation = fx.bind();
-    revokeAgyGrantSync(creation.runId, fx.deps());
+    expect(revokeAgyGrantSync(creation.runId, fx.deps())).toBe("refused-at-next-fence");
     expect(readAgyGrantJournalSync(fx.deps()).grants[creation.runId]?.state).toBe("revoked");
-    expect(() => revokeAgyGrantSync(creation.runId, fx.deps())).not.toThrow();
+    // Repeating revocation of an already-revoked grant must not rewrite the journal.
+    expect(revokeAgyGrantSync(creation.runId, fx.deps({ persist: noWritePersist }))).toBe("refused-at-next-fence");
+    expect(writes).toBe(0);
     expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput(creation.runId), fx.deps()))
       .toThrowError(expect.objectContaining({ code: "cli-workspace-not-trusted" }));
+
+    // Really settled run: bound -> consumed -> go-accepted -> stopping -> settled; revoke is a zero-write no-op.
+    const settled = fx.bind();
+    consumeAndReserveAgyGrantSync(fx.reserveInput(settled.runId), fx.deps());
+    handoffAgyGoSync({ runId: settled.runId, incarnation: "inc-1" }, () => "ack", fx.deps());
+    advanceAgySlotSync({ runId: settled.runId, incarnation: "inc-1", target: "stopping" }, fx.deps());
+    expect(advanceAgySlotSync({ runId: settled.runId, incarnation: "inc-1", target: "settled", emptyProven: true, endpointsClosed: true }, fx.deps())).toBeNull();
+    const settledJournal = readAgyGrantJournalSync(fx.deps());
+    expect(settledJournal.slot).toBeNull();
+    expect(settledJournal.tombstones[settled.runId]?.settledAtMs).toBeTypeOf("number");
+    expect(revokeAgyGrantSync(settled.runId, fx.deps({ persist: noWritePersist }))).toBe("refused-at-next-fence");
+    expect(writes).toBe(0);
   });
 
   it("a ledger revoke via h2a trust revoke revokes the bound journal run best-effort", async () => {
@@ -140,13 +163,19 @@ describe("AGY ledger bridge (#913 inc 8b)", () => {
     const creation = fx.bind();
     consumeAndReserveAgyGrantSync(fx.reserveInput(creation.runId), fx.deps());
     mkdirSync(join(fx.root, "run"), { recursive: true, mode: 0o700 });
+    const out: string[] = [];
+    const audited: TrustAuditEvent[] = [];
     await runTrustRevokeCommand(fx.ledgerGrant.grantId, { reason: "bridge hook" }, {
       env: fx.env, stdinIsTTY: true, stdoutIsTTY: true, now: fx.now, startLockPath: join(fx.root, "run", "agy-start.lock"),
-      stdout: () => undefined, auditSink: () => undefined, agyJournal: fx.deps(),
+      stdout: (line) => { out.push(line); }, auditSink: (_path, ev) => { audited.push(ev); }, agyJournal: fx.deps(),
     });
     const journal = readAgyGrantJournalSync(fx.deps());
     expect(journal.slot?.state).toBe("stopping");
     expect(journal.grants[creation.runId]?.ledgerGrantId).toBe(fx.ledgerGrant.grantId);
+    expect(out.join("")).toContain(`inFlightEffect=refused-at-next-fence`);
+    expect(out.join("")).toContain(`${creation.runId}:refused-at-next-fence`);
+    expect(audited.at(-1)?.inFlightEffect).toBe("refused-at-next-fence");
+    expect(audited.at(-1)?.journalSyncPending).toBeUndefined();
   });
 
   it("revoke after GO sets stopping and never kills silently", () => {
@@ -155,7 +184,163 @@ describe("AGY ledger bridge (#913 inc 8b)", () => {
     consumeAndReserveAgyGrantSync(fx.reserveInput(creation.runId), fx.deps());
     handoffAgyGoSync({ runId: creation.runId, incarnation: "inc-1" }, () => "ack", fx.deps());
     expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("go-accepted");
-    revokeAgyGrantSync(creation.runId, fx.deps());
+    expect(revokeAgyGrantSync(creation.runId, fx.deps())).toBe("stopping-signaled");
     expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("stopping");
+  });
+
+  it("refuses fail-closed when ledger dependency is missing at admission, preparation, and GO for a bound record (B2)", () => {
+    const fx = makeFixture();
+    const noBridge: AgyGrantJournalDeps = { enabled: true, journalPath: fx.journalPath, now: fx.now, env: fx.env };
+    const policyOnly: AgyGrantJournalDeps = { ...noBridge, policy: TRUST_POLICY_BASE };
+
+    // Admission with ledgerGrantId refuses when ledger dep is missing (both bare and policy-only).
+    for (const missing of [noBridge, policyOnly]) {
+      expect(() => bindAgyProvisionerGrantSync(
+        { actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.laneReal, expiresAtMs: fx.now() + 3_600_000, ledgerGrantId: fx.ledgerGrant.grantId },
+        missing,
+      )).toThrowError(expect.objectContaining({ code: "cli-trust-config-unreadable" }));
+    }
+    expect(existsSync(fx.journalPath)).toBe(false);
+
+    // Valid admission, then preparation refuses without ledger dep (both via journal consume and direct prepare).
+    const creation = fx.bind();
+    for (const missing of [noBridge, policyOnly]) {
+      expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput(creation.runId), missing))
+        .toThrowError(expect.objectContaining({ code: "cli-trust-config-unreadable" }));
+      expect(() => prepareAgyRunTrustSync(
+        { runId: creation.runId, actor: "fixture-conductor", scopeRoot: fx.scopeRoot, path: fx.laneReal },
+        { enabled: true, now: fx.now, env: fx.env, ...(missing.policy ? { policy: missing.policy } : {}), readCreation: () => creation },
+      )).toThrowError(expect.objectContaining({ code: "cli-trust-config-unreadable" }));
+    }
+    const afterPrepRefusal = readAgyGrantJournalSync(fx.deps());
+    expect(afterPrepRefusal.slot).toBeNull();
+    expect(afterPrepRefusal.grants[creation.runId]?.state).toBe("available");
+    expect(afterPrepRefusal.tombstones[creation.runId]).toBeUndefined();
+
+    // Valid reservation, then GO fences (both reserved->go-intent and go-intent->go-accepted) refuse without ledger dep.
+    consumeAndReserveAgyGrantSync(fx.reserveInput(creation.runId), fx.deps());
+    for (const missing of [noBridge, policyOnly]) {
+      let accepted = false;
+      expect(() => handoffAgyGoSync({ runId: creation.runId, incarnation: "inc-1" }, () => { accepted = true; return "ack"; }, missing))
+        .toThrowError(expect.objectContaining({ code: "cli-trust-config-unreadable" }));
+      expect(accepted).toBe(false);
+    }
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("reserved");
+
+    advanceAgySlotSync({ runId: creation.runId, incarnation: "inc-1", target: "go-intent" }, fx.deps());
+    for (const missing of [noBridge, policyOnly]) {
+      expect(() => advanceAgySlotSync({ runId: creation.runId, incarnation: "inc-1", target: "go-accepted" }, missing))
+        .toThrowError(expect.objectContaining({ code: "cli-trust-config-unreadable" }));
+    }
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("go-intent");
+  });
+
+  it("refuses at preparation time when the ledger grant is revoked or policy denies after bind (M2)", () => {
+    const fx = makeFixture();
+    const runRevoked = fx.bind();
+    fx.revokeLedger();
+    expect(() => consumeAndReserveAgyGrantSync(fx.reserveInput(runRevoked.runId), fx.deps()))
+      .toThrowError(expect.objectContaining({ code: "cli-trust-revoked" }));
+    const afterRevoke = readAgyGrantJournalSync(fx.deps());
+    expect(afterRevoke.slot).toBeNull();
+    expect(afterRevoke.grants[runRevoked.runId]?.state).toBe("available");
+    expect(afterRevoke.tombstones[runRevoked.runId]).toBeUndefined();
+
+    const fx2 = makeFixture();
+    const runDenied = fx2.bind();
+    fx2.setPolicy({ ...TRUST_POLICY_BASE, enabled: false });
+    expect(() => consumeAndReserveAgyGrantSync(fx2.reserveInput(runDenied.runId), fx2.deps()))
+      .toThrowError(expect.objectContaining({ code: "trust-policy-disabled" }));
+    fx2.setPolicy({ ...TRUST_POLICY_BASE, denyProfiles: ["agy"] });
+    expect(() => consumeAndReserveAgyGrantSync(fx2.reserveInput(runDenied.runId), fx2.deps()))
+      .toThrowError(expect.objectContaining({ code: "trust-profile-denied" }));
+    const afterDeny = readAgyGrantJournalSync(fx2.deps());
+    expect(afterDeny.slot).toBeNull();
+    expect(afterDeny.grants[runDenied.runId]?.state).toBe("available");
+  });
+
+  it("ledger revoke after GO lands in stopping and surfaces stopping-signaled via CLI and conductor revoke (B3/M2)", async () => {
+    const fx = makeFixture();
+    const creation = fx.bind();
+    consumeAndReserveAgyGrantSync(fx.reserveInput(creation.runId), fx.deps());
+    handoffAgyGoSync({ runId: creation.runId, incarnation: "inc-1" }, () => "ack", fx.deps());
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("go-accepted");
+
+    mkdirSync(join(fx.root, "run"), { recursive: true, mode: 0o700 });
+    const out: string[] = [];
+    const audited: TrustAuditEvent[] = [];
+    const rc = await runTrustRevokeCommand(fx.ledgerGrant.grantId, { reason: "post-go revoke" }, {
+      env: fx.env, stdinIsTTY: true, stdoutIsTTY: true, now: fx.now, startLockPath: join(fx.root, "run", "agy-start.lock"),
+      stdout: (line) => { out.push(line); }, auditSink: (_path, ev) => { audited.push(ev); }, agyJournal: fx.deps(),
+    });
+    expect(rc).toBe(0);
+    expect(readAgyGrantJournalSync(fx.deps()).slot?.state).toBe("stopping");
+    expect(readTrustLedgerSync({ ledgerPath: fx.ledgerPath, env: fx.env }).grants[0]?.state).toBe("revoked");
+    expect(out.join("")).toContain(`inFlightEffect=stopping-signaled`);
+    expect(out.join("")).toContain(`${creation.runId}:stopping-signaled`);
+    expect(audited.at(-1)?.inFlightEffect).toBe("stopping-signaled");
+    expect(audited.at(-1)?.journalSyncPending).toBeUndefined();
+
+    // Same post-GO path via conductor revoke returns structured per-run inFlightEffect directly.
+    const fx2 = makeFixture();
+    const creation2 = fx2.bind();
+    consumeAndReserveAgyGrantSync(fx2.reserveInput(creation2.runId), fx2.deps());
+    handoffAgyGoSync({ runId: creation2.runId, incarnation: "inc-1" }, () => "ack", fx2.deps());
+    mkdirSync(join(fx2.root, "run"), { recursive: true, mode: 0o700 });
+    const audited2: TrustAuditEvent[] = [];
+    const res = revokeConductorFolderTrustSync(
+      { grantId: fx2.ledgerGrant.grantId, localCloneKey: fx2.ledgerGrant.localCloneKey },
+      { instance: "fixture-conductor", workspaceId: fx2.ledgerGrant.workspaceId, sessionId: "sess-1" },
+      "conductor post-go revoke",
+      { env: fx2.env, now: fx2.now, startLockPath: join(fx2.root, "run", "agy-start.lock"), auditSink: (_p, ev) => { audited2.push(ev); }, agyJournal: fx2.deps() },
+    );
+    expect(res.inFlightEffect).toBe("stopping-signaled");
+    expect(res.journalSyncPending).toBe(false);
+    expect(res.inFlightEffects).toEqual([{ runId: creation2.runId, ledgerGrantId: fx2.ledgerGrant.grantId, inFlightEffect: "stopping-signaled" }]);
+    expect(readAgyGrantJournalSync(fx2.deps()).slot?.state).toBe("stopping");
+    expect(audited2.at(-1)?.inFlightEffect).toBe("stopping-signaled");
+    expect(audited2.at(-1)?.journalSyncPending).toBeUndefined();
+  });
+
+  it("records journalSyncPending:true and surfaces sync-pending without rolling back ledger revoke on journal failure (B3)", async () => {
+    // 1. Per-run persist failure during runTrustRevokeCommand: ledger stays revoked, audit + stdout/stderr report sync-pending.
+    const fx = makeFixture();
+    const creation = fx.bind();
+    consumeAndReserveAgyGrantSync(fx.reserveInput(creation.runId), fx.deps());
+    handoffAgyGoSync({ runId: creation.runId, incarnation: "inc-1" }, () => "ack", fx.deps());
+    mkdirSync(join(fx.root, "run"), { recursive: true, mode: 0o700 });
+    const out: string[] = [], errOut: string[] = [], audited: TrustAuditEvent[] = [];
+    const rc = await runTrustRevokeCommand(fx.ledgerGrant.grantId, { reason: "journal write fail" }, {
+      env: fx.env, stdinIsTTY: true, stdoutIsTTY: true, now: fx.now, startLockPath: join(fx.root, "run", "agy-start.lock"),
+      stdout: (line) => { out.push(line); }, stderr: (line) => { errOut.push(line); },
+      auditSink: (_p, ev) => { audited.push(ev); },
+      agyJournal: fx.deps({ persist: () => { throw new Error("simulated journal EIO"); } }),
+    });
+    expect(rc).toBe(0);
+    expect(readTrustLedgerSync({ ledgerPath: fx.ledgerPath, env: fx.env }).grants[0]?.state).toBe("revoked");
+    expect(audited.at(-1)).toMatchObject({ action: "revoke", grantId: fx.ledgerGrant.grantId, journalSyncPending: true, inFlightEffect: "sync-pending" });
+    expect(out.join("")).toContain(`inFlightEffect=sync-pending`);
+    expect(out.join("")).toContain(`${creation.runId}:sync-pending`);
+    expect(errOut.join("")).toContain("journalSyncPending=true");
+    expect(errOut.join("")).toContain("simulated journal EIO");
+
+    // 2. Journal read failure (corrupt journal) during revokeConductorFolderTrustSync: ledger stays revoked, caller + audit get sync-pending.
+    const fx2 = makeFixture();
+    const creation2 = fx2.bind();
+    consumeAndReserveAgyGrantSync(fx2.reserveInput(creation2.runId), fx2.deps());
+    writeFileSync(fx2.journalPath, "{corrupt", { mode: 0o600 });
+    mkdirSync(join(fx2.root, "run"), { recursive: true, mode: 0o700 });
+    const audited2: TrustAuditEvent[] = [];
+    const res = revokeConductorFolderTrustSync(
+      { grantId: fx2.ledgerGrant.grantId, localCloneKey: fx2.ledgerGrant.localCloneKey },
+      { instance: "fixture-conductor", workspaceId: fx2.ledgerGrant.workspaceId, sessionId: "sess-2" },
+      "journal read fail",
+      { env: fx2.env, now: fx2.now, startLockPath: join(fx2.root, "run", "agy-start.lock"), auditSink: (_p, ev) => { audited2.push(ev); }, agyJournal: fx2.deps() },
+    );
+    expect(readTrustLedgerSync({ ledgerPath: fx2.ledgerPath, env: fx2.env }).grants[0]?.state).toBe("revoked");
+    expect(res.journalSyncPending).toBe(true);
+    expect(res.inFlightEffect).toBe("sync-pending");
+    expect(res.inFlightEffects).toEqual([expect.objectContaining({ ledgerGrantId: fx2.ledgerGrant.grantId, inFlightEffect: "sync-pending", error: expect.any(String) })]);
+    expect(audited2.at(-1)).toMatchObject({ action: "revoke", grantId: fx2.ledgerGrant.grantId, journalSyncPending: true, inFlightEffect: "sync-pending" });
   });
 });
