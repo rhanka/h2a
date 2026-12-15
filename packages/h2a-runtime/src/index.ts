@@ -197,7 +197,7 @@ import {
   type PromptDeliveryResult,
 } from "./prompt-delivery.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
-import { launchOutputTail, startLaunchGuard, type LaunchGuard, type LaunchOwnership, type LaunchStopReason } from "./launch-guard.js";
+import { startLaunchGuard, type LaunchGuard, type LaunchOwnership } from "./launch-guard.js";
 import { buildLaunchContext } from "./launch-context.js";
 import { forkNativeClaude } from "./fork-native-claude.js";
 import {
@@ -7677,7 +7677,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // first, because the guard's pane-and-pid fence cannot attest a pane
           // that no longer exists and would record "cleanup-failed" for a
           // session nobody can find. Whatever is still present stays fenced.
-          const stopOwnedLaunch = (guard: LaunchGuard, reason: LaunchStopReason): boolean => {
+          const stopOwnedLaunch = (guard: LaunchGuard): boolean => {
             if (launchOwnership?.host === "tmux") {
               const left = ownedTmuxSessionsLeftToStop(launchOwnership.sessions);
               if (left.length !== launchOwnership.sessions.length) {
@@ -7685,7 +7685,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 guard.own(launchOwnership);
               }
             }
-            return guard.stop(reason);
+            return guard.stop();
           };
           if (opts.headless) {
             if (profile === "muse") cwd = realpathSync(cwd);
@@ -7818,10 +7818,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             let stopped = false;
             try {
               // Use the ownership captured by this launch, without re-resolving the name.
-              stopped = launchGuard ? stopOwnedLaunch(launchGuard, {
-                process: code === "launch-sidecar-unready" ? `${name}.h2a` : code === "launch-receipt-failed" ? "launcher" : name,
-                code: step ?? code, detail,
-              }) : sessionHost === "native"
+              stopped = launchGuard ? stopOwnedLaunch(launchGuard) : sessionHost === "native"
                 ? killNativeSessionTree(name) : killLocalSession(name);
               if (stopped) {
                 stopped = launchOwnership?.host === "native"
@@ -7946,15 +7943,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               // OWN-CLEANUP, deliberately NOT resolver-derived (F1 sorting):
               // `name`/`sessionHost` are the session and host THIS command
               // just created; re-resolving could refuse and leak the partial.
+              const stopped =
+                launchGuard ? stopOwnedLaunch(launchGuard) : sessionHost === "native"
+                  ? killNativeSessionTree(name)
+                  : killLocalSession(name);
               const detail =
                 promptDelivery.state === "submitted-idle"
                   ? `the brief was submitted but the agent never started working ` +
                     `(${Math.round(promptDelivery.cpuDeltaMs)}ms of CPU): it is not "started"`
                   : promptDelivery.reason;
-              const capture = "capture" in promptDelivery ? launchOutputTail(promptDelivery.capture ?? "") : "";
-              const stopped = launchGuard ? stopOwnedLaunch(launchGuard, { process: name,
-                code: promptDelivery.state, detail, ...(capture ? { output: capture } : {}) })
-                : sessionHost === "native" ? killNativeSessionTree(name) : killLocalSession(name);
               // An EXITED agent gets its own report, but never an assumed stop:
               // a vanished agent pane does not prove the session ended (its side
               // window can outlive it), so `stopped` is the cleanup's real result.

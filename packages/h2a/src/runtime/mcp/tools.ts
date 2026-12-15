@@ -866,8 +866,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         profile: { type: "string", enum: ["claude", "codex", "agy", "muse", "vibe"] },
         name: {
           type: "string",
-          pattern: "^[A-Za-z0-9_-]{1,64}$",
-          description: "Send only the name to read a launch's status in this MCP server."
+          pattern: "^[A-Za-z0-9_-]{1,64}$", description: "Send only the name to read a launch's status in this MCP server."
         },
         workspace: {
           type: "string",

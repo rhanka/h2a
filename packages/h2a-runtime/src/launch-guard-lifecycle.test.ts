@@ -8,8 +8,8 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
-const { stop, probe, capture } = vi.hoisted(() => ({ stop: vi.fn(() => true), probe: vi.fn(), capture: vi.fn() }));
-vi.mock("./native-host.js", () => ({ killNativeSessionIfIncarnation: stop, nativeSessionState: probe, probeNativeOutputSince: capture }));
+const { stop, probe } = vi.hoisted(() => ({ stop: vi.fn(() => true), probe: vi.fn() }));
+vi.mock("./native-host.js", () => ({ killNativeSessionIfIncarnation: stop, nativeSessionState: probe }));
 import { startLaunchGuard } from "./launch-guard.js";
 
 describe("launch guard lifecycle", () => {
@@ -18,19 +18,16 @@ describe("launch guard lifecycle", () => {
       const directory = mkdtempSync(join(tmpdir(), "launch-guard-receipt-"));
       const path = join(directory, "launch.json");
       writeFileSync(path, JSON.stringify({ token: otherAttempt ? "other" : "owned", state: "started",
-        ownership: { host: "tmux", sessions: [] } }));
+        ownership: { host: "native", sessions: [] } }));
       const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("./launch-guard.ts", import.meta.url)), path],
         { env: { ...process.env, H2A_RUN_LAUNCH_TOKEN: "owned" }, stdio: ["pipe", "ignore", "pipe"] });
       try {
-        child.stdin.end(JSON.stringify({ ownership: { host: "native", sessions: [] } }) + "\n");
+        child.stdin.end(JSON.stringify({ ownership: { host: "tmux", sessions: [] } }) + "\n");
         const [code] = await once(child, "exit");
         expect(code).toBe(0);
         const receipt = JSON.parse(readFileSync(path, "utf8"));
         expect(receipt.state).toBe(otherAttempt ? "stopped" : "started");
-        expect(receipt.ownership.host).toBe(otherAttempt ? "native" : "tmux");
-        if (otherAttempt) expect(receipt).toMatchObject({
-          retrySafe: false, reason: { process: "launcher", code: "launcher-disconnected" },
-        });
+        expect(receipt.ownership.host).toBe(otherAttempt ? "tmux" : "native");
       } finally {
         if (child.exitCode === null) child.kill("SIGKILL");
         rmSync(directory, { recursive: true, force: true });
@@ -55,18 +52,14 @@ describe("launch guard lifecycle", () => {
   it("should attest stopped sessions without a second failing kill", () => {
     const directory = mkdtempSync(join(tmpdir(), "launch-guard-test-"));
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), unref() {} });
-    probe.mockReturnValue({ state: "found", session: { socketPath: "/private/owned.sock", generation: "g", incarnation: "i", status: "exited", exit: { exitCode: 17 } } });
-    capture.mockReturnValue({ generation: "g", incarnation: "i", text: "discard\n" + "recent\n".repeat(20) });
+    probe.mockReturnValue({ state: "found", session: { socketPath: "/private/owned.sock", generation: "g", incarnation: "i", status: "exited" } });
     try {
       const guard = startLaunchGuard(directory, { host: "native", sessions: [
         { name: "worker", socketPath: "/private/owned.sock", generation: "g", incarnation: "i" },
       ] }, (() => child) as never);
       expect(guard.stop()).toBe(true);
       expect(stop).not.toHaveBeenCalled();
-      expect(JSON.parse(readFileSync(join(directory, "launch.json"), "utf8"))).toMatchObject({
-        state: "stopped", retrySafe: false, reason: { process: "launcher", code: "launch-rolled-back" },
-        nativeExits: [{ process: "worker", exitCode: 17, output: "recent\n".repeat(20).trimEnd() }],
-      });
+      expect(JSON.parse(readFileSync(join(directory, "launch.json"), "utf8")).state).toBe("stopped");
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
