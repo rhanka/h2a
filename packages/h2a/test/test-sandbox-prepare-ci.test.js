@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
 import { QUALIFICATION_INCOMPLETE_EXIT } from "../../../scripts/test-sandbox-contract.mjs";
 import { runPrepareCi } from "../../../scripts/test-sandbox.mjs";
@@ -12,8 +13,16 @@ const REPO_ROOT = resolve(HERE, "..", "..", "..");
 const FAKE_MOUNTINFO = "1 0 0:1 / /tmp rw - tmpfs tmpfs rw\n";
 const DEB822_UBUNTU_SOURCES = "/etc/apt/sources.list.d/ubuntu.sources";
 const CLASSIC_UBUNTU_SOURCES = "/etc/apt/sources.list";
+const UBUNTU_ONLY_CLASSIC_SOURCES = "deb http://archive.ubuntu.com/ubuntu noble main restricted\n";
+const MIXED_CLASSIC_SOURCES = [
+  "deb http://archive.ubuntu.com/ubuntu noble main restricted",
+  "deb http://ppa.launchpad.net/third-party/ubuntu noble main",
+  "deb https://download.docker.com/linux/ubuntu noble stable",
+  "",
+].join("\n");
 
-function runPreparedScenario({ existingFiles, onSpawn, envOverrides = {}, platform = "linux" }) {
+function runPreparedScenario(scenario) {
+  const { existingFiles, onSpawn, envOverrides = {}, platform = "linux", aptSourceText = "" } = scenario;
   const stageRoot = scopedMkdtemp("test-sandbox-prepare-ci-", REPO_ROOT, "tests");
   const calls = [];
   let out = "";
@@ -31,7 +40,12 @@ function runPreparedScenario({ existingFiles, onSpawn, envOverrides = {}, platfo
       env,
       platform,
       hasFile: (filePath) => fileSet.has(filePath),
-      readText: (filePath) => (filePath === "/proc/self/mountinfo" ? FAKE_MOUNTINFO : "0\n"),
+      readText: (filePath) => {
+        if (filePath === "/proc/self/mountinfo") {
+          return FAKE_MOUNTINFO;
+        }
+        return filePath === CLASSIC_UBUNTU_SOURCES ? aptSourceText : "0\n";
+      },
       stdout: {
         write: (chunk) => {
           out += String(chunk);
@@ -98,68 +112,59 @@ describe("test-sandbox --prepare-ci APT source restriction (#999)", () => {
     assert.ok(installCall.args.includes("uidmap"));
   });
 
-  it("restricts apt-get update and install to classic /etc/apt/sources.list when deb822 file is absent", () => {
-    let installed = false;
+  it("refuses apt-get when only the classic /etc/apt/sources.list exists", () => {
     const result = runPreparedScenario({
       existingFiles: [CLASSIC_UBUNTU_SOURCES],
-      onSpawn: (command, args) => {
-        if (command === "bwrap") {
-          return { status: installed ? 0 : 1, stderr: installed ? "" : "bwrap missing" };
-        }
-        if (command === "which") {
-          return { status: 1 };
-        }
-        if (command === "sudo" && args.includes("install")) {
-          installed = true;
-          return { status: 0 };
+      aptSourceText: UBUNTU_ONLY_CLASSIC_SOURCES,
+      onSpawn: (command) => {
+        if (command === "bwrap" || command === "which") {
+          return { status: 1, stderr: "missing" };
         }
         return { status: 0 };
       },
     });
 
-    assert.equal(result.exitCode, 0, result.err);
-    const updateCall = result.calls.find((c) => c.command === "sudo" && c.args.includes("update"));
-    const installCall = result.calls.find((c) => c.command === "sudo" && c.args.includes("install"));
-    assert.ok(updateCall, "expected apt-get update call");
-    assert.ok(installCall, "expected apt-get install call");
-
-    for (const call of [updateCall, installCall]) {
-      assertOptionPair(call.args, "DPkg::Lock::Timeout=120");
-      assertOptionPair(call.args, `Dir::Etc::sourcelist=${CLASSIC_UBUNTU_SOURCES}`);
-      assertOptionPair(call.args, "Dir::Etc::sourceparts=-");
-    }
+    assert.equal(result.calls.filter((c) => c.command === "sudo").length, 0, "apt-get must not run");
+    assert.equal(result.exitCode, QUALIFICATION_INCOMPLETE_EXIT, result.err);
+    assert.match(result.err, /qualification-incomplete: classic \/etc\/apt\/sources\.list/);
+    assert.match(result.err, /refusing to run apt-get over unrestricted sources/);
   });
 
-  it("keeps default apt-get arguments when neither Ubuntu source file exists", () => {
-    let installed = false;
+  it("refuses the classic /etc/apt/sources.list when it mixes third-party repositories", () => {
     const result = runPreparedScenario({
-      existingFiles: [],
-      onSpawn: (command, args) => {
-        if (command === "bwrap") {
-          return { status: installed ? 0 : 1, stderr: installed ? "" : "bwrap missing" };
-        }
-        if (command === "which") {
-          return { status: 1 };
-        }
-        if (command === "sudo" && args.includes("install")) {
-          installed = true;
-          return { status: 0 };
+      existingFiles: [CLASSIC_UBUNTU_SOURCES],
+      aptSourceText: MIXED_CLASSIC_SOURCES,
+      onSpawn: (command) => {
+        if (command === "bwrap" || command === "which") {
+          return { status: 1, stderr: "missing" };
         }
         return { status: 0 };
       },
     });
 
-    assert.equal(result.exitCode, 0, result.err);
-    const updateCall = result.calls.find((c) => c.command === "sudo" && c.args.includes("update"));
-    const installCall = result.calls.find((c) => c.command === "sudo" && c.args.includes("install"));
-    assert.ok(updateCall, "expected apt-get update call");
-    assert.ok(installCall, "expected apt-get install call");
+    assert.equal(result.calls.filter((c) => c.command === "sudo").length, 0, "apt-get must not run");
+    assert.equal(result.exitCode, QUALIFICATION_INCOMPLETE_EXIT, result.err);
+    const spawnedArgs = result.calls.flatMap((call) => call.args);
+    assert.ok(!spawnedArgs.some((arg) => arg.includes("sources.list")), "classic list must never reach apt-get");
+    assert.ok(!spawnedArgs.some((arg) => arg.includes("ppa.launchpad.net")), "third-party URI must never reach apt");
+    assert.match(result.err, /qualification-incomplete: classic \/etc\/apt\/sources\.list/);
+  });
 
-    for (const call of [updateCall, installCall]) {
-      assertOptionPair(call.args, "DPkg::Lock::Timeout=120");
-      assert.ok(!call.args.some((arg) => arg.startsWith("Dir::Etc::sourcelist=")));
-      assert.ok(!call.args.some((arg) => arg.startsWith("Dir::Etc::sourceparts=")));
-    }
+  it("refuses before invoking apt-get when neither Ubuntu source file exists", () => {
+    const result = runPreparedScenario({
+      existingFiles: [],
+      onSpawn: (command) => {
+        if (command === "bwrap" || command === "which") {
+          return { status: 1, stderr: "missing" };
+        }
+        return { status: 0 };
+      },
+    });
+
+    assert.equal(result.calls.filter((c) => c.command === "sudo").length, 0, "apt-get must not run");
+    assert.equal(result.exitCode, QUALIFICATION_INCOMPLETE_EXIT, result.err);
+    assert.match(result.err, /qualification-incomplete: neither \/etc\/apt\/sources\.list\.d\/ubuntu\.sources/);
+    assert.match(result.err, /refusing to run apt-get over unrestricted sources/);
   });
 
   it("retries up to 3 times and fails closed with qualification-incomplete when apt-get fails", () => {
@@ -249,5 +254,23 @@ describe("test-sandbox --prepare-ci APT source restriction (#999)", () => {
     assert.equal(result.calls.length, 0);
     assert.equal(result.exitCode, QUALIFICATION_INCOMPLETE_EXIT);
     assert.match(result.err, /qualification-incomplete: --prepare-ci is restricted/);
+  });
+
+  it("fails loudly when the invocation entry point cannot be resolved", () => {
+    const scriptUrl = pathToFileURL(resolve(REPO_ROOT, "scripts", "test-sandbox.mjs")).href;
+    const probe = [
+      "process.argv[1] = process.env.H2A_ENTRY_PROBE;",
+      `await import(${JSON.stringify(scriptUrl)});`,
+      "process.exit(0);",
+      "",
+    ].join("\n");
+    const res = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+      encoding: "utf8",
+      timeout: 120_000,
+      env: { ...process.env, H2A_ENTRY_PROBE: resolve(REPO_ROOT, "tmp", "missing-entry-probe.mjs") },
+    });
+
+    assert.equal(res.status, 1, `expected a loud failure, got ${res.status}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stderr, /test-sandbox: cannot resolve invocation entry point/);
   });
 });
