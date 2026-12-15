@@ -9,7 +9,7 @@ export type NativeReply = { readonly code: number; readonly stdout: string; read
 export type NativeRun = (file: string, args: readonly string[],
   opts: { readonly timeoutMs: number; readonly env: Record<string, string> }) => NativeReply;
 export type DesktopDeps = { readonly env: Readonly<Record<string, string | undefined>>;
-  readonly run?: NativeRun; readonly now?: () => number };
+  readonly run?: NativeRun; readonly now?: () => number; readonly spawn?: typeof spawnSync };
 const [BUSCTL, SERVICE] = ["/usr/bin/busctl", "org.freedesktop.secrets"] as const;
 const PER_CALL_MS = 400, TOTAL_MS = 900;
 const result = (code: DesktopCode, exitCode: number): DesktopResult => ({ ok: exitCode === 0, exitCode, code });
@@ -35,8 +35,8 @@ const validUnixBus = (v: string): boolean => {
   }
   return endpoint !== "";
 };
-const defaultRun: NativeRun = (file, args, opts) => {
-  const r = spawnSync(file, [...args], { encoding: "utf8", timeout: opts.timeoutMs, killSignal: "SIGKILL",
+const defaultRun = (spawn: typeof spawnSync): NativeRun => (file, args, opts) => {
+  const r = spawn(file, [...args], { encoding: "utf8", timeout: opts.timeoutMs, killSignal: "SIGKILL",
     maxBuffer: 4096, shell: false, env: opts.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const err = (r.error as NodeJS.ErrnoException | undefined)?.code;
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "",
@@ -57,7 +57,7 @@ export function checkDesktop(deps: DesktopDeps): DesktopResult {
   const env: Record<string, string> = { H2A_SECRET_COLLECTION: collection };
   if (busAddress !== "") env.DBUS_SESSION_BUS_ADDRESS = busAddress;
   if (runtimeDir !== "") env.XDG_RUNTIME_DIR = runtimeDir;
-  const run = deps.run ?? defaultRun;
+  const run = deps.run ?? defaultRun(deps.spawn ?? spawnSync);
   const now = deps.now ?? (() => performance.now());
   const start = now();
   const call = (tail: readonly string[]): NativeReply | undefined => {
