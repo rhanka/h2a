@@ -504,6 +504,17 @@ describe("AGY enforcement manifest proof consumer (#893 P1 7a)", () => {
     expect(verifyAgyEnforcementManifest({ ...fxDupId, observation: { ...fxDupId.observation, mounts: dupIdMounts } }))
       .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
 
+    const fxDupTarget = makeFixture();
+    const dupTargetMounts = [...fxDupTarget.observation.mounts, {
+      ...fxDupTarget.observation.mounts[4]!,
+      mountId: "997",
+      parentMountId: "905",
+    }];
+    expect(verifyAgyEnforcementManifest({
+      ...fxDupTarget,
+      observation: { ...fxDupTarget.observation, mounts: dupTargetMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
+
     const fxBadParent = makeFixture();
     const badParentMounts = [...fxBadParent.observation.mounts];
     badParentMounts[8] = { ...badParentMounts[8]!, parentMountId: "901" };
