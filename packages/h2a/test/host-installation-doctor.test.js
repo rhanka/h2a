@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -26,6 +27,7 @@ import {
   runCli,
   writePresence
 } from "../dist/index.js";
+import { collectExpectedDirectHostSkills, trackSlashCommandTarget } from "../dist/hosts/native-skills.js";
 
 const VERSION = "9.8.7";
 const fixtureHostCliReachable = () => true;
@@ -3425,6 +3427,49 @@ test("doctor leaves an unproven stale Claude settings-only marketplace byte-iden
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+for (const dryRun of [false, true]) {
+  test(`doctor reports locally modified skill and command copies during ${dryRun ? "dry-run" : "repair"}`, () => {
+    const { home, version } = cleanShippedLayoutHome();
+    const skill = collectExpectedDirectHostSkills().find((entry) => entry.installName === "h2a");
+    const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    const local = Buffer.from("locally customized content\n");
+    const hosts = ["claude", "codex"];
+    try {
+      assert.ok(skill);
+      const copies = new Map(hosts.map((host) => {
+        const root = join(home, `.${host}`);
+        const command = trackSlashCommandTarget(host, root);
+        return [host, [
+          { path: join(root, "skills", "h2a", "SKILL.md"), expected: skill.raw },
+          { path: command.path, expected: command.expected }
+        ]];
+      }));
+      for (const { path } of [...copies.values()].flat()) {
+        mkdirSync(join(path, ".."), { recursive: true });
+        writeFileSync(path, local);
+      }
+
+      const report = doctorHostInstallations({ home, version, hosts, repair: true, dryRun });
+
+      assert.equal(report.ok, false);
+      for (const host of report.hosts) {
+        for (const { path, expected } of copies.get(host.host)) {
+          const diagnostics = host.diagnostics.filter((entry) => entry.path === path);
+          assert.equal(diagnostics.length, 1, `${host.host} diagnostic for ${path}`);
+          assert.equal(diagnostics[0].code, "locally-modified");
+          assert.equal(diagnostics[0].currentDigest, sha256(local));
+          assert.equal(diagnostics[0].expectedDigest, sha256(expected));
+          assert.ok(host.unrepaired.some((entry) => entry.path === path));
+          assert.ok(!host.changed.includes(path));
+          assert.deepEqual(readFileSync(path), local);
+        }
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
 
 test("doctor flags a stale skill copy and a stale track command, and passes when both are current (TD-d)", () => {
   const { home, version } = cleanShippedLayoutHome();
