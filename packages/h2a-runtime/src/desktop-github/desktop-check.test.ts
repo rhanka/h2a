@@ -55,12 +55,11 @@ it("nativeOutputOverflowIsProbeInvalidNotTimeout", () => {
 });
 it("invalidBusAddressFailsClosedWithZeroNativeCalls", () => {
   const bads = ["unix:path=/run/user/1000/bus extra", "unix:path=/run/user/1000/bus\x01",
-    "tcp:host=127.0.0.1,port=1234",
-    "unix:path=/run/user/1000/bus;tcp:host=127.0.0.1,port=1234",
+    "tcp:host=127.0.0.1,port=1234", "unix:path=/run/user/1000/bus;tcp:host=127.0.0.1,port=1234",
     "unix:path=relative/bus", "unix:path=/run/user/1000/bus,path=/run/user/1000/bus",
     "unix:path=/run/user/1000/bus,foo=bar", "unix:guid=0123456789abcdef0123456789abcdef",
-    "unix:path=", "unix:path=/run/user/1000/bus,abstract=/tmp/x",
-    "unix:path=/run/user/1000/bus,guid=short"];
+    "unix:path=", "unix:path=/run/user/1000/bus,abstract=/tmp/x", "unix:path=/run/user/1000/bus,guid=short",
+    "unix:path=/bus%ZZ", "unix:path=/bus%2", "unix:path=/bus@1", "unix:path=/bus%00x", "unix:abstract=/bus%ZZ"];
   for (const bad of bads) {
     const p = probe([okTrue, okTrueV], [], { DBUS_SESSION_BUS_ADDRESS: bad });
     expect([checkDesktop(p.deps), p.calls.length]).toEqual(
@@ -69,7 +68,8 @@ it("invalidBusAddressFailsClosedWithZeroNativeCalls", () => {
   const empty = probe([okTrue, okFalseV], [], { DBUS_SESSION_BUS_ADDRESS: "" });
   expect(checkDesktop(empty.deps).code).toBe("DESKTOP_READY");
   const goods = ["unix:path=/run/user/1000/bus,guid=0123456789abcdef0123456789abcdef",
-    "unix:abstract=/tmp/dbus-abc,guid=0123456789ABCDEF0123456789abcdef"];
+    "unix:abstract=/tmp/dbus-abc,guid=0123456789ABCDEF0123456789abcdef",
+    "unix:path=/run/user/1000/bus%201", "unix:path=%2Frun/user/1000/bus"];
   for (const good of goods) {
     const p = probe([okTrue, okFalseV], [], { DBUS_SESSION_BUS_ADDRESS: good });
     expect([checkDesktop(p.deps).code, p.calls.length]).toEqual(["DESKTOP_READY", 2]);
@@ -104,4 +104,20 @@ it("unlockedCollectionPassesWithoutReadingSecrets", () => {
   const { calls, deps } = probe([okTrue, okFalseV]);
   expect(checkDesktop(deps)).toEqual({ ok: true, exitCode: 0, code: "DESKTOP_READY" });
   expect(calls.flatMap(c => c.args).join(" ")).not.toMatch(/SearchItems|OpenSession|GetSecrets|Unlock|Prompt/);
+});
+it("fractionalDeadlineFloorsAndRejectsSubMillisecondBudget", () => {
+  const p = probe([okTrue, okFalseV], [600.5, 0]);
+  expect([checkDesktop(p.deps).code, p.calls.map(c => c.timeoutMs)]).toEqual(["DESKTOP_READY", [400, 299]]);
+  expect(p.calls[1]?.args.slice(0, 6)).toEqual(prefix(299));
+  const sub = probe([okTrue, okFalseV], [899.5, 0]);
+  expect([checkDesktop(sub.deps), sub.calls.length]).toEqual([{ ok: false, exitCode: 75, code: "KEYRING_TIMEOUT" }, 1]);
+});
+it("defaultRunMapsNativeOverflowErrorsToProbeInvalid", () => {
+  for (const code of ["ENOBUFS", "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"]) {
+    const err = Object.assign(new Error(), { code });
+    const res = { status: null, signal: "SIGKILL", stdout: "é".repeat(3000), stderr: "", error: err };
+    const spawn = vi.fn(() => res) as never;
+    const out = checkDesktop({ env, spawn, now: () => 0 });
+    expect([out, spawn.mock.calls.length]).toEqual([{ ok: false, exitCode: 78, code: "KEYRING_PROBE_INVALID" }, 1]);
+  }
 });
