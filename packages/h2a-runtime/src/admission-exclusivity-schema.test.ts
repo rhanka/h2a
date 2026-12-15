@@ -195,4 +195,87 @@ describe("admission-exclusivity-schema", () => {
     symKey[Symbol("sneaky")] = 1;
     expect(validateExclusiveHostProof(symKey)).toBeUndefined();
   });
+
+  it("rejects accessors without invoking them, sparse string lists, extra array props, and non-canonical cgroups", () => {
+    // Throwing getters on policy, clock, proof, and nested workload are refused without executing.
+    let getterCalls = 0;
+    const withThrowingGetter = <T extends object>(base: T, prop: string): T => {
+      const copy = { ...base };
+      Object.defineProperty(copy, prop, {
+        enumerable: true,
+        get() {
+          getterCalls += 1;
+          throw new Error(`getter ${prop} must not execute`);
+        },
+      });
+      return copy;
+    };
+
+    expect(validateExclusiveHostPolicy(withThrowingGetter(makePolicy(), "hostId"))).toBeUndefined();
+    expect(validateRuntimeClock(withThrowingGetter({ bootId: "boot-0001", monotonicMs: 10 }, "bootId"))).toBeUndefined();
+    expect(validateExclusiveHostProof(withThrowingGetter(makeProof("boot"), "challenge"))).toBeUndefined();
+
+    const nestedGetterProof = makeProof("reservation");
+    expect(
+      validateExclusiveHostProof({
+        ...nestedGetterProof,
+        workloads: [withThrowingGetter(nestedGetterProof.workloads[0]!, "unitName")],
+      }),
+    ).toBeUndefined();
+    expect(getterCalls).toBe(0);
+
+    // Sparse string lists in proof inventory and active stack/job lists are rejected.
+    const sparseStacks: string[] = [];
+    sparseStacks[1] = "stack:1";
+    expect(
+      validateExclusiveHostProof({ ...makeProof("reservation"), activeExternalStacks: sparseStacks }),
+    ).toBeUndefined();
+
+    const sparseUnaccounted = ["user:9999", , "user:9998"] as unknown as string[];
+    const proofSparseMgrs = makeProof("reservation");
+    expect(
+      validateExclusiveHostProof({
+        ...proofSparseMgrs,
+        inventory: { ...proofSparseMgrs.inventory, unaccountedUserManagers: sparseUnaccounted },
+      }),
+    ).toBeUndefined();
+
+    // Otherwise valid workload or manager array carrying an unexpected own property is rejected.
+    const extraWorkloads = Object.assign([...makeProof("reservation").workloads], { unexpected: true });
+    expect(
+      validateExclusiveHostProof({ ...makeProof("reservation"), workloads: extraWorkloads }),
+    ).toBeUndefined();
+
+    const extraManagers = Object.assign([...makePolicy().managers], { unexpected: 1 });
+    expect(validateExclusiveHostPolicy({ ...makePolicy(), managers: extraManagers })).toBeUndefined();
+
+    // Equivalent unnormalised cgroup paths across distinct workload identities are rejected.
+    const equivProof = makeProof("reservation");
+    const wlA = {
+      id: "wl:a",
+      managerId: "system",
+      unitName: "a.scope",
+      cgroupPath: "/a.scope",
+      classification: "foreign" as const,
+      sourcesConsistent: true,
+    };
+    const wlB = {
+      id: "wl:b",
+      managerId: "system",
+      unitName: "b.scope",
+      cgroupPath: "/./a.scope",
+      classification: "foreign" as const,
+      sourcesConsistent: true,
+    };
+    expect(
+      validateExclusiveHostProof({ ...equivProof, workloads: [...equivProof.workloads, wlA, wlB] }),
+    ).toBeUndefined();
+
+    for (const badPath of ["/", "//", "/./a.scope", "//a.scope", "/a//b.scope", "/a.scope/", "/a/./b.scope"]) {
+      const p = makeProof("reservation");
+      expect(
+        validateExclusiveHostProof({ ...p, workloads: [{ ...p.workloads[0]!, cgroupPath: badPath }] }),
+      ).toBeUndefined();
+    }
+  });
 });
