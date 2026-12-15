@@ -480,6 +480,7 @@ test("a duplicate live presence of the same conductor name is refused (#901 fork
   await trustRefusal(box.trust({ action: "grant", workspace: box.wt, profile: "agy" }), /trust-presence-duplicate: duplicate live presence name: Inc8-Conductor/);
   assert.deepEqual(box.ledger(), [], "a forked presence records no grant");
   assertNoTrustFiles(box, "a duplicate presence");
+  assert.equal(launchRefusal(box).code, "cli-workspace-not-trusted");
 });
 
 test("a grant on the main root itself authorises the main root and not its worktree", { timeout: TEST_TIMEOUT_MS }, async (t) => {
@@ -609,6 +610,9 @@ test("the grant path reads the real owner policy file, not an injected document"
   await trustRefusal(box.trust({ action: "grant", workspace: box.wt, profile: "agy" }), /trust-policy-disabled/);
   assert.deepEqual(box.ledger(), [], "the on-disk kill switch records no grant");
   assertNoTrustFiles(box, "an on-disk kill switch");
+  // The same policy also closes the LAUNCH: a readable kill switch refuses with
+  // its own code, an unreadable one falls back to the native precheck refusal.
+  assert.equal(launchRefusal(box).code, readable ? "trust-policy-disabled" : "cli-workspace-not-trusted");
 
   if (!readable) {
     t.diagnostic(`permissive-policy assertions skipped: ${deniedAt} is behind a root the reader cannot prove`);
