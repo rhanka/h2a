@@ -866,7 +866,8 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         profile: { type: "string", enum: ["claude", "codex", "agy", "muse", "vibe"] },
         name: {
           type: "string",
-          pattern: "^[A-Za-z0-9_-]{1,64}$"
+          pattern: "^[A-Za-z0-9_-]{1,64}$",
+          description: "Send only the name to read a launch's status in this MCP server."
         },
         workspace: {
           type: "string",
@@ -915,7 +916,8 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
           description: "Claude under the gateway only: true opts into bare mode (skips onboarding but strips Claude's native tools/hooks/skills); omitted or false keeps the native tools (the default)."
         }
       },
-      required: ["profile", "name", "workspace", "prompt", "background"],
+      required: ["name"],
+      anyOf: [{ maxProperties: 1 }, { required: ["profile", "workspace", "prompt", "background"] }],
       additionalProperties: false
     }
   },

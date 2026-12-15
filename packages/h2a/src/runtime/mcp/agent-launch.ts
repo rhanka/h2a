@@ -763,27 +763,38 @@ export function executeH2aRunWithSpawn(
   return contracted;
 }
 
+const launchBudgetMs = (request: H2aRunRequest): number => request.profile === "codex" || request.profile === "muse"
+  ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000;
+
 export async function executeH2aRunWithAsyncSpawn(
   request: H2aRunRequest,
   spawnRuntime: typeof spawn = spawn,
-  runtimeBudgetMs = request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
+  runtimeBudgetMs = launchBudgetMs(request),
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
   const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
-  const result = await new Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
+  const result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     const child = spawnRuntime(invocation.command, invocation.args, {
       cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],
       env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
     });
     let stdout = "", stderr = "", timedOut = false, overflow = false;
     let escalation: ReturnType<typeof setTimeout> | undefined;
+    let closeDeadline: ReturnType<typeof setTimeout> | undefined;
     const terminate = () => {
       child.kill("SIGTERM");
       escalation ??= setTimeout(() => child.kill("SIGKILL"), 5_000);
     };
-    const timer = setTimeout(() => { timedOut = true; terminate(); }, runtimeBudgetMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (!request.headless) closeDeadline = setTimeout(() => {
+        child.stdout!.destroy(); child.stderr!.destroy(); child.stdin!.destroy();
+        resolve({ status: null, stdout, stderr, timedOut: true });
+      }, 6_000);
+      terminate();
+    }, runtimeBudgetMs);
     const collect = (stream: "stdout" | "stderr", chunk: string) => {
       if (stream === "stdout") stdout += chunk; else stderr += chunk;
       if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 1_048_576) {
@@ -795,12 +806,13 @@ export async function executeH2aRunWithAsyncSpawn(
     child.stdout!.setEncoding("utf8").on("data", (data: string) => collect("stdout", data));
     child.stderr!.setEncoding("utf8").on("data", (data: string) => collect("stderr", data));
     child.stdin!.on("error", () => {}); // A refused runtime may close stdin first.
-    child.on("error", error => { clearTimeout(timer); clearTimeout(escalation); reject(error); });
-    child.on("close", status => {
+    child.on("error", error => { clearTimeout(timer); clearTimeout(escalation); clearTimeout(closeDeadline); reject(error); });
+    child.on("close", (status, signal) => {
       clearTimeout(timer);
       clearTimeout(escalation);
+      clearTimeout(closeDeadline);
       if (overflow) reject(new Error("h2a_run: runtime output exceeded its buffer budget"));
-      else resolve({ status, stdout, stderr, timedOut: timedOut || status === null });
+      else resolve({ status, signal: signal ?? undefined, stdout, stderr, timedOut: timedOut || (request.headless && status === null) });
     });
     child.stdin!.end(invocation.input);
     if (request.launchAuthority && child.pid) {
@@ -811,28 +823,49 @@ export async function executeH2aRunWithAsyncSpawn(
     }
 
   });
+  const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
+  const readReceipt = () => {
+    try {
+      const receipt = JSON.parse(readFileSync(path, "utf8"));
+      if (receipt.token === launchToken) return receipt;
+    } catch { /* Guard publication can still be in flight. */ }
+  };
+  const recoveredStart = () => ({ ok: true, state: "started", launchId: request.name, workspace: request.workspace,
+    retrySafe: false, bookkeepingWarning: { code: "launch_response_lost" } });
+  const interactiveFailure = async (error: string, outcome?: Record<string, unknown>) => {
+    const deadline = Date.now() + 30_000;
+    let receipt = readReceipt();
+    while (receipt?.state === "launching" && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      receipt = readReceipt();
+    }
+    if (receipt?.state === "started") return recoveredStart();
+    const stopped = receipt?.state === "stopped";
+    const output = (result.stderr.trimEnd() || result.stdout.trimEnd()).slice(-4096).split("\n").slice(-20).join("\n");
+    const launcherExit = { ...(result.signal ? { signal: result.signal } : result.status !== null ? { exitCode: result.status } : {}),
+      ...(output ? { output } : {}) };
+    return { state: stopped ? "stopped" : "failed", error, ...outcome, launchId: request.name, retrySafe: false,
+      reason: receipt?.reason ?? { process: "launcher", code: result.timedOut ? "runtime-timeout" : "runtime-exit" },
+      ...(receipt?.nativeExits ? { nativeExits: receipt.nativeExits } : {}), launcherExit };
+  };
   if (!result.timedOut) {
     // Share contract validation with the synchronous compatibility/test seam.
     try {
-      return executeH2aRunWithSpawn(request, () => result, true) as Record<string, unknown>;
+      const outcome = executeH2aRunWithSpawn(request, () => result, true) as Record<string, unknown>;
+      return !request.headless && readReceipt()?.reason && typeof outcome.error === "string"
+        ? interactiveFailure(outcome.error, outcome) : outcome;
     } catch (error) {
       // The CLI process is only the launcher. A token-bound started receipt
       // can prove the lane even if the CLI's final response was lost.
-      try {
-        const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
-        const receipt = JSON.parse(readFileSync(path, "utf8"));
-        if (receipt.token === launchToken && receipt.state === "started") {
-          return { ok: true, state: "started", launchId: request.name, workspace: request.workspace,
-            retrySafe: false, bookkeepingWarning: { code: "launch_response_lost" } };
-        }
-      } catch { /* The launcher could not prove a start. */ }
+      if (readReceipt()?.state === "started") return recoveredStart();
+      if (!request.headless && (readReceipt() || result.signal)) return interactiveFailure(String(error));
       throw error;
     }
   }
   const retrySafe = retrySafeAfterTimeout(result.stderr, request.name);
+  if (!request.headless && !retrySafe) return interactiveFailure("h2a_run: runtime timed out during launch");
   if (!retrySafe) {
     const deadline = Date.now() + 30_000;
-    const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
     do {
       try {
         const receipt = JSON.parse(readFileSync(path, "utf8"));
@@ -914,8 +947,8 @@ function launchArgumentsConflict(name: string, previous: H2aRunRequest, next: H2
   };
   const differences = Object.keys({ ...previous, ...next })
     .filter((key) => key !== "launchAuthority" && key !== "signal")
-    .filter((key) => argumentsDigest({ [key]: (previous as Record<string, unknown>)[key] }) !==
-      argumentsDigest({ [key]: (next as Record<string, unknown>)[key] }))
+    .filter((key) => argumentsDigest([(previous as Record<string, unknown>)[key] ?? null]) !==
+      argumentsDigest([(next as Record<string, unknown>)[key] ?? null]))
     .sort()
     .slice(0, 6);
   return Object.assign(
@@ -942,12 +975,13 @@ export function createH2aRunLauncher(
   onCompleted?: (request: H2aRunRequest, result: Record<string, unknown>) => void | Promise<void>,
   onCompletionError?: (info: { launchId: string; cause: string; fenced: boolean }) => void,
   authorize?: (request: H2aRunRequest) => void,
-): H2aRunExecutor {
+) {
   const launches = new Map<string, Record<string, unknown>>();
   const previousResults = new Map<string, Stats>();
   const argumentsByName = new Map<string, string>();
   const requestsByName = new Map<string, H2aRunRequest>();
-  return request => {
+  const deadlines = new Map<string, number>();
+  const launch = (request: H2aRunRequest) => {
     const refused = (error: unknown): Record<string, unknown> => ({
       error: error instanceof Error ? error.message : String(error),
       ...((error as { code?: string } | undefined)?.code ? { code: (error as { code: string }).code } : {}),
@@ -967,6 +1001,12 @@ export function createH2aRunLauncher(
     if (existing) {
       if (argumentsByName.get(request.name) !== digest) {
         return refused(launchArgumentsConflict(request.name, requestsByName.get(request.name)!, request));
+      }
+      if (existing.state === "launching" && Date.now() >= (deadlines.get(request.name) ?? Infinity)) {
+        const failure = { ...existing, state: "failed", error: "h2a_run: launch outcome exceeded its deadline",
+          reason: { process: "launcher", code: "launch-deadline" } };
+        launches.set(request.name, failure);
+        return failure;
       }
       // A run-once launch outlives the initial MCP response. Read its durable
       // completion on polling; never launch again or return stale "started".
@@ -1012,6 +1052,7 @@ export function createH2aRunLauncher(
       catch { /* No previous generation to exclude. */ }
     }
     launches.set(request.name, launching);
+    if (!request.headless) deadlines.set(request.name, Date.now() + launchBudgetMs(request) + 40_000);
     const unknown = (observation: Record<string, unknown>) => ({
       ...observation, state: "unknown", launchId: observation.launchId ?? request.name,
       launchName: request.name, workspace: request.workspace, retrySafe: false,
@@ -1117,6 +1158,7 @@ export function createH2aRunLauncher(
       ));
     } catch (error) { return failed(error); }
   };
+  return Object.assign(launch, { request: (name: string) => requestsByName.get(name) });
 }
 
 /**
