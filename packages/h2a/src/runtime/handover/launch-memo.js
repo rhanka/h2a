@@ -5,6 +5,7 @@ import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
 import { MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
+import { stoppedReceiptFacts } from './launch-receipt.js';
 
 function isTerminalResult(result) {
   return ['started', 'stopped', 'not-started'].includes(result?.state) ||
@@ -267,7 +268,8 @@ export class LaunchJournal {
           workspace: resolve(this.root, memo.launchReceiptReference, '../../../..'), retrySafe: false,
           bookkeepingIncomplete: true, recoveredFromReceipt: true };
       } else if (receipt?.state === 'stopped' && !unconfirmedRollback) {
-        terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false };
+        terminalResult = { state: 'stopped', launchId: memo.launchId, retrySafe: false,
+          ...stoppedReceiptFacts(receipt) };
       } else {
         this.closeOrphanedAdmissions(memo);
         return memo;

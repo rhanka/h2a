@@ -835,6 +835,11 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return inspectTempUsage(options.workspaceRoot ?? process.cwd());
       case "h2a_workspace_lanes": return import("@sentropic/h2a-runtime").then(runtime => runtime.queryLanes(workspaceRoot));
       case "h2a_run":
+        if (typeof args?.name === "string" && Object.keys(args).length === 1) {
+          const previous = launch.request(args.name);
+          if (!previous) return { error: "h2a_run: no launch with that name in this server", code: "launch_not_found", retrySafe: false };
+          return revealRemoteVerb(authorizeRun({ ...previous, delegation: options.delegationContext?.() }).then(() => launch(previous)));
+        }
         return handleH2aRun(args, workspaceRoot, async baseRequest => {
           // The client that asked may be gone: its signal fences the bookkeeping
           // locks of this launch (never an MCP argument, always the transport).
