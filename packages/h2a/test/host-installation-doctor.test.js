@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -15,9 +16,11 @@ import {
   utimesSync,
   writeFileSync
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { runCli as runTrackCli } from "@sentropic/track";
 import {
@@ -416,6 +419,72 @@ function snapshotTreeBytes(path) {
   }
   return entries;
 }
+
+test("doctor fixture repair ignores inherited host roots", (t) => {
+  const home = process.env.H2A_DOCTOR_FIXTURE_HOME;
+  const target = "skills/h2a/SKILL.md";
+  if (home) {
+    const sentinel = join(home, "sentinel");
+    const inspected = [];
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, "lstatSync", (path, ...args) => {
+      if (path === sentinel || String(path).startsWith(sentinel + sep)) {
+        inspected.push(path);
+      }
+      return lstat(path, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const hosts = ["claude", "codex"];
+      const version = readShippedJson(".codex-plugin/plugin.json").version;
+      const report = doctorHostInstallations({
+        home, version, hosts, repair: true, runHostCommand: repairRunner(home, [], version)
+      });
+      assert.deepEqual(inspected, [], "doctor must not inspect the inherited sentinel root");
+      assert.deepEqual(report.hosts.map((host) => host.host), hosts);
+      for (const host of report.hosts) {
+        const path = join(home, `.${host.host}`, target);
+        assert.ok(host.diagnostics.some((entry) => entry.path === path && entry.code === "locally-modified"));
+      }
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    return;
+  }
+
+  const fixture = cleanShippedLayoutHome();
+  const sentinel = join(fixture.home, "sentinel");
+  try {
+    for (const root of [sentinel, join(fixture.home, ".claude"), join(fixture.home, ".codex")]) {
+      const path = join(root, target);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "locally modified fixture copy\n");
+    }
+    const before = snapshotTreeBytes(sentinel);
+    const env = {
+      ...isolatedClaudeEnvironment(fixture.home),
+      H2A_DOCTOR_FIXTURE_HOME: fixture.home,
+      CLAUDE_CONFIG_DIR: sentinel,
+      CODEX_HOME: sentinel
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawnSync(process.execPath, [
+      "--test", "--test-name-pattern=^doctor fixture repair ignores inherited host roots$",
+      fileURLToPath(import.meta.url)
+    ], {
+      cwd: fixture.home,
+      env,
+      encoding: "utf8",
+      timeout: 20_000
+    });
+    assert.deepEqual(snapshotTreeBytes(sentinel), before);
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    assert.match(child.stdout, /ok 1 - doctor fixture repair ignores inherited host roots/);
+  } finally {
+    rmSync(fixture.home, { recursive: true, force: true });
+  }
+});
 
 function repairRunner(home, calls, version = VERSION) {
   return (command, args) => {
