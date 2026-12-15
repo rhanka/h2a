@@ -10,7 +10,7 @@ import xtermMod from "@xterm/headless";
 
 import type { RemoteCliConfig } from "../config.js";
 import { paneLaneIdentifiers } from "../pane-core/sessions.js";
-import type { RegistryEntry } from "../registry.js";
+import { loadRegistry, ownerStoppedRestartIdentity, type RegistryEntry } from "../registry.js";
 import { readProcessStartTime } from "../proc-identity.js";
 import type { DiscoveredSession } from "../restore-plan.js";
 import type {
@@ -20,7 +20,7 @@ import type {
   NativeTerminalSessionState,
 } from "./host.js";
 import { createNativeStatusBar } from "./op.js";
-import { NativeTerminalRemoteError } from "./protocol.js";
+import { NativeTerminalRemoteError, type NativePaneStopFence } from "./protocol.js";
 import { buildRightPanelSnapshot, type RightPanelDecision, type RightPanelSessionStatus, type RightPanelSnapshot } from "./right-panel.js";
 import type { SessionViewStatusBar } from "./session-view.js";
 import type { DraftRecoveryRecord } from "./draft-recovery-view.js";
@@ -233,6 +233,7 @@ class FakeHost {
   readonly sessions = new Map<string, FakeSession>();
   readonly clients = new Set<FakeClient>();
   hooks: FakeHostHooks = {};
+  onPaneStop?: (fence: NativePaneStopFence) => void;
   /** Fails every request of every connection (host muted or restarting). */
   down = false;
   connects = 0;
@@ -287,9 +288,21 @@ class FakeClient implements StationHostClient {
   readDraft?: StationHostClient["readDraft"];
   replaceDraft?: StationHostClient["replaceDraft"];
   deleteDraft?: StationHostClient["deleteDraft"];
+  stopPaneIfCurrent?: (fence: NativePaneStopFence) => Promise<NativeTerminalSessionState>;
+  stopIfIncarnation?: () => Promise<NativeTerminalSessionState>;
 
   constructor(host: FakeHost) {
     this.host = host;
+    if (host.onPaneStop !== undefined) {
+      this.stopPaneIfCurrent = async (fence) => {
+        this.#guard();
+        host.onPaneStop?.(fence);
+        return this.#session(fence.id).state();
+      };
+      this.stopIfIncarnation = async () => {
+        throw new Error("unexpected escalation in station test");
+      };
+    }
     const broker = host.broker;
     if (!broker) return;
     this.setManualPin = async (request) => {
@@ -4210,6 +4223,100 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
     const rows = h.lastSnapshot().workspaces.flatMap((w) => w.restorable ?? []);
     expect(rows.find((r) => r.key === "registry:h2a-live")).toBeUndefined();
     expect(rows.find((r) => r.key === "registry:h2a-k1")).toMatchObject({ reason: "launch" });
+  });
+});
+
+describe("explicit pane stop", () => {
+  const name = "h2a-pane-stop";
+  const socket = "/fake/host-1.sock";
+
+  function fixture(facet: "cli" | "shell" | "other" | "unknown") {
+    const h = new Harness({
+      sessions: [{
+        id: name,
+        project: "h2a",
+        label: "pane stop fixture",
+        host: socket,
+        mtime: 1_700_000_100_000,
+        convId: S2C1,
+      }],
+    });
+    const session = h.fleet.session(name);
+    session.facet = facet;
+    session.foregroundProcessGroup = 123;
+    const stop = vi.fn((fence: NativePaneStopFence) => {
+      expect(fence).toMatchObject({ id: name, incarnation: session.incarnation });
+      session.end(0);
+    });
+    h.fleet.host(socket).onPaneStop = stop;
+    return { h, session, stop, path: join(h.home, "registry.json") };
+  }
+
+  it("pane_stop_terminates_native_pty_and_preserves_manual_conversation", async () => {
+    const { h, session, stop, path } = fixture("cli");
+    const { entries } = JSON.parse(readFileSync(path, "utf8")) as { entries: RegistryEntry[] };
+    entries[0]!.launchConfigCapturedAt = "2026-01-01T00:00:00.000Z";
+    entries[0]!.remoteControlName = "custom-control";
+    writeFileSync(path, JSON.stringify({ version: 1, entries }));
+    h.step(
+      (x) => x.gesture(name, "pane-stop"),
+      (x) => {
+        expect(session.status).toBe("running");
+        expect(stop).not.toHaveBeenCalled();
+        x.stdin.type("\r");
+      },
+      h.waitUntil((x) => x.of("gesture").some((event) => event.gesture === "pane-stop"), "pane stop outcome"),
+    );
+    await h.run();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(session.status).toBe("exited");
+    expect(session.writes).toEqual([]);
+    expect(h.execCalls).toEqual([]);
+    const registryRead = loadRegistry(path);
+    expect(registryRead).toMatchObject({
+      state: "ok",
+      entries: [{ convId: S2C1, restorePolicy: "manual", stopIntent: { state: "effect.succeeded" } }],
+    });
+    if (registryRead.state !== "ok") {
+      throw new Error("could not load stopped registry row");
+    }
+    expect(ownerStoppedRestartIdentity(registryRead.entries[0]!)).toMatchObject({
+      state: "verified",
+      convId: S2C1,
+      launch: { remoteControlName: "custom-control" },
+    });
+  });
+
+  it("pane_restart_never_writes_to_existing_shell_other_or_unknown_pty", async () => {
+    for (const facet of ["shell", "other", "unknown"] as const) {
+      const { h, session, stop, path } = fixture(facet);
+      h.step(
+        (x) => {
+          const extras = x.row(name).extraRows ?? [];
+          expect(extras.map((row) => row.id)).not.toContain("pane-restart");
+          if (facet === "shell") {
+            x.gesture(name, "pane-stop");
+          } else {
+            expect(extras.map((row) => row.id)).not.toContain("pane-stop");
+          }
+        },
+        (x) => {
+          if (facet === "shell") {
+            expect(squashed(x.stdout.text())).toContain("fallback shell (pid 4242, group 123)");
+            expect(stop).not.toHaveBeenCalled();
+            session.controlElsewhere({ pid: 6000, tty: "/dev/fake" });
+            x.stdin.type("\r");
+          }
+        },
+        h.waitUntil((x) => facet !== "shell" || x.of("gesture").some((e) => e.gesture === "pane-stop"), "refusal"),
+      );
+      await h.run();
+      expect(stop).not.toHaveBeenCalled();
+      expect(session.status).toBe("running");
+      expect(session.writes).toEqual([]);
+      expect(h.execCalls).toEqual([]);
+      expect(JSON.parse(readFileSync(path, "utf8")).entries[0].stopIntent).toBeUndefined();
+    }
   });
 });
 
