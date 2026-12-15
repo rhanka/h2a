@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 
 import * as registry from "./registry.js";
 import type { RegistryEntry } from "./registry.js";
+import * as nativeHost from "./native-host.js";
+import type { NativeTerminalSessionState } from "./native-terminal/host.js";
 
 vi.mock("./proc-identity.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./proc-identity.js")>(),
@@ -71,4 +73,76 @@ it("pane_restart_refuses_unverified_conversation_or_launch_identity", ({ onTestF
     state: "verified",
     launch: { remoteControlName: null, memoryMaxBytes: 8192 },
   });
+});
+
+const fence = {
+  id: managedName,
+  generation: "fake-generation",
+  incarnation: "fake-pty",
+  controllerEpoch: 1,
+  foregroundRevision: 2,
+};
+
+const running: NativeTerminalSessionState = {
+  ...fence,
+  pid: 5555,
+  controlled: true,
+  applicationFacet: "cli",
+  latestSeq: 0,
+  status: "running",
+  exit: null,
+  stopSignal: null,
+};
+
+it("pane_stop_refuses_changed_generation_or_incarnation", async ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "pane-stale-stop-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "registry.json");
+  for (const changed of ["generation", "incarnation"] as const) {
+    writeFileSync(path, JSON.stringify({ version: 1, entries: [entry] }));
+    const client = {
+      state: vi.fn(async () => ({ ...running, [changed]: "changed" })),
+      stopPaneIfCurrent: vi.fn(),
+      stopIfIncarnation: vi.fn(),
+    };
+    await expect(nativeHost.stopNativePaneSession(client, fence, { id: entry.id }, { path }))
+      .rejects.toThrow(/changed/);
+    expect(client.stopPaneIfCurrent).not.toHaveBeenCalled();
+    expect(client.stopIfIncarnation).not.toHaveBeenCalled();
+    expect(registry.loadRegistry(path)).toMatchObject({ state: "ok", entries: [entry] });
+  }
+});
+
+it("pane_stop_signal_without_verified_exit_does_not_enable_restart", async ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "pane-signal-only-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "registry.json");
+  const captured = { ...entry, launchConfigCapturedAt: stamp, remoteControlName: "custom" };
+  writeFileSync(path, JSON.stringify({ version: 1, entries: [captured] }));
+  const stopping = { ...running, status: "stopping" as const };
+  const client = {
+    state: vi.fn(async () => stopping).mockResolvedValueOnce(running),
+    stopPaneIfCurrent: vi.fn(async () => {
+      expect(registry.loadRegistry(path)).toMatchObject({
+        entries: [{ restorePolicy: "manual", stopIntent: { state: "pending" } }],
+      });
+      return stopping;
+    }),
+    stopIfIncarnation: vi.fn(async () => stopping),
+  };
+  const outcome = await nativeHost.stopNativePaneSession(client, fence, {
+    id: entry.id,
+    convId,
+  }, { path, bindingConvId: convId, graceMs: 0 });
+  expect(outcome).toMatchObject({ state: "effect.unknown" });
+  expect(client.stopPaneIfCurrent).toHaveBeenCalledOnce();
+  const registryRead = registry.loadRegistry(path);
+  expect(registryRead).toMatchObject({
+    state: "ok",
+    entries: [{ restorePolicy: "manual", stopIntent: { state: "effect.unknown" } }],
+  });
+  if (registryRead.state !== "ok") {
+    throw new Error("could not load stopped registry row");
+  }
+  expect(registry.ownerStoppedRestartIdentity(registryRead.entries[0]!)).toEqual({ state: "stop-unconfirmed" });
 });
