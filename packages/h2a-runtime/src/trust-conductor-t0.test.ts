@@ -48,6 +48,7 @@ import {
   runTrustCodexCommand,
   runTrustGrantConductorCommand,
   runTrustMuseCommand,
+  runTrustPolicyCommand,
   type TrustCliDeps,
 } from "./trust-cli.js";
 
@@ -706,6 +707,36 @@ describe("lot T0 — délégation grant-conductor / revoke-conductor", () => {
       .rejects.toMatchObject({ code: "cli-trust-refused" });
     await expect(runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)])))
       .rejects.toThrow(/deprecated.*h2a_trust.*h2a trust|deprecated.*h2a trust.*h2a_trust/s);
+    expect(existsSync(trustConductorsPath(box.env))).toBe(false);
+
+    // #913 inc 8b: the deprecation is a FALLBACK, never a shortcut. The owner-TTY gate
+    // and the policy (kill switch, then profile/conductor deny lists) decide FIRST, so a
+    // deprecated verb can never mask a security refusal — and still writes nothing.
+    await expect(runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, { ...ownerDeps(box, [basename(ws)]), stdinIsTTY: false }))
+      .rejects.toThrow(/interactive owner TTY required/);
+    expect(existsSync(trustConductorsPath(box.env))).toBe(false);
+
+    expect(await runTrustPolicyCommand("disable", {}, ownerDeps(box, []))).toBe(0);
+    const killSwitch = await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)]))
+      .catch((e: unknown) => e);
+    expect(killSwitch).toMatchObject({ code: "cli-trust-refused" });
+    expect((killSwitch as Error).message).toMatch(/trust-policy-disabled/);
+    expect((killSwitch as Error).message).not.toMatch(/deprecated/);
+    expect(existsSync(trustConductorsPath(box.env))).toBe(false);
+
+    expect(await runTrustPolicyCommand("enable", {}, ownerDeps(box, []))).toBe(0);
+    expect(await runTrustPolicyCommand("set", { denyProfile: ["codex"] }, ownerDeps(box, []))).toBe(0);
+    const deniedProfile = await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)]))
+      .catch((e: unknown) => e);
+    expect((deniedProfile as Error).message).toMatch(/trust-profile-denied/);
+    expect((deniedProfile as Error).message).not.toMatch(/deprecated/);
+
+    expect(await runTrustPolicyCommand("set", { reset: true }, ownerDeps(box, []))).toBe(0);
+    expect(await runTrustPolicyCommand("set", { denyConductor: [CONDUCTOR_INSTANCE] }, ownerDeps(box, []))).toBe(0);
+    const deniedConductor = await runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, ownerDeps(box, [basename(ws)]))
+      .catch((e: unknown) => e);
+    expect((deniedConductor as Error).message).toMatch(/trust-conductor-denied/);
+    expect((deniedConductor as Error).message).not.toMatch(/deprecated/);
     expect(existsSync(trustConductorsPath(box.env))).toBe(false);
   });
 

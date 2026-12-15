@@ -1629,16 +1629,6 @@ export async function runTrustGrantConductorCommand(
   const alertSink = deps.alertSink ?? defaultAlertSink;
 
   emitAlertsHeader(deps);
-  // #913 inc 8b (design r2 §4): `grant-conductor` is deprecated — delegation now flows
-  // through the five-profile ledger grant (`h2a trust --as` / MCP `h2a_trust`).
-  // `revoke-conductor` stays as the deny alias for legacy delegations.
-  if (!options.revoke) {
-    failTrust(
-      "cli-trust-refused",
-      "`grant-conductor` is deprecated: delegate folder trust with `h2a trust <profile> <workspace> --as <instance> --reason <text>` or the MCP `h2a_trust` grant action",
-      "revoke-conductor remains available as a deny alias for existing delegations",
-    );
-  }
   assertOwnerTerminalAccess(deps);
 
   const instance = (instanceArg ?? "").trim();
@@ -1661,6 +1651,21 @@ export async function runTrustGrantConductorCommand(
     );
   }
   const expectedName = basename(workspaceReal);
+  // #913 inc 8b (design r2 §4): `grant-conductor` is deprecated — delegation now flows
+  // through the five-profile ledger grant (`h2a trust --as` / MCP `h2a_trust`).
+  // The deprecation is a FALLBACK, never a shortcut: the owner-TTY gate, the
+  // caller-not-conductor checks and the policy (kill switch, profile/instance/path
+  // deny lists) all decide FIRST, and nothing is written before any of them.
+  // `revoke-conductor` stays as the deny alias for legacy delegations.
+  if (!options.revoke) {
+    const actor = { ...(options.name ? { conductorName: instance } : { instance }), workspaceReal };
+    for (const cli of ["muse", "codex"] as const) enforceTrustPolicySync(cli, workspaceReal, actor, deps);
+    failTrust(
+      "cli-trust-refused",
+      "`grant-conductor` is deprecated: delegate folder trust with `h2a trust <profile> <workspace> --as <instance> --reason <text>` or the MCP `h2a_trust` grant action",
+      "revoke-conductor remains available as a deny alias for existing delegations",
+    );
+  }
   const verb = options.revoke ? "REVOKE" : "GRANT";
   stdout(`Target: ${workspaceReal}\nScope:  conductor delegation (muse, codex; exact directory only)\n`);
   const reply = (await promptLine(`Type folder name "${expectedName}" to ${verb} CONDUCTOR delegation: `)).trim();

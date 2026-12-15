@@ -2,10 +2,11 @@
  * per-run runId minted at admission and bound to the ledger grant id (never the same
  * string), policy and ledger re-checked in prepare/verifyGoFence, safe no-op revoke,
  * pre-GO ledger revoke fails the fence, post-GO revoke sets `stopping`.
- * Roots live under the worktree `.tmp/`; HOME/XDG are fixture-local; no real agy binary. */
+ * Roots live under the attested sandbox root (worktree `tmp/`) or the worktree
+ * `.tmp/` on an unconfined run; HOME/XDG are fixture-local; no real agy binary. */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -20,7 +21,12 @@ import { recordTrustGrantSync, revokeTrustGrantsSync } from "./trust-ledger.js";
 import { TRUST_POLICY_BASE, type TrustPolicyDocument } from "./trust-policy.js";
 import { runTrustRevokeCommand } from "./trust-cli.js";
 
-const SCRATCH = join(dirname(fileURLToPath(new URL("../../../.tmp/", import.meta.url))), "agy-bridge");
+// Confined runs write under the attested state root; unconfined local runs fall back
+// to the worktree `.tmp/` — never the host temp dir. (`dirname` on a trailing-slash
+// `.tmp/` URL silently dropped the `.tmp` segment and wrote at the repo root, which
+// the sandbox does not bind: mkdir failed there before any test body ran.)
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const SCRATCH = join(process.env.H2A_TEST_STATE_ROOT?.trim() || join(REPO_ROOT, ".tmp"), "agy-bridge");
 const tempDirs: string[] = [];
 afterEach(() => { for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
