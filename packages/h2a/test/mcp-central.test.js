@@ -849,7 +849,16 @@ test("F4 negative: a slow HTTP ping never overrides a proven-live process owner"
     try {
       const before = readFileSync(first.markerPath, "utf8");
       const next = await endpoint();
-      await assert.rejects(startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: envFor(next) }), /LIVE central MCP server is registered on/);
+      // Pin the ping policy: the default timeout scales with loadavg
+      // (3000 ms x factor, ceiling 15000 ms), so against the proxy's fixed
+      // 6000 ms delay the verdict flips with runner load — a slow ping that
+      // answers inside a scaled budget takes ~6 s, one that aborts retries
+      // through startup grace and a recheck for ~60 s before the launcher
+      // settles. The property under test is that the proven-live owner (the
+      // proxy eventually answers with its generation) is never overridden;
+      // an explicit 10 s timeout makes that answer deterministic.
+      await assert.rejects(startCentralMcpServer({ root: f.root, runtimeBase: f.runtimeBase, env: envFor(next),
+        probeOptions: { pingTimeoutMs: 10_000, pingAttempts: 1, pingBackoffMs: 0 } }), /LIVE central MCP server is registered on/);
       assert.equal(readFileSync(first.markerPath, "utf8"), before);
       assert.equal(await centralGeneration(first.endpoint), first.generation);
       assert.equal(await centralGeneration(next), undefined);
