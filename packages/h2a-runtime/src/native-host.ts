@@ -1058,7 +1058,7 @@ export async function stopNativePaneSession(
       if (!sameTarget(state)) {
         throw new Error("terminal session changed while stopping");
       }
-      if (state.status === "exited" && state.exit !== null) {
+      if (state.status === "exited" && state.exit !== null && state.processGroupEmpty === true) {
         return true;
       }
       if (Date.now() >= deadline) {
@@ -1074,11 +1074,11 @@ export async function stopNativePaneSession(
     let exited = await waitForExit(grace);
     if (!exited) {
       await client.stopIfIncarnation(id, generation, incarnation, "SIGKILL");
-      exited = await waitForExit(Math.min(grace, 300));
+      exited = await waitForExit(grace);
     }
     outcome = exited
       ? { state: "effect.succeeded" }
-      : { state: "effect.unknown", detail: "terminal exit could not be verified" };
+      : { state: "effect.unknown", detail: "terminal process-group cleanup could not be verified" };
   } catch (error) {
     outcome = { state: "effect.unknown", detail: error instanceof Error ? error.message : String(error) };
   }
