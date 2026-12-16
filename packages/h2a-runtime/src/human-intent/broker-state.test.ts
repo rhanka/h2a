@@ -108,10 +108,12 @@ function makeDeps(
   nowRef: { value: number },
   nonces: readonly string[] = [NONCE_1, NONCE_2],
   bootId = BOOT_1,
+  monoRef: { value: number } = nowRef,
 ): HumanIntentBrokerStateDeps {
   let nonceIdx = 0;
   return {
     nowMs: () => nowRef.value,
+    monotonicNowMs: () => monoRef.value,
     createNonce: () => {
       const value = nonces[Math.min(nonceIdx, nonces.length - 1)]!;
       nonceIdx += 1;
@@ -485,13 +487,15 @@ describe("EXPIRED_REFUSED", () => {
   it("EXPIRED_REFUSED: wall-clock forward jump does not expire within monotonic TTL", async () => {
     const stateRoot = createFictitiousStateRoot("wall-forward-");
     const clock = { value: BASE_TIME_MS };
-    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock));
+    const mono = { value: BASE_TIME_MS };
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1], BOOT_1, mono));
     expect(opened.ok).toBe(true);
     if (!opened.ok) return;
     const op = computeHumanIntentOperationDigest(makeOperation());
     const issued = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
     expect(issued.ok).toBe(true);
     clock.value = BASE_TIME_MS + 600_000;
+    mono.value = BASE_TIME_MS + 1_500;
     const consumed = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
     expect(consumed.ok).toBe(true);
     if (!consumed.ok) return;
@@ -502,11 +506,7 @@ describe("EXPIRED_REFUSED", () => {
     const stateRoot = createFictitiousStateRoot("wall-backward-");
     const clock = { value: BASE_TIME_MS };
     const mono = { value: BASE_TIME_MS };
-    const deps = {
-      ...makeDeps(clock),
-      monotonicNowMs: () => mono.value,
-    } as unknown as HumanIntentBrokerStateDeps;
-    const opened = openBrokerStateStore(makePolicy(stateRoot), deps);
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1], BOOT_1, mono));
     expect(opened.ok).toBe(true);
     if (!opened.ok) return;
     const op = computeHumanIntentOperationDigest(makeOperation());
