@@ -2126,7 +2126,7 @@ describe("h2a --memory on native launch and resume (MEM-C2)", () => {
     expect(await main([...run, "--memory", "engram"], undefined, memoryHook)).toBe(0);
     expect(lastLaunch()).toEqual(baseline);
     expect(memoryHook).toHaveBeenCalledOnce();
-    expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", workspace: process.cwd(), conversationId: "conv-memory" });
+    expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", host: profile, workspace: process.cwd(), conversationId: "conv-memory" });
     expect(stderrText()).toContain("[h2a] memory engram unavailable: memory-service-unavailable");
   });
 
@@ -2137,7 +2137,7 @@ describe("h2a --memory on native launch and resume (MEM-C2)", () => {
     expect(memoryHook).not.toHaveBeenCalled();
     expect(await main([...resume, "--memory", "engram"], undefined, memoryHook)).toBe(0);
     expect(lastLaunch()).toEqual(baseline);
-    expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", workspace: process.cwd(), conversationId: "claude-existing" });
+    expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", host: "claude", workspace: process.cwd(), conversationId: "claude-existing" });
   });
 
   it("reports a core without memory support and refuses an unknown mode before launching", async () => {

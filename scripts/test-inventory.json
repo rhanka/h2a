@@ -63,6 +63,9 @@
   "packages/h2a-runtime/src/lineage-lease.test.ts": [],
   "packages/h2a-runtime/src/llm-mesh-accounts.test.ts": [],
   "packages/h2a-runtime/src/llm-mesh-resolution.test.ts": [],
+  "packages/h2a-runtime/src/memory-session.test.ts": [
+    "keeps the association on the run row until a launch without memory replaces it"
+  ],
   "packages/h2a-runtime/src/migrate-candidates.test.ts": [],
   "packages/h2a-runtime/src/migrate-to-remote.test.ts": [],
   "packages/h2a-runtime/src/migrate.test.ts": [],
@@ -731,11 +734,18 @@
   "packages/h2a/test/mcp-stdio.test.js": [],
   "packages/h2a/test/mcp-storage-readonly.test.js": [],
   "packages/h2a/test/memory-admit-client.test.js": [],
+  "packages/h2a/test/memory-central.test.js": [
+    "a CLI launch recalls once through the authenticated central and reports an unreachable one",
+    "freshH2aSessionRecallsThroughTheRealCentralAfterItsRestart"
+  ],
   "packages/h2a/test/memory-contracts-drift-guard.test.js": [],
   "packages/h2a/test/memory-d11-ceremony.test.js": [],
   "packages/h2a/test/memory-disabled.test.js": [
     "memory is off by default: zero memory calls and an unchanged launch",
     "unavailable memory is reported with its reason while the launch is unchanged"
+  ],
+  "packages/h2a/test/memory-evidence.test.js": [
+    "a decision cites the digest of its verified source bytes, never of its own text"
   ],
   "packages/h2a/test/memory-note-builder.test.js": [],
   "packages/h2a/test/memory-port-v1.test.js": [],
@@ -744,6 +754,11 @@
   "packages/h2a/test/memory-preflight.test.js": [],
   "packages/h2a/test/memory-promote-client.test.js": [],
   "packages/h2a/test/memory-recall-client.test.js": [],
+  "packages/h2a/test/memory-session.test.js": [
+    "a running session delivers its journal events and an explicit decision through its own binding",
+    "without a valid signed mandate capture is disabled explicitly and nothing is sent",
+    "a resume recovers the association of its verified conversation and stays distinct from others"
+  ],
   "packages/h2a/test/memory-two-session.test.js": [
     "freshH2aSessionRecallsAdmittedDecisionAfterMeshRestart"
   ],

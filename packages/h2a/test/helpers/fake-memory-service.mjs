@@ -4,15 +4,19 @@
 // real process death followed by a new process reading what was committed.
 // Wire shapes follow the published contracts: the six `engram_memory_*` inputs
 // and their result envelope, the closed `sentropic.h2a.session` carrier, the
-// host-built `SessionContextBindingV1` and the session-front ingest input.
+// host-built `SessionContextBindingV1`, the session-front ingest input and the
+// `X-Sentropic-H2A-Mandate` carrier, whose signature is really verified here.
 // Every principal, workspace and text in here is fictitious.
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { canonicalize } from "../../dist/canonical.js";
+
 export const SESSION_META_KEY = "sentropic.h2a.session";
+const ISSUED_AT = "2026-12-15T22:00:00.000Z";
 const PRINCIPALS = {
   "agent@demo": { tenant: "tenant-demo", workspace: "workspace-demo" },
   "other@demo": { tenant: "tenant-demo", workspace: "workspace-other" },
@@ -25,11 +29,14 @@ const closed = (value, required, optional = []) => {
   const keys = Object.keys(value);
   return required.every(key => value[key] !== undefined) && keys.every(key => required.includes(key) || optional.includes(key));
 };
+/** Complete mutation receipt of the published withdraw and forget outputs. */
+const receiptOf = (operation, from_state, to_state, cursor) => ({ event_id: `event-${cursor}`, operation, from_state, to_state, cursor,
+  event_digest: sha256(`event-${cursor}`), authorization_receipt_digest: sha256("authorization"), transaction_receipt_digest: sha256(`transaction-${cursor}`) });
 
 function serve(storePath) {
   const state = existsSync(storePath)
     ? JSON.parse(readFileSync(storePath, "utf8"))
-    : { generation: 0, enrolled: {}, audit: [], sessions: {}, events: {}, candidates: {}, keys: {}, sequence: 0 };
+    : { generation: 0, enrolled: {}, audit: [], sessions: {}, events: {}, candidates: {}, keys: {}, trust: {}, sequence: 0 };
   state.generation += 1;
   const commit = () => {
     writeFileSync(`${storePath}.next`, JSON.stringify(state));
@@ -40,16 +47,36 @@ function serve(storePath) {
   const refuse = code => ({ ok: false, auditId: "audit-fixture", redactionClass: "high", error: { code, message: "fixture refusal", retriable: false } });
   const scopeOf = who => `${who.tenant}/${who.workspace}`;
 
+  /** The signed mandate of the header; undefined without one, null when it does not verify. */
+  function mandateOf(headers) {
+    const encoded = headers?.["X-Sentropic-H2A-Mandate"];
+    if (encoded === undefined) return undefined;
+    try {
+      const text = Buffer.from(encoded, "base64url").toString("utf8"), carrier = JSON.parse(text);
+      if (encoded.length > 8192 || Buffer.from(text, "utf8").toString("base64url") !== encoded || canonicalize(carrier) !== text ||
+          !closed(carrier, ["wireEnvelope", "envelopeDigest"])) return null;
+      const { signatures, ...view } = carrier.wireEnvelope, message = canonicalize(view);
+      if (sha256(message) !== carrier.envelopeDigest || view.artifactKind !== "MANDATE" || !["PRINCIPAL", "EXECUTIF"].includes(view.actor.role)) return null;
+      const signed = signatures.length > 0 && signatures.every(item => item.by === view.actor.instance && state.trust[item.by] &&
+        verify(null, Buffer.from(message, "utf8"), createPublicKey(state.trust[item.by]), Buffer.from(item.value, "base64")));
+      return signed && (view.body.expiresAt === undefined || Date.parse(view.body.expiresAt) > Date.now()) ? view.body : null;
+    } catch { return null; }
+  }
+
   /** The host builds the binding from the verified principal and the closed carrier. */
-  function bind(principal, who, meta) {
+  function bind(principal, who, meta, headers) {
     const carrier = meta?.[SESSION_META_KEY];
     if (!who || !closed(carrier, ["sessionPseudoId", "derivedWorktreeId"]) || !/^wt:[0-9a-f]{64}$/.test(carrier.derivedWorktreeId)) return undefined;
+    // A mandate that cannot assemble this workspace's context gives no binding at all.
+    const mandate = mandateOf(headers);
+    if (mandate === null || (mandate && (!mandate.rights.includes("memory:context:assemble") || mandate.scope !== who.workspace))) return undefined;
     const noted = state.sessions[carrier.sessionPseudoId];
     if (noted !== undefined && noted !== principal) return undefined;
     if (noted === undefined) { state.sessions[carrier.sessionPseudoId] = principal; commit(); }
     return {
       tenant_id: who.tenant, workspace_id: who.workspace, derived_worktree_id: carrier.derivedWorktreeId,
-      session_pseudo_id: carrier.sessionPseudoId, reader_is_local: false, reader_content_authorized: false
+      session_pseudo_id: carrier.sessionPseudoId, reader_is_local: false, reader_content_authorized: false,
+      ...(mandate ? { role_ref: mandate.role, mandate_digest: sha256(canonicalize(mandate)) } : {})
     };
   }
   const recordOf = entry => ({
@@ -86,13 +113,23 @@ function serve(storePath) {
         .map(entry => ({ entry, score: (entry.payload.components[0].text.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter(word => words.has(word)).length }))
         .filter(match => match.score > 0).sort((a, b) => b.score - a.score).slice(0, args.limit ?? 10)
         .map((match, index) => ({ record: recordOf(match.entry), redacted_fields: [], redaction_receipt_digest: sha256("none"), score: match.score, rank: index + 1 }));
-      return ok({ records, rank_receipt: { profile: "offline_lexical_v1" }, response_digest: sha256(JSON.stringify(records)) });
+      const ids = records.map(item => item.record.record_id), cursor = String(state.sequence);
+      return ok({ records, rank_receipt: { request_digest: sha256(JSON.stringify(args)), authorization_receipt_digest: sha256("authorization"),
+        profile: "offline_lexical_v1", profile_version: "1", profile_config_digest: sha256("profile"), valid_as_of: Date.parse(ISSUED_AT), system_as_of: cursor,
+        snapshot_id: `snapshot-${cursor}`, snapshot_digest: sha256(cursor), candidate_count: ids.length, candidate_ids_digest: sha256([...ids].sort().join()),
+        scoring_formula_ref: "fixture:word-overlap", ordered_ids_digest: sha256(ids.join()), revalidation_receipt_digest: sha256("revalidation"),
+        projection_receipt_digests: [sha256("projection")], issued_at: ISSUED_AT, receipt_digest: sha256(`rank-${cursor}`) },
+        response_digest: sha256(JSON.stringify(records)) });
     },
     engram_memory_get(who, args) {
       if (!closed(args, ["record_id", "purpose_ref"], ["max_packet_bytes"])) return refuse("INVALID_SCHEMA");
       const entry = Object.values(state.candidates).find(item => item.record_id === args.record_id);
       if (!entry || entry.scope !== scopeOf(who) || entry.state !== "accepted_current") return refuse("NOT_FOUND");
-      return ok({ record: recordOf(entry), redacted_fields: [], redaction_receipt_digest: sha256("none"), packet_digest: sha256(entry.record_id) });
+      const cursor = String(state.sequence);
+      return ok({ record: recordOf(entry), redacted_fields: [], redaction_receipt_digest: sha256("none"),
+        read_receipt: { record_id: entry.record_id, record_digest: entry.record_digest, valid_as_of: Date.parse(ISSUED_AT), system_as_of: cursor,
+          validated_through_cursor: cursor, authorization_receipt_digest: sha256("authorization"), revalidation_receipt_digest: sha256("revalidation"),
+          checked_at: ISSUED_AT, receipt_digest: sha256(`read-${cursor}`) }, packet_digest: sha256(entry.record_id) });
     },
     engram_memory_withdraw(who, args) {
       const entry = state.candidates[args?.candidate_id];
@@ -100,36 +137,38 @@ function serve(storePath) {
       if (!entry || entry.scope !== scopeOf(who)) return refuse("NOT_FOUND");
       // Published contract: withdraw only leaves `pending`.
       if (entry.state !== "pending") return refuse("ILLEGAL_TRANSITION");
-      entry.state = "withdrawn"; commit();
-      return ok({ receipt: { operation: "withdraw", from_state: "pending", to_state: "withdrawn" }, replayed: false, key_destruction: "complete" });
+      entry.state = "withdrawn"; state.sequence++; commit();
+      return ok({ receipt: receiptOf("withdraw", "pending", "withdrawn", String(state.sequence)), replayed: false, key_destruction: "complete" });
     },
     engram_memory_forget(who, args) {
       const entry = Object.values(state.candidates).find(item => item.record_id === args?.record_id);
       if (!closed(args, ["record_id", "idempotency_key", "reason_ref"])) return refuse("INVALID_SCHEMA");
       if (!entry || entry.scope !== scopeOf(who)) return refuse("NOT_FOUND");
       const from_state = entry.state;
-      entry.state = "tombstoned"; commit();
-      return ok({ receipt: { operation: "tombstone", from_state, to_state: "tombstoned" }, replayed: false, projection_invalidation: "complete" });
+      entry.state = "tombstoned"; state.sequence++; commit();
+      return ok({ receipt: receiptOf("tombstone", from_state, "tombstoned", String(state.sequence)), replayed: false, projection_invalidation: "complete" });
     }
   };
 
   const methods = {
-    status: () => ({ pid: process.pid, generation: state.generation, events: state.events, audit: state.audit }),
-    resolveSession({ principal, meta }) {
+    status: () => ({ pid: process.pid, generation: state.generation, events: state.events, candidates: state.candidates, sessions: state.sessions, audit: state.audit }),
+    resolveSession({ principal, meta, headers }) {
       const who = PRINCIPALS[principal];
-      const binding = bind(principal, who, meta);
+      const binding = bind(principal, who, meta, headers);
       return binding ? { binding, enrollment: { enrolled: state.enrolled[scopeOf(who)] === true, workspace_id: who.workspace } } : null;
     },
-    callTool({ principal, meta, name, args }) {
+    callTool({ principal, meta, headers, name, args }) {
       const who = PRINCIPALS[principal];
-      if (!bind(principal, who, meta) || !tools[name]) return refuse("UNAUTHORIZED");
+      if (!bind(principal, who, meta, headers) || !tools[name]) return refuse("UNAUTHORIZED");
       if (!state.enrolled[scopeOf(who)]) return refuse("CAPABILITY_UNAVAILABLE");
       return tools[name](who, args);
     },
-    ingest({ principal, meta, input }) {
+    ingest({ principal, meta, headers, input }) {
       const who = PRINCIPALS[principal];
-      const binding = bind(principal, who, meta);
-      if (!binding || !state.enrolled[scopeOf(who)]) throw Object.assign(new Error("refused"), { code: "unauthorized" });
+      const binding = bind(principal, who, meta), mandate = mandateOf(headers);
+      if (!binding || !state.enrolled[scopeOf(who)] || !mandate?.rights.includes("memory:capture") || mandate.scope !== who.workspace) {
+        throw Object.assign(new Error("refused"), { code: "unauthorized" });
+      }
       if (!closed(input, ["citation", "metamodelClass", "payloadDigestSha256", "idempotencyKey"], ["transcriptUtf8"]) ||
           input.citation.sessionId !== binding.session_pseudo_id || sha256(input.transcriptUtf8) !== input.citation.contentDigest) {
         throw Object.assign(new Error("invalid"), { code: "invalid_schema" });
@@ -139,7 +178,8 @@ function serve(storePath) {
       const event = state.events[input.idempotencyKey];
       return { commitId: event.commitId, journalCursor: String(state.sequence), citation: event.citation, degraded: false, pendingOutboxUnits: 0 };
     },
-    // Outside the agent surface: the owner's audited opt-in, and the reviewer's decision.
+    // Outside the agent surface: the trust root, the owner's audited opt-in, and the reviewer's decision.
+    trust({ instance, publicKeyPem }) { state.trust[instance] = publicKeyPem; commit(); return { trusted: instance }; },
     enroll({ principal, workspace, enrolled }) {
       if (!PRINCIPALS[principal]?.owner) throw Object.assign(new Error("refused"), { code: "unauthorized" });
       state.enrolled[`${PRINCIPALS[principal].tenant}/${workspace}`] = enrolled;
@@ -153,7 +193,7 @@ function serve(storePath) {
       }
       const letters = createHash("sha256").update(candidateId).digest("hex").replace(/[0189]/g, "a");
       Object.assign(entry, { state: "accepted_current", record_id: `mem_${letters.slice(0, 26)}`,
-        recorded_at: "2026-12-15T22:00:00.000Z", record_digest: sha256(candidateId) });
+        recorded_at: ISSUED_AT, record_digest: sha256(candidateId) });
       commit();
       return { status: "accepted", candidate_id: candidateId, record_id: entry.record_id, decision_receipt_digest: sha256(`admit:${candidateId}`) };
     }
@@ -203,9 +243,25 @@ export function startFakeMemoryService(storePath) {
     port(principal, calls = []) {
       return {
         hostScope: "host-demo", purposeRef: "purpose-demo",
-        resolveSession: ({ meta }) => { calls.push("resolveSession"); return request("resolveSession", { principal, meta }); },
-        callTool: (name, args, { meta }) => { calls.push(name); return request("callTool", { principal, meta, name, args }); },
-        ingest: (input, { meta }) => { calls.push("ingest"); return request("ingest", { principal, meta, input }); }
+        resolveSession: ({ meta, headers }) => { calls.push("resolveSession"); return request("resolveSession", { principal, meta, headers }); },
+        callTool: (name, args, { meta, headers }) => { calls.push(name); return request("callTool", { principal, meta, headers, name, args }); },
+        ingest: (input, { meta, headers }) => { calls.push("ingest"); return request("ingest", { principal, meta, headers, input }); }
+      };
+    },
+    /**
+     * Stand-in for the typed host adapter that C1 must export. `principals`
+     * maps the verified h2a principal of a call to a service principal.
+     */
+    adapter({ entry, builtin, principals, calls = [] }) {
+      const via = (method, call, params) => {
+        calls.push({ method, principalRef: call.principalRef, headers: Object.keys(call.headers), ...(params.name ? { name: params.name } : {}) });
+        return request(method, { principal: principals(call.principalRef), meta: call.meta, headers: call.headers, ...params });
+      };
+      return {
+        contract: "sentropic.h2a-memory-host/v1", entry, builtin,
+        resolveSession: (carrier, call) => via("resolveSession", { ...call, meta: { [SESSION_META_KEY]: carrier } }, {}),
+        callTool: (name, args, call) => via("callTool", call, { name, args }),
+        ingest: (input, call) => via("ingest", call, { input })
       };
     }
   };
