@@ -12,8 +12,8 @@ type StrictFail = Readonly<{ ok: false; code: string; message: string }>;
 type VerifiedLaunch = Extract<ReturnType<typeof ownerStoppedRestartIdentity>, { state: "verified" }>["launch"];
 export type StrictResumeMode = Readonly<{ active: false; reject?: StrictFail }> | (Readonly<{ active: true }> & (
   StrictFail | Readonly<{
-    ok: true; entry: RegistryEntry; convId: string; managedName: string; opId: string; revision: number;
-    launch: VerifiedLaunch;
+    ok: true; entry: RegistryEntry; convId: string; managedName: string;
+    opId: string; revision: number; launch: VerifiedLaunch;
   }>
 ));
 
@@ -40,11 +40,9 @@ export function resolveStrictOwnerStopResume(
     currentBootId?: string; },
 ): StrictResumeMode {
   const active = opts.fromOwnerStop !== undefined || opts.stopRevision !== undefined || opts.json === true;
-  if (!active) {
-    return opts.fork === true || opts.forkSession === true
-      ? { active: false, reject: fail("override-rejected", "--fork/--fork-session is unsupported on resume.") }
-      : { active: false };
-  }
+  if (!active) return opts.fork || opts.forkSession
+    ? { active: false, reject: fail("override-rejected", "--fork/--fork-session is unsupported on resume.") }
+    : { active: false };
   if (hasOverride(opts)) return af("override-rejected", "strict resume rejects overrides.");
   const target = slug?.trim();
   if (!target) return af("missing-target", "strict resume requires an explicit session id.");
@@ -59,10 +57,10 @@ export function resolveStrictOwnerStopResume(
   const matches = read.entries.filter((e) => e.kind === "local-native" && e.role === undefined &&
     e.sessionClass !== "background" && (e.endedAt === undefined || e.stopIntent !== undefined) &&
     (e.id === target || e.tmuxSession === target));
-  if (matches.length === 0) {
-    return { active: true, ...(hostFail(target, resolveManagedHost(target, read)) ??
-      fail("target-not-found", `cannot resume ${target}: no matching local-native owner-stopped entry.`)) };
-  }
+  if (matches.length === 0) return {
+    active: true, ...(hostFail(target, resolveManagedHost(target, read)) ??
+      fail("target-not-found", `cannot resume ${target}: no matching local-native owner-stopped entry.`)),
+  };
   if (matches.some((e) => e.id !== matches[0]!.id)) return af("ambiguous-target", `ambiguous ${target}.`);
   const entry = matches.reduce((a, b) => (score(b) > score(a) ? b : a));
   const hf = hostFail(target, resolveManagedHost(entry.tmuxSession ?? entry.id, read));
@@ -82,8 +80,6 @@ export function resolveStrictOwnerStopResume(
   const probe = deps.probeNativeSession(entry.tmuxSession!);
   if (probe === "unknown") return af("host-unknown", `cannot resume ${target}: host unknown.`);
   if (probe === "live") return af("target-live", `cannot resume ${target}: session is live.`);
-  return {
-    active: true, ok: true, entry, convId: id.convId, managedName: entry.tmuxSession!,
-    launch: id.launch, opId, revision,
-  };
+  return { active: true, ok: true, entry, convId: id.convId, managedName: entry.tmuxSession!, launch: id.launch, opId,
+    revision };
 }
