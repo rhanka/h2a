@@ -1,4 +1,5 @@
 import {
+  H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS,
   H2A_SESSION_NOTIFICATION_TOPICS,
   isActiveBlockage,
   type H2ABlockage,
@@ -9,6 +10,7 @@ import {
 import { listBlockages } from "../blockage/registry.js";
 import { withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { digest } from "../handover/wire.js";
+import { listPresence } from "../local-files/presence.js";
 import type { LocalStore } from "../local-files/store.js";
 import type { SessionRegistry } from "./sessions.js";
 
@@ -71,12 +73,12 @@ function readInboxIds(store: LocalStore, instance: string): string[] {
   }
 }
 
-function readJournalTail(store: LocalStore, negotiationId: string): NegotiationSnapshot {
+function readJournalTail(store: LocalStore, negotiationId: string): NegotiationSnapshot | { readonly error: unknown } {
   try {
     const journal = store.readNegotiationJournal(negotiationId);
     return { count: journal.length, lastHash: digest(journal.at(-1) ?? null) };
-  } catch {
-    return { count: 0, lastHash: digest(null) };
+  } catch (error) {
+    return { error };
   }
 }
 
@@ -95,44 +97,41 @@ export interface NotificationSnapshot {
   readonly peers: readonly H2ASession[];
   readonly blockages: readonly H2ABlockage[];
   readonly inboxIds: ReadonlyMap<string, readonly string[]>;
-  readonly journals: ReadonlyMap<string, NegotiationSnapshot>;
+  readonly journals: ReadonlyMap<string, NegotiationSnapshot | { readonly error: unknown }>;
 }
-
-export interface NotificationScanPlan {
-  readonly instances: ReadonlySet<string>;
-  readonly negotiations: ReadonlySet<string>;
-}
-
-/** A dispatcher the poller drives: it diffs the published scan, never rescanning. */
-export interface NotificationSnapshotConsumer {
+export type NotificationSnapshotConsumer = {
   readonly followedSessions: readonly H2ASession[];
   tick(): void;
+  reportError?(error: unknown): void;
+};
+export type NotificationSnapshotSource = {
+  readonly store: LocalStore; readonly root: string;
+  scanFreshPeers(now: number): readonly H2ASession[]; now?(): number;
+};
+
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  if (value instanceof Map) {
+    value.forEach((v, k) => { deepFreeze(k, seen); deepFreeze(v, seen); });
+    const ro = () => { throw new TypeError("NotificationSnapshot is immutable"); };
+    Object.assign(value, { set: ro, delete: ro, clear: ro });
+  } else (Array.isArray(value) ? value : Object.values(value)).forEach((v) => deepFreeze(v, seen));
+  return Object.freeze(value);
 }
 
-export interface NotificationSnapshotSource {
-  readonly store: LocalStore;
-  readonly root: string;
-  scanFreshPeers(now: number): readonly H2ASession[];
-  now?(): number;
+function scanNotificationSnapshot(source: NotificationSnapshotSource,
+  plan: { instances: Set<string>; negotiations: Set<string> }, now: number): NotificationSnapshot {
+  const inboxIds = new Map([...plan.instances].map((i) => [i, readInboxIds(source.store, i)]));
+  const journals = new Map([...plan.negotiations].map((id) => [id, readJournalTail(source.store, id)]));
+  return deepFreeze({ observedAt: now, peers: structuredClone(source.scanFreshPeers(now)),
+    blockages: structuredClone(listBlockages(source.root).filter(isActiveBlockage)), inboxIds, journals });
 }
 
-function scanNotificationSnapshot(source: NotificationSnapshotSource, plan: NotificationScanPlan,
-  now: number): NotificationSnapshot {
-  const inboxIds = new Map<string, readonly string[]>();
-  plan.instances.forEach((instance) => inboxIds.set(instance, readInboxIds(source.store, instance)));
-  const journals = new Map<string, NegotiationSnapshot>();
-  plan.negotiations.forEach((id) => journals.set(id, readJournalTail(source.store, id)));
-  const blockages = listBlockages(source.root).filter(isActiveBlockage);
-  return Object.freeze({ observedAt: now, peers: source.scanFreshPeers(now), blockages, inboxIds, journals });
-}
-
-/**
- * The central's ONE notification scan per cadence: every subscribed dispatcher
- * diffs the same immutable snapshot. `publishing` also keeps executions
- * non-overlapping, so no subscriber queue can grow.
- */
+/** Central's ONE scan per cadence; `publishing` prevents overlap and `pendingRetry` preserves retries. */
 export class NotificationSnapshotPoller {
   private readonly subscribers = new Set<NotificationSnapshotConsumer>();
+  private readonly pendingRetry = new Set<NotificationSnapshotConsumer>();
   current?: NotificationSnapshot;
   publishing = false;
 
@@ -140,30 +139,30 @@ export class NotificationSnapshotPoller {
 
   subscribe(consumer: NotificationSnapshotConsumer): () => void {
     this.subscribers.add(consumer);
-    return () => this.subscribers.delete(consumer);
+    return () => { this.subscribers.delete(consumer); this.pendingRetry.delete(consumer); };
   }
 
-  /** Scan at most once per `cadenceMs`, then let every subscriber diff it. */
   poll(cadenceMs: number = this.intervalMs): void {
     if (this.publishing) return;
     const now = this.source.now?.() ?? Date.now();
-    if (this.current && now - this.current.observedAt < cadenceMs) return;
+    const fresh = Boolean(this.current && now - this.current.observedAt < cadenceMs);
+    if (fresh && this.pendingRetry.size === 0) return;
     this.publishing = true;
     try {
-      this.current = scanNotificationSnapshot(this.source, this.plan(), now);
-      this.subscribers.forEach((consumer) => consumer.tick());
-    } finally {
-      this.publishing = false;
-    }
+      if (!fresh) { this.current = scanNotificationSnapshot(this.source, this.plan(), now); this.pendingRetry.clear(); }
+      for (const consumer of [...(fresh ? this.pendingRetry : this.subscribers)]) {
+        if (!this.subscribers.has(consumer)) continue;
+        try { consumer.tick(); this.pendingRetry.delete(consumer); }
+        catch (error) { this.pendingRetry.add(consumer); try { consumer.reportError?.(error); } catch { /* diagnostic only */ } }
+      }
+    } finally { this.publishing = false; }
   }
 
-  private plan(): NotificationScanPlan {
-    const instances = new Set<string>();
-    const negotiations = new Set<string>();
-    this.subscribers.forEach((consumer) => consumer.followedSessions.forEach((session) => {
-      if (isInterestedIn(session, "inbox.envelope_arrived")) instances.add(session.instance);
-      if (!isInterestedIn(session, "negotiation.event_appended")) return;
-      session.interests.negotiations.forEach((id) => negotiations.add(id));
+  private plan() {
+    const instances = new Set<string>(), negotiations = new Set<string>();
+    this.subscribers.forEach((c) => c.followedSessions.forEach((s) => {
+      if (isInterestedIn(s, "inbox.envelope_arrived")) instances.add(s.instance);
+      if (isInterestedIn(s, "negotiation.event_appended")) s.interests.negotiations.forEach((id) => negotiations.add(id));
     }));
     return { instances, negotiations };
   }
@@ -171,12 +170,16 @@ export class NotificationSnapshotPoller {
 
 const sharedPollers = new WeakMap<object, NotificationSnapshotPoller>();
 
-/** The central's ONE poller per shared store: every attachment of it joins. */
-export function sharedNotificationPoller(store: LocalStore, source: Omit<NotificationSnapshotSource, "store">,
-  intervalMs: number): NotificationSnapshotPoller {
+/** The central's ONE poller per shared store (central-owned presence, independent of attachments). */
+export function sharedNotificationPoller(store: LocalStore,
+  intervalMs = H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, root = store.paths.root): NotificationSnapshotPoller {
   const existing = sharedPollers.get(store);
   if (existing) return existing;
-  const created = new NotificationSnapshotPoller({ store, ...source }, intervalMs);
+  const parsed = Number.parseInt(process.env.H2A_SESSION_EXPIRY_MS ?? "", 10);
+  const expiryMs = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  const created = new NotificationSnapshotPoller({
+    store, root, scanFreshPeers: (now) => listPresence(root, { now, sweep: false, ...(expiryMs ? { expiryMs } : {}) })
+  }, intervalMs);
   sharedPollers.set(store, created);
   return created;
 }
@@ -221,15 +224,9 @@ export class NotificationDispatcher {
   }
 
   /** NOTIFY-POLL-01: consume the central's ONE shared scan, not a per-attachment one. */
-  useSharedPoller(poller: NotificationSnapshotPoller): void {
-    this.shared = poller;
-    this.detachShared ??= poller.subscribe(this);
-  }
-
-  /** Sessions whose inboxes and journals the shared scan must cover. */
-  get followedSessions(): readonly H2ASession[] {
-    return this.registry.list();
-  }
+  useSharedPoller(poller: NotificationSnapshotPoller): void { this.shared = poller; this.detachShared ??= poller.subscribe(this); }
+  get followedSessions(): readonly H2ASession[] { return this.registry.list(); }
+  reportError(error: unknown): void { this.onError?.(error); }
 
   start(): void {
     if (this.timer) return;
@@ -251,9 +248,7 @@ export class NotificationDispatcher {
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-    this.detachShared?.();
-    this.detachShared = undefined;
+    this.timer = undefined; this.detachShared?.(); this.detachShared = undefined;
   }
 
   /** Transport delivery never asserts that the host CLI consumed the event. */
@@ -282,10 +277,7 @@ export class NotificationDispatcher {
   tick(cadenceMs?: number): void {
     if (!this.sink) return;
     // Ask for the central's one shared scan; the poller drives this tick back.
-    if (this.shared && !this.shared.publishing) {
-      this.shared.poll(cadenceMs);
-      return;
-    }
+    if (this.shared && !this.shared.publishing) { this.shared.poll(cadenceMs ?? this.intervalMs); return; }
     const snapshot = this.shared?.publishing ? this.shared.current : undefined;
     const ownSessions = this.registry.list();
     if (ownSessions.length === 0) return;
@@ -324,7 +316,7 @@ export class NotificationDispatcher {
                   sessionId: peer.sessionId,
                   instance: peer.instance,
                   host: peer.host,
-                  interests: peer.interests
+                  interests: deepFreeze(structuredClone(peer.interests ?? { scopes: [], negotiations: [] }))
                 }
               }) && accepted;
             }
@@ -367,6 +359,12 @@ export class NotificationDispatcher {
       if (isInterestedIn(session, "negotiation.event_appended")) {
         for (const negotiationId of session.interests.negotiations) {
           const tail = snapshot?.journals.get(negotiationId) ?? readJournalTail(this.store, negotiationId);
+          if ("error" in tail) {
+            const prevEntry = prev.negotiations.get(negotiationId);
+            if (prevEntry) negotiationSnap.set(negotiationId, prevEntry);
+            try { this.onError?.(tail.error); } catch { /* diagnostic only */ }
+            continue;
+          }
           const count = tail.count;
           const lastHash = tail.lastHash ?? digest(null);
           const prevCount =
