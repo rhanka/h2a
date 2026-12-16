@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
-  appendFileSync, chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
-  statSync, writeFileSync,
+  appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
+  rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -24,6 +24,11 @@ export type LaneTerminalState =
 export type ComposeOwnershipRecord = {
   project: string; runId: string; lane: string; conductor: string; scopeUnit: string;
 };
+type AllocRecordV1 = {
+  schema: typeof AGY_CAGE_OWNERSHIP_SCHEMA; runId: string; lane: string; conductor: string; slice: string;
+  scopeUnit: string; tmpBase: string; tmpDir: string; tmpDev?: number; tmpIno?: number;
+  composeProjects: readonly string[];
+};
 export type LaneOwnershipManifestV1 = {
   schema: typeof AGY_CAGE_OWNERSHIP_SCHEMA; runId: string; lane: string; conductor: string; slice: string;
   scopeUnit: string; invocationId?: string; cgroupPath?: string; worktree: string; repoRoot: string; model: string;
@@ -32,6 +37,7 @@ export type LaneOwnershipManifestV1 = {
   startedAt: string; startedEpoch: number; state: LaneTerminalState; outcomeState?: LaneTerminalState;
   exitCode?: number | null; signal?: NodeJS.Signals | null; error?: string;
   finishedAt?: string; finalizedAt?: string; recovered?: boolean; capacityRetained?: boolean;
+  terminationVerified?: boolean; cleanupVerified?: boolean;
 };
 export type PrepareAgyRunInput = {
   runId: string; laneName: string; conductor: string; worktree: string; repoRoot: string; model: string;
@@ -64,6 +70,7 @@ const OS_TMP_RE = /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 const HANDLED_SIGNALS: readonly NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 const TERMINAL_STATES = new Set<LaneTerminalState>(["done", "failed", "cancelled", "interrupted"]);
+const normCg = (p: string | undefined): string => (typeof p === "string" ? p.trim().replace(/\/+$/, "") : "");
 const failIf = (cond: boolean, msg: string): void => {
   if (cond) {
     throw new Error(msg);
@@ -101,28 +108,44 @@ function defaultDocker(args: readonly string[]): CommandOutput {
   const r = spawnSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.error ? { error: r.error } : {}) };
 }
-function writeAtomic(path: string, manifest: LaneOwnershipManifestV1, deps: LifecycleDeps): void {
-  const stage = join(dirname(path), `.${manifest.runId}.${process.pid}.lane.tmp`);
+function writeAtomic(path: string, data: unknown, tag: string, deps: LifecycleDeps): void {
+  const stage = join(dirname(path), `.${tag}.${process.pid}.lane.tmp`);
   const write = deps.writeFile ?? ((p, d, o) => writeFileSync(p, d, o));
-  write(stage, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+  write(stage, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
   renameSync(stage, path);
 }
-function isOwnedTmpDir(tmpDir: string, m: LaneOwnershipManifestV1, trustedRunDir: string, tmpBase?: string): boolean {
-  if (!tmpBase || !isAbsolute(tmpDir) || CTRL_RE.test(tmpDir)) {
+function readAllocRecord(runDir: string, m: LaneOwnershipManifestV1): AllocRecordV1 | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(runDir, `${m.runId}.alloc.json`), "utf8")) as AllocRecordV1;
+    const ok = raw && typeof raw === "object" && !Array.isArray(raw) && raw.schema === AGY_CAGE_OWNERSHIP_SCHEMA &&
+      raw.runId === m.runId && raw.lane === m.lane && raw.conductor === m.conductor &&
+      raw.slice === m.slice && raw.scopeUnit === m.scopeUnit && Array.isArray(raw.composeProjects);
+    return ok ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function isOwnedTmpDir(
+  tmpDir: string, m: LaneOwnershipManifestV1, runDir: string, alloc: AllocRecordV1 | undefined, tmpBase?: string,
+): boolean {
+  if (!alloc || !tmpBase || !isAbsolute(tmpDir) || CTRL_RE.test(tmpDir)) {
     return false;
   }
   const realBase = safeRealpath(tmpBase);
   const parentReal = safeRealpath(dirname(tmpDir));
   const st = lstatSync(tmpDir, { throwIfNoEntry: false });
-  if (!realBase || !parentReal || parentReal !== realBase || (st && st.isSymbolicLink())) {
+  if (!realBase || !parentReal || parentReal !== realBase || alloc.tmpBase !== realBase || alloc.tmpDir !== tmpDir) {
+    return false;
+  }
+  if (st && (st.isSymbolicLink() || (alloc.tmpIno !== undefined && st.ino !== alloc.tmpIno) ||
+      (alloc.tmpDev !== undefined && st.dev !== alloc.tmpDev))) {
     return false;
   }
   const realTmp = join(realBase, basename(tmpDir));
   const realWt = safeRealpath(m.worktree) ?? resolve(m.worktree);
   const realRepo = safeRealpath(m.repoRoot) ?? resolve(m.repoRoot);
-  const validName = basename(tmpDir).startsWith(`${m.runId}-`);
-  return validName && !isOsTmp(tmpDir, realTmp) && !overlaps(realTmp, realWt) &&
-    !overlaps(realTmp, realRepo) && !overlaps(realTmp, trustedRunDir);
+  return !isOsTmp(tmpDir, realTmp) && !overlaps(realTmp, realWt) &&
+    !overlaps(realTmp, realRepo) && !overlaps(realTmp, runDir);
 }
 function resolveOutcomeState(o: FinalizeOutcome, prior?: LaneTerminalState, wasQuarantined = false): LaneTerminalState {
   if (o.recovered || prior === "interrupted") {
@@ -136,14 +159,17 @@ function resolveOutcomeState(o: FinalizeOutcome, prior?: LaneTerminalState, wasQ
   }
   return wasQuarantined ? "interrupted" : "done";
 }
-function cleanupCompose(m: LaneOwnershipManifestV1, deps: LifecycleDeps): { remaining: string[]; err?: string } {
+function cleanupCompose(
+  m: LaneOwnershipManifestV1, alloc: AllocRecordV1 | undefined, deps: LifecycleDeps,
+): { remaining: string[]; err?: string } {
   const runDocker = deps.runDocker ?? defaultDocker;
   const remaining: string[] = [];
   const errors: string[] = [];
   for (const project of m.composeProjects) {
-    const owned = SAFE_ID_RE.test(project) && !project.includes("..") && m.composeOwnership?.some((o) =>
-      o.project === project && o.runId === m.runId && o.lane === m.lane &&
-      o.conductor === m.conductor && o.scopeUnit === m.scopeUnit);
+    const owned = Boolean(alloc?.composeProjects.includes(project)) && SAFE_ID_RE.test(project) &&
+      !project.includes("..") && Boolean(m.composeOwnership?.some((o) =>
+        o.project === project && o.runId === m.runId && o.lane === m.lane &&
+        o.conductor === m.conductor && o.scopeUnit === m.scopeUnit));
     if (!owned) {
       remaining.push(project);
       errors.push(`unowned compose project ${project}`);
@@ -153,9 +179,12 @@ function cleanupCompose(m: LaneOwnershipManifestV1, deps: LifecycleDeps): { rema
     const ps = runDocker(["ps", "-a", "--filter", `label=com.docker.compose.project=${project}`, "--format", fmt]);
     const lines = ps.stdout.trim() ? ps.stdout.trim().split(/\r?\n/) : [];
     const foreign = lines.some((l) => l.trim() !== `${m.runId}\t${m.scopeUnit}`);
-    if (ps.error || ps.status !== 0 || foreign) {
+    if (ps.error || ps.status !== 0 || lines.length === 0 || foreign) {
       remaining.push(project);
-      errors.push(foreign ? `foreign compose ownership on ${project}` : `docker ps failed for ${project}`);
+      errors.push(
+        foreign ? `foreign compose ownership on ${project}` : lines.length === 0
+          ? `no positively owned containers for ${project}` : `docker ps failed for ${project}`,
+      );
       continue;
     }
     const down = runDocker(["compose", "-p", project, "down", "-v"]);
@@ -168,14 +197,28 @@ function cleanupCompose(m: LaneOwnershipManifestV1, deps: LifecycleDeps): { rema
 }
 function mergeOutcome(a: FinalizeOutcome, b: FinalizeOutcome): FinalizeOutcome {
   const err = [a.error, b.error].filter(Boolean).join("; ");
+  const exitCode = b.exitCode !== undefined && b.exitCode !== null ? b.exitCode : (a.exitCode ?? b.exitCode);
   return {
-    ...a, ...b,
-    exitCode: b.exitCode !== undefined && b.exitCode !== null ? b.exitCode : (a.exitCode ?? null),
-    signal: a.signal ?? b.signal ?? null,
+    ...a, ...b, signal: a.signal ?? b.signal ?? null,
+    ...(exitCode !== undefined ? { exitCode } : {}),
     ...(a.launchFailed || b.launchFailed ? { launchFailed: true } : {}),
     ...(a.timedOut || b.timedOut ? { timedOut: true } : {}),
     ...(a.recovered || b.recovered ? { recovered: true } : {}),
     ...(err ? { error: err } : {}),
+  };
+}
+function buildBaseFields(manifest: LaneOwnershipManifestV1, outcome: FinalizeOutcome, nowIso: string) {
+  const priorQuarantined = manifest.state === "quarantined" || Boolean(manifest.recovered);
+  const outcomeState = resolveOutcomeState(outcome, manifest.outcomeState, priorQuarantined);
+  const cg = outcome.cgroupPath ?? manifest.cgroupPath;
+  const inv = outcome.invocationId ?? manifest.invocationId;
+  const exitCode = outcome.exitCode !== undefined && outcome.exitCode !== null
+    ? outcome.exitCode : (manifest.exitCode ?? null);
+  return {
+    ...manifest, outcomeState, exitCode, signal: outcome.signal ?? manifest.signal ?? null,
+    finishedAt: manifest.finishedAt ?? nowIso,
+    ...(outcome.recovered || manifest.recovered ? { recovered: true } : {}),
+    ...(cg ? { cgroupPath: cg } : {}), ...(inv ? { invocationId: inv } : {}),
   };
 }
 async function finalizeManifestRun(
@@ -184,45 +227,34 @@ async function finalizeManifestRun(
 ): Promise<LaneOwnershipManifestV1> {
   const nowIso = (deps.now ?? (() => new Date()))().toISOString();
   const runDir = dirname(manifestPath);
-  const priorQuarantined = manifest.state === "quarantined" || Boolean(manifest.recovered);
-  const outcomeState = resolveOutcomeState(outcome, manifest.outcomeState, priorQuarantined);
-  const baseFields = {
-    ...manifest,
-    outcomeState,
-    exitCode:
-      outcome.exitCode !== undefined && outcome.exitCode !== null ? outcome.exitCode : (manifest.exitCode ?? null),
-    signal: outcome.signal ?? manifest.signal ?? null,
-    finishedAt: manifest.finishedAt ?? nowIso,
-    ...(outcome.recovered || manifest.recovered ? { recovered: true } : {}),
-    ...(outcome.cgroupPath ?? manifest.cgroupPath ? { cgroupPath: outcome.cgroupPath ?? manifest.cgroupPath } : {}),
-    ...(outcome.invocationId ?? manifest.invocationId
-      ? { invocationId: outcome.invocationId ?? manifest.invocationId } : {}),
+  const baseFields = buildBaseFields(manifest, outcome, nowIso);
+  const target = {
+    ...(baseFields.cgroupPath ? { cgroupPath: baseFields.cgroupPath } : {}),
+    slice: manifest.slice,
+    ...(baseFields.invocationId ? { invocationId: baseFields.invocationId } : {}),
   };
-  if (manifest.state !== "cleanup-pending" && manifest.state !== "release-pending") {
-    const target = {
-      ...(baseFields.cgroupPath ? { cgroupPath: baseFields.cgroupPath } : {}),
-      slice: manifest.slice,
-      ...(baseFields.invocationId ? { invocationId: baseFields.invocationId } : {}),
+  const stopRes = stopOverride ?? stopTransientScope(manifest.scopeUnit, target, deps);
+  if (!stopRes.stopped || !stopRes.populatedZero) {
+    const q: LaneOwnershipManifestV1 = {
+      ...baseFields, state: "quarantined", capacityRetained: true, terminationVerified: false,
+      error: [outcome.error, stopRes.reason ?? "scope stop unverified"].filter(Boolean).join("; "),
     };
-    const stopRes = stopOverride ?? stopTransientScope(manifest.scopeUnit, target, deps);
-    if (!stopRes.stopped || !stopRes.populatedZero) {
-      const q: LaneOwnershipManifestV1 = {
-        ...baseFields, state: "quarantined", capacityRetained: true,
-        error: outcome.error ?? stopRes.reason ?? "scope stop unverified",
-      };
-      delete q.finalizedAt;
-      writeAtomic(manifestPath, q, deps);
-      return q;
-    }
+    delete q.finalizedAt;
+    writeAtomic(manifestPath, q, manifest.runId, deps);
+    return q;
   }
-  if (manifest.state !== "release-pending") {
-    const comp = cleanupCompose(baseFields, deps);
+  const verifiedFields: LaneOwnershipManifestV1 = { ...baseFields, terminationVerified: true };
+  const alloc = readAllocRecord(runDir, verifiedFields);
+  const skipClean = manifest.state === "release-pending" && manifest.cleanupVerified === true &&
+    manifest.composeProjects.length === 0 && !existsSync(verifiedFields.tmpDir);
+  if (!skipClean) {
+    const comp = cleanupCompose(verifiedFields, alloc, deps);
     let tmpErr: string | undefined;
-    if (!isOwnedTmpDir(baseFields.tmpDir, baseFields, runDir, deps.tmpBase)) {
+    if (!isOwnedTmpDir(verifiedFields.tmpDir, verifiedFields, runDir, alloc, deps.tmpBase)) {
       tmpErr = "unowned or unsafe tmpDir";
     } else {
       try {
-        rmSync(baseFields.tmpDir, { recursive: true, force: true });
+        rmSync(verifiedFields.tmpDir, { recursive: true, force: true });
       } catch (e) {
         tmpErr = (e as Error).message;
       }
@@ -230,30 +262,34 @@ async function finalizeManifestRun(
     const cleanErr = [outcome.error, comp.err, tmpErr].filter(Boolean).join("; ");
     if (comp.remaining.length > 0 || tmpErr !== undefined) {
       const cp: LaneOwnershipManifestV1 = {
-        ...baseFields, state: "cleanup-pending", composeProjects: comp.remaining, capacityRetained: true,
-        ...(cleanErr ? { error: cleanErr } : {}),
+        ...verifiedFields, state: "cleanup-pending", composeProjects: comp.remaining,
+        capacityRetained: true, cleanupVerified: false, ...(cleanErr ? { error: cleanErr } : {}),
       };
       delete cp.finalizedAt;
-      writeAtomic(manifestPath, cp, deps);
+      writeAtomic(manifestPath, cp, manifest.runId, deps);
       return cp;
     }
   }
+  const cleanFields: LaneOwnershipManifestV1 = { ...verifiedFields, composeProjects: [], cleanupVerified: true };
   try {
-    await deps.onReleaseAdmission?.({ ...baseFields, composeProjects: [] });
+    if (typeof deps.onReleaseAdmission !== "function") {
+      throw new Error("missing onReleaseAdmission callback");
+    }
+    await deps.onReleaseAdmission(cleanFields);
   } catch (e) {
     const rp: LaneOwnershipManifestV1 = {
-      ...baseFields, state: "release-pending", composeProjects: [], capacityRetained: true,
+      ...cleanFields, state: "release-pending", capacityRetained: true,
       error: [outcome.error, (e as Error).message].filter(Boolean).join("; "),
     };
     delete rp.finalizedAt;
-    writeAtomic(manifestPath, rp, deps);
+    writeAtomic(manifestPath, rp, manifest.runId, deps);
     return rp;
   }
   const done: LaneOwnershipManifestV1 = {
-    ...baseFields, state: outcomeState, composeProjects: [], capacityRetained: false, finalizedAt: nowIso,
+    ...cleanFields, state: baseFields.outcomeState, capacityRetained: false, finalizedAt: nowIso,
     ...(outcome.error ? { error: outcome.error } : {}),
   };
-  writeAtomic(manifestPath, done, deps);
+  writeAtomic(manifestPath, done, manifest.runId, deps);
   const logRow = `${done.worktree}\t${done.state}\t${done.runId}\t${nowIso}\n`;
   appendFileSync(join(runDir, "worktrees-recorded.log"), logRow, { mode: 0o600 });
   return done;
@@ -287,7 +323,7 @@ export function buildAgyScopeSpec(
     ...(input.env !== undefined ? { env: input.env } : {}),
   };
 }
-/** Allocate private tmp, persist h2a.lane-ownership.v1 before spawn, and return idempotent finalizer. */
+/** Allocate private tmp, persist alloc + h2a.lane-ownership.v1 before spawn, and return idempotent finalizer. */
 export function prepareAgyCageRun(input: PrepareAgyRunInput, deps: LifecycleDeps = {}): PreparedAgyCageRun {
   assertId(input.runId, "runId");
   assertId(input.laneName, "laneName");
@@ -311,8 +347,15 @@ export function prepareAgyCageRun(input: PrepareAgyRunInput, deps: LifecycleDeps
   const scopeSpec = buildAgyScopeSpec({ ...input, centralCgroup, cwd: worktree });
   const tmpDir = mkdtempSync(join(tmpBase, `${input.runId}-`));
   chmodSync(tmpDir, 0o700);
+  const tmpSt = lstatSync(tmpDir);
   const started = (deps.now ?? (() => new Date()))();
   const manifestPath = join(trustedRunDir, `${input.runId}.lane.json`);
+  const allocPath = join(trustedRunDir, `${input.runId}.alloc.json`);
+  const alloc: AllocRecordV1 = {
+    schema: AGY_CAGE_OWNERSHIP_SCHEMA, runId: input.runId, lane: input.laneName, conductor: input.conductor,
+    slice: AGY_CAGE_SLICE, scopeUnit: scopeSpec.unit, tmpBase, tmpDir, tmpDev: tmpSt.dev, tmpIno: tmpSt.ino,
+    composeProjects,
+  };
   const manifest: LaneOwnershipManifestV1 = {
     schema: AGY_CAGE_OWNERSHIP_SCHEMA, runId: input.runId, lane: input.laneName, conductor: input.conductor,
     slice: AGY_CAGE_SLICE, scopeUnit: scopeSpec.unit, worktree, repoRoot, model: input.model, briefRef: input.briefRef,
@@ -326,46 +369,89 @@ export function prepareAgyCageRun(input: PrepareAgyRunInput, deps: LifecycleDeps
   try {
     mkdirSync(trustedRunDir, { recursive: true, mode: 0o700 });
     const write = deps.writeFile ?? ((p, d, o) => writeFileSync(p, d, o));
+    write(allocPath, `${JSON.stringify(alloc, null, 2)}\n`, { flag: "wx", mode: 0o600 });
     write(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   } catch (error) {
+    rmSync(allocPath, { force: true });
     rmSync(tmpDir, { recursive: true, force: true });
     throw error;
   }
   const runDeps: LifecycleDeps = { ...deps, tmpBase: deps.tmpBase ?? tmpBase };
   let merged: FinalizeOutcome = {};
+  let cachedStop: ScopeStopResult | undefined;
   let cleanupPromise: Promise<LaneOwnershipManifestV1> | undefined;
+  let finalizedDone = false;
+  let finalizeInvoked = false;
   let signalTriggered = false;
   let childWaiter: (() => Promise<FinalizeOutcome | undefined>) | undefined;
-  const runOnce = async (fromSignal: boolean): Promise<LaneOwnershipManifestV1> => {
-    if (fromSignal && childWaiter && (merged.exitCode === undefined || merged.exitCode === null)) {
-      const target = {
-        ...(merged.cgroupPath ?? manifest.cgroupPath ? { cgroupPath: merged.cgroupPath ?? manifest.cgroupPath } : {}),
-        slice: manifest.slice,
-        ...(merged.invocationId ?? manifest.invocationId
-          ? { invocationId: merged.invocationId ?? manifest.invocationId } : {}),
-      };
-      const stopPre = stopTransientScope(manifest.scopeUnit, target, runDeps);
-      const childOut = await Promise.race([
-        childWaiter(), new Promise<undefined>((r) => setTimeout(() => r(undefined), 500)),
-      ]);
-      if (childOut) {
-        merged = mergeOutcome(merged, childOut);
-      }
-      return finalizeManifestRun(manifest, manifestPath, merged, runDeps, stopPre);
+  const ensureStop = (): ScopeStopResult => {
+    if (!cachedStop) {
+      const cg = merged.cgroupPath ?? manifest.cgroupPath;
+      const inv = merged.invocationId ?? manifest.invocationId;
+      cachedStop = stopTransientScope(
+        manifest.scopeUnit,
+        { ...(cg ? { cgroupPath: cg } : {}), slice: manifest.slice, ...(inv ? { invocationId: inv } : {}) },
+        runDeps,
+      );
     }
-    return finalizeManifestRun(manifest, manifestPath, merged, runDeps);
+    return cachedStop;
+  };
+  const persistPending = (): LaneOwnershipManifestV1 => {
+    const p: LaneOwnershipManifestV1 = {
+      ...manifest, state: "stopping", capacityRetained: true,
+      signal: merged.signal ?? manifest.signal ?? null,
+      ...(merged.cgroupPath ?? manifest.cgroupPath ? { cgroupPath: merged.cgroupPath ?? manifest.cgroupPath } : {}),
+      ...(merged.invocationId ?? manifest.invocationId
+        ? { invocationId: merged.invocationId ?? manifest.invocationId } : {}),
+      ...(merged.error ? { error: merged.error } : {}),
+    };
+    delete p.finalizedAt;
+    writeAtomic(manifestPath, p, manifest.runId, runDeps);
+    return p;
+  };
+  const runOnce = async (fromSignal: boolean): Promise<LaneOwnershipManifestV1> => {
+    if (fromSignal) {
+      persistPending();
+      const stopPre = ensureStop();
+      if (!stopPre.stopped || !stopPre.populatedZero) {
+        finalizedDone = true;
+        return finalizeManifestRun(manifest, manifestPath, merged, runDeps, stopPre);
+      }
+      if (childWaiter) {
+        const childOut = await childWaiter();
+        if (childOut) {
+          merged = mergeOutcome(merged, childOut);
+        }
+      }
+      const hasAuth = finalizeInvoked || merged.exitCode !== undefined ||
+        Boolean(merged.launchFailed || merged.timedOut || merged.recovered);
+      if (!hasAuth) {
+        return persistPending();
+      }
+    }
+    finalizedDone = true;
+    return finalizeManifestRun(manifest, manifestPath, merged, runDeps, ensureStop());
   };
   const finalize = async (outcome: FinalizeOutcome): Promise<LaneOwnershipManifestV1> => {
+    finalizeInvoked = true;
     merged = mergeOutcome(merged, outcome);
     if (!cleanupPromise) {
       cleanupPromise = runOnce(false);
     }
-    const res = await cleanupPromise;
-    if (outcome.exitCode !== undefined && outcome.exitCode !== null && res.exitCode === null) {
+    let res = await cleanupPromise;
+    if (!finalizedDone) {
+      cleanupPromise = runOnce(false);
+      res = await cleanupPromise;
+    } else if (outcome.exitCode !== undefined && outcome.exitCode !== null && res.exitCode === null) {
+      const nowIso = (runDeps.now ?? (() => new Date()))().toISOString();
+      const base = buildBaseFields(manifest, merged, nowIso);
       const isRetry = res.state === "quarantined" || res.state === "cleanup-pending" || res.state === "release-pending";
-      const nextState = isRetry ? res.state : resolveOutcomeState(merged, res.outcomeState);
-      const updated: LaneOwnershipManifestV1 = { ...res, exitCode: outcome.exitCode, state: nextState };
-      writeAtomic(manifestPath, updated, runDeps);
+      const updated: LaneOwnershipManifestV1 = {
+        ...res, ...base, state: isRetry ? res.state : base.outcomeState,
+        ...(merged.error ? { error: merged.error } : {}),
+      };
+      writeAtomic(manifestPath, updated, manifest.runId, runDeps);
+      cleanupPromise = Promise.resolve(updated);
       return updated;
     }
     return res;
@@ -376,7 +462,7 @@ export function prepareAgyCageRun(input: PrepareAgyRunInput, deps: LifecycleDeps
       manifest.invocationId = info.invocationId;
     }
     manifest.state = "running";
-    writeAtomic(manifestPath, manifest, runDeps);
+    writeAtomic(manifestPath, manifest, manifest.runId, runDeps);
     return manifest;
   };
   const attachSignalHandlers = (
@@ -426,6 +512,24 @@ function isValidRecoveryManifest(m: LaneOwnershipManifestV1, file: string, runDi
     return false;
   }
 }
+function quarantineCorruptFile(dir: string, file: string, path: string, deps: LifecycleDeps): LaneOwnershipManifestV1 {
+  const stem = file.replace(/\.lane\.json$/, "");
+  const qPath = join(dir, `${stem}.quarantined.json`);
+  try {
+    renameSync(path, `${path}.corrupt`);
+  } catch {
+    // preserve best-effort quarantine marker even if rename fails
+  }
+  const q: LaneOwnershipManifestV1 = {
+    schema: AGY_CAGE_OWNERSHIP_SCHEMA, runId: stem, lane: "unknown", conductor: "unknown", slice: AGY_CAGE_SLICE,
+    scopeUnit: "unknown.scope", worktree: dir, repoRoot: dir, model: "unknown", briefRef: "unknown",
+    tmpDir: "", logFile: path, doneFile: path, reportFile: path, composeProjects: [],
+    startedAt: (deps.now ?? (() => new Date()))().toISOString(), startedEpoch: 0,
+    state: "quarantined", recovered: true, capacityRetained: true, error: "malformed manifest json",
+  };
+  writeAtomic(qPath, q, stem, deps);
+  return q;
+}
 /** Reconcile non-finalized h2a.lane-ownership.v1 runs in trustedRunDir on supervisor recovery. */
 export async function reconcileOrphanedRuns(
   trustedRunDir: string, deps: LifecycleDeps = {},
@@ -437,7 +541,17 @@ export async function reconcileOrphanedRuns(
   const inspect = deps.inspectScope ?? ((u: string) => inspectTransientScope(u, deps));
   for (const file of files) {
     const manifestPath = join(dir, file);
-    const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as LaneOwnershipManifestV1;
+    let parsed: LaneOwnershipManifestV1;
+    try {
+      const raw = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("manifest must be a JSON object");
+      }
+      parsed = raw as LaneOwnershipManifestV1;
+    } catch {
+      reconciled.push(quarantineCorruptFile(dir, file, manifestPath, deps));
+      continue;
+    }
     if (parsed.finalizedAt !== undefined && !parsed.capacityRetained && TERMINAL_STATES.has(parsed.state)) {
       continue;
     }
@@ -446,27 +560,30 @@ export async function reconcileOrphanedRuns(
         ...parsed, state: "quarantined", capacityRetained: true, recovered: true, error: "invalid manifest identity",
       };
       delete q.finalizedAt;
+      writeAtomic(manifestPath, q, parsed.runId || file, deps);
       reconciled.push(q);
       continue;
     }
-    let stopOverride: ScopeStopResult | undefined;
-    if (parsed.state !== "cleanup-pending" && parsed.state !== "release-pending") {
-      const insp = inspect(parsed.scopeUnit);
-      const cgTarget = insp.cgroupPath ?? parsed.cgroupPath;
-      const target = {
-        ...(cgTarget ? { cgroupPath: cgTarget } : {}),
-        slice: parsed.slice,
-        ...(parsed.invocationId ? { invocationId: parsed.invocationId } : {}),
+    const recInv = typeof parsed.invocationId === "string" ? parsed.invocationId.trim() : "";
+    const recCg = normCg(parsed.cgroupPath);
+    const insp = inspect(parsed.scopeUnit);
+    const idOk = Boolean(recInv) && Boolean(recCg) &&
+      insp.invocationId === recInv && normCg(insp.cgroupPath) === recCg;
+    let stopOverride: ScopeStopResult;
+    if (!idOk) {
+      stopOverride = {
+        stopped: false, populatedZero: false, reason: insp.reason ?? "missing or mismatched scope identity",
       };
-      if (insp.active || insp.populated) {
-        stopOverride = stopTransientScope(parsed.scopeUnit, target, deps);
-      } else {
-        const idOk = Boolean(insp.invocationId) && (!parsed.invocationId || insp.invocationId === parsed.invocationId);
-        const cg = insp.cgroupPath ?? parsed.cgroupPath;
-        const ok = insp.ok !== false && !insp.active && insp.populated === false && idOk && Boolean(cg);
-        const reason = insp.reason ?? "missing affirmative termination proof";
-        stopOverride = { stopped: true, populatedZero: ok, ...(ok ? {} : { reason }) };
-      }
+    } else if (insp.active || insp.populated) {
+      stopOverride = stopTransientScope(
+        parsed.scopeUnit, { cgroupPath: recCg, slice: parsed.slice, invocationId: recInv }, deps,
+      );
+    } else {
+      const ok = insp.ok !== false && !insp.active && insp.populated === false;
+      stopOverride = {
+        stopped: true, populatedZero: ok, invocationId: recInv, cgroupPath: recCg,
+        ...(ok ? {} : { reason: insp.reason ?? "missing affirmative termination proof" }),
+      };
     }
     reconciled.push(await finalizeManifestRun(parsed, manifestPath, { recovered: true }, deps, stopOverride));
   }
