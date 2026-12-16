@@ -435,3 +435,548 @@ describe("HUMAN-INTENT-01 H7: TARGET_CHANGED_REFUSED", () => {
     expect(liveRes.detail).toBe("invalid_input");
   });
 });
+
+describe("HUMAN-INTENT-01 H7: FAILED_LAUNCH_BURNS_GRANT", () => {
+  it("FAILED_LAUNCH_BURNS_GRANT: structured launch failure burns grant and blocks retry", async () => {
+    const now = { value: BASE_TIME_MS };
+    const store = openStore(now);
+    const bound = makeOperation();
+    const digest = computeHumanIntentOperationDigest(bound);
+    const issued = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) {
+      return;
+    }
+
+    let launchCalls = 0;
+    const request: HumanIntentBrokerLaunchRequest = {
+      boundOperation: bound,
+      nonce: issued.grant.nonce,
+      ownerUid: OWNER_UID,
+      eligibility: makeEligibility(bound),
+    };
+    const failed = await authorizeBrokerLaunch(request, makePolicy(), {
+      store,
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: false, error: "exec ENOENT" };
+      },
+    });
+
+    expect(launchCalls).toBe(1);
+    expect(failed.ok).toBe(false);
+    if (failed.ok || failed.status !== "refused") {
+      throw new Error("expected refused result");
+    }
+    expect(failed.authorized).toBe(false);
+    expect(failed.sessionClass).toBe("background");
+    expect(failed.reason).toBe("broker_failure");
+    expect(failed.detail).toBe("launch_failed");
+    expect(failed.grantBurned).toBe(true);
+    expect(failed.requiresNewConfirmation).toBe(true);
+    expect(parseBrokerResponse(failed.response, digest).ok).toBe(true);
+
+    const retry = await authorizeBrokerLaunch(request, makePolicy(), {
+      store,
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: true, pid: 6001, startTimeTicks: 500, launchedAtMs: now.value };
+      },
+    });
+    expect(launchCalls).toBe(1);
+    expect(retry.ok).toBe(false);
+    if (retry.ok || retry.status !== "refused") {
+      throw new Error("expected replay refusal");
+    }
+    expect(retry.reason).toBe("authorization_replayed");
+    expect(retry.detail).toBe("authorization_replayed");
+    expect(retry.sessionClass).toBe("background");
+    expect(retry.requiresNewConfirmation).toBe(true);
+  });
+
+  it("FAILED_LAUNCH_BURNS_GRANT: throwing or rejecting launcher burns grant without silent retry", async () => {
+    const now = { value: BASE_TIME_MS };
+    const store = openStore(now);
+    const bound = makeOperation();
+    const digest = computeHumanIntentOperationDigest(bound);
+    const issued = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) {
+      return;
+    }
+
+    let launchCalls = 0;
+    const request: HumanIntentBrokerLaunchRequest = {
+      boundOperation: bound,
+      nonce: issued.grant.nonce,
+      ownerUid: OWNER_UID,
+      eligibility: makeEligibility(bound),
+    };
+    const failed = await authorizeBrokerLaunch(request, makePolicy(), {
+      store,
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        throw new Error("spawn crash");
+      },
+    });
+    expect(launchCalls).toBe(1);
+    expect(failed.ok).toBe(false);
+    if (failed.ok || failed.status !== "refused") {
+      throw new Error("expected refused result");
+    }
+    expect(failed.reason).toBe("broker_failure");
+    expect(failed.detail).toBe("launch_failed");
+    expect(failed.grantBurned).toBe(true);
+    expect(failed.requiresNewConfirmation).toBe(true);
+
+    const retry = await authorizeBrokerLaunch(request, makePolicy(), {
+      store,
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: true, pid: 6002, startTimeTicks: 501, launchedAtMs: now.value };
+      },
+    });
+    expect(launchCalls).toBe(1);
+    expect(retry.ok).toBe(false);
+    if (retry.ok || retry.status !== "refused") {
+      throw new Error("expected replay refusal");
+    }
+    expect(retry.reason).toBe("authorization_replayed");
+  });
+
+  it("FAILED_LAUNCH_BURNS_GRANT: invalid launch result or clock regression burns grant", async () => {
+    const now = { value: BASE_TIME_MS + 1_000 };
+    const store = openStore(now);
+    const bound = makeOperation();
+    const digest = computeHumanIntentOperationDigest(bound);
+    const issued1 = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    const issued2 = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    expect(issued1.ok && issued2.ok).toBe(true);
+    if (!issued1.ok || !issued2.ok) {
+      return;
+    }
+
+    const badResult = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: issued1.grant.nonce,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound),
+      },
+      makePolicy(),
+      {
+        store,
+        resolveFinalOperation: async () => bound,
+        launch: async () => ({ ok: true, pid: 0, startTimeTicks: 10, launchedAtMs: now.value }),
+      },
+    );
+    expect(badResult.ok).toBe(false);
+    if (badResult.ok || badResult.status !== "refused") {
+      throw new Error("expected refused result");
+    }
+    expect(badResult.reason).toBe("broker_failure");
+    expect(badResult.detail).toBe("invalid_launch_result");
+    expect(badResult.grantBurned).toBe(true);
+
+    const replay1 = await store.consume({
+      nonce: issued1.grant.nonce,
+      operationDigest: digest,
+      ownerUid: OWNER_UID,
+    });
+    expect(replay1.ok).toBe(false);
+    if (!replay1.ok && replay1.status === "refused") {
+      expect(replay1.reason).toBe("authorization_replayed");
+    }
+
+    const rollback = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: issued2.grant.nonce,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound),
+      },
+      makePolicy(),
+      {
+        store,
+        resolveFinalOperation: async () => bound,
+        launch: async () => ({ ok: true, pid: 7777, startTimeTicks: 50, launchedAtMs: now.value - 1 }),
+      },
+    );
+    expect(rollback.ok).toBe(false);
+    if (rollback.ok || rollback.status !== "refused") {
+      throw new Error("expected refused result");
+    }
+    expect(rollback.reason).toBe("broker_failure");
+    expect(rollback.detail).toBe("clock_regression");
+    expect(rollback.grantBurned).toBe(true);
+  });
+});
+
+describe("HUMAN-INTENT-01 H7: concurrency, expiry, vetoes, isolation, and hostile inputs", () => {
+  it("allows strictly one launch across concurrent attempts sharing a nonce", async () => {
+    const now = { value: BASE_TIME_MS };
+    const store = openStore(now);
+    const bound = makeOperation({ operation: "run", conversationId: null, repositoryBinding: null });
+    const digest = computeHumanIntentOperationDigest(bound);
+    const issued = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) {
+      return;
+    }
+
+    let launchCalls = 0;
+    const req: HumanIntentBrokerLaunchRequest = {
+      boundOperation: bound,
+      nonce: issued.grant.nonce,
+      ownerUid: OWNER_UID,
+      eligibility: makeEligibility(bound),
+    };
+    const deps: HumanIntentBrokerLaunchDeps = {
+      store,
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: true, pid: 8000 + launchCalls, startTimeTicks: 100, launchedAtMs: now.value };
+      },
+    };
+    const outcomes = await Promise.all([
+      authorizeBrokerLaunch(req, makePolicy(), deps),
+      authorizeBrokerLaunch(req, makePolicy(), deps),
+      authorizeBrokerLaunch(req, makePolicy(), deps),
+    ]);
+    const winners = outcomes.filter((o) => o.ok);
+    const losers = outcomes.filter((o) => !o.ok);
+    expect(winners).toHaveLength(1);
+    expect(losers).toHaveLength(2);
+    expect(launchCalls).toBe(1);
+    for (const loser of losers) {
+      expect(loser.sessionClass).toBe("background");
+      expect(loser.reason).toBe("authorization_replayed");
+    }
+  });
+
+  it("refuses expired grants and restart-invalidated grants without invoking resolver or launcher", async () => {
+    const now = { value: BASE_TIME_MS };
+    const stateRoot = createFictitiousStateRoot("restart-");
+    let nonceIdx = 0;
+    const nonces = [NONCE_1, NONCE_2];
+    const opened1 = openBrokerStateStore(
+      {
+        platform: HUMAN_INTENT_SUPPORTED_PLATFORM,
+        brokerIsolated: true,
+        brokerUid: BROKER_UID,
+        ownerUid: OWNER_UID,
+        stateRoot,
+        ttlMs: HUMAN_INTENT_MAX_AUTH_TTL_MS,
+      },
+      {
+        nowMs: () => now.value,
+        createNonce: () => nonces[nonceIdx++] ?? NONCE_2,
+        createBootId: () => BOOT_1,
+      },
+    );
+    expect(opened1.ok).toBe(true);
+    if (!opened1.ok) {
+      return;
+    }
+    const bound = makeOperation();
+    const digest = computeHumanIntentOperationDigest(bound);
+    const issued1 = await opened1.store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    const issued2 = await opened1.store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    expect(issued1.ok && issued2.ok).toBe(true);
+    if (!issued1.ok || !issued2.ok) {
+      return;
+    }
+
+    now.value = BASE_TIME_MS + HUMAN_INTENT_MAX_AUTH_TTL_MS;
+    let resolverCalls = 0;
+    let launchCalls = 0;
+    const expiredRes = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: issued1.grant.nonce,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound),
+      },
+      makePolicy(),
+      {
+        store: opened1.store,
+        resolveFinalOperation: async () => {
+          resolverCalls += 1;
+          return bound;
+        },
+        launch: async () => {
+          launchCalls += 1;
+          return { ok: true, pid: 9001, startTimeTicks: 10, launchedAtMs: now.value };
+        },
+      },
+    );
+    expect(resolverCalls).toBe(0);
+    expect(launchCalls).toBe(0);
+    expect(expiredRes.ok).toBe(false);
+    if (expiredRes.ok || expiredRes.status !== "expired") {
+      throw new Error("expected expired result");
+    }
+    expect(expiredRes.sessionClass).toBe("background");
+    expect(expiredRes.reason).toBe("authorization_expired");
+    expect(expiredRes.grantBurned).toBe(true);
+    expect(expiredRes.requiresNewConfirmation).toBe(true);
+    expect(parseBrokerResponse(expiredRes.response, digest).ok).toBe(true);
+
+    const opened2 = openBrokerStateStore(
+      {
+        platform: HUMAN_INTENT_SUPPORTED_PLATFORM,
+        brokerIsolated: true,
+        brokerUid: BROKER_UID,
+        ownerUid: OWNER_UID,
+        stateRoot,
+        ttlMs: HUMAN_INTENT_MAX_AUTH_TTL_MS,
+      },
+      { nowMs: () => BASE_TIME_MS + 100 },
+    );
+    expect(opened2.ok).toBe(true);
+    if (!opened2.ok) {
+      return;
+    }
+    const afterRestart = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: issued2.grant.nonce,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound),
+      },
+      makePolicy(),
+      {
+        store: opened2.store,
+        resolveFinalOperation: async () => bound,
+        launch: async () => {
+          launchCalls += 1;
+          return { ok: true, pid: 9002, startTimeTicks: 11, launchedAtMs: BASE_TIME_MS + 100 };
+        },
+      },
+    );
+    expect(launchCalls).toBe(0);
+    expect(afterRestart.ok).toBe(false);
+    if (afterRestart.ok || afterRestart.status !== "refused") {
+      throw new Error("expected refused result");
+    }
+    expect(afterRestart.reason).toBe("authorization_replayed");
+    expect(afterRestart.sessionClass).toBe("background");
+  });
+
+  it("enforces child and background veto precedence over authorization and refuses ineligible launches", async () => {
+    const bound = makeOperation();
+    let consumeCalls = 0;
+    let launchCalls = 0;
+    const deps: HumanIntentBrokerLaunchDeps = {
+      store: {
+        consume: async () => {
+          consumeCalls += 1;
+          return { ok: false, status: "refused", reason: "authorization_replayed", detail: "unknown_nonce" };
+        },
+      },
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: true, pid: 9100, startTimeTicks: 1, launchedAtMs: BASE_TIME_MS };
+      },
+    };
+
+    const childVeto = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: NONCE_1,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound, { provenanceChild: true, inheritedClass: "human" }),
+      },
+      makePolicy(),
+      deps,
+    );
+    expect(consumeCalls).toBe(0);
+    expect(launchCalls).toBe(0);
+    expect(childVeto.ok).toBe(false);
+    if (!childVeto.ok && childVeto.status === "refused") {
+      expect(childVeto.reason).toBe("child_veto");
+      expect(childVeto.detail).toBe("child_veto");
+      expect(childVeto.sessionClass).toBe("background");
+    }
+
+    const bgVeto = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: NONCE_1,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound, { inheritedClass: "background" }),
+      },
+      makePolicy(),
+      deps,
+    );
+    expect(bgVeto.ok).toBe(false);
+    if (!bgVeto.ok && bgVeto.status === "refused") {
+      expect(bgVeto.reason).toBe("background_veto");
+      expect(bgVeto.detail).toBe("background_veto");
+      expect(bgVeto.sessionClass).toBe("background");
+    }
+
+    const noTty = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: NONCE_1,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound, { stdoutIsTty: false }),
+      },
+      makePolicy(),
+      deps,
+    );
+    expect(noTty.ok).toBe(false);
+    if (!noTty.ok && noTty.status === "refused") {
+      expect(noTty.reason).toBe("broker_failure");
+      expect(noTty.detail).toBe("not_eligible");
+      expect(noTty.sessionClass).toBe("background");
+    }
+
+    const mismatchedElig = await authorizeBrokerLaunch(
+      {
+        boundOperation: bound,
+        nonce: NONCE_1,
+        ownerUid: OWNER_UID,
+        eligibility: makeEligibility(bound, { operation: "run" }),
+      },
+      makePolicy(),
+      deps,
+    );
+    expect(mismatchedElig.ok).toBe(false);
+    if (!mismatchedElig.ok && mismatchedElig.status === "refused") {
+      expect(mismatchedElig.reason).toBe("digest_mismatch");
+      expect(mismatchedElig.detail).toBe("eligibility_mismatch");
+      expect(mismatchedElig.sessionClass).toBe("background");
+    }
+    expect(consumeCalls).toBe(0);
+    expect(launchCalls).toBe(0);
+  });
+
+  it(
+    "enforces Linux platform, broker isolation, UID binding without digest leak, and fake store validation",
+    async () => {
+    const bound = makeOperation();
+    const digest = computeHumanIntentOperationDigest(bound);
+    let launchCalls = 0;
+    const baseDeps: HumanIntentBrokerLaunchDeps = {
+      store: { consume: async () => ({ ok: false }) },
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: true, pid: 9200, startTimeTicks: 1, launchedAtMs: BASE_TIME_MS };
+      },
+    };
+    const req: HumanIntentBrokerLaunchRequest = {
+      boundOperation: bound,
+      nonce: NONCE_1,
+      ownerUid: OWNER_UID,
+      eligibility: makeEligibility(bound),
+    };
+
+    const macRes = await authorizeBrokerLaunch(req, makePolicy({ platform: "darwin" }), baseDeps);
+    expect(macRes.ok).toBe(false);
+    if (!macRes.ok && macRes.status === "refused") {
+      expect(macRes.reason).toBe("unsupported_platform");
+      expect(macRes.detail).toBe("unsupported_platform");
+      expect(macRes.sessionClass).toBe("background");
+    }
+
+    const sameUid = await authorizeBrokerLaunch(req, makePolicy({ brokerUid: OWNER_UID }), baseDeps);
+    expect(sameUid.ok).toBe(false);
+    if (!sameUid.ok && sameUid.status === "refused") {
+      expect(sameUid.reason).toBe("broker_failure");
+      expect(sameUid.detail).toBe("insufficient_isolation");
+    }
+
+    const wrongUid = await authorizeBrokerLaunch(
+      { ...req, ownerUid: OWNER_UID + 99 },
+      makePolicy(),
+      baseDeps,
+    );
+    expect(wrongUid.ok).toBe(false);
+    if (!wrongUid.ok && wrongUid.status === "refused") {
+      expect(wrongUid.reason).toBe("untrusted_peer");
+      expect(wrongUid.detail).toBe("uid_mismatch");
+      expect(wrongUid.operationDigest).toBeNull();
+      expect(wrongUid.response.operationDigest).toBeNull();
+    }
+
+    const forgedStore = await authorizeBrokerLaunch(req, makePolicy(), {
+      ...baseDeps,
+      store: {
+        consume: async () => ({
+          ok: true,
+          status: "consumed",
+          consumedAtMs: BASE_TIME_MS + 100,
+          grant: {
+            schema: "h2a.human-intent.broker-grant.v1",
+            bootId: BOOT_1,
+            nonce: NONCE_1,
+            operationDigest: "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            ownerUid: OWNER_UID,
+            issuedAtMs: BASE_TIME_MS,
+            expiresAtMs: BASE_TIME_MS + HUMAN_INTENT_MAX_AUTH_TTL_MS,
+          },
+        }),
+      },
+    });
+    expect(forgedStore.ok).toBe(false);
+    if (!forgedStore.ok && forgedStore.status === "refused") {
+      expect(forgedStore.reason).toBe("digest_mismatch");
+      expect(forgedStore.detail).toBe("target_changed");
+      expect(forgedStore.operationDigest).toBe(digest);
+    }
+    expect(launchCalls).toBe(0);
+  });
+
+  it("fails closed without throwing on hostile inputs, getters, and live or revoked proxies", async () => {
+    const bound = makeOperation();
+    const req: HumanIntentBrokerLaunchRequest = {
+      boundOperation: bound,
+      nonce: NONCE_1,
+      ownerUid: OWNER_UID,
+      eligibility: makeEligibility(bound),
+    };
+    const { proxy: revReq, revoke: revokeReq } = Proxy.revocable(req, {});
+    revokeReq();
+    const { proxy: revPol, revoke: revokePol } = Proxy.revocable(makePolicy(), {});
+    revokePol();
+    const getterTrap = Object.defineProperty(
+      { ...req },
+      "nonce",
+      {
+        enumerable: true,
+        get() {
+          throw new Error("getter trap");
+        },
+      },
+    );
+    const deps: HumanIntentBrokerLaunchDeps = {
+      store: { consume: async () => ({ ok: false }) },
+      resolveFinalOperation: async () => bound,
+      launch: async () => ({ ok: true, pid: 9300, startTimeTicks: 1, launchedAtMs: BASE_TIME_MS }),
+    };
+
+    for (const [r, p, d] of [
+      [null, makePolicy(), deps],
+      [revReq, makePolicy(), deps],
+      [req, revPol, deps],
+      [getterTrap, makePolicy(), deps],
+      [{ ...req, extra: true }, makePolicy(), deps],
+      [req, { ...makePolicy(), extra: true }, deps],
+      [req, makePolicy(), { ...deps, extra: true }],
+    ] as const) {
+      const res = await authorizeBrokerLaunch(r, p, d);
+      expect(res.ok).toBe(false);
+      expect(res.sessionClass).toBe("background");
+      expect(Object.isFrozen(res)).toBe(true);
+    }
+  });
+});
