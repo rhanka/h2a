@@ -259,6 +259,11 @@ export type RightPanelExtraRow = Readonly<{
   whenSelected?: boolean;
 }>;
 
+export type RightPanelOwnerRestartDescriptor = Readonly<{
+  state: "ready" | "stop-pending" | "stop-unknown" | "unavailable"; id: string; managedName?: string | undefined;
+  opId?: string | undefined; revision?: number | undefined; convId?: string | undefined;
+  reason?: "stop-unconfirmed" | "conversation-unverified" | "launch-unverified" | "active-elsewhere" | undefined; }>;
+
 export type RightPanelSession = Readonly<{
   id: string;
   convId?: string | undefined;
@@ -319,6 +324,8 @@ export type RightPanelSession = Readonly<{
   unmanagedProcess?: import("./unmanaged-sessions.js").UnmanagedLiveSession | undefined;
   /** Running legacy session without a native PTY. Null when its conversation is unknown. */
   readOnlyConversation?: import("./unmanaged-transcript.js").TranscriptTarget | null;
+  stoppedByOwner?: boolean | undefined; stopOutcome?: string | undefined;
+  ownerRestart?: RightPanelOwnerRestartDescriptor | undefined;
 }>;
 
 /** A dead session of the restore plan carried by the station (S2, plan 09-S2). */
@@ -410,6 +417,7 @@ export type RightPanelPinnedRow = Readonly<{
   delegatedChildren?: readonly RightPanelDelegatedChild[] | undefined;
   delegatedDegraded?: boolean | undefined;
   delegatedDegradedReason?: string | undefined;
+  ownerRestart?: RightPanelOwnerRestartDescriptor | undefined;
 }>;
 
 export type RightPanelWorkspaceHydrationState =
@@ -3234,18 +3242,20 @@ export class RightPanelController {
         s.workspace ?? (proj ? formatWorkspaceRepoName(proj) : undefined);
       const role = normalizeDisplayRole(s.role) ?? DEFAULT_AGENT_ROLE;
       const children = s.delegatedChildren ?? [];
+      const stopTags = !s.stoppedByOwner ? []
+        : ["arrêt manuel", ...(s.stopOutcome === "effect.unknown" ? ["effet inconnu"] : [])];
       agents.push({
         agentKey: s.id,
         convId: s.convId,
         label: s.mission || s.label.trim() || "Mission inconnue",
         role,
         profile: normalizeDisplayProfile(s.profile),
-        status: s.status,
-        sessionId: s.id,
+        status: s.stoppedByOwner ? "paused" : s.status,
+        sessionId: s.stoppedByOwner ? undefined : s.id,
         project: proj,
         workspace: workspace || undefined,
-        tags: sessionTagsArray(s),
-        elsewhere: s.controlledElsewhere === true,
+        tags: [...sessionTagsArray(s), ...stopTags],
+        elsewhere: s.stoppedByOwner ? false : s.controlledElsewhere === true,
         extraRows: [...(s.extraRows ?? []), ...(s.identityDetails ?? [])],
         delegatedChildren: children,
         delegatedNames:
