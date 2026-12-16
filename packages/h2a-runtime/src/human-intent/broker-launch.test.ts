@@ -616,6 +616,116 @@ describe("HUMAN-INTENT-01 H7: FAILED_LAUNCH_BURNS_GRANT", () => {
   });
 });
 
+describe("HUMAN-INTENT-01 H7: launch-time expiry recheck", () => {
+  it("LAUNCH_EXPIRY_RECHECK: monotonic crossing during re-resolution refuses before launch", async () => {
+    const now = { value: BASE_TIME_MS };
+    const store = openStore(now);
+    const bound = makeOperation();
+    const digest = computeHumanIntentOperationDigest(bound);
+    const issued = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) {
+      return;
+    }
+    now.value = BASE_TIME_MS + 5_000;
+    const mono = { value: 10_000 };
+    let launchCalls = 0;
+    const request: HumanIntentBrokerLaunchRequest = {
+      boundOperation: bound,
+      nonce: issued.grant.nonce,
+      ownerUid: OWNER_UID,
+      eligibility: makeEligibility(bound),
+    };
+    const result = await authorizeBrokerLaunch(request, makePolicy(), {
+      store,
+      monotonicNowMs: () => mono.value,
+      resolveFinalOperation: async () => {
+        mono.value = 10_000 + (issued.grant.expiresAtMs - now.value);
+        return bound;
+      },
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: true, pid: 6100, startTimeTicks: 600, launchedAtMs: now.value };
+      },
+    });
+    expect(launchCalls).toBe(0);
+    expect(result.ok).toBe(false);
+    if (result.ok || result.status !== "expired") {
+      throw new Error("expected expired result");
+    }
+    expect(result.sessionClass).toBe("background");
+    expect(result.reason).toBe("authorization_expired");
+    expect(result.grantBurned).toBe(true);
+    expect(result.requiresNewConfirmation).toBe(true);
+    const replay = await authorizeBrokerLaunch(request, makePolicy(), {
+      store,
+      monotonicNowMs: () => mono.value,
+      resolveFinalOperation: async () => bound,
+      launch: async () => {
+        launchCalls += 1;
+        return { ok: true, pid: 6101, startTimeTicks: 601, launchedAtMs: now.value };
+      },
+    });
+    expect(launchCalls).toBe(0);
+    expect(replay.ok).toBe(false);
+    if (replay.ok || replay.status !== "refused") {
+      throw new Error("expected replay refusal");
+    }
+    expect(replay.reason).toBe("authorization_replayed");
+    expect(replay.sessionClass).toBe("background");
+  });
+
+  it("LAUNCH_EXPIRY_RECHECK: launchedAtMs at or beyond expiry is never human", async () => {
+    const now = { value: BASE_TIME_MS };
+    const store = openStore(now);
+    const bound = makeOperation();
+    const digest = computeHumanIntentOperationDigest(bound);
+    const issued1 = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    const issued2 = await store.issue({ operationDigest: digest, ownerUid: OWNER_UID });
+    expect(issued1.ok && issued2.ok).toBe(true);
+    if (!issued1.ok || !issued2.ok) {
+      return;
+    }
+    now.value = BASE_TIME_MS + 5_000;
+    for (const [issued, launchedAtMs] of [
+      [issued1.grant, issued1.grant.expiresAtMs],
+      [issued2.grant, issued2.grant.expiresAtMs + 1],
+    ] as const) {
+      const result = await authorizeBrokerLaunch(
+        {
+          boundOperation: bound,
+          nonce: issued.nonce,
+          ownerUid: OWNER_UID,
+          eligibility: makeEligibility(bound),
+        },
+        makePolicy(),
+        {
+          store,
+          monotonicNowMs: () => 10_000,
+          resolveFinalOperation: async () => bound,
+          launch: async () => ({ ok: true, pid: 6200, startTimeTicks: 700, launchedAtMs }),
+        },
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok || result.status !== "expired") {
+        throw new Error("expected expired result");
+      }
+      expect(result.sessionClass).toBe("background");
+      expect(result.reason).toBe("authorization_expired");
+      expect(result.grantBurned).toBe(true);
+      const replay = await store.consume({
+        nonce: issued.nonce,
+        operationDigest: digest,
+        ownerUid: OWNER_UID,
+      });
+      expect(replay.ok).toBe(false);
+      if (!replay.ok && replay.status === "refused") {
+        expect(replay.reason).toBe("authorization_replayed");
+      }
+    }
+  });
+});
+
 describe("HUMAN-INTENT-01 H7: concurrency, expiry, vetoes, isolation, and hostile inputs", () => {
   it("allows strictly one launch across concurrent attempts sharing a nonce", async () => {
     const now = { value: BASE_TIME_MS };
