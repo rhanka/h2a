@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,6 +12,7 @@ import {
   type HumanIntentIncarnationDeps,
   type HumanIntentIncarnationPolicy,
   type HumanIntentProcessObservation,
+  type HumanIntentReceiptSessionField,
   type HumanIntentReceiptVerifyQuery,
   type HumanIntentRecordReceiptInput,
 } from "./incarnation.js";
@@ -452,6 +453,214 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         expect(malformed.sessionClass).toBe("background");
         expect(malformed.detail).toBe("process_observation_failed");
         expect(malformed.revoked).toBe(false);
+      }
+    });
+  });
+
+  describe("RECEIPT_WRONG_SESSION_REFUSED", () => {
+    const mutations: readonly (readonly [
+      HumanIntentReceiptSessionField,
+      Partial<HumanIntentReceiptVerifyQuery>,
+    ])[] = [
+      ["machineId", { machineId: "fedcba9876543210fedcba9876543210" }],
+      [
+        "repositoryBinding",
+        { repositoryBinding: "clone:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+      ],
+      ["repositoryBinding", { repositoryBinding: null }],
+      ["workspaceId", { workspaceId: "ws:99999999-2222-4333-8444-555555555555" }],
+      ["canonicalInstance", { canonicalInstance: "claude:h2a:999999999999" }],
+      ["sessionSlug", { sessionSlug: "rival-session" }],
+      ["conversationId", { conversationId: "conv-999" }],
+      ["conversationId", { conversationId: null }],
+      ["launchId", { launchId: "launch-9999" }],
+      ["pid", { pid: 9999 }],
+    ];
+
+    it("refuses receipt reuse across any mismatched session-identity field without revoking live owner", async () => {
+      const root = createFictitiousReceiptRoot();
+      const procTable = new Map<number, HumanIntentProcessObservation>([
+        [4242, makeLiveObservation(4242, 90_000)],
+      ]);
+      const opened = openIncarnationStore(makePolicy(root), {
+        nowMs: () => BASE_TIME_MS + 200,
+        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
+        return;
+      }
+
+      const input = makeRecordInput();
+      const recorded = await opened.store.record(input);
+      expect(recorded.ok).toBe(true);
+      if (!recorded.ok) {
+        return;
+      }
+
+      for (const [field, override] of mutations) {
+        const res = await opened.store.verify(makeQuery(recorded.receipt.receiptId, input, override));
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.valid).toBe(false);
+          expect(res.status).toBe("refused");
+          expect(res.sessionClass).toBe("background");
+          expect(res.detail).toBe("session_mismatch");
+          expect(res.revoked).toBe(false);
+          expect(res.mismatchedFields).toEqual([field]);
+        }
+      }
+
+      // Rival wrong-session probes must NOT DoS or revoke the legitimate live session's receipt.
+      const legit = await opened.store.verify(makeQuery(recorded.receipt.receiptId, input));
+      expect(legit.ok).toBe(true);
+      if (legit.ok) {
+        expect(legit.sessionClass).toBe("human");
+      }
+    });
+
+    it("reports all mismatched session fields when multiple fields differ and refuses wrong ownerUid", async () => {
+      const root = createFictitiousReceiptRoot();
+      const procTable = new Map<number, HumanIntentProcessObservation>([
+        [4242, makeLiveObservation(4242, 90_000)],
+      ]);
+      const opened = openIncarnationStore(makePolicy(root), {
+        nowMs: () => BASE_TIME_MS + 200,
+        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
+        return;
+      }
+
+      const input = makeRecordInput();
+      const recorded = await opened.store.record(input);
+      expect(recorded.ok).toBe(true);
+      if (!recorded.ok) {
+        return;
+      }
+
+      const multi = await opened.store.verify(
+        makeQuery(recorded.receipt.receiptId, input, {
+          canonicalInstance: "codex:other:111111111111",
+          sessionSlug: "other-slug",
+          launchId: "launch-other",
+        }),
+      );
+      expect(multi.ok).toBe(false);
+      if (!multi.ok) {
+        expect(multi.detail).toBe("session_mismatch");
+        expect(multi.mismatchedFields).toEqual(["canonicalInstance", "sessionSlug", "launchId"]);
+      }
+
+      const wrongUid = await opened.store.verify(
+        makeQuery(recorded.receipt.receiptId, input, { ownerUid: OWNER_UID + 1 }),
+      );
+      expect(wrongUid.ok).toBe(false);
+      if (!wrongUid.ok) {
+        expect(wrongUid.sessionClass).toBe("background");
+        expect(wrongUid.detail).toBe("uid_mismatch");
+        expect(wrongUid.revoked).toBe(false);
+      }
+    });
+
+    it("refuses tampered receipts (signature check & on-disk tampering) and unknown receipt IDs", async () => {
+      const root = createFictitiousReceiptRoot();
+      const procTable = new Map<number, HumanIntentProcessObservation>([
+        [4242, makeLiveObservation(4242, 90_000)],
+      ]);
+      const opened = openIncarnationStore(makePolicy(root), {
+        nowMs: () => BASE_TIME_MS + 200,
+        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
+        return;
+      }
+
+      const input = makeRecordInput();
+      const recorded = await opened.store.record(input);
+      expect(recorded.ok).toBe(true);
+      if (!recorded.ok) {
+        return;
+      }
+
+      // Mutating session identity in the signed receipt breaks its Ed25519 signature.
+      const tampered = { ...recorded.receipt, canonicalInstance: "claude:h2a:ffffffffffff" };
+      const sigRes = verifyLaunchReceiptSignature(tampered, opened.store.publicKeyPem);
+      expect(sigRes.ok).toBe(false);
+      if (!sigRes.ok) {
+        expect(sigRes.detail).toBe("invalid_signature");
+      }
+
+      // Unknown receiptId is refused as missing_receipt.
+      const missing = await opened.store.verify(makeQuery("f".repeat(64), input));
+      expect(missing.ok).toBe(false);
+      if (!missing.ok) {
+        expect(missing.sessionClass).toBe("background");
+        expect(missing.detail).toBe("missing_receipt");
+      }
+
+      // Tampering with the active receipt file on disk is caught by signature verification.
+      const activeFile = join(root, "active", `${recorded.receipt.receiptId}.json`);
+      const onDisk = JSON.parse(readFileSync(activeFile, "utf8")) as Record<string, unknown>;
+      onDisk.sessionSlug = "forged-slug";
+      writeFileSync(activeFile, JSON.stringify(onDisk), { mode: 0o600 });
+      chmodSync(activeFile, 0o600);
+
+      const diskTampered = await opened.store.verify(
+        makeQuery(recorded.receipt.receiptId, input, { sessionSlug: "forged-slug" }),
+      );
+      expect(diskTampered.ok).toBe(false);
+      if (!diskTampered.ok) {
+        expect(diskTampered.sessionClass).toBe("background");
+        expect(diskTampered.detail).toBe("invalid_signature");
+      }
+    });
+
+    it("refuses duplicate grant nonces, duplicate active incarnations, and duplicate active launchIds", async () => {
+      const root = createFictitiousReceiptRoot();
+      const procTable = new Map<number, HumanIntentProcessObservation>([
+        [4242, makeLiveObservation(4242, 90_000)],
+        [4343, makeLiveObservation(4343, 91_000)],
+      ]);
+      const opened = openIncarnationStore(makePolicy(root), {
+        nowMs: () => BASE_TIME_MS + 200,
+        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
+        return;
+      }
+
+      const first = await opened.store.record(makeRecordInput());
+      expect(first.ok).toBe(true);
+
+      const dupNonce = await opened.store.record(
+        makeRecordInput({ launchId: "launch-0002" }, { nonce: NONCE_1, pid: 4343, startTimeTicks: 91_000 }),
+      );
+      expect(dupNonce.ok).toBe(false);
+      if (!dupNonce.ok) {
+        expect(dupNonce.sessionClass).toBe("background");
+        expect(dupNonce.detail).toBe("duplicate_receipt");
+      }
+
+      const dupPid = await opened.store.record(
+        makeRecordInput({ launchId: "launch-0003" }, { nonce: NONCE_2, pid: 4242, startTimeTicks: 90_000 }),
+      );
+      expect(dupPid.ok).toBe(false);
+      if (!dupPid.ok) {
+        expect(dupPid.sessionClass).toBe("background");
+        expect(dupPid.detail).toBe("duplicate_incarnation");
+      }
+
+      const dupLaunchId = await opened.store.record(
+        makeRecordInput({ launchId: "launch-0001" }, { nonce: NONCE_2, pid: 4343, startTimeTicks: 91_000 }),
+      );
+      expect(dupLaunchId.ok).toBe(false);
+      if (!dupLaunchId.ok) {
+        expect(dupLaunchId.sessionClass).toBe("background");
+        expect(dupLaunchId.detail).toBe("duplicate_incarnation");
       }
     });
   });
