@@ -1,11 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
 import { runLauncher, type AgentEnv } from "./agent-launch.js";
-import { consultIncident, publishIncident } from "./incident.js";
+import { clearIncident, consultIncident, publishIncident } from "./incident.js";
 mkdirSync(process.env.H2A_TEST_STATE_ROOT ?? join(process.cwd(), "tmp"), { recursive: true });
 const ROOT = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT ?? join(process.cwd(), "tmp"), "v03-incident-"));
 const BIN = join(ROOT, "agent-bin");
@@ -15,7 +15,8 @@ for (const file of [GH, GIT, join(BIN, "gh")]) writeFileSync(file, "#!/bin/sh\ne
 let seq = 0;
 function freshRuntime(): { runtime: string; root: string; env: AgentEnv } {
   const runtime = join(ROOT, `runtime-${seq++}`);
-  mkdirSync(runtime, { recursive: true });
+  mkdirSync(runtime, { mode: 0o700 });
+  chmodSync(runtime, 0o700);
   const env: AgentEnv = { PATH: "/usr/bin:/bin", HOME: join(ROOT, "home"), XDG_RUNTIME_DIR: runtime,
     H2A_DESKTOP_GITHUB: "1", H2A_AGENT_BIN: BIN, H2A_REAL_GH: GH, H2A_REAL_GIT: GIT };
   return { runtime, root: join(runtime, "h2a", "desktop-github"), env }; }
@@ -45,32 +46,30 @@ function expectValidIncident(root: string, reason: string) {
   expect(statSync(join(root, "incident.json")).mode & 0o777).toBe(0o600);
   return data; }
 it("thirtyFailuresProduceOneIncident", async () => {
-  const { root } = freshRuntime();
+  const { root, env } = freshRuntime();
   const runner = join(ROOT, "race-runner.ts");
-  const incidentTs = fileURLToPath(new URL("./incident.ts", import.meta.url));
+  const launchTs = fileURLToPath(new URL("./agent-launch.ts", import.meta.url));
   writeFileSync(runner, [
-    `import { consultIncident, publishIncident } from ${JSON.stringify(incidentTs)};`,
-    "const root = process.env.INCIDENT_ROOT!;",
-    "const seen = consultIncident(root);",
-    "if (seen.kind === \"invalid\") process.exit(78);",
-    "if (seen.kind === \"open\") process.exit(75);",
-    "const opened = publishIncident(root, \"KEYRING_LOCKED\");",
-    "if (opened.kind === \"invalid\") process.exit(78);",
-    "if (opened.kind === \"opened\")",
-    "  console.log(`GITHUB_DESKTOP_INCIDENT_OPENED ${opened.incident.incidentId} KEYRING_LOCKED`);",
-    "process.exit(75);", ""].join("\n"));
+    `import { runLauncher } from ${JSON.stringify(launchTs)};`,
+    "const code = runLauncher([\"gh\", \"pr\", \"list\"], { ...process.env }, {",
+    "  check: () => ({ status: 75, reason: \"KEYRING_LOCKED\" }),",
+    "  spawn: () => { console.log(\"CONSUMER_SPAWNED\"); return 0; },",
+    "  notify: (line) => console.log(line) });",
+    "process.exit(code);", ""].join("\n"));
   const tsx = fileURLToPath(new URL("../../../../node_modules/tsx/dist/cli.mjs", import.meta.url));
   const runOne = (): Promise<{ code: number; out: string }> => new Promise((resolve) => {
     const child = spawn(process.execPath, [tsx, runner],
-      { env: { ...process.env, INCIDENT_ROOT: root }, stdio: ["ignore", "pipe", "pipe"] });
+      { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
     child.on("close", (code) => resolve({ code: code ?? -1, out })); });
   const results = await Promise.all(Array.from({ length: 30 }, runOne));
   expect(results.map((r) => r.code)).toEqual(Array(30).fill(75));
-  const notices = results.flatMap((r) => r.out.split("\n"))
-    .filter((l) => l.startsWith("GITHUB_DESKTOP_INCIDENT_OPENED"));
+  const allLines = results.flatMap((r) => r.out.split("\n"));
+  const notices = allLines.filter((l) => l.startsWith("GITHUB_DESKTOP_INCIDENT_OPENED"));
   expect(notices).toHaveLength(1);
+  expect(allLines.filter((l) => l === "GITHUB_DESKTOP_SUSPENDED")).toHaveLength(29);
+  expect(allLines.filter((l) => l === "CONSUMER_SPAWNED")).toHaveLength(0);
   expect(readdirSync(root)).toEqual(["incident.json"]);
   const data = expectValidIncident(root, "KEYRING_LOCKED");
   expect(notices[0]).toBe(`GITHUB_DESKTOP_INCIDENT_OPENED ${data.incidentId} KEYRING_LOCKED`); }, 60000);
@@ -85,8 +84,9 @@ it("openIncidentSkipsDesktopAndGithub", () => {
     spawn: () => { spawns++; return 0; }, notify: (line) => lines.push(line) }));
   expect(codes).toEqual(Array(101).fill(75));
   expect([probe.calls, spawns]).toEqual([1, 0]);
-  expect(lines).toHaveLength(1);
+  expect(lines).toHaveLength(101);
   expect(lines[0]).toMatch(/^GITHUB_DESKTOP_INCIDENT_OPENED [0-9a-f-]{36} KEYRING_LOCKED$/);
+  expect(lines.slice(1)).toEqual(Array(100).fill("GITHUB_DESKTOP_SUSPENDED"));
   expectValidIncident(root, "KEYRING_LOCKED"); });
 it("failedRecoveryPreservesIncident", () => {
   const { env, root } = freshRuntime();
@@ -117,14 +117,26 @@ it("corruptIncidentFailsClosed", () => {
     (root) => { writeFileSync(join(root, "incident.json"), `${JSON.stringify(valid)}\n`, { mode: 0o600 });
       chmodSync(join(root, "incident.json"), 0o644); },
     (root) => { writeFileSync(join(root, "target.json"), `${JSON.stringify(valid)}\n`, { mode: 0o600 });
-      symlinkSync(join(root, "target.json"), join(root, "incident.json")); } ];
+      symlinkSync(join(root, "target.json"), join(root, "incident.json")); },
+    (root) => writeFileSync(join(root, "incident.json"),
+      `${JSON.stringify({ ...valid, openedAt: "2026-02-30T00:00:00.000Z" })}\n`, { mode: 0o600 }),
+    (root) => writeFileSync(join(root, "incident.json"),
+      `${JSON.stringify({ ...valid, openedAt: "2026-02-29T00:00:00.000Z" })}\n`, { mode: 0o600 }),
+    (root) => writeFileSync(join(root, "incident.json"),
+      `${JSON.stringify({ ...valid, openedAt: "2026-12-15T24:00:00.000Z" })}\n`, { mode: 0o600 }),
+    (root) => writeFileSync(join(root, "incident.json"),
+      `${JSON.stringify(valid)}\n${" ".repeat(5000)}`, { mode: 0o600 }) ];
   for (const spoil of cases) {
-    const { env, root } = freshRuntime();
-    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const { env, root, runtime } = freshRuntime();
+    mkdirSync(dirname(root), { mode: 0o700 });
+    mkdirSync(root, { mode: 0o700 });
+    chmodSync(runtime, 0o700);
+    chmodSync(dirname(root), 0o700);
+    chmodSync(root, 0o700);
     spoil(root);
     const probe: Probe = { status: 0, calls: 0 };
     const run = launch(env, probe);
-    expect([run.code, probe.calls, run.spawns()]).toEqual([78, 0, 0]); } });
+    expect([run.code, probe.calls, run.spawns(), run.lines]).toEqual([78, 0, 0, ["INCIDENT_STATE_INVALID"]]); } });
 it("ordinaryGithubFailureDoesNotOpenIncident", () => {
   const { env, root } = freshRuntime();
   const probe: Probe = { status: 0, calls: 0 };
@@ -145,4 +157,81 @@ it("nonTemporaryProbeRefusalOpensNoIncident", () => {
   const probe: Probe = { status: 78, calls: 0 };
   const run = launch(env, probe);
   expect([run.code, run.spawns(), existsSync(join(root, "incident.json"))]).toEqual([78, 0, false]); });
+it("symlinkedParentRefusedBeforeProbe", () => {
+  const { env, runtime } = freshRuntime();
+  const target = join(ROOT, `target-${seq++}`);
+  mkdirSync(join(target, "desktop-github"), { recursive: true, mode: 0o700 });
+  chmodSync(target, 0o700);
+  chmodSync(join(target, "desktop-github"), 0o700);
+  const valid = `${JSON.stringify({ version: 1, incidentId: "123e4567-e89b-42d3-a456-426614174000",
+    openedAt: "2026-12-15T00:00:00.000Z", reason: "KEYRING_LOCKED", state: "open" })}\n`;
+  writeFileSync(join(target, "desktop-github", "incident.json"), valid, { mode: 0o600 });
+  symlinkSync(target, join(runtime, "h2a"));
+  const probe: Probe = { status: 0, calls: 0 };
+  const run = launch(env, probe);
+  expect([run.code, probe.calls, run.spawns(), run.lines]).toEqual([78, 0, 0, ["INCIDENT_STATE_INVALID"]]); });
+it("absentRuntimeNotRecreated", () => {
+  const { env: base } = freshRuntime();
+  const runtime = join(ROOT, `missing-runtime-${seq++}`);
+  const env: AgentEnv = { ...base, XDG_RUNTIME_DIR: runtime };
+  const probe: Probe = { status: 75, reason: "KEYRING_LOCKED", calls: 0 };
+  const run = launch(env, probe);
+  expect([run.code, probe.calls, run.spawns(), run.lines]).toEqual([78, 0, 0, ["INCIDENT_STATE_INVALID"]]);
+  expect(existsSync(runtime)).toBe(false); });
+it("looseParentRefusedBeforeProbe", () => {
+  const { env, runtime } = freshRuntime();
+  const probe: Probe = { status: 75, reason: "KEYRING_LOCKED", calls: 0 };
+  expect(launch(env, probe).code).toBe(75);
+  chmodSync(join(runtime, "h2a"), 0o755);
+  const unlocked: Probe = { status: 0, calls: 0 };
+  const run = launch(env, unlocked);
+  expect([run.code, unlocked.calls, run.spawns(), run.lines]).toEqual([78, 0, 0, ["INCIDENT_STATE_INVALID"]]); });
+it("clearWithNullNeverDeletesIncident", () => {
+  const { root } = freshRuntime();
+  const opened = publishIncident(root, "KEYRING_LOCKED");
+  expect(opened.kind).toBe("opened");
+  const cleared = clearIncident(root, null);
+  expect(cleared.kind).not.toBe("cleared");
+  const seen = consultIncident(root);
+  expect(seen.kind === "open" && opened.kind === "opened"
+    && seen.incident.incidentId === opened.incident.incidentId).toBe(true); });
+it("recoveryDoesNotDeleteNewerIncidentAfterAbsentObservation", () => {
+  const { env, root } = freshRuntime();
+  const lines: string[] = [];
+  let newerId = "";
+  const code = runLauncher(["recover"], env, {
+    check: () => { const opened = publishIncident(root, "KEYRING_UNAVAILABLE");
+      if (opened.kind === "opened") newerId = opened.incident.incidentId;
+      return { status: 0, reason: undefined }; },
+    spawn: () => 0, notify: (line) => lines.push(line) });
+  expect([code, lines]).toEqual([75, ["GITHUB_DESKTOP_SUSPENDED"]]);
+  const seen = consultIncident(root);
+  expect(seen.kind === "open" && seen.incident.incidentId === newerId && newerId !== "").toBe(true); });
+it("recoveryDoesNotDeleteNewerIncidentAfterObservedCleared", () => {
+  const { env, root } = freshRuntime();
+  const probe: Probe = { status: 75, reason: "KEYRING_LOCKED", calls: 0 };
+  expect(launch(env, probe).code).toBe(75);
+  const first = consultIncident(root);
+  const firstId = first.kind === "open" ? first.incident.incidentId : "";
+  const lines: string[] = [];
+  let newerRaw = "";
+  const code = runLauncher(["recover"], env, {
+    check: () => { clearIncident(root, firstId);
+      const opened = publishIncident(root, "KEYRING_TIMEOUT");
+      if (opened.kind === "opened") newerRaw = readFileSync(join(root, "incident.json"), "utf8");
+      return { status: 0, reason: undefined }; },
+    spawn: () => 0, notify: (line) => lines.push(line) });
+  expect([code, lines]).toEqual([75, ["GITHUB_DESKTOP_SUSPENDED"]]);
+  expect(readFileSync(join(root, "incident.json"), "utf8")).toBe(newerRaw); });
+it("fifoIncidentFailsClosedWithoutBlocking", () => {
+  const { env, root, runtime } = freshRuntime();
+  mkdirSync(dirname(root), { mode: 0o700 });
+  mkdirSync(root, { mode: 0o700 });
+  chmodSync(runtime, 0o700);
+  chmodSync(dirname(root), 0o700);
+  chmodSync(root, 0o700);
+  expect(spawnSync("mkfifo", [join(root, "incident.json")]).status).toBe(0);
+  const probe: Probe = { status: 0, calls: 0 };
+  const run = launch(env, probe);
+  expect([run.code, probe.calls, run.spawns(), run.lines]).toEqual([78, 0, 0, ["INCIDENT_STATE_INVALID"]]); });
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));

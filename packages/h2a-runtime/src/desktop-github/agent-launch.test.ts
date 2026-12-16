@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
   symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -17,9 +17,12 @@ const HUMAN = `[credential]\n\thelper = ${SENTINEL[0]}\n[credential "https://git
 writeFileSync(join(HOME, ".gitconfig"), HUMAN, { mode: 0o600 });
 symlinkSync(join(BIN, "gh"), join(ROOT, "evil-gh"));
 let runtimeSeq = 0;
-const agentEnv = (over: AgentEnv = {}): AgentEnv => ({ PATH: "/usr/bin:/bin", HOME,
-  XDG_RUNTIME_DIR: join(ROOT, `runtime-${runtimeSeq++}`),
-  H2A_DESKTOP_GITHUB: "1", H2A_AGENT_BIN: BIN, H2A_REAL_GH: GH, H2A_REAL_GIT: GIT, ...over });
+const agentEnv = (over: AgentEnv = {}): AgentEnv => {
+  const runtime = join(ROOT, `runtime-${runtimeSeq++}`);
+  mkdirSync(runtime, { mode: 0o700 });
+  chmodSync(runtime, 0o700);
+  return { PATH: "/usr/bin:/bin", HOME, XDG_RUNTIME_DIR: runtime,
+    H2A_DESKTOP_GITHUB: "1", H2A_AGENT_BIN: BIN, H2A_REAL_GH: GH, H2A_REAL_GIT: GIT, ...over }; };
 function applyHelper(helpers: string[][], key: string, value: string): void {
   const index = ["credential.helper", "credential.https://github.com.helper"].indexOf(key.toLowerCase());
   if (index >= 0 && value === "") helpers[index]!.length = 0; else if (index >= 0) helpers[index]!.push(value); }
@@ -56,6 +59,10 @@ expectLaunch("gitDashCRefused", ["git", "-c", `credential.helper=${SENTINEL[0]}`
 expectLaunch("configEnvRefused", ["git", "--config-env=credential.helper=X", "push"], 75, [64, 0], { X: SENTINEL[0] });
 expectLaunch("workTreeDashCRefused", ["git", "--work-tree", ROOT, "-c", PAIR, "push"], 75, [64, 0]);
 expectLaunch("gitDirEnvRefused", ["git", "--git-dir", "g", "--config-env=credential.helper=X", "push"], 75, [64, 0]);
+expectLaunch("workTreeConfigEnvRefused",
+  ["git", "--work-tree", ROOT, "--config-env=credential.helper=X", "push"], 75, [64, 0]);
+expectLaunch("workTreeConfigEnvSeparateRefused",
+  ["git", "--work-tree", ROOT, "--config-env", "credential.helper=X", "push"], 75, [64, 0]);
 expectLaunch("namespaceDashCRefused", ["git", "--namespace", "ns", "-c", PAIR, "push"], 75, [64, 0]);
 expectLaunch("dashCDirDashCRefused", ["git", "-C", ROOT, "-c", PAIR, "push"], 75, [64, 0]);
 expectLaunch("unknownGitGlobalRefused", ["git", "--no-such-global", "status"], 75, [64, 0]);
