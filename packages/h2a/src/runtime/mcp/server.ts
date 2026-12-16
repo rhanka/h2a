@@ -134,6 +134,8 @@ export interface CreateMcpServerOptions {
   workspaceRoot?: string;
   /** Test seam for the canonical h2a run subprocess bridge. */
   runExecutor?: H2aRunExecutor;
+  /** Trusted memory transport of this host; unbound means `memory=engram` reports itself unavailable. */
+  memoryService?: import("../../memory/client.js").MemoryServicePort;
   /**
    * Diagnostic sink for a launch whose server-side completion failed (for
    * example after the operation was fenced). The stdio transport routes it to
@@ -597,7 +599,11 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     }
   }
 
-  const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
+  const nativeExecutor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
+  // `off` loads nothing and keeps the launcher's own path untouched.
+  const executor: H2aRunExecutor = request => request.memory === "engram"
+    ? import("../../run/memory-hook.js").then(hook => hook.launchWithMemory(request, nativeExecutor, options.memoryService))
+    : nativeExecutor(request);
   const authorizeRun = (request: H2aRunRequest): Promise<void> => {
     // A pure presence verdict; the launch re-proves it before spawning. Async:
     // the lane derivation lives in the lazily-loaded runtime peer (dynamic

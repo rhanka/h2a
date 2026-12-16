@@ -113,6 +113,8 @@ export interface RunMcpStdioOptions {
   host?: string;
   /** Test seam for h2a_run; production uses the argv-only subprocess bridge. */
   runExecutor?: H2aRunExecutor;
+  /** Host memory transport, from the central's trusted registration only. */
+  memoryService?: import("../../memory/client.js").MemoryServicePort;
   /** Shared central Focus build manager (when hosted behind mcp-central). */
   focusBuildManager?: FocusBuildManager;
   /**
@@ -579,6 +581,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     root,
     workspaceRoot: options.workspaceRoot ?? process.cwd(),
     ...(options.runExecutor ? { runExecutor: options.runExecutor } : {}),
+    ...(options.memoryService ? { memoryService: options.memoryService } : {}),
     ...(options.focusBuildManager ? { focusBuildManager: options.focusBuildManager } : {}),
     // A launch whose completion failed (fenced operation included) is logged
     // here instead of killing the process: bounded cause, never a secret.

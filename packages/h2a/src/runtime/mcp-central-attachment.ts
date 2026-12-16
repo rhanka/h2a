@@ -100,6 +100,7 @@ export function openCentralAttachment(
       store,
       ...(participant ? { participant } : {}),
       ...(runExecutor ? { runExecutor } : {}),
+      ...(registry?.memory?.service ? { memoryService: registry.memory.service } : {}),
       ...(uiRender ? { uiRender } : {}),
       ...(attachmentOptions?.env !== undefined ? { focusEnv: attachmentOptions.env } : {}),
       ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})
@@ -147,6 +148,7 @@ export function openCentralAttachment(
     sharedStore: store,
     ...(participant ? { participant } : {}),
     centralAttachment: true,
+    ...(registry?.memory?.service ? { memoryService: registry.memory.service } : {}),
     ...(context.lazy ? { lazyAutoOpen: true } : {}),
     // The agent's own process identity (pid + start-time, conv-guard epoch),
     // captured in the shim: this serve loop runs in the CENTRAL process, so a

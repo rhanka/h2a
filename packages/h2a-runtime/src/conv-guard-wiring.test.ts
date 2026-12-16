@@ -2108,6 +2108,8 @@ describe("h2a --memory on native launch and resume (MEM-C2)", () => {
   const unavailable = { requested: "engram", effective: "unavailable", reason: "memory-service-unavailable" };
   const memoryHook = vi.fn(async () => ({ report: unavailable }));
   beforeEach(() => memoryHook.mockClear());
+  /** Every serializable argument of the last native launch; callbacks are rebuilt by each run. */
+  const lastLaunch = () => JSON.parse(JSON.stringify(startLocalSession.mock.calls.at(-1)));
 
   it.each([
     ["claude", ["--resume", "conv-memory"]],
@@ -2115,14 +2117,14 @@ describe("h2a --memory on native launch and resume (MEM-C2)", () => {
   ])("resumes %s with unchanged native arguments and an explicit report", async (profile, native) => {
     const run = ["node", "h2a", "run", profile, "--name", `memory-${profile}`, "-r", "conv-memory", "--no-attach"];
     expect(await main(run, undefined, memoryHook)).toBe(0);
-    const baseline = startLocalSession.mock.calls.at(-1);
-    expect(baseline?.[3]).toEqual(native);
+    const baseline = lastLaunch();
+    expect(baseline[3]).toEqual(native);
     expect(await main([...run, "--memory", "off"], undefined, memoryHook)).toBe(0);
     expect(memoryHook).not.toHaveBeenCalled();
     expect(stderrText()).not.toContain("memory engram");
 
     expect(await main([...run, "--memory", "engram"], undefined, memoryHook)).toBe(0);
-    expect(startLocalSession.mock.calls.at(-1)).toEqual(baseline);
+    expect(lastLaunch()).toEqual(baseline);
     expect(memoryHook).toHaveBeenCalledOnce();
     expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", workspace: process.cwd(), conversationId: "conv-memory" });
     expect(stderrText()).toContain("[h2a] memory engram unavailable: memory-service-unavailable");
@@ -2131,10 +2133,10 @@ describe("h2a --memory on native launch and resume (MEM-C2)", () => {
   it("resumes an enrolled conversation the same way through h2a resume", async () => {
     const resume = ["node", "h2a", "resume", "geo", "--claude", "claude-existing"];
     expect(await main(resume, undefined, memoryHook)).toBe(0);
-    const baseline = startLocalSession.mock.calls.at(-1);
+    const baseline = lastLaunch();
     expect(memoryHook).not.toHaveBeenCalled();
     expect(await main([...resume, "--memory", "engram"], undefined, memoryHook)).toBe(0);
-    expect(startLocalSession.mock.calls.at(-1)).toEqual(baseline);
+    expect(lastLaunch()).toEqual(baseline);
     expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", workspace: process.cwd(), conversationId: "claude-existing" });
   });
 

@@ -1,6 +1,7 @@
 // MEM-C2 acceptance against the ISOLATED fake memory service. The same proof
 // against the deployed C1 artifact is the merge gate and is not claimed here.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ async function withFixture(fn) {
   const workspaceRoot = realpathSync(process.cwd());
   mkdirSync(join(workspaceRoot, "tmp"), { recursive: true });
   const workspace = mkdtempSync(join(workspaceRoot, "tmp", ".h2a-memory-test-"));
+  execFileSync("git", ["init", "-q", workspace]);
   const state = mkdtempSync(join(tmpdir(), "h2a-memory-state-"));
   const mesh = startFakeMemoryService(join(state, "memory.json"));
   let sessions = 0;

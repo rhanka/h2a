@@ -17,6 +17,8 @@ export interface MemoryProviderRegistration {
    * layer only types the handle — it never opens or closes one.
    */
   builtin: McpRegistryBuiltin & { runtime?: () => { close(): Promise<void> } | undefined };
+  /** Host transport for `memory=engram` launches; absent keeps that mode unavailable. */
+  service?: import("../memory/client.js").MemoryServicePort;
 }
 
 export function missingMemoryBuiltin(): never {
