@@ -309,24 +309,33 @@ describe("INHERITED_HUMAN_INSUFFICIENT", () => {
       expect(decision.reasons).toEqual([testCase.expectedReason]);
     }
 
-    const opDigest = computeHumanIntentOperationDigest({
-      schema: HUMAN_INTENT_OPERATION_SCHEMA,
-      operation: "resume",
-      machineId: "0123456789abcdef0123456789abcdef",
-      repositoryBinding: "clone:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      workspaceId: "ws:11111111-2222-4333-8444-555555555555",
-      canonicalInstance: "claude:h2a:abcdef012345",
-      conversationId: "conv-0001",
-      launchId: "launch-0001",
-      runtimeProfile: "claude",
-      resolvedHost: "local-native",
-      effectiveCwd: "/srv/work/h2a",
-      effectiveArgsDigest: digestEffectiveArgs(["--attach"]),
-      attachmentMode: "attach",
-      replacementIntent: "none",
-    });
+    const makeOperationDigest = (operation: "run" | "resume"): string =>
+      computeHumanIntentOperationDigest({
+        schema: HUMAN_INTENT_OPERATION_SCHEMA,
+        operation,
+        machineId: "0123456789abcdef0123456789abcdef",
+        repositoryBinding: "clone:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        workspaceId: "ws:11111111-2222-4333-8444-555555555555",
+        canonicalInstance: "claude:h2a:abcdef012345",
+        conversationId: operation === "resume" ? "conv-0001" : null,
+        launchId: "launch-0001",
+        runtimeProfile: "claude",
+        resolvedHost: "local-native",
+        effectiveCwd: "/srv/work/h2a",
+        effectiveArgsDigest: digestEffectiveArgs(["--attach"]),
+        attachmentMode: "attach",
+        replacementIntent: "none",
+      });
+
+    const digestsByOperation = {
+      run: makeOperationDigest("run"),
+      resume: makeOperationDigest("resume"),
+    } as const;
+    expect(digestsByOperation.run).not.toBe(digestsByOperation.resume);
 
     for (const operation of ["run", "resume"] as const) {
+      const opDigest = digestsByOperation[operation];
+      const otherDigest = digestsByOperation[operation === "run" ? "resume" : "run"];
       for (const inheritedClass of [null, "human"] as const) {
         const valid = makeAuthorizedInput({
           operation,
@@ -343,6 +352,22 @@ describe("INHERITED_HUMAN_INSUFFICIENT", () => {
           reasons: [],
         });
         expect(Object.isFrozen(decision)).toBe(true);
+
+        const crossOp = makeAuthorizedInput({
+          operation,
+          inheritedClass,
+          expectedOperationDigest: opDigest,
+          authorization: { status: "authorized", operationDigest: otherDigest },
+        });
+        const crossDecision = classifyHumanIntent(crossOp);
+        expect(crossDecision).toEqual({
+          sessionClass: "background",
+          eligibleForAuthorization: true,
+          vetoed: false,
+          vetoes: [],
+          reasons: ["authorization_mismatch"],
+        });
+        expect(Object.isFrozen(crossDecision)).toBe(true);
       }
     }
 
@@ -437,5 +462,63 @@ describe("INHERITED_HUMAN_INSUFFICIENT", () => {
     expect(partialBgVeto.vetoed).toBe(true);
     expect(partialBgVeto.vetoes).toEqual(["background_veto"]);
     expect(partialBgVeto.reasons).toEqual(["background_veto", "missing_evidence"]);
+  });
+
+  it("revoked proxies (top-level and nested authorization) resolve to background without throwing", () => {
+    const valid = makeAuthorizedInput({ inheritedClass: "human" });
+    const revokedObject = Proxy.revocable(valid, {});
+    revokedObject.revoke();
+    const revokedArray = Proxy.revocable([], {});
+    revokedArray.revoke();
+    const revokedAuth = Proxy.revocable({ status: "authorized", operationDigest: VALID_DIGEST }, {});
+    revokedAuth.revoke();
+    const revokedField = Proxy.revocable({}, {});
+    revokedField.revoke();
+
+    for (const topLevel of [revokedObject.proxy, revokedArray.proxy]) {
+      expect(() => detectHumanIntentVetoes(topLevel)).not.toThrow();
+      expect(detectHumanIntentVetoes(topLevel)).toEqual([]);
+
+      const eligDecision = evaluateHumanIntentEligibility(topLevel);
+      expect(eligDecision).toEqual({
+        sessionClass: "background",
+        eligibleForAuthorization: false,
+        vetoed: false,
+        vetoes: [],
+        reasons: ["missing_evidence"],
+      });
+      expect(Object.isFrozen(eligDecision)).toBe(true);
+
+      const classDecision = classifyHumanIntent(topLevel);
+      expect(classDecision).toEqual({
+        sessionClass: "background",
+        eligibleForAuthorization: false,
+        vetoed: false,
+        vetoes: [],
+        reasons: ["missing_evidence"],
+      });
+      expect(Object.isFrozen(classDecision)).toBe(true);
+    }
+
+    const nestedAuthDecision = classifyHumanIntent({
+      ...valid,
+      authorization: revokedAuth.proxy,
+    });
+    expect(nestedAuthDecision).toEqual({
+      sessionClass: "background",
+      eligibleForAuthorization: true,
+      vetoed: false,
+      vetoes: [],
+      reasons: ["missing_evidence"],
+    });
+    expect(Object.isFrozen(nestedAuthDecision)).toBe(true);
+
+    const nestedFieldDecision = classifyHumanIntent({
+      ...valid,
+      expectedOperationDigest: revokedField.proxy,
+    });
+    expect(nestedFieldDecision.sessionClass).toBe("background");
+    expect(nestedFieldDecision.reasons).toContain("missing_evidence");
+    expect(Object.isFrozen(nestedFieldDecision)).toBe(true);
   });
 });
