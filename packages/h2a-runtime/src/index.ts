@@ -13189,3 +13189,4 @@ export {
 } from "./sentropic/focus-publish.js";
 export { pilotLinkStationForH2a } from "./sentropic/pilot-link-station.js";
 export { AGY_CAGE_BACKEND, AGY_CAGE_MODELS, evaluateAgyCagePolicy, resolveAgyCageModel, type AgyCageModel, type AgyCagePolicyDecision, type AgyCagePolicyDeps, type AgyCagePolicyRefusalCode, type AgyCagePolicyRequest, type AgyCageWorktreeFacts } from "./agy-cage-policy.js";
+export * from "./lane-scope.js";

@@ -101,6 +101,16 @@ export type KeyCreateResult =
   | { readonly ok: true; readonly nodeId: string; readonly key: KeyringKey }
   | { readonly ok: false; readonly reason: KeyCreateRefusal };
 
+export type NodePublicIdentityResult =
+  | {
+      readonly ok: true;
+      readonly nodeId: string;
+      readonly keyId: string;
+      readonly fingerprint: string;
+      readonly publicKeyPem: string;
+    }
+  | { readonly ok: false; readonly reason: "missing" | "invalid" };
+
 const KEY_ID_RE = /^[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}$/;
 const NODE_FIELDS = ["version", "nodeId", "defaultKeyId", "createdAt"];
 const KEY_FIELDS = ["version", "keyId", "algorithm", "publicKeyPem", "privateKeyPem", "createdAt"];
@@ -358,6 +368,76 @@ export function loadKeyring(options: NodeKeyOptions = {}): KeyringLoadResult {
   if (node.state === "missing") return MISSING;
   if (node.state === "invalid") return INVALID;
   return { state: "present", ...node.value };
+}
+
+function parseSpkiPublicKey(
+  publicKeyPem: unknown
+): { readonly publicKeyPem: string; readonly keyId: string; readonly der: Buffer } | null {
+  if (typeof publicKeyPem !== "string" || /private/i.test(publicKeyPem)) {
+    return null;
+  }
+  const trimmed = publicKeyPem.trim();
+  if (!trimmed.startsWith("-----BEGIN PUBLIC KEY-----") || !trimmed.endsWith("-----END PUBLIC KEY-----")) {
+    return null;
+  }
+  try {
+    const keyObj = createPublicKey(trimmed);
+    const der = keyObj.export({ format: "der", type: "spki" });
+    const canonical = keyObj.export({ format: "pem", type: "spki" }).toString();
+    return { publicKeyPem: canonical, keyId: keyIdOfPublicKey(canonical), der };
+  } catch {
+    return null;
+  }
+}
+
+function parsePublicKeyOnly(raw: string, keyId: string): string | null {
+  const r = parseFields(raw, KEY_FIELDS);
+  const spki = r && r["version"] === 2 && r["algorithm"] === "ed25519" && r["keyId"] === keyId &&
+    typeof r["createdAt"] === "string" ? parseSpkiPublicKey(r["publicKeyPem"]) : null;
+  return spki !== null && spki.keyId === keyId ? spki.publicKeyPem : null;
+}
+
+function parsePublicLegacyOnly(
+  raw: string
+): Extract<NodePublicIdentityResult, { readonly ok: true }> | null {
+  const r = parseFields(raw, LEGACY_FIELDS);
+  const nodeId = r && typeof r["nodeId"] === "string" ? wireNodeId(r["nodeId"]) : null;
+  const spki = nodeId && r && typeof r["fingerprint"] === "string" &&
+    typeof r["createdAt"] === "string" ? parseSpkiPublicKey(r["publicKeyPem"]) : null;
+  if (nodeId === null || spki === null || createHash("sha256").update(spki.der).digest("hex") !== r!["fingerprint"]) {
+    return null;
+  }
+  return { ok: true, nodeId, keyId: spki.keyId, fingerprint: spki.keyId, publicKeyPem: spki.publicKeyPem };
+}
+
+/** Read the public node identity without creating, migrating, or touching private keys. */
+export function readPublicNodeIdentity(options: NodeKeyOptions = {}): NodePublicIdentityResult {
+  const paths = keyringPaths(options);
+  const legacy = existsSync(paths.legacyFile) ? readFileState(paths.legacyFile, parsePublicLegacyOnly) : null;
+  if (legacy !== null && legacy.state !== "present") {
+    return { ok: false, reason: "invalid" };
+  }
+  const node = readFileState(paths.nodeFile, parseNodeFile);
+  if (legacy !== null) {
+    if (node.state === "missing") {
+      return legacy.value;
+    }
+    if (node.state !== "present" || node.value.nodeId !== legacy.value.nodeId) {
+      return { ok: false, reason: "invalid" };
+    }
+  }
+  if (node.state !== "present") {
+    return { ok: false, reason: node.state };
+  }
+  const key = readFileState(
+    keyFilePath(paths, node.value.defaultKeyId),
+    (raw) => parsePublicKeyOnly(raw, node.value.defaultKeyId)
+  );
+  if (key.state !== "present") {
+    return { ok: false, reason: "invalid" };
+  }
+  const keyId = node.value.defaultKeyId;
+  return { ok: true, nodeId: node.value.nodeId, keyId, fingerprint: keyId, publicKeyPem: key.value };
 }
 
 export function loadKey(keyId: string, options: NodeKeyOptions = {}): KeyLoadResult {

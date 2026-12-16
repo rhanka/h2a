@@ -12,11 +12,11 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.12-rc.39",
+  "rendererVersion": "0.98.13-rc.3",
   "validatorVersion": "0.6.2",
   "sources": {
-    "package.json": "b53eaf6fb0f87cfeb2bcf7f59c0895aab14c5b158ad28f257fcf40a34f096896",
-    "package-lock.json": "c2d4844318574f4246c5d1add671bc1f0955eaf88fba31d9bcb2b3aa3bd7dbd9",
+    "package.json": "eb1f2f18e1fbd4240982ed19c603cd4f6bb4093ff26a87445e8e0ed0da37ede8",
+    "package-lock.json": "a9342e76d96f9b6b72808820c3684e920bf9fdaadf8f899edca87a157c95f36a",
     "dossier.template.json": "28469eaecf74d7ba58c372f3ff140f5e8b5386ad62705330a4faaf8501dd3719",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "bda30e862c176f1dfec7f56947248545bdb2bf258e10dbc8e5a0ff1be35dc282",
@@ -61,8 +61,8 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "27795ed7ac92fdd7474ffdcfbd89d476cbefc1450e97f965ebc4176f236f377e",
-  "validator": "0ace3b0c2d2801e1462bdbb66d66167e99cc71474a2fec61eec5a993c6a4d27c",
+  "html": "8effec057d04cff18050f016602d3efd564f916f4dfa909be2df102b1021fe78",
+  "validator": "6142e1bd811fb3da5d7541ebe076cce3dac7603da4d2f39b87528281b473160f",
   "diagramViews": "7a64d4707ff5ce04f0ed95bf1a45991b02fbc3106dcd5e21b2255f965410a6bc",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",

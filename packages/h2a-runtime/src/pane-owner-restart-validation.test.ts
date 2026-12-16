@@ -21,7 +21,7 @@ const unexpectedNativeSpawns = vi.hoisted(() => vi.fn());
 
 vi.mock("./proc-identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./proc-identity.js")>()),
-  readBootId: () => "fake-boot",
+  readBootId: () => "66666666-7777-8888-9999-aaaaaaaaaaaa",
   readProcessStartTime: (pid: number) => (pid === process.pid ? 12345 : undefined),
 }));
 
@@ -140,13 +140,13 @@ function seedStoppedEntry(
         bindingConvId: opts.bindingConvId ?? CONV_ID,
       },
     },
-    { path: registryPath(), currentBootId: "fake-boot" },
+    { path: registryPath(), currentBootId: "66666666-7777-8888-9999-aaaaaaaaaaaa" },
   );
   if (opts.finalize !== "none") {
     registry.finalizeOwnerStopIntent(
       target,
       { opId: receipt.opId, state: opts.finalize ?? "effect.succeeded" },
-      { path: registryPath(), currentBootId: "fake-boot" },
+      { path: registryPath(), currentBootId: "66666666-7777-8888-9999-aaaaaaaaaaaa" },
     );
   }
   const loaded = registry.loadRegistry(registryPath());
@@ -358,7 +358,7 @@ describe("strict named-resume validation (#997 E)", () => {
         tmuxSession: "h2a-newer-row",
         restorePolicy: "manual",
         restorePolicyRevision: valid.revision + 5,
-        bootId: "fake-boot",
+        bootId: "66666666-7777-8888-9999-aaaaaaaaaaaa",
         stopIntent: {
           opId: "stop-newer",
           revision: valid.revision + 5,
@@ -380,7 +380,7 @@ describe("strict named-resume validation (#997 E)", () => {
     expect(superseded.code).not.toBe(0);
     expect(superseded.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-revision-stale" });
 
-    writeEntries([{ ...loaded.entries[0]!, bootId: "other-boot" }]);
+    writeEntries([{ ...loaded.entries[0]!, bootId: "11111111-2222-3333-4444-555555555555" }]);
     const staleBoot = await runResume([
       "fake-pane",
       "--from-owner-stop",
@@ -418,8 +418,8 @@ describe("strict named-resume validation (#997 E)", () => {
         tmuxSession: "h2a-competing-writer",
         pid: process.pid,
         pidStartTime: 12345,
-        pidBootId: "fake-boot",
-        bootId: "fake-boot",
+        pidBootId: "66666666-7777-8888-9999-aaaaaaaaaaaa",
+        bootId: "66666666-7777-8888-9999-aaaaaaaaaaaa",
       }),
     ]);
     const competingRes = await runResume([

@@ -156,13 +156,15 @@ export {
   listKeyIds,
   generateDefaultKey,
   rotateKey,
+  readPublicNodeIdentity,
   type KeyPairPem,
   type KeyringOptions,
   type KeyringKey,
   type KeyringLoadResult,
   type KeyLoadResult,
   type KeyCreateRefusal,
-  type KeyCreateResult
+  type KeyCreateResult,
+  type NodePublicIdentityResult
 } from "./keyring.js";
 export {
   REMOTE_CONTROL_VERBS,
