@@ -321,4 +321,140 @@ describe("strict named-resume validation (#997 E)", () => {
     expect(startNativeSession).not.toHaveBeenCalled();
     expect(killNativeSessionTree).not.toHaveBeenCalled();
   });
+
+  it("pane_restart_rejects_stale_stop_revision_and_competing_writer", async () => {
+    const valid = seedStoppedEntry(baseEntry());
+
+    const wrongOp = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      "stop-wrong-op",
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(wrongOp.code).not.toBe(0);
+    expect(wrongOp.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-operation-mismatch" });
+
+    const staleRev = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision - 1),
+      "--json",
+    ]);
+    expect(staleRev.code).not.toBe(0);
+    expect(staleRev.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-revision-stale" });
+
+    const loaded = registry.loadRegistry(registryPath());
+    if (loaded.state !== "ok") {
+      throw new Error("fixture: unreadable registry");
+    }
+    writeEntries([
+      loaded.entries[0]!,
+      baseEntry({
+        id: "newer-row",
+        tmuxSession: "h2a-newer-row",
+        restorePolicy: "manual",
+        restorePolicyRevision: valid.revision + 5,
+        bootId: "fake-boot",
+        stopIntent: {
+          opId: "stop-newer",
+          revision: valid.revision + 5,
+          state: "effect.succeeded",
+          requestedAt: STAMP,
+          updatedAt: STAMP,
+          convId: CONV_ID,
+        },
+      }),
+    ]);
+    const superseded = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(superseded.code).not.toBe(0);
+    expect(superseded.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-revision-stale" });
+
+    writeEntries([{ ...loaded.entries[0]!, bootId: "other-boot" }]);
+    const staleBoot = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(staleBoot.code).not.toBe(0);
+    expect(staleBoot.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-unconfirmed" });
+
+    writeEntries([loaded.entries[0]!]);
+    nativeSessionLiveness.mockImplementation((name: string) => name === MANAGED_NAME);
+    nativeSessionState.mockReturnValue({
+      state: "found",
+      session: { status: "running", applicationFacet: "cli", applicationIncarnation: "app-1" },
+    });
+    const liveRes = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(liveRes.code).not.toBe(0);
+    expect(liveRes.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "target-live" });
+
+    nativeSessionState.mockReturnValue({ state: "absent" });
+    nativeSessionLiveness.mockImplementation((name: string) => name === "h2a-competing-writer");
+    writeEntries([
+      loaded.entries[0]!,
+      baseEntry({
+        id: "competing-writer",
+        tmuxSession: "h2a-competing-writer",
+        pid: process.pid,
+        pidStartTime: 12345,
+        pidBootId: "fake-boot",
+        bootId: "fake-boot",
+      }),
+    ]);
+    const competingRes = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(competingRes.code).not.toBe(0);
+    expect(competingRes.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "competing-writer" });
+    expect(startNativeSession).not.toHaveBeenCalled();
+
+    nativeSessionLiveness.mockReturnValue(false);
+    writeEntries([loaded.entries[0]!]);
+    const okRes = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(okRes.code).toBe(0);
+    expect(okRes.json).toMatchObject({
+      kind: "h2a.resume.result",
+      ok: true,
+      id: "fake-pane",
+      managedName: MANAGED_NAME,
+      convId: CONV_ID,
+      opId: valid.opId,
+      revision: valid.revision,
+    });
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(killNativeSessionTree).not.toHaveBeenCalled();
+  });
 });
