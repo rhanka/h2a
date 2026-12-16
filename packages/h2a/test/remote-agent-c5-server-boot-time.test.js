@@ -135,3 +135,30 @@ test("C5-CLK-01: a wall step back never moves the deadline later", () => {
     }
   }
 });
+
+test("C5-CLK-02: a wall step forward keeps a healthy link", () => {
+  for (const stepMs of [2_000, 10_000, 3_600_000]) {
+    const link = openLink();
+    try {
+      link.clock.advance(RENEW_AFTER_MS);
+      link.wall.stepMs = stepMs;
+      link.renew();
+      assert.equal(link.client.getState(), "ready", `the renewal is accepted (step ${stepMs} ms)`);
+      link.clock.advance(RENEW_AFTER_MS);
+      const deadline = link.renew();
+      const bound = link.authority();
+      assert.equal(bound.state, "valid", `the next renewal is stored (step ${stepMs} ms)`);
+      assert.equal(
+        localDeadlineBootMs(bound.record) - (BOOT_AT_NOW + (deadline - NOW)),
+        0,
+        `the stored deadline is the broker's, not earlier (step ${stepMs} ms)`
+      );
+      link.clock.advance(WINDOW_MS - 1);
+      assert.equal(link.client.getState(), "ready", `the link serves its whole window (step ${stepMs} ms)`);
+      link.clock.advance(1);
+      assert.equal(link.client.getState(), "disconnected", `the link still stops at its deadline (step ${stepMs} ms)`);
+    } finally {
+      link.close();
+    }
+  }
+});
