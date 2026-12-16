@@ -1,12 +1,14 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LOCK_STALE_MS } from "../file-lock.js";
+import { readAuth, writeAuth } from "./auth-token.js";
+import { registerSentropicCommand } from "./cli.js";
 import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
 import { requireClientId, resolvePublishConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 
@@ -403,5 +405,123 @@ describe("cluster discovery v0.4", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("h2a cluster login and logout", () => {
+  const STAGE_ISSUER = "https://auth.stage.example.test";
+  const STAGE_MCP = "https://stage.example.test/mcp";
+  let home: string;
+  let path: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "h2a-cluster-auth-"));
+    path = join(home, "clusters.json");
+    mkdirSync(join(home, ".config", "sentropic", "h2a"), { recursive: true });
+    writeFileSync(
+      join(home, ".config", "sentropic", "h2a", "config.json"),
+      JSON.stringify({ defaultFederation: "stage", federations: [{ name: "stage", issuer: STAGE_ISSUER, mcpUrl: STAGE_MCP, clientId: "stage-cli" }] }),
+    );
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  function seedRegistry(defaultAlias: string | null): void {
+    const registry: ClusterRegistry = { version: 1, defaultAlias, clusters: [{ ...paired("stage"), issuer: STAGE_ISSUER }] };
+    writeFileSync(path, JSON.stringify(registry));
+  }
+
+  /** `h2a cluster <args>` through the real registration, with a fake network and a temp HOME. */
+  async function cluster(args: string[], fetch: typeof globalThis.fetch) {
+    let out = "";
+    let err = "";
+    let code = 0;
+    const program = new Command().exitOverride();
+    registerClusterCommand(program, {
+      path, out: (line) => { out += line; }, err: (line) => { err += line; }, setExitCode: (value) => { code = value; },
+      // @ts-expect-error the cluster auth wiring this exercises lands in the GREEN commit.
+      sentropic: { env: {}, fetch, homeDir: () => home, openBrowser: () => false, cwd: () => "/repo", resolveWorkspace: () => undefined, clientVersion: "0.0.0-test" },
+    });
+    await program.parseAsync(["cluster", ...args], { from: "user" });
+    return { out, err, code };
+  }
+
+  /** The same run through the deprecated `h2a sentropic` surface, for comparison. */
+  async function sentropic(args: string[], fetch: typeof globalThis.fetch) {
+    let out = "";
+    let err = "";
+    let code = 0;
+    const program = new Command().exitOverride();
+    registerSentropicCommand(program, {
+      env: {}, fetch, homeDir: () => home, openBrowser: () => false, cwd: () => "/repo", resolveWorkspace: () => undefined, clientVersion: "0.0.0-test",
+    });
+    await program.parseAsync(["sentropic", ...args], { from: "user" });
+    return { out, err, code };
+  }
+
+  const discovery = (fetch: ReturnType<typeof vi.fn>) => fetch.mock.calls.map(([url]) => String(url));
+
+  it("resolves --cluster, then the default cluster, then refuses without one", async () => {
+    seedRegistry(null);
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
+    const refused = await cluster(["login"], fetch);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/no default cluster/i);
+    expect(fetch).not.toHaveBeenCalled();
+
+    seedRegistry("stage");
+    const accepted = await cluster(["login"], fetch);
+    expect(discovery(fetch)[0]).toBe(`${STAGE_ISSUER}/.well-known/oauth-authorization-server`);
+    expect(accepted.err).toMatch(/offline/i);
+  });
+
+  it("dispatches login to the sentropic OAuth implementation with the same configuration", async () => {
+    seedRegistry("stage");
+    const forCluster = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
+    await cluster(["login", "--cluster", "stage"], forCluster);
+    const forSentropic = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
+    await sentropic(["login", "--federation", "stage"], forSentropic);
+    expect(discovery(forCluster)).toEqual(discovery(forSentropic));
+    expect(discovery(forCluster).length).toBeGreaterThan(0);
+  });
+
+  it("accepts --federation as the deprecated flag name on the cluster verbs", async () => {
+    seedRegistry("stage");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
+    await cluster(["login", "--federation", "stage"], fetch);
+    expect(discovery(fetch)[0]).toBe(`${STAGE_ISSUER}/.well-known/oauth-authorization-server`);
+  });
+
+  it("logs out of the sentropic token store without unpairing the cluster", async () => {
+    seedRegistry("stage");
+    writeAuth({ server: STAGE_MCP, issuer: STAGE_ISSUER, accessToken: "fixture-access-token", subject: "subject-stage", federation: "stage", resource: STAGE_MCP }, home);
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const run = await cluster(["logout", "--cluster", "stage", "--local-only"], fetch);
+    expect(run.code, run.err).toBe(0);
+    expect(run.err).toMatch(/logged out/i);
+    expect(readAuth({ federation: "stage", issuer: STAGE_ISSUER, resource: STAGE_MCP }, home)).toBeUndefined();
+    expect(loadClusterRegistry(path).clusters.map(({ alias }) => alias)).toEqual(["stage"]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("prints one deprecation line on stderr for the migrated sentropic verbs only", async () => {
+    seedRegistry("stage");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
+    for (const verb of ["login", "status", "logout"] as const) {
+      const run = await sentropic(verb === "login" ? [verb, "--federation", "stage"] : [verb], fetch);
+      const lines = run.err.split("\n").filter((line) => line.includes("deprecated"));
+      expect(lines, verb).toEqual([`h2a sentropic ${verb} is deprecated; use h2a cluster ${verb}`]);
+    }
+    const bind = await sentropic(["unbind"], fetch);
+    expect(bind.err).not.toMatch(/deprecated/i);
+  });
+
+  it("appends the redacted authentication state per cluster to status", async () => {
+    seedRegistry("stage");
+    writeAuth({ server: STAGE_MCP, issuer: STAGE_ISSUER, accessToken: "fixture-access-token", subject: "subject-stage", federation: "stage", resource: STAGE_MCP }, home);
+    const run = await cluster(["status"], vi.fn<typeof globalThis.fetch>());
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toMatch(/^Default cluster: stage\nstage: paired\n/);
+    expect(run.out).toContain("signed in as subject-stage");
+    expect(run.out).not.toContain("fixture-access-token");
   });
 });
