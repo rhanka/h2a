@@ -11,6 +11,8 @@ import { NativeTerminalHost } from "./native-terminal/host.js";
 import type { PtyHandle } from "./pty.js";
 import * as registry from "./registry.js";
 import type { RegistryEntry } from "./registry.js";
+import { executeStrictOwnerStopLaunch, resolveStrictOwnerStopResume } from "./owner-stop-resume.js";
+import { tryAcquireResumeLaunchClaim } from "./relaunch.js";
 
 const nativeSessionLiveness = vi.hoisted(() => vi.fn());
 const nativeSessionState = vi.hoisted(() => vi.fn());
@@ -641,5 +643,183 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     } finally {
       host.stopAll();
     }
+  });
+
+  it("pane_restart_post_create_rollback_unproven_kill_is_unresolved", async () => {
+    const failedKill = seedStoppedEntry(baseEntry());
+    let probesAtStart = 0;
+    startNativeSession.mockImplementationOnce((_p, _c, _cwd, _a, label: string) => {
+      probesAtStart = nativeSessionState.mock.calls.length;
+      registry.recordOwnerStopIntent(
+        { id: "fake-pane", managedName: MANAGED_NAME, convId: CONV_ID, kind: "local-native" },
+        { path: registryPath(), currentBootId: "fake-boot", opId: "stop-post-create-failed-kill" },
+      );
+      return { name: `h2a-${label}`, slug: label, pid: 4645, agentPid: 4646 };
+    });
+    killNativeSessionTree.mockReturnValueOnce(false);
+    const falseKill = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      failedKill.opId,
+      "--stop-revision",
+      String(failedKill.revision),
+      "--json",
+    ]);
+    expect(falseKill.code).not.toBe(0);
+    expect(falseKill.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "rollback-unresolved" });
+    expect(killNativeSessionTree).toHaveBeenCalledWith(MANAGED_NAME);
+    expect(nativeSessionState.mock.calls.length).toBeGreaterThan(probesAtStart);
+
+    const thrownKill = seedStoppedEntry(baseEntry());
+    killNativeSessionTree.mockClear();
+    startNativeSession.mockImplementationOnce((_p, _c, _cwd, _a, label: string) => {
+      registry.recordOwnerStopIntent(
+        { id: "fake-pane", managedName: MANAGED_NAME, convId: CONV_ID, kind: "local-native" },
+        { path: registryPath(), currentBootId: "fake-boot", opId: "stop-post-create-thrown-kill" },
+      );
+      return { name: `h2a-${label}`, slug: label, pid: 4745, agentPid: 4746 };
+    });
+    killNativeSessionTree.mockImplementationOnce(() => {
+      throw new Error("fake kill failure");
+    });
+    const thrownRes = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      thrownKill.opId,
+      "--stop-revision",
+      String(thrownKill.revision),
+      "--json",
+    ]);
+    expect(thrownRes.code).not.toBe(0);
+    expect(thrownRes.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "rollback-unresolved" });
+    expect(killNativeSessionTree).toHaveBeenCalledWith(MANAGED_NAME);
+  });
+
+  it("pane_restart_revalidation_uses_scored_row_and_prepared_launch", async () => {
+    const valid = seedStoppedEntry(baseEntry());
+    const loaded = registry.loadRegistry(registryPath());
+    if (loaded.state !== "ok" || !loaded.entries[0]?.stopIntent) {
+      throw new Error("fixture: unreadable registry");
+    }
+    const validRow = loaded.entries[0];
+    const staleRow = {
+      ...validRow,
+      endedAt: STAMP,
+      restorePolicyRevision: 1,
+      stopIntent: { ...validRow.stopIntent, opId: "old-stop", revision: 1 },
+    };
+    writeEntries([staleRow, validRow]);
+    const scored = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(scored.code).toBe(0);
+    expect(scored.json).toMatchObject({ kind: "h2a.resume.result", ok: true, state: "resumed" });
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+
+    startNativeSession.mockClear();
+    const fresh = seedStoppedEntry(baseEntry());
+    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
+      const current = registry.loadRegistry(registryPath());
+      if (current.state !== "ok") {
+        throw new Error("fixture: unreadable registry");
+      }
+      writeEntries(current.entries.map((entry) => {
+        if (entry.id !== "fake-pane" || !entry.stopIntent?.nativeStop?.launch) {
+          return entry;
+        }
+        return {
+          ...entry,
+          cwd: "/fictitious/other",
+          stopIntent: {
+            ...entry.stopIntent,
+            nativeStop: {
+              ...entry.stopIntent.nativeStop,
+              launch: { ...entry.stopIntent.nativeStop.launch, cwd: "/fictitious/other" },
+            },
+          },
+        };
+      }));
+      return {};
+    });
+    const changedLaunch = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      fresh.opId,
+      "--stop-revision",
+      String(fresh.revision),
+      "--json",
+    ]);
+    expect(changedLaunch.code).not.toBe(0);
+    expect(changedLaunch.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "launch-unverified" });
+    expect(startNativeSession).not.toHaveBeenCalled();
+  });
+
+  it("pane_restart_launch_uses_one_registry_source_and_enrolls_under_claim", async () => {
+    const altPath = join(scratch, "alt-registry.json");
+    writeFileSync(altPath, JSON.stringify({ version: 1, entries: [baseEntry()] }, null, 2), "utf8");
+    const target = { id: "fake-pane", kind: "local-native" as const, managedName: MANAGED_NAME, convId: CONV_ID };
+    const receipt = registry.recordOwnerStopIntent(
+      {
+        ...target,
+        nativeStop: { generation: "fake-generation", incarnation: "fake-pty", bindingConvId: CONV_ID },
+      },
+      { path: altPath, currentBootId: "fake-boot" },
+    );
+    registry.finalizeOwnerStopIntent(
+      target,
+      { opId: receipt.opId, state: "effect.succeeded" },
+      { path: altPath, currentBootId: "fake-boot" },
+    );
+    const loadedAlt = registry.loadRegistry(altPath);
+    if (loadedAlt.state !== "ok" || !loadedAlt.entries[0]?.stopIntent) {
+      throw new Error("fixture: unreadable alt registry");
+    }
+    const altStop = loadedAlt.entries[0].stopIntent;
+    writeEntries([]);
+    const res = resolveStrictOwnerStopResume(
+      "fake-pane",
+      { fromOwnerStop: altStop.opId, stopRevision: String(altStop.revision), json: true },
+      {
+        loadRegistry: () => registry.loadRegistry(altPath),
+        probeNativeSession: () => "dead",
+        currentBootId: "fake-boot",
+      },
+    );
+    if (!res.active || !res.ok) {
+      throw new Error("fixture: strict resolution failed");
+    }
+    let enrollCalls = 0;
+    let claimHeld = false;
+    const deps = {
+      res,
+      loadRegistry: () => registry.loadRegistry(altPath),
+      registryPath: altPath,
+      probeNativeSession: () => "dead" as const,
+      nativeSessionState: () => ({ state: "absent" as const }),
+      prepareLaunch: async () => ({ cwd: "/fictitious/project", args: [] as readonly string[] }),
+      startSession: (_cwd: string, _argv: readonly string[], slug: string, bc: () => void) => {
+        bc();
+        return { name: MANAGED_NAME, slug, pid: 4242 };
+      },
+      killSession: () => true,
+      enroll: () => {
+        enrollCalls += 1;
+        const again = tryAcquireResumeLaunchClaim(CONV_ID);
+        claimHeld = again === undefined;
+        again?.release();
+      },
+    };
+    const launched = await executeStrictOwnerStopLaunch(deps);
+    expect(launched.ok).toBe(true);
+    expect(enrollCalls).toBe(1);
+    expect(claimHeld).toBe(true);
+    const after = tryAcquireResumeLaunchClaim(CONV_ID);
+    expect(after).toBeDefined();
+    after?.release();
   });
 });
