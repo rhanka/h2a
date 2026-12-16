@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -44,12 +45,20 @@ function freshRoot() {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Hold `lockFile` from this process via an inherited flock fd (RC-6 helper). */
-function holdFlockInChild(dir, lockFile) {
+async function holdFlockInChild(dir, lockFile) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fd = openSync(join(dir, lockFile), "w+", 0o600);
-  const child = spawn(resolveMutationFlock(), ["--exclusive", "3"],
-    { stdio: ["ignore", "ignore", "ignore", fd], env: {} });
-  child.unref();
+  try {
+    const child = spawn(resolveMutationFlock(), ["--exclusive", "--nonblock", "3"],
+      { stdio: ["ignore", "ignore", "ignore", fd], env: {} });
+    const [code, signal] = await once(child, "exit");
+    assert.equal(code, 0, `fixture failed to acquire ${lockFile}: code=${code}, signal=${signal}`);
+    // flock acquired the shared open file description. Our fd keeps it
+    // locked after the child exits.
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
   let held = true;
   return {
     release: () => {
@@ -205,8 +214,7 @@ test("#917 RC-2: central stdio oversize response fails closed without a sync flo
     stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
 
     const wdir = writerDirectory(root);
-    holder = holdFlockInChild(wdir, ".mutation.lock");
-    await delay(150);
+    holder = await holdFlockInChild(wdir, ".mutation.lock");
     const baseline = await syncBaseline(wdir);
 
     const measured = await measureLoop(async () => {
@@ -300,8 +308,7 @@ test("#917 RC-2: cluster-mesh drain persists asynchronously while the mutation l
     assert.equal(sent.ok, true, JSON.stringify(sent));
 
     const wdir = writerDirectory(root);
-    holder = holdFlockInChild(wdir, ".mutation.lock");
-    await delay(150);
+    holder = await holdFlockInChild(wdir, ".mutation.lock");
     const baseline = await syncBaseline(wdir);
 
     // Release the holder only after the loop has serviced 15 ticks: under
@@ -425,21 +432,23 @@ test("#917 RC-2: sync mutationLock warns when an async bothLocks turn is queued"
   const dir = freshRoot();
   const wdir = join(dir, "writer");
   mkdirSync(wdir, { recursive: true, mode: 0o700 });
-  const presenceHolder = holdFlockInChild(wdir, ".presence.lock");
   const originalWrite = process.stderr.write.bind(process.stderr);
   const captured = [];
+  let presenceHolder, holder;
   try {
-    await delay(120);
+    presenceHolder = await holdFlockInChild(wdir, ".presence.lock");
     // Holder pauses between .mutation.lock and .presence.lock — the exact
     // RC-2 self-deadlock window for any sync mutationLock caller.
-    const holder = mutationLockAsync(wdir, () => "held", { bothLocks: true, label: "rc2-holder", timeoutMs: 5_000 });
-    // Poll the FIFO snapshot instead of a fixed sleep (M-5): under CI CPU
-    // contention a sleep can end before the holder queues, or long after.
-    const pollDeadline = performance.now() + 10_000;
-    while (readLockQueueSnapshot(wdir, ".mutation.lock").depth < 1) {
-      if (performance.now() > pollDeadline) throw new Error("async holder never queued on .mutation.lock");
-      await delay(5);
-    }
+    let mutationTaken;
+    const acquired = new Promise(resolve => { mutationTaken = resolve; });
+    holder = mutationLockAsync(wdir, () => "held", {
+      bothLocks: true, label: "rc2-holder", timeoutMs: 5_000,
+      onLockAttempt(kind, result) {
+        if (kind === "mutation" && result === "taken") mutationTaken();
+      }
+    });
+    // FIFO depth increases before the flock child takes the kernel lock.
+    await Promise.race([acquired, holder]);
     process.stderr.write = (chunk, ...rest) => {
       captured.push(String(chunk));
       const cb = rest.find((arg) => typeof arg === "function");
@@ -461,8 +470,8 @@ test("#917 RC-2: sync mutationLock warns when an async bothLocks turn is queued"
     assert.equal(await holder, "held");
   } finally {
     process.stderr.write = originalWrite;
-    presenceHolder.release();
-    await delay(50);
+    presenceHolder?.release();
+    await holder?.catch(() => {});
     rmSync(dirname(dir), { recursive: true, force: true });
   }
 });
@@ -474,11 +483,11 @@ test("#917 RC-2: nonBlocking sync mutationLock refuses via the local queue with 
   const dir = freshRoot();
   const wdir = join(dir, "writer");
   mkdirSync(wdir, { recursive: true, mode: 0o700 });
-  const presenceHolder = holdFlockInChild(wdir, ".presence.lock");
   const originalWrite = process.stderr.write.bind(process.stderr);
   const captured = [];
+  let presenceHolder;
   try {
-    await delay(120);
+    presenceHolder = await holdFlockInChild(wdir, ".presence.lock");
     // Holder parks between .mutation.lock and .presence.lock: it owns the
     // mutation FIFO turn while the presence flock is still refused.
     const holder = mutationLockAsync(wdir, () => "held", { bothLocks: true, label: "rc2-holder", timeoutMs: 5_000 });
@@ -522,9 +531,8 @@ test("#917 RC-2: nonBlocking sync mutationLock refuses via the local queue with 
     // Once the queue drains, the same nonBlocking call acquires in-process.
     assert.equal(mutationLock(wdir, () => "acquired", { nonBlocking: true }), "acquired");
     // Genuine external contention names an external holder, never null.
-    const mutationHolder = holdFlockInChild(wdir, ".mutation.lock");
+    const mutationHolder = await holdFlockInChild(wdir, ".mutation.lock");
     try {
-      await delay(150);
       let external;
       try {
         mutationLock(wdir, () => "unreachable", { nonBlocking: true });
@@ -537,7 +545,7 @@ test("#917 RC-2: nonBlocking sync mutationLock refuses via the local queue with 
     }
   } finally {
     process.stderr.write = originalWrite;
-    presenceHolder.release();
+    presenceHolder?.release();
     await delay(50);
     rmSync(dirname(dir), { recursive: true, force: true });
   }

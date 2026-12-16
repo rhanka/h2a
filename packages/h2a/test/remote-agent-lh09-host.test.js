@@ -1150,6 +1150,7 @@ ready.unref?.();
   peer.sendCredit(conn1, 1, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   // Wait for catalogue snapshot to contain sid
   await eventually(() => conn1.decodedClientRecords.some((r) => r.t === "cat.snapshot.end"), Boolean, "catalogue snapshot");
+  await eventually(() => workerOut.includes("OPT_IN_READY"), Boolean, "worker native opt-in ready");
 
   const rx1 = new HostReceiver();
   peer.sendTermOpen(conn1, { ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
