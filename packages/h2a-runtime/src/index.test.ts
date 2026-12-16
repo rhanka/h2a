@@ -1119,7 +1119,7 @@ describe("main", () => {
     }
   });
 
-  it("classifies a resume from a human tty without --attach as human", async () => {
+  it("classifies a tty resume without --attach as background (D2: a tty is not human intent)", async () => {
     const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
     const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
     const inherited = process.env.H2A_SESSION_CLASS;
@@ -1143,8 +1143,11 @@ describe("main", () => {
         expect.any(Array),
         "proj",
         undefined,
-        { attachedTerminal: true, sessionClass: "human" },
+        { attachedTerminal: true, sessionClass: "background" },
       );
+      const err = stderrWrite.mock.calls.map((call) => String(call[0])).join("");
+      expect(err).toContain("h2a resume proj --attach");
+      expect(err).toContain("cannot approve trust");
     } finally {
       if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
       else Reflect.deleteProperty(process.stdin, "isTTY");
@@ -1191,6 +1194,45 @@ describe("main", () => {
       else process.env.H2A_SESSION_CLASS = inherited;
     }
   });
+
+  it.each([
+    ["claude", "--claude", false],
+    ["claude", "--claude", true],
+    ["codex", "--codex", false],
+    ["codex", "--codex", true],
+  ])(
+    "keeps a %s tty resume background when the caller is background (attach=%s)",
+    async (profile, flag, attachFlag) => {
+      const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+      const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+      const inherited = process.env.H2A_SESSION_CLASS;
+      process.env.H2A_SESSION_CLASS = "background";
+      Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+      Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
+      try {
+        const argv = ["node", "remote", "resume", "proj", flag, "conv-1"];
+        if (attachFlag) argv.push("--attach");
+        const exitCode = await main(argv);
+        expect(exitCode).toBe(0);
+        expect(startLocalSession).toHaveBeenCalledWith(
+          profile,
+          expect.any(String),
+          process.cwd(),
+          expect.any(Array),
+          "proj",
+          undefined,
+          { attachedTerminal: true, sessionClass: "background" },
+        );
+      } finally {
+        if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
+        else Reflect.deleteProperty(process.stdin, "isTTY");
+        if (stdoutTty) Object.defineProperty(process.stdout, "isTTY", stdoutTty);
+        else Reflect.deleteProperty(process.stdout, "isTTY");
+        if (inherited === undefined) delete process.env.H2A_SESSION_CLASS;
+        else process.env.H2A_SESSION_CLASS = inherited;
+      }
+    },
+  );
 
   it("stops a registry-only local tmux session without falling through remotely", async () => {
     getDefaultRemote.mockReturnValue("http://localhost:8080");
