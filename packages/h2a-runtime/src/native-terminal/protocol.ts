@@ -111,9 +111,18 @@ export type NativeTerminalOperation =
   | "resize"
   | "stop"
   | "stop-if-incarnation"
+  | "stop-pane-if-current"
   | "respawn-if-incarnation"
   | "snapshot"
   | "read-history";
+
+export type NativePaneStopFence = Readonly<{
+  id: string;
+  generation: string;
+  incarnation: string;
+  controllerEpoch: number;
+  foregroundRevision: number;
+}>;
 
 /** Lines of history one `read-history` request may return. */
 export const NATIVE_TERMINAL_MAX_HISTORY_PAGE_LINES = 1_000;
@@ -269,6 +278,7 @@ export function parseNativeTerminalRequest(value: unknown): NativeTerminalReques
     "resize",
     "stop",
     "stop-if-incarnation",
+    "stop-pane-if-current",
     "respawn-if-incarnation",
     "snapshot",
     "read-history",

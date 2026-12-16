@@ -636,6 +636,11 @@ export type NativeTerminalSessionState = Readonly<{
   exit: NativeTerminalExit | null;
   stopSignal: string | null;
   /**
+   * Present only once exited: OS-proven emptiness of the PTY process group.
+   * False means a group member survived the leader's exit.
+   */
+  processGroupEmpty?: boolean;
+  /**
    * Whether a controller currently holds this session's exclusive input lease.
    * Restore consumers need only this boolean. Attach rescue also exposes the
    * holder's diagnostic identity and epoch, never its input lease.
@@ -1829,13 +1834,46 @@ export class NativeTerminalHost {
     expectedGeneration: string,
     expectedIncarnation: string,
     signal: NativeTerminalStopSignal = "SIGTERM",
+    pane?: { controllerEpoch: number; foregroundRevision: number; lease: NativeTerminalControllerLease | undefined },
   ): NativeTerminalSessionState {
     if (expectedGeneration !== this.#generation) {
       throw new Error("stale terminal host generation");
     }
-    const record = this.#requireControllableSession(id);
+    const record = this.#requireSession(id);
     if (record.incarnation !== expectedIncarnation) {
       throw new Error("stale terminal session incarnation");
+    }
+    if (record.status === "exited") {
+      // Fenced cleanup of survivors: the leader exited but group members may live.
+      if (signal !== "SIGKILL" || pane !== undefined) {
+        throw new Error(`terminal session is already exited: ${id}`);
+      }
+      if (supportsProcessGroupSignals() && this.#reaper.isGroupAlive(record.pty.pgid)) {
+        // The pgid number alone proves nothing after leader exit: it may have
+        // been recycled to an unrelated group. Signal only a group re-proven
+        // to be this incarnation (leader start-time or member token).
+        const verdict = this.#verifyGroupLeaderIdentity(record.pty.pgid, record.ptyBirth, record.groupToken, record.id);
+        if (verdict.proceed && verdict.verified) {
+          this.#reaper.killGroup(record.pty.pgid, signal);
+          record.stopSignal = signal;
+        } else if (!verdict.proceed && verdict.alreadyDead) {
+          return this.#snapshot(record);
+        } else {
+          throw new Error(`refusing post-exit SIGKILL: process group ${record.pty.pgid} for session ${id} is not proven to be the original incarnation`);
+        }
+      }
+      return this.#snapshot(record);
+    }
+    if (pane !== undefined) {
+      const foreground = this.#refreshApplication(record);
+      if (record.status !== "running" || foreground.foregroundRevision !== pane.foregroundRevision ||
+        (foreground.applicationFacet !== "shell" && foreground.applicationFacet !== "cli")) {
+        throw new Error("terminal foreground changed before pane stop");
+      }
+      if (record.controllerEpoch !== pane.controllerEpoch ||
+        (record.controllerId !== null && (!pane.lease || !this.#leaseMatchesSession(record, pane.lease)))) {
+        throw new Error("terminal controller changed before pane stop or belongs to another client");
+      }
     }
     if (record.respawning) {
       throw new Error(`terminal session respawn already in progress: ${id}`);
@@ -1850,6 +1888,10 @@ export class NativeTerminalHost {
       record.status = previousStatus;
       record.stopSignal = previousSignal;
       throw error;
+    }
+    // Signal the whole group too: a child may outlive the leader's exit.
+    if ((pane !== undefined || signal === "SIGKILL") && supportsProcessGroupSignals()) {
+      this.#reaper.killGroup(record.pty.pgid, signal);
     }
     // Invalidate an attached controller only after the fenced signal was
     // accepted. A failed signal leaves the live session and its controller
@@ -3025,6 +3067,9 @@ export class NativeTerminalHost {
       record.controllerId === null
         ? "none"
         : (record.controllerActivity ?? "human");
+    const processGroupEmpty = record.status === "exited" && supportsProcessGroupSignals()
+      ? !this.#reaper.isGroupAlive(record.pty.pgid)
+      : undefined;
     return Object.freeze({
       id: record.id,
       generation: this.#generation,
@@ -3037,6 +3082,7 @@ export class NativeTerminalHost {
       latestSeq: record.replay.latestSeq,
       exit: record.exit,
       stopSignal: record.stopSignal,
+      ...(processGroupEmpty !== undefined ? { processGroupEmpty } : {}),
       controlled: record.controllerId !== null,
       holderKind,
       controllerEpoch: record.controllerEpoch,
