@@ -288,9 +288,8 @@ import {
 import { humanOutputText } from "./human-output.js";
 import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
-import {
-  executeStrictOwnerStopLaunch, resolveStrictOwnerStopResume, type StrictOwnerStopResumeOptions,
-} from "./owner-stop-resume.js";
+import { executeStrictOwnerStopLaunch, resolveStrictOwnerStopResume, type StrictOwnerStopResumeOptions }
+  from "./owner-stop-resume.js";
 import {
   defaultListClaudeSessions,
   defaultListProcProcesses,
@@ -6237,8 +6236,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             bare: useBare, manual: isD2ProxiedClaude(launch.tool, gwMode), cwd: launch.cwd,
             ...(launch.remoteControlName ? { remoteControlName: launch.remoteControlName } : {}),
           });
-          const launched = await executeStrictOwnerStopLaunch({
-            res: strictRes, loadRegistry, probeNativeSession, nativeSessionState, killSession: killNativeSessionTree,
+          const launched = await executeStrictOwnerStopLaunch({ res: strictRes, registryPath: resolveRegistryPath(),
+            probeNativeSession, nativeSessionState, killSession: killNativeSessionTree,
+            enroll: (started) => enrollFromRun({ profile: launch.tool, slug: se.id, tmuxSession: started.name,
+              hostKind: "local-native", cwd: launch.cwd, convId, sessionClass: "background", bare: useBare,
+              rearmRestorePolicy: false, ...(started.agentPid !== undefined ? { pid: started.agentPid } : {}) }),
             ...(remoteUrl ? { fetchRemoteSessions: () => listRemoteSessions(remoteUrl) } : {}),
             prepareLaunch: async () => {
               try {
@@ -6252,15 +6254,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             },
             startSession: (cwd, argv, slug, beforeCreate) => startNativeSession(launch.tool,
               localCliCommand(launch.tool), cwd, argv, slug,
-              { sessionClass: "background", resumeId: convId, refuseExisting: true, beforeCreate }),
-          });
+              { sessionClass: "background", resumeId: convId, refuseExisting: true, beforeCreate }) });
           if (!launched.ok) return failStrict(launched.code, launched.message);
           const { started } = launched;
-          enrollFromRun({
-            profile: launch.tool, slug: se.id, tmuxSession: started.name, hostKind: "local-native", cwd: launch.cwd,
-            sessionClass: "background", convId, bare: useBare, rearmRestorePolicy: false,
-            ...(started.agentPid !== undefined ? { pid: started.agentPid } : {}),
-          });
           emitJson({ ok: true, state: "resumed", id: se.id, managedName: started.name, convId, opId, revision });
           return;
         }

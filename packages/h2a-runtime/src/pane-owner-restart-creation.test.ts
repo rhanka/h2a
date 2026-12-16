@@ -136,6 +136,8 @@ function baseEntry(over: Partial<RegistryEntry> = {}): RegistryEntry {
     lastSeenAt: STAMP,
     launchConfigCapturedAt: STAMP,
     remoteControlName: "custom-rc",
+    gatewayMode: "gateway",
+    gatewayProvenance: "explicit",
     ...over,
   };
 }
@@ -473,6 +475,8 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
               cwd: "/fictitious/project",
               launchConfigCapturedAt: STAMP,
               remoteControlName: "custom-rc",
+              gatewayMode: "gateway",
+              gatewayProvenance: "explicit",
             },
           },
         },
@@ -500,6 +504,8 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
               cwd: "/fictitious/project",
               launchConfigCapturedAt: STAMP,
               remoteControlName: "custom-rc",
+              gatewayMode: "gateway",
+              gatewayProvenance: "explicit",
             },
           },
         },

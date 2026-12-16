@@ -5,7 +5,7 @@ import { NativeHostCapabilityMismatchError, NativeLaunchAdmissionError,
 import { collectActiveWriters } from "./native-terminal/active-writers.js";
 import { isConversationStoppedByOwner, isEntryStoppedByOwner, ownerStoppedRestartIdentity, resolveManagedHost,
   verifyOwnerStopAuthorityUnderLock, type ManagedHostProbeResult, type RegistryEntry,
-  type RegistryReadResult } from "./registry.js";
+  loadRegistry, type RegistryReadResult } from "./registry.js";
 import { tryAcquireResumeLaunchClaim } from "./relaunch.js";
 import { localSessionName, parseManagedSessionName } from "./tmux.js";
 
@@ -89,16 +89,12 @@ export function resolveStrictOwnerStopResume(
   return { active: true, ok: true, entry, convId: id.convId, managedName: entry.tmuxSession!, launch: id.launch, opId,
     revision };
 }
-
-type StrictLaunchDeps = Readonly<{
-  res: Extract<StrictResumeMode, { active: true; ok: true }>; loadRegistry: () => RegistryReadResult;
+type StrictLaunchDeps = Readonly<{ res: Extract<StrictResumeMode, { active: true; ok: true }>; registryPath: string;
   probeNativeSession: (n: string) => ManagedHostProbeResult; nativeSessionState: (n: string) => NativeStateProbe;
-  fetchRemoteSessions?: () => Promise<ReadonlyArray<RemoteSessionLite>>;
+  fetchRemoteSessions?: () => Promise<ReadonlyArray<RemoteSessionLite>>; killSession: (name: string) => boolean;
   prepareLaunch: () => Promise<StrictFail | Readonly<{ cwd: string; args: readonly string[] }>>;
   startSession: (cwd: string, argv: readonly string[], slug: string, bc: () => void) => NativeStartResult;
-  killSession: (name: string) => boolean;
-}>;
-
+  enroll?: (started: NativeStartResult) => void; }>;
 function checkSyncWriters(d: StrictLaunchDeps, read: RegistryReadResult): StrictFail | undefined {
   const { entry: se, convId, managedName, launch } = d.res;
   const st = d.nativeSessionState(managedName);
@@ -115,52 +111,51 @@ function checkSyncWriters(d: StrictLaunchDeps, read: RegistryReadResult): Strict
     if (probe === "unknown") return fail("host-unknown", `native probe unknown (${name}).`);
     if (probe === "live") return fail("competing-writer", `conversation ${convId} active in ${name}.`);
   }
-  const owners = convOwners(convId, { cwd: launch.cwd, excludeId: se.id });
+  const owners = convOwners(convId, { cwd: launch.cwd, excludeId: se.id, registryPath: d.registryPath });
   if (owners === "unknown") return fail("registry-unknown", `unreadable registry for ${convId}.`);
   const hard = owners.find((o) => !o.suspect);
   return hard ? fail("competing-writer", `conversation ${convId} active: ${hard.detail}.`) : undefined;
 }
-
-/** Serialize strict owner-stop restart against competing writers and newer stop intents (`#997` Lot F). */
 export async function executeStrictOwnerStopLaunch(
-  d: StrictLaunchDeps,
-): Promise<StrictFail | Readonly<{ ok: true; started: NativeStartResult }>> {
+  d: StrictLaunchDeps): Promise<StrictFail | Readonly<{ ok: true; started: NativeStartResult }>> {
   const { entry: se, convId, managedName, launch, opId, revision } = d.res;
   const claim = tryAcquireResumeLaunchClaim(convId);
   if (!claim) return fail("competing-writer", `conversation ${convId} restart is already in progress.`);
   let refused: StrictFail | undefined;
   try {
-    const read = d.loadRegistry();
-    const syncErr = checkSyncWriters(d, read);
-    if (syncErr) return syncErr;
-    if (!(await guardConvWriters({ convId, cwd: launch.cwd, excludeId: se.id,
+    const read = loadRegistry(d.registryPath);
+    if ((refused = checkSyncWriters(d, read))) return refused;
+    if (!(await guardConvWriters({ convId, cwd: launch.cwd, excludeId: se.id, registryPath: d.registryPath,
       ...(d.fetchRemoteSessions ? { fetchRemoteSessions: d.fetchRemoteSessions } : {}) })))
       return fail("competing-writer", `conversation ${convId} already has a live writer.`);
-    const w = await collectActiveWriters({ home: homedir(), env: process.env, registryRead: read,
-      convIds: new Set([convId]) });
+    const w = await collectActiveWriters({ home: homedir(), registryRead: read, convIds: new Set([convId]) });
     const ext = w.externalByConvId.get(convId);
     const activeErr = !w.tmuxKnown ? fail("host-unknown", `tmux probe failed (${w.tmuxReason ?? "unknown"}).`)
-      : w.nativeByConvId.has(convId) ? fail("competing-writer", `conversation ${convId} active natively.`)
-      : ext ? fail(ext.source === "unknown" ? "host-unknown" : "competing-writer", `active in ${ext.detail}.`)
-      : undefined;
+      : ext ? fail(ext.source === "unknown" ? "host-unknown" : "competing-writer", `${ext.detail}.`) : undefined;
     if (activeErr) return activeErr;
     const prepared = await d.prepareLaunch();
     if ("ok" in prepared) return prepared;
     const revalidate = (): void => {
-      const locked = verifyOwnerStopAuthorityUnderLock(se.id, opId, revision);
-      const err = locked.ok ? checkSyncWriters(d, d.loadRegistry()) : locked;
+      const locked = verifyOwnerStopAuthorityUnderLock(se.id, opId, revision, d.res, { path: d.registryPath });
+      const err = locked.ok ? checkSyncWriters(d, loadRegistry(d.registryPath)) : locked;
       if (err) throw ((refused = err), new Error(err.message));
     };
     revalidate();
     const started = d.startSession(prepared.cwd, prepared.args,
       parseManagedSessionName(managedName)?.slug ?? se.id, revalidate);
-    const post = verifyOwnerStopAuthorityUnderLock(se.id, opId, revision);
+    const post = verifyOwnerStopAuthorityUnderLock(se.id, opId, revision, d.res, { path: d.registryPath });
     if (!post.ok) {
+      let killed = false;
       try {
-        d.killSession(started.name);
-      } catch { /* best-effort rollback */ }
-      return fail(post.code, post.message);
+        killed = d.killSession(started.name);
+      } catch { /* unproven rollback; the re-probe below decides */ }
+      const probe = d.nativeSessionState(started.name);
+      const absent = probe.state === "absent" || (probe.state === "found" && probe.session.status === "exited" &&
+        (probe.session as { processGroupEmpty?: boolean }).processGroupEmpty !== false);
+      if (killed && absent) return fail(post.code, post.message);
+      return fail("rollback-unresolved", `${started.name} may still live: rollback unproven; reconciliation required.`);
     }
+    d.enroll?.(started);
     return { ok: true, started };
   } catch (err) {
     if (refused) return refused;

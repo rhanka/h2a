@@ -1713,21 +1713,28 @@ export function ownerStoppedRestartIdentity(row: RegistryEntry):
   return { state: "verified", convId: row.convId, launch };
 }
 
-/** Re-verify matching owner-stop opId, revision, and identity under strict registry lock (`#997` Lot F). */
-export function verifyOwnerStopAuthorityUnderLock(
-  targetId: string, opId: string, revision: number, opts: RegistryOpts & { readonly currentBootId?: string } = {},
+type OwnerStopExpected = { convId: string; managedName: string; launch: NativeOwnerStopLaunch };
+export function verifyOwnerStopAuthorityUnderLock(targetId: string, opId: string, revision: number,
+  expected: OwnerStopExpected, opts: RegistryOpts & { readonly currentBootId?: string } = {},
 ): { ok: true } | { ok: false; code: string; message: string } {
-  type Verdict = { ok: true } | { ok: false; code: string; message: string };
   try {
-    return withStrictRegistryLock<Verdict>(opts.path ?? resolveRegistryPath(), (entries) => {
+    return withStrictRegistryLock<{ ok: true } | { ok: false; code: string; message: string }>(
+      opts.path ?? resolveRegistryPath(), (entries) => {
       const no = (code: string, message: string) =>
         ({ entries, result: { ok: false as const, code, message }, save: false });
-      const e = entries.find((r) => r.id === targetId && r.kind === "local-native");
+      const rank = ({ endedAt, stopIntent, restorePolicyRevision }: RegistryEntry): number =>
+        (endedAt ? 0 : 1e9) + (stopIntent?.revision ?? restorePolicyRevision ?? 0);
+      const e = entries.filter((r) => r.id === targetId && r.kind === "local-native" && r.role === undefined &&
+        r.sessionClass !== "background" && (!r.endedAt || r.stopIntent)).sort((a, b) => rank(b) - rank(a))[0];
       if (!e?.stopIntent || !isEntryStoppedByOwner(e, { currentBootId: opts.currentBootId }))
         return no("stop-unconfirmed", `no active owner-stop for ${targetId}.`);
       if (e.stopIntent.opId !== opId) return no("stop-operation-mismatch", `opId mismatch (${opId}).`);
       const id = ownerStoppedRestartIdentity(e);
       if (id.state !== "verified") return no(id.state, `cannot resume ${targetId}: ${id.state}.`);
+      if (id.convId !== expected.convId || e.tmuxSession !== expected.managedName)
+        return no("conversation-unverified", `cannot resume ${targetId}: conversation changed.`);
+      if (JSON.stringify(id.launch) !== JSON.stringify(expected.launch))
+        return no("launch-unverified", `cannot resume ${targetId}: launch changed.`);
       const conv = isConversationStoppedByOwner(entries,
         { id: e.id, convId: id.convId, ...(e.tmuxSession ? { managedName: e.tmuxSession } : {}) }, opts);
       if (e.stopIntent.revision !== revision || e.restorePolicyRevision !== revision || conv.revision > revision)
@@ -1738,7 +1745,6 @@ export function verifyOwnerStopAuthorityUnderLock(
     return { ok: false, code: "registry-unknown", message: (err as Error).message };
   }
 }
-
 export type RecordOwnerStopIntentResult = Readonly<{
   opId: string;
   revision: number;
