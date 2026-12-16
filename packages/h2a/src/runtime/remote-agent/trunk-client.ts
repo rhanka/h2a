@@ -32,6 +32,7 @@ import {
 import {
   invalidateRunnerAuthority,
   publishRunnerAuthority,
+  readBootMs,
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
@@ -470,8 +471,8 @@ interface ActiveConnectionState {
   phase: "awaiting-hello" | "awaiting-ready" | "syncing" | "ready";
   /** Server-time reading of the last `hello`/`ready`, epoch milliseconds. */
   serverTimeMs: number;
-  /** Local instant at which `serverTimeMs` was read; null before any stamp. */
-  serverTimeAnchorMs: number | null;
+  /** Boot time at which `serverTimeMs` was read; null when there is no usable reading. */
+  serverTimeAnchorBootMs: number | null;
   expectedInboundSeq: number;
   outboundSeq: number;
   linkGeneration?: number;
@@ -710,7 +711,8 @@ export class TrunkClient {
   /** Stop serving when the authority this link was bound to has passed. */
   #armAuthorityDeadline(conn: ActiveConnectionState, expiresAtMs: number): void {
     this.#clearAuthorityDeadline(conn);
-    const delayMs = Math.max(0, expiresAtMs - this.#serverNowMs(conn));
+    // An unreadable server clock leaves no time to serve.
+    const delayMs = Math.max(0, expiresAtMs - (this.#serverClock(conn)?.serverNowMs ?? expiresAtMs));
     conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
@@ -829,8 +831,8 @@ export class TrunkClient {
       earlyOutboundQueue: [],
       closed: false,
       phase: "awaiting-hello",
-      serverTimeMs: this.#opts.clock.now(),
-      serverTimeAnchorMs: null,
+      serverTimeMs: 0,
+      serverTimeAnchorBootMs: null,
       expectedInboundSeq: 1,
       outboundSeq: 0,
       authority: null,
@@ -1090,16 +1092,20 @@ export class TrunkClient {
     // unbounded.
     //
     // The stamp is READ BEFORE it is judged. Judging first would measure the
-    // deadlines against the reading left over from `hello`: a local clock that
-    // was suspended during the handshake would then accept a `ready` that its
-    // own `serverTime` already shows as expired.
+    // deadlines against the reading left over from `hello`, and could accept a
+    // `ready` that its own `serverTime` already shows as expired.
     const readyServerTimeMs = Date.parse(ready.serverTime);
     if (!Number.isFinite(readyServerTimeMs)) {
       this.#closeProtocolError(conn, "sync-state-invalid");
       return;
     }
     this.#readServerClock(conn, readyServerTimeMs);
-    const parse = parseReadyGenerationAuthority(ready, this.#serverNowMs(conn));
+    const server = this.#serverClock(conn);
+    if (server === null) {
+      this.#closeProtocolError(conn, "authority-unavailable");
+      return;
+    }
+    const parse = parseReadyGenerationAuthority(ready, server.serverNowMs);
     if (!parse.ok) {
       this.#closeProtocolError(conn, parse.reason);
       return;
@@ -1118,8 +1124,10 @@ export class TrunkClient {
       trunkId: parse.authority.trunkId,
       authorityExpiresAtMs: boundExpiresAtMs,
       // The deadline is a SERVER stamp, so the calibration anchor stored with
-      // it is the server reading of this same `ready`, not the local clock.
-      serverNowMs: Math.round(this.#serverNowMs(conn)),
+      // it is the server reading of this same `ready`, with the boot reading it
+      // was derived from: a second one would add the gap to the deadline.
+      serverNowMs: Math.round(server.serverNowMs),
+      readBootMs: () => server.bootMs,
       now: () => this.#opts.clock.now()
     });
     if (published.state !== "valid") {
@@ -1205,20 +1213,25 @@ export class TrunkClient {
   /**
    * The server's clock, as this connection currently reads it (BRIEF §4, §7).
    *
-   * `serverTimeAnchorMs` holds the LOCAL instant at which the last server
-   * stamp was read, next to `serverTimeMs` which holds what the server said
-   * then. The
-   * server time is therefore assumed to advance at the same rate as the local
+   * `serverTimeAnchorBootMs` holds the BOOT time at which the last server stamp
+   * was read, next to `serverTimeMs` which holds what the server said then. The
+   * server time is therefore assumed to advance at the same rate as the boot
    * clock, and a handshake that spends three seconds in flight consumes three
    * seconds of the authority instead of granting them: the workstation cannot
    * be made to believe it has more time than the broker left it.
    *
-   * Before any server stamp has been read there is nothing to extrapolate from,
-   * so the local clock is the best available estimate.
+   * Boot time, not the wall clock: a wall step back would extend the authority
+   * and a step forward would end a healthy link. It also counts suspend, which
+   * `performance.now()` does not.
+   *
+   * `null` means the server time cannot be told: no stamp was read, or the boot
+   * clock is unreadable or went backwards. Every caller fails closed on it.
    */
-  #serverNowMs(conn: ActiveConnectionState): number {
-    if (conn.serverTimeAnchorMs === null) return this.#opts.clock.now();
-    return conn.serverTimeMs + Math.max(0, this.#opts.clock.now() - conn.serverTimeAnchorMs);
+  #serverClock(conn: ActiveConnectionState): { readonly serverNowMs: number; readonly bootMs: number } | null {
+    const bootMs = readBootMs(this.#authorityStoreOptions());
+    const anchorBootMs = conn.serverTimeAnchorBootMs;
+    if (bootMs === null || anchorBootMs === null || bootMs < anchorBootMs) return null;
+    return { serverNowMs: conn.serverTimeMs + (bootMs - anchorBootMs), bootMs };
   }
 
   /**
@@ -1226,24 +1239,31 @@ export class TrunkClient {
    * connection on it. `hello` carries epoch milliseconds and `ready` an
    * ISO-8601 UTC string, so both shapes are accepted.
    *
-   * Two bounds, both fail-closed:
+   * Three bounds, all fail-closed:
    *
    * 1. An UNREADABLE stamp changes nothing. Re-anchoring on a stamp we could
-   *    not parse would move `serverTimeAnchorMs` to now while keeping the old
-   *    `serverTimeMs`, making `#serverNowMs` fall back by everything elapsed.
+   *    not parse would move `serverTimeAnchorBootMs` to now while keeping the
+   *    old `serverTimeMs`, making the reading fall back by everything elapsed.
    * 2. The reading never moves backwards. A broker that restarts and reports an
    *    earlier time would otherwise buy the link that much extra life; the
    *    authority deadline is measured against this reading, so it is clamped to
    *    what we have already seen.
+   * 3. A held reading the boot clock can no longer carry forward is dropped, not
+   *    replaced: the new stamp could not be clamped against it.
    */
   #readServerClock(conn: ActiveConnectionState, serverTime: number | string): void {
     const parsed = typeof serverTime === "number" ? serverTime : Date.parse(serverTime);
     if (!Number.isFinite(parsed)) return;
     // Clamp only against a reading we already hold: an unanchored connection has
-    // no server reading to protect, and `#serverNowMs` would answer with the
-    // local clock, which is not a server time at all.
-    conn.serverTimeMs = conn.serverTimeAnchorMs === null ? parsed : Math.max(this.#serverNowMs(conn), parsed);
-    conn.serverTimeAnchorMs = this.#opts.clock.now();
+    // no server reading to protect.
+    if (conn.serverTimeAnchorBootMs === null) {
+      conn.serverTimeMs = parsed;
+      conn.serverTimeAnchorBootMs = readBootMs(this.#authorityStoreOptions());
+      return;
+    }
+    const held = this.#serverClock(conn);
+    conn.serverTimeMs = Math.max(held?.serverNowMs ?? parsed, parsed);
+    conn.serverTimeAnchorBootMs = held?.bootMs ?? null;
   }
 
   #armSyncDeadline(conn: ActiveConnectionState): void {
@@ -1601,9 +1621,13 @@ export class TrunkClient {
       this.#closeProtocolError(conn, "authority-unavailable");
       return;
     }
-    const serverNowMs = this.#serverNowMs(conn);
+    const server = this.#serverClock(conn);
+    if (server === null) {
+      this.#closeProtocolError(conn, "authority-unavailable");
+      return;
+    }
     const hardExpiresAtMs = conn.hardDeadlineFloor.current();
-    const checked = checkAuthorityRenewal(conn.authority, rec, serverNowMs, hardExpiresAtMs);
+    const checked = checkAuthorityRenewal(conn.authority, rec, server.serverNowMs, hardExpiresAtMs);
     if (!checked.ok) {
       this.#closeProtocolError(conn, checked.reason);
       return;
@@ -1616,7 +1640,8 @@ export class TrunkClient {
       bootId: checked.authority.bootId,
       trunkId: checked.authority.trunkId,
       authorityExpiresAtMs: boundExpiresAtMs,
-      serverNowMs: Math.round(serverNowMs),
+      serverNowMs: Math.round(server.serverNowMs),
+      readBootMs: () => server.bootMs,
       now: () => this.#opts.clock.now()
     });
     if (published.state !== "valid") {
