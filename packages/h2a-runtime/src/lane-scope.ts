@@ -3,451 +3,391 @@ import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 export type ScopePropertyKey = "MemoryHigh" | "MemoryMax" | "TasksMax" | "MemorySwapMax" | "CPUQuota" | "IOWeight";
-export type ScopeProperties = Partial<Record<ScopePropertyKey, string | number>>;
+export type ScopeProperties = {
+  MemoryHigh: string | number; MemoryMax: string | number; TasksMax: string | number;
+  MemorySwapMax?: string | number; CPUQuota?: string | number; IOWeight?: string | number;
+};
 export type CommandOutput = { status: number | null; stdout: string; stderr: string; error?: Error };
+export type ScopeInspection = {
+  ok: boolean; active: boolean; cgroupPath?: string; invocationId?: string; populated?: boolean; reason?: string;
+};
 export type ScopeStopResult = {
   stopped: boolean; populatedZero: boolean; invocationId?: string; cgroupPath?: string; reason?: string;
 };
-export type ScopeInspection = {
-  ok?: boolean; active: boolean; cgroupPath?: string; invocationId?: string; populated?: boolean; reason?: string;
-};
 export type ScopeTarget = { cgroupPath?: string; slice?: string; invocationId?: string; centralCgroup?: string };
 export type TransientScopeSpec = {
-  unit: string;
-  slice: string;
-  properties: ScopeProperties;
-  runtimeLimitMs?: number;
-  nice?: number;
-  description?: string;
-  centralCgroup?: string;
-  command: string;
-  args: readonly string[];
-  cwd: string;
-  env?: NodeJS.ProcessEnv;
+  unit: string; slice: string; properties: ScopeProperties; runtimeLimitMs: number; centralCgroup: string;
+  nice?: number; description?: string; command: string; args: readonly string[]; cwd: string; env?: NodeJS.ProcessEnv;
 };
 export type StartTransientUnitReq = Pick<
-  TransientScopeSpec,
-  "unit" | "slice" | "properties" | "nice" | "description"
+  TransientScopeSpec, "unit" | "slice" | "properties" | "nice" | "description"
 > & { pid: number };
 export type LaneScopeDeps = {
-  platform?: NodeJS.Platform;
+  platform?: NodeJS.Platform; runSystemctl?: (args: readonly string[]) => CommandOutput;
   spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
-  runSystemctl?: (args: readonly string[]) => CommandOutput;
   startTransientUnit?: (req: StartTransientUnitReq) => CommandOutput;
-  readProcCgroup?: (pid: number | "self") => string;
-  readCgroupFile?: (path: string) => string;
-  cgroupRoot?: string;
-  verifyTimeoutMs?: number;
-  pollIntervalMs?: number;
+  readProcCgroup?: (pid: number | "self") => string; readCgroupFile?: (path: string) => string;
+  cgroupRoot?: string; verifyTimeoutMs?: number; pollIntervalMs?: number;
 };
 export type ScopeRunResult =
   | {
-      ok: true;
-      unit: string;
-      slice: string;
-      cgroupPath: string;
-      invocationId?: string;
-      exitCode: number | null;
-      signal: NodeJS.Signals | null;
-      stopResult?: ScopeStopResult;
+      ok: true; unit: string; slice: string; cgroupPath: string; invocationId?: string;
+      exitCode: number | null; signal: NodeJS.Signals | null; stopResult: ScopeStopResult;
     }
   | {
-      ok: false;
-      code: "lane-isolation-unavailable" | "lane-termination-uncertain";
-      reason: string;
-      stopResult?: ScopeStopResult;
-      cgroupPath?: string;
-      invocationId?: string;
-      exitCode?: number | null;
-      signal?: NodeJS.Signals | null;
-      timedOut?: boolean;
+      ok: false; code: "lane-isolation-unavailable" | "lane-termination-uncertain"; reason: string;
+      stopResult?: ScopeStopResult; cgroupPath?: string; invocationId?: string;
+      exitCode?: number | null; signal?: NodeJS.Signals | null; timedOut?: boolean;
     };
-
+type BudgetSpec = Pick<
+  TransientScopeSpec, "unit" | "slice" | "properties" | "centralCgroup" | "runtimeLimitMs" | "nice" | "description"
+>;
 const UNIT_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]*\.scope$/;
 const SLICE_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]*\.slice$/;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 const PROP_KEYS: readonly ScopePropertyKey[] = [
-  "MemoryMax",
-  "MemoryHigh",
-  "MemorySwapMax",
-  "CPUQuota",
-  "IOWeight",
-  "TasksMax",
+  "MemoryHigh", "MemoryMax", "TasksMax", "MemorySwapMax", "CPUQuota", "IOWeight",
 ];
 const MEM_MULT: Record<string, number> = {
-  "": 1,
-  B: 1,
-  K: 1024,
-  M: 1024 ** 2,
-  G: 1024 ** 3,
-  T: 1024 ** 4,
-  P: 1024 ** 5,
-  E: 1024 ** 6,
+  "": 1, B: 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4, P: 1024 ** 5, E: 1024 ** 6,
 };
-
-function assertClean(value: string, label: string): void {
-  if (typeof value !== "string" || value.length === 0 || CTRL_RE.test(value)) {
-    throw new Error(`invalid ${label}`);
+const FILE_MAP: Record<ScopePropertyKey, string> = {
+  MemoryHigh: "memory.high", MemoryMax: "memory.max", MemorySwapMax: "memory.swap.max",
+  TasksMax: "pids.max", CPUQuota: "cpu.max", IOWeight: "io.weight",
+};
+const GATE_JS =
+  'const[c,...a]=process.argv.slice(1);let b="",g=0,e=0;const go=async()=>{if(g)return;g=1;' +
+  'const{spawn}=await import("node:child_process");const p=spawn(c,a,{stdio:["pipe","inherit","inherit"],' +
+  'shell:false});const r=b.slice(b.indexOf("GO\\n")+3);if(r)p.stdin.write(r);process.stdin.pipe(p.stdin);' +
+  'if(e)p.stdin.end();p.on("exit",(x,s)=>s?process.kill(process.pid,s):process.exit(x??1));p.on("error",()=>' +
+  'process.exit(127))};process.stdin.setEncoding("utf8");process.stdin.on("data",d=>{b+=d;if(b.includes("GO\\n"))' +
+  'void go()});process.stdin.on("end",()=>{e=1;if(!g)process.exit(1)})';
+const failIf = (cond: boolean, msg: string): void => {
+  if (cond) {
+    throw new Error(msg);
   }
+};
+const checkText = (v: string, label: string, re?: RegExp): string => {
+  failIf(typeof v !== "string" || !v || CTRL_RE.test(v) || v.includes(".."), `invalid ${label}`);
+  failIf(re !== undefined && !re.test(v), `invalid ${label}: ${v}`);
+  return v;
+};
+function parseProp(k: ScopePropertyKey, raw: string | number): number {
+  if (k === "CPUQuota") {
+    const m = typeof raw === "string" ? /^(\d+(?:\.\d+)?)%$/.exec(raw) : null;
+    const pct = m && !CTRL_RE.test(raw as string) ? Number(m[1]) : NaN;
+    failIf(!Number.isFinite(pct) || pct <= 0, `invalid CPUQuota: ${String(raw)}`);
+    return pct;
+  }
+  if (k === "TasksMax" || k === "IOWeight") {
+    const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : NaN;
+    failIf(!Number.isSafeInteger(n) || n < 1 || n > (k === "IOWeight" ? 10_000 : 1_000_000), `invalid ${k}`);
+    return n;
+  }
+  const m = typeof raw === "string" && raw === raw.trim() ? /^(\d+(?:\.\d+)?)([KMGTPE]?B?)?$/i.exec(raw) : null;
+  const val = typeof raw === "number"
+    ? raw : m ? Math.floor(Number(m[1]) * (MEM_MULT[(m[2] ?? "").toUpperCase().replace(/B$/, "")] ?? 1)) : NaN;
+  failIf(!Number.isSafeInteger(val) || (k === "MemorySwapMax" ? val < 0 : val <= 0), `invalid ${k}: ${String(raw)}`);
+  return val;
 }
-
-function assertUnitOrSlice(value: string, pattern: RegExp, label: string): void {
-  assertClean(value, label);
-  if (!pattern.test(value) || value.includes("..")) {
-    throw new Error(`invalid ${label}: ${value}`);
+function validateBudget(s: BudgetSpec): Record<ScopePropertyKey, number> {
+  checkText(s.slice, "slice", SLICE_RE);
+  checkText(s.unit, "unit", UNIT_RE);
+  failIf(!checkText(s.centralCgroup, "centralCgroup").startsWith("/"), "centralCgroup must be absolute");
+  failIf(!Number.isSafeInteger(s.runtimeLimitMs) || s.runtimeLimitMs <= 0, "invalid runtimeLimitMs");
+  failIf(s.nice !== undefined && (!Number.isInteger(s.nice) || s.nice < -20 || s.nice > 19), "invalid nice");
+  if (s.description !== undefined) {
+    checkText(s.description, "description");
   }
+  const p = s.properties as Record<string, string | number | undefined>;
+  Object.keys(p).forEach((k) => failIf(!PROP_KEYS.includes(k as ScopePropertyKey), `unsupported property: ${k}`));
+  failIf(p.MemoryHigh === undefined || p.MemoryMax === undefined || p.TasksMax === undefined, "incomplete budget");
+  const lim = Object.fromEntries(
+    PROP_KEYS.map((k) => [k, p[k] !== undefined ? parseProp(k, p[k]!) : -1]),
+  ) as Record<ScopePropertyKey, number>;
+  failIf(lim.MemoryHigh > lim.MemoryMax, "MemoryHigh exceeds MemoryMax");
+  return lim;
 }
-
-function parseByteLimit(raw: string | number, allowZero: boolean, label: string): number {
-  if (typeof raw === "number") {
-    if (!Number.isSafeInteger(raw) || (allowZero ? raw < 0 : raw <= 0)) {
-      throw new Error(`invalid ${label}: ${String(raw)}`);
-    }
-    return raw;
-  }
-  assertClean(raw, label);
-  const match = raw === raw.trim() ? /^(\d+(?:\.\d+)?)([KMGTPE]?B?)?$/i.exec(raw) : null;
-  if (!match) {
-    throw new Error(`invalid ${label}: ${raw}`);
-  }
-  const suffix = (match[2] ?? "").toUpperCase().replace(/B$/, "");
-  const bytes = Math.floor(Number(match[1]) * (MEM_MULT[suffix] ?? 1));
-  if (!Number.isSafeInteger(bytes) || (allowZero ? bytes < 0 : bytes <= 0)) {
-    throw new Error(`invalid ${label}: ${raw}`);
-  }
-  return bytes;
-}
-
-function parseIntLimit(raw: string | number, min: number, max: number, label: string): number {
-  if (typeof raw === "string") {
-    assertClean(raw, label);
-    if (!/^\d+$/.test(raw)) {
-      throw new Error(`invalid ${label}: ${raw}`);
-    }
-  }
-  const num = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isSafeInteger(num) || num < min || num > max) {
-    throw new Error(`invalid ${label}: ${String(raw)}`);
-  }
-  return num;
-}
-
-function parseCpuPct(raw: string | number): number {
-  if (typeof raw !== "string") {
-    throw new Error(`invalid CPUQuota: ${String(raw)}`);
-  }
-  assertClean(raw, "CPUQuota");
-  const match = /^(\d+(?:\.\d+)?)%$/.exec(raw);
-  const pct = match ? Number(match[1]) : NaN;
-  if (!Number.isFinite(pct) || pct <= 0) {
-    throw new Error(`invalid CPUQuota: ${raw}`);
-  }
-  return pct;
-}
-
-function runSystemctlDefault(args: readonly string[]): CommandOutput {
-  const res = spawnSync("systemctl", args, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 5_000,
-    windowsHide: true,
-  });
-  return {
-    status: res.status,
-    stdout: res.stdout ?? "",
-    stderr: res.stderr ?? "",
-    ...(res.error ? { error: res.error } : {}),
-  };
-}
-
-function readCgroupText(root: string, cgPath: string, file: string, deps: LaneScopeDeps): string {
-  const fullPath = `${root.replace(/\/+$/, "")}${cgPath}/${file}`;
-  const raw = deps.readCgroupFile ? deps.readCgroupFile(fullPath) : readFileSync(fullPath, "utf8");
-  return raw.trim();
-}
-
-function checkByteFile(
-  file: string,
-  expected: number,
-  allowZero: boolean,
-  root: string,
-  cgPath: string,
-  deps: LaneScopeDeps,
-): string | undefined {
-  const raw = readCgroupText(root, cgPath, file, deps);
-  if (!/^\d+$/.test(raw)) {
-    return `${file} is unbounded or invalid (${raw})`;
-  }
-  const actual = Number(raw);
-  if (!Number.isSafeInteger(actual) || (allowZero ? actual < 0 : actual <= 0) || actual > expected + 4096) {
-    return `${file} out of range (${raw})`;
-  }
-  return undefined;
-}
-
-function verifyProperty(
-  key: ScopePropertyKey,
-  value: string | number,
-  root: string,
-  cgPath: string,
-  deps: LaneScopeDeps,
-): string | undefined {
-  if (key === "MemoryMax") {
-    return checkByteFile("memory.max", parseByteLimit(value, false, key), false, root, cgPath, deps);
-  }
-  if (key === "MemoryHigh") {
-    return checkByteFile("memory.high", parseByteLimit(value, false, key), false, root, cgPath, deps);
-  }
-  if (key === "MemorySwapMax") {
-    return checkByteFile("memory.swap.max", parseByteLimit(value, true, key), true, root, cgPath, deps);
-  }
-  if (key === "TasksMax") {
-    const expected = parseIntLimit(value, 1, 1_000_000, key);
-    const raw = readCgroupText(root, cgPath, "pids.max", deps);
-    const actual = /^\d+$/.test(raw) ? Number(raw) : NaN;
-    return Number.isSafeInteger(actual) && actual > 0 && actual <= expected ? undefined : `pids.max invalid (${raw})`;
-  }
+const runCmd = (cmd: string, args: readonly string[]): CommandOutput => {
+  const r = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5_000 });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.error ? { error: r.error } : {}) };
+};
+const readCg = (root: string, cg: string, file: string, deps: LaneScopeDeps): string =>
+  (deps.readCgroupFile ?? ((p) => readFileSync(p, "utf8")))(`${root.replace(/\/+$/, "")}${cg}/${file}`).trim();
+function checkProp(key: ScopePropertyKey, exp: number, root: string, cg: string, deps: LaneScopeDeps): string | void {
+  const raw = readCg(root, cg, FILE_MAP[key], deps);
   if (key === "CPUQuota") {
-    const expectedPct = parseCpuPct(value);
-    const raw = readCgroupText(root, cgPath, "cpu.max", deps);
-    const [qStr, pStr] = raw.split(/\s+/);
-    const ok = qStr && pStr && /^\d+$/.test(qStr) && /^\d+$/.test(pStr);
-    const q = ok ? Number(qStr) : 0;
-    const p = ok ? Number(pStr) : 0;
-    return q > 0 && p > 0 && Math.abs((q / p) * 100 - expectedPct) <= 1 ? undefined : `cpu.max invalid (${raw})`;
+    const [q, p] = raw.split(/\s+/).map((x) => (/^\d+$/.test(x) ? Number(x) : 0));
+    return q && p && Math.abs((q / p) * 100 - exp) <= 1 ? undefined : `cpu.max invalid (${raw})`;
   }
-  const expectedWeight = parseIntLimit(value, 1, 10_000, key);
-  const rawWeight = readCgroupText(root, cgPath, "io.weight", deps);
-  const match = /(?:^|\n)default\s+(\d+)(?:\n|$)/.exec(rawWeight);
-  const token = match ? match[1]! : rawWeight;
-  return /^\d+$/.test(token) && Number(token) === expectedWeight ? undefined : `io.weight invalid (${rawWeight})`;
+  const tok = key === "IOWeight" ? (/(?:^|\n)default\s+(\d+)(?:\n|$)/.exec(raw)?.[1] ?? raw) : raw;
+  const val = /^\d+$/.test(tok) ? Number(tok) : NaN;
+  const ok = key === "IOWeight" ? val === exp : key === "TasksMax"
+    ? val > 0 && val <= exp : (key === "MemorySwapMax" ? val >= 0 : val > 0) && val <= exp + 4096;
+  return Number.isSafeInteger(val) && ok ? undefined : `${FILE_MAP[key]} invalid (${raw})`;
 }
-
-/** Build fixed systemd-run --user --scope argv with shell:false safety. */
+/** Build fixed systemd-run --user --scope argv with shell:false safety and validated Q0 budget. */
 export function buildTransientScopeArgs(spec: TransientScopeSpec): string[] {
-  assertUnitOrSlice(spec.slice, SLICE_RE, "slice");
-  assertUnitOrSlice(spec.unit, UNIT_RE, "unit");
-  assertClean(spec.command, "command");
-  assertClean(spec.cwd, "cwd");
-  for (const arg of spec.args) {
-    if (typeof arg !== "string" || arg.includes("\0")) {
-      throw new Error("invalid scope command argument");
-    }
-  }
-  const args = ["--user", "--scope", `--slice=${spec.slice}`, `--unit=${spec.unit}`];
-  if (spec.nice !== undefined) {
-    if (!Number.isInteger(spec.nice) || spec.nice < -20 || spec.nice > 19) {
-      throw new Error(`invalid nice: ${String(spec.nice)}`);
-    }
-    args.push(`--nice=${spec.nice}`);
-  }
-  if (spec.description !== undefined) {
-    assertClean(spec.description, "description");
-    args.push(`--description=${spec.description}`);
-  }
-  const allowed = new Set<string>(PROP_KEYS);
-  for (const key of Object.keys(spec.properties)) {
-    if (!allowed.has(key)) {
-      throw new Error(`unsupported scope property: ${key}`);
-    }
-  }
-  for (const key of PROP_KEYS) {
-    const val = spec.properties[key];
-    if (val === undefined) {
-      continue;
-    }
-    if (key === "MemoryMax" || key === "MemoryHigh") {
-      parseByteLimit(val, false, key);
-    } else if (key === "MemorySwapMax") {
-      parseByteLimit(val, true, key);
-    } else if (key === "CPUQuota") {
-      parseCpuPct(val);
-    } else if (key === "IOWeight") {
-      parseIntLimit(val, 1, 10_000, key);
-    } else {
-      parseIntLimit(val, 1, 1_000_000, key);
-    }
-    args.push("-p", `${key}=${String(val)}`);
-  }
-  args.push("--", spec.command, ...spec.args);
-  return args;
+  validateBudget(spec);
+  checkText(spec.command, "command");
+  checkText(spec.cwd, "cwd");
+  spec.args.forEach((a) => failIf(typeof a !== "string" || a.includes("\0"), "invalid scope command argument"));
+  const pArgs = PROP_KEYS.flatMap((k) =>
+    spec.properties[k] !== undefined ? ["-p", `${k}=${spec.properties[k]}`] : [],
+  );
+  return [
+    "--user", "--scope", `--slice=${spec.slice}`, `--unit=${spec.unit}`,
+    ...(spec.nice !== undefined ? [`--nice=${spec.nice}`] : []),
+    ...(spec.description !== undefined ? [`--description=${spec.description}`] : []),
+    ...pArgs, "--", spec.command, ...spec.args,
+  ];
 }
-
 /** Verify scope cgroup placement outside centralCgroup and read back effective properties. */
 export function verifyScopeCgroup(
-  spec: Pick<TransientScopeSpec, "unit" | "slice" | "properties" | "centralCgroup">,
-  cgroupPath: string,
-  deps: LaneScopeDeps = {},
+  spec: BudgetSpec, cgroupPath: string, deps: LaneScopeDeps = {},
 ): { ok: true; cgroupPath: string } | { ok: false; reason: string } {
-  if (typeof cgroupPath !== "string" || !cgroupPath.startsWith("/") || CTRL_RE.test(cgroupPath)) {
-    return { ok: false, reason: "invalid scope cgroup path" };
-  }
-  const normalized = cgroupPath.replace(/\/+$/, "");
-  if (normalized.split("/").includes("..")) {
-    return { ok: false, reason: "cgroup path contains parent traversal" };
-  }
-  if (!normalized.endsWith(`/${spec.unit}`) || !normalized.includes(`/${spec.slice}/`)) {
-    return { ok: false, reason: `cgroup ${normalized} outside ${spec.slice}/${spec.unit}` };
-  }
-  if (spec.centralCgroup) {
+  try {
+    const lim = validateBudget(spec);
+    const okPath = typeof cgroupPath === "string" && cgroupPath.startsWith("/") && !CTRL_RE.test(cgroupPath);
+    const norm = okPath ? cgroupPath.replace(/\/+$/, "") : "";
     const central = spec.centralCgroup.replace(/\/+$/, "");
-    if (normalized === central || normalized.startsWith(`${central}/`)) {
-      return { ok: false, reason: `scope cgroup ${normalized} inside centralCgroup` };
-    }
-  }
-  const root = deps.cgroupRoot ?? "/sys/fs/cgroup";
-  for (const key of PROP_KEYS) {
-    const value = spec.properties[key];
-    if (value === undefined) {
-      continue;
-    }
-    try {
-      const failure = verifyProperty(key, value, root, normalized, deps);
-      if (failure) {
-        return { ok: false, reason: failure };
+    const badPath = !norm || norm.split("/").includes("..") || !norm.endsWith(`/${spec.unit}`);
+    failIf(badPath || !norm.includes(`/${spec.slice}/`), `cgroup ${cgroupPath} outside ${spec.slice}/${spec.unit}`);
+    failIf(norm === central || norm.startsWith(`${central}/`), `scope cgroup ${norm} inside centralCgroup`);
+    const root = deps.cgroupRoot ?? "/sys/fs/cgroup";
+    for (const k of PROP_KEYS) {
+      if (spec.properties[k] !== undefined) {
+        const fail = checkProp(k, lim[k], root, norm, deps);
+        failIf(fail !== undefined, fail ?? "");
       }
-    } catch (error) {
-      return { ok: false, reason: (error as Error).message };
     }
+    return { ok: true, cgroupPath: norm };
+  } catch (err) {
+    return { ok: false, reason: (err as Error).message };
   }
-  return { ok: true, cgroupPath: normalized };
 }
-
-/** Inspect whether a transient user scope is active and whether its cgroup is populated. */
+/** Inspect transient user scope state, identity, and cgroup occupancy; never turns failures into inactive. */
 export function inspectTransientScope(unit: string, deps: LaneScopeDeps = {}): ScopeInspection {
-  assertUnitOrSlice(unit, UNIT_RE, "unit");
-  const args = ["--user", "show", unit, "-p", "ActiveState", "-p", "ControlGroup"];
-  const out = (deps.runSystemctl ?? runSystemctlDefault)(args);
+  checkText(unit, "unit", UNIT_RE);
+  const show = [
+    "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "ControlGroup", "-p", "InvocationID",
+  ];
+  const out = (deps.runSystemctl ?? ((a) => runCmd("systemctl", a)))(show);
   if (out.error || out.status !== 0) {
-    return { active: false, populated: false };
+    const reason = out.error?.message ?? (out.stderr.trim() || "show fail");
+    return { ok: false, active: true, populated: true, reason };
   }
-  let state = "";
-  let cgPath = "";
-  for (const line of out.stdout.split(/\r?\n/)) {
-    if (line.startsWith("ActiveState=")) {
-      state = line.slice("ActiveState=".length).trim();
-    } else if (line.startsWith("ControlGroup=")) {
-      cgPath = line.slice("ControlGroup=".length).trim();
-    }
+  const m = new Map(out.stdout.split(/\r?\n/).map((l) => l.split("=") as [string, string]).filter(([k]) => k));
+  const state = (m.get("ActiveState") ?? "").trim();
+  const cgPath = (m.get("ControlGroup") ?? "").trim();
+  const invId = (m.get("InvocationID") ?? "").trim();
+  const active = state !== "inactive" && state !== "failed";
+  if (!state) {
+    return { ok: false, active: true, populated: true, reason: "missing ActiveState" };
   }
-  const active = state === "active" || state === "activating" || state === "deactivating";
-  let populated = false;
-  if (cgPath) {
-    try {
-      const events = readCgroupText(deps.cgroupRoot ?? "/sys/fs/cgroup", cgPath, "cgroup.events", deps);
-      populated = /^populated\s+1$/m.test(events);
-    } catch {
-      populated = false;
-    }
-  }
-  return { active, populated, ...(cgPath ? { cgroupPath: cgPath } : {}) };
-}
-
-/** Stop a transient user scope and verify whether its cgroup is unpopulated. */
-export function stopTransientScope(
-  unit: string,
-  target?: string | ScopeTarget,
-  deps: LaneScopeDeps = {},
-): ScopeStopResult {
-  const cgroupPath = typeof target === "string" ? target : target?.cgroupPath;
-  assertUnitOrSlice(unit, UNIT_RE, "unit");
-  const result = (deps.runSystemctl ?? runSystemctlDefault)(["--user", "stop", unit]);
-  if (result.error || result.status !== 0) {
-    const detail = result.error?.message ?? (result.stderr.trim() || `systemctl stop exited ${String(result.status)}`);
-    return { stopped: false, populatedZero: false, reason: detail };
-  }
-  if (!cgroupPath) {
-    return { stopped: true, populatedZero: true };
+  if (!cgPath) {
+    return { ok: true, active, ...(invId ? { invocationId: invId } : {}) };
   }
   try {
-    const cgRoot = deps.cgroupRoot ?? "/sys/fs/cgroup";
-    const events = readCgroupText(cgRoot, cgroupPath.replace(/\/+$/, ""), "cgroup.events", deps);
-    if (/^populated\s+0$/m.test(events)) {
-      return { stopped: true, populatedZero: true };
-    }
-    return { stopped: true, populatedZero: false, reason: "scope cgroup still populated" };
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || (error instanceof Error && /^ENOENT\b/.test(error.message))) {
-      return { stopped: true, populatedZero: true };
-    }
-    return { stopped: true, populatedZero: false, reason: (error as Error).message };
+    const ev = readCg(deps.cgroupRoot ?? "/sys/fs/cgroup", cgPath, "cgroup.events", deps);
+    return {
+      ok: true, active, cgroupPath: cgPath,
+      ...(invId ? { invocationId: invId } : {}), populated: !/^populated\s+0$/m.test(ev),
+    };
+  } catch (err) {
+    return {
+      ok: false, active, cgroupPath: cgPath,
+      ...(invId ? { invocationId: invId } : {}), reason: (err as Error).message,
+    };
   }
 }
-
-/** Launch a command inside a transient systemd user scope and verify effective isolation. */
+/** Stop a transient user scope and require affirmative identity + cgroup populated=0 proof. */
+export function stopTransientScope(
+  unit: string, target?: string | ScopeTarget, deps: LaneScopeDeps = {},
+): ScopeStopResult {
+  checkText(unit, "unit", UNIT_RE);
+  const opts: ScopeTarget = typeof target === "string" ? { cgroupPath: target } : (target ?? {});
+  const res = (deps.runSystemctl ?? ((a) => runCmd("systemctl", a)))(["--user", "stop", unit]);
+  if (res.error || res.status !== 0) {
+    const reason = res.error?.message ?? (res.stderr.trim() || `stop ${res.status}`);
+    return { stopped: false, populatedZero: false, reason };
+  }
+  const insp = inspectTransientScope(unit, deps);
+  const cg = (opts.cgroupPath ?? insp.cgroupPath ?? "").replace(/\/+$/, "");
+  const badId = !insp.ok || insp.active || !insp.invocationId ||
+    Boolean(opts.invocationId && insp.invocationId !== opts.invocationId);
+  const badCg = !cg || !cg.startsWith("/") || cg.split("/").includes("..") || !cg.endsWith(`/${unit}`);
+  if (badId || badCg || (opts.slice && !cg.includes(`/${opts.slice}/`))) {
+    return { stopped: true, populatedZero: false, reason: insp.reason ?? "missing/mismatched scope identity" };
+  }
+  const invId = insp.invocationId!;
+  try {
+    const zero = /^populated\s+0$/m.test(readCg(deps.cgroupRoot ?? "/sys/fs/cgroup", cg, "cgroup.events", deps));
+    return {
+      stopped: true, populatedZero: zero, invocationId: invId, cgroupPath: cg,
+      ...(zero ? {} : { reason: "cgroup still populated" }),
+    };
+  } catch (err) {
+    return { stopped: true, populatedZero: false, invocationId: invId, cgroupPath: cg, reason: (err as Error).message };
+  }
+}
+function startViaDbus(
+  req: StartTransientUnitReq, lim: Record<ScopePropertyKey, number>, deps: LaneScopeDeps,
+): CommandOutput {
+  if (deps.startTransientUnit) {
+    return deps.startTransientUnit(req);
+  }
+  const entries: string[][] = [
+    ["Slice", "s", req.slice], ["PIDs", "au", "1", String(req.pid)], ["MemoryHigh", "t", String(lim.MemoryHigh)],
+    ["MemoryMax", "t", String(lim.MemoryMax)], ["TasksMax", "t", String(lim.TasksMax)],
+    ...(lim.MemorySwapMax >= 0 ? [["MemorySwapMax", "t", String(lim.MemorySwapMax)]] : []),
+    ...(lim.CPUQuota > 0 ? [["CPUQuotaPerSecUSec", "t", String(Math.round(lim.CPUQuota * 10_000))]] : []),
+    ...(lim.IOWeight > 0 ? [["IOWeight", "t", String(lim.IOWeight)]] : []),
+    ...(req.nice !== undefined ? [["Nice", "i", String(req.nice)]] : []),
+  ];
+  return runCmd("busctl", [
+    "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+    "StartTransientUnit", "ssa(sv)a(sa(sv))", req.unit, "fail", String(entries.length), ...entries.flat(), "0",
+  ]);
+}
+type Tracked = {
+  ch: ChildProcess; err?: Error; closed: boolean; code: number | null; sig: NodeJS.Signals | null; done: Promise<void>;
+};
+function track(ch: ChildProcess): Tracked {
+  let doneRes!: () => void;
+  const done = new Promise<void>((r) => {
+    doneRes = r;
+  });
+  const t: Tracked = { ch, closed: false, code: null, sig: null, done };
+  ch.once("error", (e) => {
+    t.err = e;
+    t.closed = true;
+    doneRes();
+  });
+  ch.once("close", (c, s) => {
+    t.code = c;
+    t.sig = s;
+    t.closed = true;
+    doneRes();
+  });
+  return t;
+}
+/** Launch a command in a transient scope, verify isolation before execution, and supervise with bounded wait. */
 export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneScopeDeps = {}): Promise<ScopeRunResult> {
   if ((deps.platform ?? process.platform) !== "linux") {
     return { ok: false, code: "lane-isolation-unavailable", reason: "transient systemd scopes require Linux" };
   }
-  const args = buildTransientScopeArgs(spec);
-  const spawnOpts = { cwd: spec.cwd, env: spec.env, shell: false, stdio: "inherit" as const };
-  const child = (deps.spawn ?? spawn)("systemd-run", args, spawnOpts);
-  let spawnError: Error | undefined;
-  let closed = false;
-  let exitCode: number | null = null;
-  let exitSignal: NodeJS.Signals | null = null;
-  const closePromise = new Promise<void>((resolveClose) => {
-    child.once("error", (err) => {
-      spawnError = err;
-      closed = true;
-      resolveClose();
-    });
-    child.once("close", (code, signal) => {
-      exitCode = code;
-      exitSignal = signal;
-      closed = true;
-      resolveClose();
-    });
-  });
-  const deadline = Date.now() + (deps.verifyTimeoutMs ?? 1_500);
+  const lim = validateBudget(spec);
+  const gateArgs = ["-e", GATE_JS, "--", spec.command, ...spec.args];
+  const sysArgs = buildTransientScopeArgs({ ...spec, command: process.execPath, args: gateArgs });
+  const spawner = deps.spawn ?? spawn;
+  const sOpts: SpawnOptions = { cwd: spec.cwd, env: spec.env, shell: false, stdio: ["pipe", "inherit", "inherit"] };
+  const waitPid = async (p: Tracked): Promise<void> => {
+    const t = Date.now() + (deps.verifyTimeoutMs ?? 1_500);
+    while (!p.err && !p.closed && p.ch.pid === undefined && Date.now() < t) {
+      await delay(deps.pollIntervalMs ?? 5);
+    }
+  };
+  let proc = track(spawner("systemd-run", sysArgs, sOpts));
+  await waitPid(proc);
+  if (proc.err && ((proc.err as NodeJS.ErrnoException).code === "ENOENT" || /\bENOENT\b/.test(proc.err.message))) {
+    proc = track(spawner(process.execPath, gateArgs, sOpts));
+    await waitPid(proc);
+    if (proc.err || !proc.ch.pid) {
+      return { ok: false, code: "lane-isolation-unavailable", reason: proc.err?.message ?? "gate spawn failed" };
+    }
+    const req: StartTransientUnitReq = {
+      unit: spec.unit, slice: spec.slice, properties: spec.properties, pid: proc.ch.pid,
+      ...(spec.nice !== undefined ? { nice: spec.nice } : {}),
+    };
+    const db = startViaDbus(req, lim, deps);
+    if (db.error || db.status !== 0) {
+      proc.ch.kill("SIGKILL");
+      await Promise.race([proc.done, delay(200)]);
+      const stopResult = stopTransientScope(spec.unit, { slice: spec.slice, centralCgroup: spec.centralCgroup }, deps);
+      return {
+        ok: false, code: "lane-isolation-unavailable",
+        reason: db.error?.message ?? (db.stderr.trim() || "StartTransientUnit failed"), stopResult,
+      };
+    }
+  } else if (proc.err) {
+    return { ok: false, code: "lane-isolation-unavailable", reason: proc.err.message };
+  }
+  const vEnd = Date.now() + (deps.verifyTimeoutMs ?? 1_500);
   let verifiedPath: string | undefined;
-  let lastReason = "scope cgroup verification timed out";
-  while (!spawnError) {
-    if (child.pid !== undefined && child.pid > 0) {
+  let invId: string | undefined;
+  let lastCg: string | undefined;
+  let lastReason = "verification timed out";
+  while (!proc.err) {
+    if (proc.ch.pid && proc.ch.pid > 0) {
       try {
         const raw = deps.readProcCgroup
-          ? deps.readProcCgroup(child.pid)
-          : readFileSync(`/proc/${child.pid}/cgroup`, "utf8");
-        const cgLine = raw.split(/\r?\n/).find((line) => line.startsWith("0::"));
-        const cgPath = cgLine ? cgLine.slice(3).trim() : "";
-        if (cgPath) {
-          const check = verifyScopeCgroup(spec, cgPath, deps);
-          if (check.ok) {
-            verifiedPath = check.cgroupPath;
-            break;
-          }
-          lastReason = check.reason;
-        } else {
-          lastReason = "missing cgroup v2 entry in /proc/<pid>/cgroup";
+          ? deps.readProcCgroup(proc.ch.pid)
+          : readFileSync(`/proc/${proc.ch.pid}/cgroup`, "utf8");
+        const cgPath = raw.split(/\r?\n/).find((l) => l.startsWith("0::"))?.slice(3).trim() ?? "";
+        lastCg = cgPath || lastCg;
+        const chk = cgPath ? verifyScopeCgroup(spec, cgPath, deps) : { ok: false as const, reason: "missing cgroup" };
+        const insp = chk.ok ? inspectTransientScope(spec.unit, deps) : undefined;
+        if (chk.ok && insp?.ok && insp.invocationId) {
+          verifiedPath = chk.cgroupPath;
+          invId = insp.invocationId;
+          break;
         }
-      } catch (error) {
-        lastReason = (error as Error).message;
+        lastReason = chk.ok ? (insp?.reason ?? "missing scope invocationId") : chk.reason;
+      } catch (e) {
+        lastReason = (e as Error).message;
       }
     }
-    if (closed || Date.now() >= deadline) {
+    if (proc.closed || Date.now() >= vEnd) {
       break;
     }
     await delay(deps.pollIntervalMs ?? 10);
   }
-  if (spawnError) {
-    return { ok: false, code: "lane-isolation-unavailable", reason: spawnError.message };
-  }
   if (!verifiedPath) {
-    if (!closed) {
-      child.kill("SIGKILL");
-      await closePromise;
+    if (!proc.closed) {
+      proc.ch.kill("SIGKILL");
     }
-    stopTransientScope(spec.unit, undefined, deps);
-    return { ok: false, code: "lane-isolation-unavailable", reason: lastReason };
+    await Promise.race([proc.done, delay(200)]);
+    const stopResult = stopTransientScope(spec.unit, {
+      slice: spec.slice, centralCgroup: spec.centralCgroup,
+      ...(lastCg ? { cgroupPath: lastCg } : {}), ...(invId ? { invocationId: invId } : {}),
+    }, deps);
+    return {
+      ok: false, code: "lane-isolation-unavailable", reason: lastReason, stopResult,
+      ...(lastCg ? { cgroupPath: lastCg } : {}),
+    };
   }
-  await closePromise;
-  return {
-    ok: true,
-    unit: spec.unit,
-    slice: spec.slice,
-    cgroupPath: verifiedPath,
-    exitCode: exitCode ?? 1,
-    signal: exitSignal,
+  proc.ch.stdin?.write("GO\n");
+  proc.ch.stdin?.end();
+  let timedOut = false;
+  await new Promise<void>((res) => {
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.ch.kill("SIGKILL");
+      res();
+    }, spec.runtimeLimitMs);
+    void proc.done.then(() => {
+      clearTimeout(timer);
+      res();
+    });
+  });
+  await Promise.race([proc.done, delay(200)]);
+  const stopResult = stopTransientScope(spec.unit, {
+    cgroupPath: verifiedPath, slice: spec.slice, centralCgroup: spec.centralCgroup,
+    ...(invId ? { invocationId: invId } : {}),
+  }, deps);
+  const meta = {
+    stopResult, cgroupPath: verifiedPath, ...(invId ? { invocationId: invId } : {}),
+    exitCode: proc.code, signal: proc.sig, ...(timedOut ? { timedOut: true } : {}),
   };
+  if (!stopResult.stopped || !stopResult.populatedZero) {
+    return {
+      ok: false, code: "lane-termination-uncertain", reason: stopResult.reason ?? "termination unverified", ...meta,
+    };
+  }
+  if (timedOut) {
+    const reason = `runtimeLimitMs exceeded (${spec.runtimeLimitMs})`;
+    return { ok: false, code: "lane-isolation-unavailable", reason, ...meta };
+  }
+  return { ok: true, unit: spec.unit, slice: spec.slice, ...meta };
 }
