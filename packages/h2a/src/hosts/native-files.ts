@@ -68,12 +68,19 @@ export interface NativeManifest {
   lifecycle?: { enabled: boolean; instance: string; root?: string; status?: string };
   workspaceScope?: { enabled?: boolean; workspace?: string; session?: string; ownerKey?: string };
 }
-export function readNativeManifest(state: string, host: string, root: string, version: string, manifestName = 'manifest.json'): NativeManifest {
+export function readNativeManifest(
+  state: string, host: string, root: string, version: string, manifestName = 'manifest.json'
+): NativeManifest {
+  return findNativeManifest(state, host, root, manifestName) ?? { schema: 1, host, root, version, files: {} };
+}
+export function findNativeManifest(
+  state: string, host: string, root: string, manifestName = 'manifest.json'
+): NativeManifest | undefined {
   let current = snapshot(join(state, manifestName));
   // Upgrade the former shared-store layout; its pointer is not an owner manifest.
   if (host === 'gemini-commands' && (!current || !JSON.parse(current.bytes.toString()).files))
     current = snapshot(join(root, '.h2a-install/commands-manifest.json'));
-  if (!current) return { schema: 1, host, root, version, files: {} };
+  if (!current) return undefined;
   const value = JSON.parse(current.bytes.toString()) as NativeManifest;
   return normalizeNativeManifest(value, host, root);
 }
