@@ -37,9 +37,8 @@ const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "obje
   && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 const own = (o: object, k: string, d = Object.getOwnPropertyDescriptor(o, k)) =>
   d !== undefined && Object.hasOwn(d, "value") && d.enumerable ? { v: d.value } : undefined;
-const closed = (o: unknown, ks: readonly string[]) =>
-  isPlain(o) && Reflect.ownKeys(o).length === ks.length && ks.every((k) => own(o, k) !== undefined)
-    ? ks.map((k) => own(o, k)!.v) : undefined;
+const closed = (o: unknown, ks: readonly string[]) => isPlain(o) && Reflect.ownKeys(o).length === ks.length
+  && ks.every((k) => own(o, k) !== undefined) ? ks.map((k) => own(o, k)!.v) : undefined;
 const isUint = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isLim = (v: unknown): v is number => isUint(v) && v >= 256 && v <= 1_048_576;
 const isAbs = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 4096
@@ -82,12 +81,14 @@ export function encodeBrokerFrame(json: string, maxBytes: number = HUMAN_INTENT_
 }
 export function decodeBrokerFrame(frame: unknown,
   maxBytes: number = HUMAN_INTENT_DEFAULT_MAX_FRAME_BYTES): HumanIntentFrameDecodeResult {
-  if (!isLim(maxBytes) || (typeof frame === "object" && frame !== null && isProxy(frame))) return F_FAIL;
-  const u8 = frame instanceof Uint8Array && frame.byteLength <= maxBytes ? safe(() => UTF8.decode(frame)) : undefined;
-  const text = typeof frame === "string" && Buffer.byteLength(frame, "utf8") <= maxBytes ? frame : u8?.ok ? u8.v : "";
-  const parsed = text.endsWith("\n") && text.length > 1 && !/[\r\n\0]/.test(text.slice(0, -1))
-    ? safe(() => JSON.parse(text.slice(0, -1))) : undefined;
-  return parsed?.ok ? Object.freeze({ ok: true as const, value: parsed.v }) : F_FAIL;
+  const run = safe(() => {
+    if (!isLim(maxBytes) || (typeof frame === "object" && frame !== null && isProxy(frame))) return undefined;
+    const u8 = frame instanceof Uint8Array && frame.byteLength <= maxBytes ? UTF8.decode(frame) : undefined;
+    const text = typeof frame === "string" && Buffer.byteLength(frame, "utf8") <= maxBytes ? frame : u8 ?? "";
+    const body = text.endsWith("\n") && text.length > 1 ? text.slice(0, -1) : "";
+    return body && !/[\r\n\0]/.test(body) ? JSON.parse(body) : undefined;
+  });
+  return run.ok && run.v !== undefined ? Object.freeze({ ok: true as const, value: run.v }) : F_FAIL;
 }
 export function verifyBrokerPeer(credentials: unknown, readProcess: unknown, policy: unknown): PeerRes {
   const pol = parsePolicy(policy);
@@ -137,9 +138,8 @@ export async function handleBrokerPeerRequest(rawFrame: unknown, channel: unknow
   if (!peerRes.ok) return out(refuse(peerRes.reason, parsed?.ok ? parsed.value.operationDigest : null));
   if (!parsed?.ok)
     return out(refuse(parsed && REQ_PASS.has(parsed.reason) ? parsed.reason as Refusal : "malformed_request", null));
-  const checked = await Promise.resolve()
-    .then(() => (onVerifiedRequest as HumanIntentVerifiedRequestHandler)(parsed.value, peerRes.peer))
-    .then((v) => parseResp(v, parsed.value.operationDigest), () => undefined);
+  const checked = await Promise.resolve().then(() => (onVerifiedRequest as HumanIntentVerifiedRequestHandler)
+    (parsed.value, peerRes.peer)).then((v) => parseResp(v, parsed.value.operationDigest), () => undefined);
   const enc = checked?.ok ? safe(() => out(checked.value, peerRes.peer)) : undefined;
   return enc?.ok ? enc.v : out(refuse("broker_failure", parsed.value.operationDigest));
 }
