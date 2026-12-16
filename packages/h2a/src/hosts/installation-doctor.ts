@@ -32,12 +32,9 @@ import {
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
-function quoteDoctorShellPath(p: string): string {
-  return /[^A-Za-z0-9_./:@=-]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p;
-}
 import type { H2ASession } from "../session.js";
 import { resolveHostConfigCompanionBase, resolveHostConfigRoot } from "../runtime/host-config-root.js";
 import { currentCliVersion } from "../runtime/upgrade/index.js";
@@ -49,7 +46,10 @@ import { CLAUDE_NATIVE_MCP_ROOT_KEY } from "./installation-doctor-contract.js";
 import {
   collectExpectedDirectHostSkills,
   convergeDirectHostSkillsAndCommand,
-  trackSlashCommandTarget
+  directHostArtifacts,
+  inspectDirectArtifact,
+  preserveDirectArtifactCommand,
+  quoteDoctorShellPath
 } from "./native-skills.js";
 
 export const H2A_PLUGIN_SELECTOR = "h2a@sentropic";
@@ -142,6 +142,7 @@ export interface HostInstallationFinding {
   readonly path?: string;
   readonly currentDigest?: string;
   readonly expectedDigest?: string;
+  readonly suggestedAction?: string;
 }
 
 export interface HostRepairMarker {
@@ -1315,43 +1316,34 @@ function recordRepairMarker(
   }
 }
 
-function inspectHostSkillsAndCommand(host: Host, root: string, report: MutableHostReport): void {
-  const skillsDir = join(root, "skills");
-  if (existsSync(skillsDir)) {
-    const expectedSkills = collectExpectedDirectHostSkills();
-    for (const skill of expectedSkills) {
-      const skillDir = join(skillsDir, skill.installName);
-      const skillPath = join(skillDir, "SKILL.md");
-      if (existsSync(skillPath)) {
-        try {
-          if (!readFileSync(skillPath).equals(Buffer.from(skill.raw))) {
-            report.findings.push(
-              finding("skill-stale", `${host} installed skill ${skill.installName} differs from current version.`, skillPath)
-            );
-          }
-        } catch (error) {
-          report.findings.push(
-            finding("skill-stale", `cannot read ${host} skill ${skill.installName}: ${(error as Error).message}`, skillPath)
-          );
-        }
-      } else if (existsSync(skillDir)) {
-        report.findings.push(
-          finding("skill-missing", `${host} installed skill ${skill.installName} is missing SKILL.md.`, skillPath)
-        );
-      }
-    }
-  }
-  const cmdTarget = trackSlashCommandTarget(host, root);
-  if (cmdTarget && existsSync(cmdTarget.path)) {
+function inspectHostSkillsAndCommand(host: Host, root: string, version: string, report: MutableHostReport): void {
+  for (const artifact of directHostArtifacts(host, root, version)) {
+    const { path, skillTarget } = artifact;
     try {
-      if (!readFileSync(cmdTarget.path).equals(Buffer.from(cmdTarget.expected))) {
-        report.findings.push(
-          finding("command-stale", `${host} /track command differs from current version.`, cmdTarget.path)
-        );
+      const observed = inspectDirectArtifact(artifact);
+      if (observed.status === "missing") {
+        if (path === skillTarget && existsSync(dirname(path))) {
+          report.findings.push(finding("skill-missing", `${host} installed skill is missing SKILL.md.`, path));
+        }
+        continue;
       }
+      if (observed.status === "current") continue;
+      const kind = skillTarget ? "skill artifact" : "/track command";
+      report.findings.push(finding(
+        skillTarget ? "skill-stale" : "command-stale", `${host} ${kind} differs from current version.`, path
+      ));
+      if (observed.status !== "locally-modified") continue;
+      report.diagnostics.push({
+        code: "locally-modified",
+        message: "This copy differs from the current version and its digest is unknown to the catalogue.",
+        path,
+        currentDigest: observed.currentDigest,
+        expectedDigest: observed.expectedDigest,
+        suggestedAction: preserveDirectArtifactCommand(host, root, path)
+      });
     } catch (error) {
       report.findings.push(
-        finding("command-stale", `cannot read ${host} /track command: ${(error as Error).message}`, cmdTarget.path)
+        finding("runtime-artifact-unavailable", `cannot inspect ${host} artifact: ${(error as Error).message}`, path)
       );
     }
   }
@@ -1370,10 +1362,10 @@ function repairHostSkillsAndCommand(
   const hasStaleCommand = report.findings.some((entry) => entry.code === "command-stale");
   if (skillFindings.length === 0 && !hasStaleCommand) return;
 
-  const affectedPaths = new Set(skillFindings.map((entry) => entry.path).filter((p): p is string => Boolean(p)));
-  const expectedSkills = collectExpectedDirectHostSkills().filter((skill) =>
-    affectedPaths.has(join(root, "skills", skill.installName, "SKILL.md"))
-  );
+  const affectedSkills = new Set(skillFindings.map((entry) =>
+    relative(join(root, "skills"), entry.path!).split(sep)[0]
+  ));
+  const expectedSkills = collectExpectedDirectHostSkills().filter((skill) => affectedSkills.has(skill.installName));
   const converged = convergeDirectHostSkillsAndCommand({
     host,
     root,
@@ -1384,15 +1376,6 @@ function repairHostSkillsAndCommand(
     dryRun,
     checkTrackCommand: hasStaleCommand
   });
-  for (const { path, currentDigest, expectedDigest } of converged.skipped) {
-    report.diagnostics.push({
-      code: "locally-modified",
-      message: "Skipped this copy because its digest differs from the current version and is unknown to the catalogue.",
-      path,
-      currentDigest,
-      expectedDigest
-    });
-  }
   for (const path of converged.installed) {
     if (dryRun) planAction(report, `converge ${host} skill artifact ${path}`);
     else pushUnique(report.changed, path);
@@ -1493,7 +1476,7 @@ function inspectCodex(home: string, version: string): MutableHostReport {
     report.findings.push(finding("standalone-track-mcp", "Codex has a standalone track-mcp endpoint; track_* must be served by h2a.", configPath));
   }
   report.coherencePaths.push(...loadBearingArtifacts(report, [currentCachePath], [configPath]));
-  inspectHostSkillsAndCommand("codex", codexRoot(home), report);
+  inspectHostSkillsAndCommand("codex", codexRoot(home), version, report);
   inspectRepairMarker(home, report);
   return report;
 }
@@ -1600,7 +1583,7 @@ function inspectClaude(home: string, version: string): MutableHostReport {
     canonicalEntries.flatMap((entry) => typeof entry.installPath === "string" ? [entry.installPath] : []),
     claudeConfigPaths(home)
   ));
-  inspectHostSkillsAndCommand("claude", claudeRoot(home), report);
+  inspectHostSkillsAndCommand("claude", claudeRoot(home), version, report);
   inspectRepairMarker(home, report);
   return report;
 }
