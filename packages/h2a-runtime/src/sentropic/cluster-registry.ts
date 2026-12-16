@@ -3,6 +3,18 @@ import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync }
 import { dirname, join } from "node:path";
 import type { Command } from "commander";
 import { resolveXdgConfigHome } from "../onboarding-core.js";
+import {
+  CLUSTER_LOGIN_SURFACE,
+  CLUSTER_LOGOUT_SURFACE,
+  CLUSTER_PREFIX,
+  authStateLine,
+  performLogin,
+  performLogout,
+  runSentropicSubcommand,
+  sentropicCliDeps,
+  type LoginCliOptions,
+  type SentropicCliDeps,
+} from "./cli.js";
 import { SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 import { publicErrorMessage, SentropicPublishError } from "./publish-errors.js";
 
@@ -118,8 +130,17 @@ export function registerClusterCommand(program: Command, {
   out = (line: string) => { process.stdout.write(line); },
   err = (line: string) => { process.stderr.write(line); },
   setExitCode = (code: number) => { process.exitCode = code; },
+  sentropic = {},
+}: {
+  path?: string;
+  out?: (line: string) => void;
+  err?: (line: string) => void;
+  setExitCode?: (code: number) => void;
+  /** Replacements for the process-bound sentropic deps (tests); the login/logout wiring owns them. */
+  sentropic?: Partial<SentropicCliDeps>;
 } = {}): void {
-  const cluster = program.command("cluster").description("Manage the local cluster registry");
+  const deps: SentropicCliDeps = sentropicCliDeps({ ...sentropic, out, err, setExitCode });
+  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout");
   function run(action: () => void): void {
     try {
       action();
@@ -134,12 +155,64 @@ export function registerClusterCommand(program: Command, {
   }));
   cluster.command("use <alias>").description("Set the default cluster")
     .action((alias: string) => run(() => updateRegistry(path, alias)));
-  cluster.command("status").description("Show cluster trust and the default").option("--cluster <alias>")
+  cluster.command("status").description("Show cluster trust, the default, and each cluster's authentication state")
+    .option("--cluster <alias>")
     .action(({ cluster: explicitAlias }: { cluster?: string }) => run(() => {
       const registry = loadClusterRegistry(path);
       const alias = explicitAlias ?? registry.defaultAlias;
       const entries = alias === null ? registry.clusters : [findCluster(registry, alias)];
       const lines = entries.map((entry) => `${entry.alias}: ${entry.trust}`);
-      out(`${[`Default cluster: ${registry.defaultAlias ?? "none"}`, ...lines].join("\n")}\n`);
+      out(
+        [
+          `Default cluster: ${registry.defaultAlias ?? "none"}`,
+          ...lines,
+          ...entries.map((entry) => `${entry.alias}: ${authStateLine(deps, entry.alias)}`),
+        ].join("\n") + "\n",
+      );
     }));
+
+  /** `--cluster` > default cluster > error, never a silent fallback to a built-in federation. */
+  function destinationAlias(explicit?: string): string {
+    if (explicit !== undefined) return findCluster(loadClusterRegistry(path), explicit).alias;
+    const fallback = loadClusterRegistry(path).defaultAlias;
+    if (fallback === null) throw new SentropicPublishError("usage", "No default cluster. Pass --cluster or run h2a cluster use.");
+    return fallback;
+  }
+
+  const authOptions = (command: Command) => command
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
+    .option("--federation <name>", "deprecated alias of --cluster");
+
+  authOptions(cluster.command("login")
+    .description("Sign in to a cluster through the browser (OAuth authorization code + PKCE, 127.0.0.1 loopback redirect)")
+    .option("--no-browser", "print the sign-in URL instead of opening a browser")
+    .option("--tenant <id>", "the sentropic organization (tid) to sign in to, for an account in several")
+    .option("--timeout <seconds>", "how long to wait for the browser sign-in (default 300)")
+    .option("--no-refresh", "do not ask for a refresh token even when the server offers one"))
+    .action((opts: LoginCliOptions & { cluster?: string; federation?: string }) => {
+      let alias: string;
+      try {
+        alias = destinationAlias(opts.cluster ?? opts.federation);
+      } catch (error) {
+        err(`${CLUSTER_PREFIX} ${publicErrorMessage(error)}\n`);
+        setExitCode(1);
+        return;
+      }
+      return runSentropicSubcommand(deps, { federation: alias }, (rt) => performLogin(rt, deps, opts, CLUSTER_LOGIN_SURFACE));
+    });
+
+  authOptions(cluster.command("logout")
+    .description("Revoke the token on the authorization server when it offers revocation, then remove it locally")
+    .option("--local-only", "only remove the local token; do not call the authorization server"))
+    .action((opts: { cluster?: string; federation?: string; localOnly?: boolean }) => {
+      let alias: string;
+      try {
+        alias = destinationAlias(opts.cluster ?? opts.federation);
+      } catch (error) {
+        err(`${CLUSTER_PREFIX} ${publicErrorMessage(error)}\n`);
+        setExitCode(1);
+        return;
+      }
+      return runSentropicSubcommand(deps, { federation: alias }, (rt) => performLogout(rt, opts, CLUSTER_LOGOUT_SURFACE));
+    });
 }

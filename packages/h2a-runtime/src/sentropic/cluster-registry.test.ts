@@ -44,6 +44,7 @@ describe("local cluster registry", () => {
     const program = new Command().exitOverride();
     registerClusterCommand(program, {
       path, out: (line) => { out += line; }, err: (line) => { err += line; }, setExitCode: (value) => { code = value; },
+      sentropic: { env: {}, homeDir: () => dir, cwd: () => "/repo", resolveWorkspace: () => undefined, clientVersion: "0.0.0-test" },
     });
     program.parse(["cluster", ...args], { from: "user" });
     return { out, err, code };
@@ -121,10 +122,14 @@ describe("local cluster registry", () => {
   it("reports paired, unpaired and predefined states and shows the default separately", () => {
     const predefined = loadClusterRegistry(path).clusters;
     seed([...predefined, paired("first"), { ...paired("second"), trust: "unpaired", pairedAt: null }]);
-    expect(run("status").out).toBe("Default cluster: none\npreprod: predefined\nprod: predefined\nfirst: paired\nsecond: unpaired\n");
+    const all = run("status").out;
+    expect(all).toMatch(/^Default cluster: none\npreprod: predefined\nprod: predefined\nfirst: paired\nsecond: unpaired\n/);
+    expect(all).toMatch(/\npreprod: not signed in\n/);
+    expect(all).toMatch(/\nprod: (not signed in|authentication unavailable)\n/);
+    expect(all).toMatch(/\nfirst: authentication unavailable\n/);
     expect(run("use", "first").code).toBe(0);
-    expect(run("status").out).toBe("Default cluster: first\nfirst: paired\n");
-    expect(run("status", "--cluster", "preprod").out).toBe("Default cluster: first\npreprod: predefined\n");
+    expect(run("status").out).toMatch(/^Default cluster: first\nfirst: paired\nfirst: authentication unavailable\n/);
+    expect(run("status", "--cluster", "preprod").out).toBe("Default cluster: first\npreprod: predefined\npreprod: not signed in\n");
   });
 
   it("resolves explicit alias, then default, then an error, and requires pairing", () => {
@@ -438,7 +443,6 @@ describe("h2a cluster login and logout", () => {
     const program = new Command().exitOverride();
     registerClusterCommand(program, {
       path, out: (line) => { out += line; }, err: (line) => { err += line; }, setExitCode: (value) => { code = value; },
-      // @ts-expect-error the cluster auth wiring this exercises lands in the GREEN commit.
       sentropic: { env: {}, fetch, homeDir: () => home, openBrowser: () => false, cwd: () => "/repo", resolveWorkspace: () => undefined, clientVersion: "0.0.0-test" },
     });
     await program.parseAsync(["cluster", ...args], { from: "user" });

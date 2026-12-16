@@ -89,7 +89,12 @@ function runtimeVersion(): string {
   }
 }
 
-function defaultDeps(): SentropicCliDeps {
+/** The process-bound defaults, with `overrides` replacing them (tests, and `h2a cluster login`). */
+export function sentropicCliDeps(overrides: Partial<SentropicCliDeps> = {}): SentropicCliDeps {
+  return { ...unboundDeps(), ...overrides };
+}
+
+function unboundDeps(): SentropicCliDeps {
   return {
     env: process.env,
     fetch: globalThis.fetch,
@@ -114,7 +119,7 @@ function defaultDeps(): SentropicCliDeps {
   };
 }
 
-function makeRuntime(deps: SentropicCliDeps, config: SentropicPublishConfig): PublishRuntime {
+export function makeRuntime(deps: SentropicCliDeps, config: SentropicPublishConfig): PublishRuntime {
   return {
     config,
     fetch: deps.fetch,
@@ -144,12 +149,115 @@ export async function runSentropicSubcommand(
   }
 }
 
-function parseTimeout(raw: string | undefined): number {
+export function parseTimeout(raw: string | undefined): number {
   const value = raw === undefined ? 300 : /^\d{1,4}$/u.test(raw) ? Number(raw) : Number.NaN;
   if (!(value >= 1 && value <= 3600)) {
     throw new SentropicPublishError("usage", "--timeout must be a number of seconds between 1 and 3600");
   }
   return value;
+}
+
+/** The `--no-browser` / `--tenant` / `--timeout` / `--no-refresh` trio every login surface offers. */
+export interface LoginCliOptions {
+  readonly browser: boolean;
+  readonly tenant?: string | undefined;
+  /** Raw `--timeout`, parsed inside the boundary so a bad value is a printed usage error. */
+  readonly timeout?: string | undefined;
+  readonly refresh: boolean;
+}
+
+/** Where a login is offered: the prefix of its lines and the command a user re-runs. */
+export interface LoginSurface {
+  readonly prefix: string;
+  readonly command: string;
+}
+
+const SENTROPIC_LOGIN_SURFACE: LoginSurface = { prefix: PREFIX, command: "h2a sentropic login" };
+/** The cluster surface of the same two actions: its own prefix, and the command a user re-runs. */
+export const CLUSTER_PREFIX = "[h2a] cluster:";
+export const CLUSTER_LOGIN_SURFACE: LoginSurface = { prefix: CLUSTER_PREFIX, command: "h2a cluster login" };
+export const CLUSTER_LOGOUT_SURFACE: LoginSurface = { prefix: CLUSTER_PREFIX, command: "h2a cluster logout" };
+
+/** The one deprecation line the migrated `h2a sentropic <verb>` aliases print on stderr. */
+export function warnDeprecatedVerb(deps: SentropicCliDeps, verb: string): void {
+  deps.err(`h2a sentropic ${verb} is deprecated; use h2a cluster ${verb}\n`);
+}
+
+/**
+ * The action body of a logout, shared by `h2a cluster logout` and its deprecated sentropic alias:
+ * the same revocation and the same token store.
+ */
+export async function performLogout(
+  rt: PublishRuntime,
+  opts: { readonly localOnly?: boolean | undefined },
+  surface: LoginSurface = { prefix: PREFIX, command: "h2a sentropic logout" },
+): Promise<void> {
+  const result = await logout(rt, { localOnly: opts.localOnly === true });
+  if (!result.wasLoggedIn) {
+    rt.log(`${surface.prefix} not logged in`);
+    return;
+  }
+  if (result.server === "revoked") rt.log(`${surface.prefix} token revoked on the authorization server`);
+  rt.log(`${surface.prefix} logged out (local token removed)`);
+}
+
+/** One redacted authentication line for a federation: subject and tenant, never a token. */
+export function authStateLine(deps: SentropicCliDeps, federation: string): string {
+  try {
+    const config = resolvePublishConfig(deps.env, deps.homeDir(), { federation });
+    const session = readSession(makeRuntime(deps, config));
+    if (!session.loggedIn) return "not signed in";
+    const tenant = session.tenantId !== undefined ? ` (tenant ${session.tenantId})` : "";
+    return `signed in as ${session.subject ?? "unknown subject"}${tenant}${session.expired ? ", token expired" : ""}`;
+  } catch {
+    return "authentication unavailable";
+  }
+}
+
+/**
+ * The action body of a login, shared by `h2a sentropic login` and `h2a cluster login`: one OAuth
+ * implementation (PKCE S256, `iss`, `state`, the token store, refresh rotation) behind two
+ * surfaces — the architect plan makes the sentropic verbs deprecated aliases of the cluster ones.
+ */
+export async function performLogin(
+  rt: PublishRuntime,
+  deps: SentropicCliDeps,
+  opts: LoginCliOptions,
+  surface: LoginSurface = SENTROPIC_LOGIN_SURFACE,
+): Promise<void> {
+  const { prefix, command } = surface;
+  const timeoutSeconds = parseTimeout(opts.timeout);
+  const browser = opts.browser && deps.env.H2A_NO_BROWSER !== "1" ? deps.openBrowser : undefined;
+  const result = await login(rt, {
+    openBrowser: browser,
+    ...(opts.tenant !== undefined ? { tenant: opts.tenant } : {}),
+    timeoutSeconds,
+    refresh: opts.refresh,
+  });
+  const who = result.email !== undefined ? `${result.email} (account ${result.subject})` : `account ${result.subject}`;
+  rt.log(`${prefix} signed in as ${who}${result.tenantId !== undefined ? `, tenant ${result.tenantId}` : ""}`);
+  rt.log(
+    `${prefix} token valid until ${result.expiresAt}; ` +
+      (result.refreshable
+        ? "a refresh token is stored and rotated on every refresh"
+        : `no refresh token: run \`${command}\` again when it expires`),
+  );
+  if (result.tenantId === undefined) {
+    rt.log(
+      `${prefix} warning: the token carries no tenant (tid), and the MCP resource server refuses such a token; ` +
+        `an account in several organizations must pick one: \`${command} --tenant <id>\``,
+    );
+  }
+  if (result.grantedScope !== undefined) {
+    const granted = new Set(result.grantedScope.split(" ").filter(Boolean));
+    const missing = (rt.config.scopes ?? PUBLISH_SCOPES).filter((scope) => !granted.has(scope));
+    if (missing.length > 0) {
+      rt.log(
+        `${prefix} warning: ${missing.join(" ")} ${missing.length === 1 ? "was" : "were"} not granted: ` +
+          "the resource server will refuse what needs it (the h2a-cli client must be allowed the MCP scopes)",
+      );
+    }
+  }
 }
 
 function statusForFederation(
@@ -271,10 +379,10 @@ function workspaceTable(entries: readonly WorkspaceEntry[], bound: string | unde
 
 /** Register `h2a sentropic` on `program`. `overrides` replace the process-bound defaults (tests). */
 export function registerSentropicCommand(program: Command, overrides: Partial<SentropicCliDeps> = {}): Command {
-  const deps: SentropicCliDeps = { ...defaultDeps(), ...overrides };
+  const deps: SentropicCliDeps = { ...unboundDeps(), ...overrides };
   const sentropic = program
     .command("sentropic")
-    .description("Sign in to sentropic (preprod), bind this workspace, and check the publish path");
+    .description("Deprecated alias of h2a cluster: sign in to sentropic (preprod), bind this workspace, and check the publish path");
 
   sentropic
     .command("login")
@@ -284,42 +392,10 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
     .option("--tenant <id>", "the sentropic organization (tid) to sign in to, for an account in several")
     .option("--timeout <seconds>", "how long to wait for the browser sign-in (default 300)")
     .option("--no-refresh", "do not ask for a refresh token even when the server offers one")
-    .action((opts: { federation?: string; browser: boolean; tenant?: string; timeout?: string; refresh: boolean }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation }, async (rt) => {
-        const timeoutSeconds = parseTimeout(opts.timeout);
-        const browser = opts.browser && deps.env.H2A_NO_BROWSER !== "1" ? deps.openBrowser : undefined;
-        const result = await login(rt, {
-          openBrowser: browser,
-          ...(opts.tenant !== undefined ? { tenant: opts.tenant } : {}),
-          timeoutSeconds,
-          refresh: opts.refresh,
-        });
-        const who = result.email !== undefined ? `${result.email} (account ${result.subject})` : `account ${result.subject}`;
-        rt.log(`${PREFIX} signed in as ${who}${result.tenantId !== undefined ? `, tenant ${result.tenantId}` : ""}`);
-        rt.log(
-          `${PREFIX} token valid until ${result.expiresAt}; ` +
-            (result.refreshable
-              ? "a refresh token is stored and rotated on every refresh"
-              : "no refresh token: run `h2a sentropic login` again when it expires"),
-        );
-        if (result.tenantId === undefined) {
-          rt.log(
-            `${PREFIX} warning: the token carries no tenant (tid), and the MCP resource server refuses such a token; ` +
-              "an account in several organizations must pick one: `h2a sentropic login --tenant <id>`",
-          );
-        }
-        if (result.grantedScope !== undefined) {
-          const granted = new Set(result.grantedScope.split(" ").filter(Boolean));
-          const missing = (rt.config.scopes ?? PUBLISH_SCOPES).filter((scope) => !granted.has(scope));
-          if (missing.length > 0) {
-            rt.log(
-              `${PREFIX} warning: ${missing.join(" ")} ${missing.length === 1 ? "was" : "were"} not granted: ` +
-                "the resource server will refuse what needs it (the h2a-cli client must be allowed the MCP scopes)",
-            );
-          }
-        }
-      }),
-    );
+    .action((opts: LoginCliOptions & { federation?: string }) => {
+      warnDeprecatedVerb(deps, "login");
+      return runSentropicSubcommand(deps, { federation: opts.federation }, (rt) => performLogin(rt, deps, opts));
+    });
 
   sentropic
     .command("status")
@@ -327,6 +403,7 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
     .option("--json", "machine-readable output")
     .action(async (opts: { federation?: string; json?: boolean }) => {
+      warnDeprecatedVerb(deps, "status");
       try {
         const resolved = resolveAllPublishConfigs(deps.env, deps.homeDir(), { federation: opts.federation });
         const local = deps.resolveWorkspace(deps.cwd());
@@ -434,17 +511,12 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
     .description("Revoke the token on the authorization server when it offers revocation, then remove it locally")
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
     .option("--local-only", "only remove the local token; do not call the authorization server")
-    .action((opts: { federation?: string; localOnly?: boolean }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation }, async (rt) => {
-        const result = await logout(rt, { localOnly: opts.localOnly === true });
-        if (!result.wasLoggedIn) {
-          rt.log(`${PREFIX} not logged in`);
-          return;
-        }
-        if (result.server === "revoked") rt.log(`${PREFIX} token revoked on the authorization server`);
-        rt.log(`${PREFIX} logged out (local token removed)`);
-      }),
-    );
+    .action((opts: { federation?: string; localOnly?: boolean }) => {
+      warnDeprecatedVerb(deps, "logout");
+      return runSentropicSubcommand(deps, { federation: opts.federation }, (rt) =>
+        performLogout(rt, { localOnly: opts.localOnly }, { prefix: PREFIX, command: "h2a sentropic logout" }),
+      );
+    });
 
   sentropic
     .command("tools")
