@@ -136,8 +136,6 @@ function baseEntry(over: Partial<RegistryEntry> = {}): RegistryEntry {
     lastSeenAt: STAMP,
     launchConfigCapturedAt: STAMP,
     remoteControlName: "custom-rc",
-    gatewayMode: "gateway",
-    gatewayProvenance: "explicit",
     ...over,
   };
 }
@@ -338,15 +336,17 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     expect(nonEmptyGroupRes.json).toMatchObject({ kind: "h2a.resume.result", ok: false });
     expect(startNativeSession).not.toHaveBeenCalled();
 
-    // 4. Newer stop intent landing during async gateway prep must refuse before creation.
+    // 4. Newer stop intent landing during async writer collection must refuse before creation.
     nativeSessionState.mockReturnValue({ state: "absent" });
-    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
-      registry.recordOwnerStopIntent(
-        { id: "fake-pane", managedName: MANAGED_NAME, convId: CONV_ID, kind: "local-native" },
-        { path: registryPath(), currentBootId: "fake-boot", opId: "stop-raced" },
-      );
-      return {};
-    });
+    collectActiveWritersSpy.mockImplementationOnce(
+      async (...args: Parameters<typeof activeWritersActual.collectActiveWriters>) => {
+        registry.recordOwnerStopIntent(
+          { id: "fake-pane", managedName: MANAGED_NAME, convId: CONV_ID, kind: "local-native" },
+          { path: registryPath(), currentBootId: "fake-boot", opId: "stop-raced" },
+        );
+        return activeWritersActual.collectActiveWriters(...args);
+      },
+    );
     const racedStopRes = await runResume([
       "fake-pane",
       "--from-owner-stop",
@@ -393,10 +393,12 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     const gate = new Promise<void>((resolve) => {
       releaseGateway = resolve;
     });
-    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
-      await gate;
-      return {};
-    });
+    collectActiveWritersSpy.mockImplementationOnce(
+      async (...args: Parameters<typeof activeWritersActual.collectActiveWriters>) => {
+        await gate;
+        return activeWritersActual.collectActiveWriters(...args);
+      },
+    );
 
     stdoutLines = [];
     const first = main([
@@ -410,7 +412,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
       String(valid.revision),
       "--json",
     ]);
-    await vi.waitFor(() => expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(collectActiveWritersSpy).toHaveBeenCalledTimes(1));
 
     const second = await main([
       "node",
@@ -425,6 +427,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     ]);
     expect(second).not.toBe(0);
     expect(startNativeSession).not.toHaveBeenCalled();
+    process.exitCode = undefined;
 
     releaseGateway();
     expect(await first).toBe(0);
@@ -442,15 +445,17 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
 
     // Concurrent restarts targeting two distinct stopped rows sharing the same convId.
     startNativeSession.mockClear();
-    acquireLlmMeshSessionEnv.mockReset();
+    collectActiveWritersSpy.mockClear();
     let releaseTwinGate!: () => void;
     const twinGate = new Promise<void>((resolve) => {
       releaseTwinGate = resolve;
     });
-    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
-      await twinGate;
-      return {};
-    });
+    collectActiveWritersSpy.mockImplementationOnce(
+      async (...args: Parameters<typeof activeWritersActual.collectActiveWriters>) => {
+        await twinGate;
+        return activeWritersActual.collectActiveWriters(...args);
+      },
+    );
     writeEntries([
       baseEntry({
         id: "pane-a",
@@ -475,8 +480,6 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
               cwd: "/fictitious/project",
               launchConfigCapturedAt: STAMP,
               remoteControlName: "custom-rc",
-              gatewayMode: "gateway",
-              gatewayProvenance: "explicit",
             },
           },
         },
@@ -504,8 +507,6 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
               cwd: "/fictitious/project",
               launchConfigCapturedAt: STAMP,
               remoteControlName: "custom-rc",
-              gatewayMode: "gateway",
-              gatewayProvenance: "explicit",
             },
           },
         },
@@ -522,7 +523,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
       "2",
       "--json",
     ]);
-    await vi.waitFor(() => expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(collectActiveWritersSpy).toHaveBeenCalledTimes(1));
     const twinBExit = await main([
       "node",
       "h2a",
@@ -535,6 +536,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
       "--json",
     ]);
     expect(twinBExit).not.toBe(0);
+    process.exitCode = undefined;
     releaseTwinGate();
     expect(await twinA).toBe(0);
     expect(startNativeSession).toHaveBeenCalledTimes(1);
@@ -542,7 +544,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     // Concurrent `h2a run --resume <CONV_ID>` must yield while strict restart holds claim.
     startNativeSession.mockClear();
     startNativeSessionSingleShot.mockClear();
-    acquireLlmMeshSessionEnv.mockReset();
+    collectActiveWritersSpy.mockClear();
     const freshForRun = seedStoppedEntry(baseEntry());
     const projDir = join(scratch, "fictitious-proj");
     mkdirSync(projDir, { recursive: true });
@@ -550,10 +552,12 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     const runGate = new Promise<void>((resolve) => {
       releaseRunGate = resolve;
     });
-    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
-      await runGate;
-      return {};
-    });
+    collectActiveWritersSpy.mockImplementationOnce(
+      async (...args: Parameters<typeof activeWritersActual.collectActiveWriters>) => {
+        await runGate;
+        return activeWritersActual.collectActiveWriters(...args);
+      },
+    );
     const strictFirst = main([
       "node",
       "h2a",
@@ -565,9 +569,10 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
       String(freshForRun.revision),
       "--json",
     ]);
-    await vi.waitFor(() => expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(collectActiveWritersSpy).toHaveBeenCalledTimes(1));
     await main(["node", "h2a", "run", "claude", "--resume", CONV_ID, "--no-attach", projDir]);
     expect(startNativeSessionSingleShot).not.toHaveBeenCalled();
+    process.exitCode = undefined;
     releaseRunGate();
     expect(await strictFirst).toBe(0);
     expect(startNativeSession).toHaveBeenCalledTimes(1);
@@ -729,29 +734,31 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
 
     startNativeSession.mockClear();
     const fresh = seedStoppedEntry(baseEntry());
-    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
-      const current = registry.loadRegistry(registryPath());
-      if (current.state !== "ok") {
-        throw new Error("fixture: unreadable registry");
-      }
-      writeEntries(current.entries.map((entry) => {
-        if (entry.id !== "fake-pane" || !entry.stopIntent?.nativeStop?.launch) {
-          return entry;
+    collectActiveWritersSpy.mockImplementationOnce(
+      async (...args: Parameters<typeof activeWritersActual.collectActiveWriters>) => {
+        const current = registry.loadRegistry(registryPath());
+        if (current.state !== "ok") {
+          throw new Error("fixture: unreadable registry");
         }
-        return {
-          ...entry,
-          cwd: "/fictitious/other",
-          stopIntent: {
-            ...entry.stopIntent,
-            nativeStop: {
-              ...entry.stopIntent.nativeStop,
-              launch: { ...entry.stopIntent.nativeStop.launch, cwd: "/fictitious/other" },
+        writeEntries(current.entries.map((entry) => {
+          if (entry.id !== "fake-pane" || !entry.stopIntent?.nativeStop?.launch) {
+            return entry;
+          }
+          return {
+            ...entry,
+            cwd: "/fictitious/other",
+            stopIntent: {
+              ...entry.stopIntent,
+              nativeStop: {
+                ...entry.stopIntent.nativeStop,
+                launch: { ...entry.stopIntent.nativeStop.launch, cwd: "/fictitious/other" },
+              },
             },
-          },
-        };
-      }));
-      return {};
-    });
+          };
+        }));
+        return activeWritersActual.collectActiveWriters(...args);
+      },
+    );
     const changedLaunch = await runResume([
       "fake-pane",
       "--from-owner-stop",
