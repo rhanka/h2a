@@ -643,12 +643,9 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     }
   });
 
-  // NOTIFY-POLL-01: every attachment of a central consumes ONE shared scan per
-  // cadence instead of repeating presence/inbox/journal discovery per attachment.
+  // NOTIFY-POLL-01: central-owned shared scan per cadence (independent of attachment lifetime).
   if (options.centralAttachment && options.store) {
-    const source = { root, scanFreshPeers: (now: number) => server.sessions.scanFresh(now, { sweep: false }) };
-    const cadence = notifyIntervalMs ?? H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS;
-    server.notifications.useSharedPoller(sharedNotificationPoller(options.store, source, cadence));
+    server.notifications.useSharedPoller(sharedNotificationPoller(options.store, notifyIntervalMs ?? H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, root));
   }
 
   // ---------------------------------------------------------------------------
