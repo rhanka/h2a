@@ -617,6 +617,7 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     const activeTmp = mkdtempSync(join(env.tmpBase, "run-active-"));
     const stuckTmp = mkdtempSync(join(env.tmpBase, "run-stuck-"));
     const enoentTmp = mkdtempSync(join(env.tmpBase, "run-enoent-"));
+    const cleanTmp = mkdtempSync(join(env.tmpBase, "run-cleanp-"));
     const victimDir = join(env.root, "unrelated-victim");
     mkdirSync(victimDir, { recursive: true });
     writeFileSync(join(victimDir, "keep.txt"), "do-not-delete\n");
@@ -666,6 +667,18 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     seedManifest("run-active", activeTmp, { composeProjects: ["active-owned"] });
     seedManifest("run-stuck", stuckTmp, { composeProjects: ["stuck-owned"] });
     seedManifest("run-enoent", enoentTmp, { composeProjects: ["enoent-owned"] });
+    seedManifest("run-cleanp", cleanTmp, {
+      composeProjects: ["cleanp-owned"],
+      state: "cleanup-pending",
+      outcomeState: "done",
+      capacityRetained: true,
+    });
+    seedManifest("run-relp", join(env.tmpBase, "run-relp-gone"), {
+      composeProjects: [],
+      state: "release-pending",
+      outcomeState: "failed",
+      capacityRetained: true,
+    });
     seedManifest("run-forged", victimDir, { composeProjects: ["forged-proj"], composeOwnership: [] });
     seedManifest("run-done", join(env.tmpBase, "gone"), {
       composeProjects: ["already-done-proj"],
@@ -717,7 +730,13 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
       runDocker: (args) => {
         if (args[0] === "ps") {
           const proj = args[3]?.split("=")[1] ?? "";
-          const id = proj.replace("-owned", "").replace("orphan", "run-dead").replace("active", "run-active").replace("stuck", "run-stuck");
+          const map: Record<string, string> = {
+            "orphan-owned": "run-dead",
+            "active-owned": "run-active",
+            "stuck-owned": "run-stuck",
+            "cleanp-owned": "run-cleanp",
+          };
+          const id = map[proj] ?? proj;
           return { status: 0, stdout: `${id}\t${unitOf(id)}\n`, stderr: "" };
         }
         if (args[0] === "compose" && args[1] === "-p" && args[2]) dockerProjs.push(args[2]);
@@ -735,6 +754,10 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     expect(byId.get("run-dead")?.state).toBe("interrupted");
     expect(byId.get("run-dead")?.finalizedAt).toBeDefined();
     expect(byId.get("run-active")?.state).toBe("interrupted");
+    expect(byId.get("run-cleanp")?.state).toBe("interrupted");
+    expect(byId.get("run-cleanp")?.finalizedAt).toBeDefined();
+    expect(byId.get("run-relp")?.state).toBe("interrupted");
+    expect(byId.get("run-relp")?.finalizedAt).toBeDefined();
     expect(byId.get("run-stuck")?.state).toBe("quarantined");
     expect(byId.get("run-stuck")?.finalizedAt).toBeUndefined();
     expect(byId.get("run-stuck")?.capacityRetained).toBe(true);
@@ -744,10 +767,11 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     expect(byId.get("run-forged")?.finalizedAt).toBeUndefined();
     expect(byId.has("run-done")).toBe(false);
 
-    expect(dockerProjs.sort()).toEqual(["active-owned", "orphan-owned"].sort());
-    expect(released.sort()).toEqual(["run-active", "run-dead"].sort());
+    expect(dockerProjs.sort()).toEqual(["active-owned", "cleanp-owned", "orphan-owned"].sort());
+    expect(released.sort()).toEqual(["run-active", "run-cleanp", "run-dead", "run-relp"].sort());
     expect(existsSync(deadTmp)).toBe(false);
     expect(existsSync(activeTmp)).toBe(false);
+    expect(existsSync(cleanTmp)).toBe(false);
     expect(existsSync(stuckTmp)).toBe(true);
     expect(existsSync(enoentTmp)).toBe(true);
     expect(existsSync(join(victimDir, "keep.txt"))).toBe(true);
