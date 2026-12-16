@@ -63,6 +63,9 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   assert.equal(manifest.version, "0.6.0-pre.1");
   assert.notEqual(manifest.private, true, "@sentropic/cli must not be marked private");
   assert.equal(manifest.publishConfig?.access, "public");
+  assert.equal(manifest.engines?.node, ">=22.15.0");
+  assert.equal(manifest.dependencies?.["@sentropic/build-cli"], "0.2.0");
+  assert.equal(manifest.peerDependencies?.["@sentropic/build-cli"], undefined);
   assert.deepEqual(manifest.bin, { stp: "./bin/stp.mjs", sentropic: "./bin/stp.mjs" });
 
   const workRoot = createPrivateTestDirectory("cli1-pack-");
@@ -73,12 +76,8 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   const isolatedProject = join(workRoot, "isolated-project");
   mkdirSync(packDir, { recursive: true });
   mkdirSync(isolatedProject, { recursive: true });
-  writeFileSync(
-    join(isolatedProject, "package.json"),
-    JSON.stringify({ name: "isolated-stp-consumer", version: "0.0.0", private: true, type: "module" }, null, 2),
-  );
 
-  // 1. Pack @sentropic/cli from the workspace package directory.
+  // 1. Pack @sentropic/cli and the local @sentropic/build-cli runtime dependency offline.
   const packed = runNpm(["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", packDir], cliPkgDir, env);
   assert.equal(packed.status, 0, `npm pack failed: ${packed.stderr}`);
   const receipt = JSON.parse(packed.stdout)[0];
@@ -87,6 +86,30 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   const tarballPath = join(packDir, receipt.filename);
   assert.ok(existsSync(tarballPath), `tarball must exist at ${tarballPath}`);
 
+  const buildCliPkgDir = fileURLToPath(new URL("../../../node_modules/@sentropic/build-cli", import.meta.url));
+  const packedBuildCli = runNpm(["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", packDir], buildCliPkgDir, env);
+  assert.equal(packedBuildCli.status, 0, `npm pack build-cli failed: ${packedBuildCli.stderr}`);
+  const buildCliReceipt = JSON.parse(packedBuildCli.stdout)[0];
+  const buildCliTarball = join(packDir, buildCliReceipt.filename);
+  assert.ok(existsSync(buildCliTarball), `build-cli tarball must exist at ${buildCliTarball}`);
+
+  // Override @sentropic/build-cli to the local packed tarball so npm resolves it offline
+  // ONLY if @sentropic/cli declares it as a runtime dependency.
+  writeFileSync(
+    join(isolatedProject, "package.json"),
+    JSON.stringify(
+      {
+        name: "isolated-stp-consumer",
+        version: "0.0.0",
+        private: true,
+        type: "module",
+        overrides: { "@sentropic/build-cli": `file:${buildCliTarball}` },
+      },
+      null,
+      2,
+    ),
+  );
+
   // 2. Clean isolated install OUTSIDE the monorepo workspace (under worktree tmp/).
   const installed = runNpm(
     ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", tarballPath],
@@ -94,6 +117,10 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     env,
   );
   assert.equal(installed.status, 0, `isolated npm install failed: ${installed.stderr}`);
+  assert.ok(
+    existsSync(join(isolatedProject, "node_modules", "@sentropic", "build-cli", "package.json")),
+    "clean install of @sentropic/cli must install its runtime dependency @sentropic/build-cli",
+  );
 
   const stpBin = join(isolatedProject, "node_modules", ".bin", "stp");
   const sentropicBin = join(isolatedProject, "node_modules", ".bin", "sentropic");
@@ -111,10 +138,12 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.equal(normalizeOutput(a.stdout), normalizeOutput(b.stdout));
     assert.match(a.stdout, /Usage:/);
     assert.match(a.stdout, /--version \| -v/);
-    assert.match(a.stdout, /commands/);
+    assert.match(a.stdout, /\bapp\b/);
+    assert.match(a.stdout, /\bcommands\b/);
+    assert.match(a.stdout, /\bsurface\b/);
   }
 
-  // 4. Version contract: --version and -v match identically.
+  // 4. Version contract: --version and -v match identically and include app + surface.
   for (const flag of ["--version", "-v"]) {
     const a = runBinary(stpBin, [flag], isolatedProject, env);
     const b = runBinary(sentropicBin, [flag], isolatedProject, env);
@@ -124,6 +153,40 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.equal(b.stderr, "");
     assert.equal(a.stdout, b.stdout);
     assert.equal(a.stdout.split("\n")[0], "stp 0.6.0-pre.1");
+    assert.match(a.stdout, /\bapp 0\.2\.0\b/);
+    assert.match(a.stdout, /\bsurface 0\.6\.0-pre\.1\b/);
+  }
+
+  // 4b. Built-in / runtime-dependency subcommands (`app` and restored `surface`) work after clean install.
+  {
+    const appA = runBinary(stpBin, ["app", "--help"], isolatedProject, env);
+    const appB = runBinary(sentropicBin, ["app", "--help"], isolatedProject, env);
+    assert.equal(appA.status, 0, appA.stderr);
+    assert.equal(appB.status, 0, appB.stderr);
+    assert.equal(appA.stderr, "");
+    assert.equal(appB.stderr, "");
+    assert.equal(appA.stdout, appB.stdout);
+    assert.match(appA.stdout, /stp app init <name>/);
+  }
+  {
+    const surfHelpA = runBinary(stpBin, ["surface", "--help"], isolatedProject, env);
+    const surfHelpB = runBinary(sentropicBin, ["surface", "--help"], isolatedProject, env);
+    assert.equal(surfHelpA.status, 0, surfHelpA.stderr);
+    assert.equal(surfHelpB.status, 0, surfHelpB.stderr);
+    assert.equal(surfHelpA.stdout, surfHelpB.stdout);
+    assert.match(surfHelpA.stdout, /stp surface build <manifest> \[--refresh\]/);
+    assert.match(surfHelpA.stdout, /stp surface validate <manifest>/);
+
+    const repoFixtureDir = join(isolatedProject, "fixture-repo");
+    mkdirSync(repoFixtureDir, { recursive: true });
+    const manifestFile = join(isolatedProject, "surface.json");
+    writeFileSync(manifestFile, JSON.stringify({ id: "pack-surface", repos: [{ path: repoFixtureDir }] }));
+    const valA = runBinary(stpBin, ["surface", "validate", manifestFile], isolatedProject, env);
+    const valB = runBinary(sentropicBin, ["surface", "validate", manifestFile], isolatedProject, env);
+    assert.equal(valA.status, 0, valA.stderr);
+    assert.equal(valB.status, 0, valB.stderr);
+    assert.equal(valA.stdout, valB.stdout);
+    assert.match(valA.stdout, /AnalysisSurface manifest "pack-surface" is valid \(1 repo\)\./);
   }
 
   // 5. Command compatibility inventory: human and JSON views match identically.
@@ -144,10 +207,14 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   assert.equal(inventory.cliVersion, "0.6.0-pre.1");
   const byName = new Map(inventory.commands.map((c) => [c.name, c]));
 
-  for (const name of ["commands", "app", "focus", "agent-stats", "design", "h2a", "knowledge", "remote", "track", "report"]) {
+  for (const name of ["commands", "app", "focus", "surface", "agent-stats", "design", "h2a", "knowledge", "remote", "track", "report"]) {
     assert.equal(byName.get(name)?.status, "implemented", `expected ${name} to be implemented`);
     assert.ok(byName.get(name)?.reason?.trim(), `expected non-empty reason for ${name}`);
   }
+  assert.equal(byName.get("surface")?.deprecated, true, "surface must be marked deprecated");
+  assert.match(byName.get("surface")?.reason ?? "", /deprecated/i);
+  assert.match(byName.get("surface")?.reason ?? "", /stp git/i);
+  assert.match(byName.get("surface")?.reason ?? "", /CLI3\/CLI4/);
   for (const [name, lot] of [
     ["login", "CLI2"],
     ["logout", "CLI2"],
@@ -162,10 +229,8 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.equal(byName.get(name)?.targetLot, lot, `expected ${name} targetLot ${lot}`);
     assert.ok(byName.get(name)?.reason?.trim(), `expected non-empty reason for ${name}`);
   }
-  for (const name of ["surface", "harness"]) {
-    assert.equal(byName.get(name)?.status, "removed", `expected ${name} to be removed`);
-    assert.ok(byName.get(name)?.reason?.trim(), `expected non-empty reason for ${name}`);
-  }
+  assert.equal(byName.get("harness")?.status, "removed", "expected harness to be removed");
+  assert.ok(byName.get("harness")?.reason?.trim(), "expected non-empty reason for harness");
 
   // 6. Unknown-command, planned-command, and removed-command exit behaviour match identically.
   {
@@ -191,8 +256,8 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.match(a.stderr, /h2a sentropic login/);
   }
   {
-    const a = runBinary(stpBin, ["surface", "validate", "x.json"], isolatedProject, env);
-    const b = runBinary(sentropicBin, ["surface", "validate", "x.json"], isolatedProject, env);
+    const a = runBinary(stpBin, ["harness"], isolatedProject, env);
+    const b = runBinary(sentropicBin, ["harness"], isolatedProject, env);
     assert.equal(a.status, 1);
     assert.equal(b.status, 1);
     assert.equal(a.stdout, "");
@@ -270,6 +335,40 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.match(brokenA.stderr, /@sentropic\/design-system-skills\/cli/);
   } finally {
     rmSync(brokenDir, { recursive: true, force: true });
+  }
+
+  // Missing transitive dependency inside an installed plugin fails loudly (ERR_MODULE_NOT_FOUND != absence).
+  const missingTransitiveDir = installSyntheticPlugin(
+    isolatedProject,
+    "@sentropic/design-system-skills",
+    { name: "@sentropic/design-system-skills", version: "0.0.1-missing-dep", type: "module", exports: { "./cli": "./cli.mjs" } },
+    `import "nonexistent-transitive-dep-cli1-fixture";\nexport const version = "0.0.1";\nexport async function run() { return 0; }\n`,
+  );
+  try {
+    const transA = runBinary(stpBin, ["--help"], isolatedProject, env);
+    const transB = runBinary(sentropicBin, ["--help"], isolatedProject, env);
+    assert.equal(transA.status, 1);
+    assert.equal(transB.status, 1);
+    assert.equal(transA.stderr, transB.stderr);
+    assert.match(transA.stderr, /design/);
+    assert.match(transA.stderr, /nonexistent-transitive-dep-cli1-fixture/);
+  } finally {
+    rmSync(missingTransitiveDir, { recursive: true, force: true });
+  }
+
+  // Installed @sentropic/h2a with malformed package.json reports a diagnostic before exiting 1.
+  const badH2aDir = join(isolatedProject, "node_modules", "@sentropic", "h2a");
+  mkdirSync(badH2aDir, { recursive: true });
+  writeFileSync(join(badH2aDir, "package.json"), "{ malformed json");
+  try {
+    const badH2aA = runBinary(stpBin, ["--help"], isolatedProject, env);
+    const badH2aB = runBinary(sentropicBin, ["--help"], isolatedProject, env);
+    assert.equal(badH2aA.status, 1);
+    assert.equal(badH2aB.status, 1);
+    assert.equal(badH2aA.stderr, badH2aB.stderr);
+    assert.match(badH2aA.stderr, /h2a/i);
+  } finally {
+    rmSync(badH2aDir, { recursive: true, force: true });
   }
 
   // 8. Existing h2a binary still works unchanged (including h2a sentropic login path).
