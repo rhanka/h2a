@@ -109,7 +109,10 @@ test("C5-CLK-03: /proc/uptime quantization at the 1 s cadence is not a discontin
     const res = clock.observeContinuity();
     assert.equal(res.ok, true, `tick ${tick}: ${JSON.stringify(res)}`);
     assert.equal(res.monoDeltaMs, 1_003);
-    assert.equal(res.bootDeltaMs, 1_000, "the boot clock lags by the 10 ms quantization step");
+    // Each boot reading is truncated to its own 10 ms step, so the delta is the
+    // true interval off by less than one step, in either direction.
+    const skew = Math.abs(res.monoDeltaMs - res.bootDeltaMs);
+    assert.ok(skew < 10, `the boot delta is within one quantization step: ${skew}`);
   }
 });
 
