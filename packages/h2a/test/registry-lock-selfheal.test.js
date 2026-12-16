@@ -256,12 +256,15 @@ test('should keep simulatedReboot /proc/uptime coherent with readFileSync after 
   const { root, lock } = lab(t);
   fs.writeFileSync(lock, '');
   const realNow = Date.now;
-  let skewMs = 0;
-  Date.now = () => realNow() + skewMs;
+  // Charge clock observations (1 ms per call) rather than variable fsync
+  // latency against the 250 ms lock budget, while still letting simulatedReboot
+  // advance /proc/uptime across an explicit >2 s jump before readFileSync.
+  let clockMs = realNow();
+  Date.now = () => clockMs++;
   const restore = reboot(root);
   try {
     // Simulate >2 s cold worker startup between preload and locks.ts readFileSync('/proc/uptime').
-    skewMs = 3_500;
+    clockMs += 3_500;
     assert.equal(withLockSync(lock, () => 'recovered', { timeoutMs: 250, pollMs: 5 }), 'recovered');
     assert.equal(backups(lock).length, 1);
   } finally {

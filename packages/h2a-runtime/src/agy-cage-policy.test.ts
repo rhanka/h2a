@@ -13,11 +13,15 @@ import {
 } from "./agy-cage-policy.js";
 
 const REPO_ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."));
-const FIXTURE_BASE = join(REPO_ROOT, "tmp", "agy-cage-policy-test");
+const FIXTURE_BASE = join(
+  process.env.H2A_TEST_STATE_ROOT?.trim() || join(REPO_ROOT, "tmp"),
+  "agy-cage-policy-test",
+);
 const tempRoots: string[] = [];
 
 function makeTempDir(prefix: string): string {
-  mkdirSync(FIXTURE_BASE, { recursive: true });
+  mkdirSync(FIXTURE_BASE, { recursive: true, mode: 0o700 });
+  chmodSync(FIXTURE_BASE, 0o700);
   const dir = mkdtempSync(join(FIXTURE_BASE, prefix));
   tempRoots.push(dir);
   return realpathSync(dir);
@@ -136,6 +140,7 @@ describe("AGY-CAGE-01 C1 policy", () => {
     }))).toMatchObject({
       allowed: false,
       code: "agy-cage-disabled",
+      reason: expect.stringMatching(/group- or other-writable/),
     });
 
     // Valid protected file on disk enables the backend.
