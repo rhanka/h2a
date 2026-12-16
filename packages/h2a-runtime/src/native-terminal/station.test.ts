@@ -4708,8 +4708,7 @@ describe("durable stopped-row projection (#997 D)", () => {
           launch: {
             tool: "claude",
             cwd,
-            source: "run",
-            gatewayMode: "direct",
+            launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
             remoteControlName: "rc-other",
           },
         },
@@ -4872,8 +4871,7 @@ describe("durable stopped-row projection (#997 D)", () => {
           launch: {
             tool: "claude",
             cwd,
-            source: "run",
-            gatewayMode: "direct",
+            launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
             remoteControlName: `rc-${id}`,
           },
         },
