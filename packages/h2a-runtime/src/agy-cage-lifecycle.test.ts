@@ -410,4 +410,101 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     }
   });
 
+  it("orphan-recovery: reconciles interrupted runs in trustedRunDir, preserves worktrees/foreign compose, and quarantines unverified stops", async () => {
+    const env = makeFixtureEnv();
+    const deadTmp = mkdtempSync(join(env.tmpBase, "run-dead-"));
+    const activeTmp = mkdtempSync(join(env.tmpBase, "run-active-"));
+    const stuckTmp = mkdtempSync(join(env.tmpBase, "run-stuck-"));
+    const deadUnit = "h2a-h-cond--lane-1-run-dead.scope";
+    const activeUnit = "h2a-h-cond--lane-1-run-active.scope";
+    const stuckUnit = "h2a-h-cond--lane-1-run-stuck.scope";
+
+    const seedManifest = (runId: string, scopeUnit: string, tmpDir: string, extra: Record<string, unknown> = {}) => {
+      writeFileSync(
+        join(env.trustedRunDir, `${runId}.lane.json`),
+        JSON.stringify({
+          schema: AGY_CAGE_OWNERSHIP_SCHEMA,
+          runId,
+          lane: "lane-1",
+          conductor: "h-cond",
+          slice: AGY_CAGE_SLICE,
+          scopeUnit,
+          worktree: env.worktree,
+          repoRoot: env.repoRoot,
+          model: "gemini-4-hydrogen-high",
+          briefRef: `sha256:${runId}`,
+          tmpDir,
+          logFile: join(env.trustedRunDir, `${runId}.log`),
+          doneFile: join(env.trustedRunDir, `${runId}.done`),
+          reportFile: join(env.trustedRunDir, `${runId}-last.md`),
+          composeProjects: extra.composeProjects ?? [],
+          startedAt: "2026-12-15T21:00:00.000Z",
+          startedEpoch: 1797368400,
+          state: "starting",
+          ...extra,
+        }),
+      );
+    };
+
+    seedManifest("run-dead", deadUnit, deadTmp, { composeProjects: ["orphan-owned"] });
+    seedManifest("run-active", activeUnit, activeTmp, { composeProjects: ["active-owned"] });
+    seedManifest("run-stuck", stuckUnit, stuckTmp, { composeProjects: ["stuck-owned"] });
+    seedManifest("run-done", "h2a-h-cond--lane-1-run-done.scope", join(env.tmpBase, "gone"), {
+      composeProjects: ["already-done-proj"],
+      state: "done",
+      finalizedAt: "2026-12-15T21:30:00.000Z",
+    });
+
+    // Worktree decoy must never be reconciled or trusted.
+    writeFileSync(
+      join(env.worktree, ".h2a-lane.json"),
+      JSON.stringify({ schema: AGY_CAGE_OWNERSHIP_SCHEMA, runId: "decoy", composeProjects: ["foreign-decoy"] }),
+    );
+
+    const stopCalls: string[] = [];
+    const dockerProjs: string[] = [];
+    const released: string[] = [];
+    const stuckCg = `/user.slice/user-1000.slice/user@1000.service/${AGY_CAGE_SLICE}/${stuckUnit}`;
+    const activeCg = `/user.slice/user-1000.slice/user@1000.service/${AGY_CAGE_SLICE}/${activeUnit}`;
+
+    const results = await reconcileOrphanedRuns(
+      env.trustedRunDir,
+      makeRunningDeps({
+        inspectScope: (unit) => {
+          if (unit === activeUnit) return { active: true, cgroupPath: activeCg, populated: true };
+          if (unit === stuckUnit) return { active: true, cgroupPath: stuckCg, populated: true };
+          return { active: false, populated: false };
+        },
+        runSystemctl: (args) => {
+          if (args[0] === "--user" && args[1] === "stop" && args[2]) stopCalls.push(args[2]);
+          return { status: 0, stdout: "", stderr: "" };
+        },
+        readCgroupFile: (p) => {
+          if (p === `/sys/fs/cgroup${stuckCg}/cgroup.events`) return "populated 1\n";
+          return "populated 0\n";
+        },
+        runDocker: (args) => {
+          if (args[0] === "compose" && args[1] === "-p" && args[2]) dockerProjs.push(args[2]);
+          return { status: 0, stdout: "", stderr: "" };
+        },
+        onReleaseAdmission: (m) => {
+          released.push(m.runId);
+        },
+      }),
+    );
+
+    expect(results.map((r) => [r.runId, r.state, r.recovered])).toEqual([
+      ["run-active", "interrupted", true],
+      ["run-dead", "interrupted", true],
+      ["run-stuck", "quarantined", true],
+    ]);
+    expect(stopCalls.sort()).toEqual([activeUnit, stuckUnit].sort());
+    expect(dockerProjs.sort()).toEqual(["active-owned", "orphan-owned"].sort());
+    expect(released.sort()).toEqual(["run-active", "run-dead"].sort());
+    expect(existsSync(deadTmp)).toBe(false);
+    expect(existsSync(activeTmp)).toBe(false);
+    expect(existsSync(stuckTmp)).toBe(true);
+    expect(existsSync(env.worktree)).toBe(true);
+    expect(readFileSync(join(env.worktree, "sentinel.txt"), "utf8")).toBe("keep-worktree\n");
+  });
 });
