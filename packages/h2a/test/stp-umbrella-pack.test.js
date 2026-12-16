@@ -382,12 +382,18 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   assert.equal(h2aHelp.status, 0, h2aHelp.stderr);
   assert.ok(h2aHelp.stdout.length > 0);
 
+  // `h2a sentropic` was removed (owner order, 16/12): its verbs live under `h2a cluster`.
   const h2aSentropicHelp = spawnSync(process.execPath, [h2aBin, "sentropic", "--help"], { encoding: "utf8", env });
   assert.ifError(h2aSentropicHelp.error);
-  assert.equal(h2aSentropicHelp.status, 0, h2aSentropicHelp.stderr);
-  assert.match(h2aSentropicHelp.stdout, /\blogin\b/);
-  assert.match(h2aSentropicHelp.stdout, /\blogout\b/);
-  assert.match(h2aSentropicHelp.stdout, /\bstatus\b/);
+  assert.equal(h2aSentropicHelp.status, 2, h2aSentropicHelp.stderr);
+  assert.equal(h2aSentropicHelp.stdout, "");
+  assert.equal(h2aSentropicHelp.stderr, "h2a sentropic was removed; use h2a cluster <verb>\n");
+  const h2aClusterHelp = spawnSync(process.execPath, [h2aBin, "cluster", "--help"], { encoding: "utf8", env });
+  assert.ifError(h2aClusterHelp.error);
+  assert.equal(h2aClusterHelp.status, 0, h2aClusterHelp.stderr);
+  assert.match(h2aClusterHelp.stdout, /\blogin\b/);
+  assert.match(h2aClusterHelp.stdout, /\blogout\b/);
+  assert.match(h2aClusterHelp.stdout, /\bstatus\b/);
 
   const h2aStpVer = spawnSync(process.execPath, [h2aBin, "stp", "--version"], { encoding: "utf8", env });
   assert.ifError(h2aStpVer.error);

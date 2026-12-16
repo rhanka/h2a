@@ -8,9 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LOCK_STALE_MS } from "../file-lock.js";
 import { readAuth, writeAuth } from "./auth-token.js";
-import { registerSentropicCommand } from "./cli.js";
 import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
 import { requireClientId, resolvePublishConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
+import { registerRemovedSentropicCommand } from "./cli.js";
 
 function paired(alias: string): ClusterRecord {
   const origin = `https://${alias}.example.test`;
@@ -129,7 +129,7 @@ describe("local cluster registry", () => {
     expect(all).toMatch(/\nfirst: authentication unavailable\n/);
     expect(run("use", "first").code).toBe(0);
     expect(run("status").out).toMatch(/^Default cluster: first\nfirst: paired\nfirst: authentication unavailable\n/);
-    expect(run("status", "--cluster", "preprod").out).toBe("Default cluster: first\npreprod: predefined\npreprod: not signed in\n");
+    expect(run("status", "--cluster", "preprod").out).toMatch(/^Default cluster: first\npreprod: predefined\npreprod: not signed in\n/);
   });
 
   it("resolves explicit alias, then default, then an error, and requires pairing", () => {
@@ -449,19 +449,6 @@ describe("h2a cluster login and logout", () => {
     return { out, err, code };
   }
 
-  /** The same run through the deprecated `h2a sentropic` surface, for comparison. */
-  async function sentropic(args: string[], fetch: typeof globalThis.fetch) {
-    let out = "";
-    let err = "";
-    let code = 0;
-    const program = new Command().exitOverride();
-    registerSentropicCommand(program, {
-      env: {}, fetch, homeDir: () => home, openBrowser: () => false, cwd: () => "/repo", resolveWorkspace: () => undefined, clientVersion: "0.0.0-test",
-    });
-    await program.parseAsync(["sentropic", ...args], { from: "user" });
-    return { out, err, code };
-  }
-
   const discovery = (fetch: ReturnType<typeof vi.fn>) => fetch.mock.calls.map(([url]) => String(url));
 
   it("resolves --cluster, then the default cluster, then refuses without one", async () => {
@@ -478,13 +465,13 @@ describe("h2a cluster login and logout", () => {
     expect(accepted.err).toMatch(/offline/i);
   });
 
-  it("dispatches login to the sentropic OAuth implementation with the same configuration", async () => {
+  it("dispatches login to the historical OAuth implementation through --cluster or --federation", async () => {
     seedRegistry("stage");
     const forCluster = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
     await cluster(["login", "--cluster", "stage"], forCluster);
-    const forSentropic = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
-    await sentropic(["login", "--federation", "stage"], forSentropic);
-    expect(discovery(forCluster)).toEqual(discovery(forSentropic));
+    const forFederation = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
+    await cluster(["login", "--federation", "stage"], forFederation);
+    expect(discovery(forCluster)).toEqual(discovery(forFederation));
     expect(discovery(forCluster).length).toBeGreaterThan(0);
   });
 
@@ -507,16 +494,20 @@ describe("h2a cluster login and logout", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("prints one deprecation line on stderr for the migrated sentropic verbs only", async () => {
-    seedRegistry("stage");
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
-    for (const verb of ["login", "status", "logout"] as const) {
-      const run = await sentropic(verb === "login" ? [verb, "--federation", "stage"] : [verb], fetch);
-      const lines = run.err.split("\n").filter((line) => line.includes("deprecated"));
-      expect(lines, verb).toEqual([`h2a sentropic ${verb} is deprecated; use h2a cluster ${verb}`]);
+  it("removes h2a sentropic: exit 2 and exactly one stderr line, for every argument", () => {
+    for (const args of [["sentropic"], ["sentropic", "login"], ["sentropic", "--help"], ["sentropic", "bind", "ws-1", "--federation", "stage"]]) {
+      let out = "";
+      let err = "";
+      let code = 0;
+      const program = new Command().exitOverride();
+      registerRemovedSentropicCommand(program, {
+        err: (line) => { err += line; }, setExitCode: (value) => { code = value; },
+      });
+      program.parse(args, { from: "user" });
+      expect(out, args.join(" ")).toBe("");
+      expect(err, args.join(" ")).toBe("h2a sentropic was removed; use h2a cluster <verb>\n");
+      expect(code, args.join(" ")).toBe(2);
     }
-    const bind = await sentropic(["unbind"], fetch);
-    expect(bind.err).not.toMatch(/deprecated/i);
   });
 
   it("appends the redacted authentication state per cluster to status", async () => {
