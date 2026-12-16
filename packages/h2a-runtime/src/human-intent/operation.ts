@@ -105,6 +105,7 @@ export function parseHumanIntentOperation(raw: unknown): HumanIntentOperationRec
     if (!slot || !FIELD_CHECKS[field](slot.value)) return undefined;
     canonical[field] = slot.value;
   }
+  if (canonical.operation === "resume" && (canonical.conversationId === null || canonical.repositoryBinding === null)) return undefined;
   return Object.freeze(canonical as unknown as HumanIntentOperationRecord);
 }
 
