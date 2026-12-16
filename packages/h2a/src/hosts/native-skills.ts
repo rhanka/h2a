@@ -258,9 +258,17 @@ export function collectExpectedDirectHostSkills(): NativeSkill[] {
   return result;
 }
 
+interface DirectHostSkippedArtifact {
+  readonly name: string;
+  readonly path: string;
+  readonly reason: string;
+  readonly currentDigest: string;
+  readonly expectedDigest: string;
+}
+
 export interface DirectHostConvergenceResult {
   readonly installed: string[];
-  readonly skipped: Array<{ name: string; path?: string; reason: string }>;
+  readonly skipped: DirectHostSkippedArtifact[];
   readonly prunedCommands: Array<{ name: string; path: string }>;
 }
 
@@ -281,7 +289,7 @@ export function convergeDirectHostSkillsAndCommand(options: {
   checkTrackCommand?: boolean;
 }): DirectHostConvergenceResult {
   const installed: string[] = [];
-  const skipped: Array<{ name: string; path?: string; reason: string }> = [];
+  const skipped: DirectHostSkippedArtifact[] = [];
   const prunedCommands: Array<{ name: string; path: string }> = [];
   for (const skill of options.skills) {
     const skillName = skill.installName;
@@ -294,19 +302,28 @@ export function convergeDirectHostSkillsAndCommand(options: {
       renderGemini: options.renderGemini,
       historicalHashes: (h, name) => historicalHashesForHostSkill(h, name)
     });
-    const isConflict = (artifact: NativeArtifact): boolean => {
-      assertNativePath(artifact.path);
-      if (!existsSync(artifact.path)) return false;
-      const current = readFileSync(artifact.path);
-      if (current.equals(Buffer.from(artifact.bytes))) return false;
-      if (artifact.historical?.includes(digest(current))) return false;
-      return options.force !== true;
+    const skillConflict = (artifact: NativeArtifact, current: Buffer): DirectHostSkippedArtifact | undefined => {
+      if (options.force === true) return undefined;
+      const currentDigest = digest(current);
+      if (artifact.historical?.includes(currentDigest)) return undefined;
+      return {
+        name: skillName,
+        path: artifact.path,
+        reason: `${artifact.path} already exists (use --force to overwrite)`,
+        currentDigest,
+        expectedDigest: digest(artifact.bytes)
+      };
     };
-    const producerConflicts = skill.producer ? artifacts.filter(isConflict) : [];
+    const producerConflicts = skill.producer ? artifacts.flatMap((artifact) => {
+      assertNativePath(artifact.path);
+      if (!existsSync(artifact.path)) return [];
+      const current = readFileSync(artifact.path);
+      if (current.equals(Buffer.from(artifact.bytes))) return [];
+      const conflict = skillConflict(artifact, current);
+      return conflict ? [conflict] : [];
+    }) : [];
     if (producerConflicts.length) {
-      for (const artifact of producerConflicts) {
-        skipped.push({ name: skillName, path: artifact.path, reason: `${artifact.path} already exists (use --force to overwrite)` });
-      }
+      skipped.push(...producerConflicts);
       continue;
     }
     for (const artifact of artifacts) {
@@ -314,9 +331,9 @@ export function convergeDirectHostSkillsAndCommand(options: {
       if (existsSync(artifact.path)) {
         const current = readFileSync(artifact.path);
         if (current.equals(Buffer.from(artifact.bytes))) continue;
-        const knownHistorical = artifact.historical?.includes(digest(current)) === true;
-        if (!knownHistorical && options.force !== true) {
-          skipped.push({ name: skillName, path: artifact.path, reason: `${artifact.path} already exists (use --force to overwrite)` });
+        const conflict = skillConflict(artifact, current);
+        if (conflict) {
+          skipped.push(conflict);
           if (skill.producer) break;
           continue;
         }
@@ -337,8 +354,8 @@ export function convergeDirectHostSkillsAndCommand(options: {
       assertNativePath(cmdTarget.path);
       const current = readFileSync(cmdTarget.path);
       if (!current.equals(Buffer.from(cmdTarget.expected))) {
-        const currentHash = digest(current);
-        const knownHistorical = historicalTrackCommandHashes(options.host, cmdTarget.relPath).includes(currentHash);
+        const currentDigest = digest(current);
+        const knownHistorical = historicalTrackCommandHashes(options.host, cmdTarget.relPath).includes(currentDigest);
         if (knownHistorical) {
           if (!options.dryRun) unlinkSync(cmdTarget.path);
           prunedCommands.push({ name: 'track', path: cmdTarget.path });
@@ -346,7 +363,10 @@ export function convergeDirectHostSkillsAndCommand(options: {
           skipped.push({
             name: 'track',
             path: cmdTarget.path,
-            reason: `${cmdTarget.path} is a stale /track command whose digest is not in the historical catalogue; preserved`
+            reason: `${cmdTarget.path} is a stale /track command whose digest is not in ` +
+              'the historical catalogue; preserved',
+            currentDigest,
+            expectedDigest: digest(cmdTarget.expected)
           });
         }
       }
