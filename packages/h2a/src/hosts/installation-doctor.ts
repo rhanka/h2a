@@ -48,12 +48,21 @@ import {
   selectDirectArtifact,
   type DirectArtifactAction
 } from "./direct-artifact-action.js";
-import { backUpDirectArtifact, replaceDirectArtifact, writePrivateFileAtomically } from "./direct-artifact-write.js";
+import {
+  backUpDirectArtifact,
+  replaceDirectArtifact,
+  revalidateDirectArtifact,
+  writePrivateFileAtomically
+} from "./direct-artifact-write.js";
+import {
+  inspectPreservedDirectArtifact,
+  readPreservedArtifacts,
+  updatePreservedArtifacts
+} from "./preserved-artifacts.js";
 import {
   collectExpectedDirectHostSkills,
   convergeDirectHostSkillsAndCommand,
   directHostArtifacts,
-  inspectDirectArtifact,
   preserveDirectArtifactCommand,
   quoteDoctorShellPath
 } from "./native-skills.js";
@@ -146,6 +155,8 @@ export interface HostInstallationFinding {
     | "repair-marker-unavailable"
     | "repair-marker-write-failed"
     | "runtime-artifact-unavailable"
+    | "operator-preserved"
+    | "preservation-state-invalid"
     | "locally-modified"
     | "skill-missing"
     | "skill-stale"
@@ -349,13 +360,14 @@ function finding(
 }
 
 function isBlockingFinding(entry: HostInstallationFinding): boolean {
-  return entry.code !== "config-preserved" && entry.code !== "orphan-cache" && entry.code !== "host-not-installed";
+  return !["config-preserved", "orphan-cache", "host-not-installed", "operator-preserved"].includes(entry.code);
 }
 
 type HostFindingBucket = "preserved" | "failure" | "unverifiable";
 
 function hostFindingBucket(entry: HostInstallationFinding): HostFindingBucket {
-  if (["config-preserved", "orphan-cache", "host-not-installed"].includes(entry.code)) return "preserved";
+  if (!isBlockingFinding(entry)) return "preserved";
+  if (entry.code === "preservation-state-invalid") return "unverifiable";
   if (["host-cli-unavailable", "host-config-unavailable", "host-config-unverifiable", "ownership-unverified", "repair-marker-unavailable", "runtime-artifact-unavailable"].includes(entry.code)) {
     return "unverifiable";
   }
@@ -1162,6 +1174,15 @@ function hostCliCanRunNativeRepair(
     : { state: "absent" };
 }
 
+export function detectDirectHost(host: Host, home: string) {
+  const { present, unavailable } = hostConfigurationArtifacts(home, host);
+  const warnings = unavailable.map(({ path, reason }) => `${path}: ${reason}`);
+  if (present.length > 0) return { detected: true, warnings };
+  const cli = hostCliCanRunNativeRepair(host, false, undefined);
+  if (cli.state === "unavailable") warnings.push(`${cli.unavailablePath}: ${cli.unavailableReason}`);
+  return { detected: cli.state === "reachable", warnings };
+}
+
 function absentHostReport(home: string, host: Host): MutableHostReport {
   const hostName = host === "claude" ? "Claude" : "Codex";
   const report = newHostReport(home, host);
@@ -1335,10 +1356,16 @@ function recordRepairMarker(
 }
 
 function inspectHostSkillsAndCommand(host: Host, root: string, version: string, report: MutableHostReport): void {
+  const state = readPreservedArtifacts(host, root);
+  if (state.error) {
+    report.findings.push(finding(
+      "preservation-state-invalid", `cannot verify preservation state: ${state.error}`, state.path
+    ));
+  }
   for (const artifact of directHostArtifacts(host, root, version)) {
     const { path, skillTarget } = artifact;
     try {
-      const observed = inspectDirectArtifact(artifact);
+      const observed = inspectPreservedDirectArtifact(root, artifact, state);
       if (observed.status === "missing") {
         if (path === skillTarget && existsSync(dirname(path))) {
           report.findings.push(finding("skill-missing", `${host} installed skill is missing SKILL.md.`, path));
@@ -1346,6 +1373,10 @@ function inspectHostSkillsAndCommand(host: Host, root: string, version: string, 
         continue;
       }
       if (observed.status === "current") continue;
+      if (observed.status === "operator-preserved") {
+        report.preserved.push(operatorPreserved(path));
+        continue;
+      }
       const kind = skillTarget ? "skill artifact" : "/track command";
       report.findings.push(finding(
         skillTarget ? "skill-stale" : "command-stale", `${host} ${kind} differs from current version.`, path
@@ -1367,6 +1398,12 @@ function inspectHostSkillsAndCommand(host: Host, root: string, version: string, 
   }
 }
 
+function operatorPreserved(path: string): HostInstallationFinding {
+  return finding(
+    "operator-preserved", "The operator acknowledged the installed and expected digests of this copy.", path
+  );
+}
+
 function repairHostSkillsAndCommand(
   host: Host,
   root: string,
@@ -1384,6 +1421,9 @@ function repairHostSkillsAndCommand(
     relative(join(root, "skills"), entry.path!).split(sep)[0]
   ));
   const expectedSkills = collectExpectedDirectHostSkills().filter((skill) => affectedSkills.has(skill.installName));
+  const preservedPaths = new Set(report.preserved.flatMap((entry) =>
+    entry.code === "operator-preserved" && entry.path ? [entry.path] : []
+  ));
   const converged = convergeDirectHostSkillsAndCommand({
     host,
     root,
@@ -1392,7 +1432,8 @@ function repairHostSkillsAndCommand(
     renderGemini: () => "",
     force: false,
     dryRun,
-    checkTrackCommand: hasStaleCommand
+    checkTrackCommand: hasStaleCommand,
+    preservedPaths
   });
   for (const path of converged.installed) {
     if (dryRun) planAction(report, `converge ${host} skill artifact ${path}`);
@@ -2841,8 +2882,7 @@ function combineAfterRepair(before: MutableHostReport, after: MutableHostReport)
   return {
     ...after,
     changed: before.changed,
-    diagnostics: uniqueFindings([...before.diagnostics, ...after.diagnostics]),
-    preserved: [...before.preserved, ...after.preserved],
+    preserved: [...before.preserved.filter((entry) => entry.code !== "operator-preserved"), ...after.preserved],
     unrepaired,
     coherencePaths: [...new Set([...before.coherencePaths, ...after.coherencePaths])],
     plannedActions: [...new Set([...before.plannedActions, ...after.plannedActions])],
@@ -2887,15 +2927,40 @@ function doctorDirectArtifact(
   const target = selectDirectArtifact(action, home, version);
   const report = newHostReport(home, action.host);
   const path = target.artifact.path;
+  const { root, observed } = target;
+  const state = readPreservedArtifacts(action.host, root);
+  if (state.error) {
+    report.findings.push(finding(
+      "preservation-state-invalid", `cannot verify preservation state: ${state.error}`, state.path
+    ));
+    return report;
+  }
   if (action.kind === "preserve") {
-    if (!dryRun) throw new Error("--preserve is not available for writes yet");
-    planAction(report, `preserve ${path}`);
+    if (dryRun) {
+      planAction(report, `preserve ${path} by recording its installed and expected digests at ${state.path}`);
+      return report;
+    }
+    try {
+      const changed = updatePreservedArtifacts(action.host, root, target.path, {
+        path: target.path,
+        currentDigest: observed.currentDigest,
+        expectedDigest: observed.expectedDigest,
+        preservedAt: new Date().toISOString()
+      }, () => revalidateDirectArtifact(target));
+      if (changed) pushUnique(report.changed, state.path);
+      report.preserved.push(operatorPreserved(path));
+    } catch (error) {
+      report.unrepaired.push(finding("preservation-state-invalid", (error as Error).message, state.path));
+    }
     return report;
   }
   if (dryRun) {
     planAction(report, `create a private adjacent backup of ${path}`);
     planAction(report, `replace ${path} with current catalogue bytes`);
     planAction(report, `record repair marker at ${report.repairMarkerPath}`);
+    if (state.entries.some((entry) => entry.path === target.path)) {
+      planAction(report, `remove the acknowledgement for ${path} from ${state.path}`);
+    }
     return report;
   }
   try {
@@ -2908,6 +2973,7 @@ function doctorDirectArtifact(
       });
     });
     recordRepairMarker(home, report, [path], writeMarker);
+    if (updatePreservedArtifacts(action.host, root, target.path)) pushUnique(report.changed, state.path);
   } catch (error) {
     report.unrepaired.push(finding("runtime-artifact-unavailable", (error as Error).message, path));
   }

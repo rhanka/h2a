@@ -54,19 +54,25 @@ export function backUpDirectArtifact(target: Target, beforeBackup?: (path: strin
 }
 
 export function replaceDirectArtifact(target: Target, beforeReplace?: () => void): void {
-  const { root, artifact, observed } = target;
+  const { artifact, observed } = target;
   const { path, bytes } = artifact;
   writePrivateFileAtomically(path, bytes, () => {
     beforeReplace?.();
-    assertOwnedDirectArtifact(root, path);
-    const current = snapshot(path);
-    if (!current || current.ino !== observed.installed.ino || current.mode !== observed.installed.mode ||
-      current.mtimeMs !== observed.installed.mtimeMs || digest(current.bytes) !== observed.currentDigest) {
-      throw new Error(`artifact changed before replacement: ${path}`);
-    }
+    revalidateDirectArtifact(target);
   });
   const installed = snapshot(path);
   if (!installed || digest(installed.bytes) !== observed.expectedDigest) {
     throw new Error(`replacement digest differs: ${path}`);
+  }
+}
+
+export function revalidateDirectArtifact(target: Target): void {
+  const { root, artifact, observed } = target;
+  const path = artifact.path;
+  assertOwnedDirectArtifact(root, path);
+  const current = snapshot(path);
+  if (!current || current.ino !== observed.installed.ino || current.mode !== observed.installed.mode ||
+    current.mtimeMs !== observed.installed.mtimeMs || digest(current.bytes) !== observed.currentDigest) {
+    throw new Error(`artifact changed after inspection: ${path}`);
   }
 }
