@@ -54,8 +54,10 @@ import { readBootId, readBootTimeMs, recordedUnderAnotherBoot } from "../proc-id
 import {
   isConversationStoppedByOwner,
   isEntryStoppedByOwner,
+  isExactConversationId,
   isManagedLocalKind,
   loadRegistry,
+  ownerStoppedRestartIdentity,
   type RawRow,
   type RegistryEntry,
 } from "../registry.js";
@@ -139,6 +141,7 @@ import {
   type RightPanelDossierLinkClass,
   type RightPanelDraftCapabilityState,
   type RightPanelDraftRecoveryState,
+  type RightPanelOwnerRestartDescriptor,
   type RightPanelPinnedRow,
   type RightPanelProjectDecisionsDegraded,
   type RightPanelRestorableRow,
@@ -1273,6 +1276,9 @@ export type PanelLiveSession = Readonly<{
   unmanagedProcess?: RightPanelSession["unmanagedProcess"];
   readOnlyConversation?: RightPanelSession["readOnlyConversation"];
   identityDetails?: RightPanelSession["identityDetails"];
+  stoppedByOwner?: boolean | undefined;
+  stopOutcome?: string | undefined;
+  ownerRestart?: RightPanelOwnerRestartDescriptor | undefined;
 }>;
 
 /**
@@ -1328,6 +1334,9 @@ export function groupPanelSessions(
     ...(s.identityDetails !== undefined ? { identityDetails: s.identityDetails } : {}),
     ...(s.role !== undefined ? { role: s.role } : {}),
     ...(s.profile !== undefined ? { profile: s.profile } : {}),
+    ...(s.stoppedByOwner === true ? { stoppedByOwner: true } : {}),
+    ...(s.stopOutcome !== undefined ? { stopOutcome: s.stopOutcome } : {}),
+    ...(s.ownerRestart !== undefined ? { ownerRestart: s.ownerRestart } : {}),
   });
 
   const sortWithinProject = (arr: readonly PanelLiveSession[]): PanelLiveSession[] =>
@@ -1848,6 +1857,8 @@ export function resolvePinnedRowsForGroup(args: {
       ...(baseProject !== undefined ? { project: baseProject } : {}),
       ...(baseWorkspace !== undefined ? { workspace: baseWorkspace } : {}),
       ...(cached === true ? { cached: true } : {}),
+      ...(ownerStop.stoppedByOwner && args.cached !== true ? pinOwnerRestart(registryEntries, pin.convId, pinRunSlug,
+        reg?.tmuxSession ?? pinManagedName, args.currentBootId, externalByConvId?.has(pin.convId) === true) : {}),
     };
 
     if (live !== undefined) {
@@ -2299,6 +2310,7 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
             delegatedDegraded: _delegatedDegraded,
             delegatedDegradedReason: _delegatedDegradedReason,
             unmanagedProcess: _unmanagedProcess,
+            ownerRestart: _ownerRestart,
             ...lane
           } = session;
           return lane;
@@ -2309,6 +2321,7 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
               delegatedChildren: _delegatedChildren,
               delegatedDegraded: _delegatedDegraded,
               delegatedDegradedReason: _delegatedDegradedReason,
+              ownerRestart: _ownerRestart,
               ...row
             } = pin;
             return row;
@@ -2352,6 +2365,7 @@ export function sanitizeCachedSnapshot(snapshot: RightPanelSnapshot): RightPanel
           : isClosed
             ? "closed"
             : "loading",
+        sessions: w.sessions.map(({ ownerRestart: _ownerRestart, ...s }) => s),
         ...(w.restorable !== undefined
           ? {
               restorable: w.restorable.map((row) => {
@@ -2363,7 +2377,7 @@ export function sanitizeCachedSnapshot(snapshot: RightPanelSnapshot): RightPanel
         ...(w.pinned !== undefined
           ? {
               pinned: w.pinned.map((pin) => {
-                const { relaunch: _stripped, ...rest } = pin;
+                const { relaunch: _stripped, ownerRestart: _ownerRestart, ...rest } = pin;
                 return { ...rest, cached: true };
               }),
             }
@@ -3531,6 +3545,75 @@ export function resolveUnpinnedLiveSession(args: {
   return { id, project, controlled: false };
 }
 
+function stoppedEntryBetter(a: RegistryEntry, b: RegistryEntry): boolean {
+  const r = (e: RegistryEntry): number => (ownerStoppedRestartIdentity(e).state === "verified" ? 4 : 0) +
+    (e.stopIntent?.nativeStop ? 2 : 0) + (e.kind === "local-native" && e.source === "run" ? 1 : 0);
+  const d = r(a) - r(b) || (a.stopIntent?.revision ?? a.restorePolicyRevision ?? 0) -
+    (b.stopIntent?.revision ?? b.restorePolicyRevision ?? 0);
+  return d !== 0 ? d > 0 : (Date.parse(a.lastSeenAt ?? a.enrolledAt ?? "") || 0) >=
+    (Date.parse(b.lastSeenAt ?? b.enrolledAt ?? "") || 0);
+}
+function ownerRestartDesc(e: RegistryEntry, elsewhere = false): RightPanelOwnerRestartDescriptor {
+  const convId = isExactConversationId(e.convId, e.label) ? e.convId : undefined;
+  const rev = e.stopIntent?.revision ?? e.restorePolicyRevision;
+  const base = { id: e.id, ...(e.tmuxSession ? { managedName: e.tmuxSession } : {}), ...(convId ? { convId } : {}),
+    ...(e.stopIntent?.opId ? { opId: e.stopIntent.opId } : {}), ...(rev !== undefined ? { revision: rev } : {}) };
+  if (elsewhere) return { ...base, state: "unavailable", reason: "active-elsewhere" };
+  const id = ownerStoppedRestartIdentity(e);
+  if (id.state === "verified") return { ...base, convId: id.convId, state: "ready" };
+  if (id.state !== "stop-unconfirmed") return { ...base, state: "unavailable", reason: id.state };
+  return e.stopIntent?.state === "pending" ? { ...base, state: "stop-pending" } : e.stopIntent?.state ===
+    "effect.unknown" ? { ...base, state: "stop-unknown" } : { ...base, state: "unavailable", reason: id.state };
+}
+function pinOwnerRestart(
+  entries: readonly RegistryEntry[], convId: string, id: string, managedName: string,
+  bootId: string | undefined, elsewhere: boolean,
+): { ownerRestart?: RightPanelOwnerRestartDescriptor } {
+  const best = entries.filter((e) => isEntryStoppedByOwner(e, { currentBootId: bootId }) &&
+    (e.convId === convId || e.stopIntent?.convId === convId || e.tmuxSession === managedName || e.id === id))
+    .reduce<RegistryEntry | undefined>((a, b) => (!a || stoppedEntryBetter(b, a) ? b : a), undefined);
+  return best ? { ownerRestart: ownerRestartDesc(best, elsewhere) } : {};
+}
+function collectUnpinnedStopped(
+  entries: readonly RegistryEntry[], srcRoot: string, configured: ReadonlySet<string>,
+  seenIds: ReadonlySet<string>, liveConvIds: ReadonlySet<string>, groups: ReadonlyArray<{ group: LayoutGroup }>,
+  roles: ReturnType<typeof resolveRoleMaps>, currentBootId: string | undefined,
+  extByConvId?: ReadonlyMap<string, ExternalActiveWriter>,
+): Array<PanelLiveSession & RightPanelSession> {
+  const pins = groups.flatMap(({ group }) => group.pinned ?? []);
+  const pinConvs = new Set(pins.map((p) => p.convId));
+  const pinNames = new Set(pins.map((p) => localSessionName(slugify(safePinnedRunSlug(p.label)))));
+  const byKey = new Map<string, { id: string; convId: string | undefined; project: string; entry: RegistryEntry }>();
+  for (const e of entries) {
+    if (!isManagedLocalKind(e.kind) || e.role === "job" || e.sessionClass === "background" ||
+      (e.delegationOrigin ?? e.delegatorInstance ?? e.delegatorTmuxSession ?? e.parent) !== undefined) continue;
+    if (!isEntryStoppedByOwner(e, { currentBootId }) || (e.endedAt !== undefined && !e.stopIntent)) continue;
+    const project = projectForCwdInLayout(srcRoot, e.cwd, configured);
+    const id = e.tmuxSession ?? (e.id.startsWith("h2a-") ? e.id : localSessionName(e.id));
+    const convId = isExactConversationId(e.convId, e.label) ? e.convId
+      : isExactConversationId(e.stopIntent?.convId, e.label) ? e.stopIntent.convId : undefined;
+    if (!project || seenIds.has(id) || (convId ? pinConvs.has(convId) || liveConvIds.has(convId)
+      : pinNames.has(id))) continue;
+    const prev = byKey.get(convId ?? id);
+    if (!prev || stoppedEntryBetter(e, prev.entry)) byKey.set(convId ?? id, { id, convId, project, entry: e });
+  }
+  return [...byKey.values()].map(({ id, convId, project, entry: e }) => {
+    const role = (convId ? roles.roleByConvId.get(convId) : undefined) ??
+      roles.roleBySessionId.get(id) ?? normalizeDisplayRole(e.role);
+    const scope = e.kind === "local-native" ? workspaceScopeForCwd(srcRoot, e.cwd) : undefined;
+    return {
+      id, ...(convId ? { convId } : {}), label: e.label ?? id, mission: laneName(id, e, project).text, project,
+      workspace: conductorWorkspace(role, srcRoot, e.cwd) ?? formatWorkspaceRepoName(project), cwd: e.cwd,
+      tool: e.tool, ...(scope ? { scope } : {}), ...(role ? { role } : {}), ...sessionProfile(roles, id, convId),
+      mtimeMs: Number.isFinite(Date.parse(e.lastSeenAt)) ? Date.parse(e.lastSeenAt) : 0, status: "paused",
+      displayedHere: false, controlledElsewhere: false, stoppedByOwner: true,
+      ...(e.stopIntent?.state ? { stopOutcome: e.stopIntent.state } : {}),
+      ownerRestart: ownerRestartDesc(e, convId !== undefined && extByConvId?.has(convId)),
+      compatGuard: false, draftCapability: "refused-no-capability", draftRecovery: "none",
+    };
+  });
+}
+
 export async function buildLiveRightPanelSnapshot(
   opts: BuildLiveRightPanelSnapshotOptions,
 ): Promise<RightPanelSnapshot> {
@@ -3616,6 +3699,8 @@ export async function buildLiveRightPanelSnapshot(
             pinnedConvIds.add(pin.convId);
           }
         }
+        const stoppedConsultConvIds = new Set([...pinnedConvIds, ...registryEntries.flatMap((e) =>
+          isEntryStoppedByOwner(e, { currentBootId }) && isExactConversationId(e.convId, e.label) ? [e.convId] : [])]);
         const h2aRootConsult = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
         const consultPresence = await readPresenceWorkRecords(h2aRootConsult, nowMs, env, opts.signal, currentBootId, currentBootTimeMs);
         if (consultPresence.degraded) degraded = true;
@@ -3673,7 +3758,7 @@ export async function buildLiveRightPanelSnapshot(
           env,
           registryRead,
           nativeInventory,
-          convIds: pinnedConvIds,
+          convIds: stoppedConsultConvIds,
           ...(opts.activeWriterProbes !== undefined ? { probes: opts.activeWriterProbes } : {}),
         });
         if (!writers.tmuxKnown) degraded = true;
@@ -3968,6 +4053,12 @@ export async function buildLiveRightPanelSnapshot(
             !consultChildIds.has(u.row.id) &&
             !(u.registryId !== undefined && consultChildIds.has(u.registryId)),
         );
+        const consultConvs = new Set([...liveByConvId.keys()]);
+        for (const u of unpinnedLive) if (u.convId) consultConvs.add(u.convId);
+        for (const s of collectUnpinnedStopped(registryEntries, srcRootConsult, consultGroupedProjects,
+          unpinnedSeen, consultConvs, localIndexedGroups, consultRoles, currentBootId, externalByConvId)) {
+          unpinnedShown.push({ project: s.project, ...(s.convId ? { convId: s.convId } : {}), row: s });
+        }
 
         const consultTrackSources: TrackProjectSource[] = (() => {
           if (opts.trackSources !== undefined) return [...opts.trackSources];
@@ -4959,7 +5050,9 @@ export async function buildLiveRightPanelSnapshot(
           }).pinned,
         );
       }
-      const placedLiveSessions = placeLiveSessionsUnderPins(liveSessions, [
+      const unpinnedStopped = collectUnpinnedStopped(registryEntries, srcRoot, stationConfiguredProjects,
+        seenSessionIds, liveConvIdSet, localConfiguredEntries, roleMaps, currentBootId);
+      const placedLiveSessions = placeLiveSessionsUnderPins([...liveSessions, ...unpinnedStopped], [
         ...pinnedByGroupKey.values(),
       ]);
       // ARCH.md §1 L1.1 & L1.3: build headers from ALL configured local groups
