@@ -133,6 +133,9 @@ describe("OPERATION_CANONICAL", () => {
     sparse[0] = "ok";
     const withExtraProp = Object.assign(["ok"], { extra: "bad" });
     const proxied = new Proxy(["ok"], {});
+    const revokedArgs = Proxy.revocable(["ok"], {});
+    revokedArgs.revoke();
+    expect(() => digestEffectiveArgs(revokedArgs.proxy)).toThrow("effective args must be a dense plain array");
     const invalidArgs: unknown[] = [
       null,
       "not-an-array",
@@ -166,6 +169,8 @@ describe("OPERATION_CANONICAL", () => {
       value: "launch-0001",
     });
     const inherited = Object.create(base);
+    const revokedRecord = Proxy.revocable(base, {});
+    revokedRecord.revoke();
 
     const invalidInputs: unknown[] = [
       null,
@@ -173,6 +178,7 @@ describe("OPERATION_CANONICAL", () => {
       42,
       [],
       new Proxy(base, {}),
+      revokedRecord.proxy,
       customInstance,
       withGetter,
       withNonEnum,
