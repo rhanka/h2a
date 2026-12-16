@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { Agent, ServerResponse, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +26,8 @@ import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanage
 import { AttachmentParticipant } from "../dist/runtime/handover/participants.js";
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
-import { readState, publishState } from "../dist/runtime/handover/state.js";
+import { readState, publishState, replaceState } from "../dist/runtime/handover/state.js";
+import { OwnershipRegistry } from "../dist/runtime/handover/ownership.js";
 import { authenticatedHttpRequest, createAuthenticatedServer, readAuthenticationKey } from "../dist/runtime/handover/authenticated-http.js";
 import { ConnectionAuthentication, FrameVerifier } from "../dist/runtime/handover/authentication.js";
 import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
@@ -401,6 +403,44 @@ test("shim catalogue adopts an unmanaged successor's catalogue", () => {
   assert.equal(view.state, "CURRENT");
   assert.deepEqual(view.tools().map(tool => tool.name), ["a", "b"]);
   assert.equal(view.canCall("b"), true);
+});
+
+test("unlocked OwnershipRegistry sync tolerates concurrent atomic state replacement (StateIncarnationChangedError)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "h2a-uh-sync-swap-"));
+  chmodSync(dir, 0o700);
+  const origOpenSync = fs.openSync;
+  try {
+    const identity = currentIdentity();
+    const writer = new OwnershipRegistry({ directory: dir, generation: randomUUID(), processIdentity: identity });
+    const attachmentId = randomUUID();
+    const token = writer.claim({ attachmentId, presenceSessionId: `pending:${attachmentId}`, expectedInstance: "identity_disabled" });
+    const reader = new OwnershipRegistry({ directory: dir, generation: randomUUID(), processIdentity: identity, readOnly: true });
+    const ownerPath = writer.ownerPath(attachmentId);
+
+    // Advance the file once so reader.syncIfExternalChange() must re-ingest ownerPath.
+    writer.updateIdentity(token, "session-1", "inst-1");
+    const afterFirst = readState(ownerPath, "ownership");
+    assert.equal(afterFirst.value.expectedInstance, "inst-1");
+
+    // Inject an atomic rename between readState's lstatSync and openSync on the first read.
+    let swapped = false;
+    fs.openSync = (path, ...args) => {
+      if (!swapped && path === ownerPath) {
+        swapped = true;
+        replaceState(ownerPath, { ...afterFirst.value, expectedInstance: "inst-2" }, "ownership", afterFirst);
+      }
+      return origOpenSync(path, ...args);
+    };
+    syncBuiltinESMExports();
+
+    assert.equal(reader.syncIfExternalChange(), true);
+    assert.equal(swapped, true, "test must trigger the lstat/open inode swap");
+    assert.equal(reader.ownersById.get(attachmentId)?.expectedInstance, "inst-2");
+  } finally {
+    fs.openSync = origOpenSync;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------- acceptance
