@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { Agent, ServerResponse, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,8 +26,8 @@ import { AttachmentParticipant } from "../dist/runtime/handover/participants.js"
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
 import { readState, publishState } from "../dist/runtime/handover/state.js";
-import { createAuthenticatedServer } from "../dist/runtime/handover/authenticated-http.js";
-import { ConnectionAuthentication } from "../dist/runtime/handover/authentication.js";
+import { authenticatedHttpRequest, createAuthenticatedServer, readAuthenticationKey } from "../dist/runtime/handover/authenticated-http.js";
+import { ConnectionAuthentication, FrameVerifier } from "../dist/runtime/handover/authentication.js";
 import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
 import { digest } from "../dist/runtime/handover/wire.js";
 import { createLocalStore } from "../dist/runtime/local-files/index.js";
@@ -935,12 +936,191 @@ test("Day-1 legacy source (no handover route) drains via drain-status, verified 
     await waitStatus(world, s => s.attachments === 5 && s.servedVersion === "0.0.5-uh.2", "5 attachments on successor");
     assert.notEqual(pauseState(world)?.paused, true);
     const frame = await windowCall;
-    // R3/R4 residual: a call in the legacy window is either served or refused
-    // as never dispatched; it is never an outcome_unknown.
-    assert.ok(frame.result || !/outcome_unknown/.test(JSON.stringify(frame.error)), JSON.stringify(frame));
+    // A call in the legacy shutdown window must get a definite outcome:
+    // either its reply was flushed before connections closed, or admission was
+    // refused retry-safe; never outcome_unknown.
+    assert.ok(
+      Boolean(frame.result) || (frame.error?.data?.retrySafe === true && !/outcome_unknown/.test(JSON.stringify(frame.error))),
+      JSON.stringify(frame)
+    );
     assertNoCut(shims);
     await assertIdentitiesKept(shims, instances);
   } finally { await cleanupWorld(world); }
+});
+
+test("legacy shutdown flushes admitted replies and refuses late or pre-challenged calls retry-safe (#968)", { timeout: 300_000 }, async t => {
+  const world = createWorld("legacy-flush-968");
+  const admitted = Promise.withResolvers();
+  const releaseCall = Promise.withResolvers();
+  let armed = false;
+  let admittedCompleted = false;
+  let closedBeforeAdmittedDone = false;
+  const origBind = AttachmentParticipant.prototype.bind;
+  const origClose = AttachmentParticipant.prototype.closeAsync;
+  t.mock.method(AttachmentParticipant.prototype, "bind", function (mcp) {
+    const origCallTool = mcp.callTool.bind(mcp);
+    mcp.callTool = async (name, args, ctx) => {
+      if (armed && name === "h2a_identity_status") {
+        armed = false;
+        admitted.resolve();
+        await releaseCall.promise;
+        const result = await origCallTool(name, args, ctx);
+        admittedCompleted = true;
+        return result;
+      }
+      return origCallTool(name, args, ctx);
+    };
+    return origBind.call(this, mcp);
+  });
+  t.mock.method(AttachmentParticipant.prototype, "closeAsync", async function (...args) {
+    if (!admittedCompleted) closedBeforeAdmittedDone = true;
+    return origClose.apply(this, args);
+  });
+  const rawExchange = (agent, url, method, headers, body) => new Promise((resolve, reject) => {
+    const req = httpRequest(url, { agent, method, headers }, res => {
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+  let server;
+  const preChallengedAgent = new Agent({ keepAlive: true, maxSockets: 1, maxFreeSockets: 1 });
+  try {
+    server = await startCentralMcpServer({
+      root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env, unmanagedHandover: false
+    });
+    assert.equal(server.kind, "started");
+    const shim = openShim(world, 0, { ensure: async () => { throw new Error("no_successor"); } });
+    const init = await shim.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "2.1.0" } });
+    assert.ok(init.result, JSON.stringify(init));
+    shim.notify("notifications/initialized");
+    const baseline = await shim.tool("h2a_identity_status");
+    assert.ok(baseline.result, JSON.stringify(baseline));
+
+    // Complete a challenge on a keep-alive socket before shutdown begins.
+    const marker = readCentralClientMarker(server.markerPath);
+    const key = readAuthenticationKey(server.markerPath, marker);
+    const auth = new ConnectionAuthentication(marker, key);
+    const verifier = new FrameVerifier(marker, key);
+    const clientNonce = randomBytes(32).toString("hex");
+    const challengeRes = await rawExchange(preChallengedAgent, new URL(`/_h2a-central/challenge/${clientNonce}`, marker.endpoint), "GET", {});
+    assert.equal(challengeRes.status, 200);
+    const proof = JSON.parse(challengeRes.text);
+    assert.equal(auth.verifyChallenge(proof, clientNonce), true);
+
+    // Admit a call and hold it in flight via the bind hook before starting stop().
+    armed = true;
+    const inFlight = shim.tool("h2a_identity_status");
+    await admitted.promise;
+    const stopping = server.stop();
+
+    // A POST arriving on the already-challenged socket after stop() began gets
+    // a signed non-admission proof (retry-safe), not a cut socket or unsigned 503.
+    const rpcBody = JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "h2a_identity_status", arguments: {} } });
+    const wireBody = { method: "POST", headers: { "content-type": "application/json" }, body: rpcBody };
+    const signed = auth.request(proof, "/mcp", wireBody, { attachmentId: "control", transportEpoch: 1 });
+    const postPayload = JSON.stringify(wireBody);
+    const postRes = await rawExchange(preChallengedAgent, new URL("/mcp", marker.endpoint), "POST", {
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(postPayload)),
+      "x-h2a-proof": Buffer.from(JSON.stringify(signed)).toString("base64url")
+    }, postPayload);
+    const verified = verifier.accept(JSON.parse(postRes.text), { attachmentId: "control", transportEpoch: 1, requestUid: signed.requestUid });
+    assert.equal(verified.status, 503, JSON.stringify(verified));
+    assert.equal(verified.body.accepted, false, JSON.stringify(verified));
+    assert.equal(verified.body.execution, "not_started", JSON.stringify(verified));
+    assert.equal(verified.body.retrySafe, true, JSON.stringify(verified));
+    assert.equal(verified.body.reason, "admission_closed", JSON.stringify(verified));
+    assert.equal(verified.body.requestUid, signed.requestUid);
+
+    // A fresh call dispatched from the shim during legacy drain is refused
+    // before dispatch as retry-safe, never outcome_unknown.
+    const lateFrame = await shim.tool("h2a_identity_status");
+    assert.equal(lateFrame.error?.data?.retrySafe, true, JSON.stringify(lateFrame));
+    assert.doesNotMatch(JSON.stringify(lateFrame.error), /outcome_unknown/);
+
+    // Release the admitted call: its reply must flush before attachments close.
+    releaseCall.resolve();
+    const admittedFrame = await inFlight;
+    assert.ok(admittedFrame.result, `admitted call must finish on legacy shutdown: ${JSON.stringify(admittedFrame)}`);
+    await stopping;
+    assert.equal(closedBeforeAdmittedDone, false, "attachments must not close before admitted call replies flush");
+  } finally {
+    preChallengedAgent.destroy();
+    releaseCall.resolve();
+    t.mock.restoreAll();
+    await server?.stop().catch(() => {});
+    await cleanupWorld(world);
+  }
+});
+
+test("committed handover flushes a refusal released during attachment teardown", { timeout: EVENT_SAFETY_MS }, async t => {
+  const world = createWorld("committed-flush-968");
+  const handoverId = randomUUID(), requestUid = randomUUID();
+  const tearingDown = Promise.withResolvers(), finishTeardown = Promise.withResolvers();
+  const framed = Promise.withResolvers(), writeReply = Promise.withResolvers();
+  let source, successor;
+  const close = AttachmentParticipant.prototype.closeAsync;
+  t.mock.method(AttachmentParticipant.prototype, "closeAsync", async function (...args) {
+    await close.apply(this, args);
+    if (source?.handoverCommitted()) {
+      tearingDown.resolve();
+      await finishTeardown.promise;
+    }
+  });
+  const end = ServerResponse.prototype.end;
+  t.mock.method(ServerResponse.prototype, "end", function (chunk, ...args) {
+    if (this.statusCode === 409 && this.req.url === "/mcp" && typeof chunk === "string" &&
+        JSON.parse(chunk).header?.requestUid === requestUid) {
+      framed.resolve();
+      void writeReply.promise.then(() => { if (!this.destroyed) end.call(this, chunk, ...args); });
+      return this;
+    }
+    return end.call(this, chunk, ...args);
+  });
+  try {
+    const options = { root: world.root, runtimeBase: world.runtime, physicalPrefix: world.prefix, env: world.env };
+    source = await startCentralMcpServer(options);
+    assert.equal(source.kind, "started");
+    await attach(world, 1);
+    const marker = readMarker(world);
+    const post = (path, body, options = {}) => authenticatedHttpRequest(source.markerPath, marker, new URL(path, marker.endpoint), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...options
+    });
+    const control = async (op, payload) => (await post("/_h2a-central/handover", { op, handoverId, ...payload })).json();
+    assert.equal((await control("begin", { standbyTimeoutMs: 30_000 })).state, "STANDBY");
+    successor = await startCentralMcpServer({ ...options, handoverFrom: { handoverId, sourceGeneration: source.generation } });
+    assert.equal(successor.kind, "started");
+    assert.equal((await control("commit", { successorGeneration: successor.generation })).state, "COMMITTED");
+
+    const stopping = source.stop();
+    await Promise.race([tearingDown.promise, stopping.then(() => assert.fail("source stopped before attachment teardown"))]);
+    // Let any 2 s budget started before teardown expire, then dispatch to G0.
+    await delay(2_100);
+    const reply = post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, { requestUid });
+    await Promise.race([framed.promise, reply.then(() => assert.fail("expected a signed refusal during teardown"))]);
+    finishTeardown.resolve();
+    // Simulate a write that outlasts the final 50 ms socket close grace.
+    await delay(120);
+    writeReply.resolve();
+    const response = await reply;
+    assert.equal(response.status, 409);
+    const refusal = await response.json();
+    assert.equal(refusal.requestUid, requestUid);
+    assert.equal(refusal.accepted, false);
+    assert.equal(refusal.execution, "not_started");
+    assert.equal(refusal.retrySafe, true);
+    assert.deepEqual(refusal.handover, { handoverId, state: "COMMITTED", successorGeneration: successor.generation });
+    await stopping;
+  } finally {
+    finishTeardown.resolve();
+    writeReply.resolve();
+    await source?.stop();
+    await successor?.stop();
+    await cleanupWorld(world);
+  }
 });
 
 test("MCP trigger: check is open, execute is role-guarded; a CONTROL caller schedules it without deadlock and keeps its session", { timeout: 1_200_000 }, async () => {

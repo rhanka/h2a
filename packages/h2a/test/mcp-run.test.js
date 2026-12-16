@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -109,7 +109,7 @@ test("routes the runtime subprocess environment for each supported agent profile
 });
 
 
-test("h2a_run descriptor is exact, background-only, and shared by the local MCP", () => {
+test("h2a_run descriptor allows name-only status and requires background launches", () => {
   withWorkspace(({ workspaceRoot, storeRoot }) => {
     const server = createMcpServer({
       root: storeRoot,
@@ -119,12 +119,10 @@ test("h2a_run descriptor is exact, background-only, and shared by the local MCP"
     const descriptor = server.listTools().find((tool) => tool.name === "h2a_run");
     assert.ok(descriptor);
     assert.equal(descriptor.inputSchema.additionalProperties, false);
-    assert.deepEqual(descriptor.inputSchema.required, [
-      "profile",
-      "name",
-      "workspace",
-      "prompt",
-      "background"
+    assert.deepEqual(descriptor.inputSchema.required, ["name"]);
+    assert.deepEqual(descriptor.inputSchema.anyOf, [
+      { maxProperties: 1 },
+      { required: ["profile", "workspace", "prompt", "background"] }
     ]);
     assert.equal(descriptor.inputSchema.properties.background.const, true);
     assert.deepEqual(descriptor.inputSchema.properties.profile.enum, [
@@ -855,6 +853,161 @@ test("h2a_run accepts --model gemini-4-carbon on agy, refuses effort max for it,
       assert.equal(fableReq.model, "claude-fable-5-2");
       const fableInv = buildH2aRunInvocation(fableReq, "/opt/h2a/bin.js");
       assert.ok(fableInv.args.includes("claude-fable-5-2"));
+    }
+  });
+});
+
+function gitFixture(cwd, args) {
+  const r = spawnSync("git", ["-c", "user.name=h2a-test", "-c", "user.email=h2a-test@example.invalid", ...args], {
+    cwd, encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
+test("h2a_run outside-startup refusal carries code, paths and remediation, and stays strict (#930)", (t) => {
+  if (spawnSync("git", ["--version"], { encoding: "utf8", timeout: 10_000 }).status !== 0) {
+    t.skip("git unavailable");
+    return;
+  }
+  withWorkspace(({ workspaceRoot }) => {
+    const base = mkdtempSync(join(workspaceRoot, "tmp", ".h2a-scope930-"));
+    try {
+      const startup = join(base, "startup");
+      mkdirSync(startup, { recursive: true });
+      gitFixture(startup, ["init", "-q"]);
+      writeFileSync(join(startup, "seed.txt"), "seed\n", "utf8");
+      gitFixture(startup, ["add", "."]);
+      gitFixture(startup, ["commit", "-qm", "init"]);
+      const sibling = join(base, "sibling-wt");
+      gitFixture(startup, ["worktree", "add", "-q", "--detach", sibling]);
+      const realStartup = realpathSync(startup);
+      const locked = (target, extra) => {
+        assert.throws(
+          () => validateH2aRunRequest(request(target), startup),
+          (error) => {
+            assert.equal(error.code, "workspace-outside-startup");
+            assert.match(error.message, /must stay within the MCP startup workspace/);
+            assert.ok(error.message.includes(realpathSync(target)), error.message);
+            assert.ok(error.message.includes(realStartup), error.message);
+            assert.ok(error.message.includes(`git worktree add '${realStartup}/tmp/worktrees/<slug>'`), error.message);
+            extra(error.message);
+            return true;
+          },
+        );
+      };
+      // Sibling linked worktree of the SAME repository: still refused, and the
+      // refusal says the location is refused, not the repository (#930).
+      locked(sibling, (message) => {
+        assert.match(message, /linked worktree of the same repository/);
+        assert.match(message, /same git common dir/);
+        assert.match(message, /location is refused, not the repository/);
+      });
+      // Nested foreign repository inside the sibling worktree: still refused,
+      // with no same-repository claim for the foreign tree.
+      const nestedForeign = join(sibling, "foreign");
+      mkdirSync(nestedForeign, { recursive: true });
+      gitFixture(nestedForeign, ["init", "-q"]);
+      locked(nestedForeign, (message) => {
+        assert.doesNotMatch(message, /same repository/);
+      });
+      // Plain outside directory and a foreign repo outside the startup tree:
+      // still refused, coded, remediation named, no same-repository claim.
+      const plainOutside = join(base, "plain-outside");
+      mkdirSync(plainOutside, { recursive: true });
+      locked(plainOutside, (message) => {
+        assert.doesNotMatch(message, /same repository/);
+      });
+      const foreignRoot = join(base, "foreign-root");
+      mkdirSync(foreignRoot, { recursive: true });
+      gitFixture(foreignRoot, ["init", "-q"]);
+      const foreignDeep = join(foreignRoot, "deep");
+      mkdirSync(foreignDeep, { recursive: true });
+      locked(foreignDeep, (message) => {
+        assert.doesNotMatch(message, /same repository/);
+      });
+      // Positive controls: the remediation location and ordinary in-startup
+      // subdirectories stay accepted — strictness did not widen or narrow.
+      const remediation = join(startup, "tmp", "worktrees", "lot1");
+      mkdirSync(remediation, { recursive: true });
+      assert.equal(validateH2aRunRequest(request(remediation), startup).workspace, realpathSync(remediation));
+      const inside = join(startup, "sub");
+      mkdirSync(inside, { recursive: true });
+      assert.equal(validateH2aRunRequest(request(inside), startup).workspace, realpathSync(inside));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+test("h2a_run outside-startup probe failures fall back to the base message (#930)", () => {
+  withWorkspace(({ workspaceRoot }) => {
+    const base = mkdtempSync(join(workspaceRoot, "tmp", ".h2a-scope930-probe-"));
+    try {
+      const startup = join(base, "startup");
+      mkdirSync(join(startup, ".git"), { recursive: true });
+      const realStartup = realpathSync(startup);
+      // A gitdir whose relative commondir points back at the startup common
+      // dir: a readable `.git` file using it claims the same repository.
+      const fakeGitDir = join(startup, ".git", "worktrees", "fake");
+      mkdirSync(fakeGitDir, { recursive: true });
+      writeFileSync(join(fakeGitDir, "commondir"), "../..\n", "utf8");
+      const refusal = (target) => {
+        try {
+          validateH2aRunRequest(request(target), startup);
+        } catch (error) {
+          assert.equal(error.code, "workspace-outside-startup");
+          assert.match(error.message, /must stay within the MCP startup workspace/);
+          assert.ok(error.message.includes(`git worktree add '${realStartup}/tmp/worktrees/<slug>'`), error.message);
+          return error;
+        }
+        assert.fail(`expected refusal for ${target}`);
+      };
+      const baseOnly = (target) => {
+        const error = refusal(target);
+        assert.doesNotMatch(error.message, /same repository/);
+        assert.doesNotMatch(error.message, /Note:/);
+        return error;
+      };
+      // Positive control: the readable handmade linked worktree claims the
+      // same repository (relative commondir), so the failures below bite.
+      const linked = join(base, "linked");
+      mkdirSync(linked, { recursive: true });
+      writeFileSync(join(linked, ".git"), `gitdir: ${fakeGitDir}\n`, "utf8");
+      assert.match(refusal(linked).message, /linked worktree of the same repository/);
+      // Unreadable `.git` file: skipped as root, where mode bits do not bite.
+      if (!(typeof process.getuid === "function" && process.getuid() === 0)) {
+        const unreadable = join(base, "unreadable");
+        mkdirSync(unreadable, { recursive: true });
+        const unreadableGit = join(unreadable, ".git");
+        writeFileSync(unreadableGit, `gitdir: ${fakeGitDir}\n`, "utf8");
+        chmodSync(unreadableGit, 0o000);
+        try {
+          baseOnly(unreadable);
+        } finally {
+          chmodSync(unreadableGit, 0o644);
+        }
+      }
+      // Malformed gitdir line.
+      const malformed = join(base, "malformed");
+      mkdirSync(malformed, { recursive: true });
+      writeFileSync(join(malformed, ".git"), "this is not a gitdir line\n", "utf8");
+      baseOnly(malformed);
+      // Missing commondir in the pointed-to git dir.
+      const noCommonDir = join(startup, ".git", "worktrees", "no-common");
+      mkdirSync(noCommonDir, { recursive: true });
+      const missingCommon = join(base, "missing-common");
+      mkdirSync(missingCommon, { recursive: true });
+      writeFileSync(join(missingCommon, ".git"), `gitdir: ${noCommonDir}\n`, "utf8");
+      baseOnly(missingCommon);
+      // Control characters in a displayed path are escaped, never raw.
+      const control = join(base, "bad\nname");
+      mkdirSync(control, { recursive: true });
+      const controlError = baseOnly(control);
+      assert.ok(controlError.message.includes("\\u000a"), controlError.message);
+      assert.ok(!controlError.message.includes("\n"), controlError.message);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });
