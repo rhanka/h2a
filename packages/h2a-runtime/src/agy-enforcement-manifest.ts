@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { verifyCatAndManRules, verifyReceiptsIdentity, type AgyDestProt, type AgyObjectId,
+  type AgySourceIdentity } from "./agy-enforcement-manifest-checks.js";
+export type { AgyDestProt, AgyObjectId, AgySourceIdentity };
 export const AGY_CATALOG_SCHEMA = "h2a.agy-source-catalog.v1" as const;
 export const AGY_MANIFEST_SCHEMA = "h2a.agy-enforcement-manifest.v1" as const;
 export const AGY_IMPORT_RECEIPT_SCHEMA = "h2a.import-receipt.v1" as const;
@@ -13,7 +16,8 @@ type R = Record<string, unknown>;
 type Head = Readonly<{ runId: string; incarnation: string; view: "agy"; deploymentGeneration: string }>;
 type Cfg = Readonly<{ target: string; access: "ro" | "private"; effectiveAccess: "ro" | "rw"; fsType: string }>;
 export type AgyCatalogEntry = Cfg & Readonly<{ entryId: string; sourceClass: AgySourceClass;
-  importModes: readonly AgyImportMode[]; sourceRoot?: string; authority?: string; expectedDigest?: string }>;
+  importModes: readonly AgyImportMode[]; sourceRoot?: string; authority?: string; expectedDigest?: string;
+  expectedSourceIdentity?: AgySourceIdentity; expectedDestProtection?: AgyDestProt }>;
 export type AgySourceCatalogV1 = Readonly<{ schema: typeof AGY_CATALOG_SCHEMA; generation: string;
   entries: readonly AgyCatalogEntry[] }>;
 export type AgyPolicyStamp = Readonly<{ name: string; version: string; contentHash: string }>;
@@ -28,7 +32,8 @@ export type AgyEnforcementManifestV1 = Head & Readonly<{ schema: typeof AGY_MANI
 export type ImportReceiptV1 = Head & Readonly<{ schema: typeof AGY_IMPORT_RECEIPT_SCHEMA; receiptId: string;
   manifestDigest: string; entryId: string; catalogueEntryId: string; importMode: Exclude<AgyImportMode, "private-fs">;
   observedSourcePath: string; canonicalResolvedPath: string; symlinkTraversed: boolean; mountCrossing: boolean;
-  submountsPresent: boolean; sourceIdentity: R; resultingIdentity: R; retainedIdentity: R;
+  submountsPresent: boolean; sourceIdentity: AgySourceIdentity; resultingIdentity: AgySourceIdentity;
+  retainedIdentity: AgyObjectId;
   contentDigest: string; target: string; protectionMode: "ro"; dirEntries?: readonly R[];
   generation?: Readonly<{ operation: string; inputDigest: string; outputDigest: string }> }>;
 export type NamespaceObservationV1 = Head & Readonly<{ schema: typeof AGY_NAMESPACE_OBS_SCHEMA; namespaceId: string;
@@ -65,7 +70,8 @@ export const sha256 = (v: unknown): string => createHash("sha256").update(JSON.s
 export function digestAgySourceCatalog(c: AgySourceCatalogV1): string {
   const rows = [...c.entries].sort((a, b) => (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0)).map((e) => [
     e.entryId, e.sourceClass, e.sourceRoot ?? null, e.authority ?? null, e.target, [...e.importModes].sort(), e.access,
-    e.effectiveAccess, e.fsType, e.expectedDigest ?? null]);
+    e.effectiveAccess, e.fsType, e.expectedDigest ?? null, e.expectedSourceIdentity ?? null,
+    e.expectedDestProtection ?? null]);
   return sha256([c.schema, c.generation, rows]);
 }
 export function digestAgyEnforcementManifest(m: AgyEnforcementManifestV1): string {
@@ -91,7 +97,8 @@ export function verifyAgyEnforcementManifest(input: Readonly<{ expectation: AgyM
       && isStr(rc.generation) && arrOk(rc.entries), "agy-manifest-invalid", "Bad cat");
     const cat = new Map((rc.entries as readonly R[]).map((e) => [e?.entryId, e as AgyCatalogEntry]));
     chk(rc.entries.every((e) => keysOk(e, ["entryId", "sourceClass", "importModes", "target", "access",
-      "effectiveAccess", "fsType"], ["sourceRoot", "authority", "expectedDigest"]) && isStr(e.entryId))
+      "effectiveAccess", "fsType"], ["sourceRoot", "authority", "expectedDigest", "expectedSourceIdentity",
+        "expectedDestProtection"]) && isStr(e.entryId))
       && cat.size === rc.entries.length, "agy-manifest-invalid", "Bad cat entry");
     const catalogueDigest = digestAgySourceCatalog(rc as unknown as AgySourceCatalogV1);
     chk(catalogueDigest === ex.expectedCatalogueDigest && rc.generation === ex.deploymentGeneration,
@@ -115,6 +122,7 @@ export function verifyAgyEnforcementManifest(input: Readonly<{ expectation: AgyM
           && (!c!.sourceRoot || under(e.sourcePath, c!.sourceRoot)))), "agy-source-unapproved", "Unapproved");
       manId.set(e.entryId, e);
     }
+    verifyCatAndManRules(cat, rm, ex);
     chk(digestAgyEnforcementManifest(man) === ex.expectedManifestDigest, "agy-manifest-drift", "Manifest drift");
     chk(Array.isArray(rr) && rr.length <= 256, "agy-import-invalid", "Bad receipts");
     const seen = new Set<string>();
@@ -135,6 +143,7 @@ export function verifyAgyEnforcementManifest(input: Readonly<{ expectation: AgyM
       seen.add(r.entryId as string);
     }
     chk(man.entries.every((e) => e.sourceClass === "private-fs" || seen.has(e.entryId)), "agy-import-invalid", "No");
+    verifyReceiptsIdentity(rr as readonly ImportReceiptV1[], manId, cat);
     chk(keysOk(ro, ["schema", "runId", "incarnation", "view", "namespaceId", "verifierDigest", "deploymentGeneration",
       "mounts"]) && ro.schema === AGY_NAMESPACE_OBS_SCHEMA && arrOk(ro.mounts), "agy-manifest-invalid", "Bad obs");
     chk(bnd(ro) && ro.namespaceId === ex.namespaceId && ro.verifierDigest === ex.verifierDigest,
