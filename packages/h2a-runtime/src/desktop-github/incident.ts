@@ -23,7 +23,8 @@ const LOCK_LINE = /^(\d+) (-|\d+) ([0-9a-f-]{36})\n$/;
 type LockHandle = { fd: number; path: string };
 type LockHolder = { pid: number; start: string; token: string; dev: number; ino: number };
 export type LockHooks = { readonly afterStaleObservation?: () => void;
-  readonly afterStaleRename?: () => void; readonly afterLockAcquired?: () => void };
+  readonly afterStaleRename?: () => void; readonly afterLockAcquired?: () => void;
+  readonly afterReclaimObservation?: () => void; readonly afterReclaimRename?: () => void };
 export type ClearIncidentHooks = LockHooks & { readonly afterInitialVerification?: () => void };
 export function incidentRoot(env: NodeJS.ProcessEnv): string | null {
   const runtime = env.XDG_RUNTIME_DIR;
@@ -188,15 +189,17 @@ function sameHolder(a: LockHolder, b: LockHolder): boolean {
 // critical section. A dead reclaim holder (crash inside that brief
 // window) is recovered the same identity-checked way, bounded to the
 // attempts below; a live or unreadable reclaim holder fails closed.
-function acquireReclaimLock(root: string, path: string): LockHandle | null {
+function acquireReclaimLock(root: string, path: string, hooks: LockHooks = {}): LockHandle | null {
   for (let attempt = 0; attempt < 2; attempt++) {
     const created = createLockOnce(root, path);
     if (created !== "busy") return created;
     const holder = readLockHolder(path);
     if (holder === null || !holderDead(holder)) return null;
+    hooks.afterReclaimObservation?.();
     const trash = join(root, `.incident.reclaim.stale-${process.pid}-${randomUUID()}`);
     try { renameSync(path, trash); }
     catch { return null; }
+    hooks.afterReclaimRename?.();
     const moved = readLockHolder(trash);
     if (moved !== null && sameHolder(moved, holder)) {
       dropTemp(trash);
@@ -219,7 +222,7 @@ function breakStaleLock(root: string, path: string, hooks: LockHooks = {}): bool
   const holder = readLockHolder(path);
   if (holder === null || !holderDead(holder)) return false;
   hooks.afterStaleObservation?.();
-  const reclaim = acquireReclaimLock(root, join(root, RECLAIM));
+  const reclaim = acquireReclaimLock(root, join(root, RECLAIM), hooks);
   if (reclaim === null) return false;
   try {
     const current = readLockHolder(path);
