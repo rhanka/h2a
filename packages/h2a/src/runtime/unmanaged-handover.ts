@@ -59,6 +59,12 @@ export interface UnmanagedHandoverHooks {
   afterStandby?(context: { handoverId: string; source: Marker }): void | Promise<void>;
   /** After the successor published its marker, before verification/commit. */
   afterSuccessorPublished?(context: { handoverId: string; successor: Marker }): void | Promise<void>;
+  /**
+   * Deterministic successor-status injection (tests): return a status
+   * response to substitute for the authenticated status call of that
+   * verification attempt, or undefined to let the real call run.
+   */
+  successorStatus?(context: { attempt: number; successor: Marker }): Promise<{ ok: boolean; status: number; body: any } | undefined> | { ok: boolean; status: number; body: any } | undefined;
   /** Day-1 path: after the last quiet drain sample, before SIGTERM. */
   beforeLegacySignal?(context: { handoverId: string; source: Marker }): void | Promise<void>;
 }
@@ -509,7 +515,8 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
       const ping = await centralMcpPing(successor.endpoint, 1_500).catch(() => ({ kind: "dead" as const }));
       if (ping.kind !== "generation" || ping.generation !== successor.generation) { lastError = "successor_unresponsive"; continue; }
       try {
-        const response = await control(markerPath, successor, "/_h2a-central/status", "GET", undefined, 3_000);
+        const injected = await options.hooks?.successorStatus?.({ attempt, successor });
+        const response = injected ?? await control(markerPath, successor, "/_h2a-central/status", "GET", undefined, 3_000);
         if (response.ok) successorStatus = response;
         else lastError = `successor_status_http_${response.status}`;
       }

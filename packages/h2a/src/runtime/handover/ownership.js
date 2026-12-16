@@ -121,6 +121,11 @@ export class OwnershipRegistry {
     this.rootFileStamps = new Map();
     this._rootMeta = new Map();
     this.lastRevisionStamp = null;
+    // A contended (exhausted-retry) hydration read leaves this set and
+    // lastRevisionStamp dirty, so the next sync re-reads the skipped file
+    // instead of trusting a clean stamp that omitted it.
+    this._hydrationContended = false;
+    this._contendedNames = new Set();
 
     privateDirectory(this.directory);
     this.revisionPath = join(this.directory, 'participant-revision.json');
@@ -158,12 +163,18 @@ export class OwnershipRegistry {
       else throw error;
     }
     this._initialJsonNames = entries.filter(n => n.endsWith('.json'));
+    let contended = false;
     for (const name of this._initialJsonNames) {
       if (name.startsWith('ownership-') || LAUNCH_MEMO_RE.test(name) || LAUNCH_LOC_RE.test(name) || name.startsWith('wake-')) {
-        this._ingestRootFile(name);
+        if (this._ingestRootFile(name) === SYNC_CONTENDED) contended = true;
       }
     }
-    this.lastRevisionStamp = tryFileStamp(this.revisionPath);
+    // Never publish a clean stamp after a contended read: the skipped file
+    // (owner, wake intent, launch memo/location) would be omitted until an
+    // unrelated revision bump. Stay dirty so the next sync re-reads it.
+    const dirty = contended || this._contendedNames.size > 0;
+    this._hydrationContended = dirty;
+    this.lastRevisionStamp = dirty ? null : tryFileStamp(this.revisionPath);
   }
 
   _ingestRootFile(name, knownStamp = undefined) {
@@ -175,8 +186,9 @@ export class OwnershipRegistry {
     }
     if (name.startsWith('ownership-')) {
       const read = readStateToleratingSwap(filePath, 'ownership', stamp);
-      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'contended') { this._contendedNames.add(name); return SYNC_CONTENDED; }
       if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this._contendedNames.delete(name);
       this.ownersById.set(read.obs.value.attachmentId, read.obs.value);
       this.rootFileStamps.set(name, read.stamp);
       this._rootMeta.set(name, { kind: 'ownership', id: read.obs.value.attachmentId });
@@ -184,22 +196,25 @@ export class OwnershipRegistry {
     }
     if (LAUNCH_MEMO_RE.test(name)) {
       const read = readStateToleratingSwap(filePath, 'launchMemo', stamp);
-      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'contended') { this._contendedNames.add(name); return SYNC_CONTENDED; }
       if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this._contendedNames.delete(name);
       this.recordLaunchMemo(name, read.obs.value, read.stamp);
       return read.obs.value;
     }
     if (LAUNCH_LOC_RE.test(name)) {
       const read = readStateToleratingSwap(filePath, 'launchLocation', stamp);
-      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'contended') { this._contendedNames.add(name); return SYNC_CONTENDED; }
       if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this._contendedNames.delete(name);
       this.recordLaunchLocation(name, read.obs.value, read.stamp);
       return read.obs.value;
     }
     if (name.startsWith('wake-')) {
       const read = readStateToleratingSwap(filePath, 'wakeIntent', stamp);
-      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'contended') { this._contendedNames.add(name); return SYNC_CONTENDED; }
       if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this._contendedNames.delete(name);
       this.recordWakeIntent(name, read.obs.value, read.stamp);
       return read.obs.value;
     }
@@ -210,6 +225,7 @@ export class OwnershipRegistry {
   }
 
   _evictRootFile(name) {
+    this._contendedNames.delete(name);
     this.rootFileStamps.delete(name);
     const meta = this._rootMeta.get(name);
     this._rootMeta.delete(name);
@@ -284,7 +300,7 @@ export class OwnershipRegistry {
 
   syncIfExternalChange() {
     const stamp = tryFileStamp(this.revisionPath);
-    if (stamp !== null && stamp === this.lastRevisionStamp) return false;
+    if (stamp !== null && stamp === this.lastRevisionStamp && !this._hydrationContended) return false;
 
     if (this.ledger) {
       this.ledger.syncManifestTail();
@@ -328,9 +344,27 @@ export class OwnershipRegistry {
           if (this._ingestRootFile(name, s) === SYNC_CONTENDED) contended = true;
         }
       }
+      // A hydration-contended file has no stamp entry yet, so it is not in
+      // the tracked loop above: re-read it by name or the dirty flag would
+      // clear here without ever recovering it.
+      for (const name of [...this._contendedNames]) {
+        const s = tryFileStamp(join(this.directory, name));
+        if (s === null) {
+          this._evictRootFile(name);
+          continue;
+        }
+        if (this._ingestRootFile(name, s) === SYNC_CONTENDED) contended = true;
+      }
     }
 
-    if (!contended) this.lastRevisionStamp = stamp;
+    if (!contended && this._contendedNames.size === 0) {
+      this._hydrationContended = false;
+      this.lastRevisionStamp = stamp;
+    } else {
+      // Stay dirty: lastRevisionStamp still differs from the current stamp
+      // (or is null), so the next sync re-reads the contended file.
+      this._hydrationContended = true;
+    }
     return true;
   }
 
@@ -388,13 +422,14 @@ export class OwnershipRegistry {
   }
 
   isRevisionClean() {
+    if (this._hydrationContended) return false;
     const stamp = tryFileStamp(this.revisionPath);
     return stamp !== null && stamp === this.lastRevisionStamp;
   }
 
   bump() {
     const prevStamp = tryFileStamp(this.revisionPath);
-    const wasClean = prevStamp !== null && prevStamp === this.lastRevisionStamp;
+    const wasClean = !this._hydrationContended && prevStamp !== null && prevStamp === this.lastRevisionStamp;
     const old = readState(this.revisionPath, 'participantRevision');
     replaceState(this.revisionPath, { ...old.value, revision: old.value.revision + 1 }, 'participantRevision', old);
     if (wasClean) {
@@ -675,20 +710,21 @@ export class OperationLedger {
       : fs.readdirSync(this.directory).filter(n => n.endsWith('.json'));
 
     if (options.skipAutoMigration) {
+      let contended = false;
       if (initialNames.length <= SYNC_HYDRATE_FILE_CEILING) {
-        this._hydrateRootLedgerFiles(initialNames);
+        contended = this._hydrateRootLedgerFiles(initialNames);
       }
       this.ledgerMigrationComplete = true;
-      this.registry.lastRevisionStamp = tryFileStamp(this.registry.revisionPath);
+      this._publishHydrationStamp(contended);
       return;
     }
 
     if (initialNames.length <= SYNC_HYDRATE_FILE_CEILING) {
-      this._hydrateRootLedgerFiles(initialNames);
-      if (!this.registry.readOnly) {
+      const contended = this._hydrateRootLedgerFiles(initialNames);
+      if (!contended && !this.registry.readOnly) {
         this.compactBatch({ reason: 'startup-sync' });
       }
-      this.registry.lastRevisionStamp = tryFileStamp(this.registry.revisionPath);
+      this._publishHydrationStamp(contended);
       this.ledgerMigrationComplete = true;
     } else {
       const pendingNames = initialNames.filter(n =>
@@ -826,12 +862,28 @@ export class OperationLedger {
   }
 
   _hydrateRootLedgerFiles(names) {
+    let contended = false;
     for (const name of names) {
       if (name.startsWith('operation-') || name.startsWith('effect-')) {
         const s = tryFileStamp(join(this.directory, name));
-        if (s !== null) this._ingestLedgerRootFile(name, s);
+        if (s !== null && this._ingestLedgerRootFile(name, s) === SYNC_CONTENDED) contended = true;
       }
     }
+    return contended;
+  }
+
+  // Publish the clean revision stamp after startup hydration only when no
+  // read was contended — neither in this ledger's hydration nor in the
+  // registry's earlier control-file hydration. A contended read stays
+  // dirty (flag set, stamp null) so the next sync re-reads the skipped
+  // operation/effect/owner instead of omitting it until an unrelated bump.
+  _publishHydrationStamp(contended) {
+    if (contended || this.registry._hydrationContended || this.registry._contendedNames.size > 0) {
+      this.registry._hydrationContended = true;
+      this.registry.lastRevisionStamp = null;
+      return;
+    }
+    this.registry.lastRevisionStamp = tryFileStamp(this.registry.revisionPath);
   }
 
   _recordOperationInMemory(name, value, stamp) {
@@ -900,15 +952,17 @@ export class OperationLedger {
     const filePath = join(this.directory, name);
     if (name.startsWith('operation-')) {
       const read = readStateToleratingSwap(filePath, 'admittedOperation', stamp);
-      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'contended') { this.registry._contendedNames?.add(name); return SYNC_CONTENDED; }
       if (read.status === 'absent') { this._evictLedgerRootFile(name); return null; }
+      this.registry._contendedNames?.delete(name);
       this._recordOperationInMemory(name, read.obs.value, read.stamp);
       return read.obs.value;
     }
     if (name.startsWith('effect-')) {
       const read = readStateToleratingSwap(filePath, 'ownerEffect', stamp);
-      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'contended') { this.registry._contendedNames?.add(name); return SYNC_CONTENDED; }
       if (read.status === 'absent') { this._evictLedgerRootFile(name); return null; }
+      this.registry._contendedNames?.delete(name);
       this._recordRootEffect(name, read.obs.value, read.stamp);
       return read.obs.value;
     }
@@ -916,6 +970,7 @@ export class OperationLedger {
   }
 
   _evictLedgerRootFile(name) {
+    this.registry._contendedNames?.delete(name);
     this._opOrder.delete(name);
     this._effectOrder.delete(name);
     const opId = this._opFileToId.get(name);
