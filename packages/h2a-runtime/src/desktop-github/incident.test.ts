@@ -12,8 +12,6 @@ const BIN = join(ROOT, "agent-bin");
 mkdirSync(BIN, { recursive: true });
 const [GH, GIT] = ["gh", "git"].map((name) => join(ROOT, name));
 for (const file of [GH, GIT, join(BIN, "gh")]) writeFileSync(file, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-const [GH_REAL, GIT_REAL] = [GH, GIT].map((file) => realpathSync(file));
-void GH_REAL; void GIT_REAL;
 let seq = 0;
 function freshRuntime(): { runtime: string; root: string; env: AgentEnv } {
   const runtime = join(ROOT, `runtime-${seq++}`);
@@ -61,7 +59,7 @@ it("thirtyFailuresProduceOneIncident", async () => {
     "if (opened.kind === \"opened\")",
     "  console.log(`GITHUB_DESKTOP_INCIDENT_OPENED ${opened.incident.incidentId} KEYRING_LOCKED`);",
     "process.exit(75);", ""].join("\n"));
-  const tsx = fileURLToPath(new URL("../../../node_modules/tsx/dist/cli.mjs", import.meta.url));
+  const tsx = fileURLToPath(new URL("../../../../node_modules/tsx/dist/cli.mjs", import.meta.url));
   const runOne = (): Promise<{ code: number; out: string }> => new Promise((resolve) => {
     const child = spawn(process.execPath, [tsx, runner],
       { env: { ...process.env, INCIDENT_ROOT: root }, stdio: ["ignore", "pipe", "pipe"] });
