@@ -102,7 +102,7 @@ export const H2A_RUNTIME_HELP_GROUPS: readonly H2aRuntimeHelpGroup[] = [
     // Vendored excerpt 3, § "Daily operator surface — top level", these rows:
     // > | Start a work session | `h2a run <runtime>` |
     // > | Return to one | `h2a attach <session>` |
-    // > | End or continue one | `h2a stop <session>` / `h2a resume <session>` |
+    // > | End or continue one | `h2a stop <session>` / `h2a resume <session> --attach` |
     //
     // The seven bare host-adapter names are the shortcut spelling of
     // `h2a run <runtime>`; the study calls `<runtime>`:
