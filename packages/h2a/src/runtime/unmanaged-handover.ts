@@ -59,6 +59,8 @@ export interface UnmanagedHandoverHooks {
   afterStandby?(context: { handoverId: string; source: Marker }): void | Promise<void>;
   /** After the successor published its marker, before verification/commit. */
   afterSuccessorPublished?(context: { handoverId: string; successor: Marker }): void | Promise<void>;
+  /** Deterministic successor-status injection (tests): substitute one attempt's status answer, or undefined for the real call. */
+  successorStatus?(context: { attempt: number; successor: Marker }): Promise<{ ok: boolean; status: number; body: any } | undefined> | { ok: boolean; status: number; body: any } | undefined;
   /** Day-1 path: after the last quiet drain sample, before SIGTERM. */
   beforeLegacySignal?(context: { handoverId: string; source: Marker }): void | Promise<void>;
 }
@@ -508,11 +510,16 @@ export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {
       if (liveness(successor.processIdentity as Identity) === "dead") { lastError = "successor_exited"; break; }
       const ping = await centralMcpPing(successor.endpoint, 1_500).catch(() => ({ kind: "dead" as const }));
       if (ping.kind !== "generation" || ping.generation !== successor.generation) { lastError = "successor_unresponsive"; continue; }
-      try { successorStatus = await control(markerPath, successor, "/_h2a-central/status", "GET", undefined, 3_000); }
+      try {
+        const injected = await options.hooks?.successorStatus?.({ attempt, successor });
+        const response = injected ?? await control(markerPath, successor, "/_h2a-central/status", "GET", undefined, 3_000);
+        if (response.ok) successorStatus = response;
+        else lastError = `successor_status_http_${response.status}`;
+      }
       catch (error) { lastError = `successor_status_failed:${(error as Error).message}`; }
     }
     if (!successorStatus) return rollback(lastError, successor);
-    if (!successorStatus.ok || successorStatus.body?.protocol !== 2 || versionOf(successor) !== precheck.packageVersion) {
+    if (successorStatus.body?.protocol !== 2 || versionOf(successor) !== precheck.packageVersion) {
       return rollback("successor_version_mismatch", successor);
     }
     const commit = await control(markerPath, marker!, "/_h2a-central/handover", "POST",
