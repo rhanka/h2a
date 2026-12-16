@@ -161,6 +161,8 @@ function serve(storePath) {
       const who = PRINCIPALS[principal];
       if (!bind(principal, who, meta, headers) || !tools[name]) return refuse("UNAUTHORIZED");
       if (!state.enrolled[scopeOf(who)]) return refuse("CAPABILITY_UNAVAILABLE");
+      // The C1 host asks for the mandate of the capture itself, on top of the binding.
+      if (name === "engram_memory_capture" && !mandateOf(headers)?.rights.includes("memory:capture")) throw Object.assign(new Error("refused"), { code: "memory_authority_absent" });
       return tools[name](who, args);
     },
     ingest({ principal, meta, headers, input }) {

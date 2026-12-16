@@ -87,9 +87,10 @@ test("freshH2aSessionRecallsAdmittedDecisionAfterMeshRestart", { timeout: 60_000
 
 test("a withdrawn candidate is never recalled and a borrowed session gets no binding", { timeout: 60_000 }, async () => withMemoryFixture(async f => {
   const { openMemoryClient } = await import("../dist/memory/client.js");
+  const { mandateHeader } = await import("../dist/memory/mandate.js");
   const conductor = f.attachment({ instance: "claude:conductor" });
   const a = await f.launch(conductor, "session-a");
-  const client = await openMemoryClient(f.mesh.port("agent@demo"), a.result.memory.session, { header: (_workspace, [right]) => right === "memory:capture" ? "held" : undefined });
+  const client = await openMemoryClient(f.mesh.port("agent@demo"), a.result.memory.session, { header: () => mandateHeader(mandate(f.issuer, "claude:session-a")) });
   const decision = { decisionId: "decision-2", text: DECISION, at: 0, source: { sourceRef: "fixture:meeting-notes/7", locator: { scheme: "line", value: "12" }, bytes: "Notes.\n" } };
   const captured = await client.captureDecision(decision);
   assert.equal((await client.captureDecision(decision)).status, "duplicate_exact", "a retried capture is stored once");

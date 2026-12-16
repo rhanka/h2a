@@ -11,14 +11,16 @@ import { findMemoryTool } from "@sentropic/mcp-platform/memory";
 
 import { acceptSessionBinding } from "../dist/memory/binding.js";
 import { openMemoryClient } from "../dist/memory/client.js";
+import { mandateHeader } from "../dist/memory/mandate.js";
 import { startFakeMemoryService } from "./helpers/fake-memory-service.mjs";
+import { ISSUER, keyPair, mandate } from "./helpers/memory-session-fixture.mjs";
 
 const CALLER = { sessionPseudoId: `session:${"1".repeat(64)}`, derivedWorktreeId: `wt:${"2".repeat(64)}` };
 const sha256 = value => `sha256:${createHash("sha256").update(value).digest("hex")}`;
 const binding = () => ({ tenant_id: "tenant-demo", workspace_id: "workspace-demo", derived_worktree_id: CALLER.derivedWorktreeId,
   session_pseudo_id: CALLER.sessionPseudoId, reader_is_local: false, reader_content_authorized: false });
 const enrollment = () => ({ enrolled: true, workspace_id: "workspace-demo" });
-const AUTHORITY = { header: () => "signed-carrier" };
+const KEYS = keyPair(), AUTHORITY = { header: () => mandateHeader(mandate(KEYS, "claude:demo")) };
 
 /** A service whose answers are the real fixture's, changed by `change(name, answer)`. */
 async function withClient(fn, change = (_name, answer) => answer) {
@@ -26,12 +28,13 @@ async function withClient(fn, change = (_name, answer) => answer) {
   const mesh = startFakeMemoryService(join(state, "memory.json"));
   const sent = [], answers = [];
   try {
+    await mesh.request("trust", { instance: ISSUER, publicKeyPem: KEYS.publicKey });
     await mesh.request("enroll", { principal: "owner@demo", workspace: "workspace-demo", enrolled: true });
     const real = mesh.port("agent@demo");
     const service = { ...real, resolveSession: async () => ({ binding: binding(), enrollment: enrollment() }),
       callTool: async (name, args, call) => {
         sent.push({ name, args });
-        const answer = change(name, await real.callTool(name, args, { ...call, headers: {} }));
+        const answer = change(name, await real.callTool(name, args, call));
         answers.push({ name, answer });
         return answer;
       },

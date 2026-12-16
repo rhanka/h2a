@@ -107,6 +107,20 @@ test("without a valid signed mandate capture is disabled explicitly and nothing 
   assert.equal((await f.append(a.server, { kind: "note", text: "three" })).memory.event.reason, "memory-authority-absent");
 }));
 
+test("a captured decision needs one mandate that grants both the capture and its context", limit, async () => withMemoryFixture(async f => {
+  const a = await lane(f, "lane-a", { granted: false }), decide = () => f.append(a.server, { kind: "decision", text: DECISION });
+  const grant = (rights, createdAt) => f.store.putInboxMessage(a.instance, mandate(f.issuer, a.instance, { rights, createdAt }));
+  grant(["memory:capture"], "2026-12-15T20:00:00.000Z");
+  const eventOnly = await decide();
+  assert.equal(eventOnly.memory.event.delivered, true, JSON.stringify(eventOnly));
+  assert.deepEqual(eventOnly.memory.decision, { status: "not_captured", reason: "memory-authority-absent" });
+  grant(["memory:context:assemble"], "2026-12-15T20:02:00.000Z");
+  assert.equal((await decide()).memory.decision.reason, "memory-authority-absent", "two partial mandates are never combined");
+  assert.ok(!a.calls.includes("engram_memory_capture"), "nothing is sent that the host must refuse");
+  grant(CAPTURE_RIGHTS, "2026-12-15T20:01:00.000Z");
+  assert.equal((await decide()).memory.decision.status, "committed_pending", "a later partial mandate does not hide the complete one");
+}));
+
 test("only the launched session can use its association; a session without memory makes no call", limit, async () => withMemoryFixture(async f => {
   const a = await lane(f, "lane-a", { granted: false });
   const marker = f.nativeOf(a.request).marker;
