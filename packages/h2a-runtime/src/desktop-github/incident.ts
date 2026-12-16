@@ -4,6 +4,7 @@ import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSyn
   renameSync, unlinkSync, writeFileSync, writeSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { readProcessStartTime, readSelfProcessStartTime } from "../proc-identity.js";
 export const TEMPORARY_REASONS = new Set(["KEYRING_LOCKED", "KEYRING_UNAVAILABLE", "KEYRING_TIMEOUT"]);
 export type TemporaryReason = "KEYRING_LOCKED" | "KEYRING_UNAVAILABLE" | "KEYRING_TIMEOUT";
 export type Incident = { version: 1; incidentId: string; openedAt: string;
@@ -17,9 +18,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?Z$/;
 const MAX_BYTES = 4096;
 const LOCK = ".incident.lock";
-const LOCK_MS = 2000;
-const WAIT = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_LINE = /^(\d+) (-|\d+) ([0-9a-f-]{36})\n$/;
 type LockHandle = { fd: number; path: string };
+type LockHolder = { pid: number; start: string; token: string; dev: number; ino: number };
+export type ClearIncidentHooks = { readonly afterInitialVerification?: () => void };
 export function incidentRoot(env: NodeJS.ProcessEnv): string | null {
   const runtime = env.XDG_RUNTIME_DIR;
   return runtime === undefined || runtime === "" || !isAbsolute(runtime)
@@ -99,32 +101,111 @@ function ensureDir(root: string): boolean {
 const dropTemp = (temp: string): void => { try { unlinkSync(temp); } catch { /* already gone */ } };
 function chainOk(root: string): boolean {
   return chainOf(root).every((path) => dirState(path) === "ok"); }
-// Single-winner lock: exclusive creation of LOCK inside the validated root
-// serializes publication and conditional removal across processes.
+// Single-winner lock inside the validated root, serializing publication
+// and conditional removal across processes. Nonblocking: acquisition makes
+// one create attempt, plus one retry after breaking a provably dead
+// holder's lock (below), and otherwise fails closed at once — callers map
+// a busy lock to the invalid result (exit 78). It never waits. The holder
+// identity line ("<pid> <starttime|-> <uuid>") is completed in a private
+// temp file and published by exclusive hard link, so the lock name never
+// appears empty or partial; a crash before the link leaves only an
+// ignored temp file, never a held lock.
+function sameFile(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino; }
+function holderLine(): string {
+  return `${process.pid} ${readSelfProcessStartTime() ?? "-"} ${randomUUID()}\n`; }
+function createLockOnce(root: string, path: string): LockHandle | "busy" | null {
+  const temp = join(root, `.incident.lock.tmp-${process.pid}-${randomUUID()}`);
+  let fd = -1;
+  try {
+    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
+      | (constants.O_NOFOLLOW ?? 0), 0o600);
+    writeSync(fd, holderLine());
+    const mine = fstatSync(fd);
+    closeSync(fd);
+    fd = -1;
+    try { linkSync(temp, path); }
+    catch (error) {
+      dropTemp(temp);
+      return codeOf(error) === "EEXIST" ? "busy" : null; }
+    dropTemp(temp);
+    let held = -1;
+    try {
+      held = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      if (!sameFile(fstatSync(held), mine)) {
+        closeSync(held);
+        held = -1;
+        if (sameFile(lstatSync(path), mine)) dropTemp(path);
+        return null; }
+      return { fd: held, path }; }
+    catch {
+      if (held >= 0) { try { closeSync(held); } catch { /* already closed */ } }
+      try { if (sameFile(lstatSync(path), mine)) dropTemp(path); } catch { /* not ours */ }
+      return null; } }
+  catch {
+    if (fd >= 0) { try { closeSync(fd); } catch { /* already closed */ } }
+    dropTemp(temp);
+    return null; } }
+function readLockHolder(path: string): LockHolder | null {
+  let fd = -1;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
+      | (constants.O_NOFOLLOW ?? 0));
+    const stats = fstatSync(fd);
+    if (!statOk(stats, false) || stats.size > 512) return null;
+    const buffer = Buffer.alloc(513);
+    let offset = 0;
+    while (offset <= 512) {
+      const read = readSync(fd, buffer, offset, 513 - offset, offset);
+      if (read === 0) break;
+      offset += read; }
+    const match = LOCK_LINE.exec(buffer.subarray(0, offset).toString("utf8"));
+    if (match === null) return null;
+    return { pid: Number(match[1]), start: match[2]!, token: match[3]!,
+      dev: stats.dev, ino: stats.ino }; }
+  catch { return null; }
+  finally {
+    if (fd >= 0) { try { closeSync(fd); } catch { /* already closed */ } } } }
+// A holder is provably dead only when its pid is gone (ESRCH) or when the
+// pid now belongs to a different incarnation (starttime mismatch). A live
+// pid with a matching start, an unreadable start, an unknown recorded
+// start, or our own pid are all treated as alive: fail closed, busy.
+function holderDead(holder: LockHolder): boolean {
+  if (holder.pid === process.pid) return false;
+  try { process.kill(holder.pid, 0); }
+  catch (error) { return codeOf(error) === "ESRCH"; }
+  if (holder.start === "-") return false;
+  const live = readProcessStartTime(holder.pid);
+  return live !== undefined && String(live) !== holder.start; }
+// Break a dead holder's lock by atomically renaming the lock name aside
+// (exactly one breaker wins the rename), re-verifying the moved inode is
+// the dead holder recorded above, and only then unlinking it. On any
+// mismatch the moved file is linked back and the caller stays busy.
+function breakStaleLock(root: string, path: string): boolean {
+  const holder = readLockHolder(path);
+  if (holder === null || !holderDead(holder)) return false;
+  const trash = join(root, `.incident.lock.stale-${process.pid}-${randomUUID()}`);
+  try { renameSync(path, trash); }
+  catch (error) { return codeOf(error) === "ENOENT"; }
+  const moved = readLockHolder(trash);
+  const mine = moved !== null && moved.pid === holder.pid && moved.start === holder.start
+    && moved.token === holder.token && moved.dev === holder.dev && moved.ino === holder.ino;
+  if (mine) { dropTemp(trash); return true; }
+  try { linkSync(trash, path); } catch { /* a newer holder owns the name */ }
+  dropTemp(trash);
+  return false; }
 function acquireLock(root: string): LockHandle | null {
   if (!chainOk(root)) return null;
   const path = join(root, LOCK);
-  const deadline = Date.now() + LOCK_MS;
-  for (;;) {
-    let fd = -1;
-    try {
-      fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
-        | (constants.O_NOFOLLOW ?? 0), 0o600);
-      writeSync(fd, `${process.pid} ${randomUUID()}\n`);
-      return { fd, path }; }
-    catch (error) {
-      if (fd >= 0) {
-        try { closeSync(fd); } catch { /* fd already closed */ }
-        dropTemp(path);
-        return null; }
-      if (codeOf(error) !== "EEXIST") return null;
-      if (Date.now() >= deadline) return null;
-      Atomics.wait(WAIT, 0, 0, 2); } } }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const created = createLockOnce(root, path);
+    if (created !== "busy") return created;
+    if (attempt === 0 && breakStaleLock(root, path)) continue;
+    return null; }
+  return null; }
 function releaseLock(lock: LockHandle): void {
   try {
-    const held = fstatSync(lock.fd);
-    const current = lstatSync(lock.path);
-    if (held.dev === current.dev && held.ino === current.ino) unlinkSync(lock.path); }
+    if (sameFile(fstatSync(lock.fd), lstatSync(lock.path))) unlinkSync(lock.path); }
   catch { /* lock name already gone */ }
   try { closeSync(lock.fd); } catch { /* fd already closed */ } }
 export function publishIncident(root: string, reason: TemporaryReason): Publish {
@@ -154,13 +235,20 @@ function publishLocked(root: string, reason: TemporaryReason): Publish {
 // that incident, and restore it exclusively on mismatch. Publication and
 // other recoveries hold the same lock, so no newer incident can appear at
 // the destination name between verification and removal.
-export function clearIncident(root: string, incidentId: string | null): Cleared {
+export function clearIncident(root: string, incidentId: string | null,
+  hooks: ClearIncidentHooks = {}): Cleared {
   const seen = consultIncident(root);
   if (seen.kind !== "open") return { kind: seen.kind };
   if (incidentId === null || seen.incident.incidentId !== incidentId) return { kind: "mismatch" };
   const lock = acquireLock(root);
   if (lock === null) return { kind: "invalid" };
-  try { return clearLocked(root, incidentId); }
+  try {
+    // Interleaving test seam, under the lock: runs after the initial
+    // identity verification above and before the under-lock revalidation
+    // in clearLocked, which is exactly the window a racing publisher
+    // would have to win before this clearer acquires the lock.
+    hooks.afterInitialVerification?.();
+    return clearLocked(root, incidentId); }
   finally { releaseLock(lock); } }
 function clearLocked(root: string, incidentId: string): Cleared {
   const seen = consultIncident(root);
