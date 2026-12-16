@@ -1,13 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
+  HUMAN_INTENT_DENIAL_REASONS,
+  HUMAN_INTENT_VETO_REASONS,
   classifyHumanIntent,
   detectHumanIntentVetoes,
   evaluateHumanIntentEligibility,
+  type HumanIntentAuthorization,
   type HumanIntentClassificationInput,
+  type HumanIntentDenialReason,
   type HumanIntentEligibilityInput,
 } from "./eligibility.js";
+import {
+  HUMAN_INTENT_OPERATION_SCHEMA,
+  computeHumanIntentOperationDigest,
+  digestEffectiveArgs,
+} from "./operation.js";
 
 const VALID_DIGEST = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_DIGEST = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 function makeEligibilityInput(
   overrides: Partial<HumanIntentEligibilityInput> = {},
@@ -208,5 +218,224 @@ describe("BACKGROUND_ALWAYS_VETO", () => {
     expect(noAuthDecision.sessionClass).toBe("background");
     expect(noAuthDecision.vetoed).toBe(true);
     expect(noAuthDecision.reasons).toEqual(["background_veto", "authorization_required"]);
+  });
+});
+
+describe("INHERITED_HUMAN_INSUFFICIENT", () => {
+  it("INHERITED_HUMAN_INSUFFICIENT: inherited human grants nothing without matching broker authorization", () => {
+    expect(HUMAN_INTENT_VETO_REASONS).toEqual(["child_veto", "background_veto"]);
+    expect(HUMAN_INTENT_DENIAL_REASONS).toContain("authorization_required");
+
+    const authFailures: readonly {
+      readonly authorization: HumanIntentAuthorization | null;
+      readonly expectedReason: HumanIntentDenialReason;
+    }[] = [
+      { authorization: null, expectedReason: "authorization_required" },
+      { authorization: { status: "refused" }, expectedReason: "authorization_refused" },
+      { authorization: { status: "expired" }, expectedReason: "authorization_expired" },
+      { authorization: { status: "replayed" }, expectedReason: "authorization_replayed" },
+      { authorization: { status: "mismatch" }, expectedReason: "authorization_mismatch" },
+      { authorization: { status: "broker_failure" }, expectedReason: "broker_failure" },
+      { authorization: { status: "unsupported_platform" }, expectedReason: "unsupported_platform" },
+      {
+        authorization: { status: "authorized", operationDigest: OTHER_DIGEST },
+        expectedReason: "authorization_mismatch",
+      },
+    ];
+
+    for (const operation of ["run", "resume"] as const) {
+      const preAuth = evaluateHumanIntentEligibility(
+        makeEligibilityInput({ operation, inheritedClass: "human" }),
+      );
+      expect(preAuth).toEqual({
+        sessionClass: "background",
+        eligibleForAuthorization: true,
+        vetoed: false,
+        vetoes: [],
+        reasons: [],
+      });
+
+      for (const failure of authFailures) {
+        const withInheritedHuman = classifyHumanIntent(
+          makeAuthorizedInput({
+            operation,
+            inheritedClass: "human",
+            authorization: failure.authorization,
+          }),
+        );
+        const withNoInherited = classifyHumanIntent(
+          makeAuthorizedInput({
+            operation,
+            inheritedClass: null,
+            authorization: failure.authorization,
+          }),
+        );
+
+        expect(withInheritedHuman).toEqual({
+          sessionClass: "background",
+          eligibleForAuthorization: true,
+          vetoed: false,
+          vetoes: [],
+          reasons: [failure.expectedReason],
+        });
+        expect(withInheritedHuman).toEqual(withNoInherited);
+      }
+    }
+  });
+
+  it("INHERITED_HUMAN_INSUFFICIENT: inherited human cannot bypass TTY, interactive, or attach requirements", () => {
+    const blockedCases: readonly {
+      readonly patch: Partial<HumanIntentClassificationInput>;
+      readonly expectedReason: HumanIntentDenialReason;
+    }[] = [
+      { patch: { inheritedClass: "human", stdinIsTty: false }, expectedReason: "missing_tty" },
+      { patch: { inheritedClass: "human", stdoutIsTty: false }, expectedReason: "missing_tty" },
+      { patch: { inheritedClass: "human", interactive: false }, expectedReason: "not_interactive" },
+      {
+        patch: { operation: "run", inheritedClass: "human", attachmentMode: "detach" },
+        expectedReason: "not_interactive",
+      },
+      {
+        patch: { operation: "resume", inheritedClass: "human", attachmentMode: "detach" },
+        expectedReason: "not_interactive",
+      },
+    ];
+
+    for (const testCase of blockedCases) {
+      const decision = classifyHumanIntent(makeAuthorizedInput(testCase.patch));
+      expect(decision.sessionClass).toBe("background");
+      expect(decision.eligibleForAuthorization).toBe(false);
+      expect(decision.vetoed).toBe(false);
+      expect(decision.reasons).toEqual([testCase.expectedReason]);
+    }
+
+    const opDigest = computeHumanIntentOperationDigest({
+      schema: HUMAN_INTENT_OPERATION_SCHEMA,
+      operation: "resume",
+      machineId: "0123456789abcdef0123456789abcdef",
+      repositoryBinding: "clone:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      workspaceId: "ws:11111111-2222-4333-8444-555555555555",
+      canonicalInstance: "claude:h2a:abcdef012345",
+      conversationId: "conv-0001",
+      launchId: "launch-0001",
+      runtimeProfile: "claude",
+      resolvedHost: "local-native",
+      effectiveCwd: "/srv/work/h2a",
+      effectiveArgsDigest: digestEffectiveArgs(["--attach"]),
+      attachmentMode: "attach",
+      replacementIntent: "none",
+    });
+
+    for (const operation of ["run", "resume"] as const) {
+      for (const inheritedClass of [null, "human"] as const) {
+        const valid = makeAuthorizedInput({
+          operation,
+          inheritedClass,
+          expectedOperationDigest: opDigest,
+          authorization: { status: "authorized", operationDigest: opDigest },
+        });
+        const decision = classifyHumanIntent(valid);
+        expect(decision).toEqual({
+          sessionClass: "human",
+          eligibleForAuthorization: true,
+          vetoed: false,
+          vetoes: [],
+          reasons: [],
+        });
+        expect(Object.isFrozen(decision)).toBe(true);
+      }
+    }
+
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, makeAuthorizedInput());
+    expect(classifyHumanIntent(nullProto).sessionClass).toBe("human");
+  });
+
+  it("INHERITED_HUMAN_INSUFFICIENT: missing, malformed, extra-key, or hostile evidence resolves to background", () => {
+    const valid = makeAuthorizedInput({ inheritedClass: "human" });
+    const requiredKeys = Object.keys(valid) as readonly (keyof HumanIntentClassificationInput)[];
+
+    for (const omittedKey of requiredKeys) {
+      const partial: Record<string, unknown> = { ...valid };
+      delete partial[omittedKey];
+      const decision = classifyHumanIntent(partial);
+      expect(decision.sessionClass, `omitted:${omittedKey}`).toBe("background");
+      expect(decision.reasons, `omitted:${omittedKey}`).toContain("missing_evidence");
+    }
+
+    class CustomEvidence {}
+    const customObj = Object.assign(new CustomEvidence(), valid);
+    const withGetter = { ...valid };
+    Object.defineProperty(withGetter, "envChild", {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        throw new Error("getter must not run");
+      },
+    });
+    const withNonEnum = { ...valid };
+    Object.defineProperty(withNonEnum, "envChild", {
+      enumerable: false,
+      value: false,
+    });
+    const withSymbol = { ...valid, [Symbol("extra")]: true };
+    const withOwnProto = Object.assign(Object.create(null) as Record<string, unknown>, valid);
+    Object.defineProperty(withOwnProto, "__proto__", {
+      enumerable: true,
+      value: { polluted: true },
+    });
+
+    const hostileInputs: unknown[] = [
+      undefined,
+      null,
+      42,
+      "human",
+      [],
+      {},
+      new Proxy(valid, {
+        get() {
+          throw new Error("proxy trap must not run");
+        },
+      }),
+      Object.create(valid),
+      customObj,
+      withGetter,
+      withNonEnum,
+      withSymbol,
+      withOwnProto,
+      { ...valid, forceHuman: true },
+      { ...valid, operation: "attach" },
+      { ...valid, attachmentMode: "interactive" },
+      { ...valid, inheritedClass: "admin" },
+      { ...valid, stdinIsTty: "true" },
+      { ...valid, expectedOperationDigest: `sha256:${"A".repeat(64)}` },
+      { ...valid, expectedOperationDigest: "" },
+      { ...valid, authorization: undefined },
+      { ...valid, authorization: "authorized" },
+      { ...valid, authorization: new Proxy({ status: "authorized", operationDigest: VALID_DIGEST }, {}) },
+      { ...valid, authorization: { status: "authorized", operationDigest: VALID_DIGEST, extra: true } },
+      { ...valid, authorization: { status: "authorized", operationDigest: "bad" } },
+      { ...valid, authorization: { status: "refused", extra: true } },
+      { ...valid, authorization: { status: "toString" } },
+      { ...valid, authorization: { status: "unknown" } },
+    ];
+
+    for (const hostile of hostileInputs) {
+      const decision = classifyHumanIntent(hostile);
+      expect(decision.sessionClass).toBe("background");
+      expect(decision.reasons).toContain("missing_evidence");
+      expect(Object.isFrozen(decision)).toBe(true);
+    }
+
+    const partialChildVeto = classifyHumanIntent({ envChild: true });
+    expect(partialChildVeto.sessionClass).toBe("background");
+    expect(partialChildVeto.vetoed).toBe(true);
+    expect(partialChildVeto.vetoes).toEqual(["child_veto"]);
+    expect(partialChildVeto.reasons).toEqual(["child_veto", "missing_evidence"]);
+
+    const partialBgVeto = classifyHumanIntent({ inheritedClass: "background" });
+    expect(partialBgVeto.sessionClass).toBe("background");
+    expect(partialBgVeto.vetoed).toBe(true);
+    expect(partialBgVeto.vetoes).toEqual(["background_veto"]);
+    expect(partialBgVeto.reasons).toEqual(["background_veto", "missing_evidence"]);
   });
 });
