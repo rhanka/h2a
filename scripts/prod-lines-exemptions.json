@@ -16,6 +16,46 @@
         "packages/cli/src/surface/build.mjs",
         "packages/cli/src/surface/manifest.mjs"
       ]
+    },
+    {
+      "pr": 1019,
+      "lot": "CLI1 umbrella CLI (merge of main after 0.98.13-rc.1)",
+      "headSha": "63c779e8d469f76a0c72fb4fbb95852cc87d094f",
+      "ceiling": 890,
+      "review": "review-1019-r2 Astra GO; same 8 paths as the existing PR 1019 entry",
+      "paths": [
+        "packages/agent-stats/src/cli.ts",
+        "packages/cli/bin/stp.mjs",
+        "packages/cli/package.json",
+        "packages/cli/src/index.mjs",
+        "packages/cli/src/inventory.mjs",
+        "packages/cli/src/surface-cli.mjs",
+        "packages/cli/src/surface/build.mjs",
+        "packages/cli/src/surface/manifest.mjs"
+      ]
+    },
+    {
+      "pr": 1023,
+      "lot": "RUN-SCOPE-01 base",
+      "headSha": "afa96d051509369242aceb2520cf9e1fd988459d",
+      "ceiling": 500,
+      "review": "review-1015-r3 Astra split ruling cap 500; review-1015-r4 Muse GO",
+      "paths": [
+        "packages/h2a-runtime/src/index.ts",
+        "packages/h2a-runtime/src/lane-scope.ts"
+      ]
+    },
+    {
+      "pr": 1000,
+      "lot": "CM-VAULT V02+V03 grouped",
+      "headSha": "62f482c39076fffa9e4e42f084f16d5dfb7f31b0",
+      "ceiling": 365,
+      "review": "owner decision 2026-12-15 CM-VAULT grouped no line ceiling; review-1000-r3 Astra V02 GO; review-1000-v03-r6 Gemini V03 GO",
+      "paths": [
+        "packages/h2a-runtime/src/desktop-github/agent-env.ts",
+        "packages/h2a-runtime/src/desktop-github/agent-launch.ts",
+        "packages/h2a-runtime/src/desktop-github/incident.ts"
+      ]
     }
   ]
 }

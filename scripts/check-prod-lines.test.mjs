@@ -426,10 +426,11 @@ describe('exemption allowlist and matching', () => {
     assert.equal(over.exemption, null);
   });
 
-  it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry', () => {
+  it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry and approved entries', () => {
     const exemptions = loadExemptions(DEFAULT_EXEMPTIONS_PATH);
-    assert.equal(exemptions.length, 1);
-    const seed = exemptions[0];
+    assert.equal(exemptions.length, 4);
+    const seed = exemptions.find((e) => e.pr === 1019 && e.lot === 'CLI1');
+    assert.ok(seed);
     assert.equal(seed.pr, 1019);
     assert.equal(seed.lot, 'CLI1');
     assert.equal(seed.headSha, '2c548fc29b0a40bab89a449f9f7d8da9041d1aa3');
@@ -445,5 +446,22 @@ describe('exemption allowlist and matching', () => {
       'packages/cli/src/surface/build.mjs',
       'packages/cli/src/surface/manifest.mjs',
     ]);
+    const pr1019Merged = exemptions.find(
+      (e) => e.pr === 1019 && e.headSha === '63c779e8d469f76a0c72fb4fbb95852cc87d094f',
+    );
+    assert.ok(pr1019Merged);
+    assert.equal(pr1019Merged.lot, 'CLI1 umbrella CLI (merge of main after 0.98.13-rc.1)');
+    assert.equal(pr1019Merged.ceiling, 890);
+    assert.deepEqual([...pr1019Merged.paths].sort(), [...seed.paths].sort());
+    const pr1023 = exemptions.find((e) => e.pr === 1023);
+    assert.ok(pr1023);
+    assert.equal(pr1023.lot, 'RUN-SCOPE-01 base');
+    assert.equal(pr1023.headSha, 'afa96d051509369242aceb2520cf9e1fd988459d');
+    assert.equal(pr1023.ceiling, 500);
+    const pr1000 = exemptions.find((e) => e.pr === 1000);
+    assert.ok(pr1000);
+    assert.equal(pr1000.lot, 'CM-VAULT V02+V03 grouped');
+    assert.equal(pr1000.headSha, '62f482c39076fffa9e4e42f084f16d5dfb7f31b0');
+    assert.equal(pr1000.ceiling, 365);
   });
 });
