@@ -1,6 +1,8 @@
 import {
+  H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS,
   H2A_SESSION_NOTIFICATION_TOPICS,
   isActiveBlockage,
+  type H2ABlockage,
   type H2ASession,
   type H2ASessionNotificationTopic
 } from "@sentropic/h2a";
@@ -8,6 +10,7 @@ import {
 import { listBlockages } from "../blockage/registry.js";
 import { withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { digest } from "../handover/wire.js";
+import { listPresence } from "../local-files/presence.js";
 import type { LocalStore } from "../local-files/store.js";
 import type { SessionRegistry } from "./sessions.js";
 
@@ -70,11 +73,14 @@ function readInboxIds(store: LocalStore, instance: string): string[] {
   }
 }
 
-function readJournalLength(store: LocalStore, negotiationId: string): number {
+function readJournalTail(store: LocalStore, negotiationId: string): NegotiationSnapshot | { readonly error: unknown } {
   try {
-    return store.readNegotiationJournal(negotiationId).length;
-  } catch {
-    return 0;
+    // NOTIFY-TAIL-01 (#1014): bounded stamp-cached tail (count + last only);
+    // a failed read still surfaces as { error } so callers preserve baselines.
+    const journal = store.readNegotiationJournalTail(negotiationId);
+    return { count: journal.count, lastHash: digest(journal.last ?? null) };
+  } catch (error) {
+    return { error };
   }
 }
 
@@ -85,6 +91,110 @@ function emptyDiffState(): SessionDiffState {
     negotiations: new Map(),
     blocked: new Set()
   };
+}
+
+/** One immutable scan of the shared state: presence, blockages, inboxes, journals. */
+export interface NotificationSnapshot {
+  readonly observedAt: number;
+  readonly peers: readonly H2ASession[];
+  readonly blockages: readonly H2ABlockage[];
+  readonly inboxIds: ReadonlyMap<string, readonly string[]>;
+  readonly journals: ReadonlyMap<string, NegotiationSnapshot | { readonly error: unknown }>;
+}
+export type NotificationSnapshotConsumer = {
+  readonly followedSessions: readonly H2ASession[];
+  tick(): void;
+  reportError?(error: unknown): void;
+};
+export type NotificationSnapshotSource = {
+  readonly store: LocalStore; readonly root: string;
+  scanFreshPeers(now: number): readonly H2ASession[]; now?(): number;
+};
+
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || seen.has(value)) return value;
+  seen.add(value);
+  if (value instanceof Map) {
+    value.forEach((v, k) => { deepFreeze(k, seen); deepFreeze(v, seen); });
+    const ro = () => { throw new TypeError("NotificationSnapshot is immutable"); };
+    Object.assign(value, { set: ro, delete: ro, clear: ro });
+  } else (Array.isArray(value) ? value : Object.values(value)).forEach((v) => deepFreeze(v, seen));
+  return Object.freeze(value);
+}
+
+function scanNotificationSnapshot(source: NotificationSnapshotSource,
+  plan: { instances: Set<string>; negotiations: Set<string> }, now: number): NotificationSnapshot {
+  const inboxIds = new Map([...plan.instances].map((i) => [i, readInboxIds(source.store, i)]));
+  const journals = new Map([...plan.negotiations].map((id) => [id, readJournalTail(source.store, id)]));
+  return deepFreeze({ observedAt: now, peers: structuredClone(source.scanFreshPeers(now)),
+    blockages: structuredClone(listBlockages(source.root).filter(isActiveBlockage)), inboxIds, journals });
+}
+
+/** Central's ONE scan per cadence; `publishing` prevents overlap and `pendingRetry` preserves retries. */
+export class NotificationSnapshotPoller {
+  private readonly subscribers = new Set<NotificationSnapshotConsumer>();
+  private readonly pendingRetry = new Set<NotificationSnapshotConsumer>();
+  current?: NotificationSnapshot;
+  publishing = false;
+
+  constructor(private readonly source: NotificationSnapshotSource, private readonly intervalMs: number) {}
+
+  subscribe(consumer: NotificationSnapshotConsumer): () => void {
+    this.subscribers.add(consumer);
+    return () => { this.subscribers.delete(consumer); this.pendingRetry.delete(consumer); };
+  }
+
+  poll(cadenceMs: number = this.intervalMs): void {
+    if (this.publishing) return;
+    const now = this.source.now?.() ?? Date.now();
+    const fresh = Boolean(this.current && now - this.current.observedAt < cadenceMs);
+    if (fresh && this.pendingRetry.size === 0) return;
+    this.publishing = true;
+    try {
+      if (!fresh) { this.current = scanNotificationSnapshot(this.source, this.plan(), now); this.pendingRetry.clear(); }
+      for (const consumer of [...(fresh ? this.pendingRetry : this.subscribers)]) {
+        if (!this.subscribers.has(consumer)) continue;
+        try { consumer.tick(); this.pendingRetry.delete(consumer); }
+        catch (error) { this.pendingRetry.add(consumer); try { consumer.reportError?.(error); } catch { /* diagnostic only */ } }
+      }
+    } finally { this.publishing = false; }
+  }
+
+  private plan() {
+    const instances = new Set<string>(), negotiations = new Set<string>();
+    this.subscribers.forEach((c) => c.followedSessions.forEach((s) => {
+      if (isInterestedIn(s, "inbox.envelope_arrived")) instances.add(s.instance);
+      if (isInterestedIn(s, "negotiation.event_appended")) s.interests.negotiations.forEach((id) => negotiations.add(id));
+    }));
+    return { instances, negotiations };
+  }
+}
+
+const sharedPollers = new WeakMap<object, NotificationSnapshotPoller>();
+
+/** The central's ONE poller per shared store (central-owned presence, independent of attachments). */
+export function sharedNotificationPoller(store: LocalStore,
+  intervalMs = H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, root = store.paths.root): NotificationSnapshotPoller {
+  const existing = sharedPollers.get(store);
+  if (existing) return existing;
+  const parsed = Number.parseInt(process.env.H2A_SESSION_EXPIRY_MS ?? "", 10);
+  const expiryMs = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  const created = new NotificationSnapshotPoller({
+    store, root, scanFreshPeers: (now) => listPresence(root, { now, sweep: false, ...(expiryMs ? { expiryMs } : {}) })
+  }, intervalMs);
+  sharedPollers.set(store, created);
+  return created;
+}
+
+/** CB01-05 (Q1): delivered payloads evicted to tombstones, 24h / 4096 cap. */
+const DELIVERED_TOMBSTONE_LIMIT = 4096;
+const DELIVERED_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
+const TRUNCATION_LIMIT = 4096;
+
+interface DeliveredTombstone {
+  key: string;
+  sequence: number;
+  deliveredAt: number;
 }
 
 /**
@@ -98,8 +208,15 @@ export class NotificationDispatcher {
   private readonly produced = new Map<string, { key: string; sequence: number; notification: McpPushNotification; delivered: boolean; applicationAcknowledged: false }>();
   private producedSequence = 0;
   private deliveredSequence = 0;
-  private readonly truncations: Array<{ negotiationId: string; previousCount: number; count: number; lastHash: string }> = [];
+  private readonly producedBySequence = new Map<number, string>();
+  private readonly tombstones = new Map<string, DeliveredTombstone>();
+  private readonly tombstoneBySequence = new Map<number, string>();
+  private readonly truncations: Array<{
+    negotiationId: string; previousCount: number; count: number; lastHash: string; recordedAt: number;
+  }> = [];
   private timer?: ReturnType<typeof setInterval>;
+  private shared?: NotificationSnapshotPoller;
+  private detachShared?: () => void;
 
   constructor(
     private readonly registry: SessionRegistry,
@@ -124,6 +241,11 @@ export class NotificationDispatcher {
     this.onInboxArrival = cb;
   }
 
+  /** NOTIFY-POLL-01: consume the central's ONE shared scan, not a per-attachment one. */
+  useSharedPoller(poller: NotificationSnapshotPoller): void { this.shared = poller; this.detachShared ??= poller.subscribe(this); }
+  get followedSessions(): readonly H2ASession[] { return this.registry.list(); }
+  reportError(error: unknown): void { this.onError?.(error); }
+
   start(): void {
     if (this.timer) return;
     // R2-04 / #922: never capture an ambient lockOwnership or requestLockBudget ALS context in the interval timer.
@@ -139,27 +261,64 @@ export class NotificationDispatcher {
       }, this.intervalMs);
       this.timer.unref?.();
     }));
+    this.detachShared ??= this.shared?.subscribe(this);
   }
 
   stop(): void {
-    if (!this.timer) return;
-    clearInterval(this.timer);
-    this.timer = undefined;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined; this.detachShared?.(); this.detachShared = undefined;
+  }
+
+  /** CB01-05: drop expired/over-cap tombstones and truncations, oldest first. */
+  private pruneRetention(now: number = Date.now()): void {
+    while (this.tombstones.size > 0) {
+      const oldest = this.tombstones.values().next().value as DeliveredTombstone;
+      if (this.tombstones.size <= DELIVERED_TOMBSTONE_LIMIT) {
+        if (now - oldest.deliveredAt <= DELIVERED_TOMBSTONE_TTL_MS) break;
+      }
+      this.tombstones.delete(oldest.key);
+      this.tombstoneBySequence.delete(oldest.sequence);
+    }
+    const excess = Math.max(0, this.truncations.length - TRUNCATION_LIMIT);
+    let expired = 0;
+    while (expired < this.truncations.length
+      && now - this.truncations[expired].recordedAt > DELIVERED_TOMBSTONE_TTL_MS) {
+      expired++;
+    }
+    const dropCount = Math.max(excess, expired);
+    if (dropCount > 0) this.truncations.splice(0, dropCount);
   }
 
   /** Transport delivery never asserts that the host CLI consumed the event. */
   markDelivered(sequence: number): void {
-    const entry = [...this.produced.values()].find(v => v.sequence === sequence);
-    if (!entry) throw new Error('notification_sequence_unknown');
-    entry.delivered = true;
-    const delivered = new Set([...this.produced.values()].filter(v => v.delivered).map(v => v.sequence));
-    while (delivered.has(this.deliveredSequence + 1)) this.deliveredSequence++;
+    if (this.tombstoneBySequence.has(sequence)) return;
+    const key = this.producedBySequence.get(sequence);
+    if (key === undefined) {
+      if (Number.isInteger(sequence) && sequence >= 1 && sequence <= this.producedSequence) return;
+      throw new Error('notification_sequence_unknown');
+    }
+    this.produced.delete(key);
+    this.producedBySequence.delete(sequence);
+    const tombstone: DeliveredTombstone = { key, sequence, deliveredAt: Date.now() };
+    this.tombstones.set(key, tombstone);
+    this.tombstoneBySequence.set(sequence, key);
+    while (this.deliveredSequence < this.producedSequence
+      && !this.producedBySequence.has(this.deliveredSequence + 1)) {
+      this.deliveredSequence++;
+    }
+    this.pruneRetention();
   }
 
   checkpointState() {
+    this.pruneRetention();
+    const outstanding = [...this.produced.values()].map((v) => ({ ...v }));
+    const delivered = [...this.tombstones.values()].map((t) => ({
+      key: t.key, sequence: t.sequence, delivered: true, applicationAcknowledged: false, deliveredAt: t.deliveredAt
+    }));
+    const notifications = [...outstanding, ...delivered].sort((a, b) => a.sequence - b.sequence);
     return {
       producedSequence: this.producedSequence, deliveredSequence: this.deliveredSequence,
-      notifications: [...this.produced.values()].map(v => ({ ...v })), truncation: [...this.truncations],
+      notifications, truncation: [...this.truncations],
       snapshots: [...this.snapshots].map(([sessionId, state]) => ({ sessionId,
         observedPeers: [...state.peers], observedInbox: [...state.inbox.envelopeIds],
         negotiations: [...state.negotiations].map(([negotiationId, v]) => ({ negotiationId, ...v })), blockages: [...state.blocked] }))
@@ -170,20 +329,23 @@ export class NotificationDispatcher {
    * Compute and emit one round of diffs. Pulled into a public method so
    * tests can drive the dispatch deterministically without a timer.
    */
-  tick(): void {
+  tick(cadenceMs?: number): void {
     if (!this.sink) return;
+    // Ask for the central's one shared scan; the poller drives this tick back.
+    if (this.shared && !this.shared.publishing) { this.shared.poll(cadenceMs ?? this.intervalMs); return; }
+    const snapshot = this.shared?.publishing ? this.shared.current : undefined;
     const ownSessions = this.registry.list();
     if (ownSessions.length === 0) return;
 
     // Peer set: everyone in presence files, fresh according to the
     // registry's TTL (so test configurations with short expiry behave
     // correctly), regardless of which process wrote the file.
-    const freshPeers = this.registry.scanFresh(Date.now(), { sweep: false });
+    const freshPeers = snapshot?.peers ?? this.registry.scanFresh(Date.now(), { sweep: false });
     const peerIds = new Set(freshPeers.map((s) => s.sessionId));
 
     // Active blockages, computed once per tick (EVO-3, DEC-092). Per session we
     // filter to its scopes and exclude its own blockage.
-    const activeBlockages = listBlockages(this.root).filter(isActiveBlockage);
+    const activeBlockages = snapshot?.blockages ?? listBlockages(this.root).filter(isActiveBlockage);
 
     for (const session of ownSessions) {
       const prev = this.snapshots.get(session.sessionId) ?? emptyDiffState();
@@ -209,7 +371,7 @@ export class NotificationDispatcher {
                   sessionId: peer.sessionId,
                   instance: peer.instance,
                   host: peer.host,
-                  interests: peer.interests
+                  interests: deepFreeze(structuredClone(peer.interests ?? { scopes: [], negotiations: [] }))
                 }
               }) && accepted;
             }
@@ -228,7 +390,7 @@ export class NotificationDispatcher {
 
       // 2. Inbox arrivals
       const inboxIds = isInterestedIn(session, "inbox.envelope_arrived")
-        ? readInboxIds(this.store, session.instance)
+        ? [...(snapshot?.inboxIds.get(session.instance) ?? readInboxIds(this.store, session.instance))]
         : [];
       if (isInterestedIn(session, "inbox.envelope_arrived")) {
         for (const envelopeId of inboxIds) {
@@ -251,15 +413,23 @@ export class NotificationDispatcher {
       const negotiationSnap = new Map<string, NegotiationSnapshot>();
       if (isInterestedIn(session, "negotiation.event_appended")) {
         for (const negotiationId of session.interests.negotiations) {
-          const journal = this.store.readNegotiationJournalTail(negotiationId);
-          const count = journal.count;
-          const lastHash = digest(journal.last ?? null);
+          const tail = snapshot?.journals.get(negotiationId) ?? readJournalTail(this.store, negotiationId);
+          if ("error" in tail) {
+            const prevEntry = prev.negotiations.get(negotiationId);
+            if (prevEntry) negotiationSnap.set(negotiationId, prevEntry);
+            try { this.onError?.(tail.error); } catch { /* diagnostic only */ }
+            continue;
+          }
+          const count = tail.count;
+          const lastHash = tail.lastHash ?? digest(null);
           const prevCount =
             prev.negotiations.get(negotiationId)?.count ?? 0;
           const previousHash = prev.negotiations.get(negotiationId)?.lastHash;
           const truncated = count < prevCount || (count === prevCount && previousHash !== undefined && lastHash !== previousHash);
+          if (truncated) this.pruneRetention();
           if (truncated && !this.truncations.some(v => v.negotiationId === negotiationId && v.count === count && v.lastHash === lastHash)) {
-            this.truncations.push({ negotiationId, previousCount: prevCount, count, lastHash });
+            this.truncations.push({ negotiationId, previousCount: prevCount, count, lastHash, recordedAt: Date.now() });
+            this.pruneRetention();
           }
           if (count > prevCount || truncated) {
             accepted = this.push(session.sessionId, "negotiation.event_appended", {
@@ -327,13 +497,28 @@ export class NotificationDispatcher {
     };
     // Canonicalize the JSON-RPC wire form; optional presence fields may be undefined.
     const key = digest(JSON.parse(JSON.stringify(notification)));
+    this.pruneRetention();
     let produced = this.produced.get(key);
-    if (!produced) {
-      produced = { key, sequence: ++this.producedSequence, notification, delivered: false, applicationAcknowledged: false };
-      this.produced.set(key, produced);
+    let sequence: number;
+    if (produced) {
+      sequence = produced.sequence;
+    } else {
+      const tombstone = this.tombstones.get(key);
+      if (tombstone && Date.now() - tombstone.deliveredAt <= DELIVERED_TOMBSTONE_TTL_MS) {
+        sequence = tombstone.sequence;
+      } else {
+        if (tombstone) {
+          this.tombstones.delete(tombstone.key);
+          this.tombstoneBySequence.delete(tombstone.sequence);
+        }
+        sequence = ++this.producedSequence;
+        produced = { key, sequence, notification, delivered: false, applicationAcknowledged: false };
+        this.produced.set(key, produced);
+        this.producedBySequence.set(sequence, key);
+      }
     }
-    const receipt = this.sink(notification, produced.sequence);
-    if (receipt && receipt.delivered === true) this.markDelivered(produced.sequence);
+    const receipt = this.sink(notification, sequence);
+    if (receipt && receipt.delivered === true) this.markDelivered(sequence);
     // Accepted unless the sink explicitly returns `{ accepted: false }`. A sink
     // that returns void, or any other value (e.g. a legacy `array.push` count),
     // is treated as accepted so existing sinks keep advancing the snapshot.
