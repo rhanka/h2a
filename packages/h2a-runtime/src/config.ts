@@ -503,6 +503,8 @@ export type RemoteCliConfig = {
    * preserved across config updates, never mutated by agent tools).
    */
   sentropic?: SentropicUserConfig;
+  /** Owner opt-in for transitional AGY cage backend ("agy-cage-v1", disabled by default). */
+  agyBuildBackend?: string;
 };
 
 /** Default session target when none is configured/passed. */
@@ -748,6 +750,7 @@ export function readRemoteConfig(): RemoteCliConfig {
       if (typeof parsed.token === "string") config.token = parsed.token;
       if (typeof parsed.defaultTarget === "string")
         config.defaultTarget = parsed.defaultTarget;
+      if (typeof parsed.agyBuildBackend === "string") config.agyBuildBackend = parsed.agyBuildBackend;
       if (
         Array.isArray(parsed.defaultTools) &&
         parsed.defaultTools.every((t: unknown) => typeof t === "string")
