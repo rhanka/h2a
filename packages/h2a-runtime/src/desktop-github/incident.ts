@@ -21,7 +21,9 @@ const LOCK = ".incident.lock";
 const LOCK_LINE = /^(\d+) (-|\d+) ([0-9a-f-]{36})\n$/;
 type LockHandle = { fd: number; path: string };
 type LockHolder = { pid: number; start: string; token: string; dev: number; ino: number };
-export type ClearIncidentHooks = { readonly afterInitialVerification?: () => void };
+export type LockHooks = { readonly afterStaleObservation?: () => void;
+  readonly afterStaleRename?: () => void; readonly afterLockAcquired?: () => void };
+export type ClearIncidentHooks = LockHooks & { readonly afterInitialVerification?: () => void };
 export function incidentRoot(env: NodeJS.ProcessEnv): string | null {
   const runtime = env.XDG_RUNTIME_DIR;
   return runtime === undefined || runtime === "" || !isAbsolute(runtime)
@@ -181,12 +183,14 @@ function holderDead(holder: LockHolder): boolean {
 // (exactly one breaker wins the rename), re-verifying the moved inode is
 // the dead holder recorded above, and only then unlinking it. On any
 // mismatch the moved file is linked back and the caller stays busy.
-function breakStaleLock(root: string, path: string): boolean {
+function breakStaleLock(root: string, path: string, hooks: LockHooks = {}): boolean {
   const holder = readLockHolder(path);
   if (holder === null || !holderDead(holder)) return false;
+  hooks.afterStaleObservation?.();
   const trash = join(root, `.incident.lock.stale-${process.pid}-${randomUUID()}`);
   try { renameSync(path, trash); }
   catch (error) { return codeOf(error) === "ENOENT"; }
+  hooks.afterStaleRename?.();
   const moved = readLockHolder(trash);
   const mine = moved !== null && moved.pid === holder.pid && moved.start === holder.start
     && moved.token === holder.token && moved.dev === holder.dev && moved.ino === holder.ino;
@@ -194,13 +198,13 @@ function breakStaleLock(root: string, path: string): boolean {
   try { linkSync(trash, path); } catch { /* a newer holder owns the name */ }
   dropTemp(trash);
   return false; }
-function acquireLock(root: string): LockHandle | null {
+function acquireLock(root: string, hooks: LockHooks = {}): LockHandle | null {
   if (!chainOk(root)) return null;
   const path = join(root, LOCK);
   for (let attempt = 0; attempt < 2; attempt++) {
     const created = createLockOnce(root, path);
     if (created !== "busy") return created;
-    if (attempt === 0 && breakStaleLock(root, path)) continue;
+    if (attempt === 0 && breakStaleLock(root, path, hooks)) continue;
     return null; }
   return null; }
 function releaseLock(lock: LockHandle): void {
@@ -208,11 +212,14 @@ function releaseLock(lock: LockHandle): void {
     if (sameFile(fstatSync(lock.fd), lstatSync(lock.path))) unlinkSync(lock.path); }
   catch { /* lock name already gone */ }
   try { closeSync(lock.fd); } catch { /* fd already closed */ } }
-export function publishIncident(root: string, reason: TemporaryReason): Publish {
+export function publishIncident(root: string, reason: TemporaryReason,
+  hooks: LockHooks = {}): Publish {
   if (!TEMPORARY_REASONS.has(reason) || !ensureDir(root)) return { kind: "invalid" };
-  const lock = acquireLock(root);
+  const lock = acquireLock(root, hooks);
   if (lock === null) return { kind: "invalid" };
-  try { return publishLocked(root, reason); }
+  try {
+    hooks.afterLockAcquired?.();
+    return publishLocked(root, reason); }
   finally { releaseLock(lock); } }
 function publishLocked(root: string, reason: TemporaryReason): Publish {
   const seen = consultIncident(root);
@@ -240,14 +247,15 @@ export function clearIncident(root: string, incidentId: string | null,
   const seen = consultIncident(root);
   if (seen.kind !== "open") return { kind: seen.kind };
   if (incidentId === null || seen.incident.incidentId !== incidentId) return { kind: "mismatch" };
-  const lock = acquireLock(root);
+  // Interleaving test seam, immediately before lock acquisition: runs
+  // after the initial identity verification above and before this
+  // clearer acquires the lock, exactly the window a racing publisher
+  // would have to win. clearLocked revalidates under the lock.
+  hooks.afterInitialVerification?.();
+  const lock = acquireLock(root, hooks);
   if (lock === null) return { kind: "invalid" };
   try {
-    // Interleaving test seam, under the lock: runs after the initial
-    // identity verification above and before the under-lock revalidation
-    // in clearLocked, which is exactly the window a racing publisher
-    // would have to win before this clearer acquires the lock.
-    hooks.afterInitialVerification?.();
+    hooks.afterLockAcquired?.();
     return clearLocked(root, incidentId); }
   finally { releaseLock(lock); } }
 function clearLocked(root: string, incidentId: string): Cleared {

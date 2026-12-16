@@ -364,4 +364,93 @@ it("crashedHolderLockDoesNotBlockRecovery", async () => {
   expect(Date.now() - freedStart).toBeLessThan(1000);
   expect(existsSync(join(root, "incident.json"))).toBe(false);
   expect(readdirSync(root)).toEqual([]); }, 60000);
+it("concurrentReclaimersNeverDoubleHoldLock", async () => {
+  const { root } = freshRuntime();
+  const opened = publishIncident(root, "KEYRING_LOCKED");
+  expect(opened.kind).toBe("opened");
+  const id = opened.kind === "opened" ? opened.incident.incidentId : "";
+  const holder = join(ROOT, `holder5-${seq++}.mjs`);
+  const holderReady = join(ROOT, `holder5-ready-${seq++}`);
+  writeFileSync(holder, [
+    "import { readFileSync, writeFileSync } from \"node:fs\";",
+    "import { join } from \"node:path\";",
+    "const [root, ready] = process.argv.slice(2);",
+    "const raw = readFileSync(\"/proc/\" + process.pid + \"/stat\", \"utf8\");",
+    "const start = raw.slice(raw.lastIndexOf(\") \") + 2).split(\" \")[19];",
+    "const line = process.pid + \" \" + start + \" \" + crypto.randomUUID() + \"\\n\";",
+    "writeFileSync(join(root, \".incident.lock\"), line, { mode: 0o600 });",
+    "writeFileSync(ready, \"ready\\n\");",
+    "setInterval(() => undefined, 1000);", ""].join("\n"));
+  const holderChild = spawn(process.execPath, [holder, root, holderReady], { stdio: "ignore" });
+  const holderClosed = new Promise<number | null>((done) => holderChild.on("close", done));
+  for (let i = 0; i < 200 && !existsSync(holderReady); i++)
+    await new Promise((done) => setTimeout(done, 25));
+  expect(existsSync(holderReady)).toBe(true);
+  holderChild.kill("SIGKILL");
+  await holderClosed;
+  const signals = join(ROOT, `race5-${seq++}`);
+  mkdirSync(signals, { mode: 0o700 });
+  const at = (name: string) => join(signals, name);
+  const runner = join(ROOT, `race5-runner-${seq++}.ts`);
+  const incidentTs = fileURLToPath(new URL("./incident.ts", import.meta.url));
+  writeFileSync(runner, [
+    "import { existsSync, writeFileSync } from \"node:fs\";",
+    "import { join } from \"node:path\";",
+    `import { clearIncident } from ${JSON.stringify(incidentTs)};`,
+    "const [role, root, signals, id] = process.argv.slice(2);",
+    "const at = (name: string) => join(signals, name);",
+    "const cell = new Int32Array(new SharedArrayBuffer(4));",
+    "const waitFor = (name: string) => {",
+    "  const deadline = Date.now() + 30000;",
+    "  while (!existsSync(at(name))) {",
+    "    if (Date.now() > deadline) throw new Error(\"timeout \" + name);",
+    "    Atomics.wait(cell, 0, 0, 10); } };",
+    "const mark = (name: string) => writeFileSync(at(name), \"x\\n\");",
+    "const hooks = role === \"a\"",
+    "  ? { afterLockAcquired: () => { mark(\"a-holds\"); waitFor(\"release-a\"); } }",
+    "  : { afterStaleObservation: () => { mark(\"b-observed\"); waitFor(\"a-holds\"); },",
+    "      afterStaleRename: () => { mark(\"b-renamed\"); waitFor(\"go-b\"); } };",
+    "console.log(clearIncident(root, id, hooks).kind.toUpperCase());",
+    ""].join("\n"));
+  const tsx = fileURLToPath(new URL("../../../../node_modules/tsx/dist/cli.mjs", import.meta.url));
+  type RoleRun = { child: ReturnType<typeof spawn>; settled: () => boolean;
+    closed: Promise<{ code: number | null; out: string }> };
+  const runRole = (role: string): RoleRun => {
+    const child = spawn(process.execPath, [tsx, runner, role, root, signals, id],
+      { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let settled = false;
+    const closed = new Promise<{ code: number | null; out: string }>((done) => {
+      child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
+      child.on("close", (code) => { settled = true; done({ code, out }); }); });
+    return { child, settled: () => settled, closed }; };
+  const poll = async (ready: () => boolean): Promise<boolean> => {
+    for (let i = 0; i < 1200; i++) {
+      if (ready()) return true;
+      await new Promise((done) => setTimeout(done, 25)); }
+    return ready(); };
+  let b: RoleRun | undefined;
+  let a: RoleRun | undefined;
+  try {
+    b = runRole("b");
+    expect(await poll(() => existsSync(at("b-observed")))).toBe(true);
+    a = runRole("a");
+    expect(await poll(() => existsSync(at("a-holds")))).toBe(true);
+    await poll(() => existsSync(at("b-renamed")) || b!.settled());
+    if (existsSync(at("b-renamed"))) {
+      const contender = publishIncident(root, "KEYRING_TIMEOUT", {
+        afterLockAcquired: () => writeFileSync(at("c-holds"), "x\n") });
+      expect(contender.kind).toBe("exists");
+      writeFileSync(at("go-b"), "x\n"); }
+    writeFileSync(at("release-a"), "x\n");
+    const both = await Promise.all([a.closed, b.closed]);
+    expect([both[0]!.code, both[1]!.code]).toEqual([0, 0]);
+    expect(existsSync(at("c-holds"))).toBe(false);
+    expect(both[0]!.out).toContain("CLEARED");
+    expect(both[1]!.out).toContain("INVALID");
+    expect(existsSync(join(root, "incident.json"))).toBe(false);
+    expect(readdirSync(root)).toEqual([]); }
+  finally {
+    for (const run of [a, b]) {
+      if (run !== undefined && !run.settled()) run.child.kill("SIGKILL"); } } }, 60000);
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
