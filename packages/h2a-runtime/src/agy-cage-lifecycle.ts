@@ -29,7 +29,24 @@ export const AGY_CAGE_OWNERSHIP_SCHEMA = "h2a.lane-ownership.v1" as const;
 export const AGY_CAGE_NICE = 19 as const;
 export const AGY_CAGE_ENVELOPE = { MemoryMax: "8G", CPUQuota: "300%", IOWeight: 50 } as const;
 
-export type LaneTerminalState = "starting" | "done" | "failed" | "cancelled" | "interrupted" | "quarantined";
+export type LaneTerminalState =
+  | "starting"
+  | "running"
+  | "stopping"
+  | "done"
+  | "failed"
+  | "cancelled"
+  | "interrupted"
+  | "quarantined"
+  | "cleanup-pending"
+  | "release-pending";
+export type ComposeOwnershipRecord = {
+  project: string;
+  runId: string;
+  lane: string;
+  conductor: string;
+  scopeUnit: string;
+};
 export type LaneOwnershipManifestV1 = {
   schema: typeof AGY_CAGE_OWNERSHIP_SCHEMA;
   runId: string;
@@ -37,6 +54,8 @@ export type LaneOwnershipManifestV1 = {
   conductor: string;
   slice: string;
   scopeUnit: string;
+  invocationId?: string;
+  cgroupPath?: string;
   worktree: string;
   repoRoot: string;
   model: string;
@@ -46,9 +65,11 @@ export type LaneOwnershipManifestV1 = {
   doneFile: string;
   reportFile: string;
   composeProjects: readonly string[];
+  composeOwnership?: readonly ComposeOwnershipRecord[];
   startedAt: string;
   startedEpoch: number;
   state: LaneTerminalState;
+  outcomeState?: LaneTerminalState;
   exitCode?: number | null;
   signal?: NodeJS.Signals | null;
   error?: string;
@@ -70,7 +91,9 @@ export type PrepareAgyRunInput = {
   command: string;
   args: readonly string[];
   env?: NodeJS.ProcessEnv;
+  memoryHigh?: string | number;
   tasksMax?: number;
+  runtimeLimitMs?: number;
   centralCgroup?: string;
   composeProjects?: readonly string[];
 };
@@ -78,8 +101,10 @@ export type FinalizeOutcome = {
   exitCode?: number | null;
   signal?: NodeJS.Signals | null;
   launchFailed?: boolean;
+  timedOut?: boolean;
   error?: string;
   cgroupPath?: string;
+  invocationId?: string;
   recovered?: boolean;
 };
 export type LifecycleDeps = LaneScopeDeps & {
@@ -87,15 +112,19 @@ export type LifecycleDeps = LaneScopeDeps & {
   now?: () => Date;
   inspectScope?: (unit: string) => ScopeInspection;
   onReleaseAdmission?: (manifest: LaneOwnershipManifestV1) => void | Promise<void>;
+  tmpBase?: string;
+  writeFile?: (path: string, data: string, opts?: { flag?: string; mode?: number }) => void;
 };
 export type PreparedAgyCageRun = {
   manifest: LaneOwnershipManifestV1;
   manifestPath: string;
   scopeSpec: TransientScopeSpec;
+  recordScopeStarted: (info: { cgroupPath: string; invocationId?: string }) => LaneOwnershipManifestV1;
   finalize: (outcome: FinalizeOutcome) => Promise<LaneOwnershipManifestV1>;
   attachSignalHandlers: (
     target?: Pick<NodeJS.EventEmitter, "on" | "removeListener">,
-    getCgroupPath?: () => string | undefined,
+    getScopeInfo?: () => string | { cgroupPath?: string; invocationId?: string } | undefined,
+    awaitChildExit?: () => Promise<FinalizeOutcome | undefined>,
   ) => () => void;
 };
 
@@ -331,12 +360,13 @@ export function prepareAgyCageRun(input: PrepareAgyRunInput, deps: LifecycleDeps
   };
   const attachSignalHandlers = (
     target: Pick<NodeJS.EventEmitter, "on" | "removeListener"> = process,
-    getCgroupPath?: () => string | undefined,
+    getScopeInfo?: () => string | { cgroupPath?: string; invocationId?: string } | undefined,
   ): (() => void) => {
     const listeners = new Map<NodeJS.Signals, () => void>();
     for (const sig of HANDLED_SIGNALS) {
       const handler = (): void => {
-        const cgPath = getCgroupPath?.();
+        const info = getScopeInfo?.();
+        const cgPath = typeof info === "string" ? info : info?.cgroupPath;
         void finalize({ signal: sig, ...(cgPath !== undefined ? { cgroupPath: cgPath } : {}) });
       };
       listeners.set(sig, handler);
@@ -348,7 +378,14 @@ export function prepareAgyCageRun(input: PrepareAgyRunInput, deps: LifecycleDeps
       }
     };
   };
-  return { manifest, manifestPath, scopeSpec, finalize, attachSignalHandlers };
+  return {
+    manifest,
+    manifestPath,
+    scopeSpec,
+    recordScopeStarted: () => manifest,
+    finalize,
+    attachSignalHandlers,
+  };
 }
 
 /** Reconcile non-finalized h2a.lane-ownership.v1 runs in trustedRunDir on supervisor recovery. */
