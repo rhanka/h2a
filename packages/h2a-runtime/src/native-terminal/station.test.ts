@@ -10,7 +10,13 @@ import xtermMod from "@xterm/headless";
 
 import type { RemoteCliConfig } from "../config.js";
 import { paneLaneIdentifiers } from "../pane-core/sessions.js";
-import { loadRegistry, ownerStoppedRestartIdentity, type RegistryEntry } from "../registry.js";
+import {
+  finalizeOwnerStopIntent,
+  loadRegistry,
+  ownerStoppedRestartIdentity,
+  recordOwnerStopIntent,
+  type RegistryEntry,
+} from "../registry.js";
 import { readProcessStartTime } from "../proc-identity.js";
 import type { DiscoveredSession } from "../restore-plan.js";
 import type {
@@ -4529,6 +4535,140 @@ describe("durable stopped-row projection (#997 D)", () => {
       cached: true,
     });
     expect((cachedPins.pinned[0] as { ownerRestart?: unknown })?.ownerRestart).toBeUndefined();
+  });
+
+  it("ordinary_click_and_automatic_restore_cannot_restart_owner_stopped_session", async () => {
+    const p0Group = {
+      title: "P0",
+      open: true,
+      permanent: true,
+      managerConvId: S2C1,
+      projects: ["h2a"],
+      pinned: [{ convId: S2C1, label: "p0-stopped", role: "conductor" }],
+    };
+    const otherGroup = { title: "lanes", open: true, projects: ["track"] };
+    const h = new Harness({
+      tty: true,
+      sessions: [],
+      deadSessions: [
+        {
+          id: "h2a-p0-stopped",
+          project: "h2a",
+          label: "p0-stopped",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_200_000,
+          convId: S2C1,
+        },
+        {
+          id: "h2a-unpinned-stopped",
+          project: "track",
+          label: "unpinned-stopped",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_100_000,
+          convId: S2C2,
+        },
+      ],
+      layoutConfig: { layout: { groups: [p0Group, otherGroup] } },
+      scanReader: (_maxAge, home) => [
+        {
+          project: "h2a",
+          mtimeMs: 1_700_000_200_000,
+          tool: "claude",
+          sid: S2C1,
+          cwd: join(home, "src", "h2a"),
+          origin: "scan",
+          label: "p0-stopped",
+          managedName: "h2a-p0-stopped",
+        },
+        {
+          project: "track",
+          mtimeMs: 1_700_000_100_000,
+          tool: "claude",
+          sid: S2C2,
+          cwd: join(home, "src", "track"),
+          origin: "scan",
+          label: "unpinned-stopped",
+          managedName: "h2a-unpinned-stopped",
+        },
+      ],
+      station: { lazy: false },
+    });
+    h.autoDetach = false;
+    const regPath = join(h.home, "registry.json");
+    const reg = JSON.parse(readFileSync(regPath, "utf8")) as { version: number; entries: RegistryEntry[] };
+    for (const entry of reg.entries) {
+      entry.launchConfigCapturedAt = "2026-01-01T00:00:00.000Z";
+      entry.remoteControlName = `rc-${entry.label}`;
+    }
+    writeFileSync(regPath, JSON.stringify(reg, null, 2));
+    for (const [id, convId] of [["h2a-p0-stopped", S2C1], ["h2a-unpinned-stopped", S2C2]] as const) {
+      const target = { id, kind: "local-native" as const, managedName: id, convId };
+      const receipt = recordOwnerStopIntent({
+        ...target,
+        nativeStop: { generation: "fake-gen", incarnation: `inc-${id}`, bindingConvId: convId },
+      }, { path: regPath });
+      finalizeOwnerStopIntent(target, { opId: receipt.opId, state: "effect.succeeded" }, { path: regPath });
+    }
+
+    let cardsBefore = 0;
+    h.step(
+      h.waitUntil(
+        (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+        "automatic restore settled",
+      ),
+      (x) => {
+        expect(x.execCalls).toEqual([]);
+        const p0Pin = x.lastSnapshot().workspaces.find((w) => w.title === "P0")?.pinned?.[0] as {
+          relaunch?: unknown;
+          ownerRestart?: unknown;
+          stoppedByOwner?: boolean;
+        } | undefined;
+        expect(p0Pin?.stoppedByOwner).toBe(true);
+        expect(p0Pin?.relaunch).toBeUndefined();
+        expect(p0Pin?.ownerRestart).toMatchObject({ state: "ready", convId: S2C1 });
+        const unpinnedRow = x.row("h2a-unpinned-stopped") as {
+          relaunch?: unknown;
+          ownerRestart?: unknown;
+          stoppedByOwner?: boolean;
+        };
+        expect(unpinnedRow.stoppedByOwner).toBe(true);
+        expect(unpinnedRow.relaunch).toBeUndefined();
+        expect(unpinnedRow.ownerRestart).toMatchObject({ state: "ready", convId: S2C2 });
+
+        cardsBefore = x.of("card").length;
+        x.selectRow("h2a-unpinned-stopped");
+        x.stdin.type("\r");
+      },
+      h.waitUntil((x) => x.of("card").length > cardsBefore, "unpinned ordinary-enter card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended" });
+        expect(x.of("card").at(-1)?.text).toContain("arrêt manuel");
+        expect(x.execCalls).toEqual([]);
+        x.stdin.type("\r");
+        cardsBefore = x.of("card").length;
+        const clickRow = panelRowOf(x, 1, "unpinned-stopped");
+        x.stdin.type(`\x1b[<0;4;${clickRow}M\x1b[<0;4;${clickRow}m`);
+      },
+      h.waitUntil((x) => x.of("card").length > cardsBefore, "unpinned ordinary-click card"),
+      (x) => {
+        expect(x.execCalls).toEqual([]);
+        x.stdin.type("\r");
+        cardsBefore = x.of("card").length;
+        x.walkTo((line) => line.includes("p0-stopped"), "p0-stopped");
+        x.stdin.type("\r");
+      },
+      h.waitUntil((x) => x.of("card").length > cardsBefore, "pinned ordinary-enter card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended" });
+        expect(x.of("card").at(-1)?.text).toContain("arrêt manuel");
+        expect(x.execCalls).toEqual([]);
+        x.stdin.type("\r");
+        x.stdin.type(DETACH);
+      },
+    );
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toEqual([]);
+    expect(h.fleet.all().every((s) => s.writes.length === 0)).toBe(true);
   });
 });
 
