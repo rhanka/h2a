@@ -23,7 +23,7 @@ export function snapshot(path: string): Snapshot | undefined {
     return { bytes: readFileSync(path), ino: stat.ino, mode: stat.mode, mtimeMs: stat.mtimeMs };
   } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw e; }
 }
-function same(a: Snapshot | undefined, b: Snapshot | undefined): boolean {
+export function sameNativeSnapshot(a: Snapshot | undefined, b: Snapshot | undefined): boolean {
   return !a && !b || !!a && !!b && a.ino === b.ino && a.mode === b.mode && a.mtimeMs === b.mtimeMs && a.bytes.equals(b.bytes);
 }
 export function atomicNativeWrite(path: string, bytes: string | Buffer | undefined, options: {
@@ -43,7 +43,7 @@ export function atomicNativeWrite(path: string, bytes: string | Buffer | undefin
       writeFileSync(fd, bytes); fsyncSync(fd); closeSync(fd); fd = undefined;
     }
     options.beforeRename?.();
-    if (!same(previous, snapshot(path))) throw new Error(`concurrent modification: ${path}`);
+    if (!sameNativeSnapshot(previous, snapshot(path))) throw new Error(`concurrent modification: ${path}`);
     if (previous) {
       const backup = join(options.state, 'backups', `${digest(path)}-${randomUUID()}`);
       const backupFd = openSync(backup, 'wx', 0o600);

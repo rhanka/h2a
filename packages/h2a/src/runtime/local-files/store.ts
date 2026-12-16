@@ -198,6 +198,8 @@ export interface H2ADerivedDecisionDossier {
   advisoryEvent?: H2AJournalEntry<unknown>;
 }
 
+export interface H2ANegotiationJournalTail { count: number; last?: H2AJournalEntry<unknown>; }
+
 export interface LocalStore {
   paths: LocalStorePaths;
   readDriveConsentChain(from: string, to: string): H2AJournalEntry<unknown>[];
@@ -231,6 +233,7 @@ export interface LocalStore {
     payload: H2AJournalPayload<TBody>
   ): H2AJournalEntry<TBody>;
   readNegotiationJournal(negotiationId: string): H2AJournalEntry<unknown>[];
+  readNegotiationJournalTail(negotiationId: string): H2ANegotiationJournalTail;
   declareConflitInteret(
     negotiationId: string,
     declaration: H2ADeclarationInteret,
@@ -1357,6 +1360,66 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     negotiationId: string
   ): H2AJournalEntry<unknown>[] {
     return readNegotiationJournalUnlocked(negotiationId);
+  }
+
+  // NOTIFY-TAIL-01 (#1011): stamp-cached verified journal tail (count + last
+  // entry only) for notification ticks. An unchanged stamp serves the verified
+  // tail without reading the journal; any changed stamp fully re-verifies the
+  // whole chain, because growth alone does not prove append-only integrity.
+  type JournalTailCache = {
+    dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint;
+    count: number;
+    last?: H2AJournalEntry<unknown>;
+  };
+  const JOURNAL_TAIL_CACHE_MAX = 256;
+  const journalTailCache = new Map<string, JournalTailCache>();
+  function journalTailResult(cache: JournalTailCache): H2ANegotiationJournalTail {
+    const last = cache.last ? structuredClone(cache.last) : undefined;
+    return { count: cache.count, last };
+  }
+  function cacheJournalTail(id: string, cache: JournalTailCache): void {
+    if (!journalTailCache.has(id) && journalTailCache.size >= JOURNAL_TAIL_CACHE_MAX) {
+      const oldest = journalTailCache.keys().next().value;
+      if (oldest !== undefined) journalTailCache.delete(oldest);
+    }
+    journalTailCache.set(id, cache);
+  }
+  type JournalStamp = Pick<JournalTailCache, "dev" | "ino" | "size" | "mtimeNs" | "ctimeNs">;
+  function sameJournalStamp(a: JournalStamp, b: JournalStamp): boolean {
+    return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+  }
+  function rebuildJournalTail(id: string, file: string, before: JournalStamp): H2ANegotiationJournalTail {
+    // Build a separate candidate: the live cache entry is neither deleted nor
+    // mutated until the full read, the whole-chain verification inside it and
+    // the post-read stamp check have all completed. A failed read therefore
+    // leaves the previous verified entry untouched, and a candidate whose
+    // stamp moved under the read is returned uncached, never published.
+    const entries = readNegotiationJournalUnlocked(id);
+    const last = entries[entries.length - 1];
+    const result: H2ANegotiationJournalTail = { count: entries.length, last: undefined };
+    if (last) result.last = structuredClone(last);
+    const after = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!after) {
+      journalTailCache.delete(id);
+      return result;
+    }
+    if (!sameJournalStamp(before, after)) return result;
+    cacheJournalTail(id, {
+      dev: after.dev, ino: after.ino, size: after.size, mtimeNs: after.mtimeNs, ctimeNs: after.ctimeNs,
+      count: entries.length, last
+    });
+    return result;
+  }
+  function readNegotiationJournalTail(negotiationId: string): H2ANegotiationJournalTail {
+    const file = negotiationJournalFile(paths, negotiationId);
+    const st = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!st) {
+      journalTailCache.delete(negotiationId);
+      return { count: 0, last: undefined };
+    }
+    const cached = journalTailCache.get(negotiationId);
+    if (cached && sameJournalStamp(cached, st)) return journalTailResult(cached);
+    return rebuildJournalTail(negotiationId, file, st);
   }
 
   function appendNegotiationEvent<TBody>(
@@ -2636,6 +2699,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     updateNegotiationStatus,
     appendNegotiationEvent,
     readNegotiationJournal,
+    readNegotiationJournalTail,
     declareConflitInteret,
     derivePosturesConflit,
     deriveDecisionDossier,
