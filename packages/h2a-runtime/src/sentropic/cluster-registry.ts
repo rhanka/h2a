@@ -3,20 +3,8 @@ import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync }
 import { dirname, join } from "node:path";
 import type { Command } from "commander";
 import { resolveXdgConfigHome } from "../onboarding-core.js";
-import {
-  CLUSTER_PREFIX,
-  authStateLine,
-  makeRuntime,
-  registerClusterAuthVerbs,
-  sentropicCliDeps,
-  statusForFederation,
-  type SentropicCliDeps,
-  CLUSTER_OPTION_DESCRIPTION,
-  CLUSTER_OPTION_FLAGS,
-  FEDERATION_OPTION_DESCRIPTION,
-  FEDERATION_OPTION_FLAGS,
-} from "./cli.js";
-import { resolveAllPublishConfigs, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
+import { authStateLine, registerClusterAuthVerbs, sentropicCliDeps, type SentropicCliDeps } from "./cli.js";
+import { SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 import { publicErrorMessage, SentropicPublishError } from "./publish-errors.js";
 
 export interface ClusterRecord {
@@ -137,16 +125,12 @@ export function registerClusterCommand(program: Command, {
   out?: (line: string) => void;
   err?: (line: string) => void;
   setExitCode?: (code: number) => void;
-  /** Replacements for the process-bound sentropic deps (tests); the login/logout wiring owns them. */
+  /** Replacements for the process-bound sentropic deps (tests). */
   sentropic?: Partial<SentropicCliDeps>;
 } = {}): void {
-  const deps: SentropicCliDeps = sentropicCliDeps({
-    ...sentropic,
-    out: sentropic.out ?? out,
-    err: sentropic.err ?? err,
-    setExitCode: sentropic.setExitCode ?? setExitCode,
-  });
-  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools");
+  const deps = sentropicCliDeps({ ...sentropic, out: sentropic.out ?? out, err: sentropic.err ?? err, setExitCode: sentropic.setExitCode ?? setExitCode });
+  const cluster = program.command("cluster")
+    .description("Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools");
   function run(action: () => void): void {
     try {
       action();
@@ -161,6 +145,17 @@ export function registerClusterCommand(program: Command, {
   }));
   cluster.command("use <alias>").description("Set the default cluster")
     .action((alias: string) => run(() => updateRegistry(path, alias)));
+  /** The registry half of `cluster status`: default, trust and redacted auth state per cluster. */
+  function registryLines(explicitAlias?: string): string[] {
+    const registry = loadClusterRegistry(path);
+    const alias = explicitAlias ?? registry.defaultAlias;
+    const entries = alias === null ? registry.clusters : [findCluster(registry, alias)];
+    return [
+      `Default cluster: ${registry.defaultAlias ?? "none"}`,
+      ...entries.map((entry) => `${entry.alias}: ${entry.trust}`),
+      ...entries.map((entry) => `${entry.alias}: ${authStateLine(deps, entry.alias)}`),
+    ];
+  }
 
   /** `--cluster` > default cluster > error, never a silent fallback to a built-in federation. */
   function resolveAlias(explicit?: string): string {
@@ -172,84 +167,5 @@ export function registerClusterCommand(program: Command, {
     return registry.defaultAlias;
   }
 
-  interface ScopeEntry {
-    readonly alias: string;
-    readonly trust: string;
-  }
-
-  cluster
-    .command("status")
-    .description("Show the default cluster, each cluster's trust and authentication state, and the workspace binding")
-    .option(CLUSTER_OPTION_FLAGS, CLUSTER_OPTION_DESCRIPTION)
-    .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
-    .option("--json", "machine-readable output")
-    .action((opts: { cluster?: string; federation?: string; json?: boolean }) =>
-      run(() => {
-        const registry = loadClusterRegistry(path);
-        const explicit = opts.cluster ?? opts.federation;
-        // Registry trust for the registry rows in scope; a bare --federation is a declared federation.
-        const scope: ScopeEntry[] =
-          opts.cluster !== undefined
-            ? [findCluster(registry, opts.cluster)]
-            : opts.federation !== undefined
-              ? [{ alias: opts.federation, trust: "declared" }]
-              : registry.defaultAlias !== null
-                ? [findCluster(registry, registry.defaultAlias)]
-                : registry.clusters;
-        const described = scope.map((entry) => ({
-          alias: entry.alias,
-          trust: entry.trust,
-          authentication: authStateLine(deps, entry.alias),
-        }));
-
-        // The historical status detail of every resolved federation (or of the selected one).
-        const local = deps.resolveWorkspace(deps.cwd());
-        let activeView: ReturnType<typeof statusForFederation> | undefined;
-        let allViews: ReturnType<typeof statusForFederation>[] = [];
-        let defaultFederation: string | undefined;
-        try {
-          const resolved = resolveAllPublishConfigs(deps.env, deps.homeDir(), { federation: explicit });
-          defaultFederation = resolved.defaultFederation;
-          activeView = statusForFederation(makeRuntime(deps, resolved.active), local);
-          allViews = resolved.federations.map((cfg) =>
-            cfg.federation === resolved.active.federation ? activeView! : statusForFederation(makeRuntime(deps, cfg), local),
-          );
-        } catch {
-          activeView = undefined;
-          allViews = [];
-        }
-
-        if (opts.json) {
-          out(
-            `${JSON.stringify(
-              {
-                ...(activeView?.json ?? {}),
-                defaultFederation: defaultFederation ?? null,
-                federations: allViews.map((view) => view.json),
-                defaultCluster: registry.defaultAlias,
-                clusters: described,
-              },
-              null,
-              2,
-            )}\n`,
-          );
-          return;
-        }
-        // `--cluster`/`--federation` shows one federation's detail; otherwise every resolved one.
-        const body =
-          allViews.length === 0
-            ? ""
-            : (explicit !== undefined || allViews.length === 1 ? allViews.slice(0, 1) : allViews)
-                .map((view) => view.lines.join("\n"))
-                .join("\n\n");
-        const header = [
-          `Default cluster: ${registry.defaultAlias ?? "none"}`,
-          ...described.map((entry) => `${entry.alias}: ${entry.trust}`),
-          ...described.map((entry) => `${entry.alias}: ${entry.authentication}`),
-        ];
-        out(`${header.join("\n")}${body === "" ? "" : `\n\n${body}`}\n`);
-      }),
-    );
-
-  registerClusterAuthVerbs(cluster, deps, resolveAlias);
+  registerClusterAuthVerbs(cluster, deps, resolveAlias, registryLines);
 }
