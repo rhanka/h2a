@@ -71,10 +71,10 @@ export const verifyLaunchReceiptSignature = (raw: unknown, pubPem: unknown) => (
   C.createPublicKey(pubPem)) : null);
 const parseKeys = (raw: unknown) => raw === undefined ? ((g) => ({ priv: g.privateKey, pub: g.publicKey, pubPem:
   g.publicKey.export({ type: "spki", format: "pem" }).toString() }))(C.generateKeyPairSync("ed25519")) : (([pr, pu]) =>
-  typeof pr === "string" && typeof pu === "string" ? ((r) => (r.ok ? r.v : null))(safe(() => ((a, b, m) => a
-    .asymmetricKeyType === "ed25519" && b.asymmetricKeyType === "ed25519" && C.verify(null, m, b, C.sign(null, m, a))
-    ? { priv: a, pub: b, pubPem: pu } : null)(C.createPrivateKey(pr), C.createPublicKey(pu), Buffer.from(SCH))))
-  : null)(closed(raw, "privateKeyPem publicKeyPem"));
+  typeof pr === "string" && typeof pu === "string" ? ((r) => (r.ok ? r.v : null))(safe(() => ((a, b, m) =>
+  a.asymmetricKeyType === "ed25519" && b.asymmetricKeyType === "ed25519" && C.verify(null, m, b, C.sign(null, m, a)) ? {
+  priv: a, pub: b, pubPem: b.export({ type: "spki", format: "pem" }).toString() } : null)(C.createPrivateKey(pr),
+  C.createPublicKey(pu), Buffer.from(SCH)))) : null)(closed(raw, "privateKeyPem publicKeyPem"));
 export function openIncarnationStore(polRaw: unknown, depsRaw?: unknown) {
   const [[plat, bIso, bUid, oUid], [nowFn, obsFn, kpRaw], dOk] = [closed(polRaw, "platform brokerIsolated brokerUid "
     + "ownerUid"), isPlain(depsRaw) ? D_KS.map((k) => own(depsRaw, k)?.v) : [], depsRaw === undefined || (isPlain(
@@ -95,8 +95,8 @@ export function openIncarnationStore(polRaw: unknown, depsRaw?: unknown) {
     ? "pid_namespace_mismatch" : o.startTimeTicks !== rc.startTimeTicks || o.uid !== rc.ownerUid ? "pid_reused" : null)(
     ((r) => (r.ok ? parseObs(r.v) : undefined))(safe(() => getObs(rc.pid))));
   const doRev = (id: string, r: string) => ((ex) => ex ? ok({ reason: ex.reason, at: ex.revokedAtMs, dup: true }) : (
-    (n) => n.ok && isU(n.v) ? (revoked.set(id, frz({ reason: r, revokedAtMs: n.v })), active.delete(id), ok({ reason: r,
-      at: n.v, dup: false })) : { ok: false as const, err: "invalid_input" })(safe(getNow)))(revoked.get(id));
+    (n) => ((t) => (revoked.set(id, frz({ reason: r, revokedAtMs: t })), active.delete(id), ok({ reason: r, at: t,
+      dup: false })))(n.ok && isU(n.v) ? n.v : 0))(safe(getNow)))(revoked.get(id));
   const record = async (raw: unknown) => (([o, dig, g, cAt, l]) => {
     const [op, [gs, gb, gn, gd, u, i, e], [pid, t, la], nR] = [O.parseHumanIntentOperation(o), closed(g, "schema "
       + "bootId nonce operationDigest ownerUid issuedAtMs expiresAtMs"), closed(l, "pid startTimeTicks launchedAtMs"),
@@ -123,18 +123,18 @@ export function openIncarnationStore(polRaw: unknown, depsRaw?: unknown) {
   const verify = async (raw: unknown) => (([id, u, ...sv]) => ((okQ, sId) => ((rc) => !rc ? fV(!okQ ? "invalid_input"
     : u !== oUid ? "uid_mismatch" : revoked.has(sId) ? "receipt_revoked" : "missing_receipt", okQ && u === oUid
     && revoked.has(sId)) : ((sOk, le) => !sOk || rc.ownerUid !== u ? fV(sOk ? "uid_mismatch" : "invalid_signature")
-    : le ? (isAuto(le) ? ((w) => (w.ok ? fV(le, true) : fV(w.err)))(doRev(sId, le)) : fV(le)) : ((mf) => mf.length
+    : le ? (isAuto(le) ? (doRev(sId, le), fV(le, true)) : fV(le)) : ((mf) => mf.length
       ? fV("session_mismatch", false, frz(mf)) : ok({ valid: true as const, status: "valid" as const, sessionClass:
         "human" as const, receipt: rc }))(S_F.filter((f, i) => rc[f] !== sv[i])))(C.verify(null, sigBuf(rc), keys.pub,
     Buffer.from(rc.signature, "hex")), evalLive(rc)))(okQ && u === oUid && !revoked.has(sId) ? active.get(sId)
     : undefined))(isRe(id, HEX) && isU(u) && isSess(sv), id as string))(closed(raw, ["receiptId", "ownerUid", ...S_F]));
   const revoke = async (raw: unknown) => (([id, r]) => !isRe(id, HEX) || typeof r !== "string" || !["process_exited",
     "explicit_revocation", "broker_shutdown"].includes(r) ? fR("invalid_input") : !revoked.has(id) && !active.has(id)
-    ? fR("missing_receipt") : ((w) => w.ok ? ok({ status: "revoked" as const, receiptId: id, reason: w.reason,
-      revokedAtMs: w.at, alreadyRevoked: w.dup }) : fR(w.err))(doRev(id, r)))(closed(raw, "receiptId reason"));
+    ? fR("missing_receipt") : ((w) => ok({ status: "revoked" as const, receiptId: id, reason: w.reason,
+      revokedAtMs: w.at, alreadyRevoked: w.dup }))(doRev(id, r)))(closed(raw, "receiptId reason"));
   const reconcile = async () => (([es, rIds]) => ((err) => err ? fR(err) : ok({ checkedCount: es.length, revokedCount:
     rIds.length, revokedReceiptIds: frz(rIds) }))(es.reduce<string | undefined>((a, [id, rc]) => a ?? ((le) => (
-    isAuto(le) ? ((w) => (w.ok ? (rIds.push(id), undefined) : w.err))(doRev(id, le!)) : undefined))(evalLive(rc)),
+    isAuto(le) ? (doRev(id, le!), rIds.push(id), undefined) : undefined))(evalLive(rc)),
     undefined)))([[...active.entries()], [] as string[]] as const);
   return ok({ store: frz({ publicKeyPem: keys.pubPem, record, verify, revoke, reconcile }) });
 }
