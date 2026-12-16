@@ -7,14 +7,11 @@ import {
   decodeBrokerFrame,
   encodeBrokerFrame,
   handleBrokerPeerRequest,
-  sendBrokerPeerRequest,
   verifyBrokerPeer,
-  verifyBrokerServerPeer,
   type HumanIntentPeerCredentials,
   type HumanIntentPeerPolicy,
   type HumanIntentProcessInfo,
   type HumanIntentProcessReader,
-  type HumanIntentServerPeerPolicy,
   type HumanIntentVerifiedPeer,
 } from "./broker-peer.js";
 import {
@@ -26,7 +23,6 @@ import {
   createBrokerRequest,
   parseBrokerResponse,
   serializeBrokerRequest,
-  serializeBrokerResponse,
   type HumanIntentBrokerRequest,
 } from "./broker-protocol.js";
 import {
@@ -38,9 +34,7 @@ import {
 const OWNER_UID = 1000;
 const OWNER_GID = 1000;
 const BROKER_UID = 998;
-const BROKER_GID = 998;
 const CLI_EXE = "/usr/bin/node";
-const BROKER_EXE = "/usr/libexec/h2a-approval-broker";
 const SAMPLE_NONCE = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 function makeOperation(overrides: Partial<HumanIntentOperationRecord> = {}): HumanIntentOperationRecord {
@@ -74,19 +68,6 @@ function makePeerPolicy(overrides: Partial<HumanIntentPeerPolicy> = {}): HumanIn
     childCgroupPrefixes: ["/h2a.slice/agents", "/user.slice/h2a-agent.scope"],
     backgroundCgroupPrefixes: ["/h2a.slice/background", "/user.slice/h2a-bg.scope"],
     maxAncestryDepth: HUMAN_INTENT_DEFAULT_MAX_ANCESTRY_DEPTH,
-    maxFrameBytes: HUMAN_INTENT_DEFAULT_MAX_FRAME_BYTES,
-    ...overrides,
-  };
-}
-
-function makeServerPolicy(overrides: Partial<HumanIntentServerPeerPolicy> = {}): HumanIntentServerPeerPolicy {
-  return {
-    platform: HUMAN_INTENT_SUPPORTED_PLATFORM,
-    brokerIsolated: true,
-    clientUid: OWNER_UID,
-    expectedBrokerUid: BROKER_UID,
-    expectedBrokerGid: BROKER_GID,
-    allowedBrokerExecutables: [BROKER_EXE],
     maxFrameBytes: HUMAN_INTENT_DEFAULT_MAX_FRAME_BYTES,
     ...overrides,
   };
@@ -270,7 +251,7 @@ describe("UNTRUSTED_PEER_REFUSED", () => {
     expect(verifyBrokerPeer(makeCleanCreds(), makeProcTable(base), shallowPolicy)).toEqual(untrusted);
   });
 
-  it("UNTRUSTED_PEER_REFUSED: never parses untrusted frames or calls handler, and rejects rogue broker", async () => {
+  it("UNTRUSTED_PEER_REFUSED: never parses untrusted frames or invokes handler on bad/same-user peer", async () => {
     let handlerCalled = false;
     const req = createBrokerRequest(makeOperation());
     const reader = makeProcTable(makeCleanLineage());
@@ -294,62 +275,44 @@ describe("UNTRUSTED_PEER_REFUSED", () => {
       reason: "untrusted_peer",
     });
 
-    const rogueBrokerProc: HumanIntentProcessInfo = {
-      pid: 700,
-      ppid: 1,
-      uid: OWNER_UID,
-      gid: OWNER_GID,
-      startTimeTicks: 50,
-      executablePath: BROKER_EXE,
-      cgroupPath: "/user.slice/user-1000.slice/session-2.scope",
-      hasControllingTty: false,
-      managedRole: "none",
-    };
-    const sameUserServer = verifyBrokerServerPeer(
-      { pid: 700, uid: OWNER_UID, gid: OWNER_GID },
-      makeProcTable([rogueBrokerProc]),
-      makeServerPolicy({ expectedBrokerUid: OWNER_UID }),
-    );
-    expect(sameUserServer).toEqual({ ok: false, reason: "untrusted_peer" });
-
-    let exchanged = false;
-    const clientResp = await sendBrokerPeerRequest(
-      req,
-      {
-        peerCredentials: { pid: 700, uid: OWNER_UID, gid: OWNER_GID },
-        readProcess: makeProcTable([rogueBrokerProc]),
-        exchange: () => {
-          exchanged = true;
-          return encodeBrokerFrame(serializeBrokerRequest(req));
-        },
+    const sameUserHandled = await handleBrokerPeerRequest(
+      encodeBrokerFrame(serializeBrokerRequest(req)),
+      { peerCredentials: makeCleanCreds(), readProcess: reader },
+      makePeerPolicy({ brokerUid: OWNER_UID }),
+      () => {
+        handlerCalled = true;
+        return createBrokerApprovedResponse(req.operationDigest, SAMPLE_NONCE, 1000, 61_000);
       },
-      makeServerPolicy(),
     );
-    expect(exchanged).toBe(false);
-    expect(clientResp).toEqual({
+    expect(handlerCalled).toBe(false);
+    expect(sameUserHandled.peer).toBeNull();
+    expect(sameUserHandled.response).toEqual({
       schema: "h2a.human-intent.broker-response.v1",
       version: 1,
       status: "refused",
-      operationDigest: req.operationDigest,
+      operationDigest: null,
       reason: "untrusted_peer",
+    });
+
+    const darwinHandled = await handleBrokerPeerRequest(
+      "{not-even-valid-json",
+      { peerCredentials: makeCleanCreds(), readProcess: reader },
+      makePeerPolicy({ platform: "darwin" }),
+      () => {
+        handlerCalled = true;
+        return createBrokerApprovedResponse(req.operationDigest, SAMPLE_NONCE, 1000, 61_000);
+      },
+    );
+    expect(handlerCalled).toBe(false);
+    expect(darwinHandled.response).toEqual({
+      schema: "h2a.human-intent.broker-response.v1",
+      version: 1,
+      status: "refused",
+      operationDigest: null,
+      reason: "unsupported_platform",
     });
   });
 });
-
-function makeValidBrokerProc(overrides: Partial<HumanIntentProcessInfo> = {}): HumanIntentProcessInfo {
-  return {
-    pid: 700,
-    ppid: 1,
-    uid: BROKER_UID,
-    gid: BROKER_GID,
-    startTimeTicks: 50,
-    executablePath: BROKER_EXE,
-    cgroupPath: "/system.slice/h2a-approval-broker.service",
-    hasControllingTty: false,
-    managedRole: "none",
-    ...overrides,
-  };
-}
 
 describe("STRIPPED_CHILD_ENV_STILL_REFUSED", () => {
   it("STRIPPED_CHILD_ENV_STILL_REFUSED: refuses managed child ancestor when H2A env vars are stripped", async () => {
@@ -552,49 +515,24 @@ describe("AUTHENTICATED_IPC_AND_H3_CONTRACT", () => {
       expect(Object.isFrozen(peerRes.peer.ancestryPids)).toBe(true);
     }
 
-    const brokerProc = makeValidBrokerProc();
-    const srvRes = verifyBrokerServerPeer(
-      { pid: 700, uid: BROKER_UID, gid: BROKER_GID },
-      makeProcTable([brokerProc]),
-      makeServerPolicy(),
-    );
-    expect(srvRes).toEqual({
-      ok: true,
-      peer: {
-        pid: 700,
-        uid: BROKER_UID,
-        gid: BROKER_GID,
-        startTimeTicks: 50,
-        executablePath: BROKER_EXE,
-      },
-    });
-    expect(Object.isFrozen(srvRes)).toBe(true);
-
     const req = createBrokerRequest(makeOperation());
     const approved = createBrokerApprovedResponse(req.operationDigest, SAMPLE_NONCE, 1000, 61_000);
-    const clientResp = await sendBrokerPeerRequest(
-      req,
-      {
-        peerCredentials: { pid: 700, uid: BROKER_UID, gid: BROKER_GID },
-        readProcess: makeProcTable([brokerProc]),
-        exchange: async (wireFrame: string) => {
-          const handled = await handleBrokerPeerRequest(
-            wireFrame,
-            { peerCredentials: makeCleanCreds(), readProcess: reader },
-            makePeerPolicy(),
-            (parsedReq: HumanIntentBrokerRequest, peer: HumanIntentVerifiedPeer) => {
-              expect(parsedReq).toEqual(req);
-              expect(peer.pid).toBe(400);
-              return approved;
-            },
-          );
-          expect(handled.peer?.pid).toBe(400);
-          return handled.frame;
-        },
+    const handled = await handleBrokerPeerRequest(
+      encodeBrokerFrame(serializeBrokerRequest(req)),
+      { peerCredentials: makeCleanCreds(), readProcess: reader },
+      makePeerPolicy(),
+      (parsedReq: HumanIntentBrokerRequest, peer: HumanIntentVerifiedPeer) => {
+        expect(parsedReq).toEqual(req);
+        expect(peer.pid).toBe(400);
+        return approved;
       },
-      makeServerPolicy(),
     );
-    expect(clientResp).toEqual(approved);
+    expect(handled.peer?.pid).toBe(400);
+    expect(handled.response).toEqual(approved);
+    expect(parseBrokerResponse(JSON.parse(handled.frame.trim()), req.operationDigest)).toEqual({
+      ok: true,
+      value: approved,
+    });
 
     const expired = createBrokerExpiredResponse(req.operationDigest, 61_000);
     const expiredHandled = await handleBrokerPeerRequest(
@@ -668,49 +606,13 @@ describe("AUTHENTICATED_IPC_AND_H3_CONTRACT", () => {
     );
     expect(wrongDigestResp.response).toEqual(createBrokerRefusedResponse("broker_failure", req.operationDigest));
 
-    // Client-side guards against malformed/mismatched/throwing broker responses.
-    const brokerProc = makeValidBrokerProc();
-    const serverChan = (exchange: (f: string) => string | Promise<string>) => ({
-      peerCredentials: { pid: 700, uid: BROKER_UID, gid: BROKER_GID },
-      readProcess: makeProcTable([brokerProc]),
-      exchange,
-    });
-    const wrongBrokerResp = await sendBrokerPeerRequest(
-      req,
-      serverChan(() =>
-        encodeBrokerFrame(
-          serializeBrokerResponse(createBrokerApprovedResponse(otherReq.operationDigest, SAMPLE_NONCE, 1000, 61_000)),
-        ),
-      ),
-      makeServerPolicy(),
+    const malformedHandlerResp = await handleBrokerPeerRequest(
+      validFrame,
+      { peerCredentials: makeCleanCreds(), readProcess: reader },
+      makePeerPolicy(),
+      () => ({ status: "approved", bogus: true }) as unknown as ReturnType<typeof createBrokerApprovedResponse>,
     );
-    expect(wrongBrokerResp).toEqual(createBrokerRefusedResponse("digest_mismatch", req.operationDigest));
-
-    const badVerBrokerResp = await sendBrokerPeerRequest(
-      req,
-      serverChan(() =>
-        encodeBrokerFrame(
-          JSON.stringify({
-            schema: HUMAN_INTENT_BROKER_RESPONSE_SCHEMA,
-            version: 99,
-            status: "refused",
-            operationDigest: null,
-            reason: "broker_failure",
-          }),
-        ),
-      ),
-      makeServerPolicy(),
-    );
-    expect(badVerBrokerResp).toEqual(createBrokerRefusedResponse("unknown_version", req.operationDigest));
-
-    const throwingExchange = await sendBrokerPeerRequest(
-      req,
-      serverChan(() => {
-        throw new Error("ECONNRESET");
-      }),
-      makeServerPolicy(),
-    );
-    expect(throwingExchange).toEqual(createBrokerRefusedResponse("broker_failure", req.operationDigest));
+    expect(malformedHandlerResp.response).toEqual(createBrokerRefusedResponse("broker_failure", req.operationDigest));
 
     expect(() => encodeBrokerFrame("")).toThrow(RangeError);
     expect(() => encodeBrokerFrame("a\nb")).toThrow(RangeError);
@@ -772,11 +674,16 @@ describe("AUTHENTICATED_IPC_AND_H3_CONTRACT", () => {
       });
     }
 
+    const sparseWithExtra = new Array<string>(2);
+    sparseWithExtra[1] = CLI_EXE;
+    Object.defineProperty(sparseWithExtra, "extra", { enumerable: true, value: 1 });
+
     for (const badPolicy of [
       null,
       revPolicy.proxy,
       makePeerPolicy({ allowedExecutables: [] }),
       makePeerPolicy({ allowedExecutables: revArr.proxy }),
+      makePeerPolicy({ allowedExecutables: sparseWithExtra }),
       makePeerPolicy({ maxAncestryDepth: 0 }),
       makePeerPolicy({ maxFrameBytes: 10 }),
       { ...policy, extra: true },
@@ -820,7 +727,9 @@ describe("AUTHENTICATED_IPC_AND_H3_CONTRACT", () => {
     );
     expect(hostileServer.response).toEqual(createBrokerRefusedResponse("broker_failure", null));
 
-    const hostileClient = await sendBrokerPeerRequest(badReq, revChan.proxy, makeServerPolicy());
-    expect(hostileClient).toEqual(createBrokerRefusedResponse("caller_supplied_approval", null));
+    const revFrame = Proxy.revocable(new Uint8Array([0x7b, 0x7d, 0x0a]), {});
+    revFrame.revoke();
+    expect(() => decodeBrokerFrame(revFrame.proxy)).not.toThrow();
+    expect(decodeBrokerFrame(revFrame.proxy)).toEqual({ ok: false, reason: "malformed_message" });
   });
 });
