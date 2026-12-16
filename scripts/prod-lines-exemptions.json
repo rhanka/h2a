@@ -16,6 +16,29 @@
         "packages/cli/src/surface/build.mjs",
         "packages/cli/src/surface/manifest.mjs"
       ]
+    },
+    {
+      "pr": 1023,
+      "lot": "RUN-SCOPE-01 base",
+      "headSha": "8405ebff4e8b5fae99ca4ce9f36630b2e00137a6",
+      "ceiling": 500,
+      "review": "review-1015-r3 Astra split ruling cap 500; review-1015-r4 Muse GO",
+      "paths": [
+        "packages/h2a-runtime/src/index.ts",
+        "packages/h2a-runtime/src/lane-scope.ts"
+      ]
+    },
+    {
+      "pr": 1000,
+      "lot": "CM-VAULT V02+V03 grouped",
+      "headSha": "62f482c39076fffa9e4e42f084f16d5dfb7f31b0",
+      "ceiling": 365,
+      "review": "owner decision 2026-12-15 CM-VAULT grouped no line ceiling; review-1000-r3 Astra V02 GO; review-1000-v03-r6 Gemini V03 GO",
+      "paths": [
+        "packages/h2a-runtime/src/desktop-github/agent-env.ts",
+        "packages/h2a-runtime/src/desktop-github/agent-launch.ts",
+        "packages/h2a-runtime/src/desktop-github/incident.ts"
+      ]
     }
   ]
 }
