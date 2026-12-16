@@ -3580,6 +3580,428 @@ for (const mode of ["inspect", "repair", "dry-run"]) {
   });
 }
 
+test("doctor validates targeted copy actions before any general repair", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const target = "skills/h2a/SKILL.md";
+  const sibling = "skills/harness-track-report/SKILL.md";
+  const linked = "skills/harness-debug/SKILL.md";
+  const directory = "skills/harness-plan/SKILL.md";
+  let probes = 0;
+  const run = (args) => {
+    const io = streams(home);
+    const exitCode = runCli(["doctor", ...args], io, {
+      doctorHostInstallations: (options) => productionDoctorHostInstallations({
+        ...options,
+        home,
+        version,
+        testHostCliReachable: () => {
+          probes++;
+          return true;
+        }
+      })
+    });
+    return { exitCode, io };
+  };
+  const explicit = ["--repair", "--host", "claude"];
+  try {
+    for (const path of [target, sibling, linked, directory]) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+    }
+    writeFileSync(join(root, target), "local customization\n");
+    const current = collectExpectedDirectHostSkills().find((skill) => skill.installName === "harness-track-report");
+    writeFileSync(join(root, sibling), current.raw);
+    symlinkSync(join(root, target), join(root, linked));
+    mkdirSync(join(root, directory));
+    const before = snapshotTreeBytes(home);
+    for (const flag of ["--preserve", "--backup-and-replace"]) {
+      const { exitCode, io } = run([...explicit, "--dry-run", flag, target]);
+      assert.equal(exitCode, 0, io.stderrText || io.stdoutText);
+      const report = JSON.parse(io.stdoutText).checks.hostInstallations;
+      assert.deepEqual(report.hosts.map((host) => host.host), ["claude"]);
+      assert.ok(report.hosts[0].plannedActions.some((action) => action.includes(target)));
+      assert.deepEqual(report.hosts[0].changed, []);
+      const assignment = run([...explicit, `${flag}=${target}`]);
+      assert.equal(assignment.exitCode, 2);
+      assert.match(assignment.io.stderrText, new RegExp(`use ${flag} <path> without '='`));
+      assert.deepEqual(snapshotTreeBytes(home), before);
+      for (const args of [
+        ["--host", "claude", flag, target],
+        ["--repair", flag, target],
+        ["--repair", "--host", "muse", flag, target],
+        [...explicit, "--host", "claude", flag, target],
+        [...explicit, flag],
+        [...explicit, flag, target, sibling],
+        [...explicit, flag, target, flag, target],
+        [...explicit, flag, join(root, target)],
+        [...explicit, flag, "skills/../" + target],
+        [...explicit, flag, sibling],
+        [...explicit, flag, linked],
+        [...explicit, flag, directory],
+        [...explicit, flag, "skills/unknown/SKILL.md"],
+        [...explicit, flag, "skills/harness-test/SKILL.md"]
+      ]) {
+        const rejected = run(args);
+        assert.ok(rejected.exitCode > 0, args.join(" "));
+        assert.match(rejected.io.stderrText, /h2a doctor:/);
+      }
+    }
+    assert.ok(run([...explicit, "--backup-and-replace", target, "--preserve", target]).exitCode > 0);
+    assert.equal(probes, 0);
+    assert.deepEqual(snapshotTreeBytes(home), before);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+function runDirectArtifactAction(home, version, host, action, path, { dryRun, ...options } = {}) {
+  const io = streams(home);
+  const args = ["doctor", "--repair", "--host", host, "--" + action, path];
+  if (dryRun) args.push("--dry-run");
+  const exitCode = runCli(args, io, {
+    doctorHostInstallations: (request) => productionDoctorHostInstallations({
+      ...request, home, version, ...options
+    })
+  });
+  const report = io.stdoutText ? JSON.parse(io.stdoutText).checks.hostInstallations.hosts[0] : undefined;
+  return { exitCode, report, io };
+}
+
+for (const host of ["claude", "codex"]) {
+  test(`doctor backs up and replaces only the selected ${host} copy`, () => {
+    const { home, version } = cleanShippedLayoutHome();
+    const root = join(home, `.${host}`);
+    const command = trackSlashCommandTarget(host, root);
+    const target = "skills/h2a/SKILL.md";
+    const sibling = "skills/harness-track-report/SKILL.md";
+    const expected = collectExpectedDirectHostSkills().find((skill) => skill.installName === "h2a").raw;
+    const copies = [
+      [target, Buffer.from([0x61, 0x00, 0xcd]), expected],
+      [sibling, Buffer.from("local sibling\n")],
+      [command.relPath, Buffer.from("local track command\r\n"), command.expected]
+    ];
+    try {
+      for (const [path, original] of copies) {
+        mkdirSync(join(root, path, ".."), { recursive: true });
+        writeFileSync(join(root, path), original);
+      }
+      const markerPath = join(root, "h2a-repair.json");
+      for (const [path, original, rendered] of copies.filter((copy) => copy.length === 3)) {
+        const before = snapshotTreeBytes(home);
+        const preview = runDirectArtifactAction(home, version, host, "backup-and-replace", path, { dryRun: true });
+        assert.equal(preview.exitCode, 0, preview.io.stderrText);
+        assert.ok(preview.report.plannedActions.some((action) => /backup/i.test(action)));
+        assert.ok(preview.report.plannedActions.some((action) => /replace/i.test(action)));
+        assert.deepEqual(snapshotTreeBytes(home), before);
+
+        const result = runDirectArtifactAction(home, version, host, "backup-and-replace", path);
+        assert.equal(result.exitCode, 0, result.io.stderrText || result.io.stdoutText);
+        const absolute = join(root, path);
+        const { backupPath } = result.report;
+        assert.ok(backupPath.startsWith(`${absolute}.h2a-backup-`));
+        assert.equal(statSync(backupPath).mode & 0o777, 0o600);
+        assert.deepEqual(readFileSync(backupPath), original);
+        assert.deepEqual(readFileSync(absolute), Buffer.from(rendered));
+        assert.deepEqual(JSON.parse(readFileSync(markerPath, "utf8")).repairedPaths, [absolute]);
+        assert.deepEqual(readFileSync(join(root, sibling)), copies[1][1]);
+        if (path === target) assert.deepEqual(readFileSync(command.path), copies[2][1]);
+        else assert.deepEqual(readFileSync(join(root, target)), Buffer.from(expected));
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
+test("doctor aborts targeted replacement on backup failure or a concurrent edit", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const target = "skills/h2a/SKILL.md";
+  const file = join(home, ".claude", target);
+  const marker = join(home, ".claude", "h2a-repair.json");
+  let existingBackup;
+  try {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, "local copy");
+    const collision = runDirectArtifactAction(home, version, "claude", "backup-and-replace", target, {
+      testDirectArtifactWrite: {
+        beforeBackup: (path) => {
+          existingBackup = path;
+          writeFileSync(path, "existing backup", { flag: "wx" });
+        }
+      }
+    });
+    assert.equal(collision.exitCode, 2);
+    assert.equal(readFileSync(existingBackup, "utf8"), "existing backup");
+    assert.equal(readFileSync(file, "utf8"), "local copy");
+    assert.equal(existsSync(marker), false);
+
+    const edited = runDirectArtifactAction(home, version, "claude", "backup-and-replace", target, {
+      testDirectArtifactWrite: { beforeReplace: () => writeFileSync(file, "concurrent edit") }
+    });
+    assert.equal(edited.exitCode, 2);
+    assert.equal(readFileSync(edited.report.backupPath, "utf8"), "local copy");
+    assert.equal(readFileSync(file, "utf8"), "concurrent edit");
+    assert.equal(existsSync(marker), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("doctor preserves a digest-bound copy across fresh processes without touching its bytes or marker", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const target = "skills/h2a/SKILL.md";
+  const path = join(root, target);
+  const marker = join(root, "h2a-repair.json");
+  const receipt = join(root, "h2a-preserved.json");
+  const local = Buffer.from("operator's customized copy\n");
+  const freshInspection = ({ upgradedVersion = version, upstreamEdit = false } = {}) => {
+    const program = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { doctorHostInstallations } from ${JSON.stringify(new URL("../dist/index.js", import.meta.url).href)};
+      const read = fs.readFileSync;
+      if (${upstreamEdit}) {
+        fs.readFileSync = (file, ...args) => {
+          const bytes = read(file, ...args);
+          if (file !== ${JSON.stringify(join(import.meta.dirname, "../skills/h2a/SKILL.md"))}) return bytes;
+          return bytes + "\\nExpected bytes now differ.\\n";
+        };
+        syncBuiltinESMExports();
+      }
+      const report = doctorHostInstallations({
+        version: ${JSON.stringify(upgradedVersion)},
+        hosts: ["claude"],
+        testHostCliReachable: () => true,
+        testClaudeConfigurationOracle: { knownGood: { ok: true }, candidate: { ok: true } }
+      });
+      process.stdout.write(JSON.stringify(report));
+    `;
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", program], {
+      cwd: home, env: isolatedClaudeEnvironment(home), encoding: "utf8", timeout: 20_000
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
+  const assertUnresolved = (result) => {
+    const host = result.hosts[0];
+    assert.equal(host.preserved.some((entry) => entry.path === path), false);
+    assert.ok(host.unrepaired.some((entry) => entry.path === path));
+    assert.ok(host.diagnostics.some((entry) => entry.path === path && entry.code === "locally-modified"));
+  };
+  try {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, local);
+    writeJson(marker, { repairedAt: "2020-01-01T00:00:00.000Z", repairedPaths: [path] });
+    const markerBytes = readFileSync(marker);
+    const before = snapshotTreeBytes(home);
+    const dryRun = runDirectArtifactAction(home, version, "claude", "preserve", target, { dryRun: true });
+    assert.equal(dryRun.exitCode, 0);
+    assert.deepEqual(snapshotTreeBytes(home), before);
+
+    const preserved = runDirectArtifactAction(home, version, "claude", "preserve", target);
+    assert.equal(preserved.exitCode, 0, preserved.io.stderrText || preserved.io.stdoutText);
+    assert.deepEqual(preserved.report.preserved.map((entry) => entry.code), ["operator-preserved"]);
+    assert.deepEqual(readFileSync(path), local);
+    assert.deepEqual(readFileSync(marker), markerBytes);
+
+    const inspected = freshInspection();
+    assert.equal(inspected.ok, true, JSON.stringify(inspected));
+    assert.deepEqual(inspected.hosts[0].preserved.map((entry) => entry.code), ["operator-preserved"]);
+    assert.deepEqual(inspected.hosts[0].diagnostics, []);
+    assert.deepEqual(inspected.hosts[0].unrepaired, []);
+    const upgraded = freshInspection({ upgradedVersion: "99.0.0" });
+    assert.ok(upgraded.hosts[0].preserved.some((entry) => entry.path === path));
+
+    const planned = doctorHostInstallations({ home, version, hosts: ["claude"], repair: true, dryRun: true });
+    assert.ok(planned.hosts[0].preserved.some((entry) => entry.path === path));
+    assert.ok(!planned.hosts[0].plannedActions.some((action) => action.includes(path)));
+    assert.deepEqual(readFileSync(marker), markerBytes);
+
+    writeFileSync(path, "another local edit");
+    assertUnresolved(freshInspection());
+    writeFileSync(path, local);
+    assertUnresolved(freshInspection({ upstreamEdit: true }));
+
+    const original = JSON.parse(readFileSync(receipt, "utf8"));
+    for (const altered of [
+      { ...original, host: "codex" },
+      { ...original, root: join(home, ".codex") },
+      { ...original, entries: [{ ...original.entries[0], path: "commands/track.md" }] }
+    ]) {
+      writeJson(receipt, altered);
+      assertUnresolved(freshInspection());
+    }
+    writeFileSync(receipt, "{ invalid");
+    const malformed = freshInspection();
+    assertUnresolved(malformed);
+    assert.ok(malformed.hosts[0].findings.some((entry) =>
+      entry.code === "preservation-state-invalid" && entry.path === receipt
+    ));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("malformed preservation state blocks both targeted actions before any write", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const target = "skills/h2a/SKILL.md";
+  const path = join(root, target);
+  const marker = join(root, "h2a-repair.json");
+  const receipt = join(root, "h2a-preserved.json");
+  try {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "local copy\n");
+    writeJson(marker, { repairedAt: "2020-01-01T00:00:00.000Z", repairedPaths: [path] });
+    writeFileSync(receipt, "{ invalid");
+    const artifactBytes = readFileSync(path);
+    const markerBytes = readFileSync(marker);
+    const before = snapshotTreeBytes(root);
+    for (const action of ["preserve", "backup-and-replace"]) {
+      for (const dryRun of [false, true]) {
+        const result = runDirectArtifactAction(home, version, "claude", action, target, { dryRun });
+        assert.equal(result.exitCode, 2, result.io.stderrText || result.io.stdoutText);
+        assert.ok(result.report.findings.some((entry) =>
+          entry.code === "preservation-state-invalid" && entry.path === receipt
+        ));
+        assert.ok(readFileSync(path).equals(artifactBytes), `${action} must preserve the artifact bytes`);
+        assert.ok(readFileSync(marker).equals(markerBytes), `${action} must preserve the marker bytes`);
+        assert.deepEqual(snapshotTreeBytes(root), before, `${action} must leave the fixture unchanged`);
+        assert.deepEqual(result.report.plannedActions, []);
+      }
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("explicit replacement removes only the selected preservation acknowledgement", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const first = "skills/h2a/SKILL.md";
+  const second = "skills/harness-track-report/SKILL.md";
+  try {
+    for (const target of [first, second]) {
+      const path = join(root, target);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "local copy");
+      const preserved = runDirectArtifactAction(home, version, "claude", "preserve", target);
+      assert.equal(preserved.exitCode, 0, preserved.io.stderrText);
+    }
+    const replaced = runDirectArtifactAction(home, version, "claude", "backup-and-replace", first);
+    assert.equal(replaced.exitCode, 0, replaced.io.stderrText || replaced.io.stdoutText);
+    const record = JSON.parse(readFileSync(join(root, "h2a-preserved.json"), "utf8"));
+    assert.deepEqual(record.entries.map((entry) => entry.path), [second]);
+    assert.equal(readFileSync(join(root, second), "utf8"), "local copy");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("operator notices count unresolved copies by host and refresh after acknowledgement", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const claude = join(home, ".claude");
+  const codex = join(home, ".codex");
+  const muse = join(home, ".config", "muse");
+  const manifest = join(muse, ".h2a-install", "manifest.json");
+  const musePath = "skills/h2a/SKILL.md";
+  const museCopy = join(muse, musePath);
+  const museBytes = Buffer.from("selected native skill\n");
+  const commands = ["h2a", "harness-debug", "harness-plan", "harness-review", "harness-security", "harness-test"]
+    .map((skill) => `skills/${skill}/SKILL.md`);
+  commands.push(trackSlashCommandTarget("claude", claude).relPath);
+  const codexCopy = trackSlashCommandTarget("codex", codex);
+  const bin = join(home, "bin");
+  const cliMarker = join(home, "host-cli-launched");
+  const capture = () => {
+    const before = snapshotTreeBytes(home);
+    const moduleUrl = new URL("../dist/hosts/operator-notices.js", import.meta.url).href;
+    const script = `import { captureHostOperatorNotices } from ${JSON.stringify(moduleUrl)};
+      process.stdout.write(JSON.stringify(captureHostOperatorNotices()));`;
+    const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: home,
+      env: {
+        ...isolatedClaudeEnvironment(home),
+        CODEX_HOME: codex,
+        VIBE_HOME: join(home, ".vibe"),
+        PATH: bin
+      },
+      encoding: "utf8",
+      timeout: 20_000
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(cliMarker), false);
+    assert.deepEqual(snapshotTreeBytes(home), before);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), '#!/bin/sh\n: >"$HOME/host-cli-launched"\n', { mode: 0o700 });
+    for (const path of [...commands.map((path) => join(claude, path)), codexCopy.path]) {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "locally customized copy\n");
+    }
+    mkdirSync(join(museCopy, ".."), { recursive: true });
+    writeFileSync(museCopy, museBytes);
+    writeJson(manifest, {
+      schema: 1,
+      host: "muse",
+      root: muse,
+      version: "0.0.0",
+      files: { [musePath]: {
+        selected: true, source: "h2a", sha256: createHash("sha256").update(museBytes).digest("hex")
+      } }
+    });
+    const preservedCodex = runDirectArtifactAction(home, version, "codex", "preserve", codexCopy.relPath);
+    assert.equal(preservedCodex.exitCode, 0, preservedCodex.io.stderrText);
+
+    const initial = capture();
+    assert.equal(initial.length, 2, JSON.stringify(initial));
+    const [claudeNotice, museNotice] = initial;
+    assert.match(claudeNotice, /^Claude — 7 locally modified components\./);
+    const preserveCommands = claudeNotice.split("\n").slice(1).sort();
+    const expectedCommands = commands.map((path) => `h2a doctor --repair --host claude --preserve ${path}`).sort();
+    assert.deepEqual(preserveCommands, expectedCommands);
+    assert.equal(museNotice, "Muse — 1 component to refresh.\nh2a doctor --repair --host muse");
+
+    for (const path of commands) {
+      const preserved = runDirectArtifactAction(home, version, "claude", "preserve", path);
+      assert.equal(preserved.exitCode, 0, preserved.io.stderrText);
+    }
+    assert.deepEqual(capture(), [museNotice]);
+
+    writeFileSync(join(claude, commands[0]), "changed local copy\n");
+    assert.deepEqual(capture(), [
+      `Claude — 1 locally modified component.\nh2a doctor --repair --host claude --preserve ${commands[0]}`,
+      museNotice
+    ]);
+
+    writeFileSync(museCopy, "changed native skill\n");
+    assert.equal(capture()[1], "Muse — 2 components to refresh.\nh2a doctor --repair --host muse");
+
+    writeFileSync(manifest, "{ invalid manifest");
+    const warnings = capture();
+    assert.equal(warnings.length, 2);
+    assert.equal(warnings[0].startsWith("Claude — 1 locally modified component."), true);
+    assert.match(warnings[1], /^Muse — inspection warning\./);
+    assert.match(warnings[1], /h2a doctor --repair --dry-run --host muse/);
+
+    unlinkSync(manifest);
+    const missing = capture();
+    assert.deepEqual(missing, [
+      warnings[0],
+      [
+        "Muse — inspection warning.",
+        `native manifest missing under ${join(muse, ".h2a-install")}`,
+        "h2a doctor --repair --dry-run --host muse"
+      ].join("\n")
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("doctor flags a stale skill copy and a stale track command, and passes when both are current (TD-d)", () => {
   const { home, version } = cleanShippedLayoutHome();
   const previousEnv = {
