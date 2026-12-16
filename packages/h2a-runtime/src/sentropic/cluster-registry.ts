@@ -145,11 +145,11 @@ export function registerClusterCommand(program: Command, {
   }));
   cluster.command("use <alias>").description("Set the default cluster")
     .action((alias: string) => run(() => updateRegistry(path, alias)));
-  /** The registry half of `cluster status`: default, trust and redacted auth state per cluster. */
+  /** The registry half of `cluster status`: default, trust and redacted auth state per cluster. A `--federation` name with no registry entry yet is shown as declared. */
   function registryLines(explicitAlias?: string): string[] {
     const registry = loadClusterRegistry(path);
     const alias = explicitAlias ?? registry.defaultAlias;
-    const entries = alias === null ? registry.clusters : [findCluster(registry, alias)];
+    const entries = alias === null ? registry.clusters : [registry.clusters.find((entry) => entry.alias === alias) ?? { alias, trust: "declared" }];
     return [
       `Default cluster: ${registry.defaultAlias ?? "none"}`,
       ...entries.map((entry) => `${entry.alias}: ${entry.trust}`),
