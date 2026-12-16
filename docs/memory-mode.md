@@ -115,7 +115,7 @@ Writing needs a signed h2a `MANDATE` envelope in the inbox of the session:
 | `signatures` | Made with an active key of that instance |
 | `body.instance` | The verified instance of the session |
 | `body.scope` | The memory workspace |
-| `body.rights` | `memory:capture`, and `memory:context:assemble` for an assigned context |
+| `body.rights` | `memory:capture` for work events. A captured decision also needs `memory:context:assemble` in the same mandate |
 | `body.expiresAt` | Absent, or in the future |
 
 h2a sends the envelope unchanged in `X-Sentropic-H2A-Mandate`, and checks it
