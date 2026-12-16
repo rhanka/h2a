@@ -732,5 +732,36 @@ describe("AUTHENTICATED_IPC_AND_H3_CONTRACT", () => {
     revFrame.revoke();
     expect(() => decodeBrokerFrame(revFrame.proxy)).not.toThrow();
     expect(decodeBrokerFrame(revFrame.proxy)).toEqual({ ok: false, reason: "malformed_message" });
+    const hostileFrame = Object.create(Object.getPrototypeOf(new Uint8Array(0))) as Uint8Array;
+    Object.defineProperty(hostileFrame, "byteLength", {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        throw new Error("byteLength getter must not escape");
+      },
+    });
+    expect(() => decodeBrokerFrame(hostileFrame)).not.toThrow();
+    expect(decodeBrokerFrame(hostileFrame)).toEqual({ ok: false, reason: "malformed_message" });
+    let hostileHandlerCalled = false;
+    const hostileHandler = () => {
+      hostileHandlerCalled = true;
+      return createBrokerRefusedResponse("broker_failure", null);
+    };
+    const hostileHandled = await handleBrokerPeerRequest(
+      hostileFrame,
+      { peerCredentials: creds, readProcess: reader },
+      policy,
+      hostileHandler,
+    );
+    expect(hostileHandlerCalled).toBe(false);
+    expect(hostileHandled.response).toEqual(createBrokerRefusedResponse("malformed_request", null));
+    const revHandled = await handleBrokerPeerRequest(
+      revFrame.proxy,
+      { peerCredentials: creds, readProcess: reader },
+      policy,
+      hostileHandler,
+    );
+    expect(hostileHandlerCalled).toBe(false);
+    expect(revHandled.response).toEqual(createBrokerRefusedResponse("malformed_request", null));
   });
 });
