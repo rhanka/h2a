@@ -59,11 +59,7 @@ export interface UnmanagedHandoverHooks {
   afterStandby?(context: { handoverId: string; source: Marker }): void | Promise<void>;
   /** After the successor published its marker, before verification/commit. */
   afterSuccessorPublished?(context: { handoverId: string; successor: Marker }): void | Promise<void>;
-  /**
-   * Deterministic successor-status injection (tests): return a status
-   * response to substitute for the authenticated status call of that
-   * verification attempt, or undefined to let the real call run.
-   */
+  /** Deterministic successor-status injection (tests): substitute one attempt's status answer, or undefined for the real call. */
   successorStatus?(context: { attempt: number; successor: Marker }): Promise<{ ok: boolean; status: number; body: any } | undefined> | { ok: boolean; status: number; body: any } | undefined;
   /** Day-1 path: after the last quiet drain sample, before SIGTERM. */
   beforeLegacySignal?(context: { handoverId: string; source: Marker }): void | Promise<void>;
