@@ -13,7 +13,6 @@ import { NotificationDispatcher } from "../dist/runtime/mcp/notifications.js";
 // records are bounded the same way. Checkpoint serialization stays < 4 MiB.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const ROOT = "/nonexistent-h2a-cb01-05-root";
 
 function harness(topics, negotiations = []) {
   const session = {
@@ -167,6 +166,54 @@ test("outOfOrderDeliveryAdvancesWatermarkOnce", (t) => {
   dispatcher.markDelivered(2);
   assert.equal(dispatcher.checkpointState().deliveredSequence, 3);
   assert.throws(() => dispatcher.markDelivered(99), /notification_sequence_unknown/);
+  assert.throws(() => dispatcher.markDelivered(1.5), /notification_sequence_unknown/);
+});
+
+test("watermarkAfterTombstoneCapEviction", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "h2a-cb01-05-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const h = harness(["inbox.envelope_arrived"]);
+  let autoDeliver = false;
+  const sink = () => autoDeliver
+    ? { accepted: true, delivered: true }
+    : { accepted: true };
+  const dispatcher = new NotificationDispatcher(h.registry, h.store, root, sink, 1000);
+  h.setInbox(["e1", "e2"]);
+  dispatcher.tick();
+  assert.equal(dispatcher.checkpointState().producedSequence, 2);
+  dispatcher.markDelivered(2);
+  assert.equal(dispatcher.checkpointState().deliveredSequence, 0);
+  autoDeliver = true;
+  for (let i = 3; i <= 4098; i++) {
+    h.setInbox([`f${i}`]);
+    dispatcher.tick();
+  }
+  const evicted = dispatcher.checkpointState();
+  assert.equal(evicted.producedSequence, 4098);
+  assert.equal(evicted.deliveredSequence, 0, "sequence 1 still outstanding");
+  assert.equal(evicted.notifications.some((n) => n.sequence === 2), false);
+  dispatcher.markDelivered(1);
+  assert.equal(dispatcher.checkpointState().deliveredSequence, 4098);
+});
+
+test("watermarkAfterTombstoneTtlEviction", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "h2a-cb01-05-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let clock = 1_700_000_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const h = harness(["inbox.envelope_arrived"]);
+  const sink = () => ({ accepted: true });
+  const dispatcher = new NotificationDispatcher(h.registry, h.store, root, sink, 1000);
+  h.setInbox(["e1", "e2"]);
+  dispatcher.tick();
+  dispatcher.markDelivered(2);
+  assert.equal(dispatcher.checkpointState().deliveredSequence, 0);
+  clock += DAY_MS + 1;
+  const pruned = dispatcher.checkpointState();
+  assert.equal(pruned.notifications.some((n) => n.sequence === 2), false);
+  assert.equal(pruned.deliveredSequence, 0);
+  dispatcher.markDelivered(1);
+  assert.equal(dispatcher.checkpointState().deliveredSequence, 2);
 });
 
 test("truncationsBoundedAndExpiring", (t) => {
