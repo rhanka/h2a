@@ -124,3 +124,89 @@ describe("CHILD_ALWAYS_VETO", () => {
     expect(refusedDecision.reasons).toEqual(["child_veto", "authorization_refused"]);
   });
 });
+
+describe("BACKGROUND_ALWAYS_VETO", () => {
+  it("BACKGROUND_ALWAYS_VETO: background, headless, inherited and provenance background veto authorization", () => {
+    const cases: readonly { readonly name: string; readonly patch: Partial<HumanIntentEligibilityInput> }[] = [
+      { name: "background (inherited null)", patch: { background: true, inheritedClass: null } },
+      { name: "background (inherited human)", patch: { background: true, inheritedClass: "human" } },
+      { name: "headless (inherited null)", patch: { headless: true, inheritedClass: null } },
+      { name: "headless (inherited human)", patch: { headless: true, inheritedClass: "human" } },
+      { name: "inherited background", patch: { inheritedClass: "background" } },
+      { name: "provenance bg (inherited null)", patch: { provenanceBackground: true, inheritedClass: null } },
+      { name: "provenance bg (inherited human)", patch: { provenanceBackground: true, inheritedClass: "human" } },
+    ];
+
+    for (const operation of ["run", "resume"] as const) {
+      for (const testCase of cases) {
+        const eligInput = makeEligibilityInput({
+          operation,
+          ...testCase.patch,
+        });
+        const classInput = makeAuthorizedInput({
+          operation,
+          ...testCase.patch,
+        });
+
+        expect(detectHumanIntentVetoes(classInput), `${operation}:${testCase.name}`).toEqual(["background_veto"]);
+
+        const eligDecision = evaluateHumanIntentEligibility(eligInput);
+        expect(eligDecision, `${operation}:${testCase.name}`).toEqual({
+          sessionClass: "background",
+          eligibleForAuthorization: false,
+          vetoed: true,
+          vetoes: ["background_veto"],
+          reasons: ["background_veto"],
+        });
+
+        const decision = classifyHumanIntent(classInput);
+        expect(decision, `${operation}:${testCase.name}`).toEqual({
+          sessionClass: "background",
+          eligibleForAuthorization: false,
+          vetoed: true,
+          vetoes: ["background_veto"],
+          reasons: ["background_veto"],
+        });
+      }
+    }
+  });
+
+  it("BACKGROUND_ALWAYS_VETO: combines deterministically with child veto and precedes auth denials", () => {
+    const bothVetoes = makeAuthorizedInput({
+      envChild: true,
+      background: true,
+      headless: true,
+      inheritedClass: "background",
+      provenanceBackground: true,
+    });
+    expect(detectHumanIntentVetoes(bothVetoes)).toEqual(["child_veto", "background_veto"]);
+    const bothDecision = classifyHumanIntent(bothVetoes);
+    expect(bothDecision).toEqual({
+      sessionClass: "background",
+      eligibleForAuthorization: false,
+      vetoed: true,
+      vetoes: ["child_veto", "background_veto"],
+      reasons: ["child_veto", "background_veto"],
+    });
+
+    const bgWithExpired = makeAuthorizedInput({
+      inheritedClass: "background",
+      authorization: { status: "expired" },
+    });
+    const expiredDecision = classifyHumanIntent(bgWithExpired);
+    expect(expiredDecision.sessionClass).toBe("background");
+    expect(expiredDecision.vetoed).toBe(true);
+    expect(expiredDecision.vetoes).toEqual(["background_veto"]);
+    expect(expiredDecision.reasons).toEqual(["background_veto", "authorization_expired"]);
+
+    const bgWithNoAuth = makeAuthorizedInput({
+      provenanceBackground: true,
+      inheritedClass: "human",
+      authorization: null,
+    });
+    const noAuthDecision = classifyHumanIntent(bgWithNoAuth);
+    expect(noAuthDecision.sessionClass).toBe("background");
+    expect(noAuthDecision.vetoed).toBe(true);
+    expect(noAuthDecision.reasons).toEqual(["background_veto", "authorization_required"]);
+  });
+});
