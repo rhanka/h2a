@@ -98,6 +98,8 @@ export type H2aRunRequest = {
   outputFile?: string;
   /** Optional startup recall; absent means off. Consumed before the launcher, never a native argument. */
   memory?: "engram";
+  /** Private memory association of this launch, never accepted from MCP arguments. */
+  memorySession?: string;
   /** Server-attested launch provenance; never supplied by the MCP caller. */
   delegation?: H2aRunDelegation;
 };
@@ -651,6 +653,12 @@ export function ensureH2aRunEnvPath(
   return { ...baseEnv, PATH: nextPath };
 }
 
+/** Set by this launcher for the launched session; an inherited value never survives. */
+const launchEnv = (request: H2aRunRequest): NodeJS.ProcessEnv => ({
+  H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
+  H2A_MEMORY_SESSION: request.memorySession && `h2a-${request.name}:${request.memorySession}`
+});
+
 export function executeH2aRunWithSpawn(
   request: H2aRunRequest,
   spawn: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) =>
@@ -660,7 +668,7 @@ export function executeH2aRunWithSpawn(
 ): unknown {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath({ ...process.env, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({ ...process.env, ...launchEnv(request) }, invocation.args[0] ?? "");
   const result = spawn(invocation.command, invocation.args, {
     cwd: invocation.cwd,
     input: invocation.input,
@@ -785,7 +793,7 @@ export async function executeH2aRunWithAsyncSpawn(
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({ ...environment, ...launchEnv(request) }, invocation.args[0] ?? "");
   const result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     const child = spawnRuntime(invocation.command, invocation.args, {
       cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],

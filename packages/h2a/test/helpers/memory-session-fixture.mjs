@@ -22,6 +22,10 @@ export function register(store, instance, roles, publicKey) {
     publicKeys: publicKey ? [publicKey] : [], acceptedPolicies: [], createdAt: "2026-12-15T20:00:00.000Z" });
 }
 
+/** An attachment whose identity is already proven. */
+export const readyIdentity = instance => ({ status: () => ({ state: "identity_ready", attemptId: "a1", instance, sessionId: `sess:${instance}`, signingAvailable: true }),
+  start() {}, ensureReady: async () => {}, retry: () => false, cancel() {}, signer: () => undefined });
+
 /** One signed mandate envelope; every field can be overridden to build a refusal. */
 export function mandate(keys, instance, { issuer = ISSUER, role = "PRINCIPAL", signer = issuer, createdAt, ...body } = {}) {
   return signEnvelope(createEnvelope({
@@ -52,8 +56,7 @@ export async function withMemoryFixture(fn) {
     if (!store.findInstance(instance)) register(store, instance, ["AGENTS"]);
     const server = createMcpServer({
       root, store, workspaceRoot: native ? workspace : workspaceRoot,
-      identity: { status: () => ({ state: "identity_ready", attemptId: "a1", instance, sessionId: `sess:${instance}`, signingAvailable: true }),
-        start() {}, ensureReady: async () => {}, retry: () => false, cancel() {}, signer: () => undefined },
+      identity: readyIdentity(instance),
       memoryService: service ?? (principalRef => mesh.port(principals(principalRef), calls)),
       ...(native ? { nativeSession: native } : {}),
       runExecutor: request => {

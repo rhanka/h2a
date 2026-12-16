@@ -13,7 +13,9 @@ export const CENTRAL_ATTACHMENT_ENV = [
   "H2A_MCP_READY_NONCE", "H2A_IDENTITY_RETRY_MIN_MS", "H2A_HEARTBEAT_INTERVAL_MS",
   "H2A_NOTIFY_INTERVAL_MS", "H2A_SESSION_EXPIRY_MS", "REMOTE_DELEGATE_DEPTH",
   // The background/child gate (#957 B4) reads these: forward them, never launder a child.
-  "H2A_SESSION_CLASS", "H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"
+  "H2A_SESSION_CLASS", "H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT",
+  // Names the memory association of the launched session; the central proves it.
+  "H2A_MEMORY_SESSION"
 ] as const;
 const FLAGS = new Set(["host", "auto-open", "wake", "name", "scope", "auto-upgrade", "upgrade-check", "registry-lock-digest"]);
 export type CentralMcpAttachment = {

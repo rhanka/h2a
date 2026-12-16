@@ -39,7 +39,7 @@ type Shape = Readonly<Record<string, Check>>;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const text: Check = value => typeof value === "string" && value.length > 0 && value.length <= 512 && !value.includes("\0");
+export const text: Check = value => typeof value === "string" && value.length > 0 && value.length <= 512 && !value.includes("\0");
 const flag: Check = value => typeof value === "boolean";
 const digest: Check = value => typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value);
 
@@ -49,10 +49,10 @@ const BINDING: Shape = {
 const BINDING_OPTIONAL: Shape = { role_ref: text, mandate_digest: digest, reader_model_ref: text, content_policy_digest: digest };
 const ENROLLMENT: Shape = { enrolled: flag, workspace_id: text };
 
-/** Every required field is valid and no field outside the contract is present. */
-function closed(value: unknown, required: Shape, optional: Shape = {}): value is Record<string, unknown> {
-  return isRecord(value) && Object.entries(required).every(([key, check]) => check(value[key])) &&
-    Object.keys(value).every(key => Object.hasOwn(required, key) || optional[key]?.(value[key]) === true);
+/** Every required field is the value's own and valid, and no field outside the contract is present. */
+export function closed(value: unknown, required: Shape, optional: Shape = {}): value is Record<string, unknown> {
+  return isRecord(value) && Object.entries(required).every(([key, check]) => Object.hasOwn(value, key) && check(value[key])) &&
+    Object.keys(value).every(key => Object.hasOwn(required, key) || (Object.hasOwn(optional, key) && optional[key](value[key])));
 }
 
 /** Accept a host answer only for exactly this caller, with a positive enrollment. */
@@ -73,16 +73,15 @@ const sha256Hex = (value: string): string => createHash("sha256").update(value, 
 
 /**
  * The canonical worktree id comes from the git directory, not from a path the
- * caller asserts. A resumed conversation keeps one pseudonym; a new launch,
- * whose native conversation does not exist yet, gets a random one.
+ * caller asserts.
  */
-export function deriveSessionCaller(input: { hostScope: string; workspace: string; conversationId?: string }): SessionCallerRefV1 {
-  const git = runScrubbedGitSync(input.workspace, ["rev-parse", "--path-format=absolute", "--absolute-git-dir"]);
+export function deriveWorktreeId(hostScope: string, workspace: string): string {
+  const git = runScrubbedGitSync(workspace, ["rev-parse", "--path-format=absolute", "--absolute-git-dir"]);
   if (git.error || git.signal || git.status !== 0) throw new MemoryUnavailableError("memory-binding-unavailable", "worktree_unresolved");
   const gitDir = realpathSync(String(git.stdout).replace(/\r?\n$/, ""));
-  const session = input.conversationId === undefined ? randomUUID() : JSON.stringify(["session", input.hostScope, input.conversationId]);
-  return Object.freeze({
-    sessionPseudoId: `session:${sha256Hex(session)}`,
-    derivedWorktreeId: ID_PREFIXES.worktree + sha256Hex(canonicalIdKey("worktree", [input.hostScope, gitDir]))
-  });
+  return ID_PREFIXES.worktree + sha256Hex(canonicalIdKey("worktree", [hostScope, gitDir]));
 }
+
+/** A random pseudonym. `sessions.ts` keeps it for the life of the conversation. */
+export const newSessionPseudonym = (): string => `session:${sha256Hex(randomUUID())}`;
+export const isSessionPseudonym = (value: unknown): value is string => typeof value === "string" && /^session:[0-9a-f]{64}$/.test(value);
