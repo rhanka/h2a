@@ -27,7 +27,7 @@ import { AttachmentParticipant } from "../dist/runtime/handover/participants.js"
 import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
 import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
 import { readState, publishState, replaceState } from "../dist/runtime/handover/state.js";
-import { OwnershipRegistry } from "../dist/runtime/handover/ownership.js";
+import { OwnershipRegistry, OperationLedger } from "../dist/runtime/handover/ownership.js";
 import { authenticatedHttpRequest, createAuthenticatedServer, readAuthenticationKey } from "../dist/runtime/handover/authenticated-http.js";
 import { ConnectionAuthentication, FrameVerifier } from "../dist/runtime/handover/authentication.js";
 import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
@@ -443,6 +443,76 @@ test("unlocked OwnershipRegistry sync tolerates concurrent atomic state replacem
   }
 });
 
+// Exhaustion regression (review #1017 round 2): startup hydration must never
+// publish a clean revision stamp after a contended read. Four consecutive
+// atomic swaps exhaust readStateToleratingSwap's bounded retry on BOTH the
+// control-file hydration (owner) and the ledger hydration (operation); the
+// next sync must re-read and recover both instead of silently omitting them
+// until some unrelated revision bump.
+test("startup hydration exhausted by four consecutive swaps stays dirty and recovers owner and operation on next sync", () => {
+  const dir = mkdtempSync(join(tmpdir(), "h2a-uh-hydrate-swap-"));
+  chmodSync(dir, 0o700);
+  const origOpenSync = fs.openSync;
+  try {
+    const identity = currentIdentity();
+    const writer = new OwnershipRegistry({ directory: dir, generation: randomUUID(), processIdentity: identity });
+    const attachmentId = randomUUID();
+    const token = writer.claim({ attachmentId, presenceSessionId: `pending:${attachmentId}`, expectedInstance: "identity_disabled" });
+    const writerLedger = new OperationLedger(writer);
+    const op = writerLedger.begin(token, "call-hydrate-swap", "call");
+    const ownerPath = writer.ownerPath(attachmentId);
+    const operationName = readdirSync(dir).find(name => name.startsWith("operation-"));
+    assert.ok(operationName, "writer published the operation root file");
+    const operationPath = join(dir, operationName);
+
+    // Swap a target file atomically between readState's lstatSync and
+    // openSync on each of the first four opens, exhausting the bounded retry.
+    const swaps = new Map();
+    let swapping = false;
+    const swapOnce = (path, mutate) => {
+      swapping = true;
+      try {
+        const current = readState(path, path === ownerPath ? "ownership" : "admittedOperation");
+        replaceState(path, mutate(current.value), path === ownerPath ? "ownership" : "admittedOperation", current);
+      } finally { swapping = false; }
+    };
+    fs.openSync = (path, ...args) => {
+      if (!swapping && (path === ownerPath || path === operationPath)) {
+        const count = swaps.get(path) ?? 0;
+        if (count < 4) {
+          swaps.set(path, count + 1);
+          swapOnce(path, value => path === ownerPath
+            ? { ...value, expectedInstance: `inst-swap-${count + 1}` }
+            : { ...value, revision: value.revision + 1 });
+        }
+      }
+      return origOpenSync(path, ...args);
+    };
+    syncBuiltinESMExports();
+
+    // Startup: control hydration (owner) then ledger hydration (operation),
+    // all four-attempt reads exhausted by consecutive swaps.
+    const reader = new OwnershipRegistry({ directory: dir, generation: randomUUID(), processIdentity: identity, readOnly: true });
+    const ledger = new OperationLedger(reader, { skipAutoMigration: true });
+    fs.openSync = origOpenSync;
+    syncBuiltinESMExports();
+
+    assert.equal(swaps.get(ownerPath), 4, "owner hydration exhausted its retries");
+    assert.equal(swaps.get(operationPath), 4, "operation hydration exhausted its retries");
+    assert.equal(reader.isRevisionClean(), false, "a contended hydration must never publish a clean revision stamp");
+    assert.equal(reader.syncIfExternalChange(), true, "the next sync re-reads after contended hydration");
+    assert.equal(reader.ownersById.get(attachmentId)?.expectedInstance, "inst-swap-4",
+      "the owner skipped by exhausted hydration is recovered, not silently omitted");
+    assert.equal(ledger.activeById.has(op.operationId), true,
+      "the operation skipped by exhausted ledger hydration is recovered, not silently omitted");
+    assert.equal(reader.isRevisionClean(), true, "the recovering sync publishes the clean stamp");
+  } finally {
+    fs.openSync = origOpenSync;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------- acceptance
 
 test("handover reports ALREADY_CURRENT only when the served version and entry digest match", async (t) => {
@@ -786,6 +856,59 @@ test("rollback: corrupt payload aborts at precheck; successor crash before and a
     assertNoCut(shims);
     await assertIdentitiesKept(shims, instances);
     assert.equal(g0.child.exitCode, null, "G0 still serving");
+  } finally { await cleanupWorld(world); }
+});
+
+// Deterministic successor-verification coverage (review #1017 round 2):
+// the `successorStatus` hook injects the successor's authenticated status
+// answer per attempt — a transient HTTP 500 must be retried (never read as
+// a version mismatch), a persistent HTTP 500 must exhaust the bounded
+// retries and roll back, and an answered status with the wrong protocol
+// must roll back as successor_version_mismatch with the source restored.
+test("successor status verification: HTTP 500 then success converges, persistent HTTP 500 rolls back, protocol mismatch rolls back", { timeout: 1_200_000 }, async () => {
+  const world = createWorld("successor-status");
+  try {
+    install(world, "0.0.4-uh.1");
+    const g0 = await startCliCentral(world);
+    await attach(world, 2);
+    await waitStatus(world, s => s.attachments === 2, "2 attachments on G0");
+    const handover = hooks => runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS, hooks });
+
+    // Transient HTTP 500 on attempt 0, real answer afterwards: converges.
+    install(world, "0.0.4-uh.2");
+    const transientAttempts = [];
+    const converged = await handover({ successorStatus: ({ attempt }) => {
+      transientAttempts.push(attempt);
+      return attempt === 0 ? { ok: false, status: 500, body: { error: "injected-transient" } } : undefined;
+    } });
+    assert.equal(converged.state, "CONVERGED", JSON.stringify(converged));
+    assert.deepEqual(transientAttempts, [0, 1], "the HTTP 500 attempt is retried, then the real status is accepted");
+    const g1 = readMarker(world).generation;
+    assert.notEqual(g1, g0.marker.generation, "successor published its marker");
+    await g0.exited;
+
+    // Persistent HTTP 500: bounded retries exhaust, rollback restores G1.
+    install(world, "0.0.4-uh.3");
+    const persistentAttempts = [];
+    const rolledBack = await handover({ successorStatus: ({ attempt }) => {
+      persistentAttempts.push(attempt);
+      return { ok: false, status: 500, body: { error: "injected-persistent" } };
+    } });
+    assert.equal(rolledBack.state, "ROLLED_BACK", JSON.stringify(rolledBack));
+    assert.equal(rolledBack.reason, "successor_status_http_500", JSON.stringify(rolledBack));
+    assert.equal(persistentAttempts.length, 8, "the bounded verification loop ran every attempt");
+    assert.equal(readMarker(world).generation, g1, "G1 marker restored after persistent failure");
+    const s1 = await waitStatus(world, x => x.generation === g1 && x.handover?.state === "OPEN", "G1 reopened");
+    assert.equal(s1.attachments, 2, "shims are back on G1");
+
+    // Answered status with the wrong protocol: version/protocol mismatch.
+    install(world, "0.0.4-uh.4");
+    const mismatched = await handover({ successorStatus: ({ attempt }) =>
+      attempt === 0 ? { ok: true, status: 200, body: { protocol: 1 } } : undefined });
+    assert.equal(mismatched.state, "ROLLED_BACK", JSON.stringify(mismatched));
+    assert.equal(mismatched.reason, "successor_version_mismatch", JSON.stringify(mismatched));
+    assert.equal(readMarker(world).generation, g1, "G1 marker restored after protocol mismatch");
+    await waitStatus(world, x => x.generation === g1 && x.handover?.state === "OPEN" && x.attachments === 2, "G1 serving after mismatch rollback");
   } finally { await cleanupWorld(world); }
 });
 
