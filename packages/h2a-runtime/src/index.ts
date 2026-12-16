@@ -6173,7 +6173,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option(
       "--attach",
-      "attach after a successful resume, or attach an already-active session",
+      "attach after a successful resume, or attach an already-active session; " +
+        "without --attach the resumed session is background and cannot approve trust",
     )
     .option(
       "--tmux",
@@ -6730,13 +6731,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 `[h2a] takeover requires confirmation.\n`,
               );
               process.stderr.write(
-                `[h2a] interactive: h2a resume ${displaySlug}\n`,
+                `[h2a] interactive: h2a resume ${displaySlug} --attach\n`,
+              );
+              process.stderr.write(
+                `[h2a] run it from your terminal with --attach: without --attach the resumed\n`,
+              );
+              process.stderr.write(
+                `[h2a] session is background and cannot approve trust.\n`,
               );
               process.stderr.write(
                 `[h2a] explicit replace: h2a resume ${displaySlug} --replace\n`,
               );
               process.stderr.write(
-                `[h2a] manual path: h2a stop ${displaySlug} --reason restart && h2a resume ${displaySlug}\n`,
+                `[h2a] manual path: h2a stop ${displaySlug} --reason restart && ` +
+                  `h2a resume ${displaySlug} --attach\n`,
               );
               process.exitCode = 1;
               return;
@@ -6835,9 +6843,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             opts.attach === true &&
             process.stdin.isTTY === true &&
             process.stdout.isTTY === true,
-          ...(profile === "agy"
-            ? { inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]) }
-            : {}),
+          inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]),
         });
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
@@ -6944,6 +6950,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           return;
         }
         process.stderr.write(`[h2a] attach: h2a attach ${resumeSlug}\n`);
+        process.stderr.write(
+          `[h2a] background session: h2a resume ${resumeSlug} --attach from your terminal\n`,
+        );
+        process.stderr.write(
+          `[h2a] without --attach it is background and cannot approve trust\n`,
+        );
       },
     );
 
@@ -7684,7 +7696,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             }
             if (stopCheck.stoppedByOwner) {
               process.stderr.write(
-                `[h2a] cannot launch ${label ?? opts.resume}: conversation ${opts.resume} is stopped-by-owner (use \`h2a resume <name>\` to explicitly resume it).\n`,
+                `[h2a] cannot launch ${label ?? opts.resume}: conversation ${opts.resume} ` +
+                  `is stopped-by-owner (use \`h2a resume <name> --attach\` from your terminal ` +
+                  `to explicitly resume it).\n`,
               );
               process.exitCode = 1;
               return;
@@ -11949,7 +11963,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               if (nativeState === "dead") {
                 process.stderr.write(
                   `[h2a] native session ${first} is not running; attach refused ` +
-                    `(the session stays native — resume it with h2a resume ${first}).\n`,
+                    `(the session stays native — resume it with h2a resume ${first} --attach).\n`,
                 );
                 process.exitCode = 1;
                 return;

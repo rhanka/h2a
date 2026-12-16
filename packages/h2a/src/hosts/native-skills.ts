@@ -292,7 +292,7 @@ function classifyDirectCopy(current: Buffer, expected: string | Buffer, historic
   const currentDigest = digest(current);
   const expectedDigest = digest(expected);
   const status = historical?.includes(currentDigest) ? 'historical' : 'locally-modified';
-  return { status, currentDigest, expectedDigest };
+  return { status, currentDigest, expectedDigest } as const;
 }
 
 export function inspectDirectArtifact(artifact: NativeArtifact) {
@@ -330,6 +330,7 @@ export function convergeDirectHostSkillsAndCommand(options: {
   force?: boolean;
   dryRun?: boolean;
   checkTrackCommand?: boolean;
+  preservedPaths?: ReadonlySet<string>;
 }): DirectHostConvergenceResult {
   const installed: string[] = [];
   const skipped: DirectHostSkippedArtifact[] = [];
@@ -358,6 +359,7 @@ export function convergeDirectHostSkillsAndCommand(options: {
       };
     };
     const producerConflicts = skill.producer ? artifacts.flatMap((artifact) => {
+      if (options.preservedPaths?.has(artifact.path)) return [];
       assertNativePath(artifact.path);
       if (!existsSync(artifact.path)) return [];
       const current = readFileSync(artifact.path);
@@ -370,6 +372,7 @@ export function convergeDirectHostSkillsAndCommand(options: {
       continue;
     }
     for (const artifact of artifacts) {
+      if (options.preservedPaths?.has(artifact.path)) continue;
       assertNativePath(artifact.path);
       if (existsSync(artifact.path)) {
         const current = readFileSync(artifact.path);
@@ -393,7 +396,7 @@ export function convergeDirectHostSkillsAndCommand(options: {
   }
   if (options.checkTrackCommand !== false) {
     const cmdTarget = trackSlashCommandTarget(options.host, options.root);
-    if (cmdTarget && existsSync(cmdTarget.path)) {
+    if (cmdTarget && !options.preservedPaths?.has(cmdTarget.path) && existsSync(cmdTarget.path)) {
       assertNativePath(cmdTarget.path);
       const current = readFileSync(cmdTarget.path);
       const historical = historicalTrackCommandHashes(options.host, cmdTarget.relPath);
