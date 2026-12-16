@@ -30,8 +30,8 @@ export interface MemorySession {
   readonly conversation?: NativeConversation;
   /** Verified instance of the launched session, set on its first use. */
   readonly claimedBy?: string;
-  /** The mandate last used, verified again on each use. */
-  readonly mandate?: MandateEnvelope;
+  /** The mandates last used, verified again on each use. */
+  readonly mandates?: readonly MandateEnvelope[];
 }
 
 const directory = (root: string): string => join(root, "memory", "sessions");
@@ -119,10 +119,14 @@ export function claimMemorySession(root: string, input: {
   });
 }
 
-/** Keep the mandate this session relies on after its message has been read. */
+/** Capture and removal may each need their own mandate. */
+const MAX_RETAINED_MANDATES = 4;
+
+/** Keep a mandate this session relies on after its message has been read. */
 export function retainMandate(root: string, sessionPseudoId: string, mandate: MandateEnvelope): void {
   locked(root, () => {
     const current = byPseudonym(root, sessionPseudoId);
-    if (current && current.mandate?.id !== mandate.id) save(root, { ...current, mandate });
+    const kept = current?.mandates ?? [];
+    if (current && !kept.some(({ id }) => id === mandate.id)) save(root, { ...current, mandates: [mandate, ...kept].slice(0, MAX_RETAINED_MANDATES) });
   });
 }

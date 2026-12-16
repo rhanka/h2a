@@ -13,6 +13,7 @@ import type { H2AJournalEntry } from "../journal.js";
 import type { LocalStore } from "../runtime/local-files/store.js";
 import { deriveWorktreeId, isRecord } from "./binding.js";
 import { MemoryToolError, openMemoryClient, verifiedDigest, type CitedSource, type MemoryClient, type MemoryServiceBinder } from "./client.js";
+import { removalProven } from "./contract.js";
 import { mandateAuthority, sessionMandates } from "./mandate.js";
 import { MemoryUnavailableError } from "./mode.js";
 import { claimMemorySession, retainMandate } from "./sessions.js";
@@ -45,6 +46,10 @@ const MARKER = /^(h2a-[\w.-]+):(session:[0-9a-f]{64})$/;
 const JOURNAL_SOURCE = /^h2a:journal\/([^/]+)\/(0|[1-9]\d*)$/;
 const WORKSPACE_SOURCE = "workspace:";
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+/** Tools that write. Their published schema accepts shorter keys than the engine does. */
+const WRITES = new Set(["capture", "request_admission", "withdraw", "forget"].map(name => `engram_memory_${name}`));
+const MIN_IDEMPOTENCY_KEY = 16;
+const REMOVAL_NOT_PROVEN = "removal not proven complete: the record is absent from search and get, but the deployment has not proven its projection surfaces";
 
 const journalSource = (negotiationId: string, sequence: number): string => `h2a:journal/${encodeURIComponent(negotiationId)}/${sequence}`;
 
@@ -76,8 +81,8 @@ export function sessionMemory(host: SessionMemoryHost) {
       ...(native.conversationId ? { conversationId: native.conversationId } : {}) });
     if (!session) throw new MemoryUnavailableError("memory-session-unverified");
     const service = host.service(session.principalRef);
-    const authority = mandateAuthority(sessionMandates(store, instance, session.mandate), mandate => {
-      if (session.mandate?.id !== mandate.id) retainMandate(root, sessionPseudoId, mandate);
+    const authority = mandateAuthority(sessionMandates(store, instance, session.mandates), mandate => {
+      if (!session.mandates?.some(({ id }) => id === mandate.id)) retainMandate(root, sessionPseudoId, mandate);
     });
     return { client: await openMemoryClient(service, session, authority), purposeRef: service.purposeRef };
   }
@@ -150,12 +155,17 @@ export function sessionMemory(host: SessionMemoryHost) {
       }
     },
 
-    /** One `engram_memory_*` call of the session, answered with its published envelope. */
+    /** One `engram_memory_*` call of the session: its published envelope as an MCP result, or a refusal. */
     async call(name: string, args: Record<string, unknown>): Promise<unknown> {
       try {
         const { client, purposeRef } = await open();
+        if (WRITES.has(name) && !(typeof args.idempotency_key === "string" && args.idempotency_key.length >= MIN_IDEMPOTENCY_KEY)) {
+          throw new MemoryUnavailableError("memory-idempotency-key-invalid");
+        }
         if (name === "engram_memory_capture") verifyCitations(args);
-        return (await client.invoke(name, withPurpose(name, args, purposeRef))).answer;
+        const { answer, value } = await client.invoke(name, withPurpose(name, args, purposeRef));
+        const notes = name === "engram_memory_forget" && !removalProven(value) ? [REMOVAL_NOT_PROVEN] : [];
+        return { content: [JSON.stringify(answer), ...notes].map(text => ({ type: "text", text })), structuredContent: answer, isError: false };
       } catch (error) {
         const { reason, code } = error instanceof MemoryToolError ? { reason: error.code, code: undefined } : failure(error);
         return { ok: false, error: { code: "handler_error", message: `${name}: ${reason}${code ? ` (${code})` : ""}`, retriable: false } };

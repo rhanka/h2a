@@ -18,6 +18,8 @@ export const MANDATE_HEADER = "X-Sentropic-H2A-Mandate";
 export const CAPTURE_RIGHT = "memory:capture";
 /** Needed for an assigned context binding, on top of the right of the operation. */
 export const CONTEXT_RIGHT = "memory:context:assemble";
+/** The access boundary of the deployment may ask it for a withdrawal or a forget. */
+export const LIFECYCLE_RIGHT = "memory:lifecycle";
 const HEADER_MAX = 8_192;
 
 export interface MemoryAuthority {
@@ -54,12 +56,12 @@ function isIssued(store: MandateStore, { actor, body, ...rest }: MandateEnvelope
 }
 
 /**
- * Every valid mandate of this instance, most recent first. `retained` holds the
- * one already used by this session, so that reading the message which brought it
- * does not end the authority; it is verified again like any other.
+ * Every valid mandate of this instance, most recent first. `retained` holds those
+ * this session already used, so that reading the message which brought one does
+ * not end the authority; each is verified again like any other.
  */
-export function sessionMandates(store: MandateStore, instance: string, retained?: MandateEnvelope): MandateEnvelope[] {
-  return [...store.readInbox(instance), ...(retained ? [retained] : [])]
+export function sessionMandates(store: MandateStore, instance: string, retained: readonly MandateEnvelope[] = []): MandateEnvelope[] {
+  return [...store.readInbox(instance), ...retained]
     .filter((envelope): envelope is MandateEnvelope => isMandateFor(envelope, instance) && isIssued(store, envelope))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }

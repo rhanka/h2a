@@ -4,6 +4,8 @@ import type { RegistryEntry } from "./descriptors.js";
 import { RegistryError } from "./descriptors.js";
 
 export const MEMORY_PROVIDER_ID = "sentropic.engram.memory";
+/** The mesh publishes the memory entry, so each of its releases changes the digest a lock pins. */
+export const MEMORY_PUBLISHER = "@sentropic/cluster-mesh";
 export const MEMORY_TOOL_NAMES = ["search", "get", "capture", "request_admission", "withdraw", "forget"].map(name => `engram_memory_${name}`);
 
 /** A qualified mesh builtin supplied by its host, just like mcp/artifacts. */
@@ -25,6 +27,13 @@ export function missingMemoryBuiltin(): never {
   // The published mesh facade takes explicit builtins; it does not discover
   // or construct them from an Engram package or from CLI configuration.
   throw new RegistryError("missing_binding", "installed @sentropic/cluster-mesh does not supply a configured sentropic.engram.memory builtin; install and bind the cluster-mesh memory provider before selecting memory");
+}
+
+/** The memory entry of the installed mesh, loaded only when a lock has to be renewed against it. */
+export async function installedMemoryEntry(): Promise<RegistryEntry> {
+  const { H2A_MEMORY_REGISTRY_ENTRY: entry } = await import("@sentropic/cluster-mesh") as Record<string, unknown>;
+  if (entry === undefined) throw new RegistryError("missing_binding", `installed ${MEMORY_PUBLISHER} does not export H2A_MEMORY_REGISTRY_ENTRY`);
+  return entry as RegistryEntry;
 }
 
 /**

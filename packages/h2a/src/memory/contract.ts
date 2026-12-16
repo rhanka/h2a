@@ -39,6 +39,10 @@ export function acceptToolValue(name: string, args: Record<string, unknown>, ans
   return value;
 }
 
+/** A removal is complete only when the host proved it on its projection surfaces; until then the record is merely absent from search and get. */
+export const removalProven = (value: Record<string, unknown>): boolean =>
+  value.projection_invalidation === "complete" && text(value.coverage_receipt_digest);
+
 /** Delivery status is kept as received: a commit alone does not prove journal delivery. */
 export interface IngestReceipt {
   readonly commitId: string;

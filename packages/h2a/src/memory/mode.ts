@@ -28,9 +28,19 @@ export type MemoryUnavailableReason =
   | "memory-session-unverified"
   /** No valid signed mandate grants the write to this session: capture is disabled. */
   | "memory-authority-absent"
+  /** The host refused the mandate it was sent: a new one is needed. */
+  | "memory-authority-refused"
+  /** The engine accepts no write under this idempotency key. */
+  | "memory-idempotency-key-invalid"
   /** The cited source could not be read back, or its digest differs. */
   | "memory-citation-unverified"
   | "memory-purpose-unapproved";
+
+/** A short machine code, or nothing: free text from the service is never reported. */
+export function codeOf(error: unknown): string | undefined {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(code) ? code : undefined;
+}
 
 /** Memory cannot be used. The launch goes on without it and reports `reason`. */
 export class MemoryUnavailableError extends Error {

@@ -7,16 +7,17 @@
  */
 import { readFileSync } from "node:fs";
 
-import { readBridgeLock } from "../registry/bridge-lock.js";
+import { readBridgeLock, rotateLockCommand, type BridgeLock } from "../registry/bridge-lock.js";
 import { RegistryError, type RegistryEntry } from "../registry/descriptors.js";
 import { MEMORY_PROVIDER_ID, type MemoryProviderRegistration } from "../registry/memory-provider.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
 import { centralConfigPath } from "../runtime/mcp-central-policy.js";
 import { H2A_SESSION_META_KEY, isRecord, text, type SessionCallerRefV1 } from "./binding.js";
 import type { MemoryCall, MemoryServiceBinder } from "./client.js";
+import { codeOf, MemoryUnavailableError } from "./mode.js";
 
 export const MEMORY_HOST_CONTRACT = "sentropic.h2a-memory-host/v1";
-/** Export C1 must publish from the installed cluster-mesh package. */
+/** Published by @sentropic/cluster-mesh from 0.30.25 on. */
 export const MEMORY_HOST_FACTORY = "createH2AMemoryHostAdapterV1";
 
 /** One call, made for the verified h2a principal `principalRef`. */
@@ -46,11 +47,21 @@ export interface MemoryHostPolicy {
 type CentralMemoryRegistration = MemoryProviderRegistration & { service: MemoryServiceBinder };
 export type LoadMemoryHostAdapter = (options: { hostBindingRef: string }) => Promise<MemoryHostAdapterV1>;
 
+/** A host that could not be composed: every use is refused with the code of its first failure. */
+export function refusedMemoryService(error: unknown): MemoryServiceBinder {
+  const code = codeOf(error);
+  return () => { throw new MemoryUnavailableError("memory-service-not-bound", code); };
+}
+
+const written = (value: unknown): value is string => text(value) && (value as string).trim() !== "";
+/** The reference form the host accepts. */
+const BINDING_REF = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+
 function acceptPolicy({ hostScope, purposeRef, timeoutMs }: Partial<Record<keyof MemoryHostPolicy, unknown>>): MemoryHostPolicy {
-  if (!text(hostScope) || !text(purposeRef) || (timeoutMs !== undefined && !(Number.isSafeInteger(timeoutMs) && (timeoutMs as number) > 0))) {
+  if (!written(hostScope) || !written(purposeRef) || (timeoutMs !== undefined && !(Number.isSafeInteger(timeoutMs) && (timeoutMs as number) > 0))) {
     throw new RegistryError("invalid_parameters", "h2a.memory needs hostScope, purposeRef and, when set, a positive integer timeoutMs");
   }
-  return Object.freeze({ hostScope: hostScope as string, purposeRef: purposeRef as string, ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}) });
+  return Object.freeze({ hostScope, purposeRef, ...(timeoutMs !== undefined ? { timeoutMs: timeoutMs as number } : {}) });
 }
 
 /** `{ entry, builtin, service }`, where `service` is scoped to one verified principal at each use. */
@@ -72,7 +83,10 @@ export function composeMemoryRegistration(adapter: MemoryHostAdapterV1, policy: 
   };
 }
 
-/** The adapter of the installed mesh. No installed version publishes it yet: that is stated, not replaced. */
+/**
+ * The adapter of the installed mesh, for the host the deployment bound under
+ * this reference. An older mesh, or a host nobody bound, is stated and never replaced.
+ */
 const installedAdapter: LoadMemoryHostAdapter = async options => {
   const create = (await import("@sentropic/cluster-mesh") as Record<string, unknown>)[MEMORY_HOST_FACTORY];
   if (typeof create !== "function") {
@@ -80,6 +94,16 @@ const installedAdapter: LoadMemoryHostAdapter = async options => {
   }
   return await create(options) as MemoryHostAdapterV1;
 };
+
+/** The operator's lock. Each mesh release changes the pinned entry: the refusal names the command that renews it. */
+function selectedLock(path: string, entry: RegistryEntry): BridgeLock {
+  try { return readBridgeLock(path, entry); }
+  catch (error) {
+    if ((error as { code?: unknown }).code !== "integrity_mismatch") throw error;
+    const { host, profile } = JSON.parse(readFileSync(path, "utf8")) as BridgeLock;
+    throw new RegistryError("integrity_mismatch", `${(error as Error).message.replace(/^integrity_mismatch: /, "")}; run ${rotateLockCommand(path, host, profile)}`);
+  }
+}
 
 const SETTINGS = new Set(["hostScope", "purposeRef", "timeoutMs", "hostBindingRef", "bridgeLockPath"]);
 
@@ -97,11 +121,12 @@ Promise<Pick<ComposeDaemonOptions, "lock" | "memory"> | undefined> {
   }
   const settings = isRecord(parsed) && isRecord(parsed.h2a) ? parsed.h2a.memory : undefined;
   if (settings === undefined) return undefined;
-  if (!isRecord(settings) || !Object.keys(settings).every(key => SETTINGS.has(key)) || !text(settings.hostBindingRef) ||
+  if (!isRecord(settings) || !Object.keys(settings).every(key => SETTINGS.has(key)) ||
+      !(text(settings.hostBindingRef) && BINDING_REF.test(settings.hostBindingRef as string)) ||
       (settings.bridgeLockPath !== undefined && !text(settings.bridgeLockPath))) {
-    throw new RegistryError("invalid_parameters", `h2a.memory accepts only ${[...SETTINGS].join(", ")}, and needs hostBindingRef`);
+    throw new RegistryError("invalid_parameters", `h2a.memory accepts only ${[...SETTINGS].join(", ")}, and needs a hostBindingRef of lower-case letters, digits, ".", "_" or "-"`);
   }
   const policy = acceptPolicy(settings);
   const memory = composeMemoryRegistration(await load({ hostBindingRef: settings.hostBindingRef as string }), policy);
-  return { ...(settings.bridgeLockPath !== undefined ? { lock: readBridgeLock(settings.bridgeLockPath as string, memory.entry) } : {}), memory };
+  return { ...(settings.bridgeLockPath !== undefined ? { lock: selectedLock(settings.bridgeLockPath as string, memory.entry) } : {}), memory };
 }

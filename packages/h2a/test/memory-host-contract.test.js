@@ -177,7 +177,7 @@ test("a bare envelope of the host reaches a validating MCP client as structured 
 }));
 
 test("a removal carries the mandate that grants the lifecycle right when the session holds one", limit, async () => withMemoryFixture(async f => {
-  const { call, instance } = await session(f), remove = key => call("forget", { record_id: "mem_a", idempotency_key: `forget:contract:${key}`, reason_ref: "fixture:reason" });
+  const { call, instance, record } = await session(f), remove = key => call("forget", { record_id: "mem_a", idempotency_key: `forget:contract:${key}`, reason_ref: "fixture:reason" });
   const last = async () => (await f.mesh.request("status")).mandates.at(-1);
   await remove("0001");
   assert.deepEqual(await last(), { name: "engram_memory_forget", rights: CAPTURE_RIGHTS });
@@ -187,6 +187,11 @@ test("a removal carries the mandate that grants the lifecycle right when the ses
   assert.deepEqual(await last(), { name: "engram_memory_forget", rights: lifecycle }, "an older mandate is preferred when it grants the removal");
   await call("search", { query: "eviction" });
   assert.deepEqual((await last()).rights, CAPTURE_RIGHTS, "other calls keep the most recent one");
+  // Reading both messages ends neither authority: each mandate was used, so each is kept.
+  for (const message of f.store.readInbox(instance)) f.store.popInboxMessage(instance, message.id);
+  await remove("0003");
+  assert.deepEqual((await last()).rights, lifecycle);
+  assert.equal((await record("Use a segmented LRU.")).status, "committed_pending");
 }));
 
 test("the lock pins the mesh entry, and only an explicit rotation renews it for a new release", async () => {
