@@ -11,6 +11,7 @@ import { configureMcpServerRegistry } from "../dist/registry/sentropic-daemon.js
 import { registryPackageManifest } from "../dist/registry/manifest.js";
 import { canonicalJson, sha256Hex, validateRegistryEntry } from "../dist/registry/descriptors.js";
 import { runMemoryHook } from "../dist/run/memory-hook.js";
+import { executeH2aRunWithAsyncSpawn } from "../dist/runtime/mcp/agent-launch.js";
 import { configuration, entry, fixture } from "./helpers/engram-memory-contract.js";
 import { CAPTURE_RIGHTS, ISSUER, keyPair, mandate, NEGOTIATION, register, withMemoryFixture } from "./helpers/memory-session-fixture.mjs";
 
@@ -138,7 +139,10 @@ test("only the launched session can use its association; a session without memor
 }));
 
 test("a resume recovers the association of its verified conversation and stays distinct from others", limit, async () => withMemoryFixture(async f => {
-  const calls = [], host = { root: f.root, principalRef: "h2a:control", service: principalRef => { calls.push(principalRef); return f.mesh.port("agent@demo"); } };
+  const calls = [], host = { root: f.root, principalRef: "h2a:control", service: principalRef => {
+    const port = f.mesh.port("agent@demo");
+    return { ...port, resolveSession: call => { calls.push(principalRef); return port.resolveSession(call); } };
+  } };
   const resume = extra => runMemoryHook({ phase: "resume", workspace: f.workspace, host: "claude", ...extra }, host);
   const a = await lane(f, "lane-a"), b = await lane(f, "lane-b");
   assert.notEqual(a.pseudo, b.pseudo);
@@ -181,6 +185,20 @@ test("a resume recovers the association of its verified conversation and stays d
   assert.equal(down.report.reason, "memory-service-unavailable");
   assert.deepEqual(files(), before);
 }));
+
+test("the launched process receives its own association and never an inherited one", async () => {
+  const request = { profile: "codex", name: "lane-a", workspace: process.cwd(), prompt: "x", background: true, gateway: "off", headless: true, h2aSidecar: false };
+  const inherited = { PATH: process.env.PATH, H2A_MEMORY_SESSION: `h2a-conductor:session:${"1".repeat(64)}` }, pseudo = `session:${"2".repeat(64)}`;
+  const markerOf = async extra => {
+    let env, args;
+    const spawn = (_command, argv, options) => { ({ env } = options); args = argv; throw new Error("captured"); };
+    await assert.rejects(executeH2aRunWithAsyncSpawn({ ...request, ...extra }, spawn, 1_000, inherited), /captured/);
+    assert.ok(!args.join(" ").includes("session:"), "the association is never a native argument");
+    return env.H2A_MEMORY_SESSION;
+  };
+  assert.equal(await markerOf({ memorySession: pseudo }), `h2a-lane-a:${pseudo}`);
+  assert.equal(await markerOf({}), undefined);
+});
 
 const lockWithMemory = () => {
   const entries = [registryPackageManifest.entries.find(item => item.id === "sentropic.h2a"), entry];

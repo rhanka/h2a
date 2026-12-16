@@ -643,9 +643,9 @@ export async function dispatchRuntime(
   // installed core, or a clean refusal without core).
   process.env.H2A_CORE_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
   const argv = deps.argv ?? process.argv;
-  // Loaded only when `--memory engram` is requested. A CLI process holds no host
-  // registration, so it reports `memory-service-not-bound`.
-  const memoryHook: Parameters<H2aRuntimeDispatch>[2] = async input => (await import("./run/memory-hook.js")).runMemoryHook(input);
+  // Loaded only when `--memory engram` is requested. A CLI process holds no
+  // memory transport: it asks the running central, and launches natively itself.
+  const memoryHook: Parameters<H2aRuntimeDispatch>[2] = async input => (await import("./memory/central-client.js")).centralMemoryHook(input);
   if (verb === "run") {
     const { authorizeCliVibeDelegation } = await import("./runtime/governance/vibe-delegation.js");
     return dispatch(argv, authorizeCliVibeDelegation, memoryHook);

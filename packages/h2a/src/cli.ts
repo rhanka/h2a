@@ -2859,11 +2859,17 @@ export async function runCentralMcpServe(
   const supervised = flags.supervised === "true";
   const root = supervised ? (flags.root ? resolveRoot(flags, cwd) : canonicalCentralRoot(env)) : resolveRoot(flags, cwd);
   const runtimeBaseFlag = flags["runtime-base"];
+  // A memory registration that cannot be composed leaves memory unavailable; it never stops the central.
+  const registry = await import("./memory/host-adapter.js").then(host => host.configuredMemoryRegistry(env)).catch((error: Error) => {
+    io.stderr.write(`h2a mcp-central-serve: memory is not configured: ${error.message}\n`);
+    return undefined;
+  });
   try {
     if (!supervised) {
       const started = await startCentralMcpServer({
         root,
         env,
+        ...(registry ? { registry } : {}),
         automatic: flags["auto-start"] === "true",
         ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),
         ...(io.probeOptions ? { probeOptions: io.probeOptions } : {}),
@@ -2913,6 +2919,7 @@ export async function runCentralMcpServe(
         const started = await startCentralMcpServer({
           root,
           env,
+          ...(registry ? { registry } : {}),
           automatic: true,
           idleTimeoutMs: 0,
           ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),

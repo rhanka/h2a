@@ -21,7 +21,16 @@ export type MemoryUnavailableReason =
   | "memory-timeout"
   | "memory-binding-unavailable"
   | "memory-enrollment-absent"
-  | "memory-response-invalid";
+  | "memory-response-invalid"
+  /** The launching CLI could not reach the authenticated central. */
+  | "memory-central-unreachable"
+  /** This process is not the session that was launched with this association. */
+  | "memory-session-unverified"
+  /** No valid signed mandate grants the write to this session: capture is disabled. */
+  | "memory-authority-absent"
+  /** The cited source could not be read back, or its digest differs. */
+  | "memory-citation-unverified"
+  | "memory-purpose-unapproved";
 
 /** Memory cannot be used. The launch goes on without it and reports `reason`. */
 export class MemoryUnavailableError extends Error {

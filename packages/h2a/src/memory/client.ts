@@ -8,16 +8,20 @@
 import { createHash } from "node:crypto";
 
 import { acceptSessionBinding, H2A_SESSION_META_KEY, isRecord, type SessionCallerRefV1 } from "./binding.js";
+import { acceptIngestReceipt, acceptToolValue, type IngestReceipt } from "./contract.js";
+import { CAPTURE_RIGHT, CONTEXT_RIGHT, MANDATE_HEADER, type MemoryAuthority } from "./mandate.js";
 import { MemoryUnavailableError } from "./mode.js";
 
 export interface MemoryCall {
   /** MCP `_meta` to carry verbatim: the closed caller record and nothing else. */
   readonly meta: Readonly<Record<string, unknown>>;
+  /** Transport headers to carry verbatim: the signed mandate, or nothing. */
+  readonly headers: Readonly<Record<string, string>>;
   /** Aborted when the call exceeds its time budget. */
   readonly signal: AbortSignal;
 }
 
-/** Trusted transport supplied by the host with its memory registration. */
+/** Trusted transport of ONE verified principal, from the host's memory registration. */
 export interface MemoryServicePort {
   /** Stable scope of this host in the canonical worktree id. */
   readonly hostScope: string;
@@ -32,6 +36,9 @@ export interface MemoryServicePort {
   ingest(input: Record<string, unknown>, call: MemoryCall): Promise<unknown>;
 }
 
+/** The transport scoped to one verified principal, resolved by the host for each use. */
+export type MemoryServiceBinder = (principalRef: string) => MemoryServicePort;
+
 /** A typed refusal from the provider. Its free-text message is never carried. */
 export class MemoryToolError extends Error {
   constructor(readonly code: string) {
@@ -43,12 +50,25 @@ export class MemoryToolError extends Error {
 export interface SourcedDecision {
   readonly decisionId: string;
   readonly text: string;
-  readonly sourceRef: string;
-  readonly locator: { readonly scheme: string; readonly value: string };
-  /** Digest of the cited source; defaults to the decision text, the only bytes held here. */
-  readonly sourceDigest?: string;
+  readonly source: CitedSource;
   /** Epoch milliseconds of the decision. */
   readonly at: number;
+}
+
+/** A source h2a has read itself: the digest always comes from these exact bytes. */
+export interface CitedSource {
+  readonly sourceRef: string;
+  readonly locator: { readonly scheme: string; readonly value: string };
+  readonly bytes: string | Uint8Array;
+  /** Digest recorded elsewhere for the same source; a difference refuses the citation. */
+  readonly digest?: string;
+}
+
+/** Digest of the cited bytes, or a refusal when they are missing or differ from the expected digest. */
+export function verifiedDigest(source: CitedSource | undefined): string {
+  const digest = source?.bytes?.length ? `sha256:${createHash("sha256").update(source.bytes).digest("hex")}` : undefined;
+  if (digest === undefined || (source?.digest !== undefined && source.digest !== digest)) throw new MemoryUnavailableError("memory-citation-unverified");
+  return digest;
 }
 
 export type MemoryClient = Awaited<ReturnType<typeof openMemoryClient>>;
@@ -65,60 +85,69 @@ function codeOf(error: unknown): string | undefined {
   return typeof code === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(code) ? code : undefined;
 }
 
-function unwrap(answer: unknown): Record<string, unknown> {
-  if (isRecord(answer) && answer.ok === true && isRecord(answer.output) && answer.output.schema_version === 1 && isRecord(answer.output.value)) {
-    return answer.output.value;
-  }
-  const code = isRecord(answer) && answer.ok === false ? codeOf(answer.error) : undefined;
-  if (code) throw new MemoryToolError(code);
-  throw new MemoryUnavailableError("memory-response-invalid");
-}
-
-/** Resolve the caller once, then expose the operations of this session. */
-export async function openMemoryClient(service: MemoryServicePort, caller: SessionCallerRefV1) {
+/**
+ * Resolve the caller once, then expose the operations of this session. Without
+ * an authority every write is refused here, before anything is sent.
+ */
+export async function openMemoryClient(service: MemoryServicePort, caller: SessionCallerRefV1, authority?: MemoryAuthority) {
   const meta = Object.freeze({
     [H2A_SESSION_META_KEY]: Object.freeze({ sessionPseudoId: caller.sessionPseudoId, derivedWorktreeId: caller.derivedWorktreeId })
   });
   const budget = Math.min(MAX_TIMEOUT_MS, Math.max(1, service.timeoutMs ?? DEFAULT_TIMEOUT_MS));
 
-  async function bounded(run: (call: MemoryCall) => Promise<unknown>): Promise<unknown> {
+  async function bounded(run: (call: MemoryCall) => Promise<unknown>, mandate?: string): Promise<unknown> {
+    const headers: Record<string, string> = mandate === undefined ? {} : { [MANDATE_HEADER]: mandate };
+    Object.freeze(headers);
     const abort = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => { reject(new MemoryUnavailableError("memory-timeout")); abort.abort(); }, budget);
     });
     try {
-      return await Promise.race([Promise.resolve().then(() => run({ meta, signal: abort.signal })), expired]);
+      return await Promise.race([Promise.resolve().then(() => run({ meta, headers, signal: abort.signal })), expired]);
     } catch (error) {
       throw error instanceof MemoryUnavailableError ? error : new MemoryUnavailableError("memory-service-unavailable", codeOf(error));
     } finally {
       clearTimeout(timer);
     }
   }
-  const tool = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> =>
-    unwrap(await bounded(call => service.callTool(`engram_memory_${name}`, args, call)));
+  const { session_pseudo_id: session, workspace_id: workspace } = acceptSessionBinding(await bounded(call => service.resolveSession(call)), caller);
 
-  const session = acceptSessionBinding(await bounded(call => service.resolveSession(call)), caller).session_pseudo_id;
+  const captureMandate = (): string => {
+    const mandate = authority?.header(workspace, [CAPTURE_RIGHT]);
+    if (mandate === undefined) throw new MemoryUnavailableError("memory-authority-absent");
+    return mandate;
+  };
+  /** One call, answered with the whole published envelope once its value is accepted. */
+  async function invoke(name: string, args: Record<string, unknown>): Promise<{ answer: unknown; value: Record<string, unknown> }> {
+    if (name === "engram_memory_capture") captureMandate();
+    // A mandate that cannot assemble this context would cost the session its binding: it is left out.
+    const answer = await bounded(call => service.callTool(name, args, call), authority?.header(workspace, [CONTEXT_RIGHT]));
+    const code = isRecord(answer) && answer.ok === false ? codeOf(answer.error) : undefined;
+    if (code) throw new MemoryToolError(code);
+    return { answer, value: acceptToolValue(name, args, answer) };
+  }
+  const tool = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => (await invoke(`engram_memory_${name}`, args)).value;
 
   return Object.freeze({
+    invoke,
     search: (query: string, limit: number) => tool("search", { query, purpose_ref: service.purposeRef, limit }),
     get: (recordId: string) => tool("get", { record_id: recordId, purpose_ref: service.purposeRef }),
     /** Commit one work event of this session; a retry of the same entry is idempotent. */
-    async recordEvent(event: { entryId: string; ordinal: number; text: string }): Promise<Record<string, unknown>> {
-      const contentDigest = digestOf(event.text);
-      const receipt = await bounded(call => service.ingest({
-        citation: { sessionId: session, entryId: event.entryId, ordinal: event.ordinal, contentDigest },
+    async recordEvent(event: { entryId: string; ordinal: number; text: string }): Promise<IngestReceipt> {
+      const contentDigest = digestOf(event.text), mandate = captureMandate();
+      const citation = { sessionId: session, entryId: event.entryId, ordinal: event.ordinal, contentDigest };
+      return acceptIngestReceipt(await bounded(call => service.ingest({
+        citation,
         metamodelClass: "raw_event",
         payloadDigestSha256: contentDigest,
         idempotencyKey: idempotencyKey("event", session, event.entryId),
         transcriptUtf8: event.text
-      }, call));
-      if (!isRecord(receipt) || typeof receipt.commitId !== "string") throw new MemoryUnavailableError("memory-response-invalid");
-      return receipt;
+      }, call), mandate), citation);
     },
     /** Propose one sourced decision. It stays pending until a reviewer admits it. */
-    captureDecision(decision: SourcedDecision): Promise<Record<string, unknown>> {
-      const sourceDigest = decision.sourceDigest ?? digestOf(decision.text);
+    async captureDecision(decision: SourcedDecision): Promise<Record<string, unknown>> {
+      const sourceDigest = verifiedDigest(decision.source), { sourceRef, locator } = decision.source;
       return tool("capture", {
         idempotency_key: idempotencyKey("capture", session, decision.decisionId),
         payload: {
@@ -128,9 +157,9 @@ export async function openMemoryClient(service: MemoryServicePort, caller: Sessi
           components: [{ component_id: "decision", kind: "decision", text: decision.text, citation_ids: ["source"] }],
           primary_component_id: "decision",
           primary_event: { at: decision.at, type_ref: "h2a:decision", citation_id: "source" },
-          citations: [{ citation_id: "source", source_ref: decision.sourceRef, locator: { ...decision.locator }, content_digest: sourceDigest }]
+          citations: [{ citation_id: "source", source_ref: sourceRef, locator: { ...locator }, content_digest: sourceDigest }]
         },
-        evidence: { evidence_ref: decision.sourceRef, evidence_digest: sourceDigest, citation_ids: ["source"] }
+        evidence: { evidence_ref: sourceRef, evidence_digest: sourceDigest, citation_ids: ["source"] }
       });
     },
     requestAdmission: (candidateId: string) =>

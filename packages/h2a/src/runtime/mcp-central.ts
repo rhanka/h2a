@@ -668,6 +668,25 @@ function createCentralApp(
       return context.json({ error: (error as Error).message }, 409);
     }
   });
+  // Memory of a CLI launch. Only the control principal may ask: an attachment
+  // launches through its own `h2a_run`, under its own verified identity.
+  app.post("/_h2a-central/memory", async context => {
+    if (context.req.header("x-h2a-auth-attachment-id") !== "control") return context.json({ error: "memory_control_required" }, 403);
+    const refusal = { error: "admission_closed", accepted: false, execution: "not_started", retrySafe: true };
+    if (closing || options.precheck || options.handover?.gate.closed()) return context.json(refusal, 503);
+    activeCalls++; drainRevision++;
+    try {
+      const { parseMemoryHookInput, runMemoryHook } = await import("../run/memory-hook.js");
+      const input = parseMemoryHookInput(await context.req.json().catch(() => undefined));
+      if (!input) return context.json({ error: "memory_launch_invalid" }, 400);
+      if (!await administration()?.admissionsOpenAsync({ deadline: performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS, signal: context.req.raw.signal })) return context.json(refusal, 503);
+      const service = options.registry?.memory?.service;
+      return context.json(await runMemoryHook(input, service && { root, principalRef: "h2a:control", service }));
+    } catch (error) {
+      if (isLockUnavailableError(error)) return context.json({ ...refusal, error: "mutation_lock_unavailable" }, 503);
+      throw error;
+    } finally { activeCalls--; drainRevision++; progress.requestCompleted(); }
+  });
   app.get("/_h2a-central/catalogue", context => context.json({ ...descriptor, revision: 1 }));
   app.get('/_h2a-central/shim/:id/status', context => {
     try {
@@ -983,7 +1002,8 @@ function createCentralApp(
         env: options.env, focusBuildManager, browserDriver: options.browserDriver,
         browserLeaseLive: () => created?.browserTouched !== undefined &&
           clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing,
-        identityWorkerGate
+        identityWorkerGate,
+        ...(options.registry?.memory?.service ? { memoryService: options.registry.memory.service } : {})
       }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
@@ -1190,7 +1210,7 @@ export async function startCentralMcpServer(
     throw new Error(`central MCP root must be an absolute path (received "${options.root ?? ""}")`);
   }
   const root = canonicalRootPath(options.root);
-  const registry = options.registry ? { ...options.registry, lock: structuredClone(options.registry.lock) } : undefined;
+  const registry = options.registry ? { ...options.registry, ...(options.registry.lock ? { lock: structuredClone(options.registry.lock) } : {}) } : undefined;
   const env = options.env ?? process.env;
   const explicitEndpoint = env[H2A_MCP_CENTRAL_ENDPOINT_ENV];
   if (explicitEndpoint) parseCentralMcpEndpoint(explicitEndpoint);
@@ -1613,12 +1633,13 @@ export async function startCentralMcpServer(
         centralEventLoopMaxSyncWaitMs: 25
       });
       const catalogServer = createMcpServer({ root, store: sharedStore });
-      if (registry) {
+      // A memory service alone adds no tool: only a lock selects a catalogue.
+      if (registry?.lock) {
         const { configureMcpServerRegistry } = await import("../registry/sentropic-daemon.js");
         await configureMcpServerRegistry(catalogServer, { view: "combined", root, ...registry });
       }
       const catalogue = JSON.parse(JSON.stringify(catalogServer.listTools())) as ReturnType<McpServer["listTools"]>;
-      if (registry) selectedCatalogue = catalogue;
+      if (registry?.lock) selectedCatalogue = catalogue;
       catalogServer.notifications.stop();
       const described = describeCatalogue(catalogue);
       marker.descriptorDigest = described.descriptorDigest;

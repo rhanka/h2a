@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyMemory, memorySessionOf, resumeMemoryInput, type MemoryHook } from "./memory-option.js";
-import { enrollFromRun, loadRegistry } from "./registry.js";
+import { enrollFromRun, loadRegistryWithDiagnostics } from "./registry.js";
 
 const PSEUDO = `session:${"a".repeat(64)}`;
 const bound: MemoryHook = async input => ({
@@ -38,12 +38,12 @@ describe("memory session of a launch", () => {
     const run = (extra: { memorySession?: string; convId?: string }) => enrollFromRun({
       profile: "codex", slug: "lane-a", tmuxSession: "h2a-lane-a", hostKind: "local-native", cwd: dir, sessionClass: "background", registryPath, ...extra });
     run({ memorySession: PSEUDO });
-    const [row] = loadRegistry(registryPath);
+    const [row] = loadRegistryWithDiagnostics(registryPath).entries;
     expect(row).toMatchObject({ id: "lane-a", memorySession: PSEUDO });
     expect(resumeMemoryInput("codex", dir, { convId: "thread-1", memorySession: row!.memorySession })).toEqual(
       { phase: "resume", host: "codex", workspace: dir, conversationId: "thread-1", launchedAs: PSEUDO });
     run({});
-    expect(loadRegistry(registryPath)[0]).not.toHaveProperty("memorySession");
+    expect(loadRegistryWithDiagnostics(registryPath).entries[0]).not.toHaveProperty("memorySession");
     expect(resumeMemoryInput("codex", dir, {})).toEqual({ phase: "resume", host: "codex", workspace: dir });
   });
 });

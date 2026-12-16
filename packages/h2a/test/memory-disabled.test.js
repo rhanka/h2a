@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { buildH2aRunInvocation, createMcpServer, validateH2aRunRequest } from "../dist/index.js";
+import { buildH2aRunInvocation, createLocalStore, createMcpServer, validateH2aRunRequest } from "../dist/index.js";
+import { readyIdentity, register } from "./helpers/memory-session-fixture.mjs";
 
 const PROMPT = "Review the demo index.";
 
@@ -19,10 +20,12 @@ async function withWorkspace(fn) {
   const state = mkdtempSync(join(tmpdir(), "h2a-memory-state-"));
   let names = 0;
   const args = extra => ({ profile: "codex", name: `lane-${++names}`, workspace, prompt: PROMPT, background: true, gateway: "off", headless: true, h2aSidecar: false, ...extra });
-  const launch = async (extra, memoryService, receipt = {}) => {
-    const launched = [];
+  const launch = async (extra, service, identity = readyIdentity("claude:demo"), receipt = {}) => {
+    const launched = [], root = mkdtempSync(join(state, "store-")), store = createLocalStore({ root });
+    register(store, "claude:demo", ["AGENTS"]);
     const server = createMcpServer({
-      root: mkdtempSync(join(state, "store-")), workspaceRoot, ...(memoryService ? { memoryService } : {}),
+      root, store, workspaceRoot, identity,
+      ...(service ? { memoryService: principalRef => { assert.equal(principalRef, "claude:demo"); return service; } } : {}),
       runExecutor: request => { launched.push(request); return { ok: true, state: "started", launchId: request.name, session: { id: request.name, pid: 4242 }, ...receipt }; }
     });
     const input = args(extra);
@@ -38,6 +41,18 @@ async function withWorkspace(fn) {
 
 const envelope = value => ({ ok: true, output: { schema_version: 1, value }, auditId: "audit-fixture", redactionClass: "high" });
 const refusal = code => ({ ok: false, auditId: "audit-fixture", redactionClass: "high", error: { code, message: "secret-detail", retriable: false } });
+const DIGEST = `sha256:${"0".repeat(64)}`, ISSUED_AT = "2026-12-15T22:00:00.000Z";
+/** Contract-valid search and read answers. Scores contradict the order on purpose: only the provider's order counts. */
+const found = records => envelope({
+  records: records.map((item, index) => ({ record: item, redacted_fields: [], redaction_receipt_digest: DIGEST, score: index, rank: index + 1 })),
+  rank_receipt: { request_digest: DIGEST, authorization_receipt_digest: DIGEST, profile: "offline_lexical_v1", profile_version: "1", profile_config_digest: DIGEST,
+    valid_as_of: 0, system_as_of: "1", snapshot_id: "snapshot-1", snapshot_digest: DIGEST, candidate_count: records.length, candidate_ids_digest: DIGEST,
+    scoring_formula_ref: "fixture:order", ordered_ids_digest: DIGEST, revalidation_receipt_digest: DIGEST, projection_receipt_digests: [DIGEST], issued_at: ISSUED_AT, receipt_digest: DIGEST },
+  response_digest: DIGEST
+});
+const read = item => envelope({ record: item, redacted_fields: [], redaction_receipt_digest: DIGEST, packet_digest: DIGEST,
+  read_receipt: { record_id: item.record_id, record_digest: DIGEST, valid_as_of: 0, system_as_of: "1", validated_through_cursor: "1", authorization_receipt_digest: DIGEST,
+    revalidation_receipt_digest: DIGEST, checked_at: ISSUED_AT, receipt_digest: DIGEST } });
 const record = (index, text) => ({
   record_id: `mem_${"abcdefghijkl"[index]}`, recorded_at: "2026-12-15T22:00:00.000Z", primary_component_id: "decision",
   components: [{ component_id: "decision", kind: "decision", text, citation_ids: ["source"] }],
@@ -57,9 +72,8 @@ function port({ records = [], ...overrides } = {}) {
         enrollment: { enrolled: true, workspace_id: "workspace-demo" }
       };
     },
-    // Scores deliberately contradict the order: only the provider's order counts.
-    engram_memory_search: () => envelope({ records: records.map((item, index) => ({ record: item, score: index, rank: index + 1 })) }),
-    engram_memory_get: args => envelope({ record: records.find(item => item.record_id === args.record_id) }),
+    engram_memory_search: () => found(records),
+    engram_memory_get: args => read(records.find(item => item.record_id === args.record_id)),
     ...overrides
   };
   return {
@@ -130,6 +144,11 @@ test("unavailable memory is reported with its reason while the launch is unchang
     assert.equal(service?.calls.length ?? 0, calls, `${reason}: no retry and no other provider`);
     assert.ok(!JSON.stringify(result).includes("secret-detail"), "a service message is never echoed");
   }
+  // The service is scoped to a verified principal: without one nothing is asked.
+  const service = port(), known = readyIdentity("claude:demo"), unsigned = { ...known, status: () => ({ ...known.status(), signingAvailable: false }) };
+  const { result } = await launch({ memory: "engram" }, service, unsigned);
+  assert.deepEqual(result.memory, { requested: "engram", effective: "unavailable", reason: "memory-binding-unavailable", code: "identity_unverified" }, JSON.stringify(result));
+  assert.deepEqual(service.calls, []);
 }));
 
 test("startup recall keeps the provider order inside eight results, four details and 4096 bytes", async () => withWorkspace(async ({ launch }) => {
@@ -160,7 +179,7 @@ test("startup recall keeps the provider order inside eight results, four details
 
 test("a record removed between search and get is dropped, and a poll never recalls twice", async () => withWorkspace(async ({ launch }) => {
   const records = [record(0, "Removed."), record(1, "Kept.")];
-  const service = port({ records, engram_memory_get: args => args.record_id === "mem_a" ? refusal("NOT_FOUND") : envelope({ record: records[1] }) });
+  const service = port({ records, engram_memory_get: args => args.record_id === "mem_a" ? refusal("NOT_FOUND") : read(records[1]) });
   const run = await launch({ memory: "engram" }, service);
   assert.ok(!run.launched[0].prompt.includes("mem_a"));
   assert.ok(run.launched[0].prompt.includes("Kept."));
@@ -170,29 +189,30 @@ test("a record removed between search and get is dropped, and a poll never recal
   assert.equal(service.calls.length, calls);
   assert.equal(run.launched.length, 1);
 
-  const substituted = port({ records, engram_memory_get: () => envelope({ record: records[1] }) });
+  const substituted = port({ records, engram_memory_get: () => read(records[1]) });
   assert.equal((await launch({ memory: "engram" }, substituted)).result.memory.reason, "memory-response-invalid", "an answer for another record is refused");
 }));
 
 test("a native resume is bound to its conversation and recalls only when it carries a brief", async () => withWorkspace(async ({ workspace, state }) => {
   const { runMemoryHook } = await import("../dist/run/memory-hook.js");
   const service = port({ records: [record(0, "Kept.")] });
-  const resume = { phase: "resume", workspace, conversationId: "conversation-demo" };
-  const silent = await runMemoryHook(resume, service);
+  const host = { root: join(state, "h2a"), principalRef: "claude:demo", service: () => service };
+  const resume = { phase: "resume", workspace, host: "claude", conversationId: "conversation-demo" };
+  const silent = await runMemoryHook(resume, host);
   assert.deepEqual(service.calls, [{ name: "resolveSession" }], "no query is invented for a resume without a brief");
   assert.equal("prompt" in silent, false);
   assert.equal(silent.report.effective, "engram");
   assert.equal("recall" in silent.report, false);
 
-  const briefed = await runMemoryHook({ ...resume, prompt: PROMPT }, service);
+  const briefed = await runMemoryHook({ ...resume, prompt: PROMPT }, host);
   assert.ok(briefed.prompt.startsWith(PROMPT) && briefed.prompt.includes("Kept."));
   assert.deepEqual(briefed.report.session, silent.report.session, "one conversation keeps one pseudonym");
   assert.ok(!JSON.stringify(briefed.report).includes("conversation-demo"), "the native id is never exposed");
-  const other = await runMemoryHook({ ...resume, conversationId: "conversation-other" }, service);
+  const other = await runMemoryHook({ ...resume, conversationId: "conversation-other" }, host);
   assert.notEqual(other.report.session.sessionPseudoId, silent.report.session.sessionPseudoId);
 
   const calls = service.calls.length;
-  const outside = await runMemoryHook({ ...resume, workspace: state, prompt: PROMPT }, service);
+  const outside = await runMemoryHook({ ...resume, workspace: state, prompt: PROMPT }, host);
   assert.deepEqual(outside, { prompt: PROMPT, report: { requested: "engram", effective: "unavailable", reason: "memory-binding-unavailable", code: "worktree_unresolved" } });
   assert.equal(service.calls.length, calls, "an unresolved worktree is never sent to the service");
 }));

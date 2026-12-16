@@ -37,6 +37,10 @@ provider switches and tuning (`CLAUDE_CODE_USE_BEDROCK`,
 (`REMOTE_JOB_ID`, `REMOTE_DELEGATE_DEPTH`). Gateway routing variables keep
 their own rule (`H2A_DIRECT_ROUTING_SCRUB`).
 
+`H2A_MEMORY_SESSION` is set or removed by the launcher that resolved the
+[memory mode](memory-mode.md). It names the terminal it was granted to, so a
+nested launch that inherits it cannot use it.
+
 ## Where the scrub runs
 
 - Native host: the child env file is scrubbed before the launcher stamps

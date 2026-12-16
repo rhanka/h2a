@@ -14,6 +14,7 @@ import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
 import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { centralMcpMarkerPath, readCentralClientMarker } from "../dist/runtime/mcp-central-discovery.js";
 import { canonicalize } from "../dist/canonical.js";
+import { runCentralMcpServe } from "../dist/cli.js";
 import { entry, fixture } from "./helpers/engram-memory-contract.js";
 import { mandate, NEGOTIATION, WORKSPACE, withMemoryFixture } from "./helpers/memory-session-fixture.mjs";
 
@@ -129,6 +130,23 @@ test("freshH2aSessionRecallsThroughTheRealCentralAfterItsRestart", limit, async 
     assert.notEqual(result.memory.session.sessionPseudoId, launched[0].memorySession);
     assert.ok(launched.at(-1).prompt.startsWith(QUESTION) && launched.at(-1).prompt.includes(DECISION));
   }));
+}));
+
+test("a central whose memory cannot be composed serves without it and says why", limit, async () => withMemoryFixture(async f => {
+  const config = join(f.state, ".config", "sentropic", "h2a"), runtimeBase = join(f.state, "runtime"), physicalPrefix = join(f.state, "prefix");
+  for (const path of [config, runtimeBase, physicalPrefix]) mkdirSync(path, { recursive: true, mode: 0o700 });
+  writeFileSync(join(config, "config.json"), JSON.stringify({ h2a: { memory: { ...POLICY, hostBindingRef: "memory-pilot" } } }));
+  const stderr = new PassThrough(), controller = new AbortController();
+  let log = "";
+  stderr.on("data", data => { log += data; });
+  const serving = runCentralMcpServe({ root: f.root, "runtime-base": runtimeBase }, { stderr, env: { HOME: f.state }, signal: controller.signal, physicalPrefix });
+  try {
+    for (let attempt = 0; attempt < 300 && !log.includes("listening on"); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.match(log, /memory is not configured: missing_binding: .*createH2AMemoryHostAdapterV1/);
+    const { report } = await centralMemoryHook({ phase: "launch", workspace: f.workspace, host: "codex", prompt: QUESTION }, { runtimeBase });
+    assert.equal(report.reason, "memory-service-not-bound", log);
+  } finally { controller.abort(); await serving; }
+  assert.equal(await serving, 0);
 }));
 
 test("the mandate header carries the exact JCS bytes of the signed envelope", async () => withMemoryFixture(async f => {
