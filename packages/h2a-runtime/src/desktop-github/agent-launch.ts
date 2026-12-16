@@ -3,10 +3,14 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGhEnv, buildGitEnv, readLauncherConfig, type AgentEnv } from "./agent-env.js";
+import { clearIncident, consultIncident, incidentRoot, publishIncident, TEMPORARY_REASONS,
+  type TemporaryReason } from "./incident.js";
 export type { AgentEnv };
 export const AGENT_COMMAND_UNSUPPORTED = 64, AGENT_LAUNCHER_INVALID = 78;
-export type LauncherDeps = { readonly check: () => number;
-  readonly spawn: (c: string, a: string[], e: AgentEnv) => number };
+export type ProbeResult = { readonly status: number; readonly reason: string | undefined };
+export type LauncherDeps = { readonly check: () => ProbeResult;
+  readonly spawn: (c: string, a: string[], e: AgentEnv) => number;
+  readonly notify?: (line: string) => void };
 const GIT_FLAG_GLOBALS = new Set(["-v", "--version", "-h", "--help", "-p", "--paginate", "-P", "--no-pager",
   "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--bare", "--html-path",
   "--man-path", "--info-path", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"]);
@@ -38,21 +42,51 @@ function isRefusedGh(a: readonly string[]): boolean {
   if (!GH_BUILTINS.has(a[0]!)) return true;
   if (a[0] === "auth") return a[1] !== "status" || !isSafeAuthStatus(a);
   return (a[0] === "extension" || a[0] === "ext") && a[1] === "install"; }
+function runRecover(env: AgentEnv, args: readonly string[], deps: LauncherDeps): number {
+  if (args.length > 0) return AGENT_COMMAND_UNSUPPORTED;
+  const root = incidentRoot(env);
+  if (root === null) return AGENT_LAUNCHER_INVALID;
+  const seen = consultIncident(root);
+  if (seen.kind === "invalid") return AGENT_LAUNCHER_INVALID;
+  const probe = deps.check();
+  if (probe.status === 75) return 75;
+  if (probe.status !== 0) return AGENT_LAUNCHER_INVALID;
+  const expected = seen.kind === "open" ? seen.incident.incidentId : null;
+  if (clearIncident(root, expected).kind === "invalid") return AGENT_LAUNCHER_INVALID;
+  deps.notify?.("GITHUB_DESKTOP_RECOVERED");
+  return 0; }
 export function runLauncher(argv: readonly string[], env: AgentEnv, deps: LauncherDeps): number {
   const [target, ...args] = argv, config = readLauncherConfig(env);
   if (!config) return AGENT_LAUNCHER_INVALID;
+  if (target === "recover") return runRecover(env, args, deps);
   if (target === "git") return hasRefusedGitGlobal(args) ? AGENT_COMMAND_UNSUPPORTED
     : deps.spawn(config.realGit, args, buildGitEnv(env));
   if (target !== "gh" || isRefusedGh(args)) return AGENT_COMMAND_UNSUPPORTED;
-  const refusal = deps.check();
-  if (refusal !== 0) return refusal === 75 ? refusal : AGENT_LAUNCHER_INVALID;
-  return deps.spawn(config.realGh, args, buildGhEnv(env)); }
+  const root = incidentRoot(env);
+  if (root === null) return AGENT_LAUNCHER_INVALID;
+  const seen = consultIncident(root);
+  if (seen.kind === "invalid") return AGENT_LAUNCHER_INVALID;
+  if (seen.kind === "open") return 75;
+  const probe = deps.check();
+  if (probe.status === 0) return deps.spawn(config.realGh, args, buildGhEnv(env));
+  if (probe.status !== 75 || probe.reason === undefined || !TEMPORARY_REASONS.has(probe.reason))
+    return AGENT_LAUNCHER_INVALID;
+  const opened = publishIncident(root, probe.reason as TemporaryReason);
+  if (opened.kind === "invalid") return AGENT_LAUNCHER_INVALID;
+  if (opened.kind === "opened")
+    deps.notify?.(`GITHUB_DESKTOP_INCIDENT_OPENED ${opened.incident.incidentId} ${probe.reason}`);
+  return 75; }
 const CHECK_CLI = fileURLToPath(new URL("./check-cli.js", import.meta.url));
 export const defaultDeps: LauncherDeps = {
-  check: () => spawnSync(process.execPath, [CHECK_CLI], { env: { ...process.env }, stdio: "ignore",
-    shell: false }).status ?? AGENT_LAUNCHER_INVALID,
+  check: () => {
+    const run = spawnSync(process.execPath, [CHECK_CLI], { env: { ...process.env },
+      encoding: "utf8", maxBuffer: 4096, shell: false });
+    const line = (run.stdout ?? "").split("\n")[0] ?? "";
+    return { status: run.status ?? AGENT_LAUNCHER_INVALID,
+      reason: TEMPORARY_REASONS.has(line) ? line : undefined }; },
   spawn: (command, args, env) => spawnSync(command, args, { env, stdio: "inherit", shell: false })
     .status ?? AGENT_LAUNCHER_INVALID,
+  notify: (line) => { process.stdout.write(`${line}\n`); },
 };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
   process.exitCode = runLauncher(process.argv.slice(2), { ...process.env }, defaultDeps);

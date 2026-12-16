@@ -16,7 +16,9 @@ const PAIR = `credential.helper=${SENTINEL[0]}`;
 const HUMAN = `[credential]\n\thelper = ${SENTINEL[0]}\n[credential "https://github.com"]\n\thelper = ${SENTINEL[1]}\n`;
 writeFileSync(join(HOME, ".gitconfig"), HUMAN, { mode: 0o600 });
 symlinkSync(join(BIN, "gh"), join(ROOT, "evil-gh"));
+let runtimeSeq = 0;
 const agentEnv = (over: AgentEnv = {}): AgentEnv => ({ PATH: "/usr/bin:/bin", HOME,
+  XDG_RUNTIME_DIR: join(ROOT, `runtime-${runtimeSeq++}`),
   H2A_DESKTOP_GITHUB: "1", H2A_AGENT_BIN: BIN, H2A_REAL_GH: GH, H2A_REAL_GIT: GIT, ...over });
 function applyHelper(helpers: string[][], key: string, value: string): void {
   const index = ["credential.helper", "credential.https://github.com.helper"].indexOf(key.toLowerCase());
@@ -40,7 +42,8 @@ function fakeGit(args: string[], env: AgentEnv): number {
   return 0; }
 function launch(argv: string[], env: AgentEnv, check: number) {
   const spawns: { command: string; args: string[]; env: AgentEnv }[] = [];
-  return { code: runLauncher(argv, env, { check: () => check, spawn: (command, args, env) => {
+  return { code: runLauncher(argv, env, { check: () => ({ status: check, reason: "KEYRING_LOCKED" }),
+    spawn: (command, args, env) => {
     spawns.push({ command, args, env }); return command === GIT_REAL ? fakeGit(args, env) : 0; } }), spawns }; }
 function expectLaunch(name: string, argv: string[], check: number, want: [number, number], over: AgentEnv = {}) {
   it(name, () => { const r = launch(argv, agentEnv(over), check); expect([r.code, r.spawns.length]).toEqual(want); }); }
