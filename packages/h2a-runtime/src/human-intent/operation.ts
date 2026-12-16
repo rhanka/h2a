@@ -10,7 +10,7 @@ export const HUMAN_INTENT_REPLACEMENT_INTENTS = ["none", "replace"] as const;
 export const HUMAN_INTENT_OPERATION_FIELDS = [
   "attachmentMode", "canonicalInstance", "conversationId", "effectiveArgsDigest", "effectiveCwd", "launchId",
   "machineId", "operation", "replacementIntent", "repositoryBinding", "resolvedHost", "runtimeProfile", "schema",
-  "workspaceId",
+  "sessionSlug", "workspaceId",
 ] as const;
 
 export type HumanIntentOperationKind = (typeof HUMAN_INTENT_OPERATIONS)[number];
@@ -25,6 +25,7 @@ export interface HumanIntentOperationRecord {
   readonly repositoryBinding: string | null;
   readonly workspaceId: string;
   readonly canonicalInstance: string;
+  readonly sessionSlug: string;
   readonly conversationId: string | null;
   readonly launchId: string;
   readonly runtimeProfile: CliProfile;
@@ -73,6 +74,7 @@ const FIELD_CHECKS: Readonly<Record<HumanIntentOperationField, (v: unknown) => b
   resolvedHost: isInSet(HUMAN_INTENT_RESOLVED_HOSTS),
   runtimeProfile: isInSet(CLI_PROFILES),
   schema: (v) => v === HUMAN_INTENT_OPERATION_SCHEMA,
+  sessionSlug: isToken,
   workspaceId: isToken,
 };
 
