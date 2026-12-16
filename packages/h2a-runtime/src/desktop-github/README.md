@@ -25,10 +25,18 @@ when the recorded holder is provably dead:
 - the pid exists but its current start time differs from the recorded
   one, proving the pid was recycled by a different process.
 
-The break itself is race-safe: the contender atomically renames the
-lock name aside (exactly one breaker wins), re-verifies the moved inode
-carries the same dead holder identity, and only then unlinks it. On any
-mismatch the moved file is linked back and the contender stays busy.
+The break itself is race-safe and single-winner: under a second,
+short-lived exclusive reclaim lock (`.incident.reclaim.lock`, held only
+across the re-check and rename), the contender re-reads the lock and
+renames it aside only if its identity (pid, start time, token, inode)
+still matches the dead holder first observed; it then re-verifies the
+moved inode against that identity and only then unlinks the tombstone,
+after which the contender re-acquires through the normal exclusive
+create. A second reclaimer that observed the same dead holder either
+fails to take the reclaim lock or re-reads the first reclaimer's newer
+live holder and renames nothing, so a live lock is never renamed away
+from under its holder. On any mismatch the moved file is linked back
+and the contender stays busy.
 A live holder pid with a matching start time, an unreadable current
 start time, a recorded `-` start, or our own pid are all treated as
 alive — busy, exit `78`, incident untouched.
@@ -44,5 +52,6 @@ publish or recovery attempt, with no operator action.
 A lock whose contents do not parse as a holder identity line (for
 example a hand-written or foreign file) is never broken automatically.
 To recover by hand: confirm no launcher or recovery is running, remove
-only `.incident.lock`, and retry. The incident file itself is never
-touched by lock recovery.
+only `.incident.lock` (and, if an unparseable `.incident.reclaim.lock`
+is also present, that file alone), and retry. The incident file itself
+is never touched by lock recovery.

@@ -18,6 +18,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?Z$/;
 const MAX_BYTES = 4096;
 const LOCK = ".incident.lock";
+const RECLAIM = ".incident.reclaim.lock";
 const LOCK_LINE = /^(\d+) (-|\d+) ([0-9a-f-]{36})\n$/;
 type LockHandle = { fd: number; path: string };
 type LockHolder = { pid: number; start: string; token: string; dev: number; ino: number };
@@ -179,25 +180,62 @@ function holderDead(holder: LockHolder): boolean {
   if (holder.start === "-") return false;
   const live = readProcessStartTime(holder.pid);
   return live !== undefined && String(live) !== holder.start; }
-// Break a dead holder's lock by atomically renaming the lock name aside
-// (exactly one breaker wins the rename), re-verifying the moved inode is
-// the dead holder recorded above, and only then unlinking it. On any
-// mismatch the moved file is linked back and the caller stays busy.
+function sameHolder(a: LockHolder, b: LockHolder): boolean {
+  return a.pid === b.pid && a.start === b.start && a.token === b.token
+    && a.dev === b.dev && a.ino === b.ino; }
+// Exclusive reclaim primitive: a second short-lived lock, held only
+// across one identity re-check and rename, never across the caller's
+// critical section. A dead reclaim holder (crash inside that brief
+// window) is recovered the same identity-checked way, bounded to the
+// attempts below; a live or unreadable reclaim holder fails closed.
+function acquireReclaimLock(root: string, path: string): LockHandle | null {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const created = createLockOnce(root, path);
+    if (created !== "busy") return created;
+    const holder = readLockHolder(path);
+    if (holder === null || !holderDead(holder)) return null;
+    const trash = join(root, `.incident.reclaim.stale-${process.pid}-${randomUUID()}`);
+    try { renameSync(path, trash); }
+    catch { return null; }
+    const moved = readLockHolder(trash);
+    if (moved !== null && sameHolder(moved, holder)) {
+      dropTemp(trash);
+      continue; }
+    try { linkSync(trash, path); } catch { /* a newer holder owns the name */ }
+    dropTemp(trash);
+    return null; }
+  return null; }
+// Break a dead holder's lock under the reclaim lock: only its holder
+// may rename the lock name, and only after re-reading the lock and
+// finding the exact identity (pid, start, token, inode) first
+// observed dead. A second reclaimer therefore either fails to take
+// the reclaim lock or re-reads a newer live holder and renames
+// nothing; it can never rename away a live lock acquired by the
+// first reclaimer. The stale file is renamed to a unique tombstone,
+// verified against that identity, and unlinked only then; the caller
+// re-acquires through the normal exclusive create. On any mismatch
+// the moved file is linked back and the caller stays busy.
 function breakStaleLock(root: string, path: string, hooks: LockHooks = {}): boolean {
   const holder = readLockHolder(path);
   if (holder === null || !holderDead(holder)) return false;
   hooks.afterStaleObservation?.();
-  const trash = join(root, `.incident.lock.stale-${process.pid}-${randomUUID()}`);
-  try { renameSync(path, trash); }
-  catch (error) { return codeOf(error) === "ENOENT"; }
-  hooks.afterStaleRename?.();
-  const moved = readLockHolder(trash);
-  const mine = moved !== null && moved.pid === holder.pid && moved.start === holder.start
-    && moved.token === holder.token && moved.dev === holder.dev && moved.ino === holder.ino;
-  if (mine) { dropTemp(trash); return true; }
-  try { linkSync(trash, path); } catch { /* a newer holder owns the name */ }
-  dropTemp(trash);
-  return false; }
+  const reclaim = acquireReclaimLock(root, join(root, RECLAIM));
+  if (reclaim === null) return false;
+  try {
+    const current = readLockHolder(path);
+    if (current === null || !sameHolder(current, holder) || !holderDead(current)) return false;
+    const trash = join(root, `.incident.lock.stale-${process.pid}-${randomUUID()}`);
+    try { renameSync(path, trash); }
+    catch (error) { return codeOf(error) === "ENOENT"; }
+    hooks.afterStaleRename?.();
+    const moved = readLockHolder(trash);
+    if (moved !== null && sameHolder(moved, current)) {
+      dropTemp(trash);
+      return true; }
+    try { linkSync(trash, path); } catch { /* a newer holder owns the name */ }
+    dropTemp(trash);
+    return false; }
+  finally { releaseLock(reclaim); } }
 function acquireLock(root: string, hooks: LockHooks = {}): LockHandle | null {
   if (!chainOk(root)) return null;
   const path = join(root, LOCK);
