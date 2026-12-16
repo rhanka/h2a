@@ -12,7 +12,7 @@
  * Every external process surface is mocked: no tmux session, native session
  * or terminal is ever created or killed by this file.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-ignore Shared test-only boundary; excluded from the production build.
@@ -498,7 +498,23 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
     ["agy", { tool: "agy" }],
   ])("D2_NATIVE_INHERITED_BACKGROUND_VETOES_TTY_ATTACH (%s)", async (profile, over) => {
     const slug = `d2-native-veto-${profile}-${process.pid}`;
-    writeRegistry([nativeRow(slug, { cwd: scratch, ...over })]);
+    // A background agy launch runs the native trust precheck: `scratch` is an
+    // ancestor of the test HOME (an unsupported trust root) and is not in agy
+    // settings, so the agy row resumes from a seeded trusted project dir
+    // instead (same settings fixture as agy-launch.test.ts). The veto
+    // assertions below are unchanged.
+    const cwd = profile === "agy" ? join(scratch, "proj") : scratch;
+    if (profile === "agy") {
+      mkdirSync(cwd, { recursive: true });
+      const settingsDir = join(process.env.HOME!, ".gemini", "antigravity-cli");
+      mkdirSync(settingsDir, { recursive: true, mode: 0o700 });
+      writeFileSync(
+        join(settingsDir, "settings.json"),
+        JSON.stringify({ trustedWorkspaces: [realpathSync(cwd)] }),
+        { mode: 0o600 },
+      );
+    }
+    writeRegistry([nativeRow(slug, { cwd, ...over })]);
     nativeSessionLiveness.mockReturnValue(false);
     const code = await withResumeEnv("background", () =>
       main(["node", "h2a", "resume", slug, "--attach"]));
