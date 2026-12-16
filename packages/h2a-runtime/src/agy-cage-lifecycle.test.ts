@@ -283,4 +283,72 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     expect(existsSync(qPrepared.manifest.tmpDir)).toBe(true);
   });
 
+  it("foreign-compose-preserved: tears down only host-recorded composeProjects and ignores worktree/tmp/suffix decoys", async () => {
+    const env = makeFixtureEnv();
+    const dockerCalls: string[][] = [];
+
+    const prepared = prepareAgyCageRun(
+      {
+        runId: "run-comp",
+        laneName: "lane-1",
+        conductor: "h-cond",
+        worktree: env.worktree,
+        repoRoot: env.repoRoot,
+        model: "gemini-4-hydrogen-high",
+        briefRef: "sha256:comp",
+        trustedRunDir: env.trustedRunDir,
+        tmpBase: env.tmpBase,
+        command: "bwrap",
+        args: ["--", "agy"],
+        composeProjects: ["owned-proj-1"],
+      },
+      makeRunningDeps(),
+    );
+
+    // Agent-writable decoy files in worktree and runTmp must never grant teardown authority.
+    writeFileSync(
+      join(env.worktree, ".h2a-lane.json"),
+      JSON.stringify({ schema: AGY_CAGE_OWNERSHIP_SCHEMA, composeProjects: ["foreign-from-wt"] }),
+    );
+    writeFileSync(join(env.worktree, ".h2a-compose-projects"), "foreign-from-file\nforeign-lane-1\n");
+    writeFileSync(
+      join(prepared.manifest.tmpDir, ".h2a-lane.json"),
+      JSON.stringify({ schema: AGY_CAGE_OWNERSHIP_SCHEMA, composeProjects: ["foreign-from-tmp"] }),
+    );
+
+    await prepared.finalize({ exitCode: 0 });
+    expect(dockerCalls).toEqual([]);
+
+    const preparedWithRecorder = prepareAgyCageRun(
+      {
+        runId: "run-comp-2",
+        laneName: "lane-1",
+        conductor: "h-cond",
+        worktree: env.worktree,
+        repoRoot: env.repoRoot,
+        model: "gemini-4-hydrogen-high",
+        briefRef: "sha256:comp2",
+        trustedRunDir: env.trustedRunDir,
+        tmpBase: env.tmpBase,
+        command: "bwrap",
+        args: ["--", "agy"],
+        composeProjects: ["owned-proj-1"],
+      },
+      makeRunningDeps({
+        runDocker: (args) => {
+          dockerCalls.push([...args]);
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      }),
+    );
+
+    writeFileSync(
+      join(preparedWithRecorder.manifest.tmpDir, ".h2a-lane.json"),
+      JSON.stringify({ schema: AGY_CAGE_OWNERSHIP_SCHEMA, composeProjects: ["foreign-from-tmp"] }),
+    );
+
+    await preparedWithRecorder.finalize({ exitCode: 0 });
+    expect(dockerCalls).toEqual([["compose", "-p", "owned-proj-1", "down", "-v"]]);
+  });
+
 });
