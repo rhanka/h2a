@@ -43,6 +43,7 @@ import type { RegistryEntry } from "../registry/descriptors.js";
 import { ensureLocalBinH2aFallback, readPluginDeclaration, rebootstrapMissingPluginLock, refreshUpgradedPluginLock, type LocalBinFallbackDiagnostics } from "../registry/host-bootstrap.js";
 import { registryPackageManifest } from "../registry/manifest.js";
 import { CLAUDE_NATIVE_MCP_ROOT_KEY } from "./installation-doctor-contract.js";
+import { selectDirectArtifact, type DirectArtifactAction } from "./direct-artifact-action.js";
 import {
   collectExpectedDirectHostSkills,
   convergeDirectHostSkillsAndCommand,
@@ -78,6 +79,8 @@ export interface HostInstallationDoctorOptions {
   readonly home?: string;
   /** `false` is inspect-only. `true` performs the documented repair. */
   readonly repair?: boolean;
+  /** One explicitly selected direct artifact. */
+  readonly artifactAction?: DirectArtifactAction;
   /** Injectable for hermetic tests; production uses the running CLI version. */
   readonly version?: string;
   /** Injectable for hermetic tests; production invokes the native host CLI. */
@@ -1150,7 +1153,16 @@ function hostCliCanRunNativeRepair(
 
 function absentHostReport(home: string, host: Host): MutableHostReport {
   const hostName = host === "claude" ? "Claude" : "Codex";
-  const report: MutableHostReport = {
+  const report = newHostReport(home, host);
+  report.findings.push(finding(
+    "host-not-installed",
+    `${hostName} is not installed: its CLI is absent from PATH and no host configuration artifacts were found.`
+  ));
+  return report;
+}
+
+function newHostReport(home: string, host: Host): MutableHostReport {
+  return {
     host,
     findings: [],
     diagnostics: [],
@@ -1161,11 +1173,6 @@ function absentHostReport(home: string, host: Host): MutableHostReport {
     plannedActions: [],
     repairMarkerPath: repairMarkerPath(home, host)
   };
-  report.findings.push(finding(
-    "host-not-installed",
-    `${hostName} is not installed: its CLI is absent from PATH and no host configuration artifacts were found.`
-  ));
-  return report;
 }
 
 function unavailableHostConfigurationReport(
@@ -2862,6 +2869,16 @@ function freezeReport(report: MutableHostReport): HostInstallationReport {
   };
 }
 
+function doctorDirectArtifact(
+  action: DirectArtifactAction, home: string, version: string, dryRun: boolean
+): MutableHostReport {
+  const target = selectDirectArtifact(action, home, version);
+  const report = newHostReport(home, action.host);
+  if (!dryRun) throw new Error(`--${action.kind} is not available for writes yet`);
+  planAction(report, `${action.kind} ${target.artifact.path}`);
+  return report;
+}
+
 /** Inspect, and optionally repair, the H2A installation state of both supported hosts. */
 export function doctorHostInstallations(
   options: HostInstallationDoctorOptions = {}
@@ -2935,7 +2952,13 @@ export function doctorHostInstallations(
     if (!cliReachable) report.unrepaired.push(unreachableHostCliDiagnostic(host, artifacts.present));
     return report;
   };
-  const mutable = (options.hosts ?? ["claude", "codex"]).map(inspectOrRepair);
+  const action = options.artifactAction;
+  if (action && (!repair || options.hosts?.length !== 1 || options.hosts[0] !== action.host)) {
+    throw new Error("targeted copy actions require repair and exactly one explicit matching host");
+  }
+  const mutable = action
+    ? [doctorDirectArtifact(action, home, version, dryRun)]
+    : (options.hosts ?? ["claude", "codex"]).map(inspectOrRepair);
   const hosts = mutable.map(freezeReport);
   return {
     ok: hosts.every((host) => host.ok),
