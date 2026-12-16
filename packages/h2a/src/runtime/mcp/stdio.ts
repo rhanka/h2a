@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 
-import type { H2AWorkspaceRef } from "@sentropic/h2a";
+import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, type H2AWorkspaceRef } from "@sentropic/h2a";
 
 import { createInboxWakeHandler } from "../drive/inbox-wake.js";
 import {
@@ -27,6 +27,7 @@ import {
   type McpServer
 } from "./server.js";
 import { sessionOpenRequest, sessionOpenRequestAsync } from "./handlers.js";
+import { sharedNotificationPoller } from "./notifications.js";
 import { HEARTBEAT_RECOVERED, type HeartbeatFailureReport } from "./sessions.js";
 import {
   createIdentityController,
@@ -641,6 +642,14 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         })
     }
   });
+
+  // NOTIFY-POLL-01: every attachment of a central consumes ONE shared scan per
+  // cadence instead of repeating presence/inbox/journal discovery per attachment.
+  if (options.centralAttachment && options.store) {
+    const source = { root, scanFreshPeers: (now: number) => server.sessions.scanFresh(now, { sweep: false }) };
+    const cadence = notifyIntervalMs ?? H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS;
+    server.notifications.useSharedPoller(sharedNotificationPoller(options.store, source, cadence));
+  }
 
   // ---------------------------------------------------------------------------
   // L1: the SINGLE bounded output writer. Every frame — success, error, parse
@@ -1298,7 +1307,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       try {
         const result = await mesh.drain();
         if (result.rejected.length) stderr.write(`h2a mcp-serve: cluster-mesh rejected ${result.rejected.length} unverified message(s)\n`);
-        if (!didShutdown) server.notifications.tick();
+        // NOTIFY-POLL-01: drive the ONE shared snapshot at mesh cadence, never a second scan.
+        if (!didShutdown) server.notifications.tick(notifyIntervalMs ?? 1000);
       } catch (error) {
         stderr.write(`h2a mcp-serve: cluster-mesh receive failed: ${(error as Error).message}\n`);
       } finally { polling = false; }
