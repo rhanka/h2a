@@ -23,7 +23,7 @@ export function snapshot(path: string): Snapshot | undefined {
     return { bytes: readFileSync(path), ino: stat.ino, mode: stat.mode, mtimeMs: stat.mtimeMs };
   } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw e; }
 }
-function same(a: Snapshot | undefined, b: Snapshot | undefined): boolean {
+export function sameNativeSnapshot(a: Snapshot | undefined, b: Snapshot | undefined): boolean {
   return !a && !b || !!a && !!b && a.ino === b.ino && a.mode === b.mode && a.mtimeMs === b.mtimeMs && a.bytes.equals(b.bytes);
 }
 export function atomicNativeWrite(path: string, bytes: string | Buffer | undefined, options: {
@@ -43,7 +43,7 @@ export function atomicNativeWrite(path: string, bytes: string | Buffer | undefin
       writeFileSync(fd, bytes); fsyncSync(fd); closeSync(fd); fd = undefined;
     }
     options.beforeRename?.();
-    if (!same(previous, snapshot(path))) throw new Error(`concurrent modification: ${path}`);
+    if (!sameNativeSnapshot(previous, snapshot(path))) throw new Error(`concurrent modification: ${path}`);
     if (previous) {
       const backup = join(options.state, 'backups', `${digest(path)}-${randomUUID()}`);
       const backupFd = openSync(backup, 'wx', 0o600);
@@ -68,12 +68,19 @@ export interface NativeManifest {
   lifecycle?: { enabled: boolean; instance: string; root?: string; status?: string };
   workspaceScope?: { enabled?: boolean; workspace?: string; session?: string; ownerKey?: string };
 }
-export function readNativeManifest(state: string, host: string, root: string, version: string, manifestName = 'manifest.json'): NativeManifest {
+export function readNativeManifest(
+  state: string, host: string, root: string, version: string, manifestName = 'manifest.json'
+): NativeManifest {
+  return findNativeManifest(state, host, root, manifestName) ?? { schema: 1, host, root, version, files: {} };
+}
+export function findNativeManifest(
+  state: string, host: string, root: string, manifestName = 'manifest.json'
+): NativeManifest | undefined {
   let current = snapshot(join(state, manifestName));
   // Upgrade the former shared-store layout; its pointer is not an owner manifest.
   if (host === 'gemini-commands' && (!current || !JSON.parse(current.bytes.toString()).files))
     current = snapshot(join(root, '.h2a-install/commands-manifest.json'));
-  if (!current) return { schema: 1, host, root, version, files: {} };
+  if (!current) return undefined;
   const value = JSON.parse(current.bytes.toString()) as NativeManifest;
   return normalizeNativeManifest(value, host, root);
 }
