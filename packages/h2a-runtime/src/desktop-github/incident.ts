@@ -1,7 +1,7 @@
 /** Shared fleet incident (V03): one suspension file under $XDG_RUNTIME_DIR (§5). */
 import { constants } from "node:fs";
 import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync,
-  renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+  renameSync, unlinkSync, writeFileSync, writeSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
 export const TEMPORARY_REASONS = new Set(["KEYRING_LOCKED", "KEYRING_UNAVAILABLE", "KEYRING_TIMEOUT"]);
@@ -16,6 +16,10 @@ const FILE = "incident.json";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?Z$/;
 const MAX_BYTES = 4096;
+const LOCK = ".incident.lock";
+const LOCK_MS = 2000;
+const WAIT = new Int32Array(new SharedArrayBuffer(4));
+type LockHandle = { fd: number; path: string };
 export function incidentRoot(env: NodeJS.ProcessEnv): string | null {
   const runtime = env.XDG_RUNTIME_DIR;
   return runtime === undefined || runtime === "" || !isAbsolute(runtime)
@@ -24,7 +28,7 @@ const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException)?.cod
 function statOk(stats: Stats, directory: boolean): boolean {
   const uid = typeof process.getuid === "function" ? process.getuid() : -1;
   return stats.isSymbolicLink() === false && (directory ? stats.isDirectory() : stats.isFile())
-    && stats.uid === uid && (stats.mode & 0o077) === 0; }
+    && stats.uid === uid && (stats.mode & 0o777) === (directory ? 0o700 : 0o600); }
 function dirState(path: string): "ok" | "absent" | "invalid" {
   try { return statOk(lstatSync(path), true) ? "ok" : "invalid"; }
   catch (error) { return codeOf(error) === "ENOENT" ? "absent" : "invalid"; } }
@@ -93,8 +97,43 @@ function ensureDir(root: string): boolean {
     if (dirState(path) !== "ok") return false; }
   return true; }
 const dropTemp = (temp: string): void => { try { unlinkSync(temp); } catch { /* already gone */ } };
+function chainOk(root: string): boolean {
+  return chainOf(root).every((path) => dirState(path) === "ok"); }
+// Single-winner lock: exclusive creation of LOCK inside the validated root
+// serializes publication and conditional removal across processes.
+function acquireLock(root: string): LockHandle | null {
+  if (!chainOk(root)) return null;
+  const path = join(root, LOCK);
+  const deadline = Date.now() + LOCK_MS;
+  for (;;) {
+    let fd = -1;
+    try {
+      fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
+        | (constants.O_NOFOLLOW ?? 0), 0o600);
+      writeSync(fd, `${process.pid} ${randomUUID()}\n`);
+      return { fd, path }; }
+    catch (error) {
+      if (fd >= 0) {
+        try { closeSync(fd); } catch { /* fd already closed */ }
+        dropTemp(path);
+        return null; }
+      if (codeOf(error) !== "EEXIST") return null;
+      if (Date.now() >= deadline) return null;
+      Atomics.wait(WAIT, 0, 0, 2); } } }
+function releaseLock(lock: LockHandle): void {
+  try {
+    const held = fstatSync(lock.fd);
+    const current = lstatSync(lock.path);
+    if (held.dev === current.dev && held.ino === current.ino) unlinkSync(lock.path); }
+  catch { /* lock name already gone */ }
+  try { closeSync(lock.fd); } catch { /* fd already closed */ } }
 export function publishIncident(root: string, reason: TemporaryReason): Publish {
   if (!TEMPORARY_REASONS.has(reason) || !ensureDir(root)) return { kind: "invalid" };
+  const lock = acquireLock(root);
+  if (lock === null) return { kind: "invalid" };
+  try { return publishLocked(root, reason); }
+  finally { releaseLock(lock); } }
+function publishLocked(root: string, reason: TemporaryReason): Publish {
   const seen = consultIncident(root);
   if (seen.kind === "open") return { kind: "exists", incident: seen.incident };
   if (seen.kind === "invalid") return { kind: "invalid" };
@@ -110,14 +149,23 @@ export function publishIncident(root: string, reason: TemporaryReason): Publish 
     const raced = consultIncident(root);
     return done(raced.kind === "open" ? { kind: "exists", incident: raced.incident } : { kind: "invalid" }); }
   return done({ kind: "opened", incident }); }
-// Conditional removal: rename the current file aside, verify the moved inode
-// is the observed incident, and restore it exclusively on mismatch. The
-// destination name is never unlinked, so a newer incident published by an
-// exclusive link in the meantime (or moved aside here) is never deleted.
+// Conditional removal under the shared lock: re-verify the observed identity
+// under the lock, rename the current file aside, verify the moved inode is
+// that incident, and restore it exclusively on mismatch. Publication and
+// other recoveries hold the same lock, so no newer incident can appear at
+// the destination name between verification and removal.
 export function clearIncident(root: string, incidentId: string | null): Cleared {
   const seen = consultIncident(root);
   if (seen.kind !== "open") return { kind: seen.kind };
   if (incidentId === null || seen.incident.incidentId !== incidentId) return { kind: "mismatch" };
+  const lock = acquireLock(root);
+  if (lock === null) return { kind: "invalid" };
+  try { return clearLocked(root, incidentId); }
+  finally { releaseLock(lock); } }
+function clearLocked(root: string, incidentId: string): Cleared {
+  const seen = consultIncident(root);
+  if (seen.kind !== "open") return { kind: seen.kind };
+  if (seen.incident.incidentId !== incidentId) return { kind: "mismatch" };
   const file = join(root, FILE);
   const trash = join(root, `.incident.json.clear-${process.pid}-${randomUUID()}`);
   try { renameSync(file, trash); }
