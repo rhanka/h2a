@@ -30,8 +30,8 @@ export function verifyCatAndManRules(cat: ReadonlyMap<unknown, AgyCatalogEntry>,
       && isStr(e.fsType) && (e.access === "ro" || e.access === "private")
       && (e.effectiveAccess === "ro" || e.effectiveAccess === "rw"), "agy-manifest-invalid", "Bad catalog entry");
     chk((e.sourceClass !== "fixed-file" && e.sourceClass !== "imported-dir") || (isCanon(e.sourceRoot)
-      && e.sourceRoot !== "/" && isHex(e.expectedDigest) && srcIdOk(e.expectedSourceIdentity)),
-      "agy-manifest-invalid", "Fixed/dir entry missing identity or digest");
+      && e.sourceRoot !== "/" && isHex(e.expectedDigest) && srcIdOk(e.expectedSourceIdentity)
+      && isCanon(e.expectedMountRoot)), "agy-manifest-invalid", "Fixed/dir entry missing identity or digest");
     chk(e.expectedDestProtection === undefined || (keysOk(e.expectedDestProtection, ["uid", "mode"])
       && nneg(e.expectedDestProtection.uid) && nneg(e.expectedDestProtection.mode)),
       "agy-manifest-invalid", "Bad expectedDestProtection");
@@ -39,8 +39,8 @@ export function verifyCatAndManRules(cat: ReadonlyMap<unknown, AgyCatalogEntry>,
       "agy-manifest-invalid", "Dynamic entry needs authority");
     chk(e.sourceClass === "private-fs" || (e.access === "ro" && e.effectiveAccess === "ro"),
       "agy-mount-access", "Non-private entry must be ro");
-    chk(e.sourceClass !== "private-fs" || ["tmpfs", "proc", "devtmpfs"].includes(e.fsType),
-      "agy-manifest-invalid", "Bad private-fs config");
+    chk(e.sourceClass !== "private-fs" || (["tmpfs", "proc", "devtmpfs"].includes(e.fsType)
+      && isCanon(e.expectedMountRoot)), "agy-manifest-invalid", "Bad private-fs config");
     cTgts.add(e.target);
   }
   const argv = rm.nativeArgv as readonly string[];
