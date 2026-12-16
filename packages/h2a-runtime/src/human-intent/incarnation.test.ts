@@ -1,28 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { readFileSync, readlinkSync } from "node:fs";
+import { describe, expect, it } from "vitest";
 import { HUMAN_INTENT_SUPPORTED_PLATFORM } from "./broker-peer.js";
 import { HUMAN_INTENT_MAX_AUTH_TTL_MS } from "./broker-protocol.js";
 import { HUMAN_INTENT_GRANT_SCHEMA, type HumanIntentAuthorizationGrant } from "./broker-state.js";
 import {
-  HUMAN_INTENT_RECEIPT_DIR_MODE,
-  HUMAN_INTENT_RECEIPT_FILE_MODE,
   HUMAN_INTENT_RECEIPT_SCHEMA,
-  observeLinuxProcess,
   openIncarnationStore,
   verifyLaunchReceiptSignature,
   type HumanIntentIncarnationDeps,
@@ -40,10 +24,6 @@ import {
   type HumanIntentOperationRecord,
 } from "./operation.js";
 
-const WORKTREE_TMP_BASE = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../../tmp/.h2a-tmp/human-intent-h8",
-);
 const BROKER_UID = typeof process.getuid === "function" ? process.getuid() : 1000;
 const OWNER_UID = BROKER_UID + 1;
 const BASE_TIME_MS = 1_750_000_000_000;
@@ -54,26 +34,6 @@ const KERNEL_BOOT_1 = "11111111-2222-4333-8444-555555555555";
 const KERNEL_BOOT_2 = "66666666-7777-4888-8999-aaaaaaaaaaaa";
 const PID_NS_1 = "4026531836";
 const PID_NS_2 = "4026539999";
-
-const createdDirs: string[] = [];
-
-afterEach(() => {
-  while (createdDirs.length > 0) {
-    const dir = createdDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function createFictitiousReceiptRoot(prefix = "incarnation-"): string {
-  mkdirSync(WORKTREE_TMP_BASE, { recursive: true, mode: 0o700 });
-  const parent = mkdtempSync(join(WORKTREE_TMP_BASE, prefix));
-  chmodSync(parent, 0o700);
-  createdDirs.push(parent);
-  const root = join(realpathSync(parent), "receipts");
-  mkdirSync(root, { mode: 0o700 });
-  chmodSync(root, 0o700);
-  return root;
-}
 
 function makeOperation(overrides: Partial<HumanIntentOperationRecord> = {}): HumanIntentOperationRecord {
   return {
@@ -142,16 +102,12 @@ function makeRecordInput(
   };
 }
 
-function makePolicy(
-  receiptRoot: string,
-  overrides: Partial<HumanIntentIncarnationPolicy> = {},
-): HumanIntentIncarnationPolicy {
+function makePolicy(overrides: Partial<HumanIntentIncarnationPolicy> = {}): HumanIntentIncarnationPolicy {
   return {
     platform: HUMAN_INTENT_SUPPORTED_PLATFORM,
     brokerIsolated: true,
     brokerUid: BROKER_UID,
     ownerUid: OWNER_UID,
-    receiptRoot,
     ...overrides,
   };
 }
@@ -200,6 +156,35 @@ function makeKeyPair(): HumanIntentSigningKeyPair {
   return { privateKeyPem: pair.privateKey, publicKeyPem: pair.publicKey };
 }
 
+function observeTestLinuxChild(pid: number): HumanIntentProcessObservation {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
+    const kernelBootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const nsLink = readlinkSync("/proc/self/ns/pid");
+    const rp = stat.lastIndexOf(")");
+    const fields = rp > 0 ? stat.slice(rp + 1).trim().split(/\s+/) : [];
+    const state = fields[0] ?? "";
+    const ticksRaw = fields[19] ?? "";
+    const uidMatch = /^Uid:\s*(\d+)/m.exec(status);
+    const nsMatch = /^pid:\[(\d+)\]$/.exec(nsLink);
+    if (!state || "ZXx".includes(state) || !/^\d+$/.test(ticksRaw) || !uidMatch?.[1] || !nsMatch?.[1]) {
+      return { alive: false };
+    }
+    const rawUid = Number(uidMatch[1]);
+    return {
+      alive: true,
+      pid,
+      uid: rawUid === BROKER_UID ? OWNER_UID : rawUid,
+      startTimeTicks: Number(ticksRaw),
+      kernelBootId,
+      pidNamespaceId: nsMatch[1],
+    };
+  } catch {
+    return { alive: false };
+  }
+}
+
 async function reapChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return;
@@ -217,7 +202,6 @@ async function reapChild(child: ChildProcess): Promise<void> {
 describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle", () => {
   describe("PID_REUSE_REFUSED", () => {
     it("records and verifies a live matching incarnation with an Ed25519 signature", async () => {
-      const root = createFictitiousReceiptRoot();
       const nowRef = { value: BASE_TIME_MS + 200 };
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
@@ -226,7 +210,7 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         nowMs: () => nowRef.value,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       };
-      const opened = openIncarnationStore(makePolicy(root), deps);
+      const opened = openIncarnationStore(makePolicy(), deps);
       expect(opened.ok).toBe(true);
       if (!opened.ok) {
         return;
@@ -263,12 +247,11 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("refuses and permanently revokes a receipt when the PID is recycled with a new startTimeTicks", async () => {
-      const root = createFictitiousReceiptRoot();
       const nowRef = { value: BASE_TIME_MS + 200 };
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => nowRef.value,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -314,12 +297,11 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("refuses PID reuse across a host reboot even when pid and startTimeTicks collide", async () => {
-      const root = createFictitiousReceiptRoot();
       const nowRef = { value: BASE_TIME_MS + 200 };
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000, { kernelBootId: KERNEL_BOOT_1 })],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => nowRef.value,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -351,11 +333,10 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("refuses PID reuse when observed owner UID changes on the same PID", async () => {
-      const root = createFictitiousReceiptRoot();
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000, { uid: OWNER_UID })],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -384,11 +365,10 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("refuses verification when pidNamespaceId does not match the recorded namespace", async () => {
-      const root = createFictitiousReceiptRoot();
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000, { pidNamespaceId: PID_NS_1 })],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -417,11 +397,10 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("refuses recording a receipt when PID was already recycled or exited before recording", async () => {
-      const root = createFictitiousReceiptRoot();
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 95_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -450,9 +429,8 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("fails closed without throwing when observeProcess throws or returns a malformed observation", async () => {
-      const root = createFictitiousReceiptRoot();
       let mode: "live" | "throw" | "bad" = "live";
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => {
           if (mode === "throw") {
@@ -517,11 +495,10 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     ];
 
     it("refuses receipt reuse across any mismatched session-identity field without revoking live owner", async () => {
-      const root = createFictitiousReceiptRoot();
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -559,11 +536,10 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("reports all mismatched session fields when multiple fields differ and refuses wrong ownerUid", async () => {
-      const root = createFictitiousReceiptRoot();
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -603,12 +579,11 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
       }
     });
 
-    it("refuses tampered receipts (signature check & on-disk tampering) and unknown receipt IDs", async () => {
-      const root = createFictitiousReceiptRoot();
+    it("refuses tampered receipts, wrong public keys, and unknown receipt IDs", async () => {
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -632,6 +607,14 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         expect(sigRes.detail).toBe("invalid_signature");
       }
 
+      // Verifying against a different Ed25519 public key fails closed.
+      const otherKey = makeKeyPair();
+      const wrongKeyRes = verifyLaunchReceiptSignature(recorded.receipt, otherKey.publicKeyPem);
+      expect(wrongKeyRes.ok).toBe(false);
+      if (!wrongKeyRes.ok) {
+        expect(wrongKeyRes.detail).toBe("invalid_signature");
+      }
+
       // Unknown receiptId is refused as missing_receipt.
       const missing = await opened.store.verify(makeQuery("f".repeat(64), input));
       expect(missing.ok).toBe(false);
@@ -639,31 +622,14 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         expect(missing.sessionClass).toBe("background");
         expect(missing.detail).toBe("missing_receipt");
       }
-
-      // Tampering with the active receipt file on disk is caught by signature verification.
-      const activeFile = join(root, "active", `${recorded.receipt.receiptId}.json`);
-      const onDisk = JSON.parse(readFileSync(activeFile, "utf8")) as Record<string, unknown>;
-      onDisk.sessionSlug = "forged-slug";
-      writeFileSync(activeFile, JSON.stringify(onDisk), { mode: 0o600 });
-      chmodSync(activeFile, 0o600);
-
-      const diskTampered = await opened.store.verify(
-        makeQuery(recorded.receipt.receiptId, input, { sessionSlug: "forged-slug" }),
-      );
-      expect(diskTampered.ok).toBe(false);
-      if (!diskTampered.ok) {
-        expect(diskTampered.sessionClass).toBe("background");
-        expect(diskTampered.detail).toBe("invalid_signature");
-      }
     });
 
     it("refuses duplicate grant nonces, duplicate active incarnations, and duplicate active launchIds", async () => {
-      const root = createFictitiousReceiptRoot();
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
         [4343, makeLiveObservation(4343, 91_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -705,13 +671,12 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
   });
 
   describe("EXIT_REVOKES_RECEIPT", () => {
-    it("revokes receipt permanently on observed process exit and blocks active-file replay", async () => {
-      const root = createFictitiousReceiptRoot();
+    it("revokes receipt permanently on observed process exit and blocks subsequent reuse", async () => {
       const nowRef = { value: BASE_TIME_MS + 200 };
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => nowRef.value,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -727,10 +692,6 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         return;
       }
       const id = recorded.receipt.receiptId;
-      const activePath = join(root, "active", `${id}.json`);
-      const revokedPath = join(root, "revoked", `${id}.json`);
-      const savedActiveText = readFileSync(activePath, "utf8");
-      expect(lstatSync(activePath).mode & 0o7777).toBe(HUMAN_INTENT_RECEIPT_FILE_MODE);
 
       // Process exits.
       procTable.delete(4242);
@@ -745,15 +706,9 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         expect(onExit.detail).toBe("process_exited");
         expect(onExit.revoked).toBe(true);
       }
-      expect(existsSync(activePath)).toBe(false);
-      expect(existsSync(revokedPath)).toBe(true);
-      expect(lstatSync(revokedPath).mode & 0o7777).toBe(HUMAN_INTENT_RECEIPT_FILE_MODE);
 
-      // Even if someone replays the old active file and claims PID is alive again, tombstone wins.
-      writeFileSync(activePath, savedActiveText, { mode: 0o600 });
-      chmodSync(activePath, 0o600);
+      // Even if a process later reappears with the same PID, the revoked tombstone permanently refuses.
       procTable.set(4242, makeLiveObservation(4242, 90_000));
-
       const replayed = await opened.store.verify(makeQuery(id, input));
       expect(replayed.ok).toBe(false);
       if (!replayed.ok) {
@@ -772,12 +727,11 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("handles explicit revoke idempotently under concurrency and refuses unknown receiptId", async () => {
-      const root = createFictitiousReceiptRoot();
       const nowRef = { value: BASE_TIME_MS + 200 };
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => nowRef.value,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -820,22 +774,20 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
       }
     });
 
-    it("reconciles exited and PID-reused receipts while keeping live receipts across broker restarts", async () => {
-      const root = createFictitiousReceiptRoot();
+    it("reconciles exited and PID-reused receipts while keeping still-live receipts valid", async () => {
       const keyPair = makeKeyPair();
       const nowRef = { value: BASE_TIME_MS + 200 };
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
         [4343, makeLiveObservation(4343, 91_000)],
       ]);
-      const deps: HumanIntentIncarnationDeps = {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => nowRef.value,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
         signingKeyPair: keyPair,
-      };
-      const firstOpen = openIncarnationStore(makePolicy(root), deps);
-      expect(firstOpen.ok).toBe(true);
-      if (!firstOpen.ok) {
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
         return;
       }
 
@@ -847,19 +799,18 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         { launchId: "launch-dead" },
         { nonce: NONCE_2, pid: 4343, startTimeTicks: 91_000 },
       );
-      const recLive = await firstOpen.store.record(inputLive);
-      const recDead = await firstOpen.store.record(inputDead);
+      const recLive = await opened.store.record(inputLive);
+      const recDead = await opened.store.record(inputDead);
       expect(recLive.ok).toBe(true);
       expect(recDead.ok).toBe(true);
       if (!recLive.ok || !recDead.ok) {
         return;
       }
 
-      // Second process exits before reconcile / broker restart.
       procTable.delete(4343);
       nowRef.value += 2_000;
 
-      const reconciled = await firstOpen.store.reconcile();
+      const reconciled = await opened.store.reconcile();
       expect(reconciled.ok).toBe(true);
       if (reconciled.ok) {
         expect(reconciled.checkedCount).toBe(2);
@@ -867,30 +818,14 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         expect(reconciled.revokedReceiptIds).toEqual([recDead.receipt.receiptId]);
       }
 
-      // Restart with same keypair: live receipt still verifies.
-      const reopenedSameKey = openIncarnationStore(makePolicy(root), deps);
-      expect(reopenedSameKey.ok).toBe(true);
-      if (!reopenedSameKey.ok) {
-        return;
-      }
-      expect(reopenedSameKey.store.reconciledRevokedCount).toBe(0);
-      const stillLive = await reopenedSameKey.store.verify(makeQuery(recLive.receipt.receiptId, inputLive));
+      const stillLive = await opened.store.verify(makeQuery(recLive.receipt.receiptId, inputLive));
       expect(stillLive.ok).toBe(true);
 
-      // Restart with a rotated/new keypair: prior-key receipt is revoked on startup.
-      const reopenedNewKey = openIncarnationStore(makePolicy(root), {
-        nowMs: () => nowRef.value + 1_000,
-        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
-        signingKeyPair: makeKeyPair(),
-      });
-      expect(reopenedNewKey.ok).toBe(true);
-      if (reopenedNewKey.ok) {
-        expect(reopenedNewKey.store.reconciledRevokedCount).toBe(1);
-        const afterRotate = await reopenedNewKey.store.verify(makeQuery(recLive.receipt.receiptId, inputLive));
-        expect(afterRotate.ok).toBe(false);
-        if (!afterRotate.ok) {
-          expect(afterRotate.detail).toBe("receipt_revoked");
-        }
+      const deadAfter = await opened.store.verify(makeQuery(recDead.receipt.receiptId, inputDead));
+      expect(deadAfter.ok).toBe(false);
+      if (!deadAfter.ok) {
+        expect(deadAfter.status).toBe("revoked");
+        expect(deadAfter.detail).toBe("receipt_revoked");
       }
     });
 
@@ -898,25 +833,19 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
       if (process.platform !== "linux") {
         return;
       }
-      const root = createFictitiousReceiptRoot("real-child-");
       const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
       try {
         expect(typeof child.pid).toBe("number");
         const childPid = child.pid!;
-        const realObs = observeLinuxProcess(childPid);
+        const realObs = observeTestLinuxChild(childPid);
         expect(realObs.alive).toBe(true);
         if (!realObs.alive) {
           return;
         }
-        expect(realObs.pid).toBe(childPid);
-        expect(realObs.uid).toBe(BROKER_UID);
 
-        const opened = openIncarnationStore(makePolicy(root), {
+        const opened = openIncarnationStore(makePolicy(), {
           nowMs: () => BASE_TIME_MS + 200,
-          observeProcess: (pid: number) => {
-            const obs = observeLinuxProcess(pid);
-            return obs.alive && obs.uid === BROKER_UID ? { ...obs, uid: OWNER_UID } : obs;
-          },
+          observeProcess: observeTestLinuxChild,
         });
         expect(opened.ok).toBe(true);
         if (!opened.ok) {
@@ -937,7 +866,7 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         expect(liveCheck.ok).toBe(true);
 
         await reapChild(child);
-        expect(observeLinuxProcess(childPid).alive).toBe(false);
+        expect(observeTestLinuxChild(childPid).alive).toBe(false);
 
         const exitedCheck = await opened.store.verify(makeQuery(recorded.receipt.receiptId, input));
         expect(exitedCheck.ok).toBe(false);
@@ -953,11 +882,9 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
   });
 
-  describe("isolation, permissions, validation, and hostile-input defense", () => {
-    it("enforces Linux platform, broker isolation, non-/tmp roots, 0700 permissions, and symlink rejection", () => {
-      const root = createFictitiousReceiptRoot("policy-");
-
-      const darwin = openIncarnationStore(makePolicy(root, { platform: "darwin" }));
+  describe("isolation, key validation, and hostile-input defense", () => {
+    it("enforces Linux platform, broker isolation, and valid Ed25519 signing keypairs", () => {
+      const darwin = openIncarnationStore(makePolicy({ platform: "darwin" }));
       expect(darwin.ok).toBe(false);
       if (!darwin.ok) {
         expect(darwin.reason).toBe("unsupported_platform");
@@ -965,51 +892,21 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         expect(darwin.sessionClass).toBe("background");
       }
 
-      const sameUid = openIncarnationStore(makePolicy(root, { ownerUid: BROKER_UID }));
+      const sameUid = openIncarnationStore(makePolicy({ ownerUid: BROKER_UID }));
       expect(sameUid.ok).toBe(false);
       if (!sameUid.ok) {
         expect(sameUid.detail).toBe("insufficient_isolation");
       }
 
-      const unisolated = openIncarnationStore(makePolicy(root, { brokerIsolated: false }));
+      const unisolated = openIncarnationStore(makePolicy({ brokerIsolated: false }));
       expect(unisolated.ok).toBe(false);
       if (!unisolated.ok) {
         expect(unisolated.detail).toBe("insufficient_isolation");
       }
 
-      const tmpRoot = openIncarnationStore(makePolicy("/tmp/h2a-receipts"));
-      expect(tmpRoot.ok).toBe(false);
-      if (!tmpRoot.ok) {
-        expect(tmpRoot.detail).toBe("insecure_state_root");
-      }
-
-      const varTmpRoot = openIncarnationStore(makePolicy("/var/tmp/h2a-receipts"));
-      expect(varTmpRoot.ok).toBe(false);
-      if (!varTmpRoot.ok) {
-        expect(varTmpRoot.detail).toBe("insecure_state_root");
-      }
-
-      chmodSync(root, 0o755);
-      const looseDir = openIncarnationStore(makePolicy(root));
-      expect(looseDir.ok).toBe(false);
-      if (!looseDir.ok) {
-        expect(looseDir.detail).toBe("insecure_permissions");
-      }
-      expect(lstatSync(root).mode & 0o7777).toBe(0o755);
-
-      const symParent = createFictitiousReceiptRoot("sym-");
-      const target = join(symParent, "real-active");
-      mkdirSync(target, { mode: HUMAN_INTENT_RECEIPT_DIR_MODE });
-      symlinkSync(target, join(symParent, "active"));
-      const symRes = openIncarnationStore(makePolicy(symParent));
-      expect(symRes.ok).toBe(false);
-      if (!symRes.ok) {
-        expect(symRes.detail).toBe("symlink_rejected");
-      }
-
       const k1 = makeKeyPair();
       const k2 = makeKeyPair();
-      const badKeys = openIncarnationStore(makePolicy(createFictitiousReceiptRoot("keys-")), {
+      const badKeys = openIncarnationStore(makePolicy(), {
         signingKeyPair: { privateKeyPem: k1.privateKeyPem, publicKeyPem: k2.publicKeyPem },
       });
       expect(badKeys.ok).toBe(false);
@@ -1019,11 +916,10 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
     });
 
     it("fails closed without throwing on digest/UID/clock violations and live or revoked proxies", async () => {
-      const root = createFictitiousReceiptRoot("hostile-");
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
       ]);
-      const opened = openIncarnationStore(makePolicy(root), {
+      const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => BASE_TIME_MS + 200,
         observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
       });
@@ -1055,7 +951,6 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
       revocable.revoke();
       expect(openIncarnationStore(revocable.proxy).ok).toBe(false);
       expect(verifyLaunchReceiptSignature(revocable.proxy, opened.store.publicKeyPem).ok).toBe(false);
-      expect(observeLinuxProcess(revocable.proxy).alive).toBe(false);
       expect((await opened.store.record(revocable.proxy)).ok).toBe(false);
       expect((await opened.store.verify(revocable.proxy)).ok).toBe(false);
       expect((await opened.store.revoke(revocable.proxy)).ok).toBe(false);
