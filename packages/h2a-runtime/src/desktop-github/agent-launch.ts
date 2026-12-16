@@ -45,14 +45,23 @@ function isRefusedGh(a: readonly string[]): boolean {
 function runRecover(env: AgentEnv, args: readonly string[], deps: LauncherDeps): number {
   if (args.length > 0) return AGENT_COMMAND_UNSUPPORTED;
   const root = incidentRoot(env);
-  if (root === null) return AGENT_LAUNCHER_INVALID;
+  if (root === null) { deps.notify?.("INCIDENT_STATE_INVALID"); return AGENT_LAUNCHER_INVALID; }
   const seen = consultIncident(root);
-  if (seen.kind === "invalid") return AGENT_LAUNCHER_INVALID;
+  if (seen.kind === "invalid") { deps.notify?.("INCIDENT_STATE_INVALID"); return AGENT_LAUNCHER_INVALID; }
   const probe = deps.check();
-  if (probe.status === 75) return 75;
+  if (probe.status === 75) {
+    if (seen.kind === "open") deps.notify?.("GITHUB_DESKTOP_SUSPENDED");
+    return 75; }
   if (probe.status !== 0) return AGENT_LAUNCHER_INVALID;
-  const expected = seen.kind === "open" ? seen.incident.incidentId : null;
-  if (clearIncident(root, expected).kind === "invalid") return AGENT_LAUNCHER_INVALID;
+  if (seen.kind === "absent") {
+    const now = consultIncident(root);
+    if (now.kind === "open") { deps.notify?.("GITHUB_DESKTOP_SUSPENDED"); return 75; }
+    if (now.kind === "invalid") { deps.notify?.("INCIDENT_STATE_INVALID"); return AGENT_LAUNCHER_INVALID; }
+    deps.notify?.("GITHUB_DESKTOP_RECOVERED");
+    return 0; }
+  const cleared = clearIncident(root, seen.incident.incidentId);
+  if (cleared.kind === "mismatch") { deps.notify?.("GITHUB_DESKTOP_SUSPENDED"); return 75; }
+  if (cleared.kind === "invalid") { deps.notify?.("INCIDENT_STATE_INVALID"); return AGENT_LAUNCHER_INVALID; }
   deps.notify?.("GITHUB_DESKTOP_RECOVERED");
   return 0; }
 export function runLauncher(argv: readonly string[], env: AgentEnv, deps: LauncherDeps): number {
@@ -63,18 +72,19 @@ export function runLauncher(argv: readonly string[], env: AgentEnv, deps: Launch
     : deps.spawn(config.realGit, args, buildGitEnv(env));
   if (target !== "gh" || isRefusedGh(args)) return AGENT_COMMAND_UNSUPPORTED;
   const root = incidentRoot(env);
-  if (root === null) return AGENT_LAUNCHER_INVALID;
+  if (root === null) { deps.notify?.("INCIDENT_STATE_INVALID"); return AGENT_LAUNCHER_INVALID; }
   const seen = consultIncident(root);
-  if (seen.kind === "invalid") return AGENT_LAUNCHER_INVALID;
-  if (seen.kind === "open") return 75;
+  if (seen.kind === "invalid") { deps.notify?.("INCIDENT_STATE_INVALID"); return AGENT_LAUNCHER_INVALID; }
+  if (seen.kind === "open") { deps.notify?.("GITHUB_DESKTOP_SUSPENDED"); return 75; }
   const probe = deps.check();
   if (probe.status === 0) return deps.spawn(config.realGh, args, buildGhEnv(env));
   if (probe.status !== 75 || probe.reason === undefined || !TEMPORARY_REASONS.has(probe.reason))
     return AGENT_LAUNCHER_INVALID;
   const opened = publishIncident(root, probe.reason as TemporaryReason);
-  if (opened.kind === "invalid") return AGENT_LAUNCHER_INVALID;
+  if (opened.kind === "invalid") { deps.notify?.("INCIDENT_STATE_INVALID"); return AGENT_LAUNCHER_INVALID; }
   if (opened.kind === "opened")
     deps.notify?.(`GITHUB_DESKTOP_INCIDENT_OPENED ${opened.incident.incidentId} ${probe.reason}`);
+  else deps.notify?.("GITHUB_DESKTOP_SUSPENDED");
   return 75; }
 const CHECK_CLI = fileURLToPath(new URL("./check-cli.js", import.meta.url));
 export const defaultDeps: LauncherDeps = {

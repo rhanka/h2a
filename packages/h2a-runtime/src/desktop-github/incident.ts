@@ -1,9 +1,9 @@
 /** Shared fleet incident (V03): one suspension file under $XDG_RUNTIME_DIR (§5). */
 import { constants } from "node:fs";
-import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync,
-  unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync,
+  renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 export const TEMPORARY_REASONS = new Set(["KEYRING_LOCKED", "KEYRING_UNAVAILABLE", "KEYRING_TIMEOUT"]);
 export type TemporaryReason = "KEYRING_LOCKED" | "KEYRING_UNAVAILABLE" | "KEYRING_TIMEOUT";
 export type Incident = { version: 1; incidentId: string; openedAt: string;
@@ -11,10 +11,11 @@ export type Incident = { version: 1; incidentId: string; openedAt: string;
 export type Consult = { kind: "absent" } | { kind: "open"; incident: Incident } | { kind: "invalid" };
 export type Publish = { kind: "opened"; incident: Incident } | { kind: "exists"; incident: Incident }
   | { kind: "invalid" };
-export type Cleared = { kind: "cleared" } | { kind: "absent" } | { kind: "invalid" };
+export type Cleared = { kind: "cleared" } | { kind: "absent" } | { kind: "invalid" } | { kind: "mismatch" };
 const FILE = "incident.json";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+const STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?Z$/;
+const MAX_BYTES = 4096;
 export function incidentRoot(env: NodeJS.ProcessEnv): string | null {
   const runtime = env.XDG_RUNTIME_DIR;
   return runtime === undefined || runtime === "" || !isAbsolute(runtime)
@@ -24,9 +25,22 @@ function statOk(stats: Stats, directory: boolean): boolean {
   const uid = typeof process.getuid === "function" ? process.getuid() : -1;
   return stats.isSymbolicLink() === false && (directory ? stats.isDirectory() : stats.isFile())
     && stats.uid === uid && (stats.mode & 0o077) === 0; }
-function dirState(root: string): "ok" | "absent" | "invalid" {
-  try { return statOk(lstatSync(root), true) ? "ok" : "invalid"; }
+function dirState(path: string): "ok" | "absent" | "invalid" {
+  try { return statOk(lstatSync(path), true) ? "ok" : "invalid"; }
   catch (error) { return codeOf(error) === "ENOENT" ? "absent" : "invalid"; } }
+function chainOf(root: string): string[] {
+  const parent = dirname(root);
+  const specLayout = basename(root) === "desktop-github" && basename(parent) === "h2a";
+  return specLayout ? [dirname(parent), parent, root] : [root]; }
+function validStamp(value: string): boolean {
+  const match = STAMP.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const hour = Number(match[4]), minute = Number(match[5]), second = Number(match[6]);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day >= 1 && day <= days[month - 1]!; }
 function parseIncident(text: string): Incident | null {
   let data: unknown;
   try { data = JSON.parse(text); } catch { return null; }
@@ -37,30 +51,47 @@ function parseIncident(text: string): Incident | null {
   if (record.version !== 1 || record.state !== "open") return null;
   if (typeof record.incidentId !== "string" || !UUID.test(record.incidentId)) return null;
   if (typeof record.reason !== "string" || !TEMPORARY_REASONS.has(record.reason)) return null;
-  if (typeof record.openedAt !== "string" || !STAMP.test(record.openedAt)) return null;
-  if (Number.isNaN(Date.parse(record.openedAt))) return null;
+  if (typeof record.openedAt !== "string" || !validStamp(record.openedAt)) return null;
   return { version: 1, incidentId: record.incidentId, openedAt: record.openedAt,
     reason: record.reason as TemporaryReason, state: "open" }; }
-export function consultIncident(root: string): Consult {
-  const dir = dirState(root);
-  if (dir !== "ok") return { kind: dir };
-  const file = join(root, FILE);
+function readIncidentFile(file: string): Consult {
   let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
+  try { fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
+    | (constants.O_NOFOLLOW ?? 0)); }
   catch (error) { return { kind: codeOf(error) === "ENOENT" ? "absent" : "invalid" }; }
   try {
-    if (!statOk(fstatSync(fd), false)) return { kind: "invalid" };
-    const incident = parseIncident(readFileSync(fd, "utf8"));
+    const stats = fstatSync(fd);
+    if (!statOk(stats, false) || stats.size > MAX_BYTES) return { kind: "invalid" };
+    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    let offset = 0;
+    while (offset <= MAX_BYTES) {
+      const read = readSync(fd, buffer, offset, MAX_BYTES + 1 - offset, offset);
+      if (read === 0) break;
+      offset += read; }
+    if (offset > MAX_BYTES) return { kind: "invalid" };
+    const incident = parseIncident(buffer.subarray(0, offset).toString("utf8"));
     return incident === null ? { kind: "invalid" } : { kind: "open", incident }; }
   catch { return { kind: "invalid" }; }
   finally { closeSync(fd); } }
+export function consultIncident(root: string): Consult {
+  const chain = chainOf(root);
+  for (let i = 0; i < chain.length; i++) {
+    const state = dirState(chain[i]!);
+    if (state === "invalid") return { kind: "invalid" };
+    if (state === "absent") return { kind: i === 0 && chain.length > 1 ? "invalid" : "absent" }; }
+  return readIncidentFile(join(root, FILE)); }
 function ensureDir(root: string): boolean {
-  const state = dirState(root);
-  if (state === "ok") return true;
-  if (state === "invalid") return false;
-  try { mkdirSync(root, { recursive: true, mode: 0o700 }); }
-  catch { return false; }
-  return dirState(root) === "ok"; }
+  const chain = chainOf(root);
+  for (let i = 0; i < chain.length; i++) {
+    const path = chain[i]!;
+    const state = dirState(path);
+    if (state === "ok") continue;
+    if (state === "invalid") return false;
+    if (i === 0 && chain.length > 1) return false;
+    try { mkdirSync(path, { mode: 0o700 }); }
+    catch (error) { if (codeOf(error) !== "EEXIST") return false; }
+    if (dirState(path) !== "ok") return false; }
+  return true; }
 const dropTemp = (temp: string): void => { try { unlinkSync(temp); } catch { /* already gone */ } };
 export function publishIncident(root: string, reason: TemporaryReason): Publish {
   if (!TEMPORARY_REASONS.has(reason) || !ensureDir(root)) return { kind: "invalid" };
@@ -79,9 +110,23 @@ export function publishIncident(root: string, reason: TemporaryReason): Publish 
     const raced = consultIncident(root);
     return done(raced.kind === "open" ? { kind: "exists", incident: raced.incident } : { kind: "invalid" }); }
   return done({ kind: "opened", incident }); }
+// Conditional removal: rename the current file aside, verify the moved inode
+// is the observed incident, and restore it exclusively on mismatch. The
+// destination name is never unlinked, so a newer incident published by an
+// exclusive link in the meantime (or moved aside here) is never deleted.
 export function clearIncident(root: string, incidentId: string | null): Cleared {
   const seen = consultIncident(root);
   if (seen.kind !== "open") return { kind: seen.kind };
-  if (incidentId !== null && seen.incident.incidentId !== incidentId) return { kind: "invalid" };
-  try { unlinkSync(join(root, FILE)); return { kind: "cleared" }; }
-  catch (error) { return { kind: codeOf(error) === "ENOENT" ? "absent" : "invalid" }; } }
+  if (incidentId === null || seen.incident.incidentId !== incidentId) return { kind: "mismatch" };
+  const file = join(root, FILE);
+  const trash = join(root, `.incident.json.clear-${process.pid}-${randomUUID()}`);
+  try { renameSync(file, trash); }
+  catch (error) { return { kind: codeOf(error) === "ENOENT" ? "absent" : "invalid" }; }
+  const moved = readIncidentFile(trash);
+  if (moved.kind !== "open" || moved.incident.incidentId !== incidentId) {
+    try { linkSync(trash, file); } catch { /* a newer incident owns the name */ }
+    dropTemp(trash);
+    return { kind: "mismatch" }; }
+  dropTemp(trash);
+  const now = consultIncident(root);
+  return { kind: now.kind === "absent" ? "cleared" : "mismatch" }; }
