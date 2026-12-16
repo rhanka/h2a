@@ -1737,7 +1737,7 @@ describe("configurable OAuth/MCP federations", () => {
         server: "https://pages.sent-tech.ca",
         clientId: "h2a-cli",
         redirectPort: 0,
-        scopes: ["openid", "pages:artifacts:read", "pages:artifacts:write"],
+        scopes: ["openid", "offline_access", "pages:artifacts:read", "pages:artifacts:write"],
         label: undefined,
         builtIn: true,
       },
