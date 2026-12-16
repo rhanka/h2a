@@ -16,6 +16,7 @@ import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv } from "./scoped-temp.mj
 import { spawnSync } from "node:child_process";
 import { sanitizeEnvJson, type MaterializedSeat } from "./cli-seat-materialization.js";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +41,10 @@ import {
 } from "./tmux.js";
 import { readProcessTreeCpuMs, readWorkerPid, parseProcStat } from "./proc-cpu.js";
 import { nativeAgentPid, type NativeLaunchForeground } from "./native-agent-presence.js";
-import { applicationForeground } from "./native-terminal/protocol.js";
+import { applicationForeground, type NativePaneStopFence } from "./native-terminal/protocol.js";
+import type { NativeTerminalClient } from "./native-terminal/client.js";
+import type { NativeTerminalSessionState } from "./native-terminal/host.js";
+import { finalizeOwnerStopIntent, recordOwnerStopIntent, type OwnerStopTarget } from "./registry.js";
 import {
   detectHostModal,
   paneHasBlockingActivity,
@@ -1021,6 +1025,67 @@ export function killNativeSessionIfIncarnation(
     { allowFailure: true, socketPath },
   );
   return status === 0;
+}
+
+export async function stopNativePaneSession(
+  client: Pick<NativeTerminalClient, "state" | "stopPaneIfCurrent" | "stopIfIncarnation">,
+  fence: NativePaneStopFence,
+  target: Omit<OwnerStopTarget, "kind" | "managedName" | "nativeStop">,
+  opts: { path?: string; bindingConvId?: string; graceMs?: number } = {},
+): Promise<{ state: "effect.succeeded" | "effect.unknown"; detail?: string }> {
+  const { id, generation, incarnation } = fence;
+  const sameTarget = (state: NativeTerminalSessionState): boolean =>
+    state.id === id && state.generation === generation && state.incarnation === incarnation;
+  const current = await client.state(id);
+  if (!sameTarget(current) || current.status !== "running" ||
+    current.controllerEpoch !== fence.controllerEpoch || current.foregroundRevision !== fence.foregroundRevision) {
+    throw new Error("terminal session or controller changed before pane stop");
+  }
+  const registryOpts = opts.path === undefined ? {} : { path: opts.path };
+  const identity = { ...target, kind: "local-native" as const, managedName: id };
+  const { opId } = recordOwnerStopIntent({
+    ...identity,
+    nativeStop: {
+      generation,
+      incarnation,
+      ...(opts.bindingConvId !== undefined ? { bindingConvId: opts.bindingConvId } : {}),
+    },
+  }, registryOpts);
+  const waitForExit = async (ms: number): Promise<boolean> => {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const state = await client.state(id);
+      if (!sameTarget(state)) {
+        throw new Error("terminal session changed while stopping");
+      }
+      if (state.status === "exited" && state.exit !== null && state.processGroupEmpty === true) {
+        return true;
+      }
+      if (Date.now() >= deadline) {
+        return false;
+      }
+      await delay(100);
+    }
+  };
+  let outcome: { state: "effect.succeeded" | "effect.unknown"; detail?: string };
+  try {
+    await client.stopPaneIfCurrent(fence);
+    const grace = opts.graceMs ?? 4_000;
+    let exited = await waitForExit(grace);
+    if (!exited) {
+      await client.stopIfIncarnation(id, generation, incarnation, "SIGKILL");
+      exited = await waitForExit(grace);
+    }
+    outcome = exited
+      ? { state: "effect.succeeded" }
+      : { state: "effect.unknown", detail: "terminal process-group cleanup could not be verified" };
+  } catch (error) {
+    outcome = { state: "effect.unknown", detail: error instanceof Error ? error.message : String(error) };
+  }
+  if (finalizeOwnerStopIntent(identity, { opId, ...outcome }, registryOpts) === 0) {
+    throw new Error("owner stop intent changed before its outcome could be recorded");
+  }
+  return outcome;
 }
 
 /**
