@@ -1,0 +1,199 @@
+import { EventEmitter } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  AGY_CAGE_OWNERSHIP_SCHEMA,
+  AGY_CAGE_SLICE,
+  prepareAgyCageRun,
+  reconcileOrphanedRuns,
+  type LifecycleDeps,
+} from "./agy-cage-lifecycle.js";
+import { runInTransientScope } from "./lane-scope.js";
+
+const tempRoots: string[] = [];
+
+function makeTempRoot(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempRoots.push(dir);
+  return realpathSync(dir);
+}
+
+function makeFixtureEnv() {
+  const root = makeTempRoot("agy-cage-c5-");
+  const repoRoot = join(root, "repo");
+  const worktree = join(repoRoot, "tmp", "worktrees", "lane-1");
+  const trustedRunDir = join(root, "trusted-runs");
+  const tmpBase = join(root, "cache-tmp");
+  mkdirSync(worktree, { recursive: true });
+  mkdirSync(trustedRunDir, { recursive: true });
+  mkdirSync(tmpBase, { recursive: true });
+  writeFileSync(join(worktree, "sentinel.txt"), "keep-worktree\n");
+  return { root, repoRoot, worktree, trustedRunDir, tmpBase };
+}
+
+function makeRunningDeps(overrides: Partial<LifecycleDeps> = {}): LifecycleDeps {
+  const scopeCg = `/user.slice/user-1000.slice/user@1000.service/${AGY_CAGE_SLICE}/h2a-h-cond--lane-1-run-01.scope`;
+  const cgMap: Record<string, string> = {
+    [`/sys/fs/cgroup${scopeCg}/memory.max`]: String(8 * 1024 ** 3),
+    [`/sys/fs/cgroup${scopeCg}/cpu.max`]: "300000 100000",
+    [`/sys/fs/cgroup${scopeCg}/io.weight`]: "default 50",
+    [`/sys/fs/cgroup${scopeCg}/cgroup.events`]: "populated 0\n",
+  };
+  return {
+    platform: "linux",
+    readProcCgroup: () => `0::${scopeCg}\n`,
+    readCgroupFile: (p) => {
+      const val = cgMap[p];
+      if (val === undefined) throw new Error(`ENOENT: ${p}`);
+      return val;
+    },
+    runSystemctl: () => ({ status: 0, stdout: "", stderr: "" }),
+    runDocker: () => ({ status: 0, stdout: "", stderr: "" }),
+    now: () => new Date("2026-12-15T22:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  while (tempRoots.length > 0) {
+    const dir = tempRoots.pop()!;
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // ignore
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("AGY-CAGE-01 C5 lifecycle", () => {
+  it("manifest-before-spawn: persists h2a.lane-ownership.v1 in trustedRunDir before spawn and uses unique run paths", async () => {
+    const env = makeFixtureEnv();
+    let seenManifestOnSpawn: Record<string, unknown> | undefined;
+
+    const prepared = prepareAgyCageRun(
+      {
+        runId: "run-01",
+        laneName: "lane-1",
+        conductor: "h-cond",
+        worktree: env.worktree,
+        repoRoot: env.repoRoot,
+        model: "gemini-4-hydrogen-high",
+        briefRef: "sha256:brief-digest-01",
+        trustedRunDir: env.trustedRunDir,
+        tmpBase: env.tmpBase,
+        command: "bwrap",
+        args: ["--", "agy"],
+        composeProjects: ["lane-1-db"],
+      },
+      makeRunningDeps(),
+    );
+
+    expect(existsSync(prepared.manifestPath)).toBe(true);
+    expect(existsSync(prepared.manifest.tmpDir)).toBe(true);
+    expect(prepared.manifest.tmpDir.startsWith(env.tmpBase)).toBe(true);
+
+    const deps = makeRunningDeps({
+      spawn: () => {
+        seenManifestOnSpawn = JSON.parse(readFileSync(prepared.manifestPath, "utf8")) as Record<string, unknown>;
+        const child = new EventEmitter() as ChildProcess;
+        child.pid = 5150;
+        child.kill = (() => true) as ChildProcess["kill"];
+        setTimeout(() => child.emit("close", 0, null), 10);
+        return child;
+      },
+    });
+    const res = await runInTransientScope(prepared.scopeSpec, deps);
+    expect(res.ok).toBe(true);
+    expect(seenManifestOnSpawn).toMatchObject({
+      schema: AGY_CAGE_OWNERSHIP_SCHEMA,
+      runId: "run-01",
+      lane: "lane-1",
+      conductor: "h-cond",
+      slice: AGY_CAGE_SLICE,
+      scopeUnit: "h2a-h-cond--lane-1-run-01.scope",
+      worktree: env.worktree,
+      repoRoot: env.repoRoot,
+      model: "gemini-4-hydrogen-high",
+      briefRef: "sha256:brief-digest-01",
+      tmpDir: prepared.manifest.tmpDir,
+      composeProjects: ["lane-1-db"],
+      state: "starting",
+    });
+
+    // Unique run paths: second run gets distinct manifest/log/tmpDir, and duplicate runId is refused.
+    const second = prepareAgyCageRun(
+      {
+        runId: "run-02",
+        laneName: "lane-1",
+        conductor: "h-cond",
+        worktree: env.worktree,
+        repoRoot: env.repoRoot,
+        model: "gemini-4-neon-high",
+        briefRef: "sha256:brief-digest-02",
+        trustedRunDir: env.trustedRunDir,
+        tmpBase: env.tmpBase,
+        command: "bwrap",
+        args: ["--", "agy"],
+      },
+      makeRunningDeps(),
+    );
+    expect(second.manifestPath).not.toBe(prepared.manifestPath);
+    expect(second.manifest.logFile).not.toBe(prepared.manifest.logFile);
+    expect(second.manifest.tmpDir).not.toBe(prepared.manifest.tmpDir);
+    expect(() =>
+      prepareAgyCageRun(
+        {
+          runId: "run-01",
+          laneName: "lane-1",
+          conductor: "h-cond",
+          worktree: env.worktree,
+          repoRoot: env.repoRoot,
+          model: "gemini-4-hydrogen-high",
+          briefRef: "sha256:brief-digest-01",
+          trustedRunDir: env.trustedRunDir,
+          tmpBase: env.tmpBase,
+          command: "bwrap",
+          args: ["--", "agy"],
+        },
+        makeRunningDeps(),
+      ),
+    ).toThrow();
+
+    // If persisting the manifest fails, spawn cannot proceed.
+    const roDir = join(env.root, "ro-runs");
+    mkdirSync(roDir, { mode: 0o500 });
+    expect(() =>
+      prepareAgyCageRun(
+        {
+          runId: "run-03",
+          laneName: "lane-1",
+          conductor: "h-cond",
+          worktree: env.worktree,
+          repoRoot: env.repoRoot,
+          model: "gemini-4-hydrogen-high",
+          briefRef: "sha256:brief-digest-03",
+          trustedRunDir: roDir,
+          tmpBase: env.tmpBase,
+          command: "bwrap",
+          args: ["--", "agy"],
+        },
+        makeRunningDeps(),
+      ),
+    ).toThrow();
+    chmodSync(roDir, 0o700);
+  });
+
+});
