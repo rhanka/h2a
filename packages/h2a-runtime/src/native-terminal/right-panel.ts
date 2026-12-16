@@ -260,11 +260,9 @@ export type RightPanelExtraRow = Readonly<{
 }>;
 
 export type RightPanelOwnerRestartDescriptor = Readonly<{
-  state: "ready" | "stop-pending" | "stop-unknown" | "unavailable";
-  id: string; managedName?: string | undefined; opId?: string | undefined;
-  revision?: number | undefined; convId?: string | undefined;
-  reason?: "stop-unconfirmed" | "conversation-unverified" | "launch-unverified" | "active-elsewhere" | undefined;
-}>;
+  state: "ready" | "stop-pending" | "stop-unknown" | "unavailable"; id: string; managedName?: string | undefined;
+  opId?: string | undefined; revision?: number | undefined; convId?: string | undefined;
+  reason?: "stop-unconfirmed" | "conversation-unverified" | "launch-unverified" | "active-elsewhere" | undefined; }>;
 
 export type RightPanelSession = Readonly<{
   id: string;
@@ -326,8 +324,7 @@ export type RightPanelSession = Readonly<{
   unmanagedProcess?: import("./unmanaged-sessions.js").UnmanagedLiveSession | undefined;
   /** Running legacy session without a native PTY. Null when its conversation is unknown. */
   readOnlyConversation?: import("./unmanaged-transcript.js").TranscriptTarget | null;
-  stoppedByOwner?: boolean | undefined;
-  stopOutcome?: string | undefined;
+  stoppedByOwner?: boolean | undefined; stopOutcome?: string | undefined;
   ownerRestart?: RightPanelOwnerRestartDescriptor | undefined;
 }>;
 
