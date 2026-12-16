@@ -10,12 +10,25 @@
     "directory": "packages/cli"
   },
   "homepage": "https://github.com/rhanka/h2a/tree/main/packages/cli#readme",
-  "bugs": { "url": "https://github.com/rhanka/h2a/issues" },
+  "bugs": {
+    "url": "https://github.com/rhanka/h2a/issues"
+  },
   "main": "./src/index.mjs",
-  "exports": { ".": "./src/index.mjs", "./inventory": "./src/inventory.mjs" },
-  "files": ["bin", "src", "README.md"],
-  "publishConfig": { "access": "public" },
-  "engines": { "node": ">=22.15.0" },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./inventory": "./src/inventory.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "bin": {
     "stp": "./bin/stp.mjs",
     "sentropic": "./bin/stp.mjs"
@@ -24,11 +37,15 @@
     "@sentropic/build-cli": "0.2.0"
   },
   "peerDependencies": {
-    "@sentropic/h2a": "0.98.13-rc.1",
-    "@sentropic/h2a-runtime": "0.98.13-rc.1"
+    "@sentropic/h2a": "0.98.13-rc.2",
+    "@sentropic/h2a-runtime": "0.98.13-rc.2"
   },
   "peerDependenciesMeta": {
-    "@sentropic/h2a": { "optional": true },
-    "@sentropic/h2a-runtime": { "optional": true }
+    "@sentropic/h2a": {
+      "optional": true
+    },
+    "@sentropic/h2a-runtime": {
+      "optional": true
+    }
   }
 }
