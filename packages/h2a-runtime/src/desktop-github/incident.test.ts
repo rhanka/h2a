@@ -64,11 +64,15 @@ it("thirtyFailuresProduceOneIncident", async () => {
     child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
     child.on("close", (code) => resolve({ code: code ?? -1, out })); });
   const results = await Promise.all(Array.from({ length: 30 }, runOne));
-  expect(results.map((r) => r.code)).toEqual(Array(30).fill(75));
+  // Nonblocking lock: the winner opens (75); a loser that finds the incident
+  // already open suspends (75), a loser that finds the lock busy fails
+  // closed (78). No loser may spawn the consumer or open a second incident.
+  expect(results.every((r) => r.code === 75 || r.code === 78)).toBe(true);
   const allLines = results.flatMap((r) => r.out.split("\n"));
   const notices = allLines.filter((l) => l.startsWith("GITHUB_DESKTOP_INCIDENT_OPENED"));
   expect(notices).toHaveLength(1);
-  expect(allLines.filter((l) => l === "GITHUB_DESKTOP_SUSPENDED")).toHaveLength(29);
+  expect(allLines.filter((l) => l === "GITHUB_DESKTOP_SUSPENDED"
+    || l === "INCIDENT_STATE_INVALID")).toHaveLength(29);
   expect(allLines.filter((l) => l === "CONSUMER_SPAWNED")).toHaveLength(0);
   expect(readdirSync(root)).toEqual(["incident.json"]);
   const data = expectValidIncident(root, "KEYRING_LOCKED");
@@ -268,8 +272,11 @@ it("heldLockBlocksPublishAndClearWithoutTouchingIncident", () => {
   const before = readFileSync(join(root, "incident.json"));
   const lock = join(root, ".incident.lock");
   writeFileSync(lock, "held\n", { mode: 0o600 });
+  const busyStart = Date.now();
   expect(clearIncident(root, id).kind).toBe("invalid");
   expect(publishIncident(root, "KEYRING_TIMEOUT").kind).toBe("invalid");
+  // Nonblocking: a busy lock answers at once, never after a bounded wait.
+  expect(Date.now() - busyStart).toBeLessThan(1000);
   expect(readFileSync(join(root, "incident.json")).equals(before)).toBe(true);
   unlinkSync(lock);
   expect(clearIncident(root, id).kind).toBe("cleared");
@@ -295,4 +302,66 @@ it("recoveryInterleavingLeavesNewerIncidentAndSuspends", () => {
   const next: Probe = { status: 0, calls: 0 };
   const run = launch(env, next);
   expect([run.code, next.calls, run.spawns()]).toEqual([75, 0, 0]); });
+it("clearRevalidatesIncidentReplacedAfterInitialVerification", () => {
+  const { root } = freshRuntime();
+  const opened = publishIncident(root, "KEYRING_LOCKED");
+  expect(opened.kind).toBe("opened");
+  const id = opened.kind === "opened" ? opened.incident.incidentId : "";
+  const replacement = { version: 1, incidentId: "223e4567-e89b-42d3-a456-426614174001",
+    openedAt: "2026-12-15T00:00:00.000Z", reason: "KEYRING_TIMEOUT", state: "open" };
+  const rawY = `${JSON.stringify(replacement)}\n`;
+  // The hook runs between the initial identity verification and the
+  // under-lock revalidation: it replaces X with Y at exactly that point.
+  const cleared = clearIncident(root, id, { afterInitialVerification: () => {
+    unlinkSync(join(root, "incident.json"));
+    writeFileSync(join(root, "incident.json"), rawY, { mode: 0o600 }); } });
+  expect(cleared.kind).toBe("mismatch");
+  expect(readFileSync(join(root, "incident.json"), "utf8")).toBe(rawY); });
+it("clearRevalidatesCorruptReplacementAfterInitialVerification", () => {
+  const { root } = freshRuntime();
+  const opened = publishIncident(root, "KEYRING_LOCKED");
+  expect(opened.kind).toBe("opened");
+  const id = opened.kind === "opened" ? opened.incident.incidentId : "";
+  // Same interleaving point, corrupt replacement: only the under-lock
+  // revalidation can answer "invalid" (a blind rename-and-restore would
+  // answer "mismatch"), so the result kind pins the revalidation itself.
+  const cleared = clearIncident(root, id, { afterInitialVerification: () => {
+    unlinkSync(join(root, "incident.json"));
+    writeFileSync(join(root, "incident.json"), "garbage\n", { mode: 0o600 }); } });
+  expect(cleared.kind).toBe("invalid");
+  expect(readFileSync(join(root, "incident.json"), "utf8")).toBe("garbage\n"); });
+it("crashedHolderLockDoesNotBlockRecovery", async () => {
+  const { root } = freshRuntime();
+  const opened = publishIncident(root, "KEYRING_LOCKED");
+  expect(opened.kind).toBe("opened");
+  const id = opened.kind === "opened" ? opened.incident.incidentId : "";
+  const holder = join(ROOT, `holder-${seq++}.mjs`);
+  const ready = join(ROOT, `holder-ready-${seq++}`);
+  writeFileSync(holder, [
+    "import { readFileSync, writeFileSync } from \"node:fs\";",
+    "import { join } from \"node:path\";",
+    "const [root, ready] = process.argv.slice(2);",
+    "const raw = readFileSync(\"/proc/\" + process.pid + \"/stat\", \"utf8\");",
+    "const start = raw.slice(raw.lastIndexOf(\") \") + 2).split(\" \")[19];",
+    "const line = process.pid + \" \" + start + \" \" + crypto.randomUUID() + \"\\n\";",
+    "writeFileSync(join(root, \".incident.lock\"), line, { mode: 0o600 });",
+    "writeFileSync(ready, \"ready\\n\");",
+    "setInterval(() => undefined, 1000);", ""].join("\n"));
+  const child = spawn(process.execPath, [holder, root, ready], { stdio: "ignore" });
+  const closed = new Promise<number | null>((done) => child.on("close", done));
+  for (let i = 0; i < 200 && !existsSync(ready); i++)
+    await new Promise((done) => setTimeout(done, 25));
+  expect(existsSync(ready)).toBe(true);
+  const before = readFileSync(join(root, "incident.json"));
+  const busyStart = Date.now();
+  expect(clearIncident(root, id).kind).toBe("invalid");
+  expect(Date.now() - busyStart).toBeLessThan(1000);
+  expect(readFileSync(join(root, "incident.json")).equals(before)).toBe(true);
+  child.kill("SIGKILL");
+  await closed;
+  const freedStart = Date.now();
+  expect(clearIncident(root, id).kind).toBe("cleared");
+  expect(Date.now() - freedStart).toBeLessThan(1000);
+  expect(existsSync(join(root, "incident.json"))).toBe(false);
+  expect(readdirSync(root)).toEqual([]); }, 60000);
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
