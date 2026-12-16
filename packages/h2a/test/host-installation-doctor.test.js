@@ -3580,6 +3580,80 @@ for (const mode of ["inspect", "repair", "dry-run"]) {
   });
 }
 
+test("doctor validates targeted copy actions before any general repair", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const root = join(home, ".claude");
+  const target = "skills/h2a/SKILL.md";
+  const sibling = "skills/harness-track-report/SKILL.md";
+  const linked = "skills/harness-debug/SKILL.md";
+  const directory = "skills/harness-plan/SKILL.md";
+  let probes = 0;
+  const run = (args) => {
+    const io = streams(home);
+    const exitCode = runCli(["doctor", ...args], io, {
+      doctorHostInstallations: (options) => productionDoctorHostInstallations({
+        ...options,
+        home,
+        version,
+        testHostCliReachable: () => {
+          probes++;
+          return true;
+        }
+      })
+    });
+    return { exitCode, io };
+  };
+  const explicit = ["--repair", "--host", "claude"];
+  try {
+    for (const path of [target, sibling, linked, directory]) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+    }
+    writeFileSync(join(root, target), "local customization\n");
+    const current = collectExpectedDirectHostSkills().find((skill) => skill.installName === "harness-track-report");
+    writeFileSync(join(root, sibling), current.raw);
+    symlinkSync(join(root, target), join(root, linked));
+    mkdirSync(join(root, directory));
+    const before = snapshotTreeBytes(home);
+    for (const flag of ["--preserve", "--backup-and-replace"]) {
+      const { exitCode, io } = run([...explicit, "--dry-run", flag, target]);
+      assert.equal(exitCode, 0, io.stderrText || io.stdoutText);
+      const report = JSON.parse(io.stdoutText).checks.hostInstallations;
+      assert.deepEqual(report.hosts.map((host) => host.host), ["claude"]);
+      assert.ok(report.hosts[0].plannedActions.some((action) => action.includes(target)));
+      assert.deepEqual(report.hosts[0].changed, []);
+      const assignment = run([...explicit, `${flag}=${target}`]);
+      assert.equal(assignment.exitCode, 2);
+      assert.match(assignment.io.stderrText, new RegExp(`use ${flag} <path> without '='`));
+      assert.deepEqual(snapshotTreeBytes(home), before);
+      for (const args of [
+        ["--host", "claude", flag, target],
+        ["--repair", flag, target],
+        ["--repair", "--host", "muse", flag, target],
+        [...explicit, "--host", "claude", flag, target],
+        [...explicit, flag],
+        [...explicit, flag, target, sibling],
+        [...explicit, flag, target, flag, target],
+        [...explicit, flag, join(root, target)],
+        [...explicit, flag, "skills/../" + target],
+        [...explicit, flag, sibling],
+        [...explicit, flag, linked],
+        [...explicit, flag, directory],
+        [...explicit, flag, "skills/unknown/SKILL.md"],
+        [...explicit, flag, "skills/harness-test/SKILL.md"]
+      ]) {
+        const rejected = run(args);
+        assert.ok(rejected.exitCode > 0, args.join(" "));
+        assert.match(rejected.io.stderrText, /h2a doctor:/);
+      }
+    }
+    assert.ok(run([...explicit, "--backup-and-replace", target, "--preserve", target]).exitCode > 0);
+    assert.equal(probes, 0);
+    assert.deepEqual(snapshotTreeBytes(home), before);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("doctor flags a stale skill copy and a stale track command, and passes when both are current (TD-d)", () => {
   const { home, version } = cleanShippedLayoutHome();
   const previousEnv = {
