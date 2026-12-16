@@ -18,9 +18,26 @@
       ]
     },
     {
+      "pr": 1019,
+      "lot": "CLI1 umbrella CLI (merge of main after 0.98.13-rc.1)",
+      "headSha": "63c779e8d469f76a0c72fb4fbb95852cc87d094f",
+      "ceiling": 890,
+      "review": "review-1019-r2 Astra GO; same 8 paths as the existing PR 1019 entry",
+      "paths": [
+        "packages/agent-stats/src/cli.ts",
+        "packages/cli/bin/stp.mjs",
+        "packages/cli/package.json",
+        "packages/cli/src/index.mjs",
+        "packages/cli/src/inventory.mjs",
+        "packages/cli/src/surface-cli.mjs",
+        "packages/cli/src/surface/build.mjs",
+        "packages/cli/src/surface/manifest.mjs"
+      ]
+    },
+    {
       "pr": 1023,
       "lot": "RUN-SCOPE-01 base",
-      "headSha": "8405ebff4e8b5fae99ca4ce9f36630b2e00137a6",
+      "headSha": "afa96d051509369242aceb2520cf9e1fd988459d",
       "ceiling": 500,
       "review": "review-1015-r3 Astra split ruling cap 500; review-1015-r4 Muse GO",
       "paths": [
