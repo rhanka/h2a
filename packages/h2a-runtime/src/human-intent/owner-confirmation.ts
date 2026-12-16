@@ -28,10 +28,9 @@ export type HumanIntentConfirmationDisplay = Pick<OpRec, "operation" | "sessionS
   repository: string; runtime: OpRec["runtimeProfile"]; host: OpRec["resolvedHost"]; trustEligibility: string;
   replacementDisclosure: string | null; summary: string }>;
 export type HumanIntentConfirmationPrompt = Readonly<{ schema: typeof HUMAN_INTENT_CONFIRMATION_PROMPT_SCHEMA;
-  actionId: typeof HUMAN_INTENT_POLKIT_ACTION_ID; channel: typeof HUMAN_INTENT_LINUX_PROTECTED_CHANNEL;
-  challengeId: string; operationDigest: string; timeoutMs: number; requireFreshInteraction: true;
-  allowCachedAuth: false; allowKeyringFallback: false; allowTerminalFallback: false;
-  display: HumanIntentConfirmationDisplay }>;
+  actionId: typeof HUMAN_INTENT_POLKIT_ACTION_ID; channel: typeof HUMAN_INTENT_LINUX_PROTECTED_CHANNEL; challengeId:
+  string; operationDigest: string; timeoutMs: number; requireFreshInteraction: true; allowCachedAuth: false;
+  allowKeyringFallback: false; allowTerminalFallback: false; display: HumanIntentConfirmationDisplay }>;
 export type HumanIntentOwnerConfirmationPolicy = Readonly<{ platform: string; brokerIsolated: boolean;
   brokerUid: number; ownerUid: number; authAuthorityUid: number; protectedUiIsolated: boolean; channel: string;
   graphicalSessionAvailable: boolean; timeoutMs: number }>;
@@ -42,29 +41,25 @@ export type HumanIntentConfirmationAgentResponse = Readonly<
   | { status: "denied" | "timed_out" | "unavailable"; challengeId: string; operationDigest: string }>;
 export type HumanIntentOwnerConfirmationAgent = (prompt: HumanIntentConfirmationPrompt) => Promise<unknown> | unknown;
 export type HumanIntentOwnerConfirmationDeps = Readonly<{ nowMs?: () => number; createChallengeId?: () => string }>;
-export type HumanIntentOwnerConfirmationResult = Readonly<
-  | { ok: true; confirmed: true; operationDigest: string; challengeId: string;
-    channel: typeof HUMAN_INTENT_LINUX_PROTECTED_CHANNEL; authenticatedUid: number; confirmedAtMs: number;
-    prompt: HumanIntentConfirmationPrompt }
-  | { ok: false; confirmed: false; sessionClass: "background"; reason: Reason; detail: Detail;
-    operationDigest: string | null }>;
+export type HumanIntentOwnerConfirmationResult = Readonly< | { ok: true; confirmed: true; operationDigest: string;
+  challengeId: string; channel: typeof HUMAN_INTENT_LINUX_PROTECTED_CHANNEL; authenticatedUid: number; confirmedAtMs:
+  number; prompt: HumanIntentConfirmationPrompt } | { ok: false; confirmed: false; sessionClass: "background";
+  reason: Reason; detail: Detail; operationDigest: string | null }>;
 type Res = HumanIntentOwnerConfirmationResult;
 const POL_KS = ("platform brokerIsolated brokerUid ownerUid authAuthorityUid protectedUiIsolated channel "
   + "graphicalSessionAvailable timeoutMs").split(" ");
 const CONF_KS = ("status challengeId operationDigest channel protectedUi independentOfTerminal freshInteraction "
   + "usedCachedAuth usedKeyring authenticatedUid confirmedAtMs").split(" ");
 const [TERM_KS, PTY_CH, KEYRING_CH, TERM_MAP] = [["status", "challengeId", "operationDigest"] as const,
-  new Set(["pty", "tty", "stdin", "terminal", "native-terminal", "tmux-pane"]),
-  new Set(["keyring", "secret-service", "keychain"]), { denied: ["owner_denied", "owner_denied"],
-    timed_out: ["owner_denied", "confirmation_timeout"],
+  new Set(["pty", "tty", "stdin", "terminal", "native-terminal", "tmux-pane"]), new Set(["keyring", "secret-service",
+  "keychain"]), { denied: ["owner_denied", "owner_denied"], timed_out: ["owner_denied", "confirmation_timeout"],
     unavailable: ["confirmation_unavailable", "agent_unavailable"] } as const] as const;
 const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !isProxy(v)
   && !Array.isArray(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 const own = (o: object, k: string, d = Object.getOwnPropertyDescriptor(o, k)) =>
   d !== undefined && Object.hasOwn(d, "value") && d.enumerable ? { v: d.value } : undefined;
-const closed = (o: unknown, ks: readonly string[]) =>
-  isPlain(o) && Reflect.ownKeys(o).length === ks.length && ks.every((k) => own(o, k) !== undefined)
-    ? ks.map((k) => own(o, k)!.v) : undefined;
+const closed = (o: unknown, ks: readonly string[]) => isPlain(o) && Reflect.ownKeys(o).length === ks.length
+  && ks.every((k) => own(o, k) !== undefined) ? ks.map((k) => own(o, k)!.v) : undefined;
 const isStr = (v: unknown): v is string => typeof v === "string";
 const isBool = (v: unknown): v is boolean => typeof v === "boolean";
 const isUint = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -123,15 +118,20 @@ export async function requestOwnerConfirmation(opRaw: unknown, polRaw: unknown, 
   const [reqAtR, cidR] = [await call(() => d.now()), await call(() => d.genId())];
   if (!reqAtR.ok || !isUint(reqAtR.v) || !cidR.ok || !isHex64(cidR.v)) return bad("invalid_request", dig);
   const prompt = buildOwnerConfirmationPrompt(op, cidR.v, p.tMs);
-  const [raw, finAtR] = [await call(() => (agent as HumanIntentOwnerConfirmationAgent)(prompt)), await call(d.now)];
-  if (!raw.ok || !finAtR.ok || !isUint(finAtR.v) || !isPlain(raw.v)) return bad("agent_error", dig);
-  const st = own(raw.v, "status")?.v;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<undefined>((r) => { timer = setTimeout(() => r(undefined), p.tMs); });
+  const raced = await Promise.race([deadline, call(() => (agent as HumanIntentOwnerConfirmationAgent)(prompt))]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (raced === undefined) return fail("owner_denied", "confirmation_timeout", dig);
+  const finAtR = await call(d.now);
+  if (!raced.ok || !finAtR.ok || !isUint(finAtR.v) || !isPlain(raced.v)) return bad("agent_error", dig);
+  const st = own(raced.v, "status")?.v;
   if (isStr(st) && Object.hasOwn(TERM_MAP, st)) {
-    const [t, m] = [closed(raw.v, TERM_KS), TERM_MAP[st as keyof typeof TERM_MAP]];
+    const [t, m] = [closed(raced.v, TERM_KS), TERM_MAP[st as keyof typeof TERM_MAP]];
     return !t || !isStr(t[1]) || !isStr(t[2]) ? bad("agent_error", dig) : t[1] !== prompt.challengeId || t[2] !== dig
       ? bad("binding_mismatch", dig) : fail(m[0], m[1], dig);
   }
-  const c = st === "confirmed" ? closed(raw.v, CONF_KS) : undefined;
+  const c = st === "confirmed" ? closed(raced.v, CONF_KS) : undefined;
   if (!c || !isStr(c[1]) || !isStr(c[2]) || !isStr(c[3]) || !isBool(c[4]) || !isBool(c[5]) || !isBool(c[6])
     || !isBool(c[7]) || !isBool(c[8]) || !isUint(c[9]) || !isUint(c[10])) return bad("agent_error", dig);
   return c[1] !== prompt.challengeId || c[2] !== dig ? bad("binding_mismatch", dig)
