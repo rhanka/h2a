@@ -7,6 +7,8 @@ import {
   installNativeTestEnvironment,
   nativeTestEnvironment,
 } from "../../h2a/test/helpers/native-isolation.js";
+import { NativeTerminalHost } from "./native-terminal/host.js";
+import type { PtyHandle } from "./pty.js";
 import * as registry from "./registry.js";
 import type { RegistryEntry } from "./registry.js";
 
@@ -363,5 +365,265 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
         beforeCreate: expect.any(Function),
       }),
     );
+  });
+
+  it("concurrent_pane_restarts_create_exactly_one_conversation_writer", async () => {
+    const valid = seedStoppedEntry(baseEntry());
+    let releaseGateway!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseGateway = resolve;
+    });
+    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
+      await gate;
+      return {};
+    });
+
+    stdoutLines = [];
+    const first = main([
+      "node",
+      "h2a",
+      "resume",
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    await vi.waitFor(() => expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(1));
+
+    const second = await main([
+      "node",
+      "h2a",
+      "resume",
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(second).not.toBe(0);
+    expect(startNativeSession).not.toHaveBeenCalled();
+
+    releaseGateway();
+    expect(await first).toBe(0);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+
+    const parsedResults = stdoutLines
+      .join("")
+      .trim()
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(parsedResults).toHaveLength(2);
+    expect(parsedResults.filter((r) => r.ok === true && r.state === "resumed")).toHaveLength(1);
+    expect(parsedResults.filter((r) => r.ok === false && r.state === "refused")).toHaveLength(1);
+
+    // Concurrent restarts targeting two distinct stopped rows sharing the same convId.
+    startNativeSession.mockClear();
+    acquireLlmMeshSessionEnv.mockReset();
+    let releaseTwinGate!: () => void;
+    const twinGate = new Promise<void>((resolve) => {
+      releaseTwinGate = resolve;
+    });
+    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
+      await twinGate;
+      return {};
+    });
+    writeEntries([
+      baseEntry({
+        id: "pane-a",
+        tmuxSession: "h2a-pane-a",
+        restorePolicy: "manual",
+        restorePolicyRevision: 2,
+        bootId: "fake-boot",
+        stopIntent: {
+          opId: "stop-a",
+          revision: 2,
+          state: "effect.succeeded",
+          requestedAt: STAMP,
+          updatedAt: STAMP,
+          convId: CONV_ID,
+          nativeStop: {
+            managedName: "h2a-pane-a",
+            generation: "fake-generation",
+            incarnation: "fake-pty-a",
+            verifiedConvId: CONV_ID,
+            launch: {
+              tool: "claude",
+              cwd: "/fictitious/project",
+              launchConfigCapturedAt: STAMP,
+              remoteControlName: "custom-rc",
+            },
+          },
+        },
+      }),
+      baseEntry({
+        id: "pane-b",
+        tmuxSession: "h2a-pane-b",
+        restorePolicy: "manual",
+        restorePolicyRevision: 2,
+        bootId: "fake-boot",
+        stopIntent: {
+          opId: "stop-b",
+          revision: 2,
+          state: "effect.succeeded",
+          requestedAt: STAMP,
+          updatedAt: STAMP,
+          convId: CONV_ID,
+          nativeStop: {
+            managedName: "h2a-pane-b",
+            generation: "fake-generation",
+            incarnation: "fake-pty-b",
+            verifiedConvId: CONV_ID,
+            launch: {
+              tool: "claude",
+              cwd: "/fictitious/project",
+              launchConfigCapturedAt: STAMP,
+              remoteControlName: "custom-rc",
+            },
+          },
+        },
+      }),
+    ]);
+    const twinA = main([
+      "node",
+      "h2a",
+      "resume",
+      "pane-a",
+      "--from-owner-stop",
+      "stop-a",
+      "--stop-revision",
+      "2",
+      "--json",
+    ]);
+    await vi.waitFor(() => expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(1));
+    const twinBExit = await main([
+      "node",
+      "h2a",
+      "resume",
+      "pane-b",
+      "--from-owner-stop",
+      "stop-b",
+      "--stop-revision",
+      "2",
+      "--json",
+    ]);
+    expect(twinBExit).not.toBe(0);
+    releaseTwinGate();
+    expect(await twinA).toBe(0);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+
+    // Concurrent `h2a run --resume <CONV_ID>` must yield while strict restart holds claim.
+    startNativeSession.mockClear();
+    startNativeSessionSingleShot.mockClear();
+    acquireLlmMeshSessionEnv.mockReset();
+    const freshForRun = seedStoppedEntry(baseEntry());
+    const projDir = join(scratch, "fictitious-proj");
+    mkdirSync(projDir, { recursive: true });
+    let releaseRunGate!: () => void;
+    const runGate = new Promise<void>((resolve) => {
+      releaseRunGate = resolve;
+    });
+    acquireLlmMeshSessionEnv.mockImplementationOnce(async () => {
+      await runGate;
+      return {};
+    });
+    const strictFirst = main([
+      "node",
+      "h2a",
+      "resume",
+      "fake-pane",
+      "--from-owner-stop",
+      freshForRun.opId,
+      "--stop-revision",
+      String(freshForRun.revision),
+      "--json",
+    ]);
+    await vi.waitFor(() => expect(acquireLlmMeshSessionEnv).toHaveBeenCalledTimes(1));
+    await main(["node", "h2a", "run", "claude", "--resume", CONV_ID, "--no-attach", projDir]);
+    expect(startNativeSessionSingleShot).not.toHaveBeenCalled();
+    releaseRunGate();
+    expect(await strictFirst).toBe(0);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(startNativeSessionSingleShot).not.toHaveBeenCalled();
+
+    // Post-create race: newer stop intent during startNativeSession rolls back the new PTY.
+    startNativeSession.mockClear();
+    killNativeSessionTree.mockClear();
+    acquireLlmMeshSessionEnv.mockReset().mockResolvedValue({});
+    const raced = seedStoppedEntry(baseEntry());
+    startNativeSession.mockImplementationOnce((_p, _c, _cwd, _a, label: string) => {
+      registry.recordOwnerStopIntent(
+        { id: "fake-pane", managedName: MANAGED_NAME, convId: CONV_ID, kind: "local-native" },
+        { path: registryPath(), currentBootId: "fake-boot", opId: "stop-post-create" },
+      );
+      return { name: `h2a-${label}`, slug: label, pid: 4545, agentPid: 4546 };
+    });
+    const postRace = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      raced.opId,
+      "--stop-revision",
+      String(raced.revision),
+      "--json",
+    ]);
+    expect(postRace.code).not.toBe(0);
+    expect(postRace.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-revision-stale" });
+    expect(killNativeSessionTree).toHaveBeenCalledWith(MANAGED_NAME);
+    const afterPostRace = registry.loadRegistry(registryPath());
+    expect(afterPostRace.state).toBe("ok");
+    if (afterPostRace.state === "ok") {
+      expect(afterPostRace.entries[0]?.stopIntent?.opId).toBe("stop-post-create");
+    }
+
+    // NativeTerminalHost.createAsync serializes concurrent fenced creations via registry lock.
+    let spawnCount = 0;
+    const host = new NativeTerminalHost({
+      generation: "fenced-gen",
+      replayBytesPerSession: 1024,
+      registryPath: join(scratch, "host-registry.json"),
+      readLeaderStartTime: () => 12345,
+      spawner: () => {
+        spawnCount += 1;
+        const pty: PtyHandle = {
+          pid: 51000 + spawnCount,
+          pgid: 51000 + spawnCount,
+          cols: 80,
+          rows: 24,
+          write: () => {},
+          resize: () => {},
+          kill: () => {},
+          onData: () => ({ dispose: () => {} }),
+          onExit: () => ({ dispose: () => {} }),
+        };
+        return pty;
+      },
+    });
+    try {
+      const createOpts = {
+        id: MANAGED_NAME,
+        command: "fake-agent",
+        args: [],
+        cwd: "/fictitious/project",
+        env: {},
+        cols: 80,
+        rows: 24,
+        launchFence: { generation: "fenced-gen", incarnation: "12345678-1234-4234-8234-123456789abc" },
+      };
+      const [c1, c2] = await Promise.allSettled([
+        host.createAsync(createOpts),
+        host.createAsync({
+          ...createOpts,
+          launchFence: { generation: "fenced-gen", incarnation: "22345678-1234-4234-8234-123456789abc" },
+        }),
+      ]);
+      expect(spawnCount).toBe(1);
+      expect([c1, c2].filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect([c1, c2].filter((r) => r.status === "rejected")).toHaveLength(1);
+    } finally {
+      host.stopAll();
+    }
   });
 });
