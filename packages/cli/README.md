@@ -26,12 +26,20 @@ detached single-relay `SIGINT`/`SIGTERM` forwarding when non-TTY).
 
 ## Federation contract (0.5.0 compatible)
 
+- Runtime / built-in subcommands available on every clean install:
+  - `app` (`@sentropic/build-cli`, normal runtime dependency).
+  - `surface` (built-in, restored from `0.5.0`; deprecated and replaced by `stp git` in CLI3/CLI4).
+  - `commands` (built-in compatibility inventory).
 - Cross-repo federation roster (`FEDERATION_MANIFEST`, 6 entries): `agent-stats`, `design`,
   `h2a`, `knowledge`, `remote`, `track`.
-- Conditional in-repo/optional wiring: `app` (`@sentropic/build-cli`), `focus` (`@sentropic/focus/cli`).
+- Conditional in-repo/optional wiring: `focus` (`@sentropic/focus/cli`).
 - Bare-verb alias: `report` -> `track report` (only when `track` is registered).
-- Absent-vs-broken policy: true absence (`ERR_MODULE_NOT_FOUND` / `ERR_PACKAGE_PATH_NOT_EXPORTED`)
-  is silently skipped; installed-but-broken modules fail loudly with exit code `1`.
+- Absent-vs-broken policy: entrypoints are resolved separately from module evaluation. True
+  absence during resolution (`ERR_MODULE_NOT_FOUND` / `ERR_PACKAGE_PATH_NOT_EXPORTED`) is
+  silently skipped; evaluation errors (including missing transitive dependencies), invalid module
+  shapes, and unreadable/malformed installed `@sentropic/h2a` manifests fail loudly with exit
+  code `1`.
+- Minimum Node.js runtime: `>=22.15.0` (required for POSIX TTY `process.execve` delegation).
 
 ## Compatibility inventory
 
