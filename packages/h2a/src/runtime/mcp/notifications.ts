@@ -75,8 +75,10 @@ function readInboxIds(store: LocalStore, instance: string): string[] {
 
 function readJournalTail(store: LocalStore, negotiationId: string): NegotiationSnapshot | { readonly error: unknown } {
   try {
-    const journal = store.readNegotiationJournal(negotiationId);
-    return { count: journal.length, lastHash: digest(journal.at(-1) ?? null) };
+    // NOTIFY-TAIL-01 (#1014): bounded stamp-cached tail (count + last only);
+    // a failed read still surfaces as { error } so callers preserve baselines.
+    const journal = store.readNegotiationJournalTail(negotiationId);
+    return { count: journal.count, lastHash: digest(journal.last ?? null) };
   } catch (error) {
     return { error };
   }
