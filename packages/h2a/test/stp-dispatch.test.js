@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants } from "node:os";
 import { delimiter, join } from "node:path";
@@ -49,9 +49,11 @@ function fixture(overrides = {}) {
   return { run: argv => runStp(argv, deps), output, errors, sessions, imports };
 }
 
-test("the workspace exposes both historical bins from a private package", () => {
+test("the workspace exposes both historical bins from the public umbrella package", () => {
   assert.equal(cliManifest.name, "@sentropic/cli");
-  assert.equal(cliManifest.private, true);
+  assert.equal(cliManifest.version, "0.6.0-pre.1");
+  assert.notEqual(cliManifest.private, true);
+  assert.equal(cliManifest.publishConfig?.access, "public");
   assert.deepEqual(cliManifest.bin, { stp: "./bin/stp.mjs", sentropic: "./bin/stp.mjs" });
 });
 
@@ -68,7 +70,7 @@ test("root help aliases take priority over all trailing arguments", async () => 
 test("each launcher uses its own package version", () => {
   const standalone = invoke(stpBin, "--version", "-c");
   assert.equal(standalone.status, 0, standalone.stderr);
-  assert.equal(standalone.stdout, `stp ${cliManifest.version}\n`);
+  assert.equal(standalone.stdout.split("\n")[0], `stp ${cliManifest.version}`);
 
   const compatibility = invoke(h2aBin, "stp", "--version", "-c");
   assert.equal(compatibility.status, 0, compatibility.stderr);
@@ -212,6 +214,7 @@ function installedFixture(t, { version = h2aManifest.version, bin = "dist/bin.mj
   mkdirSync(join(root, "bin"));
   mkdirSync(dist, { recursive: true });
   copyFileSync(stpBin, cli);
+  cpSync(fileURLToPath(new URL("../../cli/src", import.meta.url)), join(root, "src"), { recursive: true });
   writeFileSync(join(root, "package.json"), JSON.stringify(cliManifest));
   writeFileSync(join(h2a, "package.json"), JSON.stringify({
     name: h2aManifest.name, version, exports: "./dist/index.mjs", bin: { h2a: bin },
@@ -227,7 +230,8 @@ function installedFixture(t, { version = h2aManifest.version, bin = "dist/bin.mj
 }
 
 test("the installed h2a bin receives literal arguments and all three standard streams", t => {
-  assert.equal(cliManifest.dependencies[h2aManifest.name], h2aManifest.version);
+  const pinnedH2a = cliManifest.peerDependencies?.[h2aManifest.name] ?? cliManifest.dependencies?.[h2aManifest.name];
+  assert.equal(pinnedH2a, h2aManifest.version);
   const { cli, env } = installedFixture(t, { body: `
     import { readFileSync } from "node:fs";
     console.log(JSON.stringify(process.argv.slice(2)));
