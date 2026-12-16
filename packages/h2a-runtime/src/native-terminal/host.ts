@@ -1849,8 +1849,18 @@ export class NativeTerminalHost {
         throw new Error(`terminal session is already exited: ${id}`);
       }
       if (supportsProcessGroupSignals() && this.#reaper.isGroupAlive(record.pty.pgid)) {
-        this.#reaper.killGroup(record.pty.pgid, signal);
-        record.stopSignal = signal;
+        // The pgid number alone proves nothing after leader exit: it may have
+        // been recycled to an unrelated group. Signal only a group re-proven
+        // to be this incarnation (leader start-time or member token).
+        const verdict = this.#verifyGroupLeaderIdentity(record.pty.pgid, record.ptyBirth, record.groupToken, record.id);
+        if (verdict.proceed && verdict.verified) {
+          this.#reaper.killGroup(record.pty.pgid, signal);
+          record.stopSignal = signal;
+        } else if (!verdict.proceed && verdict.alreadyDead) {
+          return this.#snapshot(record);
+        } else {
+          throw new Error(`refusing post-exit SIGKILL: process group ${record.pty.pgid} for session ${id} is not proven to be the original incarnation`);
+        }
       }
       return this.#snapshot(record);
     }
