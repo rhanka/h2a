@@ -6564,9 +6564,7 @@ class Station {
     const openWorkspaces = snapshot.workspaces.filter((w) => w.open !== false);
     const live = new Set(
       openWorkspaces.flatMap((w) =>
-        w.sessions
-          .filter((s) => s.unmanaged !== true && !isUnmanagedSessionId(s.id) && s.stoppedByOwner !== true)
-          .map((s) => s.id),
+        w.sessions.filter((s) => !s.unmanaged && !isUnmanagedSessionId(s.id) && !s.stoppedByOwner).map((s) => s.id),
       ),
     );
     const push = (id: string | undefined): void => {

@@ -4764,6 +4764,11 @@ describe("durable stopped-row projection (#997 D)", () => {
     writeFileSync(regBoth, JSON.stringify({ version: 1, entries: [unverifiedPinned, verifiedOther] }));
     const regConvless = join(home, "reg-convless.json");
     writeFileSync(regConvless, JSON.stringify({ version: 1, entries: [convlessSameName, verifiedOther] }));
+    const noUnmanaged = {
+      listProcesses: () => [],
+      readUid: () => undefined,
+      readCwd: () => undefined,
+    };
     const fakeProbes = {
       listTmuxPanes: async () => ({ known: true as const, panes: [] }),
       listProcProcesses: () => [],
@@ -4781,7 +4786,7 @@ describe("durable stopped-row projection (#997 D)", () => {
         collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
         listTmux: async () => ({ known: true, sessions: [] }),
         activeWriterProbes: fakeProbes,
-        unmanagedProbe: async () => [],
+        unmanagedProbe: noUnmanaged,
         listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
         trackSources: [],
       });
@@ -4810,7 +4815,7 @@ describe("durable stopped-row projection (#997 D)", () => {
         collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
         listTmux: async () => ({ known: true, sessions: [] }),
         activeWriterProbes: fakeProbes,
-        unmanagedProbe: async () => [],
+        unmanagedProbe: noUnmanaged,
         listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
         trackSources: [],
       });
@@ -4886,7 +4891,7 @@ describe("durable stopped-row projection (#997 D)", () => {
         mtime: 1_700_000_200_000,
         convId: S2C2,
       }],
-      unmanagedProbe: async () => [],
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
       station: { lazy: false },
     });
     hLive.autoDetach = false;
@@ -4962,9 +4967,16 @@ describe("durable stopped-row projection (#997 D)", () => {
           socketPath: "/fake/host-1.sock",
           pid: 4242,
           cwd: liveCwd,
-          startedAt: "2026-01-01T00:02:00.000Z",
+          startedAt: 1_700_000_200_000,
           status: "running",
+          latestSeq: 1,
+          exit: null,
+          stopSignal: null,
           controlled: false,
+          controller: null,
+          controllerEpoch: 0,
+          cols: 88,
+          rows: 39,
           generation: "fake-gen",
           incarnation: "inc-live",
         }],
@@ -4976,7 +4988,7 @@ describe("durable stopped-row projection (#997 D)", () => {
         listProcProcesses: () => [],
         listClaudeSessions: () => [],
       },
-      unmanagedProbe: async () => [],
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
       listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
       trackSources: [],
     });
@@ -5000,7 +5012,7 @@ describe("durable stopped-row projection (#997 D)", () => {
     const hHist = new Harness({
       tty: true,
       sessions: [],
-      unmanagedProbe: async () => [],
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
       station: { lazy: false },
     });
     hHist.autoDetach = false;
