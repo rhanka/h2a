@@ -1196,13 +1196,13 @@ describe("main", () => {
   });
 
   it.each([
-    ["claude", "--claude", false],
-    ["claude", "--claude", true],
-    ["codex", "--codex", false],
-    ["codex", "--codex", true],
+    { profile: "claude", flag: "--claude", attachFlag: false },
+    { profile: "claude", flag: "--claude", attachFlag: true },
+    { profile: "codex", flag: "--codex", attachFlag: false },
+    { profile: "codex", flag: "--codex", attachFlag: true },
   ])(
-    "keeps a %s tty resume background when the caller is background (attach=%s)",
-    async (profile, flag, attachFlag) => {
+    "keeps a $profile tty resume background when the caller is background (attach=$attachFlag)",
+    async ({ profile, flag, attachFlag }) => {
       const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
       const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
       const inherited = process.env.H2A_SESSION_CLASS;
