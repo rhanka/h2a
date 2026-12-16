@@ -1,0 +1,21 @@
+{
+  "exemptions": [
+    {
+      "pr": 1019,
+      "lot": "CLI1",
+      "headSha": "2c548fc29b0a40bab89a449f9f7d8da9041d1aa3",
+      "ceiling": 890,
+      "review": "review-1019-r2 Astra GO pending exemption",
+      "paths": [
+        "packages/agent-stats/src/cli.ts",
+        "packages/cli/bin/stp.mjs",
+        "packages/cli/package.json",
+        "packages/cli/src/index.mjs",
+        "packages/cli/src/inventory.mjs",
+        "packages/cli/src/surface-cli.mjs",
+        "packages/cli/src/surface/build.mjs",
+        "packages/cli/src/surface/manifest.mjs"
+      ]
+    }
+  ]
+}
