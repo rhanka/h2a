@@ -244,13 +244,16 @@ function fakeHostFixture(root: string) {
     describeGroup: () => "fake-reaper: no real process group",
   };
   let foregroundPid = 81_002;
+  let leaderStartTime: number | undefined = 1000;
+  let memberTokenKnown = false;
   const host = new NativeTerminalHost({
     generation: "fake-host-generation",
     spawner,
     registryPath: join(root, "host-registry.json"),
     replayBytesPerSession: 1024,
     reaper,
-    readLeaderStartTime: () => 1000,
+    readLeaderStartTime: () => leaderStartTime,
+    findGroupMemberToken: () => memberTokenKnown,
     readApplicationForeground: () => ({
       foregroundProcessGroup: 81_001,
       application: { pid: foregroundPid, birth: "2", state: "S", processGroup: 81_001 },
@@ -263,6 +266,12 @@ function fakeHostFixture(root: string) {
     killGroup,
     setForegroundPid: (pid: number) => {
       foregroundPid = pid;
+    },
+    setLeaderStartTime: (value: number | undefined) => {
+      leaderStartTime = value;
+    },
+    setMemberTokenKnown: (known: boolean) => {
+      memberTokenKnown = known;
     },
   };
 }
@@ -345,4 +354,43 @@ it("pane_stop_host_requires_empty_process_group_after_leader_exit", ({ onTestFin
   expect(killed).toMatchObject({ processGroupEmpty: true });
   expect(killGroup).toHaveBeenCalledWith(pty.pgid, "SIGKILL");
   expect(host.state(created.id)).toMatchObject({ processGroupEmpty: true });
+});
+
+it("pane_stop_post_exit_sigkill_never_signals_recycled_pgid", ({ onTestFinished }) => {
+  const root = mkdtempSync(join(process.env.H2A_TEST_STATE_ROOT!, "pane-host-recycled-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const { host, ptys, alive, killGroup, setLeaderStartTime, setMemberTokenKnown } = fakeHostFixture(root);
+  onTestFinished(() => host.stopAll());
+  const created = host.create({
+    id: "h2a-host-recycled",
+    command: "h2a-host-recycled",
+    args: [],
+    cwd: "/fictitious/project",
+    env: {},
+    cols: 80,
+    rows: 24,
+  });
+  const pty = ptys.get("h2a-host-recycled")!;
+  alive.add(pty.pgid);
+  host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGTERM", {
+    controllerEpoch: created.controllerEpoch!,
+    foregroundRevision: created.foregroundRevision!,
+    lease: undefined,
+  });
+  pty.emitExit({ exitCode: 0 });
+  expect(host.state(created.id)).toMatchObject({ status: "exited", processGroupEmpty: false });
+  killGroup.mockClear();
+  // The original group is gone and the pgid number now belongs to a different
+  // incarnation: a new leader (different start-time), or a leaderless group
+  // whose members do not carry this session's token. Neither may be signalled.
+  setLeaderStartTime(2000);
+  expect(() => host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGKILL"))
+    .toThrow(/not proven/);
+  expect(killGroup).not.toHaveBeenCalledWith(pty.pgid, "SIGKILL");
+  setLeaderStartTime(undefined);
+  setMemberTokenKnown(false);
+  expect(() => host.stopIfIncarnation(created.id, created.generation, created.incarnation, "SIGKILL"))
+    .toThrow(/not proven/);
+  expect(killGroup).not.toHaveBeenCalledWith(pty.pgid, "SIGKILL");
+  expect(host.state(created.id)).toMatchObject({ status: "exited", processGroupEmpty: false });
 });
