@@ -351,4 +351,63 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     expect(dockerCalls).toEqual([["compose", "-p", "owned-proj-1", "down", "-v"]]);
   });
 
+  it("worktree-never-deleted: deletes only private runTmp, preserves worktree across all outcomes, and refuses unsafe tmpBase", async () => {
+    const env = makeFixtureEnv();
+
+    for (const [idx, outcome] of [
+      { exitCode: 0 },
+      { exitCode: 1, error: "boom" },
+      { exitCode: 1, signal: "SIGINT" as const },
+    ].entries()) {
+      const prepared = prepareAgyCageRun(
+        {
+          runId: `run-wt-${idx}`,
+          laneName: "lane-1",
+          conductor: "h-cond",
+          worktree: env.worktree,
+          repoRoot: env.repoRoot,
+          model: "gemini-4-hydrogen-high",
+          briefRef: `sha256:wt-${idx}`,
+          trustedRunDir: env.trustedRunDir,
+          tmpBase: env.tmpBase,
+          command: "bwrap",
+          args: ["--", "agy"],
+        },
+        makeRunningDeps(),
+      );
+      writeFileSync(join(prepared.manifest.tmpDir, "scratch.txt"), "ephemeral");
+      await prepared.finalize(outcome);
+      expect(existsSync(prepared.manifest.tmpDir)).toBe(false);
+      expect(existsSync(env.worktree)).toBe(true);
+      expect(readFileSync(join(env.worktree, "sentinel.txt"), "utf8")).toBe("keep-worktree\n");
+    }
+
+    const logContent = readFileSync(join(env.trustedRunDir, "worktrees-recorded.log"), "utf8");
+    expect(logContent).toContain(`${env.worktree}\tdone`);
+    expect(logContent).toContain(`${env.worktree}\tfailed`);
+    expect(logContent).toContain(`${env.worktree}\tcancelled`);
+
+    // Refuse unsafe tmpBase overlapping worktree, repoRoot, or host /tmp.
+    for (const badTmp of [env.worktree, env.repoRoot, "/tmp", "/var/tmp"]) {
+      expect(() =>
+        prepareAgyCageRun(
+          {
+            runId: "run-bad-tmp",
+            laneName: "lane-1",
+            conductor: "h-cond",
+            worktree: env.worktree,
+            repoRoot: env.repoRoot,
+            model: "gemini-4-hydrogen-high",
+            briefRef: "sha256:bad",
+            trustedRunDir: env.trustedRunDir,
+            tmpBase: badTmp,
+            command: "bwrap",
+            args: ["--", "agy"],
+          },
+          makeRunningDeps(),
+        ),
+      ).toThrow();
+    }
+  });
+
 });
