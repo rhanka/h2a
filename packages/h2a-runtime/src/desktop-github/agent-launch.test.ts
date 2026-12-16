@@ -12,6 +12,7 @@ for (const dir of [HOME, BIN]) mkdirSync(dir, { recursive: true });
 for (const helper of SENTINEL) writeFileSync(helper, `#!/bin/sh\ntouch "$0.invoked"\n`, { mode: 0o755 });
 for (const file of [GH, GIT, join(BIN, "gh")]) writeFileSync(file, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 const [GH_REAL, GIT_REAL] = [GH, GIT].map((file) => realpathSync(file));
+const PAIR = `credential.helper=${SENTINEL[0]}`;
 const HUMAN = `[credential]\n\thelper = ${SENTINEL[0]}\n[credential "https://github.com"]\n\thelper = ${SENTINEL[1]}\n`;
 writeFileSync(join(HOME, ".gitconfig"), HUMAN, { mode: 0o600 });
 symlinkSync(join(BIN, "gh"), join(ROOT, "evil-gh"));
@@ -50,6 +51,16 @@ expectLaunch("symlinkIntoLauncherRejected", ["gh", "pr", "list"], 0, [78, 0], { 
 expectLaunch("authStatusSafeAllowed", ["gh", "auth", "status", "--active"], 0, [0, 1]);
 expectLaunch("gitDashCRefused", ["git", "-c", `credential.helper=${SENTINEL[0]}`, "push"], 75, [64, 0]);
 expectLaunch("configEnvRefused", ["git", "--config-env=credential.helper=X", "push"], 75, [64, 0], { X: SENTINEL[0] });
+expectLaunch("workTreeDashCRefused", ["git", "--work-tree", ROOT, "-c", PAIR, "push"], 75, [64, 0]);
+expectLaunch("gitDirEnvRefused", ["git", "--git-dir", "g", "--config-env=credential.helper=X", "push"], 75, [64, 0]);
+expectLaunch("namespaceDashCRefused", ["git", "--namespace", "ns", "-c", PAIR, "push"], 75, [64, 0]);
+expectLaunch("dashCDirDashCRefused", ["git", "-C", ROOT, "-c", PAIR, "push"], 75, [64, 0]);
+expectLaunch("unknownGitGlobalRefused", ["git", "--no-such-global", "status"], 75, [64, 0]);
+expectLaunch("workTreeSeparateValueAllowed", ["git", "--work-tree", ROOT, "status"], 75, [0, 1]);
+expectLaunch("dashCDirSeparateValueAllowed", ["git", "-C", ROOT, "status"], 75, [0, 1]);
+expectLaunch("ghAliasSetRefused", ["gh", "alias", "set", "--shell", "leak", "x"], 0, [64, 0]);
+expectLaunch("ghAliasDeleteRefused", ["gh", "alias", "delete", "leak"], 0, [64, 0]);
+expectLaunch("ghUnknownCommandRefused", ["gh", "leak"], 0, [64, 0]);
 it("agentNeverFallsBackToDesktopHelper", () => {
   for (const helper of SENTINEL) rmSync(`${helper}.invoked`, { force: true });
   const over = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: SENTINEL[0] };
@@ -60,7 +71,8 @@ it("agentNeverFallsBackToDesktopHelper", () => {
 it("unlockedAgentUsesApprovedConsumerOnce", () => {
   const run = launch(["gh", "pr", "list"], agentEnv(), 0), spawn = run.spawns[0]!;
   expect([run.code, run.spawns.length, spawn.command, spawn.args]).toEqual([0, 1, GH_REAL, ["pr", "list"]]);
-  expect([spawn.env.GH_PROMPT_DISABLED, spawn.env.GH_PAGER, spawn.env.GH_DEBUG]).toEqual(["1", "cat", ""]); });
+  expect([spawn.env.GH_PROMPT_DISABLED, spawn.env.GH_PAGER, spawn.env.GH_DEBUG]).toEqual(["1", "cat", ""]);
+  expect(Object.values(spawn.env)).not.toContain(GH_REAL); });
 it("humanConfigurationRemainsByteIdentical", () => {
   const before = readFileSync(join(HOME, ".gitconfig"));
   for (const argv of [["gh", "pr", "list"], ["git", "push", "origin", "HEAD"]]) launch(argv, agentEnv(), 0);

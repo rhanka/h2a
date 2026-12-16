@@ -7,25 +7,41 @@ export type { AgentEnv };
 export const AGENT_COMMAND_UNSUPPORTED = 64, AGENT_LAUNCHER_INVALID = 78;
 export type LauncherDeps = { readonly check: () => number;
   readonly spawn: (c: string, a: string[], e: AgentEnv) => number };
-const isCredentialPair = (pair: string): boolean => /^credential(\..*)?\.helper$/i.test(pair.split("=")[0]!);
-function hasGitOverride(args: readonly string[]): boolean {
-  for (let i = 0; i < args.length; i++) { const arg = args[i]!;
+const GIT_FLAG_GLOBALS = new Set(["-v", "--version", "-h", "--help", "-p", "--paginate", "-P", "--no-pager",
+  "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--bare", "--html-path",
+  "--man-path", "--info-path", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"]);
+const GIT_VALUE_GLOBALS = new Set(["--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"]);
+function hasRefusedGitGlobal(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
     if (!arg.startsWith("-") || arg === "--") break;
-    if (["-C", "--git-dir", "--exec-path", "--namespace", "--super-prefix"].includes(arg)) { i++; continue; }
-    if ((arg === "-c" || arg === "--config-env") && isCredentialPair(args[++i] ?? "")) return true;
-    if (arg.startsWith("-c") && arg.length > 2 && isCredentialPair(arg.slice(2))) return true;
-    if (arg.startsWith("--config-env=") && isCredentialPair(arg.slice(13))) return true;
+    if (arg === "-c" || (arg.startsWith("-c") && arg.length > 2)) return true;
+    if (arg === "--config-env" || arg.startsWith("--config-env=")) return true;
+    if (arg.startsWith("--exec-path")) return true;
+    if (arg === "-C") { if (++i >= args.length) return true; continue; }
+    if (arg.startsWith("-C") && arg.length > 2) continue;
+    const name = arg.split("=")[0]!;
+    if (GIT_VALUE_GLOBALS.has(name)) { if (!arg.includes("=") && ++i >= args.length) return true; continue; }
+    if (arg.includes("=") || !GIT_FLAG_GLOBALS.has(arg)) return true;
   }
   return false; }
 const AUTH_FLAG = "--active|-h|--help|--(hostname|user)=\\S+|--(hostname|user) [^\\s-][^\\s]*";
 const isSafeAuthStatus = (args: readonly string[]): boolean =>
   args.length === 2 || new RegExp(`^(${AUTH_FLAG})( (${AUTH_FLAG}))*$`).test(args.slice(2).join(" "));
-const isRefusedGh = (a: readonly string[]): boolean => a[0] === "auth" ? a[1] !== "status" || !isSafeAuthStatus(a)
-  : (a[0] === "extension" || a[0] === "ext") && a[1] === "install";
+// Built-in top-level gh commands only: "alias" is deliberately absent, so
+// alias definitions and alias or extension invocations are refused with 64.
+const GH_BUILTINS = new Set(["auth", "browse", "codespace", "gist", "issue", "org", "pr", "project", "release",
+  "repo", "cache", "run", "workflow", "api", "attestation", "completion", "config", "extension", "ext", "gpg-key",
+  "label", "ruleset", "search", "secret", "ssh-key", "status", "variable", "help"]);
+function isRefusedGh(a: readonly string[]): boolean {
+  if (a[0] === undefined || a[0] === "--help" || a[0] === "-h" || a[0] === "--version") return false;
+  if (!GH_BUILTINS.has(a[0]!)) return true;
+  if (a[0] === "auth") return a[1] !== "status" || !isSafeAuthStatus(a);
+  return (a[0] === "extension" || a[0] === "ext") && a[1] === "install"; }
 export function runLauncher(argv: readonly string[], env: AgentEnv, deps: LauncherDeps): number {
   const [target, ...args] = argv, config = readLauncherConfig(env);
   if (!config) return AGENT_LAUNCHER_INVALID;
-  if (target === "git") return hasGitOverride(args) ? AGENT_COMMAND_UNSUPPORTED
+  if (target === "git") return hasRefusedGitGlobal(args) ? AGENT_COMMAND_UNSUPPORTED
     : deps.spawn(config.realGit, args, buildGitEnv(env));
   if (target !== "gh" || isRefusedGh(args)) return AGENT_COMMAND_UNSUPPORTED;
   const refusal = deps.check();
