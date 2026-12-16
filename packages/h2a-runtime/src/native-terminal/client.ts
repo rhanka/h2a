@@ -281,6 +281,10 @@ export class NativeTerminalClient {
     ) as Promise<NativeTerminalSessionState>;
   }
 
+  stopPaneIfCurrent(fence: import("./protocol.js").NativePaneStopFence): Promise<NativeTerminalSessionState> {
+    return this.#request("stop-pane-if-current", fence) as Promise<NativeTerminalSessionState>;
+  }
+
   respawnIfIncarnation(
     options: NativeTerminalRespawnOptions,
     timeoutMs = NATIVE_TERMINAL_SOFT_RESPAWN_REQUEST_TIMEOUT_MS,
