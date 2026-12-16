@@ -3069,6 +3069,14 @@ class Station {
         remaining.push(pending);
         continue;
       }
+      // Inventory may lag the relaunch refresh: posing the request against the
+      // incarnation the live view already holds would consume the pending.
+      const live = this.#liveView();
+      if (live?.sessionId === target.id && live.active !== undefined &&
+        live.active.lease.incarnation === target.incarnation && live.active.lease.generation === target.generation) {
+        remaining.push(pending);
+        continue;
+      }
       const epoch = this.#beginActivation();
       this.#request = { type: "activate", sessionId: target.id, takeover: false, epoch };
       this.#wakeLoop();
@@ -4604,7 +4612,7 @@ class Station {
     // stopped by the owner (even in P0), until a named human Resume succeeds.
     if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
       const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
-      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`;
+      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label} --attach`;
       this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
       this.#showCard([cardText], this.#t("station.card.dismiss"));
       return;
@@ -4646,7 +4654,7 @@ class Station {
     }
     if (pin?.stoppedByOwner === true || pin?.reason === "stopped-by-owner") {
       const outcomeNote = pin.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
-      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`;
+      const cardText = `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label} --attach`;
       this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
       this.#showCard([cardText], this.#t("station.card.dismiss"));
       return;
@@ -4664,7 +4672,7 @@ class Station {
         ? ` (${stopGate.detail === "effect.unknown" ? "effet inconnu" : stopGate.detail})` : "";
       const cardText =
         stopGate.code === "stopped-by-owner"
-          ? `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label}`
+          ? `${label} : arrêt manuel${outcomeNote} — reprendre via h2a resume ${label} --attach`
           : `${label}: registre indisponible${outcomeNote}`;
       this.#emit({ type: "card", kind: "ended", sessionId: convId, text: cardText });
       this.#showCard([cardText], this.#t("station.card.dismiss"));
