@@ -20,6 +20,7 @@ import {
   formatWpView,
 } from "./index.js";
 
+export const version = "0.1.0";
 export async function run(argv: readonly string[]): Promise<number> {
   const program = new Command("stp").exitOverride();
   registerAgentStatsCommands(program);

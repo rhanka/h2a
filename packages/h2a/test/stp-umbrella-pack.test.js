@@ -295,3 +295,47 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   assert.equal(h2aStpVer.status, 0, h2aStpVer.stderr);
   assert.equal(h2aStpVer.stdout, `stp ${h2aManifest.version}\n`);
 });
+
+test("@sentropic/cli library exports preserve 0.5.0 registry, verb, and federation semantics", async () => {
+  const cli = await import("../../cli/src/index.mjs");
+  assert.equal(cli.CLI_VERSION, "0.6.0-pre.1");
+  assert.equal(cli.FEDERATION_MANIFEST.length, 6);
+  assert.deepEqual(
+    cli.FEDERATION_MANIFEST.map((e) => e.name),
+    ["agent-stats", "design", "h2a", "knowledge", "remote", "track"],
+  );
+  assert.deepEqual(cli.sentropicCliCommandIntentAdapter.parseIntent(["app", "doctor"]), {
+    runnerId: "sentropic-cli",
+    source: "@sentropic/cli",
+    argv: ["app", "doctor"],
+  });
+
+  const reg = new cli.SubcommandRegistry();
+  reg.register({ name: "alpha", summary: "Alpha cmd", version: "1.0.0", run: async () => 0 });
+  assert.throws(() => reg.register({ name: "alpha", summary: "Dup", version: "1.0.0", run: async () => 0 }), cli.DuplicateSubcommandError);
+  assert.throws(() => reg.register({ name: "bad name", summary: "S", version: "1.0.0", run: async () => 0 }), cli.InvalidSubcommandError);
+
+  const verbs = new cli.VerbRegistry();
+  verbs.register({ verb: "report", ownerCli: "track", ownerArgv: ["report"] });
+  assert.throws(() => verbs.register({ verb: "report", ownerCli: "track", ownerArgv: ["report"] }), cli.DuplicateVerbError);
+
+  // Absent modules silently skip; non-absence import errors fail loudly.
+  const errors = [];
+  await cli.loadFederatedSubcommands(reg, {
+    error: (m) => errors.push(m),
+    importer: async () => { throw Object.assign(new Error("missing"), { code: "ERR_MODULE_NOT_FOUND" }); },
+  });
+  assert.deepEqual(errors, []);
+  await assert.rejects(
+    () => cli.loadFederatedSubcommands(reg, {
+      error: (m) => errors.push(m),
+      importer: async (spec) => {
+        if (spec === "@sentropic/track/cli") throw new SyntaxError("broken syntax");
+        throw Object.assign(new Error("missing"), { code: "ERR_MODULE_NOT_FOUND" });
+      },
+    }),
+    SyntaxError,
+  );
+  assert.ok(errors.some((m) => m.includes("track")));
+});
+
