@@ -212,3 +212,117 @@ describe("OPERATION_CANONICAL", () => {
     }
   });
 });
+
+describe("ANY_BOUND_FIELD_INVALIDATES", () => {
+  it("ANY_BOUND_FIELD_INVALIDATES: changing any single bound field changes the canonical digest", () => {
+    const base = makeBaseOperation({
+      effectiveArgsDigest: digestEffectiveArgs(["--model", "claude"]),
+    });
+    const baseDigest = computeHumanIntentOperationDigest(base);
+    expect(baseDigest).toMatch(SHA256_RE);
+
+    const altArgsDigest = digestEffectiveArgs(["--model", "agy"]);
+    expect(altArgsDigest).toMatch(SHA256_RE);
+    expect(altArgsDigest).not.toBe(base.effectiveArgsDigest);
+
+    const singleFieldMutations: Record<
+      Exclude<keyof HumanIntentOperationRecord, "schema">,
+      HumanIntentOperationRecord[Exclude<keyof HumanIntentOperationRecord, "schema">]
+    > = {
+      operation: "resume",
+      machineId: "fedcba9876543210fedcba9876543210",
+      repositoryBinding: "clone:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      workspaceId: "ws:99999999-8888-4777-8666-555555555555",
+      canonicalInstance: "claude:h2a:999999999999",
+      conversationId: "conv-0002",
+      launchId: "launch-0002",
+      runtimeProfile: "agy",
+      resolvedHost: "local-tmux",
+      effectiveCwd: "/srv/work/h2a-other",
+      effectiveArgsDigest: altArgsDigest,
+      attachmentMode: "detach",
+      replacementIntent: "replace",
+    };
+
+    const expectedBoundFields = HUMAN_INTENT_OPERATION_FIELDS.filter((field) => field !== "schema");
+    expect(Object.keys(singleFieldMutations).sort()).toEqual(expectedBoundFields);
+
+    const digests = [baseDigest];
+    for (const field of expectedBoundFields) {
+      const mutated = {
+        ...base,
+        [field]: singleFieldMutations[field],
+      };
+      const mutatedDigest = computeHumanIntentOperationDigest(mutated);
+      expect(mutatedDigest).toMatch(SHA256_RE);
+      expect(mutatedDigest).not.toBe(baseDigest);
+      digests.push(mutatedDigest);
+    }
+
+    const nullRepoDigest = computeHumanIntentOperationDigest({
+      ...base,
+      repositoryBinding: null,
+    });
+    expect(nullRepoDigest).toMatch(SHA256_RE);
+    expect(nullRepoDigest).not.toBe(baseDigest);
+    digests.push(nullRepoDigest);
+
+    const nullConvDigest = computeHumanIntentOperationDigest({
+      ...base,
+      conversationId: null,
+    });
+    expect(nullConvDigest).toMatch(SHA256_RE);
+    expect(nullConvDigest).not.toBe(baseDigest);
+    digests.push(nullConvDigest);
+
+    expect(new Set(digests).size).toBe(digests.length);
+  });
+
+  it("ANY_BOUND_FIELD_INVALIDATES: refuses unknown or extra fields including H6 nonce and expiry", () => {
+    const base = makeBaseOperation();
+    expect(parseHumanIntentOperation(base)).toBeDefined();
+    expect(computeHumanIntentOperationDigest(base)).toMatch(SHA256_RE);
+
+    const withNonEnumExtra = { ...base };
+    Object.defineProperty(withNonEnumExtra, "hiddenExtra", {
+      enumerable: false,
+      value: "secret",
+    });
+
+    const withSymbolKey = {
+      ...base,
+      [Symbol("extra")]: "bad",
+    };
+
+    const withOwnProto = Object.assign(Object.create(null) as Record<string, unknown>, base);
+    Object.defineProperty(withOwnProto, "__proto__", {
+      enumerable: true,
+      value: { polluted: true },
+    });
+
+    const { launchId: _dropped, ...withoutLaunch } = base;
+    const swappedUnknownKey = {
+      ...withoutLaunch,
+      unknownLaunchId: "launch-0001",
+    };
+
+    const extraFieldInputs: unknown[] = [
+      { ...base, extra: "unexpected" },
+      { ...base, nonce: "00".repeat(32) },
+      { ...base, expiry: 1_800_000_000_000 },
+      { ...base, expiresAtMs: 1_800_000_000_000 },
+      { ...base, extra: undefined },
+      withNonEnumExtra,
+      withSymbolKey,
+      withOwnProto,
+      swappedUnknownKey,
+    ];
+
+    for (const bad of extraFieldInputs) {
+      expect(parseHumanIntentOperation(bad)).toBeUndefined();
+      expect(() => canonicalizeHumanIntentOperation(bad)).toThrow();
+      expect(() => serializeHumanIntentOperation(bad)).toThrow();
+      expect(() => computeHumanIntentOperationDigest(bad)).toThrow();
+    }
+  });
+});
