@@ -4670,6 +4670,413 @@ describe("durable stopped-row projection (#997 D)", () => {
     expect(h.execCalls).toEqual([]);
     expect(h.fleet.all().every((s) => s.writes.length === 0)).toBe(true);
   });
+
+  it("pin_owner_restart_rejects_conflicting_conv_id_and_requires_exact_match", async () => {
+    const home = mkdtempSync(join(tmpdir(), "h2a-pin-collision-"));
+    tempDirs.push(home);
+    const cwd = join(home, "src", "h2a");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(join(home, ".h2a", "presence"), { recursive: true });
+    const verifiedOther = {
+      id: "shared-pin-other",
+      tool: "claude",
+      kind: "local-native",
+      cwd,
+      label: "shared-pin",
+      tmuxSession: "h2a-shared-pin",
+      source: "run",
+      sessionClass: "human",
+      convId: S2C2,
+      launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+      remoteControlName: "rc-other",
+      restorePolicy: "manual",
+      restorePolicyRevision: 2,
+      lastSeenAt: "2026-01-01T00:02:00.000Z",
+      enrolledAt: "2026-01-01T00:00:00.000Z",
+      stopIntent: {
+        opId: "op-other-verified",
+        revision: 2,
+        state: "effect.succeeded",
+        convId: S2C2,
+        requestedAt: "2026-01-01T00:02:00.000Z",
+        updatedAt: "2026-01-01T00:02:00.000Z",
+        nativeStop: {
+          managedName: "h2a-shared-pin",
+          generation: "fake-gen",
+          incarnation: "inc-other",
+          verifiedConvId: S2C2,
+          launch: {
+            tool: "claude",
+            cwd,
+            source: "run",
+            gatewayMode: "direct",
+            remoteControlName: "rc-other",
+          },
+        },
+      },
+    } as RegistryEntry;
+    const unverifiedPinned = {
+      id: "shared-pin-owner",
+      tool: "claude",
+      kind: "local-native",
+      cwd,
+      label: "shared-pin",
+      tmuxSession: "h2a-shared-pin",
+      source: "run",
+      sessionClass: "human",
+      convId: S2C1,
+      restorePolicy: "manual",
+      restorePolicyRevision: 1,
+      lastSeenAt: "2026-01-01T00:01:00.000Z",
+      enrolledAt: "2026-01-01T00:00:00.000Z",
+      stopIntent: {
+        opId: "op-pinned-unverified",
+        revision: 1,
+        state: "effect.succeeded",
+        convId: S2C1,
+        requestedAt: "2026-01-01T00:01:00.000Z",
+        updatedAt: "2026-01-01T00:01:00.000Z",
+      },
+    } as RegistryEntry;
+    const convlessSameName = {
+      ...unverifiedPinned,
+      id: "shared-pin-convless",
+      convId: undefined,
+      stopIntent: {
+        ...unverifiedPinned.stopIntent!,
+        opId: "op-convless",
+        convId: undefined,
+      },
+    } as RegistryEntry;
+    const config = {
+      layout: {
+        groups: [
+          {
+            title: "core",
+            open: true,
+            projects: ["h2a"],
+            pinned: [{ convId: S2C1, label: "shared-pin" }],
+          },
+        ],
+      },
+    };
+    const regBoth = join(home, "reg-both.json");
+    writeFileSync(regBoth, JSON.stringify({ version: 1, entries: [unverifiedPinned, verifiedOther] }));
+    const regConvless = join(home, "reg-convless.json");
+    writeFileSync(regConvless, JSON.stringify({ version: 1, entries: [convlessSameName, verifiedOther] }));
+    const fakeProbes = {
+      listTmuxPanes: async () => ({ known: true as const, panes: [] }),
+      listProcProcesses: () => [],
+      listClaudeSessions: () => [],
+    };
+    for (const consultationMode of [false, true] as const) {
+      const snapBoth = await buildLiveRightPanelSnapshot({
+        currentSessionId: "",
+        home,
+        h2aRoot: join(home, ".h2a"),
+        env: {},
+        registryPath: regBoth,
+        config,
+        consultationMode,
+        collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+        listTmux: async () => ({ known: true, sessions: [] }),
+        activeWriterProbes: fakeProbes,
+        unmanagedProbe: async () => [],
+        listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+        trackSources: [],
+      });
+      const pinBoth = snapBoth.workspaces.find((w) => w.title === "core")?.pinned?.[0];
+      expect(pinBoth?.stoppedByOwner).toBe(true);
+      expect(pinBoth?.relaunch).toBeUndefined();
+      expect(pinBoth?.ownerRestart).toMatchObject({
+        state: "unavailable",
+        reason: "conversation-unverified",
+        id: "shared-pin-owner",
+        convId: S2C1,
+        opId: "op-pinned-unverified",
+        revision: 1,
+      });
+      expect(pinBoth?.ownerRestart?.convId).not.toBe(S2C2);
+      expect(pinBoth?.ownerRestart?.opId).not.toBe("op-other-verified");
+
+      const snapConvless = await buildLiveRightPanelSnapshot({
+        currentSessionId: "",
+        home,
+        h2aRoot: join(home, ".h2a"),
+        env: {},
+        registryPath: regConvless,
+        config,
+        consultationMode,
+        collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+        listTmux: async () => ({ known: true, sessions: [] }),
+        activeWriterProbes: fakeProbes,
+        unmanagedProbe: async () => [],
+        listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+        trackSources: [],
+      });
+      const pinConvless = snapConvless.workspaces.find((w) => w.title === "core")?.pinned?.[0];
+      expect(pinConvless?.stoppedByOwner).toBe(true);
+      expect(pinConvless?.relaunch).toBeUndefined();
+      expect(pinConvless?.ownerRestart).toMatchObject({
+        state: "unavailable",
+        reason: "conversation-unverified",
+        convId: S2C1,
+      });
+      expect(pinConvless?.ownerRestart?.convId).not.toBe(S2C2);
+      expect(pinConvless?.ownerRestart?.opId).not.toBe("op-other-verified");
+    }
+  });
+
+  it("unpinned_stopped_rows_survive_name_collisions_with_unambiguous_ids_and_conflict_status", async () => {
+    const mkVerifiedStopped = (
+      id: string,
+      label: string,
+      managedName: string,
+      convId: string,
+      cwd: string,
+      opId: string,
+      revision: number,
+    ): RegistryEntry => ({
+      id,
+      tool: "claude",
+      kind: "local-native",
+      cwd,
+      label,
+      tmuxSession: managedName,
+      source: "run",
+      sessionClass: "human",
+      convId,
+      launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+      remoteControlName: `rc-${id}`,
+      restorePolicy: "manual",
+      restorePolicyRevision: revision,
+      lastSeenAt: `2026-01-01T00:0${revision}:00.000Z`,
+      enrolledAt: "2026-01-01T00:00:00.000Z",
+      stopIntent: {
+        opId,
+        revision,
+        state: "effect.succeeded",
+        convId,
+        requestedAt: `2026-01-01T00:0${revision}:00.000Z`,
+        updatedAt: `2026-01-01T00:0${revision}:00.000Z`,
+        nativeStop: {
+          managedName,
+          generation: "fake-gen",
+          incarnation: `inc-${id}`,
+          verifiedConvId: convId,
+          launch: {
+            tool: "claude",
+            cwd,
+            source: "run",
+            gatewayMode: "direct",
+            remoteControlName: `rc-${id}`,
+          },
+        },
+      },
+    } as RegistryEntry);
+
+    // 1) Live different-conversation session sharing the stopped session's managed name.
+    const hLive = new Harness({
+      tty: true,
+      sessions: [{
+        id: "h2a-shared-lane",
+        project: "h2a",
+        label: "shared-live",
+        host: "/fake/host-1.sock",
+        mtime: 1_700_000_200_000,
+        convId: S2C2,
+      }],
+      unmanagedProbe: async () => [],
+      station: { lazy: false },
+    });
+    hLive.autoDetach = false;
+    const liveRegPath = join(hLive.home, "registry.json");
+    const liveReg = JSON.parse(readFileSync(liveRegPath, "utf8")) as { version: number; entries: RegistryEntry[] };
+    const liveCwd = join(hLive.home, "src", "h2a");
+    const stoppedColliding = mkVerifiedStopped("shared-old", "shared-old", "h2a-shared-lane", S2C1, liveCwd, "op-old", 1);
+    writeFileSync(liveRegPath, JSON.stringify({ version: 1, entries: [stoppedColliding, ...liveReg.entries] }, null, 2));
+
+    let liveCardsBefore = 0;
+    let collidingRowId = "";
+    hLive.step(
+      hLive.waitUntil(
+        (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+        "live collision hydrated",
+      ),
+      (x) => {
+        const core = x.lastSnapshot().workspaces.find((w) => w.title === "core")!;
+        const liveRow = core.sessions.find((s) => s.id === "h2a-shared-lane");
+        expect(liveRow).toBeDefined();
+        expect(liveRow?.convId).toBe(S2C2);
+        const stoppedRow = core.sessions.find((s) => s.convId === S2C1) as
+          | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+              stoppedByOwner?: boolean;
+              ownerRestart?: unknown;
+              relaunch?: unknown;
+            })
+          | undefined;
+        expect(stoppedRow).toBeDefined();
+        expect(stoppedRow?.id).not.toBe("h2a-shared-lane");
+        expect(new Set(core.sessions.map((s) => s.id)).size).toBe(core.sessions.length);
+        expect(stoppedRow?.stoppedByOwner).toBe(true);
+        expect(stoppedRow?.status).toBe("paused");
+        expect(stoppedRow?.relaunch).toBeUndefined();
+        expect(stoppedRow?.ownerRestart).toMatchObject({
+          state: "unavailable",
+          reason: "active-elsewhere",
+          id: "shared-old",
+          managedName: "h2a-shared-lane",
+          convId: S2C1,
+          opId: "op-old",
+          revision: 1,
+        });
+        collidingRowId = stoppedRow!.id;
+        liveCardsBefore = x.of("card").length;
+        x.selectRow(collidingRowId);
+        x.stdin.type("\r");
+      },
+      hLive.waitUntil((x) => x.of("card").length > liveCardsBefore, "colliding stopped enter card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended", sessionId: S2C1 });
+        x.stdin.type("\r");
+        x.stdin.type(DETACH);
+      },
+    );
+    expect(await hLive.run()).toBe(0);
+    expect(hLive.execCalls).toEqual([]);
+    expect(hLive.fleet.all().every((s) => s.writes.length === 0)).toBe(true);
+
+    // Verify consultationMode also preserves the stopped row as unavailable across live name collision.
+    const consultLiveSnap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home: hLive.home,
+      h2aRoot: join(hLive.home, ".h2a"),
+      env: {},
+      registryPath: liveRegPath,
+      config: { layout: { groups: [{ title: "core", open: true, projects: ["h2a"] }] } },
+      consultationMode: true,
+      collectNative: async () => ({
+        complete: true,
+        sessions: [{
+          id: "h2a-shared-lane",
+          socketPath: "/fake/host-1.sock",
+          pid: 4242,
+          cwd: liveCwd,
+          startedAt: "2026-01-01T00:02:00.000Z",
+          status: "running",
+          controlled: false,
+          generation: "fake-gen",
+          incarnation: "inc-live",
+        }],
+        hosts: [],
+      }),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      activeWriterProbes: {
+        listTmuxPanes: async () => ({ known: true, panes: [] }),
+        listProcProcesses: () => [],
+        listClaudeSessions: () => [],
+      },
+      unmanagedProbe: async () => [],
+      listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+      trackSources: [],
+    });
+    const consultCore = consultLiveSnap.workspaces.find((w) => w.title === "core")!;
+    const consultStopped = consultCore.sessions.find((s) => s.convId === S2C1) as
+      | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+          stoppedByOwner?: boolean;
+          ownerRestart?: unknown;
+        })
+      | undefined;
+    expect(consultStopped).toBeDefined();
+    expect(consultStopped?.id).not.toBe("h2a-shared-lane");
+    expect(consultStopped?.ownerRestart).toMatchObject({
+      state: "unavailable",
+      reason: "active-elsewhere",
+      convId: S2C1,
+      managedName: "h2a-shared-lane",
+    });
+
+    // 2) Two historical stopped conversations sharing the same managed name.
+    const hHist = new Harness({
+      tty: true,
+      sessions: [],
+      unmanagedProbe: async () => [],
+      station: { lazy: false },
+    });
+    hHist.autoDetach = false;
+    const histCwd = join(hHist.home, "src", "h2a");
+    mkdirSync(histCwd, { recursive: true });
+    const histRegPath = join(hHist.home, "registry.json");
+    const histOne = mkVerifiedStopped("hist-1", "hist-one", "h2a-hist-lane", S2C1, histCwd, "op-h1", 1);
+    const histTwo = mkVerifiedStopped("hist-2", "hist-two", "h2a-hist-lane", S2C2, histCwd, "op-h2", 2);
+    writeFileSync(histRegPath, JSON.stringify({ version: 1, entries: [histOne, histTwo] }, null, 2));
+
+    let histCardsBefore = 0;
+    let histRow1Id = "";
+    let histRow2Id = "";
+    hHist.step(
+      hHist.waitUntil(
+        (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+        "historical collision hydrated",
+      ),
+      (x) => {
+        const core = x.lastSnapshot().workspaces.find((w) => w.title === "core")!;
+        const r1 = core.sessions.find((s) => s.convId === S2C1) as
+          | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+              stoppedByOwner?: boolean;
+              ownerRestart?: unknown;
+            })
+          | undefined;
+        const r2 = core.sessions.find((s) => s.convId === S2C2) as
+          | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+              stoppedByOwner?: boolean;
+              ownerRestart?: unknown;
+            })
+          | undefined;
+        expect(r1).toBeDefined();
+        expect(r2).toBeDefined();
+        expect(r1!.id).not.toBe(r2!.id);
+        expect(new Set(core.sessions.map((s) => s.id)).size).toBe(2);
+        expect(r1?.ownerRestart).toMatchObject({
+          state: "ready",
+          id: "hist-1",
+          managedName: "h2a-hist-lane",
+          convId: S2C1,
+          opId: "op-h1",
+          revision: 1,
+        });
+        expect(r2?.ownerRestart).toMatchObject({
+          state: "ready",
+          id: "hist-2",
+          managedName: "h2a-hist-lane",
+          convId: S2C2,
+          opId: "op-h2",
+          revision: 2,
+        });
+        histRow1Id = r1!.id;
+        histRow2Id = r2!.id;
+        histCardsBefore = x.of("card").length;
+        x.selectRow(histRow1Id);
+        x.stdin.type("\r");
+      },
+      hHist.waitUntil((x) => x.of("card").length > histCardsBefore, "hist row 1 card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended", sessionId: S2C1 });
+        x.stdin.type("\r");
+        histCardsBefore = x.of("card").length;
+        x.selectRow(histRow2Id);
+        x.stdin.type("\r");
+      },
+      hHist.waitUntil((x) => x.of("card").length > histCardsBefore, "hist row 2 card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended", sessionId: S2C2 });
+        x.stdin.type("\r");
+        x.stdin.type(DETACH);
+      },
+    );
+    expect(await hHist.run()).toBe(0);
+    expect(hHist.execCalls).toEqual([]);
+  });
 });
 
 describe("S2 D1: in-place relaunch of the process in place", () => {
