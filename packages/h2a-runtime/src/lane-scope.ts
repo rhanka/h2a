@@ -2,21 +2,21 @@ import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:chi
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
-export type ScopePropertyKey =
-  | "MemoryMax"
-  | "MemoryHigh"
-  | "MemorySwapMax"
-  | "CPUQuota"
-  | "IOWeight"
-  | "TasksMax";
+export type ScopePropertyKey = "MemoryHigh" | "MemoryMax" | "TasksMax" | "MemorySwapMax" | "CPUQuota" | "IOWeight";
 export type ScopeProperties = Partial<Record<ScopePropertyKey, string | number>>;
 export type CommandOutput = { status: number | null; stdout: string; stderr: string; error?: Error };
-export type ScopeStopResult = { stopped: boolean; populatedZero: boolean; reason?: string };
-export type ScopeInspection = { active: boolean; cgroupPath?: string; populated?: boolean };
+export type ScopeStopResult = {
+  stopped: boolean; populatedZero: boolean; invocationId?: string; cgroupPath?: string; reason?: string;
+};
+export type ScopeInspection = {
+  ok?: boolean; active: boolean; cgroupPath?: string; invocationId?: string; populated?: boolean; reason?: string;
+};
+export type ScopeTarget = { cgroupPath?: string; slice?: string; invocationId?: string; centralCgroup?: string };
 export type TransientScopeSpec = {
   unit: string;
   slice: string;
   properties: ScopeProperties;
+  runtimeLimitMs?: number;
   nice?: number;
   description?: string;
   centralCgroup?: string;
@@ -25,10 +25,15 @@ export type TransientScopeSpec = {
   cwd: string;
   env?: NodeJS.ProcessEnv;
 };
+export type StartTransientUnitReq = Pick<
+  TransientScopeSpec,
+  "unit" | "slice" | "properties" | "nice" | "description"
+> & { pid: number };
 export type LaneScopeDeps = {
   platform?: NodeJS.Platform;
   spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
   runSystemctl?: (args: readonly string[]) => CommandOutput;
+  startTransientUnit?: (req: StartTransientUnitReq) => CommandOutput;
   readProcCgroup?: (pid: number | "self") => string;
   readCgroupFile?: (path: string) => string;
   cgroupRoot?: string;
@@ -36,8 +41,27 @@ export type LaneScopeDeps = {
   pollIntervalMs?: number;
 };
 export type ScopeRunResult =
-  | { ok: true; unit: string; slice: string; cgroupPath: string; exitCode: number; signal: NodeJS.Signals | null }
-  | { ok: false; code: "lane-isolation-unavailable"; reason: string };
+  | {
+      ok: true;
+      unit: string;
+      slice: string;
+      cgroupPath: string;
+      invocationId?: string;
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+      stopResult?: ScopeStopResult;
+    }
+  | {
+      ok: false;
+      code: "lane-isolation-unavailable" | "lane-termination-uncertain";
+      reason: string;
+      stopResult?: ScopeStopResult;
+      cgroupPath?: string;
+      invocationId?: string;
+      exitCode?: number | null;
+      signal?: NodeJS.Signals | null;
+      timedOut?: boolean;
+    };
 
 const UNIT_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]*\.scope$/;
 const SLICE_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]*\.slice$/;
@@ -320,7 +344,12 @@ export function inspectTransientScope(unit: string, deps: LaneScopeDeps = {}): S
 }
 
 /** Stop a transient user scope and verify whether its cgroup is unpopulated. */
-export function stopTransientScope(unit: string, cgroupPath?: string, deps: LaneScopeDeps = {}): ScopeStopResult {
+export function stopTransientScope(
+  unit: string,
+  target?: string | ScopeTarget,
+  deps: LaneScopeDeps = {},
+): ScopeStopResult {
+  const cgroupPath = typeof target === "string" ? target : target?.cgroupPath;
   assertUnitOrSlice(unit, UNIT_RE, "unit");
   const result = (deps.runSystemctl ?? runSystemctlDefault)(["--user", "stop", unit]);
   if (result.error || result.status !== 0) {
