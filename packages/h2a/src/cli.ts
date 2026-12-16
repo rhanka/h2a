@@ -2466,6 +2466,7 @@ export async function runMcpServe(
     /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
     agentStartTime?: number;
     runExecutor?: H2aRunExecutor;
+    memoryService?: RunMcpStdioOptions["memoryService"];
     focusBuildManager?: import("./runtime/mcp/focus-jobs.js").FocusBuildManager;
     /**
      * The central's shared identity-worker gate. Every attachment of one central
@@ -2718,6 +2719,7 @@ export async function runMcpServe(
       ...(io.runExecutor ? { runExecutor: io.runExecutor } : io.centralAttachment ? {
         runExecutor: request => executeH2aRunWithAsyncSpawn(request, spawn, undefined, readinessEnv)
       } : {}),
+      ...(io.memoryService ? { memoryService: io.memoryService } : {}),
       ...(io.focusBuildManager ? { focusBuildManager: io.focusBuildManager } : {}),
       ...(io.identityWorkerGate ? { identityWorkerGate: io.identityWorkerGate } : {}),
       stdin: io.stdin as never,

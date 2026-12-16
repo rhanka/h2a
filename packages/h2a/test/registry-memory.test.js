@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -392,4 +393,30 @@ test("L2: builtin identity, loaded version and six-tool surface must match the l
     await assert.rejects(composeDaemonRegistry({ view: "combined", root, lock: lockFor(), memory: f.memory }), /missing_binding|invalid_entry/);
     assert.equal(f.calls.length, 0);
   }
+}));
+
+test("MEM-C2: a launch reaches memory only through the transport of the host registration", async () => scratch(async root => {
+  mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
+  const workspace = mkdtempSync(join(process.cwd(), "tmp", ".h2a-memory-test-"));
+  execFileSync("git", ["init", "-q", workspace]);
+  const run = async service => {
+    const launched = [];
+    const handle = openCentralAttachment(root, workspace, createLocalStore({ root }), undefined, async () => {},
+      () => request => { launched.push(request); return { ok: true, state: "started", launchId: request.name }; },
+      undefined, { lock: lockFor(), memory: { ...fixture().memory, ...(service ? { service } : {}) } });
+    try {
+      await handle.ready;
+      const result = await handle.mcp.callTool("h2a_run", { profile: "codex", name: service ? "bound" : "unbound", workspace, prompt: "Demo brief.", background: true,
+        gateway: "off", headless: true, h2aSidecar: false, memory: "engram" });
+      assert.equal(launched.length, 1);
+      return result.memory;
+    } finally { await handle.close(); }
+  };
+  try {
+    assert.equal((await run(undefined)).reason, "memory-service-not-bound");
+    let resolved = 0;
+    const refusing = { hostScope: "host-demo", purposeRef: "purpose-demo", resolveSession: async () => { resolved++; throw Object.assign(new Error("down"), { code: "ECONNREFUSED" }); } };
+    const bound = await run(refusing);
+    assert.deepEqual({ resolved, reason: bound.reason, code: bound.code }, { resolved: 1, reason: "memory-service-unavailable", code: "ECONNREFUSED" });
+  } finally { rmSync(workspace, { recursive: true, force: true }); }
 }));

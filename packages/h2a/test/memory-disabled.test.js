@@ -1,6 +1,7 @@
 // MEM-C2 regressions: memory off means zero memory calls, an outage is reported
 // without touching the launch, and recall stays inside its fixed bounds.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ async function withWorkspace(fn) {
   const workspaceRoot = realpathSync(process.cwd());
   mkdirSync(join(workspaceRoot, "tmp"), { recursive: true });
   const workspace = mkdtempSync(join(workspaceRoot, "tmp", ".h2a-memory-test-"));
+  execFileSync("git", ["init", "-q", workspace]);
   const state = mkdtempSync(join(tmpdir(), "h2a-memory-state-"));
   let names = 0;
   const args = extra => ({ profile: "codex", name: `lane-${++names}`, workspace, prompt: PROMPT, background: true, gateway: "off", headless: true, h2aSidecar: false, ...extra });
@@ -27,7 +29,7 @@ async function withWorkspace(fn) {
     const result = await server.callTool("h2a_run", input);
     return { input, result, launched, again: () => server.callTool("h2a_run", { name: input.name }) };
   };
-  try { return await fn({ workspaceRoot, workspace, args, launch }); }
+  try { return await fn({ workspaceRoot, workspace, state, args, launch }); }
   finally {
     rmSync(workspace, { recursive: true, force: true });
     rmSync(state, { recursive: true, force: true });
@@ -170,4 +172,27 @@ test("a record removed between search and get is dropped, and a poll never recal
 
   const substituted = port({ records, engram_memory_get: () => envelope({ record: records[1] }) });
   assert.equal((await launch({ memory: "engram" }, substituted)).result.memory.reason, "memory-response-invalid", "an answer for another record is refused");
+}));
+
+test("a native resume is bound to its conversation and recalls only when it carries a brief", async () => withWorkspace(async ({ workspace, state }) => {
+  const { runMemoryHook } = await import("../dist/run/memory-hook.js");
+  const service = port({ records: [record(0, "Kept.")] });
+  const resume = { phase: "resume", workspace, conversationId: "conversation-demo" };
+  const silent = await runMemoryHook(resume, service);
+  assert.deepEqual(service.calls, [{ name: "resolveSession" }], "no query is invented for a resume without a brief");
+  assert.equal("prompt" in silent, false);
+  assert.equal(silent.report.effective, "engram");
+  assert.equal("recall" in silent.report, false);
+
+  const briefed = await runMemoryHook({ ...resume, prompt: PROMPT }, service);
+  assert.ok(briefed.prompt.startsWith(PROMPT) && briefed.prompt.includes("Kept."));
+  assert.deepEqual(briefed.report.session, silent.report.session, "one conversation keeps one pseudonym");
+  assert.ok(!JSON.stringify(briefed.report).includes("conversation-demo"), "the native id is never exposed");
+  const other = await runMemoryHook({ ...resume, conversationId: "conversation-other" }, service);
+  assert.notEqual(other.report.session.sessionPseudoId, silent.report.session.sessionPseudoId);
+
+  const calls = service.calls.length;
+  const outside = await runMemoryHook({ ...resume, workspace: state, prompt: PROMPT }, service);
+  assert.deepEqual(outside, { prompt: PROMPT, report: { requested: "engram", effective: "unavailable", reason: "memory-binding-unavailable", code: "worktree_unresolved" } });
+  assert.equal(service.calls.length, calls, "an unresolved worktree is never sent to the service");
 }));
