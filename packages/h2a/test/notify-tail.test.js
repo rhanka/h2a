@@ -22,9 +22,10 @@ import { negotiationJournalFile } from "../dist/runtime/local-files/paths.js";
 // CENTRAL-BOUND-01 NOTIFY-TAIL-01 (#1011): the notification tick only needs a
 // negotiation journal's count and last entry. The store must serve that tail
 // from a stamp-cached verified head instead of re-reading and re-verifying
-// the whole journal on every tick, must verify only appended records on
-// append-only growth, and must never serve a stale verified tail after the
-// journal file is replaced or corrupted.
+// the whole journal on every tick while the stamp is unchanged, must fully
+// re-verify the whole chain on any stamp change (growth alone does not prove
+// append-only integrity), and must never serve a stale verified tail after
+// the journal file is replaced or corrupted.
 
 function freshStore(t) {
   const root = mkdtempSync(join(tmpdir(), "h2a-notify-tail-"));
@@ -112,7 +113,7 @@ test("unchangedStampAvoidsJournalRead", (t) => {
   assert.equal(counts.parses, 0, "the cached verified tail stays authoritative for unchanged stamps");
 });
 
-test("appendVerifiesOnlyNewRecords", (t) => {
+test("changedStampForcesFullVerification", (t) => {
   const store = freshStore(t);
   const negotiationId = "nego-tail-append";
   const file = journalFile(store, negotiationId);
@@ -127,16 +128,122 @@ test("appendVerifiesOnlyNewRecords", (t) => {
   assert.equal(afterAppend.count, 4);
   assert.equal(afterAppend.last.id, "evt-004");
   assert.equal(afterAppend.last.contentHash, appended.contentHash);
-  assert.equal(counts.fullReads, 0, "an append must be tailed, not re-read in full");
-  assert.equal(counts.parses, 1, "an append must parse only the one appended record");
+  assert.equal(counts.fullReads, 1, "a changed stamp must re-read the whole journal");
+  assert.equal(counts.parses, 4, "a changed stamp must parse and verify every record, not only the appended one");
   const corrupt = appendJournalEntry(afterAppend.last, payload("evt-005"));
   const tampered = { ...corrupt, body: { note: "evil" } };
   appendFileSync(file, JSON.stringify(tampered) + "\n", "utf8");
   assert.throws(
     () => store.readNegotiationJournalTail(negotiationId),
     /corrupt journal chain at index 4/,
-    "the appended record itself is verified against the cached head"
+    "the appended record itself is verified in the full chain"
   );
+});
+
+test("middleRecordCorruptionWithAppendIsRejected", (t) => {
+  const store = freshStore(t);
+  const negotiationId = "nego-tail-middle-corrupt";
+  const file = journalFile(store, negotiationId);
+  seed(store, negotiationId, ["evt-001", "evt-002", "evt-003"]);
+  const warm = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(warm.count, 3);
+  const intact = fs.readFileSync(file, "utf8");
+  const lines = intact.split("\n");
+  const corruptedMiddle = lines[1].replace('"good"', '"evil"');
+  assert.notEqual(corruptedMiddle, lines[1]);
+  assert.equal(corruptedMiddle.length, lines[1].length);
+  lines[1] = corruptedMiddle;
+  writeFileSync(file, lines.join("\n"), "utf8");
+  const successor = appendJournalEntry(warm.last, payload("evt-004"));
+  appendFileSync(file, JSON.stringify(successor) + "\n", "utf8");
+  assert.throws(
+    () => store.readNegotiationJournalTail(negotiationId),
+    /corrupt journal chain at index 1/,
+    "growth must not hide corruption of a middle record behind a valid successor"
+  );
+  assert.throws(
+    () => store.readNegotiationJournalTail(negotiationId),
+    /corrupt journal chain at index 1/,
+    "the corrupt grown journal keeps failing instead of being cached as verified"
+  );
+  writeFileSync(file, intact + JSON.stringify(successor) + "\n", "utf8");
+  const healed = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(healed.count, 4);
+  assert.equal(healed.last.id, "evt-004");
+  assert.equal(healed.last.contentHash, successor.contentHash);
+});
+
+test("concurrentRewriteDuringFullReadIsNotCached", (t) => {
+  const store = freshStore(t);
+  const negotiationId = "nego-tail-concurrent-rewrite";
+  const file = journalFile(store, negotiationId);
+  seed(store, negotiationId, ["evt-001", "evt-002", "evt-003"]);
+  const warm = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(warm.count, 3);
+  const appended = appendJournalEntry(warm.last, payload("evt-004"));
+  appendFileSync(file, JSON.stringify(appended) + "\n", "utf8");
+  const concurrent = appendJournalEntry(appended, payload("evt-005"));
+  const originalReadFileSync = fs.readFileSync;
+  let fullReads = 0;
+  let concurrentDone = false;
+  t.mock.method(fs, "readFileSync", function (p, ...args) {
+    const out = Reflect.apply(originalReadFileSync, this, [p, ...args]);
+    if (p === file) {
+      fullReads++;
+      if (!concurrentDone) {
+        concurrentDone = true;
+        appendFileSync(file, JSON.stringify(concurrent) + "\n", "utf8");
+      }
+    }
+    return out;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const during = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(concurrentDone, true, "the concurrent append landed during the full read");
+  assert.equal(during.count, 4, "the verified snapshot that was read is returned");
+  assert.equal(during.last.id, "evt-004");
+  fullReads = 0;
+  const after = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(after.count, 5, "the next read must observe the concurrent record");
+  assert.equal(after.last.id, "evt-005");
+  assert.equal(after.last.contentHash, concurrent.contentHash);
+  assert.equal(fullReads, 1, "a candidate whose post-read stamp moved must not be published to the cache");
+  fullReads = 0;
+  const stable = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(stable.count, 5);
+  assert.equal(fullReads, 0, "the now-stable verified tail is served from the stamp cache");
+});
+
+test("failedFullReadDoesNotAdvanceVerifiedCache", (t) => {
+  const store = freshStore(t);
+  const negotiationId = "nego-tail-failed-read";
+  const file = journalFile(store, negotiationId);
+  seed(store, negotiationId, ["evt-001", "evt-002", "evt-003"]);
+  const warm = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(warm.count, 3);
+  const appended = appendJournalEntry(warm.last, payload("evt-004"));
+  appendFileSync(file, JSON.stringify(appended) + "\n", "utf8");
+  const originalReadFileSync = fs.readFileSync;
+  t.mock.method(fs, "readFileSync", function (p, ...args) {
+    if (p === file) throw new Error("simulated journal read failure");
+    return Reflect.apply(originalReadFileSync, this, [p, ...args]);
+  });
+  syncBuiltinESMExports();
+  assert.throws(
+    () => store.readNegotiationJournalTail(negotiationId),
+    /simulated journal read failure/,
+    "a failed full read on a changed stamp must surface, not be served from cache"
+  );
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  const after = store.readNegotiationJournalTail(negotiationId);
+  assert.equal(after.count, 4, "the failed read must not stamp the new file onto the old count/last pair");
+  assert.equal(after.last.id, "evt-004");
+  assert.equal(after.last.contentHash, appended.contentHash);
 });
 
 test("replacementInvalidatesVerifiedTail", (t) => {
