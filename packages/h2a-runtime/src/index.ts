@@ -6212,11 +6212,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     .option("--fork", "rejected on resume")
     .option("--fork-session", "rejected on resume")
     .action(async (slug: string | undefined, opts: StrictOwnerStopResumeOptions) => {
-        const emitJson = (payload: Record<string, unknown>): void => {
-          if (opts.json) process.stdout.write(
-            `${JSON.stringify({ kind: "h2a.resume.result", version: 1, ...payload })}\n`,
-          );
-        };
+        const emitJson = (p: Record<string, unknown>) => opts.json &&
+          process.stdout.write(`${JSON.stringify({ kind: "h2a.resume.result", version: 1, ...p })}\n`);
         const failStrict = (code: string, error: string): undefined => {
           process.stderr.write(`[h2a] ${error}\n`);
           emitJson({ ok: false, state: "refused", code, error });
@@ -6231,14 +6228,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (!native.ok) return failStrict("native-host-unavailable", native.reason);
           const { entry: se, convId, managedName, launch, opId, revision } = strictRes;
           const remoteUrl = getConfiguredRemoteOptional();
-          const ok = await guardConvWriters({
-            convId, cwd: launch.cwd, excludeId: se.id,
-            ...(remoteUrl ? { fetchRemoteSessions: () => listRemoteSessions(remoteUrl) } : {}),
-          });
-          if (!ok) return failStrict("competing-writer", `conversation ${convId} already has a live writer.`);
-          const gwMode = resolveResumedGatewayMode(
-            launch.tool, "auto", launch.gatewayMode, launch.gatewayProvenance,
-          );
+          if (!(await guardConvWriters({ convId, cwd: launch.cwd, excludeId: se.id,
+            ...(remoteUrl ? { fetchRemoteSessions: () => listRemoteSessions(remoteUrl) } : {}) }))) {
+            return failStrict("competing-writer", `conversation ${convId} already has a live writer.`);
+          }
+          const gwMode = resolveResumedGatewayMode(launch.tool, "auto", launch.gatewayMode, launch.gatewayProvenance);
           const useBare = resolveClaudeBare(launch.tool, launch.bare, gwMode === "gateway");
           const args = localResumeArgs(launch.tool, convId, {
             bare: useBare, manual: isD2ProxiedClaude(launch.tool, gwMode), cwd: launch.cwd,
