@@ -1,6 +1,7 @@
 import {
   H2A_SESSION_NOTIFICATION_TOPICS,
   isActiveBlockage,
+  type H2ABlockage,
   type H2ASession,
   type H2ASessionNotificationTopic
 } from "@sentropic/h2a";
@@ -70,11 +71,12 @@ function readInboxIds(store: LocalStore, instance: string): string[] {
   }
 }
 
-function readJournalLength(store: LocalStore, negotiationId: string): number {
+function readJournalTail(store: LocalStore, negotiationId: string): NegotiationSnapshot {
   try {
-    return store.readNegotiationJournal(negotiationId).length;
+    const journal = store.readNegotiationJournal(negotiationId);
+    return { count: journal.length, lastHash: digest(journal.at(-1) ?? null) };
   } catch {
-    return 0;
+    return { count: 0, lastHash: digest(null) };
   }
 }
 
@@ -85,6 +87,98 @@ function emptyDiffState(): SessionDiffState {
     negotiations: new Map(),
     blocked: new Set()
   };
+}
+
+/** One immutable scan of the shared state: presence, blockages, inboxes, journals. */
+export interface NotificationSnapshot {
+  readonly observedAt: number;
+  readonly peers: readonly H2ASession[];
+  readonly blockages: readonly H2ABlockage[];
+  readonly inboxIds: ReadonlyMap<string, readonly string[]>;
+  readonly journals: ReadonlyMap<string, NegotiationSnapshot>;
+}
+
+export interface NotificationScanPlan {
+  readonly instances: ReadonlySet<string>;
+  readonly negotiations: ReadonlySet<string>;
+}
+
+/** A dispatcher the poller drives: it diffs the published scan, never rescanning. */
+export interface NotificationSnapshotConsumer {
+  readonly followedSessions: readonly H2ASession[];
+  tick(): void;
+}
+
+export interface NotificationSnapshotSource {
+  readonly store: LocalStore;
+  readonly root: string;
+  scanFreshPeers(now: number): readonly H2ASession[];
+  now?(): number;
+}
+
+function scanNotificationSnapshot(source: NotificationSnapshotSource, plan: NotificationScanPlan,
+  now: number): NotificationSnapshot {
+  const inboxIds = new Map<string, readonly string[]>();
+  plan.instances.forEach((instance) => inboxIds.set(instance, readInboxIds(source.store, instance)));
+  const journals = new Map<string, NegotiationSnapshot>();
+  plan.negotiations.forEach((id) => journals.set(id, readJournalTail(source.store, id)));
+  const blockages = listBlockages(source.root).filter(isActiveBlockage);
+  return Object.freeze({ observedAt: now, peers: source.scanFreshPeers(now), blockages, inboxIds, journals });
+}
+
+/**
+ * The central's ONE notification scan per cadence: every subscribed dispatcher
+ * diffs the same immutable snapshot. `publishing` also keeps executions
+ * non-overlapping, so no subscriber queue can grow.
+ */
+export class NotificationSnapshotPoller {
+  private readonly subscribers = new Set<NotificationSnapshotConsumer>();
+  current?: NotificationSnapshot;
+  publishing = false;
+
+  constructor(private readonly source: NotificationSnapshotSource, private readonly intervalMs: number) {}
+
+  subscribe(consumer: NotificationSnapshotConsumer): () => void {
+    this.subscribers.add(consumer);
+    return () => this.subscribers.delete(consumer);
+  }
+
+  /** Scan at most once per `cadenceMs`, then let every subscriber diff it. */
+  poll(cadenceMs: number = this.intervalMs): void {
+    if (this.publishing) return;
+    const now = this.source.now?.() ?? Date.now();
+    if (this.current && now - this.current.observedAt < cadenceMs) return;
+    this.publishing = true;
+    try {
+      this.current = scanNotificationSnapshot(this.source, this.plan(), now);
+      this.subscribers.forEach((consumer) => consumer.tick());
+    } finally {
+      this.publishing = false;
+    }
+  }
+
+  private plan(): NotificationScanPlan {
+    const instances = new Set<string>();
+    const negotiations = new Set<string>();
+    this.subscribers.forEach((consumer) => consumer.followedSessions.forEach((session) => {
+      if (isInterestedIn(session, "inbox.envelope_arrived")) instances.add(session.instance);
+      if (!isInterestedIn(session, "negotiation.event_appended")) return;
+      session.interests.negotiations.forEach((id) => negotiations.add(id));
+    }));
+    return { instances, negotiations };
+  }
+}
+
+const sharedPollers = new WeakMap<object, NotificationSnapshotPoller>();
+
+/** The central's ONE poller per shared store: every attachment of it joins. */
+export function sharedNotificationPoller(store: LocalStore, source: Omit<NotificationSnapshotSource, "store">,
+  intervalMs: number): NotificationSnapshotPoller {
+  const existing = sharedPollers.get(store);
+  if (existing) return existing;
+  const created = new NotificationSnapshotPoller({ store, ...source }, intervalMs);
+  sharedPollers.set(store, created);
+  return created;
 }
 
 /**
@@ -100,6 +194,8 @@ export class NotificationDispatcher {
   private deliveredSequence = 0;
   private readonly truncations: Array<{ negotiationId: string; previousCount: number; count: number; lastHash: string }> = [];
   private timer?: ReturnType<typeof setInterval>;
+  private shared?: NotificationSnapshotPoller;
+  private detachShared?: () => void;
 
   constructor(
     private readonly registry: SessionRegistry,
@@ -124,6 +220,17 @@ export class NotificationDispatcher {
     this.onInboxArrival = cb;
   }
 
+  /** NOTIFY-POLL-01: consume the central's ONE shared scan, not a per-attachment one. */
+  useSharedPoller(poller: NotificationSnapshotPoller): void {
+    this.shared = poller;
+    this.detachShared ??= poller.subscribe(this);
+  }
+
+  /** Sessions whose inboxes and journals the shared scan must cover. */
+  get followedSessions(): readonly H2ASession[] {
+    return this.registry.list();
+  }
+
   start(): void {
     if (this.timer) return;
     // R2-04 / #922: never capture an ambient lockOwnership or requestLockBudget ALS context in the interval timer.
@@ -139,12 +246,14 @@ export class NotificationDispatcher {
       }, this.intervalMs);
       this.timer.unref?.();
     }));
+    this.detachShared ??= this.shared?.subscribe(this);
   }
 
   stop(): void {
-    if (!this.timer) return;
-    clearInterval(this.timer);
+    if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
+    this.detachShared?.();
+    this.detachShared = undefined;
   }
 
   /** Transport delivery never asserts that the host CLI consumed the event. */
@@ -170,20 +279,26 @@ export class NotificationDispatcher {
    * Compute and emit one round of diffs. Pulled into a public method so
    * tests can drive the dispatch deterministically without a timer.
    */
-  tick(): void {
+  tick(cadenceMs?: number): void {
     if (!this.sink) return;
+    // Ask for the central's one shared scan; the poller drives this tick back.
+    if (this.shared && !this.shared.publishing) {
+      this.shared.poll(cadenceMs);
+      return;
+    }
+    const snapshot = this.shared?.publishing ? this.shared.current : undefined;
     const ownSessions = this.registry.list();
     if (ownSessions.length === 0) return;
 
     // Peer set: everyone in presence files, fresh according to the
     // registry's TTL (so test configurations with short expiry behave
     // correctly), regardless of which process wrote the file.
-    const freshPeers = this.registry.scanFresh(Date.now(), { sweep: false });
+    const freshPeers = snapshot?.peers ?? this.registry.scanFresh(Date.now(), { sweep: false });
     const peerIds = new Set(freshPeers.map((s) => s.sessionId));
 
     // Active blockages, computed once per tick (EVO-3, DEC-092). Per session we
     // filter to its scopes and exclude its own blockage.
-    const activeBlockages = listBlockages(this.root).filter(isActiveBlockage);
+    const activeBlockages = snapshot?.blockages ?? listBlockages(this.root).filter(isActiveBlockage);
 
     for (const session of ownSessions) {
       const prev = this.snapshots.get(session.sessionId) ?? emptyDiffState();
@@ -228,7 +343,7 @@ export class NotificationDispatcher {
 
       // 2. Inbox arrivals
       const inboxIds = isInterestedIn(session, "inbox.envelope_arrived")
-        ? readInboxIds(this.store, session.instance)
+        ? [...(snapshot?.inboxIds.get(session.instance) ?? readInboxIds(this.store, session.instance))]
         : [];
       if (isInterestedIn(session, "inbox.envelope_arrived")) {
         for (const envelopeId of inboxIds) {
@@ -251,9 +366,9 @@ export class NotificationDispatcher {
       const negotiationSnap = new Map<string, NegotiationSnapshot>();
       if (isInterestedIn(session, "negotiation.event_appended")) {
         for (const negotiationId of session.interests.negotiations) {
-          const journal = this.store.readNegotiationJournal(negotiationId);
-          const count = journal.length;
-          const lastHash = digest(journal.at(-1) ?? null);
+          const tail = snapshot?.journals.get(negotiationId) ?? readJournalTail(this.store, negotiationId);
+          const count = tail.count;
+          const lastHash = tail.lastHash ?? digest(null);
           const prevCount =
             prev.negotiations.get(negotiationId)?.count ?? 0;
           const previousHash = prev.negotiations.get(negotiationId)?.lastHash;
