@@ -6,6 +6,8 @@
 // and their result envelope, the closed `sentropic.h2a.session` carrier, the
 // host-built `SessionContextBindingV1`, the session-front ingest input and the
 // `X-Sentropic-H2A-Mandate` carrier, whose signature is really verified here.
+// Refusals follow the C1 host contract `sentropic.h2a-memory-host/v1`: the host
+// throws its own codes, and an envelope only ever speaks about the record.
 // Every principal, workspace and text in here is fictitious.
 import { spawn } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
@@ -16,6 +18,8 @@ import { fileURLToPath } from "node:url";
 import { canonicalize } from "../../dist/canonical.js";
 
 export const SESSION_META_KEY = "sentropic.h2a.session";
+/** Engram 0.29 refuses a shorter key, although the published schema admits four characters. */
+const MIN_KEY = 16;
 const ISSUED_AT = "2026-12-15T22:00:00.000Z";
 const PRINCIPALS = {
   "agent@demo": { tenant: "tenant-demo", workspace: "workspace-demo" },
@@ -29,6 +33,7 @@ const closed = (value, required, optional = []) => {
   const keys = Object.keys(value);
   return required.every(key => value[key] !== undefined) && keys.every(key => required.includes(key) || optional.includes(key));
 };
+const hostRefusal = code => { throw Object.assign(new Error("host refusal"), { code, retriable: false }); };
 /** Complete mutation receipt of the published withdraw and forget outputs. */
 const receiptOf = (operation, from_state, to_state, cursor) => ({ event_id: `event-${cursor}`, operation, from_state, to_state, cursor,
   event_digest: sha256(`event-${cursor}`), authorization_receipt_digest: sha256("authorization"), transaction_receipt_digest: sha256(`transaction-${cursor}`) });
@@ -36,7 +41,7 @@ const receiptOf = (operation, from_state, to_state, cursor) => ({ event_id: `eve
 function serve(storePath) {
   const state = existsSync(storePath)
     ? JSON.parse(readFileSync(storePath, "utf8"))
-    : { generation: 0, enrolled: {}, audit: [], sessions: {}, events: {}, candidates: {}, keys: {}, trust: {}, sequence: 0 };
+    : { generation: 0, enrolled: {}, audit: [], sessions: {}, events: {}, candidates: {}, keys: {}, trust: {}, sequence: 0, healthy: false, surfaces: false, faults: [] };
   state.generation += 1;
   const commit = () => {
     writeFileSync(`${storePath}.next`, JSON.stringify(state));
@@ -63,16 +68,19 @@ function serve(storePath) {
     } catch { return null; }
   }
 
-  /** The host builds the binding from the verified principal and the closed carrier. */
+  /** The host builds the binding from the verified principal and the closed carrier, or throws its refusal. */
   function bind(principal, who, meta, headers) {
     const carrier = meta?.[SESSION_META_KEY];
-    if (!who || !closed(carrier, ["sessionPseudoId", "derivedWorktreeId"]) || !/^wt:[0-9a-f]{64}$/.test(carrier.derivedWorktreeId)) return undefined;
+    if (!closed(carrier, ["sessionPseudoId", "derivedWorktreeId"]) || !/^wt:[0-9a-f]{64}$/.test(carrier.derivedWorktreeId) ||
+        Object.keys(meta).length !== 1) hostRefusal("memory_session_carrier_invalid");
+    if (!who) hostRefusal("memory_caller_unverified");
     // A mandate that cannot assemble this workspace's context gives no binding at all.
     const mandate = mandateOf(headers);
-    if (mandate === null || (mandate && (!mandate.rights.includes("memory:context:assemble") || mandate.scope !== who.workspace))) return undefined;
-    const noted = state.sessions[carrier.sessionPseudoId];
-    if (noted !== undefined && noted !== principal) return undefined;
-    if (noted === undefined) { state.sessions[carrier.sessionPseudoId] = principal; commit(); }
+    if (mandate === null || (mandate && (!mandate.rights.includes("memory:context:assemble") || mandate.scope !== who.workspace))) hostRefusal("memory_session_unverified");
+    // The first principal of a session keeps it, with its worktree.
+    const owner = JSON.stringify([principal, carrier.derivedWorktreeId]), noted = state.sessions[carrier.sessionPseudoId];
+    if (noted !== undefined && noted !== owner) hostRefusal("memory_session_unverified");
+    if (noted === undefined) { state.sessions[carrier.sessionPseudoId] = owner; commit(); }
     return {
       tenant_id: who.tenant, workspace_id: who.workspace, derived_worktree_id: carrier.derivedWorktreeId,
       session_pseudo_id: carrier.sessionPseudoId, reader_is_local: false, reader_content_authorized: false,
@@ -84,6 +92,15 @@ function serve(storePath) {
     primary_component_id: entry.payload.primary_component_id, primary_event: entry.payload.primary_event,
     citations: entry.payload.citations, recorded_at: entry.recorded_at, record_digest: entry.record_digest
   });
+
+  const requireEnrolled = who => { if (!state.enrolled[scopeOf(who)]) hostRefusal("memory_workspace_not_enrolled"); };
+  /** One planned transient fault of the storage, consumed by the next operation of that name. */
+  const injected = name => {
+    const index = state.faults.indexOf(name);
+    if (index < 0) return;
+    state.faults.splice(index, 1); commit();
+    throw Object.assign(new Error("transient"), { code: "cluster_mesh_memory_degraded", retriable: true });
+  };
 
   const tools = {
     engram_memory_capture(who, args) {
@@ -146,40 +163,55 @@ function serve(storePath) {
       if (!entry || entry.scope !== scopeOf(who)) return refuse("NOT_FOUND");
       const from_state = entry.state;
       entry.state = "tombstoned"; state.sequence++; commit();
-      return ok({ receipt: receiptOf("tombstone", from_state, "tombstoned", String(state.sequence)), replayed: false, projection_invalidation: "complete" });
+      // Complete only when the deployment proved its projection surfaces up to the tombstone.
+      return ok({ receipt: receiptOf("tombstone", from_state, "tombstoned", String(state.sequence)), replayed: false,
+        ...(state.surfaces ? { projection_invalidation: "complete", coverage_receipt_digest: sha256(`coverage-${state.sequence}`) } : { projection_invalidation: "pending" }) });
     }
   };
 
   const methods = {
-    status: () => ({ pid: process.pid, generation: state.generation, events: state.events, candidates: state.candidates, sessions: state.sessions, audit: state.audit }),
+    status: () => ({ pid: process.pid, generation: state.generation, events: state.events, candidates: state.candidates, sessions: state.sessions, audit: state.audit, mandates: state.mandates ?? [] }),
     resolveSession({ principal, meta, headers }) {
+      injected("resolveSession");
       const who = PRINCIPALS[principal];
-      const binding = bind(principal, who, meta, headers);
-      return binding ? { binding, enrollment: { enrolled: state.enrolled[scopeOf(who)] === true, workspace_id: who.workspace } } : null;
+      let binding;
+      // The reason of a host refusal stays with the deployment; a storage fault is never an answer.
+      try { binding = bind(principal, who, meta, headers); } catch { return null; }
+      return { binding, enrollment: { enrolled: state.enrolled[scopeOf(who)] === true, workspace_id: who.workspace } };
     },
     callTool({ principal, meta, headers, name, args }) {
-      const who = PRINCIPALS[principal];
-      if (!bind(principal, who, meta, headers) || !tools[name]) return refuse("UNAUTHORIZED");
-      if (!state.enrolled[scopeOf(who)]) return refuse("CAPABILITY_UNAVAILABLE");
-      // The C1 host asks for the mandate of the capture itself, on top of the binding.
-      if (name === "engram_memory_capture" && !mandateOf(headers)?.rights.includes("memory:capture")) throw Object.assign(new Error("refused"), { code: "memory_authority_absent" });
+      const who = PRINCIPALS[principal], capture = name === "engram_memory_capture";
+      if (!Object.hasOwn(tools, name)) hostRefusal("memory_tool_unknown");
+      if (capture && mandateOf(headers) === undefined) hostRefusal("memory_authority_absent");
+      bind(principal, who, meta, headers);
+      requireEnrolled(who);
+      if (capture && !mandateOf(headers).rights.includes("memory:capture")) hostRefusal("authority_unverified");
+      injected(name);
+      if (args?.idempotency_key !== undefined && !(args.idempotency_key.length >= MIN_KEY)) return refuse("INVALID_SCHEMA");
+      state.mandates = [...(state.mandates ?? []), { name, rights: mandateOf(headers)?.rights }];
       return tools[name](who, args);
     },
     ingest({ principal, meta, headers, input }) {
-      const who = PRINCIPALS[principal];
-      const binding = bind(principal, who, meta), mandate = mandateOf(headers);
-      if (!binding || !state.enrolled[scopeOf(who)] || !mandate?.rights.includes("memory:capture") || mandate.scope !== who.workspace) {
-        throw Object.assign(new Error("refused"), { code: "unauthorized" });
-      }
+      const who = PRINCIPALS[principal], binding = bind(principal, who, meta);
+      requireEnrolled(who);
+      const mandate = mandateOf(headers);
+      if (mandate === undefined) hostRefusal("memory_authority_absent");
+      if (!mandate?.rights.includes("memory:capture") || mandate.scope !== who.workspace) hostRefusal("authority_unverified");
       if (!closed(input, ["citation", "metamodelClass", "payloadDigestSha256", "idempotencyKey"], ["transcriptUtf8"]) ||
-          input.citation.sessionId !== binding.session_pseudo_id || sha256(input.transcriptUtf8) !== input.citation.contentDigest) {
-        throw Object.assign(new Error("invalid"), { code: "invalid_schema" });
+          input.citation.sessionId !== binding.session_pseudo_id || !(input.citation.ordinal >= 1) || sha256(input.transcriptUtf8) !== input.citation.contentDigest) {
+        hostRefusal("invalid_schema");
       }
-      state.events[input.idempotencyKey] ??= { commitId: `commit-${++state.sequence}`, citation: input.citation };
+      injected("ingest");
+      state.events[input.idempotencyKey] ??= { commitId: `commit-${++state.sequence}`, journalCursor: String(state.sequence), citation: input.citation };
       commit();
-      const event = state.events[input.idempotencyKey];
-      return { commitId: event.commitId, journalCursor: String(state.sequence), citation: event.citation, degraded: false, pendingOutboxUnits: 0 };
+      const { commitId, journalCursor, citation } = state.events[input.idempotencyKey];
+      // Degraded until the deployment has proven its remote once.
+      return { commitId, journalCursor, citation, degraded: !state.healthy, pendingOutboxUnits: state.healthy ? 0 : Object.keys(state.events).length };
     },
+    // Deployment side: a proven remote, projection surfaces, planned faults.
+    refreshHealth() { state.healthy = true; commit(); return { healthy: true }; },
+    projectionSurfaces({ proven }) { state.surfaces = proven; commit(); return { proven }; },
+    fault({ operation }) { state.faults.push(operation); commit(); return { operation }; },
     // Outside the agent surface: the trust root, the owner's audited opt-in, and the reviewer's decision.
     trust({ instance, publicKeyPem }) { state.trust[instance] = publicKeyPem; commit(); return { trusted: instance }; },
     enroll({ principal, workspace, enrolled }) {
@@ -205,7 +237,7 @@ function serve(storePath) {
     const { id, method, params } = JSON.parse(line);
     let reply;
     try { reply = { id, result: methods[method](params ?? {}) ?? null }; }
-    catch (error) { reply = { id, error: { code: error.code ?? "internal" } }; }
+    catch (error) { reply = { id, error: { code: error.code ?? "internal", retriable: error.retriable } }; }
     process.stdout.write(`${JSON.stringify(reply)}\n`);
   }).on("close", () => process.exit(0));
 }
@@ -219,7 +251,7 @@ export function startFakeMemoryService(storePath) {
     createInterface({ input: spawned.stdout }).on("line", line => {
       const reply = JSON.parse(line), waiter = replies.get(reply.id);
       replies.delete(reply.id);
-      if (reply.error) waiter.reject(Object.assign(new Error("memory service refusal"), { code: reply.error.code }));
+      if (reply.error) waiter.reject(Object.assign(new Error("memory service refusal"), { code: reply.error.code, ...(reply.error.retriable === undefined ? {} : { retriable: reply.error.retriable }) }));
       else waiter.resolve(reply.result);
     });
     spawned.on("exit", () => { for (const waiter of replies.values()) waiter.reject(Object.assign(new Error("gone"), { code: "ECONNRESET" })); });
@@ -251,7 +283,7 @@ export function startFakeMemoryService(storePath) {
       };
     },
     /**
-     * Stand-in for the typed host adapter that C1 must export. `principals`
+     * Stand-in for the typed host adapter of C1. `principals`
      * maps the verified h2a principal of a call to a service principal.
      */
     adapter({ entry, builtin, principals, calls = [] }) {
@@ -266,6 +298,19 @@ export function startFakeMemoryService(storePath) {
         ingest: (input, call) => via("ingest", call, { input })
       };
     }
+  };
+}
+
+/** Stand-in for the binding table of the installed mesh: a deployment binds, then the central opens. */
+export function fakeHostBindings() {
+  const bound = new Map();
+  return {
+    register(reference, open) {
+      if (bound.has(reference)) hostRefusal("memory_host_binding_conflict");
+      bound.set(reference, open);
+      return () => bound.delete(reference);
+    },
+    create: async ({ hostBindingRef }) => (bound.get(hostBindingRef) ?? (() => hostRefusal("memory_host_unbound")))()
   };
 }
 

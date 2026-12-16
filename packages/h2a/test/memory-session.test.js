@@ -36,8 +36,8 @@ test("a running session delivers its journal events and an explicit decision thr
   const plain = await f.append(a.server, { kind: "note", text: "Benchmarked three eviction policies." });
   assert.equal(plain.memory.event.delivered, true, JSON.stringify(plain));
   assert.equal(plain.memory.event.content_digest, plain.entry.contentHash, "the citation is the journal's own content digest");
-  assert.equal(plain.memory.event.degraded, false);
-  assert.equal(plain.memory.event.pending_outbox_units, 0);
+  assert.equal(plain.memory.event.degraded, true, "committed, but the deployment has not proven its remote yet");
+  assert.equal(plain.memory.event.pending_outbox_units, 1);
   assert.equal(plain.memory.decision, undefined, "an ordinary event proposes nothing");
   assert.deepEqual(a.calls, ["resolveSession", "ingest"], "enrollment is revalidated before the write");
 
@@ -228,7 +228,7 @@ test("in-session memory tools are stamped, verify what a capture cites, and a fo
   await configureMcpServerRegistry(a.server, { view: "combined", root: f.root, workspaceRoot: f.workspace, lock: lockWithMemory(), memory: builtin.memory });
   const call = async (name, args) => {
     const result = await a.server.callTool(`engram_memory_${name}`, args);
-    return result.error ? { error: result.error } : result.output.value;
+    return result.error ? { error: result.error } : result.structuredContent.output.value;
   };
   const event = await f.append(a.server, { kind: "note", text: "Segmented LRU had the best hit rate." });
   const { source_ref, content_digest } = event.memory.event;
@@ -247,22 +247,22 @@ test("in-session memory tools are stamped, verify what a capture cites, and a fo
     { source_ref: "https://example.invalid/notes", content_digest },
     { source_ref: "workspace:notes/meeting.md", content_digest: sha256("something else") },
     { source_ref: "workspace:../../../package.json", content_digest }
-  ]) assert.match((await capture(citation, `refused-${citation.source_ref}`)).error, /engram_memory_capture: memory-citation-unverified/);
+  ]) assert.match((await capture(citation, `capture:refused:${citation.source_ref}`)).error, /engram_memory_capture: memory-citation-unverified/);
   assert.ok(!a.calls.slice(before).includes("engram_memory_capture"), "an unverified citation never reaches the service");
 
-  const captured = await capture({ source_ref, content_digest }, "capture-1");
+  const captured = await capture({ source_ref, content_digest }, "capture:lane-a:0001");
   assert.equal(captured.status, "committed_pending");
-  assert.equal((await capture({ source_ref: "workspace:notes/meeting.md", content_digest: sha256("Segmented LRU was chosen.\n") }, "capture-2")).status, "committed_pending");
-  assert.equal((await call("request_admission", { candidate_id: captured.candidate_id, idempotency_key: "admission-1" })).outcome.status, "pending_adjudication");
+  assert.equal((await capture({ source_ref: "workspace:notes/meeting.md", content_digest: sha256("Segmented LRU was chosen.\n") }, "capture:lane-a:0002")).status, "committed_pending");
+  assert.equal((await call("request_admission", { candidate_id: captured.candidate_id, idempotency_key: "admission:lane-a:0001" })).outcome.status, "pending_adjudication");
   const { record_id } = await f.mesh.request("admit", { principal: "reviewer@demo", candidateId: captured.candidate_id });
 
   assert.deepEqual((await call("search", { query: QUESTION })).records.map(item => item.record.record_id), [record_id]);
   assert.equal((await call("get", { record_id })).record.record_id, record_id);
   assert.match((await call("search", { query: QUESTION, purpose_ref: "purpose-forged" })).error, /memory-purpose-unapproved/);
-  assert.match((await call("withdraw", { candidate_id: captured.candidate_id, idempotency_key: "w-1", reason_ref: "fixture:reason" })).error, /ILLEGAL_TRANSITION/);
-  const forgotten = await call("forget", { record_id, idempotency_key: "f-1", reason_ref: "fixture:reason" });
+  assert.match((await call("withdraw", { candidate_id: captured.candidate_id, idempotency_key: "withdraw:lane-a:0001", reason_ref: "fixture:reason" })).error, /ILLEGAL_TRANSITION/);
+  const forgotten = await call("forget", { record_id, idempotency_key: "forget:lane-a:0001", reason_ref: "fixture:reason" });
   assert.equal(forgotten.receipt.to_state, "tombstoned");
-  assert.equal(forgotten.projection_invalidation, "complete");
+  assert.equal(forgotten.projection_invalidation, "pending");
   assert.deepEqual((await call("search", { query: QUESTION })).records, []);
   assert.match((await call("get", { record_id })).error, /NOT_FOUND/);
 

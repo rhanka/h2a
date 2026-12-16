@@ -6,7 +6,7 @@ export const configuration = { mode: "embedded-local", hostBindingRef: "memory-p
 export const entry = {
   format: "sentropic.registry-entry/v1", contractVersion: "1.1.4", kind: "mcp",
   id: MEMORY_ID, name: "Engram Memory", description: "Test-only memory descriptor.",
-  entryVersion: "1.0.0", publisher: { packageName: "@sentropic/engram", packageVersion: "0.22.0" },
+  entryVersion: "1.0.0", publisher: { packageName: "@sentropic/cluster-mesh", packageVersion: "0.30.25" },
   compatibility: { entryContract: "1.1.4", packages: [], schemaProfiles: ["sentropic.engram.memory-wire/v1"], requiredHostFeatures: [], optionalHostFeatures: [] },
   parameters: { schemaVersion: "1.0.0", defaults: { mode: "embedded-local" }, schema: {
     type: "object", additionalProperties: false, required: ["mode", "hostBindingRef"],
