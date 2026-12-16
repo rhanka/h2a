@@ -1,8 +1,7 @@
 /**
  * `h2a sentropic …` — the CLI surface of the sentropic publish client.
  *
- * The publish verbs live under `h2a cluster`; `h2a sentropic` was removed (owner order, 16/12):
- * {@link registerRemovedSentropicCommand} keeps the old verb as a one-line tombstone only.
+ * The publish verbs live under `h2a cluster`; `h2a sentropic` was removed (owner order, 16/12).
  *
  * Named after the enrollment plan's `h2a sentropic enroll|bind|status` group
  * (docs/specs/2026-07-11-sentropic-h2a-enrollment-PLAN.md, Lot 1). `login`, not `enroll`: this
@@ -170,8 +169,7 @@ function statusForFederation(
     row("resource server", config.mcpUrl),
     row("client id", config.clientId ?? `not configured (set ${SENTROPIC_ENV_VARS.clientId})`),
   ];
-  const loginCmd =
-    config.federation === "preprod" ? "h2a sentropic login" : `h2a sentropic login --federation ${config.federation}`;
+  const loginCmd = config.federation === "preprod" ? "h2a cluster login" : `h2a cluster login --cluster ${config.federation}`;
   if (!session.loggedIn) {
     lines.push(row("account", `not logged in — run \`${loginCmd}\``));
   } else {
@@ -517,7 +515,8 @@ export function registerRemovedSentropicCommand(
 ): void {
   program
     .command("sentropic [args...]", { hidden: true })
-    .allowUnknownOption()
+    // A removed verb has no help of its own: `--help` prints the same one line.
+    .allowUnknownOption().helpOption(false)
     .action(() => {
       deps.err("h2a sentropic was removed; use h2a cluster <verb>\n");
       deps.setExitCode(2);
