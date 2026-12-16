@@ -251,9 +251,9 @@ export class NotificationDispatcher {
       const negotiationSnap = new Map<string, NegotiationSnapshot>();
       if (isInterestedIn(session, "negotiation.event_appended")) {
         for (const negotiationId of session.interests.negotiations) {
-          const journal = this.store.readNegotiationJournal(negotiationId);
-          const count = journal.length;
-          const lastHash = digest(journal.at(-1) ?? null);
+          const journal = this.store.readNegotiationJournalTail(negotiationId);
+          const count = journal.count;
+          const lastHash = digest(journal.last ?? null);
           const prevCount =
             prev.negotiations.get(negotiationId)?.count ?? 0;
           const previousHash = prev.negotiations.get(negotiationId)?.lastHash;

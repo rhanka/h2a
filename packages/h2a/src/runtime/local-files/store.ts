@@ -198,6 +198,8 @@ export interface H2ADerivedDecisionDossier {
   advisoryEvent?: H2AJournalEntry<unknown>;
 }
 
+export interface H2ANegotiationJournalTail { count: number; last?: H2AJournalEntry<unknown>; }
+
 export interface LocalStore {
   paths: LocalStorePaths;
   readDriveConsentChain(from: string, to: string): H2AJournalEntry<unknown>[];
@@ -231,6 +233,7 @@ export interface LocalStore {
     payload: H2AJournalPayload<TBody>
   ): H2AJournalEntry<TBody>;
   readNegotiationJournal(negotiationId: string): H2AJournalEntry<unknown>[];
+  readNegotiationJournalTail(negotiationId: string): H2ANegotiationJournalTail;
   declareConflitInteret(
     negotiationId: string,
     declaration: H2ADeclarationInteret,
@@ -1357,6 +1360,137 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     negotiationId: string
   ): H2AJournalEntry<unknown>[] {
     return readNegotiationJournalUnlocked(negotiationId);
+  }
+
+  // NOTIFY-TAIL-01 (#1011): stamp-cached verified journal tail (count + last entry only) for notification ticks.
+  type JournalTailCache = {
+    dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint;
+    headAnchor: Buffer; tailAnchor: Buffer; count: number; verifiedAtMs: number;
+    last?: H2AJournalEntry<unknown>;
+  };
+  const JOURNAL_TAIL_CACHE_MAX = 256;
+  const JOURNAL_TAIL_AUDIT_MS = 300000;
+  const journalTailCache = new Map<string, JournalTailCache>();
+  function journalTailResult(cache: JournalTailCache): H2ANegotiationJournalTail {
+    const last = cache.last ? structuredClone(cache.last) : undefined;
+    return { count: cache.count, last };
+  }
+  function cacheJournalTail(id: string, cache: JournalTailCache): void {
+    if (!journalTailCache.has(id) && journalTailCache.size >= JOURNAL_TAIL_CACHE_MAX) {
+      const oldest = journalTailCache.keys().next().value;
+      if (oldest !== undefined) journalTailCache.delete(oldest);
+    }
+    journalTailCache.set(id, cache);
+  }
+  function tailAppendJournal(id: string, file: string, cached: JournalTailCache): JournalTailCache | undefined {
+    let fd: number | undefined;
+    try {
+      fd = openSync(file, "r");
+      const fdStat = fstatSync(fd, { bigint: true });
+      if (fdStat.dev !== cached.dev || fdStat.ino !== cached.ino || fdStat.size <= cached.size) return undefined;
+      const oldSize = Number(cached.size);
+      const newSize = Number(fdStat.size);
+      if (!Number.isSafeInteger(oldSize) || !Number.isSafeInteger(newSize)) return undefined;
+      const headCheck = readExact(fd, 0, cached.headAnchor.length);
+      if (!headCheck || !headCheck.equals(cached.headAnchor)) return undefined;
+      const anchorLen = cached.tailAnchor.length;
+      const tailWithAnchor = readExact(fd, oldSize - anchorLen, anchorLen + newSize - oldSize);
+      if (!tailWithAnchor) return undefined;
+      if (!tailWithAnchor.subarray(0, anchorLen).equals(cached.tailAnchor)) return undefined;
+      if (tailWithAnchor[tailWithAnchor.length - 1] !== 10) return undefined;
+      const lines = tailWithAnchor.subarray(anchorLen).toString("utf8").split("\n");
+      const added: H2AJournalEntry<unknown>[] = [];
+      for (const line of lines) {
+        if (line.length === 0) continue;
+        added.push(JSON.parse(line) as H2AJournalEntry<unknown>);
+      }
+      let prevSequence = cached.last?.sequence;
+      let prevHash = cached.last?.contentHash;
+      for (let i = 0; i < added.length; i++) {
+        const check = verifyJournalEntryStep(added[i], cached.count + i, prevSequence, prevHash);
+        if (!check.ok) {
+          journalTailCache.delete(id);
+          throw new Error(`Negotiation ${id}: corrupt journal chain at index ${check.index}: ${check.reason}`);
+        }
+        prevSequence = added[i].sequence;
+        prevHash = added[i].contentHash;
+      }
+      if (added.length > 0) cached.last = added[added.length - 1];
+      cached.count += added.length;
+      const nextTailLen = Math.min(ANCHOR_BYTES, newSize);
+      const fullTail = readExact(fd, newSize - nextTailLen, nextTailLen);
+      if (fullTail) cached.tailAnchor = fullTail;
+      const fullHead = readExact(fd, 0, Math.min(ANCHOR_BYTES, newSize));
+      if (fullHead) cached.headAnchor = fullHead;
+      cached.size = fdStat.size;
+      cached.mtimeNs = fdStat.mtimeNs;
+      cached.ctimeNs = fdStat.ctimeNs;
+      return cached;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      throw error;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+  function rebuildJournalTail(id: string, file: string): H2ANegotiationJournalTail {
+    journalTailCache.delete(id);
+    const before = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!before) return { count: 0, last: undefined };
+    const entries = readNegotiationJournalUnlocked(id);
+    const last = entries[entries.length - 1];
+    const result: H2ANegotiationJournalTail = { count: entries.length, last: undefined };
+    if (last) result.last = structuredClone(last);
+    if (!Number.isSafeInteger(Number(before.size))) return result;
+    const fileSize = Number(before.size);
+    let fd: number | undefined;
+    try {
+      fd = openSync(file, "r");
+      let headAnchor: Buffer | undefined;
+      let tailAnchor: Buffer | undefined;
+      if (fileSize === 0) {
+        headAnchor = Buffer.alloc(0);
+        tailAnchor = Buffer.alloc(0);
+      } else {
+        const len = Math.min(ANCHOR_BYTES, fileSize);
+        headAnchor = readExact(fd, 0, len);
+        tailAnchor = fileSize <= ANCHOR_BYTES ? headAnchor : readExact(fd, fileSize - len, len);
+      }
+      const after = fstatSync(fd, { bigint: true });
+      if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size) return result;
+      if (after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) return result;
+      if (!headAnchor || !tailAnchor) return result;
+      if (fileSize !== 0 && tailAnchor[tailAnchor.length - 1] !== 10) return result;
+      cacheJournalTail(id, {
+        dev: after.dev, ino: after.ino, size: after.size, mtimeNs: after.mtimeNs, ctimeNs: after.ctimeNs,
+        headAnchor, tailAnchor, count: entries.length, last, verifiedAtMs: Date.now()
+      });
+      return result;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      return result;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+  function readNegotiationJournalTail(negotiationId: string): H2ANegotiationJournalTail {
+    const file = negotiationJournalFile(paths, negotiationId);
+    const st = statSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!st) {
+      journalTailCache.delete(negotiationId);
+      return { count: 0, last: undefined };
+    }
+    const cached = journalTailCache.get(negotiationId);
+    if (cached && cached.dev === st.dev && cached.ino === st.ino) {
+      const unchanged = cached.size === st.size && cached.mtimeNs === st.mtimeNs && cached.ctimeNs === st.ctimeNs;
+      const auditDue = Date.now() - cached.verifiedAtMs >= JOURNAL_TAIL_AUDIT_MS;
+      if (!auditDue && unchanged) return journalTailResult(cached);
+      if (!auditDue && st.size > cached.size) {
+        const tailed = tailAppendJournal(negotiationId, file, cached);
+        if (tailed) return journalTailResult(tailed);
+      }
+    }
+    return rebuildJournalTail(negotiationId, file);
   }
 
   function appendNegotiationEvent<TBody>(
@@ -2636,6 +2770,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     updateNegotiationStatus,
     appendNegotiationEvent,
     readNegotiationJournal,
+    readNegotiationJournalTail,
     declareConflitInteret,
     derivePosturesConflit,
     deriveDecisionDossier,
