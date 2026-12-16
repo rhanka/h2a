@@ -357,18 +357,21 @@
           "runtime_version=\"$(node -p \"require('./packages/h2a-runtime/package.json').version\")\"",
           "track_version=\"$(node -p \"require('./packages/track/package.json').version\")\"",
           "focus_version=\"$(node -p \"require('./packages/focus/package.json').version\")\"",
+          "stp_cli_version=\"$(node -p \"require('./packages/cli/package.json').version\")\"",
           "# A backfill can check out an older four-package prepare helper.",
           "# It cannot authorize publishing focus, even if its old RC gate passes.",
           "if [[ \"$focus_version\" != \"${FOCUS_RELEASE_VERSION:-}\" ]]; then",
           "  echo \"::error::@sentropic/focus was not prepared by the five-package release helper; refusing legacy or mismatched publication.\" >&2",
           "  exit 1",
           "fi",
+          "if [[ \"$stp_cli_version\" != \"${CLI_RELEASE_VERSION:-}\" ]]; then echo \"::error::@sentropic/cli was not prepared by the six-package release helper; refusing legacy or mismatched publication.\" >&2; exit 1; fi",
           "echo \"Tag version           : $tag_version\"",
           "echo \"@sentropic/h2a        : $h2a_version\"",
           "echo \"@sentropic/h2a-cli    : $cli_version\"",
           "echo \"@sentropic/h2a-runtime: $runtime_version\"",
           "echo \"@sentropic/track      : $track_version\"",
           "echo \"@sentropic/focus      : $focus_version (independent version)\"",
+          "echo \"@sentropic/cli        : $stp_cli_version (independent version)\"",
           "if [[ \"$h2a_version\" != \"$tag_version\" ]]; then",
           "  echo \"::error::packages/h2a/package.json version ($h2a_version) does not match tag ($tag_version). Run 'npm run release -- --version $tag_version' before tagging.\" >&2",
           "  exit 1",
@@ -395,7 +398,7 @@
         "run": [
           "set -euo pipefail",
           "args=()",
-          "for name in track h2a-runtime h2a h2a-cli focus; do",
+          "for name in track h2a-runtime h2a h2a-cli focus cli; do",
           "  args+=(--package \"@sentropic/${name}@$(node -p \"require('./packages/${name}/package.json').version\")\")",
           "done",
           "node scripts/check-publish-version.mjs --mode release \"${args[@]}\"",
@@ -571,6 +574,26 @@
         ]
       },
       {
+        "shell": "bash",
+        "run": [
+          "v=\"$(node -p \"require('./packages/cli/package.json').version\")\"",
+          "if npm view \"@sentropic/cli@$v\" version >/dev/null 2>&1; then",
+          "  echo \"@sentropic/cli@$v already on registry; skipping.\"",
+          "else",
+          "  tagArgs=\"\"",
+          "  latest=\"$(npm view \"@sentropic/cli\" dist-tags.latest 2>/dev/null || true)\"",
+          "  if [ -n \"$latest\" ] && [ \"$v\" != \"$latest\" ] && [ \"$(printf '%s\\n%s\\n' \"$v\" \"$latest\" | sort -V | head -n1)\" = \"$v\" ]; then tagArgs=\"--tag backfill\"; fi",
+          "  [[ \"$v\" == *-rc.* ]] && tagArgs=\"--tag next\"",
+          "  (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)",
+          "  if ! npm publish \"./dist-tarballs/sentropic-cli-${v}.tgz\" --access public --provenance $tagArgs; then",
+          "    echo \"::error::@sentropic/cli@$v: npm publish failed.\" >&2; exit 1",
+          "  fi",
+          "fi",
+          "node scripts/wait-npm-visibility.mjs --package \"@sentropic/cli@$v\" --budget-seconds 300 --warn-only",
+          ""
+        ]
+      },
+      {
         "env": {
           "GH_TOKEN": "${{ github.token }}"
         },
@@ -624,6 +647,7 @@
           "  if [[ -n \"${FOCUS_RELEASE_VERSION:-}\" ]]; then",
           "    wait_args+=(--package \"@sentropic/focus@$FOCUS_RELEASE_VERSION\")",
           "  fi",
+          "  [[ -n \"${CLI_RELEASE_VERSION:-}\" ]] && wait_args+=(--package \"@sentropic/cli@$CLI_RELEASE_VERSION\")",
           "fi",
           "if ! node scripts/wait-npm-visibility.mjs \"${wait_args[@]}\"; then",
           "  if [[ \"$RELEASE_VERSION\" == *-rc.* ]]; then",
@@ -651,6 +675,7 @@
           "if [[ -n \"${FOCUS_RELEASE_VERSION:-}\" ]]; then",
           "  tarball_wait_args+=(--package \"@sentropic/focus@$FOCUS_RELEASE_VERSION\")",
           "fi",
+          "[[ -n \"${CLI_RELEASE_VERSION:-}\" ]] && tarball_wait_args+=(--package \"@sentropic/cli@$CLI_RELEASE_VERSION\")",
           "if [[ \"$RELEASE_VERSION\" == *-rc.* ]]; then",
           "  tarball_wait_args+=(--package \"@sentropic/h2a-cli@$RELEASE_VERSION\")",
           "fi",

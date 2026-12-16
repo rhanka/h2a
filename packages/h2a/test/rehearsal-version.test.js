@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { checkLockstepVersions } from '../../../scripts/check-lockstep-versions.mjs'
 
 const script = fileURLToPath(new URL('../../../scripts/rehearsal-version.mjs', import.meta.url))
-const packages = ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'focus']
+const packages = ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'focus', 'cli']
 
 function fixture(t, version = '0.98.6') {
   const root = mkdtempSync(join(tmpdir(), 'rehearsal-version-'))
@@ -16,7 +16,7 @@ function fixture(t, version = '0.98.6') {
   for (const pkg of packages) {
     mkdirSync(join(root, 'packages', pkg), { recursive: true })
     writeFileSync(join(root, 'packages', pkg, 'package.json'), JSON.stringify({
-      name: `@sentropic/${pkg}`, version: pkg === 'focus' ? '0.5.0' : version,
+      name: `@sentropic/${pkg}`, version: pkg === 'focus' ? '0.5.0' : pkg === 'cli' ? '0.6.0' : version,
       dependencies: { '@sentropic/track': `^${version}`, external: '^1.2.3' },
       peerDependencies: { '@sentropic/h2a-runtime': `^${version}` },
       optionalDependencies: { '@sentropic/h2a-cli': `^${version}` },
@@ -25,7 +25,7 @@ function fixture(t, version = '0.98.6') {
   }
   mkdirSync(join(root, 'scripts'))
   mkdirSync(join(root, 'run'))
-  writeFileSync(join(root, 'scripts/smoke-artifact.mjs'), `const PINNED_RUNTIME_VERSION = '${version}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n`)
+  writeFileSync(join(root, 'scripts/smoke-artifact.mjs'), `const PINNED_RUNTIME_VERSION = '${version}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n`)
   const h2aManifest = JSON.parse(readFileSync(join(root, 'packages', 'h2a', 'package.json'), 'utf8'))
   h2aManifest.dependencies['@sentropic/focus'] = '0.5.0'
   writeFileSync(join(root, 'packages', 'h2a', 'package.json'), JSON.stringify(h2aManifest))
@@ -43,19 +43,20 @@ test('stamps every published manifest, internal pin and the independent smoke li
   assert.equal(result.status, 0, result.stderr)
   const expected = '0.98.6-rehearsal.38901487200.2'
   const focusExpected = '0.5.0-rehearsal.38901487200.2'
+  const cliExpected = '0.6.0-rehearsal.38901487200.2'
   assert.equal(checkLockstepVersions(root), expected)
   for (const pkg of packages) {
     const manifest = JSON.parse(readFileSync(join(root, 'packages', pkg, 'package.json')))
-    assert.equal(manifest.version, pkg === 'focus' ? focusExpected : expected)
+    assert.equal(manifest.version, pkg === 'focus' ? focusExpected : pkg === 'cli' ? cliExpected : expected)
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
       for (const [name, value] of Object.entries(manifest[field])) {
-        assert.equal(value, name === 'external' ? '^1.2.3' : name === '@sentropic/focus' ? focusExpected : expected, `${pkg} ${field}.${name}`)
+        assert.equal(value, name === 'external' ? '^1.2.3' : name === '@sentropic/focus' ? focusExpected : name === '@sentropic/cli' ? cliExpected : expected, `${pkg} ${field}.${name}`)
       }
     }
   }
   assert.equal(JSON.parse(readFileSync(join(root, 'packages', 'h2a', 'package.json'))).dependencies['@sentropic/focus'], focusExpected)
   assert.equal(readFileSync(join(root, 'scripts/smoke-artifact.mjs'), 'utf8'),
-    `const PINNED_RUNTIME_VERSION = '${expected}'\nconst PINNED_FOCUS_VERSION = '${focusExpected}'\n`)
+    `const PINNED_RUNTIME_VERSION = '${expected}'\nconst PINNED_FOCUS_VERSION = '${focusExpected}'\nconst PINNED_CLI_VERSION = '${cliExpected}'\n`)
 })
 
 test('different CI runs and attempts stamp different versions, including future release trains', (t) => {
@@ -103,19 +104,20 @@ test('accepts an X.Y.Z-rc.N train committed on main and stamps its matching smok
   assert.equal(result.status, 0, result.stderr)
   const expected = '0.98.12-rc.1-rehearsal.38901487200.2'
   const focusExpected = '0.5.0-rehearsal.38901487200.2'
+  const cliExpected = '0.6.0-rehearsal.38901487200.2'
   assert.equal(checkLockstepVersions(root), expected)
   for (const pkg of packages) {
     const manifest = JSON.parse(readFileSync(join(root, 'packages', pkg, 'package.json')))
-    assert.equal(manifest.version, pkg === 'focus' ? focusExpected : expected)
+    assert.equal(manifest.version, pkg === 'focus' ? focusExpected : pkg === 'cli' ? cliExpected : expected)
   }
   assert.equal(readFileSync(join(root, 'scripts/smoke-artifact.mjs'), 'utf8'),
-    `const PINNED_RUNTIME_VERSION = '${expected}'\nconst PINNED_FOCUS_VERSION = '${focusExpected}'\n`)
+    `const PINNED_RUNTIME_VERSION = '${expected}'\nconst PINNED_FOCUS_VERSION = '${focusExpected}'\nconst PINNED_CLI_VERSION = '${cliExpected}'\n`)
 })
 
 test('refuses an X.Y.Z-rc.N train when the smoke pin stayed on bare X.Y.Z', (t) => {
   const { root, run } = fixture(t, '0.98.12-rc.1')
   writeFileSync(join(root, 'scripts/smoke-artifact.mjs'),
-    "const PINNED_RUNTIME_VERSION = '0.98.12'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n")
+    "const PINNED_RUNTIME_VERSION = '0.98.12'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n")
   const before = readFileSync(join(root, 'packages/track/package.json'), 'utf8')
   const result = run()
   assert.notEqual(result.status, 0)
