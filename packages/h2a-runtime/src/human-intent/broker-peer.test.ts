@@ -45,6 +45,7 @@ function makeOperation(overrides: Partial<HumanIntentOperationRecord> = {}): Hum
     repositoryBinding: "clone:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     workspaceId: "ws:11111111-2222-4333-8444-555555555555",
     canonicalInstance: "claude:h2a:abcdef012345",
+    sessionSlug: "h2a-main",
     conversationId: null,
     launchId: "launch-0001",
     runtimeProfile: "claude",
