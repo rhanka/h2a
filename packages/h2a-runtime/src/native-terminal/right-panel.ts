@@ -262,8 +262,7 @@ export type RightPanelExtraRow = Readonly<{
 export type RightPanelOwnerRestartDescriptor = Readonly<{
   state: "ready" | "stop-pending" | "stop-unknown" | "unavailable"; id: string; managedName?: string | undefined;
   opId?: string | undefined; revision?: number | undefined; convId?: string | undefined;
-  reason?: "stop-unconfirmed" | "conversation-unverified" | "launch-unverified" | "active-elsewhere" | undefined;
-}>;
+  reason?: "stop-unconfirmed" | "conversation-unverified" | "launch-unverified" | "active-elsewhere" | undefined; }>;
 
 export type RightPanelSession = Readonly<{
   id: string;

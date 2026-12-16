@@ -3522,8 +3522,7 @@ export function resolveUnpinnedLiveSession(args: {
     entry.delegatorInstance !== undefined ||
     entry.delegatorTmuxSession !== undefined ||
     entry.parent !== undefined ||
-    entry.role === "job" ||
-    entry.endedAt !== undefined
+    entry.role === "job" || entry.endedAt !== undefined || isEntryStoppedByOwner(entry)
   ) {
     return undefined;
   }
@@ -3550,8 +3549,7 @@ function stoppedEntryBetter(a: RegistryEntry, b: RegistryEntry): boolean {
   const ms = (e: RegistryEntry): number => Date.parse(e.lastSeenAt ?? e.enrolledAt ?? "") || 0;
   return (r(a) - r(b) || rev(a) - rev(b) || ms(a) - ms(b)) >= 0;
 }
-const exactConv = (e: RegistryEntry): string | undefined =>
-  [e.convId, e.stopIntent?.convId].find((c) => isExactConversationId(c, e.label));
+const exactConv = (e: RegistryEntry) => [e.convId, e.stopIntent?.convId].find((c) => isExactConversationId(c, e.label));
 function ownerRestartDesc(e: RegistryEntry, elsewhere = false): RightPanelOwnerRestartDescriptor {
   const convId = exactConv(e);
   const rev = e.stopIntent?.revision ?? e.restorePolicyRevision;
@@ -5053,9 +5051,10 @@ export async function buildLiveRightPanelSnapshot(
           }).pinned,
         );
       }
-      const unpinnedStopped = collectUnpinnedStopped(registryEntries, srcRoot, stationConfiguredProjects,
-        seenSessionIds, liveConvIdSet, localConfiguredEntries, roleMaps, currentBootId);
-      const placedLiveSessions = placeLiveSessionsUnderPins([...liveSessions, ...unpinnedStopped], [
+      const placedLiveSessions = placeLiveSessionsUnderPins([
+        ...liveSessions, ...collectUnpinnedStopped(registryEntries, srcRoot, stationConfiguredProjects,
+          seenSessionIds, liveConvIdSet, localConfiguredEntries, roleMaps, currentBootId),
+      ], [
         ...pinnedByGroupKey.values(),
       ]);
       // ARCH.md §1 L1.1 & L1.3: build headers from ALL configured local groups
