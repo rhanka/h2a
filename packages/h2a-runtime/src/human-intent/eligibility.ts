@@ -1,6 +1,6 @@
+import { isProxy } from "node:util/types";
 import type { SessionClass } from "../session-class.js";
-import type { HumanIntentAttachmentMode, HumanIntentOperationKind } from "./operation.js";
-
+import { HUMAN_INTENT_OPERATIONS, type HumanIntentAttachmentMode, type HumanIntentOperationKind } from "./operation.js";
 export const HUMAN_INTENT_VETO_REASONS = ["child_veto", "background_veto"] as const;
 const AUTH_DENIAL_MAP = {
   refused: "authorization_refused", expired: "authorization_expired", replayed: "authorization_replayed",
@@ -38,15 +38,53 @@ export interface HumanIntentDecision {
   readonly vetoes: readonly HumanIntentVetoReason[];
   readonly reasons: readonly HumanIntentDenialReason[];
 }
-
-export function detectHumanIntentVetoes(_raw: unknown): readonly HumanIntentVetoReason[] {
-  throw new Error("not implemented");
+const ELIG_KEYS = ["operation", "attachmentMode", "inheritedClass", "interactive", "stdinIsTty", "stdoutIsTty",
+  "envChild", "provenanceChild", "background", "headless", "provenanceBackground"] as const;
+const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+  && !isProxy(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+const ownVal = (o: object, k: string): unknown => {
+  const d = Object.getOwnPropertyDescriptor(o, k);
+  return d !== undefined && Object.hasOwn(d, "value") && d.enumerable ? d.value : undefined;
+};
+const hasKeys = (o: object, ks: readonly string[]): boolean =>
+  Reflect.ownKeys(o).length === ks.length && ks.every((k) => Object.hasOwn(o, k));
+const isDigest = (v: unknown): v is string => typeof v === "string" && /^sha256:[0-9a-f]{64}$/.test(v);
+export function detectHumanIntentVetoes(raw: unknown): readonly HumanIntentVetoReason[] {
+  if (!isPlain(raw)) return Object.freeze([]);
+  const child = ownVal(raw, "envChild") === true || ownVal(raw, "provenanceChild") === true;
+  const bg = ownVal(raw, "inheritedClass") === "background" || ELIG_KEYS.slice(8).some((k) => ownVal(raw, k) === true);
+  return Object.freeze([...(child ? ["child_veto"] as const : []), ...(bg ? ["background_veto"] as const : [])]);
 }
-
-export function evaluateHumanIntentEligibility(_raw: unknown): HumanIntentDecision {
-  throw new Error("not implemented");
+function assess(raw: unknown, withAuth: boolean): HumanIntentDecision {
+  const vetoes = detectHumanIntentVetoes(raw);
+  const reasons = new Set<HumanIntentDenialReason>(vetoes);
+  const plain = isPlain(raw);
+  const [op, att, inh, inter, tIn, tOut] = plain ? ELIG_KEYS.slice(0, 6).map((k) => ownVal(raw, k)) : [];
+  if (att === "detach" || inter === false) reasons.add("not_interactive");
+  if (tIn === false || tOut === false) reasons.add("missing_tty");
+  const ok = plain && typeof op === "string" && (HUMAN_INTENT_OPERATIONS as readonly string[]).includes(op)
+    && (att === "attach" || att === "detach") && (inh === null || inh === "human" || inh === "background")
+    && ELIG_KEYS.slice(3).every((k) => typeof ownVal(raw, k) === "boolean")
+    && hasKeys(raw, withAuth ? [...ELIG_KEYS, "expectedOperationDigest", "authorization"] : ELIG_KEYS);
+  if (!ok) reasons.add("missing_evidence");
+  const eligible = reasons.size === 0;
+  if (withAuth && plain) {
+    const exp = ownVal(raw, "expectedOperationDigest");
+    if (!isDigest(exp)) reasons.add("missing_evidence");
+    const auth = ownVal(raw, "authorization");
+    const st = isPlain(auth) ? ownVal(auth, "status") : undefined;
+    const dig = st === "authorized" ? ownVal(auth as object, "operationDigest") : undefined;
+    const denied: HumanIntentDenialReason | undefined = auth === null ? "authorization_required"
+      : st === "authorized" && hasKeys(auth as object, ["status", "operationDigest"]) && isDigest(dig)
+        ? (isDigest(exp) && dig !== exp ? "authorization_mismatch" : undefined)
+      : typeof st === "string" && Object.hasOwn(AUTH_DENIAL_MAP, st) && hasKeys(auth as object, ["status"])
+        ? AUTH_DENIAL_MAP[st as HumanIntentAuthDenialStatus] : "missing_evidence";
+    if (denied) reasons.add(denied);
+  }
+  return Object.freeze({
+    sessionClass: withAuth && eligible && reasons.size === 0 ? "human" : "background",
+    eligibleForAuthorization: eligible, vetoed: vetoes.length > 0, vetoes, reasons: Object.freeze([...reasons]),
+  });
 }
-
-export function classifyHumanIntent(_raw: unknown): HumanIntentDecision {
-  throw new Error("not implemented");
-}
+export const evaluateHumanIntentEligibility = (raw: unknown): HumanIntentDecision => assess(raw, false);
+export const classifyHumanIntent = (raw: unknown): HumanIntentDecision => assess(raw, true);
