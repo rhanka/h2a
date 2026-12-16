@@ -9,7 +9,7 @@ export type ScopeProperties = {
 };
 export type CommandOutput = { status: number | null; stdout: string; stderr: string; error?: Error };
 export type ScopeInspection = {
-  ok: boolean; active: boolean; cgroupPath?: string; invocationId?: string;
+  ok: boolean; active: boolean; activeState?: string; cgroupPath?: string; invocationId?: string;
   populated?: boolean; runtimeMaxMs?: number; reason?: string;
 };
 export type ScopeStopResult = {
@@ -222,7 +222,7 @@ export function inspectTransientScope(unit: string, deps: LaneScopeDeps = {}): S
     return { ok: false, active: true, populated: true, reason: "missing ActiveState" };
   }
   const base = {
-    active, ...(cgPath ? { cgroupPath: cgPath } : {}), ...(invId ? { invocationId: invId } : {}),
+    active, activeState: state, ...(cgPath ? { cgroupPath: cgPath } : {}), ...(invId ? { invocationId: invId } : {}),
     ...(runtimeMaxMs !== undefined ? { runtimeMaxMs } : {}),
   };
   if (!cgPath) {
@@ -259,7 +259,8 @@ export function stopTransientScope(
     return { stopped: false, populatedZero: false, reason };
   }
   const post = inspectTransientScope(unit, deps);
-  const idOk = post.ok && !post.active && post.invocationId === recInv && normCg(post.cgroupPath) === recCg;
+  const stoppedState = post.activeState === "inactive" || post.activeState === "failed";
+  const idOk = post.ok && !post.active && stoppedState && post.invocationId === recInv && normCg(post.cgroupPath) === recCg;
   if (!idOk || post.populated !== false) {
     const msg = post.reason ?? (post.populated === false ? "post-stop identity mismatch" : "cgroup still populated");
     return { stopped: true, populatedZero: false, invocationId: recInv, cgroupPath: recCg, reason: msg };
@@ -370,14 +371,15 @@ export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneSc
         const rtOk =
           insp?.runtimeMaxMs !== undefined && insp.runtimeMaxMs > 0 && insp.runtimeMaxMs <= spec.runtimeLimitMs;
         const cgMatch = insp !== undefined && normCg(insp.cgroupPath) === (chk.ok ? chk.cgroupPath : "");
-        if (chk.ok && insp?.ok && insp.active && insp.invocationId && cgMatch && rtOk) {
+        const stateActive = insp?.activeState === "active";
+        if (chk.ok && insp?.ok && stateActive && insp.invocationId && cgMatch && rtOk) {
           verifiedPath = chk.cgroupPath;
           invId = insp.invocationId;
           break;
         }
         lastReason = !chk.ok
-          ? chk.reason : !insp?.ok ? (insp?.reason ?? "scope inspection failed") : !insp.active
-            ? "scope not active" : !cgMatch ? "scope cgroup mismatch"
+          ? chk.reason : !insp?.ok ? (insp?.reason ?? "scope inspection failed") : !stateActive
+            ? `scope not active (${insp.activeState ?? "unknown"})` : !cgMatch ? "scope cgroup mismatch"
               : !insp.invocationId ? "missing scope invocationId" : "missing or excessive RuntimeMaxUSec";
       } catch (e) {
         lastReason = (e as Error).message;
