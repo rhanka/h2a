@@ -395,28 +395,31 @@ test("L2: builtin identity, loaded version and six-tool surface must match the l
   }
 }));
 
-test("MEM-C2: a launch reaches memory only through the transport of the host registration", async () => scratch(async root => {
+test("MEM-C2: an attachment uses only the transport its central hands it, and only under a proven identity", async () => scratch(async root => {
   mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
   const workspace = mkdtempSync(join(process.cwd(), "tmp", ".h2a-memory-test-"));
   execFileSync("git", ["init", "-q", workspace]);
-  const run = async service => {
+  const asked = [];
+  const service = principalRef => { asked.push(principalRef); throw new Error("the transport must not be asked"); };
+  const run = async (name, memory, options) => {
     const launched = [];
     const handle = openCentralAttachment(root, workspace, createLocalStore({ root }), undefined, async () => {},
       () => request => { launched.push(request); return { ok: true, state: "started", launchId: request.name }; },
-      undefined, { lock: lockFor(), memory: { ...fixture().memory, ...(service ? { service } : {}) } });
+      undefined, { lock: lockFor(), memory }, options);
     try {
       await handle.ready;
-      const result = await handle.mcp.callTool("h2a_run", { profile: "codex", name: service ? "bound" : "unbound", workspace, prompt: "Demo brief.", background: true,
+      const result = await handle.mcp.callTool("h2a_run", { profile: "codex", name, workspace, prompt: "Demo brief.", background: true,
         gateway: "off", headless: true, h2aSidecar: false, memory: "engram" });
       assert.equal(launched.length, 1);
+      assert.equal(launched[0].prompt, "Demo brief.", "the launch itself is unchanged");
       return result.memory;
     } finally { await handle.close(); }
   };
   try {
-    assert.equal((await run(undefined)).reason, "memory-service-not-bound");
-    let resolved = 0;
-    const refusing = { hostScope: "host-demo", purposeRef: "purpose-demo", resolveSession: async () => { resolved++; throw Object.assign(new Error("down"), { code: "ECONNREFUSED" }); } };
-    const bound = await run(refusing);
-    assert.deepEqual({ resolved, reason: bound.reason, code: bound.code }, { resolved: 1, reason: "memory-service-unavailable", code: "ECONNREFUSED" });
+    const unavailable = { requested: "engram", effective: "unavailable" };
+    assert.deepEqual(await run("unbound", { ...fixture().memory, service }), { ...unavailable, reason: "memory-service-not-bound" });
+    assert.deepEqual(await run("unproven", fixture().memory, { memoryService: service }),
+      { ...unavailable, reason: "memory-binding-unavailable", code: "identity_unverified" });
+    assert.deepEqual(asked, []);
   } finally { rmSync(workspace, { recursive: true, force: true }); }
 }));
