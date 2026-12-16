@@ -1,0 +1,253 @@
+/**
+ * C5-DRN: a REAL detached runner worker, serving a REAL lease, with only the
+ * broker transport and the PTY host doubled.
+ *
+ * The parent test spawns this file through the CLI entry point the production
+ * `h2a remote up` spawns (`runRemoteRunnerWorkerCli`, i.e. `h2a remote
+ * __runner-worker`), hands it its verdict over the IPC pipe exactly as `up`
+ * does, and then stops it through the control socket or with `SIGTERM`.
+ *
+ * The point of the fixture is what it CANNOT fake: the control socket, the
+ * runner record, the serving latch, the durable authority, the terminal bridge,
+ * the lease port the bridge talks to, and the `bye` the trunk client writes.
+ * Everything the drain test asserts is read from those, not from the private
+ * state of a module in the parent process.
+ *
+ * Evidence is written to `<root>/c5-drain-evidence.json` on exit, so the parent
+ * reads what the worker actually did rather than what it reported.
+ */
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import {
+  createEmptyCatalogueSource,
+  createSimulatedTrunkContractProvider,
+  generateNodeKey,
+  nativeCatalogueSid,
+  runRemoteRunnerWorkerCli,
+  writeCatalogueIdsIndex
+} from "../../dist/runtime/remote-agent/index.js";
+import { FakeBinaryTrunkPeer, FakeClock } from "./remote-trunk-peer.js";
+
+const NATIVE_ID = "c5-worker-session";
+const MESH = "c5w-mesh";
+const TENANT = "c5w-tenant";
+const ENDPOINT = "wss://c5w.example/trunk/v1";
+const ENROLMENT_REF = "c5w-enrolment";
+
+const root = process.env.C5_ROOT;
+const configDir = process.env.C5_CONFIG_DIR;
+const releaseMode = process.env.C5_RELEASE_MODE ?? "resolve";
+if (typeof root !== "string" || typeof configDir !== "string") {
+  throw new Error("C5_ROOT and C5_CONFIG_DIR are required");
+}
+
+const env = {
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  HOME: process.env.HOME ?? "/nonexistent",
+  TMPDIR: process.env.TMPDIR,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+  XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+  H2A_ROOT: root,
+  H2A_REMOTE_CONTROL: "1",
+  H2A_TEST_FAKES: "1",
+  H2A_REMOTE_MESH_ID: MESH,
+  H2A_REMOTE_TENANT_ID: TENANT,
+  H2A_REMOTE_ENDPOINT: ENDPOINT,
+  H2A_REMOTE_ENROLMENT_REF: ENROLMENT_REF
+};
+
+const order = [];
+const evidence = { released: 0, bye: false, order, granted: false };
+
+function writeEvidence() {
+  try {
+    writeFileSync(join(root, "c5-drain-evidence.json"), JSON.stringify(evidence), { mode: 0o600 });
+  } catch {
+    // the parent reports a missing evidence file as its own failure
+  }
+}
+process.on("exit", writeEvidence);
+
+const sid = nativeCatalogueSid(NATIVE_ID);
+writeCatalogueIdsIndex([sid], { root, configDir, env });
+mkdirSync(join(root, "remote-control"), { recursive: true, mode: 0o700 });
+
+const contract = createSimulatedTrunkContractProvider();
+const clock = new FakeClock();
+const key = generateNodeKey({ configDir, env });
+if (key.state !== "present") throw new Error(`no node key: ${JSON.stringify(key)}`);
+const peer = new FakeBinaryTrunkPeer({
+  meshId: MESH,
+  tenantId: TENANT,
+  endpoint: ENDPOINT,
+  contract,
+  clock,
+  env
+});
+peer.registerEnrolment({
+  nodeId: key.nodeId,
+  enrolmentRef: ENROLMENT_REF,
+  publicKeyPem: key.publicKeyPem,
+  fingerprint: key.fingerprint
+});
+
+/**
+ * The PTY host. `release()` resolves on the "resolve" mode and never settles on
+ * the "hang" mode, which is how the parent proves the drain is BOUNDED rather
+ * than merely awaited.
+ */
+function makeNativeHost() {
+  const calls = { attach: [], acquires: [], write: [], release: 0 };
+  const state = () => ({
+    id: NATIVE_ID,
+    generation: "gen-1",
+    incarnation: "inc-1",
+    status: "running",
+    latestSeq: 0,
+    exit: null,
+    stopSignal: null,
+    controlled: true,
+    holderKind: "remote",
+    controllerEpoch: 1,
+    cols: 80,
+    rows: 24
+  });
+  return {
+    calls,
+    observer: async () => ({
+      async attachObserver(id) {
+        calls.attach.push(id);
+        return { role: "observer", id, generation: "gen-1", incarnation: "inc-1", controllerEpoch: 1 };
+      },
+      async state() {
+        return state();
+      },
+      async readOutput(_id, afterSeq) {
+        return { generation: "gen-1", incarnation: "inc-1", chunks: [], gap: null, latestSeq: afterSeq };
+      },
+      close() {}
+    }),
+    control: async () => ({
+      async acquire(id, controllerId) {
+        calls.acquires.push(id);
+        return {
+          granted: true,
+          lease: { role: "controller", id, generation: "gen-1", incarnation: "inc-1", controllerId, epoch: 1 }
+        };
+      },
+      async write(_lease, data) {
+        calls.write.push(data);
+      },
+      async resize() {},
+      async release() {
+        calls.release += 1;
+        evidence.released = calls.release;
+        order.push("release");
+        if (releaseMode === "hang") return new Promise(() => undefined);
+        return undefined;
+      },
+      async state() {
+        return state();
+      },
+      async stopIfIncarnation() {
+        return { status: "exited" };
+      },
+      close() {}
+    })
+  };
+}
+
+const host = makeNativeHost();
+
+const wiring = {
+  connector: peer.createConnector("c5-worker"),
+  contract,
+  catalogue: {
+    resolveOpen: async () => ({
+      ok: true,
+      nativeId: NATIVE_ID,
+      socketPath: "/sim/native.sock",
+      generation: "gen-1",
+      incarnation: "inc-1"
+    }),
+    withShareAllowed: (_sid, enqueue) => {
+      enqueue();
+      return { allowed: true };
+    },
+    onUnavailable: () => () => {}
+  },
+  catalogueSource: createEmptyCatalogueSource(),
+  bridge: { connectNativeClient: host.observer, readTimeoutMs: 20, pollIntervalMs: 5 },
+  input: { connectControlPort: host.control }
+};
+
+/**
+ * Once the link is ready, take a lease the way the broker would: open a
+ * controlling channel, then forward an acquire with a deadline far enough out
+ * that it cannot expire before the stop the test asks for.
+ */
+async function serveOneLease() {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const conn = peer.allConnections().find((c) => c.phase === "ready");
+    if (conn !== undefined) {
+      peer.sendTermOpen(conn, { ch: 2, sid, mode: "control", cols: 80, rows: 24 });
+      peer.sendRecord(conn, {
+        t: "term.ctl",
+        ch: 2,
+        sid,
+        generation: "gen-1",
+        incarnation: "inc-1",
+        action: "acquire",
+        leaseExpiresAtMs: clock.now() + 600_000
+      });
+      // The lease is granted when the boundary answers on this channel.
+      while (Date.now() < deadline) {
+        const answered = conn.decodedClientRecords.some(
+          (r) => r.t === "term.ctl.state" && r.state === "granted"
+        );
+        if (answered && host.calls.acquires.length > 0) {
+          evidence.granted = true;
+          writeEvidence();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error("the lease was never granted");
+    }
+    if (Date.now() > deadline) throw new Error("the link never reached ready");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+// The `bye` is written by the trunk client during the drain; recording it at the
+// moment the peer decodes it is what lets the evidence state the ORDER.
+const byeWatcher = setInterval(() => {
+  for (const conn of peer.allConnections()) {
+    if (conn.decodedClientRecords.some((r) => r.t === "bye") && !evidence.bye) {
+      evidence.bye = true;
+      order.push("bye");
+      writeEvidence();
+    }
+  }
+}, 5);
+byeWatcher.unref();
+
+void serveOneLease().catch((err) => {
+  evidence.error = err instanceof Error ? err.message : String(err);
+  writeEvidence();
+  process.exit(1);
+});
+
+// The REAL worker entry: IPC verdict, control socket, runner record, serving
+// latch, drain on `down`/`SIGTERM`.
+const code = await runRemoteRunnerWorkerCli({
+  root,
+  configDir,
+  env,
+  parentPid: process.ppid,
+  wiring
+});
+process.exit(code);
