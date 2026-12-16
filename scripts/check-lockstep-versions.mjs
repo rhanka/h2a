@@ -24,6 +24,16 @@ export function checkLockstepVersions(root) {
       }
     }
   }
+  if (existsSync(join(root, 'packages', 'cli', 'package.json'))) {
+    const cli = JSON.parse(readFileSync(join(root, 'packages', 'cli', 'package.json'), 'utf8'));
+    if (cli.name !== '@sentropic/cli' || cli.private === true || !cli.version) throw new Error('@sentropic/cli must be public with a valid version');
+    for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+      for (const [dep, req] of Object.entries(cli[field] ?? {})) {
+        if (typeof req === 'string' && /^(?:workspace|file):/i.test(req)) throw new Error(`@sentropic/cli ${field}.${dep} uses forbidden protocol: ${req}`);
+        if (Object.hasOwn(versions, dep) && req !== versions[dep]) throw new Error(`@sentropic/cli ${field}.${dep} must be exactly ${versions[dep]}, got ${req}`);
+      }
+    }
+  }
   for (const rel of ['packages/h2a/.claude-plugin/plugin.json', 'packages/h2a/.codex-plugin/plugin.json']) {
     const manifestPath = join(root, rel);
     if (!existsSync(manifestPath)) continue;
