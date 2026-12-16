@@ -288,6 +288,7 @@ import {
 import { humanOutputText } from "./human-output.js";
 import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
+import { resolveStrictOwnerStopResume, type StrictOwnerStopResumeOptions } from "./owner-stop-resume.js";
 import {
   defaultListClaudeSessions,
   defaultListProcProcesses,
@@ -6206,26 +6207,59 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "--no-remote-control",
       "resume without the Claude remote-control bridge (claude profiles only)",
     )
-    .action(
-      async (
-        slug: string | undefined,
-        opts: {
-          attach?: boolean;
-          replace?: boolean;
-          tmux?: boolean;
-          claude?: string | boolean;
-          codex?: string | boolean;
-          last?: boolean;
-          llmGateway?: boolean;
-          gw?: boolean;
-          noLlmGateway?: boolean;
-          noGw?: boolean;
-          bare?: boolean;
-          noBare?: boolean;
-          remoteControl?: string | boolean;
-          noRemoteControl?: boolean;
-        },
-      ) => {
+    .option("--from-owner-stop <opId>", "strictly resume an owner-stopped native session matching this opId")
+    .option("--stop-revision <revision>", "expected owner-stop policy revision")
+    .option("--json", "emit structured h2a.resume.result JSON")
+    .option("--fork", "rejected on resume")
+    .option("--fork-session", "rejected on resume")
+    .action(async (slug: string | undefined, opts: StrictOwnerStopResumeOptions) => {
+        const emitJson = (p: Record<string, unknown>) => opts.json &&
+          process.stdout.write(`${JSON.stringify({ kind: "h2a.resume.result", version: 1, ...p })}\n`);
+        const failStrict = (code: string, error: string): undefined => {
+          process.stderr.write(`[h2a] ${error}\n`);
+          emitJson({ ok: false, state: "refused", code, error });
+          process.exitCode = 1;
+          return undefined;
+        };
+        const strictRes = resolveStrictOwnerStopResume(slug, opts, { loadRegistry, probeNativeSession });
+        if (!strictRes.active && strictRes.reject) return failStrict(strictRes.reject.code, strictRes.reject.message);
+        if (strictRes.active) {
+          if (!strictRes.ok) return failStrict(strictRes.code, strictRes.message);
+          const native = nativeHostAvailable();
+          if (!native.ok) return failStrict("native-host-unavailable", native.reason);
+          const { entry: se, convId, managedName, launch, opId, revision } = strictRes;
+          const remoteUrl = getConfiguredRemoteOptional();
+          if (!(await guardConvWriters({ convId, cwd: launch.cwd, excludeId: se.id,
+            ...(remoteUrl ? { fetchRemoteSessions: () => listRemoteSessions(remoteUrl) } : {}) }))) {
+            return failStrict("competing-writer", `conversation ${convId} already has a live writer.`);
+          }
+          const gwMode = resolveResumedGatewayMode(launch.tool, "auto", launch.gatewayMode, launch.gatewayProvenance);
+          const useBare = resolveClaudeBare(launch.tool, launch.bare, gwMode === "gateway");
+          const args = localResumeArgs(launch.tool, convId, {
+            bare: useBare, manual: isD2ProxiedClaude(launch.tool, gwMode), cwd: launch.cwd,
+            ...(launch.remoteControlName ? { remoteControlName: launch.remoteControlName } : {}),
+          });
+          let resumeCwd = launch.cwd;
+          let resumeArgs = args;
+          try {
+            await injectLlmMeshGatewayEnv(gwMode, true, managedName, launch.tool);
+            const pf = checkProfileTrustPreflightSync({ profile: launch.tool, cwd: resumeCwd });
+            resumeCwd = pf?.realCwd ?? resumeCwd;
+            resumeArgs = pf ? [...args, ...trustPreflightArgs(pf)] : args;
+          } catch (err) {
+            return failStrict(reportTrustRefusal(err, {}, resumeCwd) ? "trust-refused" : "gateway-unavailable",
+              (err as Error).message);
+          }
+          const started = startNativeSession(launch.tool, localCliCommand(launch.tool), resumeCwd, resumeArgs,
+            se.id, { sessionClass: "background", resumeId: convId });
+          enrollFromRun({
+            profile: launch.tool, slug: se.id, tmuxSession: started.name, hostKind: "local-native", cwd: launch.cwd,
+            sessionClass: "background", convId, bare: useBare, rearmRestorePolicy: false,
+            ...(started.agentPid !== undefined ? { pid: started.agentPid } : {}),
+          });
+          emitJson({ ok: true, state: "resumed", id: se.id, managedName: started.name, convId, opId, revision });
+          return;
+        }
         // #784: destructive replacement is disabled (fail-closed, RULING
         // resume-replace R1). Refuse BEFORE any registry read, probe, kill
         // or session creation; no name/PID/incarnation heuristic can lift it.
