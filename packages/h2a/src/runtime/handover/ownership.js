@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { digest, canonicalBytes } from './wire.js';
 import { validate, safeRelative } from './formats.js';
-import { privateDirectory, readState, publishState, replaceState } from './state.js';
+import { privateDirectory, readState, publishState, replaceState, StateIncarnationChangedError } from './state.js';
 import { mutationLock, mutationLockAsync, readWriterGate, currentExecution } from './mutation.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
 import { WAKE_ATTEMPTS_EXHAUSTED } from './wake.js';
@@ -54,6 +54,25 @@ function tryFileStamp(path) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+const SYNC_CONTENDED = Symbol('sync_contended');
+
+function readStateToleratingSwap(filePath, schema, knownStamp = undefined, maxAttempts = 4) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const stamp = attempt === 0 && knownStamp !== undefined ? knownStamp : tryFileStamp(filePath);
+    if (stamp === null) return { status: 'absent', stamp: null, obs: undefined };
+    try {
+      const obs = readState(filePath, schema);
+      if (!obs) return { status: 'absent', stamp: null, obs: undefined };
+      return { status: 'ok', stamp, obs };
+    } catch (error) {
+      if (error instanceof StateIncarnationChangedError) continue;
+      if (error?.code === 'ENOENT') return { status: 'absent', stamp: null, obs: undefined };
+      throw error;
+    }
+  }
+  return { status: 'contended', stamp: null, obs: undefined };
 }
 
 function fsyncDirectory(dirPath) {
@@ -155,30 +174,34 @@ export class OwnershipRegistry {
       return null;
     }
     if (name.startsWith('ownership-')) {
-      const obs = readState(filePath, 'ownership');
-      if (!obs) { this._evictRootFile(name); return null; }
-      this.ownersById.set(obs.value.attachmentId, obs.value);
-      this.rootFileStamps.set(name, stamp);
-      this._rootMeta.set(name, { kind: 'ownership', id: obs.value.attachmentId });
-      return obs.value;
+      const read = readStateToleratingSwap(filePath, 'ownership', stamp);
+      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this.ownersById.set(read.obs.value.attachmentId, read.obs.value);
+      this.rootFileStamps.set(name, read.stamp);
+      this._rootMeta.set(name, { kind: 'ownership', id: read.obs.value.attachmentId });
+      return read.obs.value;
     }
     if (LAUNCH_MEMO_RE.test(name)) {
-      const obs = readState(filePath, 'launchMemo');
-      if (!obs) { this._evictRootFile(name); return null; }
-      this.recordLaunchMemo(name, obs.value, stamp);
-      return obs.value;
+      const read = readStateToleratingSwap(filePath, 'launchMemo', stamp);
+      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this.recordLaunchMemo(name, read.obs.value, read.stamp);
+      return read.obs.value;
     }
     if (LAUNCH_LOC_RE.test(name)) {
-      const obs = readState(filePath, 'launchLocation');
-      if (!obs) { this._evictRootFile(name); return null; }
-      this.recordLaunchLocation(name, obs.value, stamp);
-      return obs.value;
+      const read = readStateToleratingSwap(filePath, 'launchLocation', stamp);
+      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this.recordLaunchLocation(name, read.obs.value, read.stamp);
+      return read.obs.value;
     }
     if (name.startsWith('wake-')) {
-      const obs = readState(filePath, 'wakeIntent');
-      if (!obs) { this._evictRootFile(name); return null; }
-      this.recordWakeIntent(name, obs.value, stamp);
-      return obs.value;
+      const read = readStateToleratingSwap(filePath, 'wakeIntent', stamp);
+      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'absent') { this._evictRootFile(name); return null; }
+      this.recordWakeIntent(name, read.obs.value, read.stamp);
+      return read.obs.value;
     }
     if (this.ledger) {
       return this.ledger._ingestLedgerRootFile(name, stamp);
@@ -267,6 +290,7 @@ export class OwnershipRegistry {
       this.ledger.syncManifestTail();
     }
 
+    let contended = false;
     const fullyMigrated = !this.ledger || this.ledger.ledgerMigrationComplete === true;
     if (fullyMigrated) {
       let names;
@@ -290,7 +314,7 @@ export class OwnershipRegistry {
           continue;
         }
         if (this.rootFileStamps.get(name) === s) continue;
-        this._ingestRootFile(name, s);
+        if (this._ingestRootFile(name, s) === SYNC_CONTENDED) contended = true;
       }
     } else {
       // During background migration, re-check only already-tracked root files by deterministic path (0 readdirSync).
@@ -301,12 +325,12 @@ export class OwnershipRegistry {
           continue;
         }
         if (s !== oldStamp) {
-          this._ingestRootFile(name, s);
+          if (this._ingestRootFile(name, s) === SYNC_CONTENDED) contended = true;
         }
       }
     }
 
-    this.lastRevisionStamp = stamp;
+    if (!contended) this.lastRevisionStamp = stamp;
     return true;
   }
 
@@ -875,16 +899,18 @@ export class OperationLedger {
   _ingestLedgerRootFile(name, stamp) {
     const filePath = join(this.directory, name);
     if (name.startsWith('operation-')) {
-      const obs = readState(filePath, 'admittedOperation');
-      if (!obs) { this._evictLedgerRootFile(name); return null; }
-      this._recordOperationInMemory(name, obs.value, stamp);
-      return obs.value;
+      const read = readStateToleratingSwap(filePath, 'admittedOperation', stamp);
+      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'absent') { this._evictLedgerRootFile(name); return null; }
+      this._recordOperationInMemory(name, read.obs.value, read.stamp);
+      return read.obs.value;
     }
     if (name.startsWith('effect-')) {
-      const obs = readState(filePath, 'ownerEffect');
-      if (!obs) { this._evictLedgerRootFile(name); return null; }
-      this._recordRootEffect(name, obs.value, stamp);
-      return obs.value;
+      const read = readStateToleratingSwap(filePath, 'ownerEffect', stamp);
+      if (read.status === 'contended') return SYNC_CONTENDED;
+      if (read.status === 'absent') { this._evictLedgerRootFile(name); return null; }
+      this._recordRootEffect(name, read.obs.value, read.stamp);
+      return read.obs.value;
     }
     return null;
   }
@@ -937,12 +963,13 @@ export class OperationLedger {
     const filename = leaf('operation', operationId);
     if (!clean || !this.ledgerMigrationComplete || this.registry.rootFileStamps.has(filename)) {
       const rootPath = join(this.directory, filename);
-      const obs = readState(rootPath, 'admittedOperation');
-      if (obs) {
-        if (obs.value.state !== 'completed' || this.ledgerMigrationComplete) {
-          this._recordOperationInMemory(filename, obs.value, tryFileStamp(rootPath));
+      const read = readStateToleratingSwap(rootPath, 'admittedOperation');
+      if (read.status === 'contended') throw new StateIncarnationChangedError();
+      if (read.status === 'ok') {
+        if (read.obs.value.state !== 'completed' || this.ledgerMigrationComplete) {
+          this._recordOperationInMemory(filename, read.obs.value, read.stamp);
         }
-        return obs.value;
+        return read.obs.value;
       }
     }
     if (!clean) {
