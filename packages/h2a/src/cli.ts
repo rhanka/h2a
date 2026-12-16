@@ -8123,7 +8123,7 @@ function cmdInstallSkills(
     return 3;
   }
   const installed = directResult.installed;
-  const skipped = directResult.skipped;
+  const skipped = directResult.skipped.map(({ name, path, reason }) => ({ name, path, reason }));
   prunedLegacy.push(...directResult.prunedCommands);
 
   streams.stdout.write(

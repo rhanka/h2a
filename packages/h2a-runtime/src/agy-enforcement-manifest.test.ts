@@ -4,6 +4,7 @@ import {
   AGY_IMPORT_RECEIPT_SCHEMA,
   AGY_MANIFEST_SCHEMA,
   AGY_NAMESPACE_OBS_SCHEMA,
+  digestAgyDirInventory,
   digestAgyEnforcementManifest,
   digestAgySourceCatalog,
   verifyAgyEnforcementManifest,
@@ -11,6 +12,7 @@ import {
   type AgyManifestExpectation,
   type AgySourceCatalogV1,
   type ImportReceiptV1,
+  type ImportedDirEntryV1,
   type NamespaceObservationV1,
 } from "./agy-enforcement-manifest.js";
 
@@ -21,8 +23,8 @@ const NS_ID = "mnt:[4026532901]";
 const VERIFIER_DIGEST = "1".repeat(64);
 const COMPILER_ID = "h2a-agy-compiler@1";
 const DIGEST_BIN = "a".repeat(64);
-const DIGEST_CERT = "b".repeat(64);
-const DIGEST_WT = "c".repeat(64);
+const DIGEST_CERT_FILE = "b".repeat(64);
+const DIGEST_WT_FILE = "c".repeat(64);
 const DIGEST_GIT = "d".repeat(64);
 const DIGEST_GIT_IN = "e".repeat(64);
 const DIGEST_DEP = "f".repeat(64);
@@ -35,20 +37,36 @@ const idCertEntry = { fsId: "fs-etc", dev: "259:1", ino: "2002", objectType: "fi
 const idDepSrc = { fsId: "fs-opt", dev: "259:1", ino: "3001", objectType: "file" as const, uid: 0, mode: 0o444, linkCount: 2 };
 const idDepCopy = { fsId: "fs-priv", dev: "259:2", ino: "3002", objectType: "file" as const, uid: 0, mode: 0o444, linkCount: 1 };
 const idWt = { fsId: "fs-lanes", dev: "259:3", ino: "4001", objectType: "dir" as const, uid: 1000, mode: 0o755, linkCount: 2 };
+const idWtFile = { fsId: "fs-lanes", dev: "259:3", ino: "4002", objectType: "file" as const, uid: 1000, mode: 0o444, linkCount: 1 };
 const idGit = { fsId: "fs-run", dev: "0:42", ino: "5001", objectType: "file" as const, uid: 0, mode: 0o444, linkCount: 1 };
+
+const obj = (id: { fsId: string; dev: string; ino: string; objectType: "file" | "dir" }) => ({
+  fsId: id.fsId, dev: id.dev, ino: id.ino, objectType: id.objectType,
+});
+
+const certDirEntries: ImportedDirEntryV1[] = [{
+  relativePath: "ca.pem", objectType: "file", sourceIdentity: idCertEntry,
+  destinationIdentity: obj(idCertEntry), contentDigest: DIGEST_CERT_FILE, protectionMode: "ro", mountCrossing: false,
+}];
+const wtDirEntries: ImportedDirEntryV1[] = [{
+  relativePath: "README.md", objectType: "file", sourceIdentity: idWtFile,
+  destinationIdentity: obj(idWtFile), contentDigest: DIGEST_WT_FILE, protectionMode: "ro", mountCrossing: false,
+}];
+const DIGEST_CERT = digestAgyDirInventory(certDirEntries);
+const DIGEST_WT = digestAgyDirInventory(wtDirEntries);
 
 export function makeCatalog(): AgySourceCatalogV1 {
   return {
     schema: AGY_CATALOG_SCHEMA,
     generation: GEN,
     entries: [
-      { entryId: "root-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/", access: "private", effectiveAccess: "ro", fsType: "tmpfs" },
-      { entryId: "proc-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/proc", access: "private", effectiveAccess: "ro", fsType: "proc" },
-      { entryId: "dev-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/dev", access: "private", effectiveAccess: "rw", fsType: "devtmpfs" },
-      { entryId: "tmp-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/tmp", access: "private", effectiveAccess: "rw", fsType: "tmpfs" },
-      { entryId: "agy-bin", sourceClass: "fixed-file", importModes: ["bind-ro"], sourceRoot: "/opt/fixture-agy/bin", target: "/usr/local/bin/agy", access: "ro", effectiveAccess: "ro", fsType: "ext4", expectedDigest: DIGEST_BIN, expectedSourceIdentity: idBin },
-      { entryId: "ca-certs", sourceClass: "imported-dir", importModes: ["bind-ro"], sourceRoot: "/etc/fixture-ssl", target: "/etc/ssl/certs", access: "ro", effectiveAccess: "ro", fsType: "ext4", expectedDigest: DIGEST_CERT, expectedSourceIdentity: idCerts },
-      { entryId: "dep-copy", sourceClass: "fixed-file", importModes: ["private-copy"], sourceRoot: "/opt/fixture-deps", target: "/opt/deps/lib.js", access: "ro", effectiveAccess: "ro", fsType: "ext4", expectedDigest: DIGEST_DEP, expectedSourceIdentity: idDepSrc, expectedDestProtection: { uid: 0, mode: 0o444 } },
+      { entryId: "root-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/", access: "private", effectiveAccess: "ro", fsType: "tmpfs", expectedMountRoot: "/" },
+      { entryId: "proc-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/proc", access: "private", effectiveAccess: "ro", fsType: "proc", expectedMountRoot: "/" },
+      { entryId: "dev-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/dev", access: "private", effectiveAccess: "rw", fsType: "devtmpfs", expectedMountRoot: "/" },
+      { entryId: "tmp-fs", sourceClass: "private-fs", importModes: ["private-fs"], target: "/tmp", access: "private", effectiveAccess: "rw", fsType: "tmpfs", expectedMountRoot: "/" },
+      { entryId: "agy-bin", sourceClass: "fixed-file", importModes: ["bind-ro"], sourceRoot: "/opt/fixture-agy/bin", target: "/usr/local/bin/agy", access: "ro", effectiveAccess: "ro", fsType: "ext4", expectedDigest: DIGEST_BIN, expectedSourceIdentity: idBin, expectedMountRoot: "/opt/fixture-agy/bin/agy" },
+      { entryId: "ca-certs", sourceClass: "imported-dir", importModes: ["bind-ro"], sourceRoot: "/etc/fixture-ssl", target: "/etc/ssl/certs", access: "ro", effectiveAccess: "ro", fsType: "ext4", expectedDigest: DIGEST_CERT, expectedSourceIdentity: idCerts, expectedMountRoot: "/etc/fixture-ssl/certs" },
+      { entryId: "dep-copy", sourceClass: "fixed-file", importModes: ["private-copy"], sourceRoot: "/opt/fixture-deps", target: "/opt/deps/lib.js", access: "ro", effectiveAccess: "ro", fsType: "ext4", expectedDigest: DIGEST_DEP, expectedSourceIdentity: idDepSrc, expectedDestProtection: { uid: 0, mode: 0o444 }, expectedMountRoot: "/private-store/lib.js" },
       { entryId: "lane-wt", sourceClass: "worktree", importModes: ["bind-ro"], authority: "provisioner-worktree", target: "/workspace", access: "ro", effectiveAccess: "ro", fsType: "ext4" },
       { entryId: "synth-git", sourceClass: "generated", importModes: ["generated"], authority: "synthetic-git", target: "/workspace/.git", access: "ro", effectiveAccess: "ro", fsType: "tmpfs" },
     ],
@@ -103,11 +121,29 @@ export function makeFixture() {
     compilerIdentity: COMPILER_ID,
     conductor: "fixture-conductor",
     policyStamp: POLICY_STAMP,
+    worktree: {
+      authority: "provisioner-worktree",
+      path: "/var/lib/h2a-lanes/lane-1",
+      repo: "/srv/git/h2a.git",
+      gitCommonDir: "/srv/git/h2a.git",
+      revision: "deadbeef".repeat(5),
+      reservationId: "res-lane-1",
+      identity: idWt,
+      treeDigest: DIGEST_WT,
+      mountRoot: "/var/lib/h2a-lanes/lane-1",
+    },
+    generatedSources: [{
+      catalogueEntryId: "synth-git",
+      authority: "synthetic-git",
+      operation: "synthetic-git-pointer",
+      sourcePath: "/run/h2a/synth/run-1/dot-git",
+      target: "/workspace/.git",
+      inputDigest: DIGEST_GIT_IN,
+      outputDigest: DIGEST_GIT,
+      resultingIdentity: idGit,
+      mountRoot: "/run/h2a/synth/run-1/dot-git",
+    }],
   };
-
-  const obj = (id: { fsId: string; dev: string; ino: string; objectType: "file" | "dir" }) => ({
-    fsId: id.fsId, dev: id.dev, ino: id.ino, objectType: id.objectType,
-  });
 
   const receipts: ImportReceiptV1[] = [
     {
@@ -127,10 +163,7 @@ export function makeFixture() {
       symlinkTraversed: false, mountCrossing: false, submountsPresent: false,
       sourceIdentity: idCerts, resultingIdentity: idCerts, retainedIdentity: obj(idCerts),
       contentDigest: DIGEST_CERT, target: "/etc/ssl/certs", protectionMode: "ro",
-      dirEntries: [{
-        relativePath: "ca.pem", objectType: "file", sourceIdentity: idCertEntry,
-        destinationIdentity: obj(idCertEntry), contentDigest: DIGEST_CERT, protectionMode: "ro", mountCrossing: false,
-      }],
+      dirEntries: certDirEntries,
     },
     {
       schema: AGY_IMPORT_RECEIPT_SCHEMA, receiptId: "r-dep", runId: RUN_ID, incarnation: INCARNATION, view: "agy",
@@ -149,6 +182,14 @@ export function makeFixture() {
       symlinkTraversed: false, mountCrossing: false, submountsPresent: false,
       sourceIdentity: idWt, resultingIdentity: idWt, retainedIdentity: obj(idWt),
       contentDigest: DIGEST_WT, target: "/workspace", protectionMode: "ro",
+      dirEntries: wtDirEntries,
+      worktree: {
+        authority: "provisioner-worktree",
+        repo: "/srv/git/h2a.git",
+        gitCommonDir: "/srv/git/h2a.git",
+        revision: "deadbeef".repeat(5),
+        reservationId: "res-lane-1",
+      },
     },
     {
       schema: AGY_IMPORT_RECEIPT_SCHEMA, receiptId: "r-git", runId: RUN_ID, incarnation: INCARNATION, view: "agy",
@@ -158,7 +199,7 @@ export function makeFixture() {
       symlinkTraversed: false, mountCrossing: false, submountsPresent: false,
       sourceIdentity: idGit, resultingIdentity: idGit, retainedIdentity: obj(idGit),
       contentDigest: DIGEST_GIT, target: "/workspace/.git", protectionMode: "ro",
-      generation: { operation: "synthetic-git-pointer", inputDigest: DIGEST_GIT_IN, outputDigest: DIGEST_GIT },
+      generation: { authority: "synthetic-git", operation: "synthetic-git-pointer", inputDigest: DIGEST_GIT_IN, outputDigest: DIGEST_GIT },
     },
   ];
 
@@ -431,5 +472,202 @@ describe("AGY enforcement manifest proof consumer (#893 P1 7a)", () => {
     const fxBadDigest = makeFixture();
     fxBadDigest.receipts[0] = { ...fxBadDigest.receipts[0]!, contentDigest: "0".repeat(64) };
     expect(verifyAgyEnforcementManifest(fxBadDigest)).toEqual(expect.objectContaining({ ok: false, reason: "agy-import-invalid" }));
+  });
+
+  it("recomputes canonical tree digests and requires worktree dirEntries (Finding 5)", () => {
+    const fxRename = makeFixture();
+    fxRename.receipts[1] = {
+      ...fxRename.receipts[1]!,
+      dirEntries: [{ ...certDirEntries[0]!, relativePath: "other.pem" }],
+    };
+    expect(verifyAgyEnforcementManifest(fxRename)).toEqual(expect.objectContaining({ ok: false, reason: "agy-import-invalid" }));
+
+    const fxNoWtEntries = makeFixture();
+    const { dirEntries: _omitted, ...wtWithoutEntries } = fxNoWtEntries.receipts[3]!;
+    fxNoWtEntries.receipts[3] = wtWithoutEntries;
+    expect(verifyAgyEnforcementManifest(fxNoWtEntries)).toEqual(expect.objectContaining({ ok: false, reason: "agy-import-invalid" }));
+
+    const fxDirHardlink = makeFixture();
+    fxDirHardlink.receipts[1] = {
+      ...fxDirHardlink.receipts[1]!,
+      dirEntries: [{ ...certDirEntries[0]!, sourceIdentity: { ...idCertEntry, linkCount: 2 } }],
+    };
+    expect(verifyAgyEnforcementManifest(fxDirHardlink)).toEqual(expect.objectContaining({ ok: false, reason: "agy-source-hardlink" }));
+
+    const fxDirTraversal = makeFixture();
+    fxDirTraversal.receipts[1] = {
+      ...fxDirTraversal.receipts[1]!,
+      dirEntries: [{ ...certDirEntries[0]!, relativePath: "../etc/passwd" }],
+    };
+    expect(verifyAgyEnforcementManifest(fxDirTraversal)).toEqual(expect.objectContaining({ ok: false, reason: "agy-import-invalid" }));
+  });
+
+  it("enforces unique mountIds, parent tree, stacking order, mountRoot, and mounted object identity (Finding 6)", () => {
+    const fxMounted = makeFixture();
+    const mounts = [...fxMounted.observation.mounts];
+    mounts[4] = { ...mounts[4]!, underlyingObject: { ...mounts[4]!.underlyingObject!, ino: "777777" } };
+    expect(verifyAgyEnforcementManifest({ ...fxMounted, observation: { ...fxMounted.observation, mounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-provenance" }));
+
+    const fxExtra = makeFixture();
+    const extraMounts = [...fxExtra.observation.mounts, {
+      mountId: "999", parentMountId: "901", target: "/etc/passwd", fsType: "ext4",
+      mountRoot: "/etc/passwd", access: "ro" as const, propagation: "private" as const,
+      underlyingObject: { fsId: "fs-etc", dev: "259:1", ino: "9999", objectType: "file" as const },
+    }];
+    expect(verifyAgyEnforcementManifest({ ...fxExtra, observation: { ...fxExtra.observation, mounts: extraMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
+
+    const fxSubMount = makeFixture();
+    const subMounts = [...fxSubMount.observation.mounts, {
+      mountId: "998", parentMountId: "906", target: "/etc/ssl/certs/injected", fsType: "tmpfs",
+      mountRoot: "/", access: "ro" as const, propagation: "private" as const,
+      underlyingObject: { fsId: "fs-tmp", dev: "0:99", ino: "8888", objectType: "dir" as const },
+    }];
+    expect(verifyAgyEnforcementManifest({ ...fxSubMount, observation: { ...fxSubMount.observation, mounts: subMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-source-submount" }));
+
+    const fxDupId = makeFixture();
+    const dupIdMounts = [...fxDupId.observation.mounts];
+    dupIdMounts[8] = { ...dupIdMounts[8]!, mountId: "905" };
+    expect(verifyAgyEnforcementManifest({ ...fxDupId, observation: { ...fxDupId.observation, mounts: dupIdMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
+
+    const fxDupTarget = makeFixture();
+    const dupTargetMounts = [...fxDupTarget.observation.mounts, {
+      ...fxDupTarget.observation.mounts[4]!,
+      mountId: "997",
+      parentMountId: "905",
+    }];
+    expect(verifyAgyEnforcementManifest({
+      ...fxDupTarget,
+      observation: { ...fxDupTarget.observation, mounts: dupTargetMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
+
+    const fxBadParent = makeFixture();
+    const badParentMounts = [...fxBadParent.observation.mounts];
+    badParentMounts[8] = { ...badParentMounts[8]!, parentMountId: "901" };
+    expect(verifyAgyEnforcementManifest({ ...fxBadParent, observation: { ...fxBadParent.observation, mounts: badParentMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
+
+    const fxBadRoot = makeFixture();
+    const badRootMounts = [...fxBadRoot.observation.mounts];
+    badRootMounts[4] = { ...badRootMounts[4]!, mountRoot: "/other/bin/agy" };
+    expect(verifyAgyEnforcementManifest({ ...fxBadRoot, observation: { ...fxBadRoot.observation, mounts: badRootMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-provenance" }));
+
+    const fxShadow = makeFixture();
+    const shadowMounts = [...fxShadow.observation.mounts];
+    const wt = shadowMounts[7]!;
+    const git = shadowMounts[8]!;
+    shadowMounts[7] = git;
+    shadowMounts[8] = wt;
+    expect(verifyAgyEnforcementManifest({ ...fxShadow, observation: { ...fxShadow.observation, mounts: shadowMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-unexpected" }));
+
+    const fxMissingMount = makeFixture();
+    expect(verifyAgyEnforcementManifest({
+      ...fxMissingMount,
+      observation: { ...fxMissingMount.observation, mounts: fxMissingMount.observation.mounts.slice(0, -1) },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-missing" }));
+  });
+
+  it("binds fsType and effectiveAccess for every observed mount including private-fs (Finding 7)", () => {
+    const fxFs = makeFixture();
+    const fsMounts = [...fxFs.observation.mounts];
+    fsMounts[4] = { ...fsMounts[4]!, fsType: "overlay" };
+    expect(verifyAgyEnforcementManifest({ ...fxFs, observation: { ...fxFs.observation, mounts: fsMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-provenance" }));
+
+    const fxRootRw = makeFixture();
+    const rwMounts = [...fxRootRw.observation.mounts];
+    rwMounts[0] = { ...rwMounts[0]!, access: "rw" };
+    expect(verifyAgyEnforcementManifest({ ...fxRootRw, observation: { ...fxRootRw.observation, mounts: rwMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-access" }));
+
+    const fxWritable = makeFixture();
+    const wrMounts = [...fxWritable.observation.mounts];
+    wrMounts[7] = { ...wrMounts[7]!, access: "rw" };
+    expect(verifyAgyEnforcementManifest({ ...fxWritable, observation: { ...fxWritable.observation, mounts: wrMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-access" }));
+
+    const fxSharedProp = makeFixture();
+    const sharedMounts = [...fxSharedProp.observation.mounts];
+    sharedMounts[4] = { ...sharedMounts[4]!, propagation: "shared" };
+    expect(verifyAgyEnforcementManifest({ ...fxSharedProp, observation: { ...fxSharedProp.observation, mounts: sharedMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-mount-access" }));
+  });
+
+  it("binds dynamic worktree and generated sources to trusted provisioner and generation expectations (Finding 4)", () => {
+    const fxWtPath = makeFixture();
+    const altPath = "/var/lib/h2a-lanes/other-lane";
+    const altEntries = fxWtPath.manifest.entries.map((e) => e.entryId === "m-wt" ? { ...e, sourcePath: altPath } : e);
+    const altManifest = { ...fxWtPath.manifest, entries: altEntries };
+    const altManifestDigest = digestAgyEnforcementManifest(altManifest);
+    fxWtPath.receipts = fxWtPath.receipts.map((r) => ({
+      ...r,
+      manifestDigest: altManifestDigest,
+      ...(r.entryId === "m-wt" ? { observedSourcePath: altPath, canonicalResolvedPath: altPath } : {}),
+    }));
+    const altMounts = [...fxWtPath.observation.mounts];
+    altMounts[7] = { ...altMounts[7]!, mountRoot: altPath };
+    expect(verifyAgyEnforcementManifest({
+      ...fxWtPath,
+      expectation: { ...fxWtPath.expectation, expectedManifestDigest: altManifestDigest },
+      manifest: altManifest,
+      observation: { ...fxWtPath.observation, mounts: altMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-source-unapproved" }));
+
+    const fxWtPathDrift = makeFixture();
+    const driftEntries = fxWtPathDrift.manifest.entries.map((e) =>
+      e.entryId === "m-wt" ? { ...e, sourcePath: altPath } : e,
+    );
+    const driftReceipts = fxWtPathDrift.receipts.map((r) =>
+      r.entryId === "m-wt" ? { ...r, observedSourcePath: altPath, canonicalResolvedPath: altPath } : r,
+    );
+    const driftMounts = [...fxWtPathDrift.observation.mounts];
+    driftMounts[7] = { ...driftMounts[7]!, mountRoot: altPath };
+    expect(verifyAgyEnforcementManifest({
+      ...fxWtPathDrift,
+      manifest: { ...fxWtPathDrift.manifest, entries: driftEntries },
+      receipts: driftReceipts,
+      observation: { ...fxWtPathDrift.observation, mounts: driftMounts },
+    })).toEqual(expect.objectContaining({ ok: false, reason: "agy-manifest-drift" }));
+
+    const fxRev = makeFixture();
+    fxRev.receipts[3] = { ...fxRev.receipts[3]!, worktree: { ...fxRev.receipts[3]!.worktree!, revision: "cafebabe".repeat(5) } };
+    expect(verifyAgyEnforcementManifest(fxRev)).toEqual(expect.objectContaining({ ok: false, reason: "agy-verifier-binding" }));
+
+    const fxWtExtra = makeFixture();
+    fxWtExtra.receipts[3] = {
+      ...fxWtExtra.receipts[3]!,
+      worktree: { ...fxWtExtra.receipts[3]!.worktree!, extra: true },
+    } as unknown as ImportReceiptV1;
+    expect(verifyAgyEnforcementManifest(fxWtExtra)).toEqual(expect.objectContaining({ ok: false, reason: "agy-import-invalid" }));
+
+    const fxWtSub = makeFixture();
+    const altWtId = { ...idWt, ino: "999111" };
+    fxWtSub.receipts[3] = {
+      ...fxWtSub.receipts[3]!,
+      sourceIdentity: altWtId, resultingIdentity: altWtId, retainedIdentity: obj(altWtId),
+    };
+    const subMounts = [...fxWtSub.observation.mounts];
+    subMounts[7] = { ...subMounts[7]!, underlyingObject: obj(altWtId) };
+    expect(verifyAgyEnforcementManifest({ ...fxWtSub, observation: { ...fxWtSub.observation, mounts: subMounts } }))
+      .toEqual(expect.objectContaining({ ok: false, reason: "agy-source-identity" }));
+
+    const fxGenInput = makeFixture();
+    fxGenInput.receipts[4] = {
+      ...fxGenInput.receipts[4]!,
+      generation: { ...fxGenInput.receipts[4]!.generation!, inputDigest: "0".repeat(64) },
+    };
+    expect(verifyAgyEnforcementManifest(fxGenInput)).toEqual(expect.objectContaining({ ok: false, reason: "agy-verifier-binding" }));
+
+    const fxGenAuth = makeFixture();
+    fxGenAuth.receipts[4] = {
+      ...fxGenAuth.receipts[4]!,
+      generation: { ...fxGenAuth.receipts[4]!.generation!, authority: "rogue-generator" },
+    };
+    expect(verifyAgyEnforcementManifest(fxGenAuth)).toEqual(expect.objectContaining({ ok: false, reason: "agy-verifier-binding" }));
   });
 });
