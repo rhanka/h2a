@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { readFileSync, readlinkSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { HUMAN_INTENT_SUPPORTED_PLATFORM } from "./broker-peer.js";
@@ -780,6 +780,7 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
       const procTable = new Map<number, HumanIntentProcessObservation>([
         [4242, makeLiveObservation(4242, 90_000)],
         [4343, makeLiveObservation(4343, 91_000)],
+        [4444, makeLiveObservation(4444, 92_000)],
       ]);
       const opened = openIncarnationStore(makePolicy(), {
         nowMs: () => nowRef.value,
@@ -799,23 +800,33 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
         { launchId: "launch-dead" },
         { nonce: NONCE_2, pid: 4343, startTimeTicks: 91_000 },
       );
+      const inputRecycled = makeRecordInput(
+        { launchId: "launch-recycled" },
+        { nonce: "3".repeat(64), pid: 4444, startTimeTicks: 92_000 },
+      );
       const recLive = await opened.store.record(inputLive);
       const recDead = await opened.store.record(inputDead);
+      const recRecycled = await opened.store.record(inputRecycled);
       expect(recLive.ok).toBe(true);
       expect(recDead.ok).toBe(true);
-      if (!recLive.ok || !recDead.ok) {
+      expect(recRecycled.ok).toBe(true);
+      if (!recLive.ok || !recDead.ok || !recRecycled.ok) {
         return;
       }
 
       procTable.delete(4343);
+      procTable.set(4444, makeLiveObservation(4444, 93_000));
       nowRef.value += 2_000;
 
       const reconciled = await opened.store.reconcile();
       expect(reconciled.ok).toBe(true);
       if (reconciled.ok) {
-        expect(reconciled.checkedCount).toBe(2);
-        expect(reconciled.revokedCount).toBe(1);
-        expect(reconciled.revokedReceiptIds).toEqual([recDead.receipt.receiptId]);
+        expect(reconciled.checkedCount).toBe(3);
+        expect(reconciled.revokedCount).toBe(2);
+        expect(reconciled.revokedReceiptIds).toEqual([
+          recDead.receipt.receiptId,
+          recRecycled.receipt.receiptId,
+        ]);
       }
 
       const stillLive = await opened.store.verify(makeQuery(recLive.receipt.receiptId, inputLive));
@@ -826,6 +837,27 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
       if (!deadAfter.ok) {
         expect(deadAfter.status).toBe("revoked");
         expect(deadAfter.detail).toBe("receipt_revoked");
+      }
+
+      const recycledAfter = await opened.store.verify(
+        makeQuery(recRecycled.receipt.receiptId, inputRecycled),
+      );
+      expect(recycledAfter.ok).toBe(false);
+      if (!recycledAfter.ok) {
+        expect(recycledAfter.status).toBe("revoked");
+        expect(recycledAfter.detail).toBe("receipt_revoked");
+        expect(recycledAfter.revoked).toBe(true);
+      }
+
+      // Revocation is permanent: restoring the original observation does not revive it.
+      procTable.set(4444, makeLiveObservation(4444, 92_000));
+      const recycledRestored = await opened.store.verify(
+        makeQuery(recRecycled.receipt.receiptId, inputRecycled),
+      );
+      expect(recycledRestored.ok).toBe(false);
+      if (!recycledRestored.ok) {
+        expect(recycledRestored.status).toBe("revoked");
+        expect(recycledRestored.detail).toBe("receipt_revoked");
       }
     });
 
@@ -879,6 +911,146 @@ describe("HUMAN-INTENT-01 H8: protected launch receipt and incarnation lifecycle
       } finally {
         await reapChild(child);
       }
+    });
+  });
+
+  describe("EXIT_REVOKES_RECEIPT despite clock failure, and public-only keys", () => {
+    it("revokes permanently on reconcile after observed exit even when nowMs throws", async () => {
+      const nowRef = { value: BASE_TIME_MS + 200 };
+      const clock = { mode: "ok" as "ok" | "throw" | "invalid" };
+      const procTable = new Map<number, HumanIntentProcessObservation>([
+        [4242, makeLiveObservation(4242, 90_000)],
+        [4343, makeLiveObservation(4343, 91_000)],
+      ]);
+      const opened = openIncarnationStore(makePolicy(), {
+        nowMs: () => {
+          if (clock.mode === "throw") {
+            throw new Error("clock boom");
+          }
+          return clock.mode === "invalid" ? Number.NaN : nowRef.value;
+        },
+        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
+        return;
+      }
+      const inputA = makeRecordInput({}, { nonce: NONCE_1, pid: 4242, startTimeTicks: 90_000 });
+      const inputB = makeRecordInput(
+        { launchId: "launch-clock-b" },
+        { nonce: NONCE_2, pid: 4343, startTimeTicks: 91_000 },
+      );
+      const recA = await opened.store.record(inputA);
+      const recB = await opened.store.record(inputB);
+      expect(recA.ok && recB.ok).toBe(true);
+      if (!recA.ok || !recB.ok) {
+        return;
+      }
+
+      procTable.delete(4242);
+      procTable.delete(4343);
+      clock.mode = "throw";
+      const reconciled = await opened.store.reconcile();
+      expect(reconciled.ok).toBe(true);
+      if (reconciled.ok) {
+        expect(reconciled.revokedCount).toBe(2);
+        expect(reconciled.revokedReceiptIds).toEqual([
+          recA.receipt.receiptId,
+          recB.receipt.receiptId,
+        ]);
+      }
+
+      clock.mode = "ok";
+      procTable.set(4242, makeLiveObservation(4242, 90_000));
+      const afterA = await opened.store.verify(makeQuery(recA.receipt.receiptId, inputA));
+      expect(afterA.ok).toBe(false);
+      if (!afterA.ok) {
+        expect(afterA.status).toBe("revoked");
+        expect(afterA.detail).toBe("receipt_revoked");
+      }
+    });
+
+    it("revokes permanently on verify after observed exit when nowMs returns an invalid value", async () => {
+      const nowRef = { value: BASE_TIME_MS + 200 };
+      const clock = { mode: "ok" as "ok" | "throw" | "invalid" };
+      const procTable = new Map<number, HumanIntentProcessObservation>([
+        [4242, makeLiveObservation(4242, 90_000)],
+      ]);
+      const opened = openIncarnationStore(makePolicy(), {
+        nowMs: () => {
+          if (clock.mode === "throw") {
+            throw new Error("clock boom");
+          }
+          return clock.mode === "invalid" ? Number.NaN : nowRef.value;
+        },
+        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
+        return;
+      }
+      const input = makeRecordInput({}, { nonce: NONCE_1, pid: 4242, startTimeTicks: 90_000 });
+      const recorded = await opened.store.record(input);
+      expect(recorded.ok).toBe(true);
+      if (!recorded.ok) {
+        return;
+      }
+
+      procTable.delete(4242);
+      clock.mode = "invalid";
+      const verified = await opened.store.verify(makeQuery(recorded.receipt.receiptId, input));
+      expect(verified.ok).toBe(false);
+      if (!verified.ok) {
+        expect(verified.valid).toBe(false);
+        expect(verified.status).toBe("revoked");
+        expect(verified.sessionClass).toBe("background");
+        expect(verified.detail).toBe("process_exited");
+        expect(verified.revoked).toBe(true);
+      }
+
+      clock.mode = "throw";
+      procTable.set(4242, makeLiveObservation(4242, 90_000));
+      const after = await opened.store.verify(makeQuery(recorded.receipt.receiptId, input));
+      expect(after.ok).toBe(false);
+      if (!after.ok) {
+        expect(after.status).toBe("revoked");
+        expect(after.detail).toBe("receipt_revoked");
+      }
+    });
+
+    it("exposes only SPKI public key material, never private signing material", async () => {
+      const keyPair = makeKeyPair();
+      const expectedSpki = createPublicKey(keyPair.publicKeyPem)
+        .export({ type: "spki", format: "pem" })
+        .toString();
+      const nowRef = { value: BASE_TIME_MS + 200 };
+      const procTable = new Map<number, HumanIntentProcessObservation>([
+        [4242, makeLiveObservation(4242, 90_000)],
+      ]);
+      const opened = openIncarnationStore(makePolicy(), {
+        nowMs: () => nowRef.value,
+        observeProcess: (pid: number) => procTable.get(pid) ?? { alive: false },
+        signingKeyPair: { privateKeyPem: keyPair.privateKeyPem, publicKeyPem: keyPair.privateKeyPem },
+      });
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) {
+        return;
+      }
+      expect(opened.store.publicKeyPem.startsWith("-----BEGIN PUBLIC KEY-----")).toBe(true);
+      expect(opened.store.publicKeyPem).toBe(expectedSpki);
+      expect(opened.store.publicKeyPem).not.toContain("PRIVATE");
+      expect(opened.store.publicKeyPem).not.toBe(keyPair.privateKeyPem);
+      expect("privateKeyPem" in opened.store).toBe(false);
+      const exposedValues = Object.values(opened.store).filter((v) => typeof v === "string");
+      expect(exposedValues.join("\n")).not.toContain("PRIVATE");
+
+      const input = makeRecordInput({}, { nonce: NONCE_1, pid: 4242, startTimeTicks: 90_000 });
+      const recorded = await opened.store.record(input);
+      expect(recorded.ok).toBe(true);
+      if (!recorded.ok) {
+        return;
+      }
+      expect(verifyLaunchReceiptSignature(recorded.receipt, opened.store.publicKeyPem).ok).toBe(true);
     });
   });
 
