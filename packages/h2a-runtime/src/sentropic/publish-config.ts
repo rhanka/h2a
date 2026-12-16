@@ -45,7 +45,7 @@ export type SentropicEnvironmentName = keyof typeof SENTROPIC_ENVIRONMENTS;
 
 const SENTROPIC_PREPROD_SCOPES: readonly string[] = Object.freeze(["mcp:discover", "mcp:tools:invoke"]);
 
-const SENTROPIC_PROD_CLIENT_REGISTRATION_CONFIRMED = false;
+const SENTROPIC_PROD_CLIENT_REGISTRATION_CONFIRMED = true;
 const SENTROPIC_PROD_SCOPES: readonly string[] = Object.freeze(["openid", "pages:artifacts:read", "pages:artifacts:write"]);
 
 /** Every environment variable the client reads. */
