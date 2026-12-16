@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AGY_CAGE_BACKEND,
@@ -12,10 +12,13 @@ import {
   type AgyCageWorktreeFacts,
 } from "./agy-cage-policy.js";
 
+const REPO_ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."));
+const FIXTURE_BASE = join(REPO_ROOT, "tmp", "agy-cage-policy-test");
 const tempRoots: string[] = [];
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  mkdirSync(FIXTURE_BASE, { recursive: true });
+  const dir = mkdtempSync(join(FIXTURE_BASE, prefix));
   tempRoots.push(dir);
   return realpathSync(dir);
 }
@@ -53,9 +56,11 @@ function validDeps(repoRoot: string, worktree: string, overrides: Partial<AgyCag
   };
   return {
     platform: "linux",
-    operatorConfig: { agyBuildBackend: AGY_CAGE_BACKEND },
-    conductorRepo: repoRoot,
-    registeredWorktrees: [worktree],
+    operatorConfig: {
+      agyBuildBackend: AGY_CAGE_BACKEND,
+      conductorRoots: { "h-cond": repoRoot },
+      registeredWorktrees: [worktree],
+    },
     inspectWorktree: () => facts,
     ...overrides,
   };
@@ -118,7 +123,11 @@ describe("AGY-CAGE-01 C1 policy", () => {
     const cfgDir = join(xdgBad, "sentropic", "h2a");
     mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
     const cfgFile = join(cfgDir, "config.json");
-    writeFileSync(cfgFile, JSON.stringify({ agyBuildBackend: AGY_CAGE_BACKEND }), { mode: 0o600 });
+    writeFileSync(cfgFile, JSON.stringify({
+      agyBuildBackend: AGY_CAGE_BACKEND,
+      conductorRoots: { "h-cond": repoRoot },
+      registeredWorktrees: [worktree],
+    }), { mode: 0o600 });
     chmodSync(cfgFile, 0o620);
     expect(evaluateAgyCagePolicy(req, validDeps(repoRoot, worktree, {
       operatorConfig: undefined,
@@ -150,7 +159,7 @@ describe("AGY-CAGE-01 C1 policy", () => {
       allowed: false,
       code: "agy-cage-unsupported-selector",
     });
-    for (const activity of ["review", "challenge", "interactive", ""]) {
+    for (const activity of ["build", "Build", "review", "challenge", "interactive", ""]) {
       expect(evaluateAgyCagePolicy(validRequest(worktree, { activity }), deps)).toMatchObject({
         allowed: false,
         code: "agy-cage-unsupported-selector",
@@ -171,10 +180,14 @@ describe("AGY-CAGE-01 C1 policy", () => {
     for (const badReq of [
       validRequest(worktree, { laneName: "" }),
       validRequest(worktree, { laneName: "../escape" }),
+      validRequest(worktree, { laneName: undefined as unknown as string }),
+      validRequest(worktree, { laneName: 123 as unknown as string }),
       validRequest(worktree, { brief: "   " }),
       validRequest(worktree, { brief: "bad\0brief" }),
       validRequest(worktree, { conductor: "" }),
       validRequest(worktree, { conductor: "h-cond~sub" }),
+      validRequest(worktree, { conductor: undefined as unknown as string }),
+      validRequest(worktree, { conductor: { toString: () => "h-cond" } as unknown as string }),
     ]) {
       expect(evaluateAgyCagePolicy(badReq, deps)).toMatchObject({
         allowed: false,
@@ -183,7 +196,6 @@ describe("AGY-CAGE-01 C1 policy", () => {
     }
 
     expect(evaluateAgyCagePolicy(validRequest(worktree, { activity: "BUILD" }), deps)).toMatchObject({ allowed: true });
-    expect(evaluateAgyCagePolicy(validRequest(worktree, { activity: "build" }), deps)).toMatchObject({ allowed: true });
   });
 
   it("hydrogen-neon-exact: resolves only gemini-4-hydrogen-high and gemini-4-neon-high", () => {
@@ -245,8 +257,8 @@ describe("AGY-CAGE-01 C1 policy", () => {
       operatorConfig: {
         agyBuildBackend: AGY_CAGE_BACKEND,
         conductorRoots: { "h-cond": repoRoot },
+        registeredWorktrees: [worktree],
       },
-      conductorRepo: repoRoot,
     };
 
     // Valid registered linked worktree inside conductor's repo succeeds.
@@ -296,7 +308,8 @@ describe("AGY-CAGE-01 C1 policy", () => {
       code: "agy-cage-foreign-worktree-refused",
     });
 
-    // Explicit registry exclusion and unregistered conductor are refused.
+    // Explicit registry exclusion, unregistered conductor, missing host config bindings,
+    // Git-linked but unregistered worktree, and /tmp paths are refused.
     expect(evaluateAgyCagePolicy(validRequest(worktree), {
       ...baseDeps,
       registeredWorktrees: [],
@@ -308,14 +321,60 @@ describe("AGY-CAGE-01 C1 policy", () => {
       allowed: false,
       code: "agy-cage-foreign-worktree-refused",
     });
+    expect(evaluateAgyCagePolicy(validRequest(worktree, { conductor: "toString" }), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+    expect(evaluateAgyCagePolicy(validRequest(worktree), {
+      platform: "linux",
+      operatorConfig: {
+        agyBuildBackend: AGY_CAGE_BACKEND,
+        registeredWorktrees: [worktree],
+      },
+      conductorRepo: repoRoot,
+    })).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+    expect(evaluateAgyCagePolicy(validRequest(worktree), {
+      platform: "linux",
+      operatorConfig: {
+        agyBuildBackend: AGY_CAGE_BACKEND,
+        conductorRoots: { "h-cond": repoRoot },
+      },
+      registeredWorktrees: [worktree],
+    })).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+    const unregisteredLinkedWt = join(repoRoot, "tmp", "worktrees", "lane-unregistered");
+    git(repoRoot, "worktree", "add", "-b", "feat/lane-unregistered", unregisteredLinkedWt);
+    expect(evaluateAgyCagePolicy(validRequest(realpathSync(unregisteredLinkedWt)), baseDeps)).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
+    expect(evaluateAgyCagePolicy(validRequest("/tmp/agy-cage-forbidden"), {
+      platform: "linux",
+      operatorConfig: {
+        agyBuildBackend: AGY_CAGE_BACKEND,
+        conductorRoots: { "h-cond": repoRoot },
+        registeredWorktrees: ["/tmp/agy-cage-forbidden"],
+      },
+    })).toMatchObject({
+      allowed: false,
+      code: "agy-cage-foreign-worktree-refused",
+    });
   });
 
   it("main-checkout-refused: rejects the primary checkout on both real git and injected fixtures", () => {
-    const { repoRoot } = initGitRepoWithWorktree();
+    const { repoRoot, worktree } = initGitRepoWithWorktree();
     expect(evaluateAgyCagePolicy(validRequest(repoRoot), {
       platform: "linux",
-      operatorConfig: { agyBuildBackend: AGY_CAGE_BACKEND },
-      conductorRepo: repoRoot,
+      operatorConfig: {
+        agyBuildBackend: AGY_CAGE_BACKEND,
+        conductorRoots: { "h-cond": repoRoot },
+        registeredWorktrees: [worktree],
+      },
     })).toMatchObject({
       allowed: false,
       code: "agy-cage-main-checkout-refused",
@@ -323,7 +382,6 @@ describe("AGY-CAGE-01 C1 policy", () => {
 
     const fixture = makeFixturePaths();
     expect(evaluateAgyCagePolicy(validRequest(fixture.repoRoot), validDeps(fixture.repoRoot, fixture.repoRoot, {
-      registeredWorktrees: [fixture.repoRoot],
       inspectWorktree: () => ({
         worktree: fixture.repoRoot,
         repoRoot: fixture.repoRoot,
