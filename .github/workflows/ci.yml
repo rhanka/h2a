@@ -93,14 +93,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Prepare D16 confinement barrier
         run: node scripts/test-sandbox.mjs --prepare-ci
       - name: Fail above 150 added production lines
-        run: node scripts/check-prod-lines.mjs --base ${{ github.event.pull_request.base.sha }} --head ${{ github.event.pull_request.head.sha }}
+        run: >-
+          node scripts/check-prod-lines.mjs
+          --base ${{ github.event.pull_request.base.sha }}
+          --head ${{ github.event.pull_request.head.sha }}
+          --pr ${{ github.event.pull_request.number }}
       - name: Guard self-tests
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test scripts/check-prod-lines.test.mjs
 
