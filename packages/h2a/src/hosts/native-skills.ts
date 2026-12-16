@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertNativePath, digest, jsonBytes } from './native-files.js';
+import { assertNativePath, digest, jsonBytes, snapshot } from './native-files.js';
 import type { NativeArtifact } from './native-artifacts.js';
 import { historicalSkillHashes, nativeCatalog } from './native-catalog.js';
 import { parseNativeToml } from './native-toml.js';
@@ -258,9 +258,60 @@ export function collectExpectedDirectHostSkills(): NativeSkill[] {
   return result;
 }
 
+interface DirectHostSkippedArtifact {
+  readonly name: string;
+  readonly path: string;
+  readonly reason: string;
+  readonly currentDigest: string;
+  readonly expectedDigest: string;
+}
+
+export function directHostArtifacts(host: 'claude' | 'codex', root: string, version: string): NativeArtifact[] {
+  const skills = nativeSkillArtifacts({
+    host,
+    root,
+    version,
+    skills: collectExpectedDirectHostSkills(),
+    renderGemini: () => '',
+    historicalHashes: historicalHashesForHostSkill
+  });
+  const command = trackSlashCommandTarget(host, root);
+  if (command) {
+    skills.push({
+      path: command.path,
+      bytes: command.expected,
+      source: 'track',
+      historical: historicalTrackCommandHashes(host, command.relPath)
+    });
+  }
+  return skills;
+}
+
+function classifyDirectCopy(current: Buffer, expected: string | Buffer, historical?: readonly string[]) {
+  if (current.equals(Buffer.from(expected))) return { status: 'current' } as const;
+  const currentDigest = digest(current);
+  const expectedDigest = digest(expected);
+  const status = historical?.includes(currentDigest) ? 'historical' : 'locally-modified';
+  return { status, currentDigest, expectedDigest };
+}
+
+export function inspectDirectArtifact(artifact: NativeArtifact) {
+  const installed = snapshot(artifact.path);
+  if (!installed) return { status: 'missing' } as const;
+  return { ...classifyDirectCopy(installed.bytes, artifact.bytes, artifact.historical), installed };
+}
+
+export function quoteDoctorShellPath(path: string): string {
+  return /[^A-Za-z0-9_./:@=-]/.test(path) ? `'${path.replace(/'/g, "'\\''")}'` : path;
+}
+
+export function preserveDirectArtifactCommand(host: 'claude' | 'codex', root: string, path: string): string {
+  return `h2a doctor --repair --host ${host} --preserve ${quoteDoctorShellPath(relative(root, path))}`;
+}
+
 export interface DirectHostConvergenceResult {
   readonly installed: string[];
-  readonly skipped: Array<{ name: string; path?: string; reason: string }>;
+  readonly skipped: DirectHostSkippedArtifact[];
   readonly prunedCommands: Array<{ name: string; path: string }>;
 }
 
@@ -281,7 +332,7 @@ export function convergeDirectHostSkillsAndCommand(options: {
   checkTrackCommand?: boolean;
 }): DirectHostConvergenceResult {
   const installed: string[] = [];
-  const skipped: Array<{ name: string; path?: string; reason: string }> = [];
+  const skipped: DirectHostSkippedArtifact[] = [];
   const prunedCommands: Array<{ name: string; path: string }> = [];
   for (const skill of options.skills) {
     const skillName = skill.installName;
@@ -294,19 +345,28 @@ export function convergeDirectHostSkillsAndCommand(options: {
       renderGemini: options.renderGemini,
       historicalHashes: (h, name) => historicalHashesForHostSkill(h, name)
     });
-    const isConflict = (artifact: NativeArtifact): boolean => {
-      assertNativePath(artifact.path);
-      if (!existsSync(artifact.path)) return false;
-      const current = readFileSync(artifact.path);
-      if (current.equals(Buffer.from(artifact.bytes))) return false;
-      if (artifact.historical?.includes(digest(current))) return false;
-      return options.force !== true;
+    const skillConflict = (artifact: NativeArtifact, current: Buffer): DirectHostSkippedArtifact | undefined => {
+      if (options.force === true) return undefined;
+      const observed = classifyDirectCopy(current, artifact.bytes, artifact.historical);
+      if (observed.status !== 'locally-modified') return undefined;
+      return {
+        name: skillName,
+        path: artifact.path,
+        reason: `${artifact.path} already exists (use --force to overwrite)`,
+        currentDigest: observed.currentDigest,
+        expectedDigest: observed.expectedDigest
+      };
     };
-    const producerConflicts = skill.producer ? artifacts.filter(isConflict) : [];
+    const producerConflicts = skill.producer ? artifacts.flatMap((artifact) => {
+      assertNativePath(artifact.path);
+      if (!existsSync(artifact.path)) return [];
+      const current = readFileSync(artifact.path);
+      if (current.equals(Buffer.from(artifact.bytes))) return [];
+      const conflict = skillConflict(artifact, current);
+      return conflict ? [conflict] : [];
+    }) : [];
     if (producerConflicts.length) {
-      for (const artifact of producerConflicts) {
-        skipped.push({ name: skillName, path: artifact.path, reason: `${artifact.path} already exists (use --force to overwrite)` });
-      }
+      skipped.push(...producerConflicts);
       continue;
     }
     for (const artifact of artifacts) {
@@ -314,9 +374,9 @@ export function convergeDirectHostSkillsAndCommand(options: {
       if (existsSync(artifact.path)) {
         const current = readFileSync(artifact.path);
         if (current.equals(Buffer.from(artifact.bytes))) continue;
-        const knownHistorical = artifact.historical?.includes(digest(current)) === true;
-        if (!knownHistorical && options.force !== true) {
-          skipped.push({ name: skillName, path: artifact.path, reason: `${artifact.path} already exists (use --force to overwrite)` });
+        const conflict = skillConflict(artifact, current);
+        if (conflict) {
+          skipped.push(conflict);
           if (skill.producer) break;
           continue;
         }
@@ -336,19 +396,20 @@ export function convergeDirectHostSkillsAndCommand(options: {
     if (cmdTarget && existsSync(cmdTarget.path)) {
       assertNativePath(cmdTarget.path);
       const current = readFileSync(cmdTarget.path);
-      if (!current.equals(Buffer.from(cmdTarget.expected))) {
-        const currentHash = digest(current);
-        const knownHistorical = historicalTrackCommandHashes(options.host, cmdTarget.relPath).includes(currentHash);
-        if (knownHistorical) {
-          if (!options.dryRun) unlinkSync(cmdTarget.path);
-          prunedCommands.push({ name: 'track', path: cmdTarget.path });
-        } else {
-          skipped.push({
-            name: 'track',
-            path: cmdTarget.path,
-            reason: `${cmdTarget.path} is a stale /track command whose digest is not in the historical catalogue; preserved`
-          });
-        }
+      const historical = historicalTrackCommandHashes(options.host, cmdTarget.relPath);
+      const observed = classifyDirectCopy(current, cmdTarget.expected, historical);
+      if (observed.status === 'historical') {
+        if (!options.dryRun) unlinkSync(cmdTarget.path);
+        prunedCommands.push({ name: 'track', path: cmdTarget.path });
+      } else if (observed.status === 'locally-modified') {
+        skipped.push({
+          name: 'track',
+          path: cmdTarget.path,
+          reason: `${cmdTarget.path} is a stale /track command whose digest is not in ` +
+            'the historical catalogue; preserved',
+          currentDigest: observed.currentDigest,
+          expectedDigest: observed.expectedDigest
+        });
       }
     }
   }

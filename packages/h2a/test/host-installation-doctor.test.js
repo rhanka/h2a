@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -14,9 +16,11 @@ import {
   utimesSync,
   writeFileSync
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { runCli as runTrackCli } from "@sentropic/track";
 import {
@@ -26,6 +30,7 @@ import {
   runCli,
   writePresence
 } from "../dist/index.js";
+import { collectExpectedDirectHostSkills, trackSlashCommandTarget } from "../dist/hosts/native-skills.js";
 
 const VERSION = "9.8.7";
 const fixtureHostCliReachable = () => true;
@@ -41,17 +46,48 @@ function doctorHostInstallations(options = {}) {
   });
 }
 
-const codexCliProbe = spawnSync("codex", ["--version"], { encoding: "utf8", timeout: 10_000 });
-const claudeCliProbe = spawnSync("claude", ["--version"], { encoding: "utf8", timeout: 10_000 });
+test.beforeEach((t) => {
+  const home = mkdtempSync(join(tmpdir(), "h2a-doctor-process-home-"));
+  const keys = [
+    "HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "VIBE_HOME",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"
+  ];
+  const previous = new Map(keys.map((key) => [key, process.env[key]]));
+  const env = isolatedClaudeEnvironment(home);
+  delete env.CODEX_HOME;
+  for (const key of keys) {
+    if (env[key] === undefined) delete process.env[key];
+    else process.env[key] = env[key];
+  }
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+function probeHostCli(host) {
+  const home = mkdtempSync(join(tmpdir(), "h2a-doctor-cli-probe-"));
+  try {
+    return spawnSync(host, ["--version"], {
+      cwd: home, env: isolatedClaudeEnvironment(home), encoding: "utf8", timeout: 10_000
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+const codexCliProbe = probeHostCli("codex");
+const claudeCliProbe = probeHostCli("claude");
 
 function runRealCodexMcpList(codexHome) {
   return spawnSync("codex", ["mcp", "list"], {
     cwd: codexHome,
     encoding: "utf8",
     timeout: 120_000,
-    // This child-only override is the test's isolation boundary.  It never
-    // reads or writes the owner's configured CODEX_HOME.
-    env: { ...process.env, CODEX_HOME: codexHome }
+    env: { ...isolatedClaudeEnvironment(codexHome), CODEX_HOME: codexHome }
   });
 }
 
@@ -59,10 +95,13 @@ function isolatedClaudeEnvironment(home) {
   const env = {
     ...process.env,
     HOME: home,
+    USERPROFILE: home,
     CODEX_HOME: join(home, "no-codex"),
+    VIBE_HOME: join(home, ".vibe"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_DATA_HOME: join(home, ".local", "share")
+    XDG_DATA_HOME: join(home, ".local", "share"),
+    XDG_STATE_HOME: join(home, ".local", "state")
   };
   delete env.CLAUDE_CONFIG_DIR;
   return env;
@@ -110,7 +149,7 @@ function inspectCodexWithItsRealConfigurationOracle(home, codexHome) {
     // doctor therefore validates exactly the root the preceding Codex call
     // inspected, without touching an inherited owner root.
     env: {
-      ...process.env,
+      ...isolatedClaudeEnvironment(home),
       CODEX_HOME: codexHome,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       H2A_ORACLE_HOME: home
@@ -414,6 +453,73 @@ function snapshotTreeBytes(path) {
   }
   return entries;
 }
+
+test("doctor fixture repair ignores inherited host roots", (t) => {
+  const home = process.env.H2A_DOCTOR_FIXTURE_HOME;
+  const target = "skills/h2a/SKILL.md";
+  if (home) {
+    const sentinel = join(home, "sentinel");
+    const inspected = [];
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, "lstatSync", (path, ...args) => {
+      if (path === sentinel || String(path).startsWith(sentinel + sep)) {
+        inspected.push(path);
+      }
+      return lstat(path, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const hosts = ["claude", "codex"];
+      const version = readShippedJson(".codex-plugin/plugin.json").version;
+      const report = doctorHostInstallations({
+        home, version, hosts, repair: true, runHostCommand: repairRunner(home, [], version)
+      });
+      assert.deepEqual(inspected, [], "doctor must not inspect the inherited sentinel root");
+      assert.deepEqual(report.hosts.map((host) => host.host), hosts);
+      for (const host of report.hosts) {
+        const path = join(home, `.${host.host}`, target);
+        assert.ok(host.diagnostics.some((entry) => entry.path === path && entry.code === "locally-modified"));
+      }
+      writeFileSync(join(home, "host-roots-verified"), "verified\n");
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    return;
+  }
+
+  const fixture = cleanShippedLayoutHome();
+  const sentinel = join(fixture.home, "sentinel");
+  try {
+    for (const root of [sentinel, join(fixture.home, ".claude"), join(fixture.home, ".codex")]) {
+      const path = join(root, target);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "locally modified fixture copy\n");
+    }
+    const before = snapshotTreeBytes(sentinel);
+    const env = {
+      ...isolatedClaudeEnvironment(fixture.home),
+      H2A_DOCTOR_FIXTURE_HOME: fixture.home,
+      CLAUDE_CONFIG_DIR: sentinel,
+      CODEX_HOME: sentinel
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawnSync(process.execPath, [
+      "--test", "--test-name-pattern=^doctor fixture repair ignores inherited host roots$",
+      fileURLToPath(import.meta.url)
+    ], {
+      cwd: fixture.home,
+      env,
+      encoding: "utf8",
+      timeout: 20_000
+    });
+    assert.deepEqual(snapshotTreeBytes(sentinel), before);
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    assert.equal(readFileSync(join(fixture.home, "host-roots-verified"), "utf8"), "verified\n");
+  } finally {
+    rmSync(fixture.home, { recursive: true, force: true });
+  }
+});
 
 function repairRunner(home, calls, version = VERSION) {
   return (command, args) => {
@@ -3425,6 +3531,54 @@ test("doctor leaves an unproven stale Claude settings-only marketplace byte-iden
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+for (const mode of ["inspect", "repair", "dry-run"]) {
+  test(`doctor reports actionable locally modified skill and command copies during ${mode}`, () => {
+    const { home, version } = cleanShippedLayoutHome();
+    const skill = collectExpectedDirectHostSkills().find((entry) => entry.installName === "h2a");
+    const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    const local = Buffer.from("locally customized content\n");
+    const hosts = ["claude", "codex"];
+    try {
+      assert.ok(skill);
+      const copies = new Map(hosts.map((host) => {
+        const root = join(home, `.${host}`);
+        const command = trackSlashCommandTarget(host, root);
+        return [host, [
+          { path: join(root, "skills", "h2a", "SKILL.md"), expected: skill.raw },
+          { path: command.path, expected: command.expected }
+        ]];
+      }));
+      for (const { path } of [...copies.values()].flat()) {
+        mkdirSync(join(path, ".."), { recursive: true });
+        writeFileSync(path, local);
+      }
+
+      const report = doctorHostInstallations({
+        home, version, hosts, repair: mode !== "inspect", dryRun: mode === "dry-run"
+      });
+
+      assert.equal(report.ok, false);
+      assert.deepEqual(report.hosts.map((host) => host.host), hosts);
+      for (const host of report.hosts) {
+        for (const { path, expected } of copies.get(host.host)) {
+          const diagnostics = host.diagnostics.filter((entry) => entry.path === path);
+          assert.equal(diagnostics.length, 1, `${host.host} diagnostic for ${path}`);
+          assert.equal(diagnostics[0].code, "locally-modified");
+          assert.equal(diagnostics[0].currentDigest, sha256(local));
+          assert.equal(diagnostics[0].expectedDigest, sha256(expected));
+          const target = relative(join(home, `.${host.host}`), path);
+          assert.equal(diagnostics[0].suggestedAction, `h2a doctor --repair --host ${host.host} --preserve ${target}`);
+          assert.ok(host.unrepaired.some((entry) => entry.path === path));
+          assert.ok(!host.changed.includes(path));
+          assert.deepEqual(readFileSync(path), local);
+        }
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
 
 test("doctor flags a stale skill copy and a stale track command, and passes when both are current (TD-d)", () => {
   const { home, version } = cleanShippedLayoutHome();
