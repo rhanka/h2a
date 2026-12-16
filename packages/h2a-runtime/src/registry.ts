@@ -35,6 +35,7 @@ import { dirname, join } from "node:path";
 
 import { getLayoutConfig, resolveConfigPath } from "./config.js";
 import { recordLane, type LaneEvent } from "./lane-journal.js";
+import { isRemoteControlName, readLaunchConfig } from "./launch-config-capture.js";
 import { guardTestStateMove, guardTestStateWrite } from "./test-state-guard.js";
 import {
   acquireFileLock,
@@ -361,6 +362,20 @@ export type OwnerStopIntent = {
   convId?: string;
   reason?: string;
   detail?: string;
+  nativeStop?: NativeOwnerStopEvidence;
+};
+
+type NativeOwnerStopLaunch = Pick<RegistryEntry,
+  "tool" | "cwd" | "gatewayMode" | "gatewayProvenance" | "bare" |
+  "launchConfigCapturedAt" | "remoteControlName" | "memoryMaxBytes"
+>;
+
+type NativeOwnerStopEvidence = {
+  managedName: string;
+  generation: string;
+  incarnation: string;
+  verifiedConvId?: string;
+  launch?: NativeOwnerStopLaunch;
 };
 
 export type EnrollInput = {
@@ -1122,8 +1137,21 @@ function isOwnerStopIntent(raw: unknown): raw is OwnerStopIntent {
     typeof s.updatedAt === "string" &&
     (s.convId === undefined || typeof s.convId === "string") &&
     (s.reason === undefined || typeof s.reason === "string") &&
-    (s.detail === undefined || typeof s.detail === "string")
+    (s.detail === undefined || typeof s.detail === "string") &&
+    (s.nativeStop === undefined || isNativeOwnerStopEvidence(s.nativeStop))
   );
+}
+
+function isNativeOwnerStopEvidence(raw: unknown): raw is NativeOwnerStopEvidence {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return false;
+  }
+  const evidence = raw as Record<string, unknown>;
+  return typeof evidence.managedName === "string" &&
+    typeof evidence.generation === "string" &&
+    typeof evidence.incarnation === "string" &&
+    (evidence.verifiedConvId === undefined || typeof evidence.verifiedConvId === "string") &&
+    (evidence.launch === undefined || (evidence.launch !== null && typeof evidence.launch === "object"));
 }
 
 /** Exact conversation id guard: never treats a bare label or empty string as a conversation identity. */
@@ -1638,7 +1666,52 @@ export type OwnerStopTarget = {
   cwd?: string;
   label?: string;
   reason?: string;
+  nativeStop?: Readonly<{ generation: string; incarnation: string; bindingConvId?: string }>;
 };
+
+function nativeOwnerStopLaunch(row: RegistryEntry): NativeOwnerStopLaunch | undefined {
+  const config = readLaunchConfig(row);
+  if (!row.cwd || (row.tool === "claude" && (
+    config.state === "unknown-legacy" ||
+    (row.remoteControlName !== null && !isRemoteControlName(row.remoteControlName))
+  ))) {
+    return undefined;
+  }
+  return {
+    tool: row.tool,
+    cwd: row.cwd,
+    ...(row.gatewayMode !== undefined ? { gatewayMode: row.gatewayMode } : {}),
+    ...(row.gatewayProvenance !== undefined ? { gatewayProvenance: row.gatewayProvenance } : {}),
+    ...(row.bare !== undefined ? { bare: row.bare } : {}),
+    ...(row.launchConfigCapturedAt !== undefined ? { launchConfigCapturedAt: row.launchConfigCapturedAt } : {}),
+    ...(config.remoteControlName !== undefined ? { remoteControlName: config.remoteControlName } : {}),
+    ...(config.memoryMaxBytes !== undefined ? { memoryMaxBytes: config.memoryMaxBytes } : {}),
+  };
+}
+
+export function ownerStoppedRestartIdentity(row: RegistryEntry):
+  | { state: "stop-unconfirmed" | "conversation-unverified" | "launch-unverified" }
+  | { state: "verified"; convId: string; launch: NativeOwnerStopLaunch } {
+  const intent = row.stopIntent;
+  if (row.kind !== "local-native" || row.restorePolicy !== "manual" ||
+    (intent?.state !== "effect.succeeded" && intent?.state !== "effect.reconciled") ||
+    intent.revision !== row.restorePolicyRevision) {
+    return { state: "stop-unconfirmed" };
+  }
+  const evidence = intent.nativeStop;
+  if (!evidence?.generation || !evidence.incarnation || evidence.managedName !== row.tmuxSession ||
+    !parseManagedSessionName(evidence.managedName) || !isExactConversationId(row.convId, row.label) ||
+    row.convId !== intent.convId || row.convId !== evidence.verifiedConvId) {
+    return { state: "conversation-unverified" };
+  }
+  const launch = nativeOwnerStopLaunch(row);
+  if (!launch || !evidence.launch ||
+    Object.keys(launch).length !== Object.keys(evidence.launch).length ||
+    (Object.keys(launch) as (keyof NativeOwnerStopLaunch)[]).some((key) => launch[key] !== evidence.launch?.[key])) {
+    return { state: "launch-unverified" };
+  }
+  return { state: "verified", convId: row.convId, launch };
+}
 
 export type RecordOwnerStopIntentResult = Readonly<{
   opId: string;
@@ -1869,6 +1942,14 @@ export function recordOwnerStopIntent(
   const stopBootId = opts.currentBootId ?? readBootId();
   return withStrictRegistryLock(path, (entries) => {
     const { matched, convIds } = exactStopTargets(entries, target, "write");
+    const nativeStop = target.nativeStop;
+    const managedName = target.managedName;
+    const evidence = nativeStop?.generation && nativeStop.incarnation && managedName &&
+      parseManagedSessionName(managedName) && target.kind === "local-native"
+      ? { managedName, generation: nativeStop.generation, incarnation: nativeStop.incarnation }
+      : undefined;
+    const exactNativeRows = evidence === undefined ? [] : entries.filter((e) =>
+      e.kind === "local-native" && e.tmuxSession === managedName && e.endedAt === undefined);
     const revision = nextPolicyRevision(entries);
     const primaryConvId =
       (typeof target.convId === "string" && target.convId.length > 0 ? target.convId : undefined) ??
@@ -1910,7 +1991,7 @@ export function recordOwnerStopIntent(
         restorePolicy: "manual",
         restorePolicyUpdatedAt: nowIso,
         restorePolicyRevision: revision,
-        stopIntent: intent,
+        stopIntent: { ...intent, ...(evidence !== undefined ? { nativeStop: evidence } : {}) },
         // The boot the ACTION ran under: `stopPostureFromAnotherBoot` reads it
         // to tell this explicit stop from a restore-plan stamp left by an
         // earlier epoch.
@@ -1921,6 +2002,13 @@ export function recordOwnerStopIntent(
       created = true;
     } else {
       for (const e of matched) {
+        const exactTarget = evidence !== undefined && e.id === target.id && e.kind === "local-native" &&
+          e.tmuxSession === managedName && e.endedAt === undefined;
+        const verifiedConvId = exactTarget && exactNativeRows.length === 1 &&
+          isExactConversationId(e.convId, e.label) && nativeStop?.bindingConvId === e.convId
+          ? e.convId
+          : undefined;
+        const launch = verifiedConvId === undefined ? undefined : nativeOwnerStopLaunch(e);
         e.restorePolicy = "manual";
         e.restorePolicyUpdatedAt = nowIso;
         e.restorePolicyRevision = revision;
@@ -1935,6 +2023,13 @@ export function recordOwnerStopIntent(
         e.stopIntent = {
           ...intent,
           ...(rowConv !== undefined ? { convId: rowConv } : {}),
+          ...(exactTarget ? {
+            nativeStop: {
+              ...evidence,
+              ...(verifiedConvId !== undefined ? { verifiedConvId } : {}),
+              ...(launch !== undefined ? { launch } : {}),
+            },
+          } : {}),
         };
         matchedIds.push(e.id);
       }
@@ -2005,6 +2100,7 @@ export function finalizeOwnerStopIntent(
             ? { convId: e.convId }
             : {}),
         ...(prevIntent?.reason !== undefined ? { reason: prevIntent.reason } : {}),
+        ...(prevIntent?.nativeStop !== undefined ? { nativeStop: prevIntent.nativeStop } : {}),
         ...(outcome.detail !== undefined ? { detail: outcome.detail } : {}),
       };
       updated += 1;
