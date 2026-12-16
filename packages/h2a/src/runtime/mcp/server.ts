@@ -113,6 +113,7 @@ import { isBrowserTool } from "../browser/tools.js";
 import { H2A_CLI_MCP_TOOL_NAMES } from "../../mcp.js";
 import { MCP_IDENTITY_RETRY_MIN_MS } from "./identity-state.js";
 import type { McpIdentityController, McpIdentityStatus } from "./identity-state.js";
+import type { WakePort } from "../wake-port.js";
 import {
   UnknownResourceError,
   type McpReadResourceResult,
@@ -185,6 +186,7 @@ export interface CreateMcpServerOptions {
     intervalMs?: number;
     sink?: NotificationSink;
     onError?: (error: unknown) => void;
+    wakePort?: WakePort;
   };
   /** L1: frame budget override (tests). Defaults to `resolveFrameBudget()`. */
   frameBudget?: FrameBudget;
@@ -462,7 +464,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     options.notifications?.sink,
     options.notifications?.intervalMs ??
       H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS,
-    options.notifications?.onError
+    options.notifications?.onError,
+    options.notifications?.wakePort
   );
 
   // L1: per-root recovery store + per-server paginating discovery pager. The
@@ -755,7 +758,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_session_close":
         return handleSessionClose(sessions, args as never);
       case "h2a_discover_sessions":
-        return handleDiscoverSessions(sessions, args as never, store.listInstances());
+        return handleDiscoverSessions(sessions, args as never, store.listInstances(), store);
       case "h2a_nhi_report":
         return handleNhiReport(store, args as never);
       case "h2a_nhi_inventory":
