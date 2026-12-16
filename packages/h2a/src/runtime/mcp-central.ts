@@ -100,6 +100,7 @@ import { boundCallToolResultAsync } from "./mcp/frame-budget.js";
 import { createLocalStore } from "./local-files/index.js";
 import { openCentralAttachment, type CentralAttachmentHandle } from "./mcp-central-attachment.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
+import type { MemoryServiceBinder } from "../memory/client.js";
 import { parseCentralAttachment } from "./mcp-central-context.js";
 import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import { createFocusBuildManager, type FocusBuildManagerOptions } from "./mcp/focus-jobs.js";
@@ -358,7 +359,7 @@ function createCentralApp(
   generation: string,
   administration: () => ColdAdministration | undefined,
   participants: () => Participants | undefined,
-  options: { requestStop(): void; probeState(): { gate: string; authSlots: { used: number; limit: number } }; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
+  options: { requestStop(): void; probeState(): { gate: string; authSlots: { used: number; limit: number } }; idleTimeoutMs: number; sessionLeaseMs: number; maxAttachments: number; precheck?: boolean; endpointPinned?: boolean; managedImage?: boolean; runExecutor?: H2aRunExecutor; registry?: Pick<ComposeDaemonOptions, "lock" | "memory">; memoryService?: MemoryServiceBinder; env?: Readonly<Record<string, string | undefined>>; focusBuild?: Partial<FocusBuildManagerOptions>; browserDriver?: BrowserDriver; pendingHandshake?: () => boolean; clock?: CentralSweepClock; handover?: CentralHandoverHooks }
 ): { app: Hono; ready(tools?: ReturnType<McpServer["listTools"]>): void; inventory(): { revision: number; transports: unknown[] }; drain(): { revision: number; calls: number; children: number; briefs: number; callbacks: number; effects: number }; quiesceDrain(cancelExpired?: boolean): Promise<CentralQuiesceDrain>; blockers(): unknown[]; attachments(): number; inFlight(): number; progress(): CentralProgressSnapshot; beginClose(): void; close(): Promise<void> } {
   const clock: CentralSweepClock = options.clock ?? {
     now: () => Date.now(),
@@ -680,7 +681,7 @@ function createCentralApp(
       const input = parseMemoryHookInput(await context.req.json().catch(() => undefined));
       if (!input) return context.json({ error: "memory_launch_invalid" }, 400);
       if (!await administration()?.admissionsOpenAsync({ deadline: performance.now() + CENTRAL_CALL_LOCK_BUDGET_MS, signal: context.req.raw.signal })) return context.json(refusal, 503);
-      const service = options.registry?.memory?.service;
+      const service = options.memoryService;
       return context.json(await runMemoryHook(input, service && { root, principalRef: "h2a:control", service }));
     } catch (error) {
       if (isLockUnavailableError(error)) return context.json({ ...refusal, error: "mutation_lock_unavailable" }, 503);
@@ -1003,7 +1004,7 @@ function createCentralApp(
         browserLeaseLive: () => created?.browserTouched !== undefined &&
           clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing,
         identityWorkerGate,
-        ...(options.registry?.memory?.service ? { memoryService: options.registry.memory.service } : {})
+        ...(options.memoryService ? { memoryService: options.memoryService } : {})
       }));
       try { await handle.ready; }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
@@ -1142,6 +1143,8 @@ export interface StartCentralMcpServerOptions extends CentralMcpPathsOptions {
   focusBuild?: Partial<FocusBuildManagerOptions>;
   /** Trusted host composition; absent means memory remains unconfigured. */
   registry?: Pick<ComposeDaemonOptions, "lock" | "memory">;
+  /** Memory of the sessions when `registry` supplies none: a host that could not be composed says why. */
+  memoryService?: MemoryServiceBinder;
   automatic?: boolean;
   /** Test seam for forcing scheduling around a successful marker claim. */
   afterMarkerClaim?: () => Promise<void>;
@@ -1211,6 +1214,7 @@ export async function startCentralMcpServer(
   }
   const root = canonicalRootPath(options.root);
   const registry = options.registry ? { ...options.registry, ...(options.registry.lock ? { lock: structuredClone(options.registry.lock) } : {}) } : undefined;
+  const memoryService = registry?.memory?.service ?? options.memoryService;
   const env = options.env ?? process.env;
   const explicitEndpoint = env[H2A_MCP_CENTRAL_ENDPOINT_ENV];
   if (explicitEndpoint) parseCentralMcpEndpoint(explicitEndpoint);
@@ -1596,6 +1600,7 @@ export async function startCentralMcpServer(
         ...(options.runExecutor ? { runExecutor: options.runExecutor } : {}),
         ...(options.focusBuild ? { focusBuild: options.focusBuild } : {}),
         ...(registry ? { registry } : {}),
+        ...(memoryService ? { memoryService } : {}),
         ...(options.clock ? { clock: options.clock } : {}),
         // Read lazily: authentication is created below, after the app, but the
         // sweep only consults this once the server is ready to serve anyway.

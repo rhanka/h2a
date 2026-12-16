@@ -57,9 +57,9 @@ and no other provider is tried.
 
 | `reason` | Meaning |
 | --- | --- |
-| `memory-service-not-bound` | This central has no memory transport registered |
+| `memory-service-not-bound` | This central has no usable memory host. `code` says why when one is configured |
 | `memory-central-unreachable` | CLI only: no central answered, or it admits no new work |
-| `memory-service-unavailable` | The service failed or refused; see `code` |
+| `memory-service-unavailable` | The service failed, or refused with a `code` that has no reason of its own |
 | `memory-timeout` | A call exceeded its time budget |
 | `memory-binding-unavailable` | The host refused the session, the calling identity is not verified, or the worktree could not be resolved |
 | `memory-enrollment-absent` | The workspace has not opted in |
@@ -68,6 +68,24 @@ and no other provider is tried.
 | `memory-authority-absent` | In a session: no valid signed mandate allows the write |
 | `memory-citation-unverified` | In a session: the cited source cannot be read back, or its digest differs |
 | `memory-purpose-unapproved` | In a session: the purpose is not the one this host approved |
+| `memory-authority-refused` | In a session: the host refused the mandate. A new one is needed |
+| `memory-idempotency-key-invalid` | In a session: a tool that writes needs an `idempotency_key` of at least 16 characters |
+
+`code` is the short code of the host, kept as received. Its message is never
+reported.
+
+| `code` of the host | `reason` |
+| --- | --- |
+| `memory_host_unbound` | `memory-service-not-bound` |
+| `memory_session_carrier_invalid`, `memory_caller_unverified`, `memory_session_unverified`, `session_caller_mismatch` | `memory-binding-unavailable` |
+| `memory_workspace_not_enrolled`, `memory_journal_disabled` | `memory-enrollment-absent` |
+| `memory_authority_absent` | `memory-authority-absent` |
+| `authority_unverified` | `memory-authority-refused` |
+| Any other | `memory-service-unavailable` |
+
+`cluster_mesh_memory_degraded`, when the host marks it retriable, is retried once
+with the same body and the same key, inside the time budget of the call. No
+other refusal is retried.
 
 ## Native resume
 
@@ -115,7 +133,7 @@ Writing needs a signed h2a `MANDATE` envelope in the inbox of the session:
 | `signatures` | Made with an active key of that instance |
 | `body.instance` | The verified instance of the session |
 | `body.scope` | The memory workspace |
-| `body.rights` | `memory:capture` for work events. A captured decision also needs `memory:context:assemble` in the same mandate |
+| `body.rights` | `memory:capture` for work events. A captured decision also needs `memory:context:assemble` in the same mandate. `withdraw` and `forget` prefer a mandate that also grants `memory:lifecycle`, which a deployment may require |
 | `body.expiresAt` | Absent, or in the future |
 
 h2a sends the envelope unchanged in `X-Sentropic-H2A-Mandate`, and checks it
@@ -133,6 +151,12 @@ A session cannot admit anything. A captured decision stays pending, and cannot
 be recalled, until a reviewer admits it. `withdraw` removes a pending candidate;
 `forget` removes an admitted record from search and from direct reads.
 
+A removal is complete only when the answer of `forget` carries
+`projection_invalidation: "complete"` and a `coverage_receipt_digest`. With
+`pending`, the record is absent from search and direct reads, but the deployment
+has not proven its derived surfaces. The tool result then adds
+`removal not proven complete` after the unchanged envelope.
+
 ## Host registration
 
 The central composes memory at start from `h2a.memory` in its configuration file
@@ -146,8 +170,40 @@ The central composes memory at start from `h2a.memory` in its configuration file
 | `timeoutMs` | Time budget of one call |
 | `bridgeLockPath` | Registry lock that adds the `engram_memory_*` tools to the sessions that select it |
 
+`hostBindingRef` starts with a lower-case letter or a digit, then also takes `.`,
+`_` and `-`, up to 128 characters.
+
 The adapter comes from `createH2AMemoryHostAdapterV1` in the installed
-`@sentropic/cluster-mesh`. No published version exports it yet. A configured
-central therefore prints `missing_binding` on stderr and starts without memory,
-and launches report `memory-service-not-bound`. No setting is read from tool
-arguments or from the workspace.
+`@sentropic/cluster-mesh`, from version 0.30.25 on. Before the central composes
+memory, the deployment must have called `registerH2AMemoryHostBindingV1` for the
+same reference, in the process of the central and on the same installed copy of
+the package. The central never registers a host itself.
+
+| Configured central | Printed on stderr, and `code` of each launch |
+| --- | --- |
+| The installed mesh has no adapter | `missing_binding` |
+| No host is bound under `hostBindingRef` | `memory_host_unbound` |
+| A setting is not valid | `invalid_parameters` |
+| The lock pins another mesh release | `integrity_mismatch` |
+
+In each case the central starts without memory, and launches report
+`memory-service-not-bound`. No setting is read from tool arguments or from the
+workspace.
+
+The `resolveMembership` of the deployment receives the principals of h2a: the
+verified instance of a session, and `h2a:control` for a CLI launch. It must know
+both.
+
+### Renewing the lock
+
+The mesh publishes the registry entry of memory, and the entry carries its
+version. Each mesh release therefore changes the digest that `bridgeLockPath`
+pins. The central refuses the old lock and prints the command that renews it:
+
+```
+h2a registry bootstrap rotate --host <host> --profile <profile> --lock <path>
+```
+
+The command reads the entry from the installed mesh, keeps the configuration and
+writes a backup. `--dry-run` shows the change without writing it. Restart the
+central afterwards.

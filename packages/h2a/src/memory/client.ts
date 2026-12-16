@@ -9,8 +9,8 @@ import { createHash } from "node:crypto";
 
 import { acceptSessionBinding, H2A_SESSION_META_KEY, isRecord, type SessionCallerRefV1 } from "./binding.js";
 import { acceptIngestReceipt, acceptToolValue, type IngestReceipt } from "./contract.js";
-import { CAPTURE_RIGHT, CONTEXT_RIGHT, MANDATE_HEADER, type MemoryAuthority } from "./mandate.js";
-import { MemoryUnavailableError } from "./mode.js";
+import { CAPTURE_RIGHT, CONTEXT_RIGHT, LIFECYCLE_RIGHT, MANDATE_HEADER, type MemoryAuthority } from "./mandate.js";
+import { codeOf, MemoryUnavailableError, type MemoryUnavailableReason } from "./mode.js";
 
 export interface MemoryCall {
   /** MCP `_meta` to carry verbatim: the closed caller record and nothing else. */
@@ -79,11 +79,25 @@ const sha256Hex = (text: string): string => createHash("sha256").update(text, "u
 const digestOf = (text: string): string => `sha256:${sha256Hex(text)}`;
 const idempotencyKey = (...parts: string[]): string => `idem:v1:${sha256Hex(JSON.stringify(parts))}`;
 
-/** A short machine code, or nothing: free text from the service is never reported. */
-function codeOf(error: unknown): string | undefined {
-  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
-  return typeof code === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(code) ? code : undefined;
+/** What the coded refusals of the host mean for a session; every other code is a failure of the service. */
+const REFUSALS = new Map<string, MemoryUnavailableReason>([
+  ["memory_host_unbound", "memory-service-not-bound"],
+  ["memory_session_carrier_invalid", "memory-binding-unavailable"],
+  ["memory_caller_unverified", "memory-binding-unavailable"],
+  ["memory_session_unverified", "memory-binding-unavailable"],
+  ["session_caller_mismatch", "memory-binding-unavailable"],
+  ["memory_workspace_not_enrolled", "memory-enrollment-absent"],
+  ["memory_journal_disabled", "memory-enrollment-absent"],
+  ["memory_authority_absent", "memory-authority-absent"],
+  ["authority_unverified", "memory-authority-refused"]
+]);
+function refusal(error: unknown): MemoryUnavailableError {
+  const code = codeOf(error);
+  return new MemoryUnavailableError(REFUSALS.get(code ?? "") ?? "memory-service-unavailable", code);
 }
+/** The one fault the host declares transient. */
+const isTransient = (error: unknown): boolean =>
+  codeOf(error) === "cluster_mesh_memory_degraded" && (error as { retriable?: unknown }).retriable === true;
 
 /**
  * Resolve the caller once, then expose the operations of this session. Without
@@ -103,10 +117,12 @@ export async function openMemoryClient(service: MemoryServicePort, caller: Sessi
     const expired = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => { reject(new MemoryUnavailableError("memory-timeout")); abort.abort(); }, budget);
     });
+    const attempt = async (): Promise<unknown> => run({ meta, headers, signal: abort.signal });
     try {
-      return await Promise.race([Promise.resolve().then(() => run({ meta, headers, signal: abort.signal })), expired]);
+      // One retry of the same call, idempotency key included, within the same budget.
+      return await Promise.race([attempt().catch(error => isTransient(error) && !abort.signal.aborted ? attempt() : Promise.reject(error)), expired]);
     } catch (error) {
-      throw error instanceof MemoryUnavailableError ? error : new MemoryUnavailableError("memory-service-unavailable", codeOf(error));
+      throw error instanceof MemoryUnavailableError ? error : refusal(error);
     } finally {
       clearTimeout(timer);
     }
@@ -123,7 +139,9 @@ export async function openMemoryClient(service: MemoryServicePort, caller: Sessi
   async function invoke(name: string, args: Record<string, unknown>): Promise<{ answer: unknown; value: Record<string, unknown> }> {
     // The host binds a tool call under its mandate: one that cannot assemble this context
     // would cost the session its binding. A read goes without it, a capture cannot.
-    const mandate = name === "engram_memory_capture" ? authorized(CAPTURE_RIGHT, CONTEXT_RIGHT) : authority?.header(workspace, [CONTEXT_RIGHT]);
+    const removal = name === "engram_memory_withdraw" || name === "engram_memory_forget";
+    const mandate = name === "engram_memory_capture" ? authorized(CAPTURE_RIGHT, CONTEXT_RIGHT)
+      : (removal ? authority?.header(workspace, [LIFECYCLE_RIGHT, CONTEXT_RIGHT]) : undefined) ?? authority?.header(workspace, [CONTEXT_RIGHT]);
     const answer = await bounded(call => service.callTool(name, args, call), mandate);
     const code = isRecord(answer) && answer.ok === false ? codeOf(answer.error) : undefined;
     if (code) throw new MemoryToolError(code);

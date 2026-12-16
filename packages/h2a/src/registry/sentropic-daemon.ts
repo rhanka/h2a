@@ -471,10 +471,10 @@ export async function composeDaemonRegistryForServer(
       // and audit. Forward the bound attachment; never invent a principal.
       if (!memoryDefinition) missingMemoryBuiltin();
       // A session launched with memory calls under its own association and mandate.
-      const own = await options.sessionMemory?.(resolved.capabilityName, args ?? {}) as Awaited<ReturnType<Adapter["invokeTool"]>> | undefined;
-      if (own !== undefined && typeof own !== "string") {
-        if (!own.ok) fail("handler_error", own.error?.message ?? "memory service refused");
-        return { ok: true, output: { text: JSON.stringify(own), transport: own }, providerId: resolved.providerId, capabilityName: resolved.capabilityName };
+      const own = await options.sessionMemory?.(resolved.capabilityName, args ?? {}) as { readonly ok?: false; readonly error?: { readonly message: string } } | undefined;
+      if (own !== undefined) {
+        if (own.ok === false) fail("handler_error", own.error?.message ?? "memory service refused");
+        return { ok: true, output: { ...(contentText(own) ?? { text: JSON.stringify(own) }), transport: own }, providerId: resolved.providerId, capabilityName: resolved.capabilityName };
       }
       const invoked = await memoryDefinition.adapter.invokeTool({
         capabilityRef: resolved.capabilityName, input: args ?? {}, ctx: options.attachment,
