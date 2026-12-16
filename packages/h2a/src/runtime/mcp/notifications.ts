@@ -211,7 +211,6 @@ export class NotificationDispatcher {
   private readonly producedBySequence = new Map<number, string>();
   private readonly tombstones = new Map<string, DeliveredTombstone>();
   private readonly tombstoneBySequence = new Map<number, string>();
-  private readonly deliveredPending = new Set<number>();
   private readonly truncations: Array<{
     negotiationId: string; previousCount: number; count: number; lastHash: string; recordedAt: number;
   }> = [];
@@ -279,14 +278,15 @@ export class NotificationDispatcher {
       }
       this.tombstones.delete(oldest.key);
       this.tombstoneBySequence.delete(oldest.sequence);
-      this.deliveredPending.delete(oldest.sequence);
     }
-    while (this.truncations.length > 0) {
-      if (this.truncations.length <= TRUNCATION_LIMIT) {
-        if (now - this.truncations[0].recordedAt <= DELIVERED_TOMBSTONE_TTL_MS) break;
-      }
-      this.truncations.shift();
+    const excess = Math.max(0, this.truncations.length - TRUNCATION_LIMIT);
+    let expired = 0;
+    while (expired < this.truncations.length
+      && now - this.truncations[expired].recordedAt > DELIVERED_TOMBSTONE_TTL_MS) {
+      expired++;
     }
+    const dropCount = Math.max(excess, expired);
+    if (dropCount > 0) this.truncations.splice(0, dropCount);
   }
 
   /** Transport delivery never asserts that the host CLI consumed the event. */
@@ -294,7 +294,7 @@ export class NotificationDispatcher {
     if (this.tombstoneBySequence.has(sequence)) return;
     const key = this.producedBySequence.get(sequence);
     if (key === undefined) {
-      if (sequence >= 1 && sequence <= this.producedSequence) return;
+      if (Number.isInteger(sequence) && sequence >= 1 && sequence <= this.producedSequence) return;
       throw new Error('notification_sequence_unknown');
     }
     this.produced.delete(key);
@@ -302,9 +302,8 @@ export class NotificationDispatcher {
     const tombstone: DeliveredTombstone = { key, sequence, deliveredAt: Date.now() };
     this.tombstones.set(key, tombstone);
     this.tombstoneBySequence.set(sequence, key);
-    this.deliveredPending.add(sequence);
-    while (this.deliveredPending.has(this.deliveredSequence + 1)) {
-      this.deliveredPending.delete(this.deliveredSequence + 1);
+    while (this.deliveredSequence < this.producedSequence
+      && !this.producedBySequence.has(this.deliveredSequence + 1)) {
       this.deliveredSequence++;
     }
     this.pruneRetention();
@@ -427,6 +426,7 @@ export class NotificationDispatcher {
             prev.negotiations.get(negotiationId)?.count ?? 0;
           const previousHash = prev.negotiations.get(negotiationId)?.lastHash;
           const truncated = count < prevCount || (count === prevCount && previousHash !== undefined && lastHash !== previousHash);
+          if (truncated) this.pruneRetention();
           if (truncated && !this.truncations.some(v => v.negotiationId === negotiationId && v.count === count && v.lastHash === lastHash)) {
             this.truncations.push({ negotiationId, previousCount: prevCount, count, lastHash, recordedAt: Date.now() });
             this.pruneRetention();
@@ -510,7 +510,6 @@ export class NotificationDispatcher {
         if (tombstone) {
           this.tombstones.delete(tombstone.key);
           this.tombstoneBySequence.delete(tombstone.sequence);
-          this.deliveredPending.delete(tombstone.sequence);
         }
         sequence = ++this.producedSequence;
         produced = { key, sequence, notification, delivered: false, applicationAcknowledged: false };
