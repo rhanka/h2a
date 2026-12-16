@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+  realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
@@ -234,4 +234,65 @@ it("fifoIncidentFailsClosedWithoutBlocking", () => {
   const probe: Probe = { status: 0, calls: 0 };
   const run = launch(env, probe);
   expect([run.code, probe.calls, run.spawns(), run.lines]).toEqual([78, 0, 0, ["INCIDENT_STATE_INVALID"]]); });
+it("exactModesRefusedWith78", () => {
+  const valid = { version: 1, incidentId: "123e4567-e89b-42d3-a456-426614174000",
+    openedAt: "2026-12-15T00:00:00.000Z", reason: "KEYRING_LOCKED", state: "open" };
+  const chmods: ((p: { root: string; runtime: string }) => string[])[] = [
+    ({ root }) => { chmodSync(root, 0o500); return [root]; },
+    ({ root }) => { chmodSync(dirname(root), 0o500); return [dirname(root)]; },
+    ({ runtime }) => { chmodSync(runtime, 0o500); return [runtime]; },
+    ({ root }) => { chmodSync(join(root, "incident.json"), 0o400);
+      return [join(root, "incident.json")]; } ];
+  for (const spoil of chmods) {
+    const { env, root, runtime } = freshRuntime();
+    mkdirSync(dirname(root), { mode: 0o700 });
+    mkdirSync(root, { mode: 0o700 });
+    chmodSync(runtime, 0o700);
+    chmodSync(dirname(root), 0o700);
+    chmodSync(root, 0o700);
+    writeFileSync(join(root, "incident.json"), `${JSON.stringify(valid)}\n`, { mode: 0o600 });
+    const touched = spoil({ root, runtime });
+    try {
+      const probe: Probe = { status: 0, calls: 0 };
+      const run = launch(env, probe);
+      expect([run.code, probe.calls, run.spawns(), run.lines])
+        .toEqual([78, 0, 0, ["INCIDENT_STATE_INVALID"]]);
+      expect(consultIncident(root).kind).toBe("invalid"); }
+    finally {
+      for (const path of touched) chmodSync(path, path.endsWith("incident.json") ? 0o600 : 0o700); } } });
+it("heldLockBlocksPublishAndClearWithoutTouchingIncident", () => {
+  const { root } = freshRuntime();
+  const opened = publishIncident(root, "KEYRING_LOCKED");
+  expect(opened.kind).toBe("opened");
+  const id = opened.kind === "opened" ? opened.incident.incidentId : "";
+  const before = readFileSync(join(root, "incident.json"));
+  const lock = join(root, ".incident.lock");
+  writeFileSync(lock, "held\n", { mode: 0o600 });
+  expect(clearIncident(root, id).kind).toBe("invalid");
+  expect(publishIncident(root, "KEYRING_TIMEOUT").kind).toBe("invalid");
+  expect(readFileSync(join(root, "incident.json")).equals(before)).toBe(true);
+  unlinkSync(lock);
+  expect(clearIncident(root, id).kind).toBe("cleared");
+  expect(existsSync(join(root, "incident.json"))).toBe(false); }, 60000);
+it("recoveryInterleavingLeavesNewerIncidentAndSuspends", () => {
+  const { env, root } = freshRuntime();
+  const probe: Probe = { status: 75, reason: "KEYRING_LOCKED", calls: 0 };
+  expect(launch(env, probe).code).toBe(75);
+  const first = consultIncident(root);
+  const firstId = first.kind === "open" ? first.incident.incidentId : "";
+  const lines: string[] = [];
+  let newerRaw = "";
+  let secondKind = "";
+  const code = runLauncher(["recover"], env, {
+    check: () => { expect(clearIncident(root, firstId).kind).toBe("cleared");
+      const opened = publishIncident(root, "KEYRING_TIMEOUT");
+      if (opened.kind === "opened") newerRaw = readFileSync(join(root, "incident.json"), "utf8");
+      secondKind = publishIncident(root, "KEYRING_UNAVAILABLE").kind;
+      return { status: 0, reason: undefined }; },
+    spawn: () => 0, notify: (line) => lines.push(line) });
+  expect([code, lines, secondKind]).toEqual([75, ["GITHUB_DESKTOP_SUSPENDED"], "exists"]);
+  expect(readFileSync(join(root, "incident.json"), "utf8")).toBe(newerRaw);
+  const next: Probe = { status: 0, calls: 0 };
+  const run = launch(env, next);
+  expect([run.code, next.calls, run.spawns()]).toEqual([75, 0, 0]); });
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
