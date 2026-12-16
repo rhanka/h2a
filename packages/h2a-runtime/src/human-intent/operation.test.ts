@@ -21,6 +21,7 @@ function makeBaseOperation(overrides: Partial<HumanIntentOperationRecord> = {}):
     repositoryBinding: "clone:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     workspaceId: "ws:11111111-2222-4333-8444-555555555555",
     canonicalInstance: "claude:h2a:abcdef012345",
+    sessionSlug: "h2a-main",
     conversationId: "conv-0001",
     launchId: "launch-0001",
     runtimeProfile: "claude",
@@ -89,6 +90,7 @@ describe("OPERATION_CANONICAL", () => {
       "runtimeProfile",
       "conversationId",
       "canonicalInstance",
+      "sessionSlug",
       "replacementIntent",
       "effectiveCwd",
       "resolvedHost",
@@ -197,6 +199,10 @@ describe("OPERATION_CANONICAL", () => {
       { ...base, machineId: "bad\nid" },
       { ...base, workspaceId: "" },
       { ...base, canonicalInstance: "bad\0inst" },
+      { ...base, sessionSlug: "" },
+      { ...base, sessionSlug: " padded " },
+      { ...base, sessionSlug: "bad\nslug" },
+      { ...base, sessionSlug: null },
       { ...base, launchId: "   " },
       { ...base, repositoryBinding: "" },
       { ...base, repositoryBinding: undefined },
@@ -234,6 +240,7 @@ describe("ANY_BOUND_FIELD_INVALIDATES", () => {
       repositoryBinding: "clone:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       workspaceId: "ws:99999999-8888-4777-8666-555555555555",
       canonicalInstance: "claude:h2a:999999999999",
+      sessionSlug: "h2a-other",
       conversationId: "conv-0002",
       launchId: "launch-0002",
       runtimeProfile: "agy",
@@ -276,6 +283,22 @@ describe("ANY_BOUND_FIELD_INVALIDATES", () => {
     digests.push(nullConvDigest);
 
     expect(new Set(digests).size).toBe(digests.length);
+  });
+
+  it("ANY_BOUND_FIELD_INVALIDATES: changing sessionSlug while retaining canonicalInstance changes the digest", () => {
+    const base = makeBaseOperation({
+      operation: "resume",
+      canonicalInstance: "claude:h2a:abcdef012345",
+      sessionSlug: "slug-alpha",
+    });
+    const mutated = makeBaseOperation({
+      operation: "resume",
+      canonicalInstance: "claude:h2a:abcdef012345",
+      sessionSlug: "slug-beta",
+    });
+    expect(computeHumanIntentOperationDigest(mutated)).not.toBe(
+      computeHumanIntentOperationDigest(base),
+    );
   });
 
   it("ANY_BOUND_FIELD_INVALIDATES: refuses unknown or extra fields including H6 nonce and expiry", () => {
