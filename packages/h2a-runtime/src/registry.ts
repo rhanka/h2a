@@ -2080,6 +2080,9 @@ export function finalizeOwnerStopIntent(
     let updated = 0;
     for (const e of matched) {
       const prevIntent = e.stopIntent;
+      if (prevIntent?.opId !== outcome.opId) {
+        continue;
+      }
       const nextPolicy: RegistryRestorePolicy =
         outcome.state === "effect.reconciled" && outcome.rearmAuto === true ? "auto" : "manual";
       e.restorePolicy = nextPolicy;
