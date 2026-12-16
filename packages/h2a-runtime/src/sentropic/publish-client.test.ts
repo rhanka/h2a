@@ -1,5 +1,5 @@
 /**
- * `h2a sentropic …` end to end against a LOCAL fake authorization server + MCP resource server
+ * `h2a cluster …` end to end against a LOCAL fake authorization server + MCP resource server
  * (two loopback HTTP servers, two origins).
  *
  * The fake AS behaves like the sentropic AS for the `h2a-cli` registration (sentropic
@@ -39,7 +39,8 @@ import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DamagedAuthFileError, authFilePath, readAuth, serverKey, writeAuth } from "./auth-token.js";
-import { registerSentropicCommand, type SentropicCliDeps } from "./cli.js";
+import { type SentropicCliDeps } from "./cli.js";
+import { loadClusterRegistry, registerClusterCommand } from "./cluster-registry.js";
 import { pkceChallengeS256 } from "./enroll-flow.js";
 import { openMcpSession } from "./mcp-client.js";
 import { discoverAuthorizationServer, startLoopbackReceiver } from "./oauth-pkce.js";
@@ -566,25 +567,35 @@ async function runCli(args: string[], deps: Partial<SentropicCliDeps>): Promise<
   program.configureOutput({ writeOut: (s) => out.push(s), writeErr: (s) => err.push(s) });
   const userErr = deps.err;
   const defaultHome = deps.env?.H2A_SENTROPIC_HOME ?? freshDir();
-  registerSentropicCommand(program, {
-    cwd: () => "/repo",
-    resolveWorkspace: () => LOCAL_WS,
-    openBrowser: () => false,
-    now: () => Date.now(),
-    fetch: globalThis.fetch,
-    homeDir: () => defaultHome,
-    ...deps,
-    out: (s) => out.push(s),
-    err: (s) => {
-      err.push(s);
-      userErr?.(s);
-    },
-    setExitCode: (c) => {
-      code = c;
+  const registryPath = join(defaultHome, "clusters.json");
+  // `h2a cluster login` resolves --cluster > default cluster > error: these tests target the
+  // built-in preprod federation, so the registry defaults to it (the file stays in the temp home).
+  const registry = loadClusterRegistry(registryPath);
+  if (registry.defaultAlias === null) {
+    writeFileSync(registryPath, JSON.stringify({ ...registry, defaultAlias: "preprod" }) + "\n", { mode: 0o600 });
+  }
+  registerClusterCommand(program, {
+    path: registryPath,
+    sentropic: {
+      cwd: () => "/repo",
+      resolveWorkspace: () => LOCAL_WS,
+      openBrowser: () => false,
+      now: () => Date.now(),
+      fetch: globalThis.fetch,
+      homeDir: () => defaultHome,
+      ...deps,
+      out: (s) => out.push(s),
+      err: (s) => {
+        err.push(s);
+        userErr?.(s);
+      },
+      setExitCode: (c) => {
+        code = c;
+      },
     },
   });
   try {
-    await program.parseAsync(["node", "h2a", "sentropic", ...args]);
+    await program.parseAsync(["node", "h2a", "cluster", ...args]);
   } catch (error) {
     thrown = error;
     if (code === 0) code = 1;
@@ -634,7 +645,7 @@ describe("PKCE S256", () => {
   });
 });
 
-describe("h2a sentropic login", () => {
+describe("h2a cluster login", () => {
   it("refuses built-in prod login before discovery while its public client registration is pending", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const openBrowser = vi.fn(() => false);
@@ -982,7 +993,7 @@ describe("h2a sentropic login", () => {
   });
 });
 
-describe("h2a sentropic status", () => {
+describe("h2a cluster status", () => {
   it("shows account, tenant, binding and expiry — never the token", async () => {
     const f = await fake();
     const dir = freshDir();
@@ -1006,7 +1017,7 @@ describe("h2a sentropic status", () => {
     const run = await runCli(["status"], { env: f.env(freshDir()) });
     expect(run.code).toBe(0);
     expect(run.out).toMatch(/not logged in/i);
-    expect(run.out).toContain("h2a sentropic login");
+    expect(run.out).toContain("h2a cluster login");
   });
 
   it("prompts a re-login once the token has expired", async () => {
@@ -1015,11 +1026,11 @@ describe("h2a sentropic status", () => {
     await login(f, dir);
     const run = await runCli(["status"], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
     expect(run.out).toMatch(/expired/i);
-    expect(run.out).toContain("h2a sentropic login");
+    expect(run.out).toContain("h2a cluster login");
   });
 });
 
-describe("h2a sentropic bind / unbind", () => {
+describe("h2a cluster bind / unbind", () => {
   it("records the explicit choice for this local workspace, persisted 0600, shown by status, removed by unbind", async () => {
     const f = await fake();
     const dir = freshDir();
@@ -1045,7 +1056,7 @@ describe("h2a sentropic bind / unbind", () => {
     const dir = freshDir();
     const noLogin = await runCli(["bind", BOUND], { env: f.env(dir) });
     expect(noLogin.code).toBe(1);
-    expect(noLogin.err).toContain("h2a sentropic login");
+    expect(noLogin.err).toContain("h2a cluster login");
     await login(f, dir);
     const noGit = await runCli(["bind", BOUND], { env: f.env(dir), resolveWorkspace: () => undefined });
     expect(noGit.code).toBe(1);
@@ -1059,7 +1070,7 @@ describe("h2a sentropic bind / unbind", () => {
     const unknown = await runCli(["bind", "ws-unknown"], { env: f.env(dir) });
     expect(unknown.code).toBe(1);
     expect(unknown.err).toContain("ws-unknown");
-    expect(unknown.err).toContain("h2a sentropic workspaces");
+    expect(unknown.err).toContain("h2a cluster workspaces");
     const viewer = await runCli(["bind", "ws-viewer"], { env: f.env(dir) });
     expect(viewer.code).toBe(1);
     expect(viewer.err).toMatch(/not publishable/);
@@ -1125,7 +1136,7 @@ describe("h2a sentropic bind / unbind", () => {
   });
 });
 
-describe("h2a sentropic workspaces", () => {
+describe("h2a cluster workspaces", () => {
   it("lists the id, role, publishable flag and name of each workspace from workspaces_list, never the token", async () => {
     const f = await fake();
     const dir = freshDir();
@@ -1165,7 +1176,7 @@ describe("h2a sentropic workspaces", () => {
     const run = await runCli(["workspaces"], { env: f.env(dir) });
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/does not offer workspaces_list/);
-    expect(run.err).toContain("h2a sentropic bind");
+    expect(run.err).toContain("h2a cluster bind");
     expect(f.toolCalls).toHaveLength(0);
   });
 
@@ -1177,7 +1188,7 @@ describe("h2a sentropic workspaces", () => {
     const run = await runCli(["workspaces"], { env: f.env(dir), resolveWorkspace: () => undefined });
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/does not offer workspaces_list/);
-    expect(run.err).toContain("h2a sentropic bind");
+    expect(run.err).toContain("h2a cluster bind");
     expect(f.toolCalls).toHaveLength(0);
   });
 
@@ -1188,7 +1199,7 @@ describe("h2a sentropic workspaces", () => {
     const run = await runCli(["workspaces"], { env: f.env(dir) });
     expect(run.code).toBe(1);
     expect(run.err).toContain("access_denied");
-    expect(run.err).toContain("h2a sentropic login");
+    expect(run.err).toContain("h2a cluster login");
   });
 
   it("after the account is removed from the bound workspace, lists the others without the stale workspaceRef and says the binding is stale", async () => {
@@ -1202,15 +1213,15 @@ describe("h2a sentropic workspaces", () => {
     const tools = await runCli(["tools", "--preprod"], { env: f.env(dir) });
     expect(tools.code).toBe(1);
     expect(tools.err).toContain(`refused workspace ${BOUND} (access_denied)`);
-    expect(tools.err).toContain("h2a sentropic workspaces");
-    expect(tools.err).toContain("h2a sentropic unbind");
+    expect(tools.err).toContain("h2a cluster workspaces");
+    expect(tools.err).toContain("h2a cluster unbind");
     const before = f.rsRequests.length;
     const listed = await runCli(["workspaces"], { env: f.env(dir) });
     expect(listed.code, listed.err).toBe(0);
     expect(listed.out).toMatch(/ws-viewer\s+viewer\s+no\s+Read only/);
     expect(listed.out).not.toContain(BOUND);
     expect(listed.err).toContain(
-      `the workspace bound here (${BOUND}) is no longer accessible to this account: bind another one, or \`h2a sentropic unbind\``,
+      `the workspace bound here (${BOUND}) is no longer accessible to this account: bind another one, or \`h2a cluster unbind\``,
     );
     expect(listed.err).not.toContain("* = bound here");
     // One refusal of the stale workspaceRef, then the listing read without it.
@@ -1238,8 +1249,8 @@ describe("h2a sentropic workspaces", () => {
       const run = await runCli(args, { env: f.env(dir), resolveWorkspace: () => undefined });
       expect(run.code, args.join(" ")).toBe(1);
       expect(run.err).toContain("the resource server finds no workspace for this account (access_denied without a workspaceRef)");
-      expect(run.err).toContain("join one, or `h2a sentropic bind <workspace-id>`");
-      expect(run.err).not.toContain("h2a sentropic login");
+      expect(run.err).toContain("join one, or `h2a cluster bind <workspace-id>`");
+      expect(run.err).not.toContain("h2a cluster login");
     }
     const lists = f.rsRequests.filter((r) => r.body.method === "tools/list");
     expect(lists).toHaveLength(2);
@@ -1263,7 +1274,7 @@ describe("h2a sentropic workspaces", () => {
   });
 });
 
-describe("h2a sentropic tools --preprod (MCP tools/list)", () => {
+describe("h2a cluster tools --preprod (MCP tools/list)", () => {
   it("refuses without the explicit --preprod flag and calls nothing", async () => {
     const f = await fake();
     const dir = freshDir();
@@ -1324,7 +1335,7 @@ describe("h2a sentropic tools --preprod (MCP tools/list)", () => {
       const run = await runCli(["tools", "--preprod"], { env: f.env(dir) });
       expect(run.code, JSON.stringify(change)).toBe(1);
       expect(run.err).toMatch(/another account or in another tenant/);
-      expect(run.err).toContain("h2a sentropic bind");
+      expect(run.err).toContain("h2a cluster bind");
       expect(f.rsRequests.length).toBe(before);
     }
   });
@@ -1339,7 +1350,7 @@ describe("h2a sentropic tools --preprod (MCP tools/list)", () => {
     const run = await runCli(["tools", "--preprod"], { env: f.env(dir) });
     expect(run.code).toBe(1);
     expect(run.err).toContain(BOUND);
-    expect(run.err).toContain("h2a sentropic workspaces");
+    expect(run.err).toContain("h2a cluster workspaces");
   });
 
   it("before workspaces_list, a -32603 for want of a default workspace is unblocked by binding: tools/list then carries the bound workspaceRef", async () => {
@@ -1349,7 +1360,7 @@ describe("h2a sentropic tools --preprod (MCP tools/list)", () => {
     const unbound = await runCli(["tools", "--preprod"], { env: f.env(dir), resolveWorkspace: () => undefined });
     expect(unbound.code).toBe(1);
     expect(unbound.err).toContain("-32603");
-    expect(unbound.err).toContain("h2a sentropic bind");
+    expect(unbound.err).toContain("h2a cluster bind");
     expect((await runCli(["bind", BOUND], { env: f.env(dir) })).code).toBe(0);
     const bound = await runCli(["tools", "--preprod"], { env: f.env(dir) });
     expect(bound.code, bound.err).toBe(0);
@@ -1366,7 +1377,7 @@ describe("h2a sentropic tools --preprod (MCP tools/list)", () => {
     const run = await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/expired/i);
-    expect(run.err).toContain("h2a sentropic login");
+    expect(run.err).toContain("h2a cluster login");
     expect(run.thrown).toBeUndefined();
     expect(f.rsRequests).toHaveLength(0);
   });
@@ -1379,7 +1390,7 @@ describe("h2a sentropic tools --preprod (MCP tools/list)", () => {
     const run = await runCli(["tools", "--preprod"], { env: f.env(dir) });
     expect(run.code).toBe(1);
     expect(run.err).toContain("invalid_token");
-    expect(run.err).toContain("h2a sentropic login");
+    expect(run.err).toContain("h2a cluster login");
   });
 });
 
@@ -1427,7 +1438,7 @@ describe("MCP tools/call on the publish path", () => {
       const message = publicErrorMessage(error);
       expect(message).toContain("access_denied");
       expect(message).toContain(BOUND);
-      expect(message).toContain("h2a sentropic workspaces");
+      expect(message).toContain("h2a cluster workspaces");
       expect(inspect(error, { depth: 8 })).not.toContain(SENTINEL);
     }
   });
@@ -1565,13 +1576,13 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
     expect(run.code).toBe(1);
     expect(run.thrown).toBeUndefined();
     expect(run.err).toContain("invalid_grant");
-    expect(run.err).toContain("h2a sentropic login");
+    expect(run.err).toContain("h2a cluster login");
     expect(storedToken(f, dir)).toBeUndefined();
     expect(f.rsRequests).toHaveLength(0);
   });
 });
 
-describe("h2a sentropic logout", () => {
+describe("h2a cluster logout", () => {
   it("revokes on the server, then removes the token locally", async () => {
     const f = await fake({ refresh: true });
     const dir = freshDir();
@@ -2546,10 +2557,10 @@ describe("configurable OAuth/MCP federations", () => {
       (await runCli(["login", "--federation", "alpha"], { env: baseEnv, homeDir: () => dir, openBrowser: simulatedBrowser().open })).code,
     ).toBe(0);
 
-    // 1. `-32603` on `bind` under `--federation alpha` suggests `h2a sentropic tools --federation alpha`.
+    // 1. `-32603` on `bind` under `--federation alpha` suggests `h2a cluster tools --cluster alpha`.
     const bindWarn = await runCli(["bind", "ws-unreadable", "--federation", "alpha"], { env: baseEnv, homeDir: () => dir });
     expect(bindWarn.code, bindWarn.err).toBe(0);
-    expect(bindWarn.err).toContain("h2a sentropic tools --federation alpha");
+    expect(bindWarn.err).toContain("h2a cluster tools --cluster alpha");
     expect(bindWarn.err).not.toContain("tools --preprod");
 
     // 2. A binding recorded with another `federation` triggers a warning in `status` and is refused by `tools` naming another federation.
