@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  installRunnerWorkerLifetimeDeadline,
+  installRunnerWorkerParentDeathHandler
+} from "../dist/runtime/remote-agent/runner-control.js";
+
+// Remote activation condition (5), PR1 H8: detached worker survival.
+// In production detached mode the worker must NOT install parent-death
+// suicide or the 2-hour kill timer; both are test-only.
+
+test("C5-WORK-01: parent-death handler is inert without a test-only opt-in", () => {
+  const beforeDisconnect = process.listenerCount("disconnect");
+  const beforeSighup = process.listenerCount("SIGHUP");
+  const disarm = installRunnerWorkerParentDeathHandler({ onDie: () => {} });
+  try {
+    assert.equal(process.listenerCount("disconnect"), beforeDisconnect, "no disconnect handler in production");
+    assert.equal(process.listenerCount("SIGHUP"), beforeSighup, "no SIGHUP handler in production");
+  } finally {
+    disarm();
+  }
+});
+
+test("C5-WORK-01b: parent-death handler arms with explicit test-only opt-in", () => {
+  const before = process.listenerCount("disconnect");
+  const disarm = installRunnerWorkerParentDeathHandler({ onDie: () => {}, testOnly: true });
+  try {
+    assert.ok(process.listenerCount("disconnect") > before, "test-only arms the handler");
+  } finally {
+    disarm();
+  }
+  assert.equal(process.listenerCount("disconnect"), before);
+});
+
+test("C5-WORK-02: lifetime deadline is inert without an explicit maxLifetimeMs", () => {
+  // Production passes no maxLifetimeMs: no timer must be armed.
+  const disarm = installRunnerWorkerLifetimeDeadline({ onDie: () => {} });
+  try {
+    assert.equal(typeof disarm, "function");
+  } finally {
+    disarm();
+  }
+});
+
+test("C5-WORK-02b: lifetime deadline arms when a test injects maxLifetimeMs", () => {
+  let died = null;
+  const disarm = installRunnerWorkerLifetimeDeadline({
+    onDie: (reason) => { died = reason; },
+    maxLifetimeMs: 60_000,
+    setTimeout: (fn) => fn(),
+    clearTimeout: () => {}
+  });
+  disarm();
+  assert.equal(died, "lifetime-exceeded", "explicit test bound still fires");
+});

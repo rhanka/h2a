@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import {
+  TrunkClient,
+  createEmptyCatalogueSource,
+  generateNodeKey
+} from "../dist/runtime/remote-agent/index.js";
+import {
+  FakeBinaryTrunkPeer,
+  FakeClock,
+  createSimulatedTrunkContractProvider
+} from "./helpers/remote-trunk-peer.js";
+
+// Remote activation condition (5), PR1 H10: 2 s / 6 s renewal cadence,
+// broker drain (1000/1001) and 7 s broker-fence-pending recovery.
+// Broker constants at rhanka/sentropic feat/remote-r2 @ 155663e59
+// (server/broker-generation.ts:29-34): brokerHeartbeatMs=2000,
+// brokerLeaseTtlMs=6000, predecessorBarrierMs=7000.
+
+const NOW = 1_700_000_000_000;
+const WINDOW_MS = 5_800;
+const HEARTBEAT_MS = 2_000;
+const LEASE_TTL_MS = 6_000;
+const ENROLMENT = {
+  meshId: "example-mesh",
+  tenantId: "example-tenant",
+  endpoint: "wss://remote.example.invalid/trunk",
+  enrolmentRef: "enr-c5hb"
+};
+const IDS = { brokerGeneration: "7", bootId: "7", stateGeneration: "9", trunkId: "42" };
+
+function openLink(options = {}) {
+  const windowMs = options.windowMs ?? WINDOW_MS;
+  assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
+  const base = mkdtempSync(join(process.env.TMPDIR, "c5hb-"));
+  const configDir = join(base, "config");
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const env = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: base,
+    TMPDIR: process.env.TMPDIR,
+    XDG_CONFIG_HOME: configDir,
+    H2A_REMOTE_CONTROL: "1",
+    H2A_TEST_FAKES: "1"
+  };
+  const clock = new FakeClock(NOW);
+  const key = generateNodeKey({ configDir, env });
+  assert.equal(key.state, "present");
+  const contract = createSimulatedTrunkContractProvider();
+  const peer = new FakeBinaryTrunkPeer({ ...ENROLMENT, contract, env, clock });
+  peer.registerEnrolment({
+    nodeId: key.nodeId,
+    enrolmentRef: ENROLMENT.enrolmentRef,
+    publicKeyPem: key.publicKeyPem,
+    fingerprint: key.fingerprint
+  });
+  peer.setReadyGeneration({
+    ...IDS,
+    serverTime: new Date(NOW).toISOString(),
+    authorityExpiresAtMs: NOW + windowMs,
+    hardExpiresAt: NOW + 7_200_000
+  });
+  const client = new TrunkClient({
+    root: join(base, "root"),
+    env,
+    enrolment: { ...ENROLMENT, nodeId: key.nodeId },
+    nodeKeyOptions: { configDir, env },
+    connector: peer.createConnector("c5hb"),
+    contract,
+    clock,
+    catalogue: createEmptyCatalogueSource(),
+    authorityStore: { configDir, env, readBootMs: () => 1_000_000 + (clock.now() - NOW) },
+    random: () => 0.5
+  });
+  client.start();
+  assert.equal(client.getState(), "ready");
+  return {
+    base,
+    client,
+    clock,
+    peer,
+    renew() {
+      const authorityExpiresAtMs = clock.now() + WINDOW_MS;
+      peer.sendRecord(peer.allConnections().at(-1), { t: "authority.renew", ch: 0, ...IDS, authorityExpiresAtMs });
+      return authorityExpiresAtMs;
+    },
+    close() {
+      client.stop("test-teardown");
+      rmSync(base, { recursive: true, force: true });
+    }
+  };
+}
+
+test("C5-HB-03: two missed renewals keep the link, the third closes it", () => {
+  const link = openLink();
+  try {
+    // No renewal for one heartbeat period (2 s): two missed commits is 4 s < 5.8 s window.
+    link.clock.advance(2 * HEARTBEAT_MS);
+    assert.equal(link.client.getState(), "ready", "two missed renewals (4 s) keep the link");
+    // The 6 s lease TTL lapses: without a renewal the link must close.
+    link.clock.advance(LEASE_TTL_MS - 2 * HEARTBEAT_MS + 50);
+    assert.notEqual(link.client.getState(), "ready", "the third missed renewal (6 s) closes the link");
+  } finally {
+    link.close();
+  }
+});
+
+test("C5-HB-03b: a renewal every 2 s keeps the link alive indefinitely", () => {
+  const link = openLink();
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      link.clock.advance(HEARTBEAT_MS);
+      link.renew();
+      assert.equal(link.client.getState(), "ready", `renewal ${i + 1} keeps the link`);
+    }
+  } finally {
+    link.close();
+  }
+});
+
+test("C5-HB-04: broker drain close 1000 and 1001 reconnect by backoff", () => {
+  for (const code of [1000, 1001]) {
+    const link = openLink({ windowMs: 86_400_000 });
+    try {
+      const before = link.peer.attemptsFor("c5hb");
+      const conn = link.peer.allConnections().at(-1);
+      link.peer.dropConnection(conn, `ws-close-${code}`);
+      assert.equal(link.client.getState(), "disconnected", `close ${code} disconnects`);
+      link.clock.advance(20_000);
+      assert.ok(link.peer.attemptsFor("c5hb") > before, `close ${code} reconnects`);
+    } finally {
+      link.close();
+    }
+  }
+});
+
+test("C5-HB-04b: broker-fence-pending recovery ends in ready within the 7 s barrier", () => {
+  const link = openLink({ windowMs: 86_400_000 });
+  try {
+    const conn = link.peer.allConnections().at(-1);
+    // broker-fence-pending is retryable: the link drops and reconnects.
+    link.peer.sendRecord(conn, { t: "err", ch: 0, code: "broker-fence-pending", retryable: true });
+    link.peer.dropConnection(conn, "broker-fence-pending");
+    assert.notEqual(link.client.getState(), "ready", "fence-pending leaves ready");
+    // Reconnect backoff is ~1 s; the 7 s predecessor barrier is met well inside it.
+    link.clock.advance(7_000);
+    const fresh = link.peer.allConnections().at(-1);
+    assert.ok(fresh, "a fresh connection was opened");
+    assert.equal(link.client.getState(), "ready", "recovery ends in ready");
+  } finally {
+    link.close();
+  }
+});
