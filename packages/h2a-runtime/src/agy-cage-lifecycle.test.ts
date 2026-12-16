@@ -196,4 +196,91 @@ describe("AGY-CAGE-01 C5 lifecycle", () => {
     chmodSync(roDir, 0o700);
   });
 
+  it("signal-cleanup-once: executes scope stop, compose teardown, tmp cleanup, and admission release once and quarantines uncertain stops", async () => {
+    const env = makeFixtureEnv();
+    const stopCalls: string[][] = [];
+    const dockerCalls: string[][] = [];
+    let releaseCalls = 0;
+
+    const deps = makeRunningDeps({
+      runSystemctl: (args) => {
+        stopCalls.push([...args]);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      runDocker: (args) => {
+        dockerCalls.push([...args]);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      onReleaseAdmission: () => {
+        releaseCalls += 1;
+      },
+    });
+
+    const prepared = prepareAgyCageRun(
+      {
+        runId: "run-sig",
+        laneName: "lane-1",
+        conductor: "h-cond",
+        worktree: env.worktree,
+        repoRoot: env.repoRoot,
+        model: "gemini-4-hydrogen-high",
+        briefRef: "sha256:sig",
+        trustedRunDir: env.trustedRunDir,
+        tmpBase: env.tmpBase,
+        command: "bwrap",
+        args: ["--", "agy"],
+        composeProjects: ["proj-sig"],
+      },
+      deps,
+    );
+
+    const emitter = new EventEmitter();
+    const detach = prepared.attachSignalHandlers(emitter, () => `/user.slice/user-1000.slice/user@1000.service/${AGY_CAGE_SLICE}/h2a-h-cond--lane-1-run-01.scope`);
+    emitter.emit("SIGTERM");
+    emitter.emit("SIGINT");
+    const [r1, r2] = await Promise.all([
+      prepared.finalize({ exitCode: 1, signal: "SIGTERM" }),
+      prepared.finalize({ exitCode: 0 }),
+    ]);
+    detach();
+
+    expect(r1.state).toBe("cancelled");
+    expect(r1.signal).toBe("SIGTERM");
+    expect(r2).toEqual(r1);
+    expect(stopCalls).toEqual([["--user", "stop", "h2a-h-cond--lane-1-run-sig.scope"]]);
+    expect(dockerCalls).toEqual([["compose", "-p", "proj-sig", "down", "-v"]]);
+    expect(releaseCalls).toBe(1);
+    expect(existsSync(prepared.manifest.tmpDir)).toBe(false);
+
+    // Uncertain stop (populated=1) must quarantine and retain capacity + tmpDir.
+    let releaseQuarantined = 0;
+    const qScope = `/user.slice/user-1000.slice/user@1000.service/${AGY_CAGE_SLICE}/h2a-h-cond--lane-1-run-q.scope`;
+    const qPrepared = prepareAgyCageRun(
+      {
+        runId: "run-q",
+        laneName: "lane-1",
+        conductor: "h-cond",
+        worktree: env.worktree,
+        repoRoot: env.repoRoot,
+        model: "gemini-4-neon-high",
+        briefRef: "sha256:q",
+        trustedRunDir: env.trustedRunDir,
+        tmpBase: env.tmpBase,
+        command: "bwrap",
+        args: ["--", "agy"],
+      },
+      makeRunningDeps({
+        readCgroupFile: (p) => (p === `/sys/fs/cgroup${qScope}/cgroup.events` ? "populated 1\n" : ""),
+        onReleaseAdmission: () => {
+          releaseQuarantined += 1;
+        },
+      }),
+    );
+    const qFinal = await qPrepared.finalize({ exitCode: 1, cgroupPath: qScope });
+    expect(qFinal.state).toBe("quarantined");
+    expect(qFinal.capacityRetained).toBe(true);
+    expect(releaseQuarantined).toBe(0);
+    expect(existsSync(qPrepared.manifest.tmpDir)).toBe(true);
+  });
+
 });
