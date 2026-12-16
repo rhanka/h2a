@@ -21,7 +21,17 @@ import type {
 } from "./host.js";
 import { createNativeStatusBar } from "./op.js";
 import { NativeTerminalRemoteError, type NativePaneStopFence } from "./protocol.js";
-import { buildRightPanelSnapshot, type RightPanelDecision, type RightPanelSessionStatus, type RightPanelSnapshot } from "./right-panel.js";
+import {
+  buildRightPanelSnapshot,
+  type RightPanelDecision,
+  type RightPanelSessionStatus,
+  type RightPanelSnapshot,
+} from "./right-panel.js";
+import {
+  buildLiveRightPanelSnapshot,
+  resolvePinnedRowsForGroup,
+  sanitizeCachedSnapshot,
+} from "./right-panel-snapshot.js";
 import type { SessionViewStatusBar } from "./session-view.js";
 import type { DraftRecoveryRecord } from "./draft-recovery-view.js";
 import {
@@ -700,6 +710,8 @@ type HarnessOptions = {
   columns?: number;
   rows?: number;
   tty?: boolean;
+  /** Reuse an existing fictitious home directory across station reopen. */
+  home?: string;
   /** Raw content of the persisted station state, or absent. */
   state?: string;
   /** INJ L2 hosts answer the ping with `composerBrokerVersion: 1`. */
@@ -770,8 +782,8 @@ class Harness {
     const tty = options.tty ?? false;
     this.stdin = new FakeInput(tty);
     this.stdout = new FakeOutput(options.columns ?? 160, options.rows ?? 40, tty);
-    this.home = mkdtempSync(join(tmpdir(), "h2a-station-"));
-    tempDirs.push(this.home);
+    this.home = options.home ?? mkdtempSync(join(tmpdir(), "h2a-station-"));
+    if (options.home === undefined) tempDirs.push(this.home);
     this.statePath = join(this.home, "config", STATION_STATE_FILE_NAME);
     if (options.state !== undefined) {
       mkdirSync(dirname(this.statePath), { recursive: true });
@@ -805,11 +817,13 @@ class Harness {
       }
       host.add(fixture.id).emit(`${fixture.label} ready\r\n`);
     }
-    mkdirSync(join(this.home, ".h2a", "presence"), { recursive: true });
-    writeFileSync(
-      join(this.home, "registry.json"),
-      JSON.stringify({ version: 1, entries }, null, 2),
-    );
+    if (options.home === undefined) {
+      mkdirSync(join(this.home, ".h2a", "presence"), { recursive: true });
+      writeFileSync(
+        join(this.home, "registry.json"),
+        JSON.stringify({ version: 1, entries }, null, 2),
+      );
+    }
   }
 
   /** Queue a step: one runs each time the station reaches its idle pause. */
@@ -4371,6 +4385,150 @@ describe("explicit pane stop", () => {
       expect(h.execCalls).toEqual([]);
       expect(JSON.parse(readFileSync(path, "utf8")).entries[0].stopIntent).toBeUndefined();
     }
+  });
+});
+
+describe("durable stopped-row projection (#997 D)", () => {
+  it("owner_stopped_row_survives_station_reopen_even_when_unpinned", async () => {
+    await import("../index.js");
+    const socket = "/fake/host-1.sock";
+    const name = "h2a-unpinned-lane";
+    const h1 = new Harness({
+      sessions: [{
+        id: name,
+        project: "h2a",
+        label: "unpinned-lane",
+        host: socket,
+        mtime: 1_700_000_100_000,
+        convId: S2C1,
+      }],
+    });
+    const path = join(h1.home, "registry.json");
+    const reg = JSON.parse(readFileSync(path, "utf8")) as { version: number; entries: RegistryEntry[] };
+    reg.entries[0]!.launchConfigCapturedAt = "2026-01-01T00:00:00.000Z";
+    reg.entries[0]!.remoteControlName = "custom-rc";
+    writeFileSync(path, JSON.stringify(reg, null, 2));
+    const session = h1.fleet.session(name);
+    session.facet = "cli";
+    session.foregroundProcessGroup = 123;
+    h1.fleet.host(socket).onPaneStop = () => session.end(0);
+    h1.step(
+      (x) => x.gesture(name, "pane-stop"),
+      h1.waitUntil((x) => squashed(x.stdout.text()).includes(`Stop ${name}?`), "stop confirmation"),
+      (x) => x.stdin.type("\r"),
+      h1.waitUntil((x) => x.of("gesture").some((e) => e.gesture === "pane-stop"), "pane stop outcome", 4000),
+    );
+    await h1.run();
+    const afterStop = loadRegistry(path);
+    expect(afterStop.state).toBe("ok");
+    if (afterStop.state !== "ok") throw new Error("registry unreadable after stop");
+    const stoppedEntry = afterStop.entries[0]!;
+    expect(stoppedEntry.stopIntent?.state).toBe("effect.succeeded");
+
+    for (const lazy of [false, true] as const) {
+      const reopened = new Harness({
+        home: h1.home,
+        tty: true,
+        sessions: [],
+        station: { lazy },
+      });
+      reopened.autoDetach = false;
+      reopened.step(
+        reopened.waitUntil(
+          (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+          `hydrated reopen (lazy=${lazy})`,
+        ),
+        (x) => {
+          const row = x.row(name) as RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+            stoppedByOwner?: boolean;
+            ownerRestart?: unknown;
+            relaunch?: unknown;
+          };
+          expect(row.status).toBe("paused");
+          expect(row.stoppedByOwner).toBe(true);
+          expect(row.relaunch).toBeUndefined();
+          expect(row.ownerRestart).toMatchObject({
+            state: "ready",
+            id: name,
+            managedName: name,
+            opId: stoppedEntry.stopIntent?.opId,
+            revision: stoppedEntry.stopIntent?.revision,
+            convId: S2C1,
+          });
+          expect(panelTreeRows(x).some((line) => line.includes("unpinned-lane"))).toBe(true);
+          x.selectRow(name);
+          x.stdin.type(DETACH);
+        },
+      );
+      expect(await reopened.run()).toBe(0);
+      expect(reopened.execCalls).toEqual([]);
+    }
+
+    const unknownEntry: RegistryEntry = {
+      ...stoppedEntry,
+      id: "unpinned-unknown",
+      tmuxSession: "h2a-unpinned-unknown",
+      label: "unpinned-unknown",
+      convId: S2C2,
+      stopIntent: { ...stoppedEntry.stopIntent!, state: "effect.unknown" },
+    };
+    const missingProofEntry: RegistryEntry = {
+      ...stoppedEntry,
+      id: "unpinned-no-proof",
+      tmuxSession: "h2a-unpinned-no-proof",
+      label: "unpinned-no-proof",
+      convId: undefined,
+      stopIntent: { ...stoppedEntry.stopIntent!, convId: undefined },
+    };
+    const multiReg = join(h1.home, "registry-variants.json");
+    writeFileSync(multiReg, JSON.stringify({ version: 1, entries: [stoppedEntry, unknownEntry, missingProofEntry] }));
+    const liveSnap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home: h1.home,
+      registryPath: multiReg,
+      config: {
+        layout: {
+          groups: [
+            { title: "core", open: true, projects: ["h2a"], pinned: [{ convId: S2C1, label: "pinned-lane" }] },
+          ],
+        },
+      },
+      collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      trackSources: [],
+    });
+    const core = liveSnap.workspaces.find((w) => w.title === "core")!;
+    const pinnedRow = core.pinned?.[0] as (typeof core.pinned extends readonly (infer T)[] ? T : never) & {
+      ownerRestart?: unknown;
+    };
+    expect(pinnedRow?.relaunch).toBeUndefined();
+    expect(pinnedRow?.ownerRestart).toMatchObject({ state: "ready", convId: S2C1 });
+    const unknownRow = core.sessions.find((s) => s.id === "h2a-unpinned-unknown") as {
+      stoppedByOwner?: boolean;
+      stopOutcome?: string;
+      ownerRestart?: unknown;
+    } | undefined;
+    expect(unknownRow).toMatchObject({
+      stoppedByOwner: true,
+      stopOutcome: "effect.unknown",
+      ownerRestart: { state: "stop-unknown", id: "unpinned-unknown" },
+    });
+    const noProofRow = core.sessions.find((s) => s.id === "h2a-unpinned-no-proof") as {
+      ownerRestart?: unknown;
+    } | undefined;
+    expect(noProofRow?.ownerRestart).toMatchObject({ state: "unavailable", reason: "conversation-unverified" });
+
+    const sanitized = sanitizeCachedSnapshot(liveSnap);
+    const cachedCore = sanitized.workspaces.find((w) => w.title === "core")!;
+    expect((cachedCore.pinned?.[0] as { ownerRestart?: unknown })?.ownerRestart).toBeUndefined();
+    expect(cachedCore.sessions.every((s) => (s as { ownerRestart?: unknown }).ownerRestart === undefined)).toBe(true);
+    const cachedPins = resolvePinnedRowsForGroup({
+      group: { title: "core", projects: ["h2a"], pinned: [{ convId: S2C1, label: "pinned-lane" }] },
+      home: h1.home,
+      registryEntries: [stoppedEntry],
+      cached: true,
+    });
+    expect((cachedPins.pinned[0] as { ownerRestart?: unknown })?.ownerRestart).toBeUndefined();
   });
 });
 
