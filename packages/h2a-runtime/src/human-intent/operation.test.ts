@@ -43,7 +43,7 @@ describe("OPERATION_CANONICAL", () => {
     });
     const resumeInput = makeBaseOperation({
       operation: "resume",
-      repositoryBinding: null,
+      repositoryBinding: "clone:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       conversationId: "conv-resume-42",
       resolvedHost: "local-tmux",
       effectiveCwd: "/",
@@ -208,6 +208,9 @@ describe("OPERATION_CANONICAL", () => {
       { ...base, repositoryBinding: undefined },
       { ...base, conversationId: "" },
       { ...base, conversationId: undefined },
+      { ...base, operation: "resume", conversationId: null },
+      { ...base, operation: "resume", repositoryBinding: null },
+      { ...base, operation: "resume", conversationId: null, repositoryBinding: null },
     ];
 
     for (const bad of invalidInputs) {
@@ -215,6 +218,24 @@ describe("OPERATION_CANONICAL", () => {
       expect(() => canonicalizeHumanIntentOperation(bad)).toThrow();
       expect(() => serializeHumanIntentOperation(bad)).toThrow();
       expect(() => computeHumanIntentOperationDigest(bad)).toThrow();
+    }
+  });
+
+  it("OPERATION_CANONICAL: refuses resume descriptors with null conversationId or null repositoryBinding", () => {
+    const runNoConv = makeBaseOperation({ operation: "run", conversationId: null });
+    const runNoRepo = makeBaseOperation({ operation: "run", repositoryBinding: null });
+    expect(parseHumanIntentOperation(runNoConv)).toBeDefined();
+    expect(parseHumanIntentOperation(runNoRepo)).toBeDefined();
+
+    for (const badResume of [
+      makeBaseOperation({ operation: "resume", conversationId: null }),
+      makeBaseOperation({ operation: "resume", repositoryBinding: null }),
+      makeBaseOperation({ operation: "resume", conversationId: null, repositoryBinding: null }),
+    ]) {
+      expect(parseHumanIntentOperation(badResume)).toBeUndefined();
+      expect(() => canonicalizeHumanIntentOperation(badResume)).toThrow();
+      expect(() => serializeHumanIntentOperation(badResume)).toThrow();
+      expect(() => computeHumanIntentOperationDigest(badResume)).toThrow();
     }
   });
 });
