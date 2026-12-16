@@ -61,7 +61,12 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // `, h2a_focus_submit_build, h2a_focus_build_result` (+47 bytes).
 // MCP robustness (01M89T9VJ6SWG9B8DSD6RKQJJ0): `h2a registry bootstrap` usage line
 // adds `|rotate`, `[--mechanism file|plugin]`, optional `--config`, and lock rotation (+53 bytes).
-const CORE_HELP_SHA256 = "678e1044f3620fa1a5a77c43fae73fbeae02a4edace54b08c60a5ebcd507dc99";
+// Doctor targeted repair (lot B, #976): the single `h2a doctor` usage line is
+// rewrapped and gains the `h2a doctor --repair --host <claude|codex> [--dry-run]
+// (--backup-and-replace <path> | --preserve <path>)` line (+168 bytes, cli.ts
+// renderCliHelp only). Restoring the previous single doctor line recovers the
+// previous 17,256-byte stream and its SHA-256 byte-for-byte.
+const CORE_HELP_SHA256 = "03a882e2e0f2cc4145af0163d32860371fa297458eb8e44f1f31218313aa1075";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -182,7 +187,9 @@ function assertCoreHelp(result) {
   // line (+78) plus `, h2a_trust, h2a_subcontractor_hooks, h2a_subcontractor_seats,
   // h2a_subcontractor_launch, h2a_subcontractor_audit` in the wrapped MCP tools line (+112).
   // + 243 for the owner grant usage line and h2a_identity_quarantine tool name.
-  assert.equal(Buffer.byteLength(result.stdout), 17256);
+  // + 168 for the rewrapped `h2a doctor` line plus the targeted
+  // `--repair --host [--dry-run] (--backup-and-replace | --preserve)` line (lot B, #976).
+  assert.equal(Buffer.byteLength(result.stdout), 17424);
 }
 
 function assertMissingRuntime(result, firstToken) {

@@ -6,7 +6,7 @@
 // buildH2aRunInvocation) and m07-relaunch-characterization.test.js
 // (headlessRelauncher with a fake runtime).
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -43,6 +43,7 @@ function runtimeResult(req) {
 
 test("conductorPilotPreservesNativeRunAndResume", async () => {
   const workspaceRoot = realpathSync(process.cwd());
+  mkdirSync(join(workspaceRoot, "tmp"), { recursive: true });
   const workspace = mkdtempSync(join(workspaceRoot, "tmp", ".h2a-conductor-pilot-"));
   const storeRoot = mkdtempSync(join(workspaceRoot, "tmp", ".h2a-conductor-pilot-store-"));
   try {
