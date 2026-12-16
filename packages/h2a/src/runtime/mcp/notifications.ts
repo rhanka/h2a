@@ -186,6 +186,17 @@ export function sharedNotificationPoller(store: LocalStore,
   return created;
 }
 
+/** CB01-05 (Q1): delivered payloads evicted to tombstones, 24h / 4096 cap. */
+const DELIVERED_TOMBSTONE_LIMIT = 4096;
+const DELIVERED_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
+const TRUNCATION_LIMIT = 4096;
+
+interface DeliveredTombstone {
+  key: string;
+  sequence: number;
+  deliveredAt: number;
+}
+
 /**
  * Owns the per-session diff snapshots and the periodic scan that turns
  * filesystem changes into pushed JSON-RPC notifications. One dispatcher per
@@ -197,7 +208,13 @@ export class NotificationDispatcher {
   private readonly produced = new Map<string, { key: string; sequence: number; notification: McpPushNotification; delivered: boolean; applicationAcknowledged: false }>();
   private producedSequence = 0;
   private deliveredSequence = 0;
-  private readonly truncations: Array<{ negotiationId: string; previousCount: number; count: number; lastHash: string }> = [];
+  private readonly producedBySequence = new Map<number, string>();
+  private readonly tombstones = new Map<string, DeliveredTombstone>();
+  private readonly tombstoneBySequence = new Map<number, string>();
+  private readonly deliveredPending = new Set<number>();
+  private readonly truncations: Array<{
+    negotiationId: string; previousCount: number; count: number; lastHash: string; recordedAt: number;
+  }> = [];
   private timer?: ReturnType<typeof setInterval>;
   private shared?: NotificationSnapshotPoller;
   private detachShared?: () => void;
@@ -253,19 +270,56 @@ export class NotificationDispatcher {
     this.timer = undefined; this.detachShared?.(); this.detachShared = undefined;
   }
 
+  /** CB01-05: drop expired/over-cap tombstones and truncations, oldest first. */
+  private pruneRetention(now: number = Date.now()): void {
+    while (this.tombstones.size > 0) {
+      const oldest = this.tombstones.values().next().value as DeliveredTombstone;
+      if (this.tombstones.size <= DELIVERED_TOMBSTONE_LIMIT) {
+        if (now - oldest.deliveredAt <= DELIVERED_TOMBSTONE_TTL_MS) break;
+      }
+      this.tombstones.delete(oldest.key);
+      this.tombstoneBySequence.delete(oldest.sequence);
+      this.deliveredPending.delete(oldest.sequence);
+    }
+    while (this.truncations.length > 0) {
+      if (this.truncations.length <= TRUNCATION_LIMIT) {
+        if (now - this.truncations[0].recordedAt <= DELIVERED_TOMBSTONE_TTL_MS) break;
+      }
+      this.truncations.shift();
+    }
+  }
+
   /** Transport delivery never asserts that the host CLI consumed the event. */
   markDelivered(sequence: number): void {
-    const entry = [...this.produced.values()].find(v => v.sequence === sequence);
-    if (!entry) throw new Error('notification_sequence_unknown');
-    entry.delivered = true;
-    const delivered = new Set([...this.produced.values()].filter(v => v.delivered).map(v => v.sequence));
-    while (delivered.has(this.deliveredSequence + 1)) this.deliveredSequence++;
+    if (this.tombstoneBySequence.has(sequence)) return;
+    const key = this.producedBySequence.get(sequence);
+    if (key === undefined) {
+      if (sequence >= 1 && sequence <= this.producedSequence) return;
+      throw new Error('notification_sequence_unknown');
+    }
+    this.produced.delete(key);
+    this.producedBySequence.delete(sequence);
+    const tombstone: DeliveredTombstone = { key, sequence, deliveredAt: Date.now() };
+    this.tombstones.set(key, tombstone);
+    this.tombstoneBySequence.set(sequence, key);
+    this.deliveredPending.add(sequence);
+    while (this.deliveredPending.has(this.deliveredSequence + 1)) {
+      this.deliveredPending.delete(this.deliveredSequence + 1);
+      this.deliveredSequence++;
+    }
+    this.pruneRetention();
   }
 
   checkpointState() {
+    this.pruneRetention();
+    const outstanding = [...this.produced.values()].map((v) => ({ ...v }));
+    const delivered = [...this.tombstones.values()].map((t) => ({
+      key: t.key, sequence: t.sequence, delivered: true, applicationAcknowledged: false, deliveredAt: t.deliveredAt
+    }));
+    const notifications = [...outstanding, ...delivered].sort((a, b) => a.sequence - b.sequence);
     return {
       producedSequence: this.producedSequence, deliveredSequence: this.deliveredSequence,
-      notifications: [...this.produced.values()].map(v => ({ ...v })), truncation: [...this.truncations],
+      notifications, truncation: [...this.truncations],
       snapshots: [...this.snapshots].map(([sessionId, state]) => ({ sessionId,
         observedPeers: [...state.peers], observedInbox: [...state.inbox.envelopeIds],
         negotiations: [...state.negotiations].map(([negotiationId, v]) => ({ negotiationId, ...v })), blockages: [...state.blocked] }))
@@ -374,7 +428,8 @@ export class NotificationDispatcher {
           const previousHash = prev.negotiations.get(negotiationId)?.lastHash;
           const truncated = count < prevCount || (count === prevCount && previousHash !== undefined && lastHash !== previousHash);
           if (truncated && !this.truncations.some(v => v.negotiationId === negotiationId && v.count === count && v.lastHash === lastHash)) {
-            this.truncations.push({ negotiationId, previousCount: prevCount, count, lastHash });
+            this.truncations.push({ negotiationId, previousCount: prevCount, count, lastHash, recordedAt: Date.now() });
+            this.pruneRetention();
           }
           if (count > prevCount || truncated) {
             accepted = this.push(session.sessionId, "negotiation.event_appended", {
@@ -442,13 +497,29 @@ export class NotificationDispatcher {
     };
     // Canonicalize the JSON-RPC wire form; optional presence fields may be undefined.
     const key = digest(JSON.parse(JSON.stringify(notification)));
+    this.pruneRetention();
     let produced = this.produced.get(key);
-    if (!produced) {
-      produced = { key, sequence: ++this.producedSequence, notification, delivered: false, applicationAcknowledged: false };
-      this.produced.set(key, produced);
+    let sequence: number;
+    if (produced) {
+      sequence = produced.sequence;
+    } else {
+      const tombstone = this.tombstones.get(key);
+      if (tombstone && Date.now() - tombstone.deliveredAt <= DELIVERED_TOMBSTONE_TTL_MS) {
+        sequence = tombstone.sequence;
+      } else {
+        if (tombstone) {
+          this.tombstones.delete(tombstone.key);
+          this.tombstoneBySequence.delete(tombstone.sequence);
+          this.deliveredPending.delete(tombstone.sequence);
+        }
+        sequence = ++this.producedSequence;
+        produced = { key, sequence, notification, delivered: false, applicationAcknowledged: false };
+        this.produced.set(key, produced);
+        this.producedBySequence.set(sequence, key);
+      }
     }
-    const receipt = this.sink(notification, produced.sequence);
-    if (receipt && receipt.delivered === true) this.markDelivered(produced.sequence);
+    const receipt = this.sink(notification, sequence);
+    if (receipt && receipt.delivered === true) this.markDelivered(sequence);
     // Accepted unless the sink explicitly returns `{ accepted: false }`. A sink
     // that returns void, or any other value (e.g. a legacy `array.push` count),
     // is treated as accepted so existing sinks keep advancing the snapshot.
