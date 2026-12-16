@@ -381,7 +381,7 @@ function parseSpkiPublicKey(
     return null;
   }
   try {
-    const keyObj = createPublicKey(publicKeyPem);
+    const keyObj = createPublicKey(trimmed);
     const der = keyObj.export({ format: "der", type: "spki" });
     const canonical = keyObj.export({ format: "pem", type: "spki" }).toString();
     return { publicKeyPem: canonical, keyId: keyIdOfPublicKey(canonical), der };
