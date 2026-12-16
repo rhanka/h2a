@@ -479,4 +479,128 @@ describe("RUN-SCOPE-01 base scope construction", () => {
       buildTransientScopeArgs({ ...runSpec, unit: "bad unit\n.scope" }),
     ).toThrow();
   });
+
+  it("active-state-exact-before-go: refuses GO on activating, deactivating, reloading, maintenance, unknown, failed, and inactive ActiveState while keeping transitional states non-terminated on stop", async () => {
+    const centralCg = "/user.slice/user-1000.slice/user@1000.service/h2a-mcp-central.scope";
+    const scopeCgroup = "/user.slice/user-1000.slice/user@1000.service/h2a-runs.slice/h2a-run-state-gate.scope";
+    const runSpec: TransientScopeSpec = {
+      unit: "h2a-run-state-gate.scope",
+      slice: "h2a-runs.slice",
+      properties: { MemoryHigh: "1536M", MemoryMax: "2048M", TasksMax: 256, CPUQuota: "200%", IOWeight: 50 },
+      runtimeLimitMs: 5_000,
+      centralCgroup: centralCg,
+      command: "node",
+      args: ["worker.js"],
+      cwd: "/repo",
+    };
+    const readCgroupFile = (path: string): string => {
+      if (path.endsWith("/memory.high")) return String(1536 * 1024 * 1024);
+      if (path.endsWith("/memory.max")) return String(2048 * 1024 * 1024);
+      if (path.endsWith("/pids.max")) return "256";
+      if (path.endsWith("/cpu.max")) return "200000 100000";
+      if (path.endsWith("/io.weight")) return "default 50";
+      if (path.endsWith("/cgroup.events")) return "populated 1\n";
+      throw new Error(`ENOENT: ${path}`);
+    };
+
+    for (const nonActiveState of [
+      "activating",
+      "deactivating",
+      "reloading",
+      "maintenance",
+      "unknown",
+      "failed",
+      "inactive",
+    ]) {
+      const gateChild = makeFakeChild(6100, 0, -1);
+      const res = await runInTransientScope(runSpec, {
+        platform: "linux",
+        verifyTimeoutMs: 40,
+        pollIntervalMs: 5,
+        spawn: () => gateChild,
+        readProcCgroup: () => `0::${scopeCgroup}\n`,
+        readCgroupFile,
+        runSystemctl: (args) =>
+          args[1] === "stop"
+            ? { status: 0, stdout: "", stderr: "" }
+            : {
+                status: 0,
+                stdout: [
+                  "LoadState=loaded",
+                  `ActiveState=${nonActiveState}`,
+                  `ControlGroup=${scopeCgroup}`,
+                  "InvocationID=inv-trans",
+                  "RuntimeMaxUSec=5s",
+                ].join("\n"),
+                stderr: "",
+              },
+      });
+      expect(res, `state=${nonActiveState}`).toMatchObject({ ok: false, code: "lane-isolation-unavailable" });
+      expect(gateChild.written.join(""), `state=${nonActiveState} must not send GO`).not.toContain("GO");
+    }
+
+    // Wait while activating, then release GO only after ActiveState becomes exactly active.
+    let showCount = 0;
+    let stopped = false;
+    const timeline: string[] = [];
+    const transitionRes = await runInTransientScope(runSpec, {
+      platform: "linux",
+      verifyTimeoutMs: 200,
+      pollIntervalMs: 5,
+      spawn: () => {
+        const ch = makeFakeChild(6101, 0, 25);
+        ch.stdin?.on("data", (d) => timeline.push(`stdin:${d.toString("utf8").trim()}`));
+        return ch;
+      },
+      readProcCgroup: () => `0::${scopeCgroup}\n`,
+      readCgroupFile: (path) =>
+        path.endsWith("/cgroup.events") ? (stopped ? "populated 0\n" : "populated 1\n") : readCgroupFile(path),
+      runSystemctl: (args) => {
+        if (args[1] === "stop") {
+          stopped = true;
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        showCount += 1;
+        const state = stopped ? "inactive" : showCount < 3 ? "activating" : "active";
+        timeline.push(`state:${state}`);
+        return {
+          status: 0,
+          stdout: [
+            "LoadState=loaded",
+            `ActiveState=${state}`,
+            `ControlGroup=${scopeCgroup}`,
+            "InvocationID=inv-wait-active",
+            "RuntimeMaxUSec=5s",
+          ].join("\n"),
+          stderr: "",
+        };
+      },
+    });
+    expect(transitionRes).toMatchObject({ ok: true, invocationId: "inv-wait-active" });
+    expect(timeline.indexOf("state:active")).toBeGreaterThan(timeline.indexOf("state:activating"));
+    expect(timeline.indexOf("stdin:GO")).toBeGreaterThan(timeline.indexOf("state:active"));
+
+    // Post-stop transitional or unknown states must never satisfy termination proof.
+    for (const postState of ["activating", "deactivating", "reloading", "unknown"]) {
+      let calls = 0;
+      const stopRes = stopTransientScope(
+        runSpec.unit,
+        { cgroupPath: scopeCgroup, slice: runSpec.slice, invocationId: "inv-stop" },
+        {
+          runSystemctl: (args) => {
+            if (args[1] === "stop") return { status: 0, stdout: "", stderr: "" };
+            calls += 1;
+            const state = calls === 1 ? "active" : postState;
+            return {
+              status: 0,
+              stdout: `LoadState=loaded\nActiveState=${state}\nControlGroup=${scopeCgroup}\nInvocationID=inv-stop\n`,
+              stderr: "",
+            };
+          },
+          readCgroupFile: () => "populated 0\n",
+        },
+      );
+      expect(stopRes, `post-stop state=${postState}`).toMatchObject({ stopped: true, populatedZero: false });
+    }
+  });
 });
