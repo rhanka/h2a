@@ -3899,6 +3899,109 @@ test("explicit replacement removes only the selected preservation acknowledgemen
   }
 });
 
+test("operator notices count unresolved copies by host and refresh after acknowledgement", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const claude = join(home, ".claude");
+  const codex = join(home, ".codex");
+  const muse = join(home, ".config", "muse");
+  const manifest = join(muse, ".h2a-install", "manifest.json");
+  const musePath = "skills/h2a/SKILL.md";
+  const museCopy = join(muse, musePath);
+  const museBytes = Buffer.from("selected native skill\n");
+  const commands = ["h2a", "harness-debug", "harness-plan", "harness-review", "harness-security", "harness-test"]
+    .map((skill) => `skills/${skill}/SKILL.md`);
+  commands.push(trackSlashCommandTarget("claude", claude).relPath);
+  const codexCopy = trackSlashCommandTarget("codex", codex);
+  const bin = join(home, "bin");
+  const cliMarker = join(home, "host-cli-launched");
+  const capture = () => {
+    const before = snapshotTreeBytes(home);
+    const moduleUrl = new URL("../dist/hosts/operator-notices.js", import.meta.url).href;
+    const script = `import { captureHostOperatorNotices } from ${JSON.stringify(moduleUrl)};
+      process.stdout.write(JSON.stringify(captureHostOperatorNotices()));`;
+    const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: home,
+      env: {
+        ...isolatedClaudeEnvironment(home),
+        CODEX_HOME: codex,
+        VIBE_HOME: join(home, ".vibe"),
+        PATH: bin
+      },
+      encoding: "utf8",
+      timeout: 20_000
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(existsSync(cliMarker), false);
+    assert.deepEqual(snapshotTreeBytes(home), before);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    mkdirSync(bin);
+    writeFileSync(join(bin, "claude"), '#!/bin/sh\n: >"$HOME/host-cli-launched"\n', { mode: 0o700 });
+    for (const path of [...commands.map((path) => join(claude, path)), codexCopy.path]) {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "locally customized copy\n");
+    }
+    mkdirSync(join(museCopy, ".."), { recursive: true });
+    writeFileSync(museCopy, museBytes);
+    writeJson(manifest, {
+      schema: 1,
+      host: "muse",
+      root: muse,
+      version: "0.0.0",
+      files: { [musePath]: {
+        selected: true, source: "h2a", sha256: createHash("sha256").update(museBytes).digest("hex")
+      } }
+    });
+    const preservedCodex = runDirectArtifactAction(home, version, "codex", "preserve", codexCopy.relPath);
+    assert.equal(preservedCodex.exitCode, 0, preservedCodex.io.stderrText);
+
+    const initial = capture();
+    assert.equal(initial.length, 2, JSON.stringify(initial));
+    const [claudeNotice, museNotice] = initial;
+    assert.match(claudeNotice, /^Claude — 7 locally modified components\./);
+    const preserveCommands = claudeNotice.split("\n").slice(1).sort();
+    const expectedCommands = commands.map((path) => `h2a doctor --repair --host claude --preserve ${path}`).sort();
+    assert.deepEqual(preserveCommands, expectedCommands);
+    assert.equal(museNotice, "Muse — 1 component to refresh.\nh2a doctor --repair --host muse");
+
+    for (const path of commands) {
+      const preserved = runDirectArtifactAction(home, version, "claude", "preserve", path);
+      assert.equal(preserved.exitCode, 0, preserved.io.stderrText);
+    }
+    assert.deepEqual(capture(), [museNotice]);
+
+    writeFileSync(join(claude, commands[0]), "changed local copy\n");
+    assert.deepEqual(capture(), [
+      `Claude — 1 locally modified component.\nh2a doctor --repair --host claude --preserve ${commands[0]}`,
+      museNotice
+    ]);
+
+    writeFileSync(museCopy, "changed native skill\n");
+    assert.equal(capture()[1], "Muse — 2 components to refresh.\nh2a doctor --repair --host muse");
+
+    writeFileSync(manifest, "{ invalid manifest");
+    const warnings = capture();
+    assert.equal(warnings.length, 2);
+    assert.equal(warnings[0].startsWith("Claude — 1 locally modified component."), true);
+    assert.match(warnings[1], /^Muse — inspection warning\./);
+    assert.match(warnings[1], /h2a doctor --repair --dry-run --host muse/);
+
+    unlinkSync(manifest);
+    const missing = capture();
+    assert.deepEqual(missing, [
+      warnings[0],
+      [
+        "Muse — inspection warning.",
+        `native manifest missing under ${join(muse, ".h2a-install")}`,
+        "h2a doctor --repair --dry-run --host muse"
+      ].join("\n")
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("doctor flags a stale skill copy and a stale track command, and passes when both are current (TD-d)", () => {
   const { home, version } = cleanShippedLayoutHome();
   const previousEnv = {

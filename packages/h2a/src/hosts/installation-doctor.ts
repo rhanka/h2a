@@ -1174,6 +1174,15 @@ function hostCliCanRunNativeRepair(
     : { state: "absent" };
 }
 
+export function detectDirectHost(host: Host, home: string) {
+  const { present, unavailable } = hostConfigurationArtifacts(home, host);
+  const warnings = unavailable.map(({ path, reason }) => `${path}: ${reason}`);
+  if (present.length > 0) return { detected: true, warnings };
+  const cli = hostCliCanRunNativeRepair(host, false, undefined);
+  if (cli.state === "unavailable") warnings.push(`${cli.unavailablePath}: ${cli.unavailableReason}`);
+  return { detected: cli.state === "reachable", warnings };
+}
+
 function absentHostReport(home: string, host: Host): MutableHostReport {
   const hostName = host === "claude" ? "Claude" : "Codex";
   const report = newHostReport(home, host);
