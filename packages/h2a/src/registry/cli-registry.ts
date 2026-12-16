@@ -45,8 +45,10 @@ import {
   isPublishedPackageVersion,
   isStrictlyNewerSemver,
   quarantineBridgeLock,
+  quoteShellPath,
   readBridgeLock,
   rotateBridgeLock,
+  rotateLockCommand,
   type BridgeLock
 } from "./bridge-lock.js";
 import { normalizeConfiguration, RegistryError, validateRegistryEntry, type RegistryEntry } from "./descriptors.js";
@@ -56,13 +58,9 @@ import { readCentralMcpMarker } from "../runtime/mcp-central-discovery.js";
 import { comparePluginAndCentralVersions } from "../runtime/mcp-version-alignment.js";
 import { canonicalCentralRoot, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
 import { listPresence } from "../runtime/local-files/presence.js";
-import { MEMORY_PROVIDER_ID, resolveHostMemoryRegistration, type MemoryProviderRegistration } from "./memory-provider.js";
+import { installedMemoryEntry, MEMORY_PROVIDER_ID, resolveHostMemoryRegistration, type MemoryProviderRegistration } from "./memory-provider.js";
 import type { ComposeDaemonOptions } from "./sentropic-daemon.js";
 import type { McpServer } from "../runtime/mcp/server.js";
-
-function quoteShellPath(p: string): string {
-  return /[^A-Za-z0-9_./:@=-]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p;
-}
 
 function buildPresenceChecker(): (host: string) => boolean | readonly string[] {
   return (targetHost: string): boolean | readonly string[] => {
@@ -328,7 +326,14 @@ export function verifyPackedManifestSurface(
   }
 }
 
-export function cmdRegistry(argv: readonly string[], streams: CliStreams): number {
+/** An unreadable lock selects nothing here: the rotation itself reports it. */
+function lockSelectsMemory(lockPath: string): boolean {
+  try { return (JSON.parse(readFileSync(lockPath, "utf8")) as BridgeLock).selection.some(selected => selected.id === MEMORY_PROVIDER_ID); }
+  catch { return false; }
+}
+
+/** Synchronous, except the rotation of a lock that selects memory: its descriptor is read from the installed mesh. */
+export function cmdRegistry(argv: readonly string[], streams: CliStreams, deps: { memoryEntry?: () => Promise<RegistryEntry> } = {}): number | Promise<number> {
   const [sub, action, ...rest] = argv;
   const flags: Record<string, string> = {};
   for (let i = 0; i < rest.length; i++) {
@@ -407,42 +412,47 @@ export function cmdRegistry(argv: readonly string[], streams: CliStreams): numbe
         assertRegistryHost(host);
         const h2aEntry = (registryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
         const trackEntry = (trackRegistryPackageManifest.entries as RegistryEntry[])[0] as RegistryEntry;
-        const rotated = rotateBridgeLock({
-          lockPath,
-          host,
-          profile,
-          h2aEntry,
-          trackEntry,
-          dryRun: flags["dry-run"] === "true",
-          actor: "h2a registry bootstrap rotate",
-          reason: "operator-repair",
-          requireInstalledVersion: true
-        });
-        const targetSummary = rotated.rotatedEntries
-          .map((entry) => `${entry.id}@${entry.newVersion} (${entry.newDigest})`)
-          .join(", ");
-        if (rotated.action === "would-rotate") {
-          streams.stderr.write(
-            `h2a registry bootstrap rotate: dry-run would rotate bridge lock at ${lockPath}` +
-            `${targetSummary ? ` -> ${targetSummary}` : ""}\n`
-          );
-        } else if (rotated.rotated && rotated.backupPath) {
-          streams.stderr.write(
-            `h2a registry bootstrap rotate: ${rotated.action} bridge lock at ${lockPath} ` +
-            `${targetSummary ? `(pinned: ${targetSummary}; ` : "("}` +
-            `backup: ${rotated.backupPath}; journal: ${rotated.journalPath ?? bridgeLockJournalPath(lockPath)})\n`
-          );
-        }
-        streams.stdout.write(`${JSON.stringify({
-          ok: true,
-          host,
-          profile,
-          mechanism,
-          ...(config ? { config } : {}),
-          lock: lockPath,
-          ...rotated
-        }, null, 2)}\n`);
-        return 0;
+        const rotate = (memoryEntry?: RegistryEntry): number => {
+          const rotated = rotateBridgeLock({
+            lockPath,
+            host,
+            profile,
+            h2aEntry,
+            trackEntry,
+            ...(memoryEntry ? { memory: { entry: memoryEntry, config: {} } } : {}),
+            dryRun: flags["dry-run"] === "true",
+            actor: "h2a registry bootstrap rotate",
+            reason: "operator-repair",
+            requireInstalledVersion: true
+          });
+          const targetSummary = rotated.rotatedEntries
+            .map((entry) => `${entry.id}@${entry.newVersion} (${entry.newDigest})`)
+            .join(", ");
+          if (rotated.action === "would-rotate") {
+            streams.stderr.write(
+              `h2a registry bootstrap rotate: dry-run would rotate bridge lock at ${lockPath}` +
+              `${targetSummary ? ` -> ${targetSummary}` : ""}\n`
+            );
+          } else if (rotated.rotated && rotated.backupPath) {
+            streams.stderr.write(
+              `h2a registry bootstrap rotate: ${rotated.action} bridge lock at ${lockPath} ` +
+              `${targetSummary ? `(pinned: ${targetSummary}; ` : "("}` +
+              `backup: ${rotated.backupPath}; journal: ${rotated.journalPath ?? bridgeLockJournalPath(lockPath)})\n`
+            );
+          }
+          streams.stdout.write(`${JSON.stringify({
+            ok: true,
+            host,
+            profile,
+            mechanism,
+            ...(config ? { config } : {}),
+            lock: lockPath,
+            ...rotated
+          }, null, 2)}\n`);
+          return 0;
+        };
+        if (!lockSelectsMemory(lockPath)) return rotate();
+        return (deps.memoryEntry ?? installedMemoryEntry)().then(rotate).catch(error => registryError(streams, "h2a registry bootstrap", error));
       }
       if (action === "uninstall") {
         const checkPresence = buildPresenceChecker();
@@ -815,7 +825,7 @@ export async function cmdRegistryBridge(
       );
     }
     if (errorCode === "integrity_mismatch") {
-      const rotateCmd = `h2a registry bootstrap rotate --host ${host} --profile ${profile} --lock ${quoteShellPath(lockPath)}`;
+      const rotateCmd = rotateLockCommand(lockPath, host, profile);
       const cause = healRefusedCause ? `auto-heal refused: ${healRefusedCause}; ` : "";
       return refuse(errorCode, `${(activeError as Error).message}; ${cause}run ${rotateCmd}`);
     }

@@ -19,6 +19,7 @@ import type { FocusBuildManager } from "./mcp/focus-jobs.js";
 import { CENTRAL_ATTACHMENT_ENV, type CentralMcpAttachment } from "./mcp-central-context.js";
 import type { AttachmentParticipant } from "./handover/participants.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
+import type { MemoryServiceBinder } from "../memory/client.js";
 
 export type CentralAttachmentHandle = { mcp: McpServer; browser?: BrowserAttachment; ready?: Promise<void>; close(): Promise<void> };
 
@@ -71,6 +72,8 @@ export function openCentralAttachment(
     focusBuildManager?: FocusBuildManager;
     browserDriver?: BrowserDriver;
     browserLeaseLive?: () => boolean;
+    /** Trusted memory transport of the central; it needs no registry selection. */
+    memoryService?: MemoryServiceBinder;
     /**
      * The central's ONE identity-worker gate. Every attachment joins it, so the
      * bound is over the central's workers, not over each attachment's single one.
@@ -100,6 +103,7 @@ export function openCentralAttachment(
       store,
       ...(participant ? { participant } : {}),
       ...(runExecutor ? { runExecutor } : {}),
+      ...(attachmentOptions?.memoryService ? { memoryService: attachmentOptions.memoryService } : {}),
       ...(uiRender ? { uiRender } : {}),
       ...(attachmentOptions?.env !== undefined ? { focusEnv: attachmentOptions.env } : {}),
       ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})
@@ -147,6 +151,7 @@ export function openCentralAttachment(
     sharedStore: store,
     ...(participant ? { participant } : {}),
     centralAttachment: true,
+    ...(attachmentOptions?.memoryService ? { memoryService: attachmentOptions.memoryService } : {}),
     ...(context.lazy ? { lazyAutoOpen: true } : {}),
     // The agent's own process identity (pid + start-time, conv-guard epoch),
     // captured in the shim: this serve loop runs in the CENTRAL process, so a

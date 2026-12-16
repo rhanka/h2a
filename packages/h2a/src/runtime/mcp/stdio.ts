@@ -37,6 +37,7 @@ import {
   type ResolvedIdentityMessage
 } from "./identity-state.js";
 import type { H2aRunDelegation, H2aRunExecutor } from "./agent-launch.js";
+import { readNativeLaunchPresence } from "../identity/resolver.js";
 import type { FocusBuildManager } from "./focus-jobs.js";
 import type { H2ASendSigner, H2AMessageBackend } from "../send.js";
 import type { H2aClusterMeshMessaging } from "../cluster-mesh-messaging.js";
@@ -113,6 +114,8 @@ export interface RunMcpStdioOptions {
   host?: string;
   /** Test seam for h2a_run; production uses the argv-only subprocess bridge. */
   runExecutor?: H2aRunExecutor;
+  /** Host memory transport, from the central's trusted registration only. */
+  memoryService?: import("../../memory/client.js").MemoryServiceBinder;
   /** Shared central Focus build manager (when hosted behind mcp-central). */
   focusBuildManager?: FocusBuildManager;
   /**
@@ -508,6 +511,13 @@ class MethodNotFoundError extends Error {
  * A malformed line or a tool-dispatch throw never crashes the loop: each
  * is reported as a structured JSON-RPC error response.
  */
+/** Names the shim captured from its native session. They prove nothing until memory checks them. */
+function nativeSessionOf(host = "", env: NodeJS.ProcessEnv): import("../../memory/session.js").NativeSession {
+  const { H2A_NATIVE_PTY_SESSION: terminal, H2A_MEMORY_SESSION: marker } = env;
+  const conversationId = host === "claude" ? env.CLAUDE_CODE_SESSION_ID : readNativeLaunchPresence(host, key => env[key])?.resumeId;
+  return { host, ...(terminal ? { terminal } : {}), ...(conversationId ? { conversationId } : {}), ...(marker ? { marker } : {}) };
+}
+
 export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   const sessionEnv = options.sessionEnv ?? process.env;
   const { root, stdin, stdout } = options;
@@ -579,6 +589,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     root,
     workspaceRoot: options.workspaceRoot ?? process.cwd(),
     ...(options.runExecutor ? { runExecutor: options.runExecutor } : {}),
+    ...(options.memoryService ? { memoryService: options.memoryService, nativeSession: nativeSessionOf(options.host, sessionEnv) } : {}),
     ...(options.focusBuildManager ? { focusBuildManager: options.focusBuildManager } : {}),
     // A launch whose completion failed (fenced operation included) is logged
     // here instead of killing the process: bounded cause, never a secret.

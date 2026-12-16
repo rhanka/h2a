@@ -63,6 +63,9 @@
   "packages/h2a-runtime/src/lineage-lease.test.ts": [],
   "packages/h2a-runtime/src/llm-mesh-accounts.test.ts": [],
   "packages/h2a-runtime/src/llm-mesh-resolution.test.ts": [],
+  "packages/h2a-runtime/src/memory-session.test.ts": [
+    "memory session of a launch keeps the association on the run row until a launch without memory replaces it"
+  ],
   "packages/h2a-runtime/src/migrate-candidates.test.ts": [],
   "packages/h2a-runtime/src/migrate-to-remote.test.ts": [],
   "packages/h2a-runtime/src/migrate.test.ts": [],
@@ -731,8 +734,25 @@
   "packages/h2a/test/mcp-stdio.test.js": [],
   "packages/h2a/test/mcp-storage-readonly.test.js": [],
   "packages/h2a/test/memory-admit-client.test.js": [],
+  "packages/h2a/test/memory-central.test.js": [
+    "a CLI launch recalls once through the authenticated central and reports an unreachable one",
+    "freshH2aSessionRecallsThroughTheRealCentralAfterItsRestart"
+  ],
   "packages/h2a/test/memory-contracts-drift-guard.test.js": [],
   "packages/h2a/test/memory-d11-ceremony.test.js": [],
+  "packages/h2a/test/memory-disabled.test.js": [
+    "memory is off by default: zero memory calls and an unchanged launch",
+    "unavailable memory is reported with its reason while the launch is unchanged"
+  ],
+  "packages/h2a/test/memory-evidence.test.js": [
+    "a decision cites the digest of its verified source bytes, never of its own text"
+  ],
+  "packages/h2a/test/memory-host-contract.test.js": [
+    "the central opens memory only from a bound host, and an unbound one is named in every launch",
+    "each coded refusal of the host keeps its code and gets the reason it stands for",
+    "a removal is reported complete only when the host proves its projection surfaces",
+    "the lock pins the mesh entry, and only an explicit rotation renews it for a new release"
+  ],
   "packages/h2a/test/memory-note-builder.test.js": [],
   "packages/h2a/test/memory-port-v1.test.js": [],
   "packages/h2a/test/memory-port-v2-adapter.test.js": [],
@@ -740,6 +760,14 @@
   "packages/h2a/test/memory-preflight.test.js": [],
   "packages/h2a/test/memory-promote-client.test.js": [],
   "packages/h2a/test/memory-recall-client.test.js": [],
+  "packages/h2a/test/memory-session.test.js": [
+    "a running session delivers its journal events and an explicit decision through its own binding",
+    "without a valid signed mandate capture is disabled explicitly and nothing is sent",
+    "a resume recovers the association of its verified conversation and stays distinct from others"
+  ],
+  "packages/h2a/test/memory-two-session.test.js": [
+    "freshH2aSessionRecallsAdmittedDecisionAfterMeshRestart"
+  ],
   "packages/h2a/test/mh-l5-temp-volume.test.js": [
     "M17 refuses a missing configured volume instead of falling back to another filesystem",
     "M17 refuses a symlink configured volume before creating backend state",

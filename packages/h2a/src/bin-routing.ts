@@ -375,7 +375,8 @@ export const shouldDispatchRemote = shouldDispatchRuntime;
 /** Capability contract between the leaf core and the optional heavy runtime. */
 export const H2A_RUNTIME_CLI_API_VERSION = 1;
 
-export type H2aRuntimeDispatch = (argv: readonly string[], authorizeVibe?: (lane: string, main: string) => void) => Promise<number>;
+export type H2aRuntimeDispatch = (argv: readonly string[], authorizeVibe?: (lane: string, main: string) => void,
+  memoryHook?: (input: import("./run/memory-hook.js").MemoryHookInput) => Promise<import("./run/memory-hook.js").MemoryHookResult>) => Promise<number>;
 
 /**
  * Resolve the canonical runtime dispatcher without executing it. Missing,
@@ -642,9 +643,13 @@ export async function dispatchRuntime(
   // installed core, or a clean refusal without core).
   process.env.H2A_CORE_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
   const argv = deps.argv ?? process.argv;
+  // Loaded only when `--memory engram` is requested. A CLI process holds no
+  // memory transport: it asks the running central, and launches natively itself.
+  const memoryHook: Parameters<H2aRuntimeDispatch>[2] = async input => (await import("./memory/central-client.js")).centralMemoryHook(input);
   if (verb === "run") {
     const { authorizeCliVibeDelegation } = await import("./runtime/governance/vibe-delegation.js");
-    return dispatch(argv, authorizeCliVibeDelegation);
+    return dispatch(argv, authorizeCliVibeDelegation, memoryHook);
   }
+  if (verb === "resume") return dispatch(argv, undefined, memoryHook);
   return dispatch(argv);
 }

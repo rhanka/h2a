@@ -80,6 +80,8 @@ export interface ComposeDaemonOptions {
   memory?: MemoryProviderRegistration;
   /** Existing attachment/participant supplied by the host, never tool args. */
   attachment?: unknown;
+  /** Memory calls of a session launched with memory; undefined when the attachment is not one. */
+  sessionMemory?: McpServer["callMemoryTool"];
 }
 
 export interface DaemonDispatchOutput {
@@ -468,6 +470,12 @@ export async function composeDaemonRegistryForServer(
       // The mesh adapter owns invocation context, authorization, confirmation
       // and audit. Forward the bound attachment; never invent a principal.
       if (!memoryDefinition) missingMemoryBuiltin();
+      // A session launched with memory calls under its own association and mandate.
+      const own = await options.sessionMemory?.(resolved.capabilityName, args ?? {}) as { readonly ok?: false; readonly error?: { readonly message: string } } | undefined;
+      if (own !== undefined) {
+        if (own.ok === false) fail("handler_error", own.error?.message ?? "memory service refused");
+        return { ok: true, output: { ...(contentText(own) ?? { text: JSON.stringify(own) }), transport: own }, providerId: resolved.providerId, capabilityName: resolved.capabilityName };
+      }
       const invoked = await memoryDefinition.adapter.invokeTool({
         capabilityRef: resolved.capabilityName, input: args ?? {}, ctx: options.attachment,
         ...(typeof args?.idempotency_key === "string" ? { idempotencyKey: args.idempotency_key } : {})
@@ -624,7 +632,7 @@ export function wrapMcpServerWithDaemonRegistry(
 /** Eager selected composition for an attachment, before MCP discovery. */
 export async function configureMcpServerRegistry(server: McpServer, options: ComposeDaemonOptions): Promise<void> {
   const rawCallTool = server.callTool.bind(server) as DaemonRawCallTool;
-  const plan = await composeDaemonRegistryForServer(rawCallTool, options);
+  const plan = await composeDaemonRegistryForServer(rawCallTool, { ...options, sessionMemory: (name, args) => server.callMemoryTool(name, args) });
   const descriptors = plan.tools();
   // The plan covers coordination/Track/memory; the attachment's own ui module
   // (when it verified) owns the read-only `sentropic.ui-render` descriptors.

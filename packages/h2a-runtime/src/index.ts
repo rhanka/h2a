@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
 import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
+import { applyMemory, MEMORY_OPTION_HELP, memoryRequested, memorySessionOf, resumeMemoryInput, type MemoryHook, type MemoryReport } from "./memory-option.js";
 import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
@@ -3376,7 +3377,7 @@ function isCommanderNonErrorCode(code: string): boolean {
   );
 }
 
-export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck): Promise<number> {
+export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck, memoryHook?: MemoryHook): Promise<number> {
   if (argv[2] === "run" && (argv.includes("muse") || argv.includes("muse-code")) && museIsolationOverride(argv.slice(3))) {
     const error = "Muse isolation settings are owned by the h2a supervisor";
     process.stderr.write(`[h2a] ${MUSE_SANDBOX_VIOLATION}: ${error}\n`);
@@ -6205,6 +6206,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "--no-remote-control",
       "resume without the Claude remote-control bridge (claude profiles only)",
     )
+    .option("--memory <mode>", MEMORY_OPTION_HELP)
     .action(
       async (
         slug: string | undefined,
@@ -6223,8 +6225,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noBare?: boolean;
           remoteControl?: string | boolean;
           noRemoteControl?: boolean;
+          memory?: string;
         },
       ) => {
+        let memoryOn: boolean;
+        try {
+          memoryOn = memoryRequested(opts.memory);
+        } catch (error) {
+          process.stderr.write(`[h2a] ${(error as Error).message}\n`);
+          process.exitCode = 2;
+          return;
+        }
         // #784: destructive replacement is disabled (fail-closed, RULING
         // resume-replace R1). Refuse BEFORE any registry read, probe, kill
         // or session creation; no name/PID/incarnation heuristic can lift it.
@@ -6649,6 +6660,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 }),
               );
+              // A tmux pane has no native terminal to hold the association: memory only reports here.
+              if (memoryOn) await applyMemory(memoryHook, resumeMemoryInput(profile, entry.cwd, entry));
               process.stderr.write(
                 `[h2a] already inside ${displaySlug}; running ${profile} resume in this pane\n`,
               );
@@ -6828,6 +6841,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (!reportTrustRefusal(error, {}, resumeCwd)) throw error;
           return;
         }
+        if (memoryOn) await applyMemory(memoryHook, resumeMemoryInput(profile, resumeCwd, entry), localSessionName(resumeSlug));
         // The native start REPORTS the pty leader, which is the launch wrapper —
         // never the agent (`nativeAgentPid`). The tmux twin has no pid at all
         // (enrollFromRun stamps it from its own pane).
@@ -6870,6 +6884,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // boot id beside it.
           ...(resumedAgentPid !== undefined ? { pid: resumedAgentPid } : {}),
           ...(entry.convId ? { convId: entry.convId } : {}),
+          memorySession: memorySessionOf(name),
           // Only an explicit CLI choice becomes a new proven pin; otherwise
           // the previous pin (if any) is preserved untouched by the merge.
           ...(gatewayMode !== "auto"
@@ -6995,6 +7010,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "--launch-budget-ms <ms>",
       "serialized start queue and launch wait budget in milliseconds",
     )
+    .option("--memory <mode>", MEMORY_OPTION_HELP)
     .action(
       async (
         profile: string,
@@ -7028,8 +7044,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           idleTimeoutMs?: string;
           maxDurationMs?: string;
           interactive?: boolean;
+          memory?: string;
         },
       ) => {
+        let memoryOn: boolean;
+        try {
+          memoryOn = memoryRequested(opts.memory);
+        } catch (error) {
+          process.stderr.write(`[h2a] ${(error as Error).message}\n`);
+          process.exitCode = 2;
+          return;
+        }
+        let memoryReport: MemoryReport | undefined;
         // Vibe headless is opt-in (--headless) or an explicit build role. A
         // detached brief without a role keeps the interactive default so a CLI
         // resume stays possible.
@@ -7167,14 +7193,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const vibeWorkspace = path ? resolve(path) : process.cwd();
           try { checkProfileTrustPreflightSync({ profile: "vibe", cwd: vibeWorkspace, strictPolicy: true }); }
           catch (error) { if (!reportTrustRefusal(error, opts, vibeWorkspace)) throw error; return; }
+          let vibePrompt = readFileSync(0, "utf8");
+          if (memoryOn) {
+            const recalled = await applyMemory(memoryHook, { phase: "launch", host: "vibe", workspace: vibeWorkspace, prompt: vibePrompt });
+            vibePrompt = recalled.prompt ?? vibePrompt;
+            memoryReport = recalled.report;
+          }
           const result = await launchVibeHeadless({
-            workspace: vibeWorkspace, name: opts.name ?? "", prompt: readFileSync(0, "utf8"),
+            workspace: vibeWorkspace, name: opts.name ?? "", prompt: vibePrompt,
             detached: opts.attach === false, h2aSidecar: opts.h2a === true,
             ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}),
             ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: Number(opts.idleTimeoutMs) } : {}),
             ...(opts.maxDurationMs !== undefined ? { maxDurationMs: Number(opts.maxDurationMs) } : {}),
           }, authorizeVibe);
-          if (opts.json) process.stdout.write(`${JSON.stringify(result)}\n`);
+          if (opts.json) process.stdout.write(`${JSON.stringify({ ...result, ...(memoryReport ? { memory: memoryReport } : {}) })}\n`);
           if (result.state === "not-started") {
             process.stderr.write(`[h2a] ${result.error}\n`);
             process.exitCode = 2;
@@ -7230,6 +7262,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 1;
             return;
           }
+        }
+        if (memoryOn && count !== 1) {
+          process.stderr.write("[h2a] --memory engram supports exactly one session\n");
+          process.exitCode = 2;
+          return;
         }
         if (structuredLaunch && count !== 1) {
           process.stderr.write(
@@ -7478,6 +7515,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // pins, prefer the proven choice over an equivalent legacy row.
         const pinnedLaunch = resumeResolution.entries.find(entry => entry.gatewayProvenance === "explicit")
           ?? resumeResolution.entries[0];
+        if (memoryOn) {
+          const recalled = await applyMemory(memoryHook, {
+            ...(opts.resume ? resumeMemoryInput(profile, cwd, { ...pinnedLaunch, convId: opts.resume }) : { phase: "launch" as const, host: profile, workspace: cwd }),
+            ...(initialPrompt !== undefined ? { prompt: initialPrompt } : {}),
+          }, localSessionName(slugify(labels[0] ?? cwd)));
+          initialPrompt = recalled.prompt;
+          memoryReport = recalled.report;
+        }
         const launchGatewayMode = resolveResumedGatewayMode(
           profile, gatewayMode, pinnedLaunch?.gatewayMode, pinnedLaunch?.gatewayProvenance,
         );
@@ -8004,7 +8049,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
               recordLane({ id: slug, cwd, close_reason: completed.state === "done" ? "done" : "failed" });
               launchGuard?.complete();
-              if (opts.json) process.stdout.write(`${JSON.stringify({ ...completed, launchId: slug, result: { path: resultJson }, logs: { path: outputLog } })}\n`);
+              if (opts.json) process.stdout.write(`${JSON.stringify({ ...completed, launchId: slug, result: { path: resultJson }, logs: { path: outputLog }, ...(memoryReport ? { memory: memoryReport } : {}) })}\n`);
               else process.stderr.write(`[h2a] ${completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
               process.exitCode = completed.state === "done" ? 0 : 1;
               return true;
@@ -8061,6 +8106,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             cwd,
             sessionClass,
             ...(opts.resume !== undefined ? { convId: opts.resume } : {}),
+            memorySession: memorySessionOf(name),
             ...(gatewayMode !== "auto" || pinnedLaunch?.gatewayProvenance === "explicit"
               ? { gatewayMode: launchGatewayMode, gatewayProvenance: "explicit" as const }
               : {}),
@@ -8100,6 +8146,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               runtimeVersion: H2A_RUNTIME_VERSION,
               ok: true,
               state: "started",
+              ...(memoryReport ? { memory: memoryReport } : {}),
               session: {
                 ...(only.socketPath ? { socketPath: only.socketPath } : {}),
                 id: only.slug,

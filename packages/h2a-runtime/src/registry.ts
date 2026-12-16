@@ -120,6 +120,8 @@ export type RegistryEntry = {
   label?: string;
   /** Conversation id usable with the CLI's --resume. */
   convId?: string;
+  /** Memory pseudonym of this conversation, from a launch with `--memory engram`. */
+  memorySession?: string;
   /** Control-plane session id (kind "remote"). */
   remoteId?: string;
   /** Full tmux session name (kind "local-tmux"), e.g. `h2a-surch`. */
@@ -393,6 +395,7 @@ export type EnrollInput = {
   delegatorTmuxSession?: string;
   label?: string;
   convId?: string;
+  memorySession?: string;
   remoteId?: string;
   tmuxSession?: string;
   pid?: number;
@@ -2451,6 +2454,8 @@ function applyEnroll(
     ? input.gatewayProvenance
     : (input.gatewayProvenance ?? prev?.gatewayProvenance);
   if (gatewayProvenance !== undefined) entry.gatewayProvenance = gatewayProvenance;
+  const memorySession = input.memorySession ?? (conversationChanged ? undefined : prev?.memorySession);
+  if (memorySession !== undefined) entry.memorySession = memorySession;
   const bare = input.bare ?? prev?.bare;
   if (bare !== undefined) entry.bare = bare;
   if (input.restorePinned !== undefined) {
@@ -3001,6 +3006,7 @@ export function enrollFromRun(args: {
   pid?: number;
   cwd: string;
   convId?: string;
+  memorySession?: string | undefined;
   gatewayMode?: "gateway" | "direct";
   gatewayProvenance?: "explicit";
   bare?: boolean;
@@ -3050,6 +3056,7 @@ export function enrollFromRun(args: {
         ? { delegatorTmuxSession: args.delegatorTmuxSession }
         : {}),
       ...(args.convId !== undefined ? { convId: args.convId } : {}),
+      ...(args.memorySession !== undefined ? { memorySession: args.memorySession } : {}),
       ...(args.gatewayMode !== undefined ? { gatewayMode: args.gatewayMode } : {}),
       ...(args.gatewayProvenance !== undefined
         ? { gatewayProvenance: args.gatewayProvenance }

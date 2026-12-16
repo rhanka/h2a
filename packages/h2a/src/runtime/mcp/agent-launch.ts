@@ -21,6 +21,7 @@ import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "
 import { assertAgyClaudeBuildAllowed, isAgyClaudeModel, normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "../agy-claude.js";
 import { MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
 import { VIBE_GATE_TIMEOUT_CODE } from "../vibe-gate.js";
+import { parseMemoryMode, RECALL_MAX_BYTES, type MemoryMode } from "../../memory/mode.js";
 
 const PRECREATE_ONBOARDING_CODES = new Set([
   "cli-workspace-not-trusted",
@@ -95,6 +96,10 @@ export type H2aRunRequest = {
   role?: "review" | "challenge" | "build";
   allowClaudeBuild?: boolean;
   outputFile?: string;
+  /** Optional startup recall; absent means off. Consumed before the launcher, never a native argument. */
+  memory?: "engram";
+  /** Private memory association of this launch, never accepted from MCP arguments. */
+  memorySession?: string;
   /** Server-attested launch provenance; never supplied by the MCP caller. */
   delegation?: H2aRunDelegation;
 };
@@ -122,7 +127,7 @@ const ALLOWED_KEYS = new Set([
   "agent",
   "model",
   "effort",
-  "role", "allowClaudeBuild", "outputFile",
+  "role", "allowClaudeBuild", "outputFile", "memory",
 ]);
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -240,6 +245,11 @@ export function validateH2aRunRequest(
   }
   if (Buffer.byteLength(prompt, "utf8") > MAX_PROMPT_BYTES) {
     throw new Error(`h2a_run: 'prompt' exceeds ${MAX_PROMPT_BYTES} UTF-8 bytes`);
+  }
+  let memory: MemoryMode;
+  try { memory = parseMemoryMode(args.memory); } catch (error) { throw new Error(`h2a_run: ${(error as Error).message}`); }
+  if (memory === "engram" && Buffer.byteLength(prompt, "utf8") > MAX_PROMPT_BYTES - RECALL_MAX_BYTES) {
+    throw new Error(`h2a_run: 'prompt' exceeds ${MAX_PROMPT_BYTES - RECALL_MAX_BYTES} UTF-8 bytes with memory engram (the recall budget is reserved)`);
   }
   if (args.background !== true) {
     throw new Error("h2a_run: 'background' must be true on the MCP surface");
@@ -393,6 +403,7 @@ export function validateH2aRunRequest(
     ...(role !== undefined ? { role: role as H2aRunRequest["role"] } : {}),
     ...(allowClaudeBuild !== undefined ? { allowClaudeBuild: allowClaudeBuild as boolean } : {}),
     ...(outputFile !== undefined ? { outputFile: outputFile as string } : {}),
+    ...(memory === "engram" ? { memory } : {}),
   };
 }
 
@@ -642,6 +653,12 @@ export function ensureH2aRunEnvPath(
   return { ...baseEnv, PATH: nextPath };
 }
 
+/** Set by this launcher for the launched session; an inherited value never survives. */
+const launchEnv = (request: H2aRunRequest): NodeJS.ProcessEnv => ({
+  H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
+  H2A_MEMORY_SESSION: request.memorySession && `h2a-${request.name}:${request.memorySession}`
+});
+
 export function executeH2aRunWithSpawn(
   request: H2aRunRequest,
   spawn: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) =>
@@ -651,7 +668,7 @@ export function executeH2aRunWithSpawn(
 ): unknown {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath({ ...process.env, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({ ...process.env, ...launchEnv(request) }, invocation.args[0] ?? "");
   const result = spawn(invocation.command, invocation.args, {
     cwd: invocation.cwd,
     input: invocation.input,
@@ -776,7 +793,7 @@ export async function executeH2aRunWithAsyncSpawn(
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({ ...environment, ...launchEnv(request) }, invocation.args[0] ?? "");
   const result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
     const child = spawnRuntime(invocation.command, invocation.args, {
       cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],
@@ -1021,7 +1038,8 @@ export function createH2aRunLauncher(
             if (completed) {
               const previousLimits = existing.limits;
               const final = { ...completed, launchId: request.name, result: existing.result, logs: existing.logs,
-                ...(previousLimits !== undefined ? { limits: previousLimits } : {}) };
+                ...(previousLimits !== undefined ? { limits: previousLimits } : {}),
+                ...(existing.memory !== undefined ? { memory: existing.memory } : {}) };
               launches.set(request.name, final);
               return final;
             }

@@ -134,6 +134,10 @@ export interface CreateMcpServerOptions {
   workspaceRoot?: string;
   /** Test seam for the canonical h2a run subprocess bridge. */
   runExecutor?: H2aRunExecutor;
+  /** Trusted memory transport of this host; unbound means `memory=engram` reports itself unavailable. */
+  memoryService?: import("../../memory/client.js").MemoryServiceBinder;
+  /** The native session this server runs for, as captured by its shim. */
+  nativeSession?: import("../../memory/session.js").NativeSession;
   /**
    * Diagnostic sink for a launch whose server-side completion failed (for
    * example after the operation was fenced). The stdio transport routes it to
@@ -237,6 +241,11 @@ export interface McpServer {
    * the ui render module) raises `UnknownResourceError` → JSON-RPC -32002.
    */
   readResource(uri: string, context?: McpCallContext): McpReadResourceResult;
+  /**
+   * One `engram_memory_*` call of a session launched with memory, answered with
+   * its published envelope; undefined when this session has no memory.
+   */
+  callMemoryTool(name: string, args: Record<string, unknown>): Promise<unknown>;
   /** Per-server SessionRegistry, exposed for transport-layer shutdown hooks. */
   readonly sessions: SessionRegistry;
   /** Per-server NotificationDispatcher (DEC-052). */
@@ -489,6 +498,11 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   function identityStatus(): McpIdentityStatus {
     return options.identity ? options.identity.status() : { state: "identity_disabled" };
   }
+  /** The proven identity of this attachment, the only principal memory is asked under. */
+  function verifiedInstance(): string | undefined {
+    const status = identityStatus();
+    return status.state === "identity_ready" && status.signingAvailable ? status.instance : undefined;
+  }
 
   function needsActivation(name: string, args: Record<string, unknown> | undefined): boolean {
     if (TRACK_READ_TOOL_NAMES.has(name) || IDENTITY_INDEPENDENT_TOOLS.has(name)) return false;
@@ -597,7 +611,28 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     }
   }
 
-  const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
+  const nativeExecutor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
+  // `off` loads nothing and keeps the launcher's own path untouched.
+  const executor: H2aRunExecutor = request => request.memory === "engram"
+    ? import("../../run/memory-hook.js").then(hook => {
+        const principalRef = verifiedInstance();
+        return hook.launchWithMemory(request, nativeExecutor, options.memoryService
+          ? { root: store.paths.root, ...(principalRef !== undefined ? { principalRef } : {}), service: options.memoryService } : undefined);
+      })
+    : nativeExecutor(request);
+  // Loaded by a session launched with memory only: it alone carries the marker.
+  let ownMemory: Promise<ReturnType<typeof import("../../memory/session.js").sessionMemory>> | undefined;
+  const sessionMemory = () => options.memoryService && options.nativeSession?.marker !== undefined
+    ? ownMemory ??= import("../../memory/session.js").then(memory => memory.sessionMemory({
+        store, workspace: options.workspaceRoot ?? process.cwd(), service: options.memoryService!, instance: verifiedInstance, native: options.nativeSession }))
+    : undefined;
+  /** Deliver what this session just wrote to a journal, outside the store locks; the write itself already succeeded. */
+  async function deliverJournalEvent(name: string, args: Record<string, unknown> | undefined, result: unknown): Promise<unknown> {
+    const entry = (result as { entry?: import("../../journal.js").H2AJournalEntry<unknown> } | undefined)?.entry;
+    // A conflict declaration has its own disclosure rules and never leaves the bus.
+    if (name === "h2a_declare_conflit_interet" || typeof args?.negotiationId !== "string" || typeof entry?.contentHash !== "string") return result;
+    return { ...(result as object), memory: await (await sessionMemory()!).deliver(args.negotiationId, entry) };
+  }
   const authorizeRun = (request: H2aRunRequest): Promise<void> => {
     // A pure presence verdict; the launch re-proves it before spawning. Async:
     // the lane derivation lives in the lazily-loaded runtime peer (dynamic
@@ -891,6 +926,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   }
 
   function callTool(name: string, args: Record<string, unknown> | undefined, context?: McpCallContext): ReturnType<McpServer['callTool']> {
+    const result = callToolFenced(name, args, context);
+    if (args?.negotiationId === undefined || !sessionMemory()) return result;
+    return Promise.resolve(result).then(value => deliverJournalEvent(name, args, value)) as ReturnType<McpServer['callTool']>;
+  }
+
+  function callToolFenced(name: string, args: Record<string, unknown> | undefined, context?: McpCallContext): ReturnType<McpServer['callTool']> {
     // RULING H2A-RA §2.3/§6: the three remote tools reach the LIVE runner over
     // its control socket, so they are async AWAITED whatever the participant is.
     // Dispatched here rather than inside `invoke` so both branches -- participant
@@ -983,6 +1024,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         : H2A_CLI_MCP_TOOL_DESCRIPTORS.slice(),
     needsActivation,
     callTool,
+    callMemoryTool: async (name, args) => (await sessionMemory())?.call(name, args),
     listResources: (context?: McpCallContext) =>
       options.uiRender?.resources.listResources(context) ?? { resources: [] },
     readResource: (uri: string, context?: McpCallContext): McpReadResourceResult => {

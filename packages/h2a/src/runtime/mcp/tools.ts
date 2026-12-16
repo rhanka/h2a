@@ -909,6 +909,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         },
         role: { type: "string", enum: ["review", "challenge", "build"], description: "AGY Claude credits: reviews and adversarial challenges first; build requires allowClaudeBuild:true." },
         allowClaudeBuild: { type: "boolean", description: "Explicit opt-in to spend the reserved AGY Claude pool on a build role." },
+        memory: { type: "string", enum: ["off", "engram"], description: "Optional startup recall, off by default. engram appends admitted decisions (at most 4096 bytes) to the prompt; the result's memory field reports the recall, or why memory is unavailable while the launch continues." },
         outputFile: { type: "string", description: "Absolute expected AGY Claude headless artifact path. Completion reports missing or unchanged output separately from captured logs." },
         bare: {
           type: "boolean",

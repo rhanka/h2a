@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 import { canonicalJson, normalizeConfiguration, sha256Hex, validateRegistryEntry, type RegistryEntry } from "./descriptors.js";
 import { registryPackageManifest } from "./manifest.js";
-import { MEMORY_PROVIDER_ID, missingMemoryBuiltin } from "./memory-provider.js";
+import { MEMORY_PROVIDER_ID, MEMORY_PUBLISHER, missingMemoryBuiltin } from "./memory-provider.js";
 import { RegistryError } from "./descriptors.js";
 import { CURRENT_SHIPPED_ENTRY_DIGESTS } from "./shipped-entry-digests.js";
 export { CURRENT_SHIPPED_ENTRY_DIGESTS, type ShippedEntryDigestRecord } from "./shipped-entry-digests.js";
@@ -184,6 +184,15 @@ export function readBridgeLock(lockPath: string, memoryEntry?: RegistryEntry): B
     throw Object.assign(new Error("invalid_entry: bridge lock has malformed version/selection/entries"), { code: "invalid_entry" });
   }
   return validateBridgeLock(lock, memoryEntry);
+}
+
+export function quoteShellPath(p: string): string {
+  return /[^A-Za-z0-9_./:@=-]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p;
+}
+
+/** The operator command that renews the digests one lock pins. */
+export function rotateLockCommand(lockPath: string, host: string, profile: string): string {
+  return `h2a registry bootstrap rotate --host ${host} --profile ${profile} --lock ${quoteShellPath(lockPath)}`;
 }
 
 export function bridgeLockJournalPath(lockPath: string): string {
@@ -372,7 +381,7 @@ function buildKnownEntriesMap(
     if (
       memory.kind !== "mcp" ||
       memory.id !== MEMORY_PROVIDER_ID ||
-      memory.publisher.packageName !== "@sentropic/engram" ||
+      memory.publisher.packageName !== MEMORY_PUBLISHER ||
       memory.mcp?.connectorIds.length !== 1 ||
       memory.mcp.connectorIds[0] !== "engram-memory" ||
       !memory.mcp.transportProfiles.some((profile) => profile.id === "sentropic.engram.memory-wire/v1" && profile.mode === "in-process")
@@ -419,14 +428,13 @@ function verifyNewDescriptorTarget(
   requireCompiledDigest: boolean
 ): string {
   if (id === MEMORY_PROVIDER_ID) {
-    const expectedPublisher = "@sentropic/engram";
-    if (packed.publisher.packageName !== expectedPublisher || !isPublishedPackageVersion(packed.publisher.packageVersion)) {
+    if (packed.publisher.packageName !== MEMORY_PUBLISHER || !isPublishedPackageVersion(packed.publisher.packageVersion)) {
       throw new RegistryError(
         "integrity_mismatch",
         `step=bridge-lock-new-descriptor-verification: target descriptor ${id} has invalid publisher metadata`
       );
     }
-    return expectedPublisher;
+    return MEMORY_PUBLISHER;
   }
   const compiled = CURRENT_SHIPPED_ENTRY_DIGESTS.get(id);
   if (!compiled) {

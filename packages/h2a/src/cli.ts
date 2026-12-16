@@ -2475,6 +2475,7 @@ export async function runMcpServe(
     /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
     agentStartTime?: number;
     runExecutor?: H2aRunExecutor;
+    memoryService?: RunMcpStdioOptions["memoryService"];
     focusBuildManager?: import("./runtime/mcp/focus-jobs.js").FocusBuildManager;
     /**
      * The central's shared identity-worker gate. Every attachment of one central
@@ -2727,6 +2728,7 @@ export async function runMcpServe(
       ...(io.runExecutor ? { runExecutor: io.runExecutor } : io.centralAttachment ? {
         runExecutor: request => executeH2aRunWithAsyncSpawn(request, spawn, undefined, readinessEnv)
       } : {}),
+      ...(io.memoryService ? { memoryService: io.memoryService } : {}),
       ...(io.focusBuildManager ? { focusBuildManager: io.focusBuildManager } : {}),
       ...(io.identityWorkerGate ? { identityWorkerGate: io.identityWorkerGate } : {}),
       stdin: io.stdin as never,
@@ -2866,11 +2868,21 @@ export async function runCentralMcpServe(
   const supervised = flags.supervised === "true";
   const root = supervised ? (flags.root ? resolveRoot(flags, cwd) : canonicalCentralRoot(env)) : resolveRoot(flags, cwd);
   const runtimeBaseFlag = flags["runtime-base"];
+  // A memory registration that cannot be composed leaves memory unavailable; it never stops the central.
+  const memoryHost = await import("./memory/host-adapter.js");
+  const memoryOptions: Pick<Parameters<typeof startCentralMcpServer>[0], "registry" | "memoryService"> = await memoryHost.configuredMemoryRegistry(env)
+    .then(registry => registry ? { registry } : {})
+    .catch((error: Error & { code?: unknown }) => {
+      const stated = typeof error.code === "string" && !error.message.startsWith(`${error.code}: `) ? `${error.code}: ${error.message}` : error.message;
+      io.stderr.write(`h2a mcp-central-serve: memory is not configured: ${stated}\n`);
+      return { memoryService: memoryHost.refusedMemoryService(error) };
+    });
   try {
     if (!supervised) {
       const started = await startCentralMcpServer({
         root,
         env,
+        ...memoryOptions,
         automatic: flags["auto-start"] === "true",
         ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),
         ...(io.probeOptions ? { probeOptions: io.probeOptions } : {}),
@@ -2920,6 +2932,7 @@ export async function runCentralMcpServe(
         const started = await startCentralMcpServer({
           root,
           env,
+          ...memoryOptions,
           automatic: true,
           idleTimeoutMs: 0,
           ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),

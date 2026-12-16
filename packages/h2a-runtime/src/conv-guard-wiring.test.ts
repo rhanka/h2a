@@ -2103,3 +2103,50 @@ describe("h2a migrate forward -r <conv> single-writer guard", () => {
     expect(migrateForward).toHaveBeenCalled();
   });
 });
+
+describe("h2a --memory on native launch and resume (MEM-C2)", () => {
+  const unavailable = { requested: "engram", effective: "unavailable", reason: "memory-service-unavailable" };
+  const memoryHook = vi.fn(async () => ({ report: unavailable }));
+  beforeEach(() => memoryHook.mockClear());
+  /** Every serializable argument of the last native launch; callbacks are rebuilt by each run. */
+  const lastLaunch = () => JSON.parse(JSON.stringify(startLocalSession.mock.calls.at(-1)));
+
+  it.each([
+    ["claude", ["--resume", "conv-memory"]],
+    ["codex", ["resume", "conv-memory"]],
+  ])("resumes %s with unchanged native arguments and an explicit report", async (profile, native) => {
+    const run = ["node", "h2a", "run", profile, "--name", `memory-${profile}`, "-r", "conv-memory", "--no-attach"];
+    expect(await main(run, undefined, memoryHook)).toBe(0);
+    const baseline = lastLaunch();
+    expect(baseline[3]).toEqual(native);
+    expect(await main([...run, "--memory", "off"], undefined, memoryHook)).toBe(0);
+    expect(memoryHook).not.toHaveBeenCalled();
+    expect(stderrText()).not.toContain("memory engram");
+
+    expect(await main([...run, "--memory", "engram"], undefined, memoryHook)).toBe(0);
+    expect(lastLaunch()).toEqual(baseline);
+    expect(memoryHook).toHaveBeenCalledOnce();
+    expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", host: profile, workspace: process.cwd(), conversationId: "conv-memory" });
+    expect(stderrText()).toContain("[h2a] memory engram unavailable: memory-service-unavailable");
+  });
+
+  it("resumes an enrolled conversation the same way through h2a resume", async () => {
+    const resume = ["node", "h2a", "resume", "geo", "--claude", "claude-existing"];
+    expect(await main(resume, undefined, memoryHook)).toBe(0);
+    const baseline = lastLaunch();
+    expect(memoryHook).not.toHaveBeenCalled();
+    expect(await main([...resume, "--memory", "engram"], undefined, memoryHook)).toBe(0);
+    expect(lastLaunch()).toEqual(baseline);
+    expect(memoryHook).toHaveBeenCalledWith({ phase: "resume", host: "claude", workspace: process.cwd(), conversationId: "claude-existing" });
+  });
+
+  it("reports a core without memory support and refuses an unknown mode before launching", async () => {
+    const run = ["node", "h2a", "run", "codex", "--name", "memory-plain", "--no-attach"];
+    expect(await main([...run, "--memory", "engram"])).toBe(0);
+    expect(startLocalSession).toHaveBeenCalledTimes(1);
+    expect(stderrText()).toContain("[h2a] memory engram unavailable: memory-service-not-bound");
+    expect(await main([...run, "--memory", "graphify"], undefined, memoryHook)).toBe(2);
+    expect(startLocalSession).toHaveBeenCalledTimes(1);
+    expect(memoryHook).not.toHaveBeenCalled();
+  });
+});
