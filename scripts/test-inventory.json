@@ -733,6 +733,10 @@
   "packages/h2a/test/memory-admit-client.test.js": [],
   "packages/h2a/test/memory-contracts-drift-guard.test.js": [],
   "packages/h2a/test/memory-d11-ceremony.test.js": [],
+  "packages/h2a/test/memory-disabled.test.js": [
+    "memory is off by default: zero memory calls and an unchanged launch",
+    "unavailable memory is reported with its reason while the launch is unchanged"
+  ],
   "packages/h2a/test/memory-note-builder.test.js": [],
   "packages/h2a/test/memory-port-v1.test.js": [],
   "packages/h2a/test/memory-port-v2-adapter.test.js": [],
@@ -740,6 +744,9 @@
   "packages/h2a/test/memory-preflight.test.js": [],
   "packages/h2a/test/memory-promote-client.test.js": [],
   "packages/h2a/test/memory-recall-client.test.js": [],
+  "packages/h2a/test/memory-two-session.test.js": [
+    "freshH2aSessionRecallsAdmittedDecisionAfterMeshRestart"
+  ],
   "packages/h2a/test/mh-l5-temp-volume.test.js": [
     "M17 refuses a missing configured volume instead of falling back to another filesystem",
     "M17 refuses a symlink configured volume before creating backend state",
