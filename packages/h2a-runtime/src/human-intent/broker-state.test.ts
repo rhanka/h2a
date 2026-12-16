@@ -1,4 +1,14 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,6 +17,10 @@ import { HUMAN_INTENT_BROKER_RESPONSE_SCHEMA, HUMAN_INTENT_MAX_AUTH_TTL_MS } fro
 import {
   HUMAN_INTENT_DEFAULT_AUTH_TTL_MS,
   HUMAN_INTENT_GRANT_SCHEMA,
+  HUMAN_INTENT_STATE_DENIAL_DETAILS,
+  HUMAN_INTENT_STATE_DIR_MODE,
+  HUMAN_INTENT_STATE_FILE_MODE,
+  HUMAN_INTENT_STATE_REFUSAL_REASONS,
   openBrokerStateStore,
   type HumanIntentBrokerStateDeps,
   type HumanIntentBrokerStatePolicy,
@@ -27,7 +41,9 @@ const OWNER_UID = BROKER_UID + 1;
 const BASE_TIME_MS = 1_750_000_000_000;
 const NONCE_1 = "1111111111111111111111111111111111111111111111111111111111111111";
 const NONCE_2 = "2222222222222222222222222222222222222222222222222222222222222222";
+const NONCE_3 = "3333333333333333333333333333333333333333333333333333333333333333";
 const BOOT_1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const BOOT_2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 const createdDirs: string[] = [];
 
@@ -370,5 +386,375 @@ describe("EXPIRED_REFUSED", () => {
         reason: "broker_failure",
       },
     });
+  });
+});
+
+describe("RESTART_INVALIDATES_PENDING", () => {
+  it("RESTART_INVALIDATES_PENDING: invalidates pending grants on restart while preserving tombstones", async () => {
+    const stateRoot = createFictitiousStateRoot("restart-");
+    const clock = { value: BASE_TIME_MS };
+    const op = computeHumanIntentOperationDigest(makeOperation());
+
+    const firstBoot = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1, NONCE_2], BOOT_1));
+    expect(firstBoot.ok).toBe(true);
+    if (!firstBoot.ok) return;
+    expect(firstBoot.store.bootId).toBe(BOOT_1);
+    expect(firstBoot.store.invalidatedPendingCount).toBe(0);
+
+    const pendingGrant = await firstBoot.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    const consumedGrant = await firstBoot.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(pendingGrant.ok).toBe(true);
+    expect(consumedGrant.ok).toBe(true);
+
+    const consumedBeforeRestart = await firstBoot.store.consume({
+      nonce: NONCE_2,
+      operationDigest: op,
+      ownerUid: OWNER_UID,
+    });
+    expect(consumedBeforeRestart.ok).toBe(true);
+
+    clock.value = BASE_TIME_MS + 2_000;
+    const secondBoot = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1, NONCE_3], BOOT_2));
+    expect(secondBoot.ok).toBe(true);
+    if (!secondBoot.ok) return;
+    expect(secondBoot.store.bootId).toBe(BOOT_2);
+    expect(secondBoot.store.invalidatedPendingCount).toBe(1);
+    expect(readdirSync(join(stateRoot, "pending"))).toEqual([]);
+
+    const consumePendingAfterRestart = await secondBoot.store.consume({
+      nonce: NONCE_1,
+      operationDigest: op,
+      ownerUid: OWNER_UID,
+    });
+    expect(consumePendingAfterRestart).toEqual({
+      ok: false,
+      status: "refused",
+      sessionClass: "background",
+      reason: "authorization_replayed",
+      detail: "invalidated_by_restart",
+      response: {
+        schema: HUMAN_INTENT_BROKER_RESPONSE_SCHEMA,
+        version: 1,
+        status: "refused",
+        operationDigest: op,
+        reason: "authorization_replayed",
+      },
+    });
+
+    const consumeOldAfterRestart = await secondBoot.store.consume({
+      nonce: NONCE_2,
+      operationDigest: op,
+      ownerUid: OWNER_UID,
+    });
+    expect(consumeOldAfterRestart.ok).toBe(false);
+    if (consumeOldAfterRestart.ok) return;
+    expect(consumeOldAfterRestart.reason).toBe("authorization_replayed");
+    expect(consumeOldAfterRestart.detail).toBe("already_consumed");
+
+    const reissueOldNonce = await secondBoot.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(reissueOldNonce.ok).toBe(false);
+    if (reissueOldNonce.ok) return;
+    expect(reissueOldNonce.reason).toBe("broker_failure");
+    expect(reissueOldNonce.detail).toBe("duplicate_nonce");
+
+    const freshAfterRestart = await secondBoot.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(freshAfterRestart.ok).toBe(true);
+    if (!freshAfterRestart.ok) return;
+    expect(freshAfterRestart.grant.bootId).toBe(BOOT_2);
+    expect(freshAfterRestart.grant.nonce).toBe(NONCE_3);
+
+    const consumedFresh = await secondBoot.store.consume({
+      nonce: NONCE_3,
+      operationDigest: op,
+      ownerUid: OWNER_UID,
+    });
+    expect(consumedFresh.ok).toBe(true);
+  });
+
+  it("RESTART_INVALIDATES_PENDING: refuses a foreign-boot pending file even if injected after open", async () => {
+    const stateRoot = createFictitiousStateRoot("foreign-boot-");
+    const clock = { value: BASE_TIME_MS };
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1], BOOT_2));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    const foreignPath = join(stateRoot, "pending", `${NONCE_1}.json`);
+    const foreignPayload = JSON.stringify({
+      schema: HUMAN_INTENT_GRANT_SCHEMA,
+      bootId: BOOT_1,
+      nonce: NONCE_1,
+      operationDigest: op,
+      ownerUid: OWNER_UID,
+      issuedAtMs: BASE_TIME_MS,
+      expiresAtMs: BASE_TIME_MS + HUMAN_INTENT_MAX_AUTH_TTL_MS,
+    });
+    writeFileSync(foreignPath, foreignPayload, { mode: 0o600 });
+    chmodSync(foreignPath, 0o600);
+
+    const res = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(res).toEqual({
+      ok: false,
+      status: "refused",
+      sessionClass: "background",
+      reason: "authorization_replayed",
+      detail: "invalidated_by_restart",
+      response: {
+        schema: HUMAN_INTENT_BROKER_RESPONSE_SCHEMA,
+        version: 1,
+        status: "refused",
+        operationDigest: op,
+        reason: "authorization_replayed",
+      },
+    });
+  });
+});
+
+describe("persistence permissions, location, isolation, and hostile inputs", () => {
+  it("enforces 0700 dirs, 0600 files, ownership, no symlinks, and rejects /tmp or non-canonical roots", async () => {
+    const stateRoot = createFictitiousStateRoot("perms-");
+    const clock = { value: BASE_TIME_MS };
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1, NONCE_2], BOOT_1));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    expect(lstatSync(stateRoot).mode & 0o7777).toBe(HUMAN_INTENT_STATE_DIR_MODE);
+    expect(lstatSync(join(stateRoot, "pending")).mode & 0o7777).toBe(HUMAN_INTENT_STATE_DIR_MODE);
+    expect(lstatSync(join(stateRoot, "consumed")).mode & 0o7777).toBe(HUMAN_INTENT_STATE_DIR_MODE);
+
+    const issued = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    expect(lstatSync(join(stateRoot, "pending", `${NONCE_1}.json`)).mode & 0o7777).toBe(HUMAN_INTENT_STATE_FILE_MODE);
+
+    const consumed = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(consumed.ok).toBe(true);
+    expect(lstatSync(join(stateRoot, "consumed", `${NONCE_1}.json`)).mode & 0o7777).toBe(HUMAN_INTENT_STATE_FILE_MODE);
+
+    for (const badRoot of ["/tmp", "/tmp/h2a-broker", "/var/tmp", "/var/tmp/h2a-broker", "/", "relative/state",
+      `${stateRoot}/`, `${stateRoot}/../escape`]) {
+      const res = openBrokerStateStore(makePolicy(badRoot));
+      expect(res, `root:${badRoot}`).toEqual({
+        ok: false,
+        sessionClass: "background",
+        reason: "broker_failure",
+        detail: "insecure_state_root",
+      });
+    }
+
+    const looseRoot = createFictitiousStateRoot("loose-");
+    chmodSync(looseRoot, 0o755);
+    const looseRes = openBrokerStateStore(makePolicy(looseRoot));
+    expect(looseRes).toEqual({
+      ok: false,
+      sessionClass: "background",
+      reason: "broker_failure",
+      detail: "insecure_permissions",
+    });
+    expect(lstatSync(looseRoot).mode & 0o7777).toBe(0o755);
+
+    const wrongOwnerRoot = createFictitiousStateRoot("owner-");
+    const wrongOwner = openBrokerStateStore(makePolicy(wrongOwnerRoot, { brokerUid: BROKER_UID + 50 }));
+    expect(wrongOwner).toEqual({
+      ok: false,
+      sessionClass: "background",
+      reason: "broker_failure",
+      detail: "insecure_ownership",
+    });
+
+    const linkParent = createFictitiousStateRoot("symlink-");
+    const linkRoot = join(linkParent, "linked-root");
+    symlinkSync(stateRoot, linkRoot);
+    const linkRes = openBrokerStateStore(makePolicy(linkRoot));
+    expect(linkRes).toEqual({
+      ok: false,
+      sessionClass: "background",
+      reason: "broker_failure",
+      detail: "symlink_rejected",
+    });
+  });
+
+  it("refuses post-open permission tampering, symlinked grant files, and corrupt grant payloads", async () => {
+    const stateRoot = createFictitiousStateRoot("tamper-");
+    const clock = { value: BASE_TIME_MS };
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1, NONCE_2, NONCE_3], BOOT_1));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    const issued = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    const grantPath = join(stateRoot, "pending", `${NONCE_1}.json`);
+    chmodSync(grantPath, 0o644);
+
+    const badFilePerms = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(badFilePerms.ok).toBe(false);
+    if (badFilePerms.ok) return;
+    expect(badFilePerms.reason).toBe("broker_failure");
+    expect(badFilePerms.detail).toBe("insecure_permissions");
+
+    const corruptPath = join(stateRoot, "pending", `${NONCE_2}.json`);
+    writeFileSync(corruptPath, "{not-valid-json", { mode: 0o600 });
+    chmodSync(corruptPath, 0o600);
+    const corruptRes = await opened.store.consume({ nonce: NONCE_2, operationDigest: op, ownerUid: OWNER_UID });
+    expect(corruptRes.ok).toBe(false);
+    if (corruptRes.ok) return;
+    expect(corruptRes.reason).toBe("broker_failure");
+    expect(corruptRes.detail).toBe("corrupt_state");
+
+    const decoyPath = join(stateRoot, "decoy.json");
+    writeFileSync(decoyPath, "{}", { mode: 0o600 });
+    chmodSync(decoyPath, 0o600);
+    symlinkSync(decoyPath, join(stateRoot, "pending", `${NONCE_3}.json`));
+    const symGrantRes = await opened.store.consume({ nonce: NONCE_3, operationDigest: op, ownerUid: OWNER_UID });
+    expect(symGrantRes.ok).toBe(false);
+    if (symGrantRes.ok) return;
+    expect(symGrantRes.reason).toBe("broker_failure");
+    expect(symGrantRes.detail).toBe("symlink_rejected");
+
+    chmodSync(stateRoot, 0o755);
+    const tamperedRootIssue = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(tamperedRootIssue.ok).toBe(false);
+    if (tamperedRootIssue.ok) return;
+    expect(tamperedRootIssue.reason).toBe("broker_failure");
+    expect(tamperedRootIssue.detail).toBe("insecure_permissions");
+    chmodSync(stateRoot, 0o700);
+  });
+
+  it("enforces Linux platform gate, broker isolation, owner UID binding, default 256-bit nonces, and freezes outputs",
+    async () => {
+      const stateRoot = createFictitiousStateRoot("iso-");
+      const op = computeHumanIntentOperationDigest(makeOperation());
+
+      for (const platform of ["darwin", "win32", "freebsd"]) {
+        const nonLinux = openBrokerStateStore(makePolicy(stateRoot, { platform }));
+        expect(nonLinux, `platform:${platform}`).toEqual({
+          ok: false,
+          sessionClass: "background",
+          reason: "unsupported_platform",
+          detail: "unsupported_platform",
+        });
+      }
+
+      const unisolated = openBrokerStateStore(makePolicy(stateRoot, { brokerIsolated: false }));
+      expect(unisolated).toEqual({
+        ok: false,
+        sessionClass: "background",
+        reason: "broker_failure",
+        detail: "insufficient_isolation",
+      });
+
+      const sameUser = openBrokerStateStore(makePolicy(stateRoot, { ownerUid: BROKER_UID }));
+      expect(sameUser).toEqual({
+        ok: false,
+        sessionClass: "background",
+        reason: "broker_failure",
+        detail: "insufficient_isolation",
+      });
+
+      const opened = openBrokerStateStore(makePolicy(stateRoot));
+      expect(opened.ok).toBe(true);
+      if (!opened.ok) return;
+      expect(Object.isFrozen(opened)).toBe(true);
+      expect(Object.isFrozen(opened.store)).toBe(true);
+      expect(opened.store.bootId).toMatch(/^[0-9a-f]{64}$/);
+
+      const issueA = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+      const issueB = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+      expect(issueA.ok).toBe(true);
+      expect(issueB.ok).toBe(true);
+      if (!issueA.ok || !issueB.ok) return;
+      expect(issueA.grant.nonce).toMatch(/^[0-9a-f]{64}$/);
+      expect(issueB.grant.nonce).toMatch(/^[0-9a-f]{64}$/);
+      expect(issueA.grant.nonce).not.toBe(issueB.grant.nonce);
+      expect(Object.isFrozen(issueA)).toBe(true);
+      expect(Object.isFrozen(issueA.grant)).toBe(true);
+      expect(Object.isFrozen(issueA.response)).toBe(true);
+
+      const wrongUidIssue = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID + 1 });
+      expect(wrongUidIssue.ok).toBe(false);
+      if (wrongUidIssue.ok) return;
+      expect(wrongUidIssue.reason).toBe("untrusted_peer");
+      expect(wrongUidIssue.detail).toBe("uid_mismatch");
+
+      const wrongUidConsume = await opened.store.consume({
+        nonce: issueA.grant.nonce,
+        operationDigest: op,
+        ownerUid: OWNER_UID + 1,
+      });
+      expect(wrongUidConsume.ok).toBe(false);
+      if (wrongUidConsume.ok) return;
+      expect(wrongUidConsume.reason).toBe("untrusted_peer");
+      expect(wrongUidConsume.detail).toBe("uid_mismatch");
+      expect(wrongUidConsume.response.operationDigest).toBeNull();
+
+      const retryBurned = await opened.store.consume({
+        nonce: issueA.grant.nonce,
+        operationDigest: op,
+        ownerUid: OWNER_UID,
+      });
+      expect(retryBurned.ok).toBe(false);
+      if (retryBurned.ok) return;
+      expect(retryBurned.reason).toBe("authorization_replayed");
+      expect(retryBurned.detail).toBe("already_consumed");
+    });
+
+  it("fails closed on hostile inputs, unknown keys, getters, and live or revoked proxies without throwing",
+    async () => {
+    const stateRoot = createFictitiousStateRoot("hostile-");
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const basePolicy = makePolicy(stateRoot);
+    const liveProxy = new Proxy(basePolicy, {});
+    const revPolicy = Proxy.revocable(basePolicy, {});
+    revPolicy.revoke();
+    const revDeps = Proxy.revocable({}, {});
+    revDeps.revoke();
+    const withGetter = Object.defineProperty({ ...basePolicy }, "ttlMs", {
+      enumerable: true,
+      get: () => HUMAN_INTENT_MAX_AUTH_TTL_MS,
+    });
+    const withExtra = { ...basePolicy, extra: true };
+    const withProto = JSON.parse(`{"__proto__":{},"platform":"linux"}`);
+
+    for (const hostile of [null, undefined, [], "linux", liveProxy, revPolicy.proxy, withGetter, withExtra,
+      withProto]) {
+      const res = openBrokerStateStore(hostile);
+      expect(res.ok).toBe(false);
+      if (res.ok) return;
+      expect(res.sessionClass).toBe("background");
+      expect(res.reason).toBe("broker_failure");
+    }
+
+    for (const badDeps of [null, [], revDeps.proxy, { extra: () => 1 }, { nowMs: "not-a-fn" }]) {
+      const res = openBrokerStateStore(basePolicy, badDeps);
+      expect(res.ok).toBe(false);
+      if (res.ok) return;
+      expect(res.sessionClass).toBe("background");
+      expect(res.reason).toBe("broker_failure");
+      expect(res.detail).toBe("invalid_input");
+    }
+
+    const opened = openBrokerStateStore(basePolicy);
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    const revInput = Proxy.revocable({ operationDigest: op, ownerUid: OWNER_UID }, {});
+    revInput.revoke();
+    const badIssue = await opened.store.issue(revInput.proxy);
+    expect(badIssue.ok).toBe(false);
+    if (badIssue.ok) return;
+    expect(badIssue.sessionClass).toBe("background");
+    expect(badIssue.reason).toBe("broker_failure");
+    expect(badIssue.detail).toBe("invalid_input");
+
+    const badConsume = await opened.store.consume(revInput.proxy);
+    expect(badConsume.ok).toBe(false);
+    if (badConsume.ok) return;
+    expect(badConsume.sessionClass).toBe("background");
+    expect(badConsume.reason).toBe("broker_failure");
+    expect(badConsume.detail).toBe("invalid_input");
+
+    expect(HUMAN_INTENT_STATE_REFUSAL_REASONS.length).toBeGreaterThan(0);
+    expect(HUMAN_INTENT_STATE_DENIAL_DETAILS.length).toBeGreaterThan(0);
   });
 });
