@@ -64,7 +64,7 @@
   "packages/h2a-runtime/src/llm-mesh-accounts.test.ts": [],
   "packages/h2a-runtime/src/llm-mesh-resolution.test.ts": [],
   "packages/h2a-runtime/src/memory-session.test.ts": [
-    "keeps the association on the run row until a launch without memory replaces it"
+    "memory session of a launch keeps the association on the run row until a launch without memory replaces it"
   ],
   "packages/h2a-runtime/src/migrate-candidates.test.ts": [],
   "packages/h2a-runtime/src/migrate-to-remote.test.ts": [],
