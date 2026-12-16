@@ -3069,6 +3069,14 @@ class Station {
         remaining.push(pending);
         continue;
       }
+      // Inventory may lag the relaunch refresh: posing the request against the
+      // incarnation the live view already holds would consume the pending.
+      const live = this.#liveView();
+      if (live?.sessionId === target.id && live.active !== undefined &&
+        live.active.lease.incarnation === target.incarnation && live.active.lease.generation === target.generation) {
+        remaining.push(pending);
+        continue;
+      }
       const epoch = this.#beginActivation();
       this.#request = { type: "activate", sessionId: target.id, takeover: false, epoch };
       this.#wakeLoop();
