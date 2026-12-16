@@ -121,9 +121,7 @@ export class OwnershipRegistry {
     this.rootFileStamps = new Map();
     this._rootMeta = new Map();
     this.lastRevisionStamp = null;
-    // A contended (exhausted-retry) hydration read leaves this set and
-    // lastRevisionStamp dirty, so the next sync re-reads the skipped file
-    // instead of trusting a clean stamp that omitted it.
+    // Contended hydration reads stay in this set + dirty stamp: next sync re-reads them.
     this._hydrationContended = false;
     this._contendedNames = new Set();
 
@@ -169,9 +167,7 @@ export class OwnershipRegistry {
         if (this._ingestRootFile(name) === SYNC_CONTENDED) contended = true;
       }
     }
-    // Never publish a clean stamp after a contended read: the skipped file
-    // (owner, wake intent, launch memo/location) would be omitted until an
-    // unrelated revision bump. Stay dirty so the next sync re-reads it.
+    // Never publish a clean stamp after a contended read: stay dirty so the next sync re-reads the skipped file.
     const dirty = contended || this._contendedNames.size > 0;
     this._hydrationContended = dirty;
     this.lastRevisionStamp = dirty ? null : tryFileStamp(this.revisionPath);
@@ -344,15 +340,10 @@ export class OwnershipRegistry {
           if (this._ingestRootFile(name, s) === SYNC_CONTENDED) contended = true;
         }
       }
-      // A hydration-contended file has no stamp entry yet, so it is not in
-      // the tracked loop above: re-read it by name or the dirty flag would
-      // clear here without ever recovering it.
+      // Contended files have no stamp entry yet: re-read by name or the dirty flag clears without recovering them.
       for (const name of [...this._contendedNames]) {
         const s = tryFileStamp(join(this.directory, name));
-        if (s === null) {
-          this._evictRootFile(name);
-          continue;
-        }
+        if (s === null) { this._evictRootFile(name); continue; }
         if (this._ingestRootFile(name, s) === SYNC_CONTENDED) contended = true;
       }
     }
@@ -361,9 +352,7 @@ export class OwnershipRegistry {
       this._hydrationContended = false;
       this.lastRevisionStamp = stamp;
     } else {
-      // Stay dirty: lastRevisionStamp still differs from the current stamp
-      // (or is null), so the next sync re-reads the contended file.
-      this._hydrationContended = true;
+      this._hydrationContended = true; // stay dirty: next sync re-reads the contended file
     }
     return true;
   }
@@ -872,11 +861,8 @@ export class OperationLedger {
     return contended;
   }
 
-  // Publish the clean revision stamp after startup hydration only when no
-  // read was contended — neither in this ledger's hydration nor in the
-  // registry's earlier control-file hydration. A contended read stays
-  // dirty (flag set, stamp null) so the next sync re-reads the skipped
-  // operation/effect/owner instead of omitting it until an unrelated bump.
+  // Publish the clean stamp after hydration only when no read was contended
+  // (ledger or registry); a contended read stays dirty for the next sync.
   _publishHydrationStamp(contended) {
     if (contended || this.registry._hydrationContended || this.registry._contendedNames.size > 0) {
       this.registry._hydrationContended = true;

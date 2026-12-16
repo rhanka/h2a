@@ -3029,19 +3029,11 @@ class Station {
         remaining.push(pending);
         continue;
       }
-      // The inventory may still carry the incarnation the live view already
-      // holds (the refresh after a hard relaunch has not landed yet): posing
-      // the request now would resolve as a same-session no-op in #switchTo
-      // and consume the pending display, losing the new incarnation's
-      // switch. Keep the pending until the inventory shows a different
-      // incarnation than the held lease.
+      // Inventory may lag the relaunch refresh: posing the request against the
+      // incarnation the live view already holds would consume the pending.
       const live = this.#liveView();
-      if (
-        live?.sessionId === target.id &&
-        live.active !== undefined &&
-        live.active.lease.incarnation === target.incarnation &&
-        live.active.lease.generation === target.generation
-      ) {
+      if (live?.sessionId === target.id && live.active !== undefined &&
+        live.active.lease.incarnation === target.incarnation && live.active.lease.generation === target.generation) {
         remaining.push(pending);
         continue;
       }
