@@ -301,10 +301,26 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     expect(externalRes.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "competing-writer" });
     expect(startNativeSession).not.toHaveBeenCalled();
 
-    // 3. Exited target with surviving process group (processGroupEmpty: false) must refuse.
+    // 3. Stopping target and exited target with surviving process group must refuse.
     nativeSessionState.mockReturnValueOnce({
       state: "found",
-      session: { status: "exited", exit: { exitCode: 0, processGroupEmpty: false } },
+      session: { status: "stopping" },
+    });
+    const stoppingRes = await runResume([
+      "fake-pane",
+      "--from-owner-stop",
+      valid.opId,
+      "--stop-revision",
+      String(valid.revision),
+      "--json",
+    ]);
+    expect(stoppingRes.code).not.toBe(0);
+    expect(stoppingRes.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "target-live" });
+    expect(startNativeSession).not.toHaveBeenCalled();
+
+    nativeSessionState.mockReturnValueOnce({
+      state: "found",
+      session: { status: "exited", exit: { exitCode: 0 }, processGroupEmpty: false },
     });
     const nonEmptyGroupRes = await runResume([
       "fake-pane",
