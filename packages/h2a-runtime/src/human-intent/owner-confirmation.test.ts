@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HUMAN_INTENT_SUPPORTED_PLATFORM } from "./broker-peer.js";
 import {
   HUMAN_INTENT_CONFIRMATION_DENIAL_DETAILS,
@@ -736,5 +736,67 @@ describe("LINUX_PROTECTED_CONFIRMATION_CONTRACT", () => {
       detail: "agent_error",
       operationDigest: expectedDigest,
     });
+  });
+});
+
+describe("BROKER_SIDE_CONFIRMATION_DEADLINE", () => {
+  it("resolves a never-resolving agent to background at the broker deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const operation = makeOperation();
+      const expectedDigest = computeHumanIntentOperationDigest(operation);
+      let agentCalls = 0;
+      const pending = requestOwnerConfirmation(operation, makePolicy({ timeoutMs: 1_000 }), () => {
+        agentCalls += 1;
+        return new Promise<unknown>(() => undefined);
+      }, makeDeps());
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await pending;
+      expect(agentCalls).toBe(1);
+      expect(result).toEqual({
+        ok: false,
+        confirmed: false,
+        sessionClass: "background",
+        reason: "owner_denied",
+        detail: "confirmation_timeout",
+        operationDigest: expectedDigest,
+      });
+      expect(Object.isFrozen(result)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a late agent result arriving after the broker deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const operation = makeOperation();
+      const expectedDigest = computeHumanIntentOperationDigest(operation);
+      let agentCalls = 0;
+      const agent = async (prompt: HumanIntentConfirmationPrompt) => {
+        agentCalls += 1;
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 5_000);
+        });
+        return makeConfirmedResponse(prompt);
+      };
+      const pending = requestOwnerConfirmation(operation, makePolicy({ timeoutMs: 1_000 }), agent, makeDeps());
+      await vi.advanceTimersByTimeAsync(1_000);
+      const result = await pending;
+      expect(agentCalls).toBe(1);
+      expect(result).toEqual({
+        ok: false,
+        confirmed: false,
+        sessionClass: "background",
+        reason: "owner_denied",
+        detail: "confirmation_timeout",
+        operationDigest: expectedDigest,
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(agentCalls).toBe(1);
+      expect(await pending).toEqual(result);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
