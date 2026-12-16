@@ -230,6 +230,7 @@ import {
 import { stopDetachedRunner } from "./runtime/remote-agent/runner-detached.js";
 import { probeRunnerStatus, revokeSessionOnRunner } from "./runtime/remote-agent/runner-session.js";
 import { readPublicNodeIdentity, resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
+import { generateNodeKey } from "./runtime/remote-agent/node-key.js";
 import {
   buildInstanceMirror,
   isPushableHttpUrl,
@@ -562,7 +563,7 @@ export function renderCliHelp(
     "  h2a remote send --url <u> --instance <signer> --private-key <pem> --json <envelope>",
     "  h2a remote mirror-serve [--port <n>] [--host <h>] [--path </h2a/mirror>] [--enrolled-keys-file <json>] [--root <path>]   (EVO-13 instance-mirror ingester; enrolled keys also via H2A_MIRROR_ENROLLED_KEYS base64)",
     "  h2a remote mirror --url <u> --instance <id> --private-key <pem> [--root <path>] [--interval-ms <n> [--max <n>]]   (push this instance's registration to a remote ingester; ONE-SHOT by default. --interval-ms >= 5000 opts into the live daemon: same payload, repeated on a monotonic beat (15000-30000 recommended), overlap-guarded, backing off on transient errors and STOPPING on repeated 401/403 because re-enrollment is required. Kill-switch: H2A_MIRROR_PUSH_OFF)",
-    "  h2a remote identity [--config-dir <path>] [--json]",
+    "  h2a remote identity [--create] [--config-dir <path>] [--json]",
     ...(remoteControlEnabled
       ? [
           "  h2a remote enrol [--root <path>] [--confirm enrol]   (remote control: enroll this workstation node on the remote-control site; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
@@ -9194,15 +9195,18 @@ function runRemoteIdentityCommand(
   options?: H2ACliOptions
 ): number {
   let json = false;
+  let create = false;
   let configDir: string | undefined;
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok === "--help" || tok === "-h") {
-      streams.stdout.write("usage: h2a remote identity [--config-dir <path>] [--json]\n");
+      streams.stdout.write("usage: h2a remote identity [--create] [--config-dir <path>] [--json]\n");
       return 0;
     }
     if (tok === "--json") {
       json = true;
+    } else if (tok === "--create") {
+      create = true;
     } else if (tok === "--config-dir") {
       const val = tokens[++i];
       if (val === undefined || val.startsWith("-")) {
@@ -9216,7 +9220,12 @@ function runRemoteIdentityCommand(
     }
   }
   const env = options?.env ?? process.env;
-  const res = readPublicNodeIdentity({ ...(configDir !== undefined ? { configDir } : {}), env });
+  const keyOpts = { ...(configDir !== undefined ? { configDir } : {}), env };
+  const created = create ? generateNodeKey(keyOpts) : null;
+  const res =
+    created !== null && created.state !== "present"
+      ? ({ ok: false, reason: created.state } as const)
+      : readPublicNodeIdentity(keyOpts);
   if (!res.ok) {
     const out = json ? streams.stdout : streams.stderr;
     out.write(json ? `${JSON.stringify(res, null, 2)}\n` : `h2a remote identity: ${res.reason}\n`);
