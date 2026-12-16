@@ -57,7 +57,7 @@ const ownData = (obj: object, key: string): { readonly value: unknown } | undefi
 const sha256 = (payload: string): string =>
   `sha256:${createHash("sha256").update(payload, "utf8").digest("hex")}`;
 const isPlainObject = (raw: unknown): raw is Record<string, unknown> =>
-  typeof raw === "object" && raw !== null && !Array.isArray(raw) && !isProxy(raw)
+  typeof raw === "object" && raw !== null && !isProxy(raw) && !Array.isArray(raw)
   && (Object.getPrototypeOf(raw) === Object.prototype || Object.getPrototypeOf(raw) === null);
 
 const FIELD_CHECKS: Readonly<Record<HumanIntentOperationField, (v: unknown) => boolean>> = {
@@ -79,7 +79,7 @@ const FIELD_CHECKS: Readonly<Record<HumanIntentOperationField, (v: unknown) => b
 };
 
 export function digestEffectiveArgs(args: readonly string[]): string {
-  const densePlain = Array.isArray(args) && !isProxy(args) && Object.getPrototypeOf(args) === Array.prototype
+  const densePlain = !isProxy(args) && Array.isArray(args) && Object.getPrototypeOf(args) === Array.prototype
     && Reflect.ownKeys(args).length === args.length + 1;
   if (!densePlain) throw new TypeError("effective args must be a dense plain array");
   const copied: string[] = [];
