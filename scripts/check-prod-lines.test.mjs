@@ -8,9 +8,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scopedMkdtemp } from '../packages/h2a-runtime/src/scoped-temp.mjs';
 import {
+  DEFAULT_EXEMPTIONS_PATH,
   MAX_PRODUCTION_LINES,
   evaluate,
+  findExemption,
   isProductionPath,
+  loadExemptions,
   parseNumstatZ,
 } from './check-prod-lines.mjs';
 
@@ -255,5 +258,192 @@ describe('CLI against a throwaway git lab', () => {
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /added: 0/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  function writeExemptions(lab, exemptions) {
+    const file = join(lab, 'exemptions.json');
+    writeFileSync(file, JSON.stringify({ exemptions }, null, 2));
+    return file;
+  }
+
+  function exemptionEntry(headSha, overrides = {}) {
+    return {
+      pr: 1019,
+      lot: 'CLI1',
+      headSha,
+      paths: ['src/a.js', 'src/b.js'],
+      ceiling: 200,
+      review: 'review-test Astra GO pending exemption',
+      ...overrides,
+    };
+  }
+
+  it('passes and prints an audit line on an exact PR, SHA, path-set and ceiling match', () => {
+    const { lab, base } = labWith(
+      [['src/a.js', 1]],
+      [['src/a.js', 120], ['src/b.js', 80]],
+    );
+    try {
+      const head = git(lab, ['rev-parse', 'HEAD']);
+      const file = writeExemptions(lab, [exemptionEntry(head)]);
+      const r = run(lab, ['--base', base, '--head', head, '--pr', '1019', '--exemptions', file]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /Exemption applied:/);
+      assert.match(r.stdout, /PR #1019/);
+      assert.match(r.stdout, /CLI1/);
+      assert.match(r.stdout, new RegExp(head));
+      assert.match(r.stdout, /200\/200/);
+      assert.match(r.stdout, /review-test Astra GO pending exemption/);
+    } finally {
+      rmSync(lab, { recursive: true, force: true });
+    }
+  });
+
+  it('still fails for another PR number even when SHA, paths and count match', () => {
+    const { lab, base } = labWith(
+      [['src/a.js', 1]],
+      [['src/a.js', 120], ['src/b.js', 80]],
+    );
+    try {
+      const head = git(lab, ['rev-parse', 'HEAD']);
+      const file = writeExemptions(lab, [exemptionEntry(head)]);
+      const r = run(lab, ['--base', base, '--head', head, '--pr', '1020', '--exemptions', file]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /Exemption applied:/);
+      const noPr = run(lab, ['--base', base, '--head', head, '--exemptions', file]);
+      assert.equal(noPr.status, 1, noPr.stdout + noPr.stderr);
+    } finally {
+      rmSync(lab, { recursive: true, force: true });
+    }
+  });
+
+  it('still fails for another head SHA even when PR, paths and count match', () => {
+    const { lab, base } = labWith(
+      [['src/a.js', 1]],
+      [['src/a.js', 120], ['src/b.js', 80]],
+    );
+    try {
+      const approvedHead = git(lab, ['rev-parse', 'HEAD']);
+      writeLines(lab, 'docs/note.md', 'extra commit changes SHA\n');
+      const newHead = commitAll(lab, 'docs touch');
+      assert.notEqual(newHead, approvedHead);
+      const file = writeExemptions(lab, [exemptionEntry(approvedHead)]);
+      const r = run(lab, ['--base', base, '--head', newHead, '--pr', '1019', '--exemptions', file]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /Exemption applied:/);
+    } finally {
+      rmSync(lab, { recursive: true, force: true });
+    }
+  });
+
+  it('still fails when an extra production path is added even under the ceiling', () => {
+    const { lab, base } = labWith(
+      [['src/a.js', 1]],
+      [['src/a.js', 100], ['src/b.js', 80], ['src/c.js', 10]],
+    );
+    try {
+      const head = git(lab, ['rev-parse', 'HEAD']);
+      const file = writeExemptions(lab, [exemptionEntry(head, { ceiling: 200 })]);
+      const r = run(lab, ['--base', base, '--head', head, '--pr', '1019', '--exemptions', file]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /Exemption applied:/);
+    } finally {
+      rmSync(lab, { recursive: true, force: true });
+    }
+  });
+
+  it('still fails when the counted production lines exceed the entry ceiling', () => {
+    const { lab, base } = labWith(
+      [['src/a.js', 1]],
+      [['src/a.js', 121], ['src/b.js', 80]],
+    );
+    try {
+      const head = git(lab, ['rev-parse', 'HEAD']);
+      const file = writeExemptions(lab, [exemptionEntry(head, { ceiling: 200 })]);
+      const r = run(lab, ['--base', base, '--head', head, '--pr', '1019', '--exemptions', file]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /Exemption applied:/);
+    } finally {
+      rmSync(lab, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed (exit 2) on invalid --pr or malformed exemptions file', () => {
+    const { lab, base } = labWith([['src/a.js', 1]], [['src/a.js', 2]]);
+    try {
+      assert.equal(run(lab, ['--base', base, '--pr', '0']).status, 2);
+      assert.equal(run(lab, ['--base', base, '--pr', 'abc']).status, 2);
+      const bad = join(lab, 'bad.json');
+      writeFileSync(bad, '{"exemptions":[{"pr":1019,"headSha":"short"}]}');
+      assert.equal(run(lab, ['--base', base, '--pr', '1019', '--exemptions', bad]).status, 2);
+      assert.equal(run(lab, ['--base', base, '--exemptions', join(lab, 'missing.json')]).status, 2);
+    } finally {
+      rmSync(lab, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('exemption allowlist and matching', () => {
+  const sha = 'a'.repeat(40);
+  const entry = {
+    pr: 1019,
+    lot: 'CLI1',
+    headSha: sha,
+    paths: ['src/a.js', 'src/b.js'],
+    ceiling: 200,
+    review: 'review-1019-r2 Astra GO pending exemption',
+  };
+
+  it('matches only on exact PR, exact head SHA, and exact path set (order-independent)', () => {
+    assert.deepEqual(
+      findExemption([entry], { pr: 1019, headSha: sha, paths: ['src/b.js', 'src/a.js'] }),
+      entry,
+    );
+    assert.equal(findExemption([entry], { pr: 1020, headSha: sha, paths: ['src/a.js', 'src/b.js'] }), null);
+    assert.equal(findExemption([entry], { pr: 1019, headSha: 'b'.repeat(40), paths: ['src/a.js', 'src/b.js'] }), null);
+    assert.equal(
+      findExemption([entry], { pr: 1019, headSha: sha, paths: ['src/a.js', 'src/b.js', 'src/c.js'] }),
+      null,
+    );
+    assert.equal(findExemption([entry], { pr: 1019, headSha: sha, paths: ['src/a.js'] }), null);
+    assert.equal(findExemption([entry], { pr: null, headSha: sha, paths: ['src/a.js', 'src/b.js'] }), null);
+  });
+
+  it('evaluate applies an exemption only up to its ceiling', () => {
+    const entries = [
+      { path: 'src/a.js', additions: 120 },
+      { path: 'src/b.js', additions: 80 },
+    ];
+    const ok = evaluate(entries, MAX_PRODUCTION_LINES, { pr: 1019, headSha: sha, exemptions: [entry] });
+    assert.equal(ok.ok, true);
+    assert.deepEqual(ok.exemption, entry);
+    const over = evaluate(
+      [{ path: 'src/a.js', additions: 121 }, { path: 'src/b.js', additions: 80 }],
+      MAX_PRODUCTION_LINES,
+      { pr: 1019, headSha: sha, exemptions: [entry] },
+    );
+    assert.equal(over.ok, false);
+    assert.equal(over.exemption, null);
+  });
+
+  it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry', () => {
+    const exemptions = loadExemptions(DEFAULT_EXEMPTIONS_PATH);
+    assert.equal(exemptions.length, 1);
+    const seed = exemptions[0];
+    assert.equal(seed.pr, 1019);
+    assert.equal(seed.lot, 'CLI1');
+    assert.equal(seed.headSha, '2c548fc29b0a40bab89a449f9f7d8da9041d1aa3');
+    assert.equal(seed.ceiling, 890);
+    assert.equal(seed.review, 'review-1019-r2 Astra GO pending exemption');
+    assert.deepEqual([...seed.paths].sort(), [
+      'packages/agent-stats/src/cli.ts',
+      'packages/cli/bin/stp.mjs',
+      'packages/cli/package.json',
+      'packages/cli/src/index.mjs',
+      'packages/cli/src/inventory.mjs',
+      'packages/cli/src/surface-cli.mjs',
+      'packages/cli/src/surface/build.mjs',
+      'packages/cli/src/surface/manifest.mjs',
+    ]);
   });
 });
