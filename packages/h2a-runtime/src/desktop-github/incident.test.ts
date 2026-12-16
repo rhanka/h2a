@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, it } from "vitest";
@@ -74,7 +74,7 @@ it("thirtyFailuresProduceOneIncident", async () => {
   expect(allLines.filter((l) => l === "GITHUB_DESKTOP_SUSPENDED"
     || l === "INCIDENT_STATE_INVALID")).toHaveLength(29);
   expect(allLines.filter((l) => l === "CONSUMER_SPAWNED")).toHaveLength(0);
-  expect(readdirSync(root)).toEqual(["incident.json"]);
+  expect(readdirSync(root).sort()).toEqual([".incident.lock", "incident.json"]);
   const data = expectValidIncident(root, "KEYRING_LOCKED");
   expect(notices[0]).toBe(`GITHUB_DESKTOP_INCIDENT_OPENED ${data.incidentId} KEYRING_LOCKED`); }, 60000);
 it("openIncidentSkipsDesktopAndGithub", () => {
@@ -271,14 +271,18 @@ it("heldLockBlocksPublishAndClearWithoutTouchingIncident", () => {
   const id = opened.kind === "opened" ? opened.incident.incidentId : "";
   const before = readFileSync(join(root, "incident.json"));
   const lock = join(root, ".incident.lock");
-  writeFileSync(lock, "held\n", { mode: 0o600 });
+  const heldFd = openSync(lock, "w+", 0o600);
+  const flockTool = ["/usr/bin/flock", "/bin/flock"].find((tool) => existsSync(tool)) ?? "";
+  const held = spawnSync(flockTool, ["--exclusive", "--nonblock", "3"],
+    { stdio: ["ignore", "ignore", "ignore", heldFd], env: {} });
+  expect(held.status).toBe(0);
   const busyStart = Date.now();
   expect(clearIncident(root, id).kind).toBe("invalid");
   expect(publishIncident(root, "KEYRING_TIMEOUT").kind).toBe("invalid");
   // Nonblocking: a busy lock answers at once, never after a bounded wait.
   expect(Date.now() - busyStart).toBeLessThan(1000);
   expect(readFileSync(join(root, "incident.json")).equals(before)).toBe(true);
-  unlinkSync(lock);
+  closeSync(heldFd);
   expect(clearIncident(root, id).kind).toBe("cleared");
   expect(existsSync(join(root, "incident.json"))).toBe(false); }, 60000);
 it("recoveryInterleavingLeavesNewerIncidentAndSuspends", () => {
@@ -338,16 +342,18 @@ it("crashedHolderLockDoesNotBlockRecovery", async () => {
   const holder = join(ROOT, `holder-${seq++}.mjs`);
   const ready = join(ROOT, `holder-ready-${seq++}`);
   writeFileSync(holder, [
-    "import { readFileSync, writeFileSync } from \"node:fs\";",
+    "import { spawnSync } from \"node:child_process\";",
+    "import { openSync, writeFileSync } from \"node:fs\";",
     "import { join } from \"node:path\";",
-    "const [root, ready] = process.argv.slice(2);",
-    "const raw = readFileSync(\"/proc/\" + process.pid + \"/stat\", \"utf8\");",
-    "const start = raw.slice(raw.lastIndexOf(\") \") + 2).split(\" \")[19];",
-    "const line = process.pid + \" \" + start + \" \" + crypto.randomUUID() + \"\\n\";",
-    "writeFileSync(join(root, \".incident.lock\"), line, { mode: 0o600 });",
+    "const [root, ready, tool] = process.argv.slice(2);",
+    "const fd = openSync(join(root, \".incident.lock\"), \"w+\", 0o600);",
+    "const locked = spawnSync(tool, [\"--exclusive\", \"--nonblock\", \"3\"],",
+    "  { stdio: [\"ignore\", \"ignore\", \"ignore\", fd], env: {} });",
+    "if (locked.status !== 0) process.exit(2);",
     "writeFileSync(ready, \"ready\\n\");",
     "setInterval(() => undefined, 1000);", ""].join("\n"));
-  const child = spawn(process.execPath, [holder, root, ready], { stdio: "ignore" });
+  const flockTool = ["/usr/bin/flock", "/bin/flock"].find((tool) => existsSync(tool)) ?? "";
+  const child = spawn(process.execPath, [holder, root, ready, flockTool], { stdio: "ignore" });
   const closed = new Promise<number | null>((done) => child.on("close", done));
   for (let i = 0; i < 200 && !existsSync(ready); i++)
     await new Promise((done) => setTimeout(done, 25));
@@ -363,7 +369,7 @@ it("crashedHolderLockDoesNotBlockRecovery", async () => {
   expect(clearIncident(root, id).kind).toBe("cleared");
   expect(Date.now() - freedStart).toBeLessThan(1000);
   expect(existsSync(join(root, "incident.json"))).toBe(false);
-  expect(readdirSync(root)).toEqual([]); }, 60000);
+  expect(readdirSync(root)).toEqual([".incident.lock"]); }, 60000);
 it("concurrentReclaimersNeverDoubleHoldLock", async () => {
   const { root } = freshRuntime();
   const opened = publishIncident(root, "KEYRING_LOCKED");
@@ -372,16 +378,19 @@ it("concurrentReclaimersNeverDoubleHoldLock", async () => {
   const holder = join(ROOT, `holder5-${seq++}.mjs`);
   const holderReady = join(ROOT, `holder5-ready-${seq++}`);
   writeFileSync(holder, [
-    "import { readFileSync, writeFileSync } from \"node:fs\";",
+    "import { spawnSync } from \"node:child_process\";",
+    "import { openSync, writeFileSync } from \"node:fs\";",
     "import { join } from \"node:path\";",
-    "const [root, ready] = process.argv.slice(2);",
-    "const raw = readFileSync(\"/proc/\" + process.pid + \"/stat\", \"utf8\");",
-    "const start = raw.slice(raw.lastIndexOf(\") \") + 2).split(\" \")[19];",
-    "const line = process.pid + \" \" + start + \" \" + crypto.randomUUID() + \"\\n\";",
-    "writeFileSync(join(root, \".incident.lock\"), line, { mode: 0o600 });",
+    "const [root, ready, tool] = process.argv.slice(2);",
+    "const fd = openSync(join(root, \".incident.lock\"), \"w+\", 0o600);",
+    "const locked = spawnSync(tool, [\"--exclusive\", \"--nonblock\", \"3\"],",
+    "  { stdio: [\"ignore\", \"ignore\", \"ignore\", fd], env: {} });",
+    "if (locked.status !== 0) process.exit(2);",
     "writeFileSync(ready, \"ready\\n\");",
     "setInterval(() => undefined, 1000);", ""].join("\n"));
-  const holderChild = spawn(process.execPath, [holder, root, holderReady], { stdio: "ignore" });
+  const flockTool = ["/usr/bin/flock", "/bin/flock"].find((tool) => existsSync(tool)) ?? "";
+  const holderChild = spawn(process.execPath, [holder, root, holderReady, flockTool],
+    { stdio: "ignore" });
   const holderClosed = new Promise<number | null>((done) => holderChild.on("close", done));
   for (let i = 0; i < 200 && !existsSync(holderReady); i++)
     await new Promise((done) => setTimeout(done, 25));
@@ -408,8 +417,7 @@ it("concurrentReclaimersNeverDoubleHoldLock", async () => {
     "const mark = (name: string) => writeFileSync(at(name), \"x\\n\");",
     "const hooks = role === \"a\"",
     "  ? { afterLockAcquired: () => { mark(\"a-holds\"); waitFor(\"release-a\"); } }",
-    "  : { afterStaleObservation: () => { mark(\"b-observed\"); waitFor(\"a-holds\"); },",
-    "      afterStaleRename: () => { mark(\"b-renamed\"); waitFor(\"go-b\"); } };",
+    "  : { afterLockBusy: () => { mark(\"b-observed\"); waitFor(\"go-b\"); } };",
     "console.log(clearIncident(root, id, hooks).kind.toUpperCase());",
     ""].join("\n"));
   const tsx = fileURLToPath(new URL("../../../../node_modules/tsx/dist/cli.mjs", import.meta.url));
@@ -432,16 +440,15 @@ it("concurrentReclaimersNeverDoubleHoldLock", async () => {
   let b: RoleRun | undefined;
   let a: RoleRun | undefined;
   try {
-    b = runRole("b");
-    expect(await poll(() => existsSync(at("b-observed")))).toBe(true);
     a = runRole("a");
     expect(await poll(() => existsSync(at("a-holds")))).toBe(true);
-    await poll(() => existsSync(at("b-renamed")) || b!.settled());
-    if (existsSync(at("b-renamed"))) {
-      const contender = publishIncident(root, "KEYRING_TIMEOUT", {
-        afterLockAcquired: () => writeFileSync(at("c-holds"), "x\n") });
-      expect(contender.kind).toBe("exists");
-      writeFileSync(at("go-b"), "x\n"); }
+    b = runRole("b");
+    expect(await poll(() => existsSync(at("b-observed")))).toBe(true);
+    const contender = publishIncident(root, "KEYRING_TIMEOUT", {
+      afterLockAcquired: () => writeFileSync(at("c-holds"), "x\n") });
+    expect(contender.kind).toBe("invalid");
+    expect(existsSync(at("c-holds"))).toBe(false);
+    writeFileSync(at("go-b"), "x\n");
     writeFileSync(at("release-a"), "x\n");
     const both = await Promise.all([a.closed, b.closed]);
     expect([both[0]!.code, both[1]!.code]).toEqual([0, 0]);
@@ -449,11 +456,11 @@ it("concurrentReclaimersNeverDoubleHoldLock", async () => {
     expect(both[0]!.out).toContain("CLEARED");
     expect(both[1]!.out).toContain("INVALID");
     expect(existsSync(join(root, "incident.json"))).toBe(false);
-    expect(readdirSync(root)).toEqual([]); }
+    expect(readdirSync(root)).toEqual([".incident.lock"]); }
   finally {
     for (const run of [a, b]) {
       if (run !== undefined && !run.settled()) run.child.kill("SIGKILL"); } } }, 60000);
-it("threeContendersNeverEnterReclamationTogether", async () => {
+it("threeContendersNeverHoldReacquiredLockTogether", async () => {
   const { root } = freshRuntime();
   const opened = publishIncident(root, "KEYRING_LOCKED");
   expect(opened.kind).toBe("opened");
@@ -466,7 +473,7 @@ it("threeContendersNeverEnterReclamationTogether", async () => {
     "const [root, ready] = process.argv.slice(2);",
     "const raw = readFileSync(\"/proc/\" + process.pid + \"/stat\", \"utf8\");",
     "const start = raw.slice(raw.lastIndexOf(\") \") + 2).split(\" \")[19];",
-    "for (const name of [\".incident.lock\", \".incident.reclaim.lock\"]) {",
+    "for (const name of [\".incident.lock\"]) {",
     "  const line = process.pid + \" \" + start + \" \" + crypto.randomUUID() + \"\\n\";",
     "  writeFileSync(join(root, name), line, { mode: 0o600 }); }",
     "writeFileSync(ready, \"ready\\n\");",
@@ -497,10 +504,8 @@ it("threeContendersNeverEnterReclamationTogether", async () => {
     "    Atomics.wait(cell, 0, 0, 10); } };",
     "const mark = (name: string) => writeFileSync(at(name), \"x\\n\");",
     "const hooks = role === \"a\"",
-    "  ? { afterStaleRename: () => { mark(\"a-in-reclaim\"); waitFor(\"go-a\"); },",
-    "      afterLockAcquired: () => { mark(\"a-holds\"); waitFor(\"release-a\"); } }",
-    "  : { afterReclaimObservation: () => { mark(\"b-observed-reclaim\"); waitFor(\"go-b\"); },",
-    "      afterReclaimRename: () => { mark(\"b-renamed-reclaim\"); waitFor(\"go-b-restore\"); } };",
+    "  ? { afterLockBusy: () => { mark(\"a-observed\"); waitFor(\"go-a\"); } }",
+    "  : { afterLockAcquired: () => { mark(\"b-holds\"); waitFor(\"release-b\"); } };",
     "console.log(clearIncident(root, id, hooks).kind.toUpperCase());",
     ""].join("\n"));
   const tsx = fileURLToPath(new URL("../../../../node_modules/tsx/dist/cli.mjs", import.meta.url));
@@ -525,26 +530,24 @@ it("threeContendersNeverEnterReclamationTogether", async () => {
   let a: RoleRun | undefined;
   try {
     b = runRole("b");
-    expect(await poll(() => existsSync(at("b-observed-reclaim")))).toBe(true);
+    expect(await poll(() => existsSync(at("b-holds")))).toBe(true);
     a = runRole("a");
-    expect(await poll(() => existsSync(at("a-in-reclaim")))).toBe(true);
-    go("go-b");
-    expect(await poll(() => existsSync(at("b-renamed-reclaim")))).toBe(true);
+    expect(await poll(() => existsSync(at("a-observed")))).toBe(true);
     const contender = publishIncident(root, "KEYRING_TIMEOUT", {
       afterLockAcquired: () => writeFileSync(at("c-holds"), "x\n") });
-    expect(contender.kind).toBe("exists");
+    expect(contender.kind).toBe("invalid");
     expect(existsSync(at("c-holds"))).toBe(false);
-    go("go-b-restore");
     go("go-a");
-    go("release-a");
+    go("release-b");
     const both = await Promise.all([a.closed, b.closed]);
     expect([both[0]!.code, both[1]!.code]).toEqual([0, 0]);
-    expect(both[0]!.out).toContain("CLEARED");
-    expect(both[1]!.out).toContain("INVALID");
+    expect(both[1]!.out).toContain("CLEARED");
+    expect(both[0]!.out).toContain("INVALID");
+    expect(existsSync(at("c-holds"))).toBe(false);
     expect(existsSync(join(root, "incident.json"))).toBe(false);
-    expect(readdirSync(root)).toEqual([]); }
+    expect(readdirSync(root)).toEqual([".incident.lock"]); }
   finally {
-    for (const name of ["go-b", "go-b-restore", "go-a", "release-a"])
+    for (const name of ["go-a", "release-b"])
       try { go(name); } catch { /* already released */ }
     for (const run of [a, b]) {
       if (run !== undefined && !run.settled()) run.child.kill("SIGKILL"); } } }, 60000);
