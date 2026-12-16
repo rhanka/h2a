@@ -46,6 +46,7 @@ export function verifyDirInventory(r: ImportReceiptV1, m: AgyManifestEntry): voi
 /** Validate mount topology, unique mountIds, parent tree, stacking, fsType, and access (#893 P1 7a.3). */
 export function verifyObsTopology(
   ro: R, man: AgyEnforcementManifestV1, cat: ReadonlyMap<unknown, AgyCatalogEntry>, rr: readonly ImportReceiptV1[],
+  dynRoots: ReadonlyMap<string, string>,
 ): void {
   const manTgt = new Map(man.entries.map((e) => [e.target, e]));
   const recById = new Map(rr.map((r) => [r.entryId, r]));
@@ -67,7 +68,7 @@ export function verifyObsTopology(
     chk(m.propagation === "private" && m.access === entry!.effectiveAccess,
       "agy-mount-access", `Invalid mount access or propagation at ${m.target}`);
     const c = cat.get(entry!.catalogueEntryId)!;
-    chk(m.fsType === entry!.fsType && m.mountRoot === (c.expectedMountRoot ?? entry!.sourcePath),
+    chk(m.fsType === entry!.fsType && m.mountRoot === (c.expectedMountRoot ?? dynRoots.get(entry!.entryId)),
       "agy-mount-provenance", `Unexpected fsType or mountRoot at ${m.target}`);
     chk(entry!.sourceClass === "private-fs"
       || (objOk(m.underlyingObject) && sameObj(m.underlyingObject, recById.get(entry!.entryId)!.resultingIdentity)),
