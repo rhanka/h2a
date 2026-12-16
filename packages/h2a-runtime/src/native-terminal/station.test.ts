@@ -10,7 +10,13 @@ import xtermMod from "@xterm/headless";
 
 import type { RemoteCliConfig } from "../config.js";
 import { paneLaneIdentifiers } from "../pane-core/sessions.js";
-import { loadRegistry, ownerStoppedRestartIdentity, type RegistryEntry } from "../registry.js";
+import {
+  finalizeOwnerStopIntent,
+  loadRegistry,
+  ownerStoppedRestartIdentity,
+  recordOwnerStopIntent,
+  type RegistryEntry,
+} from "../registry.js";
 import { readProcessStartTime } from "../proc-identity.js";
 import type { DiscoveredSession } from "../restore-plan.js";
 import type {
@@ -21,7 +27,17 @@ import type {
 } from "./host.js";
 import { createNativeStatusBar } from "./op.js";
 import { NativeTerminalRemoteError, type NativePaneStopFence } from "./protocol.js";
-import { buildRightPanelSnapshot, type RightPanelDecision, type RightPanelSessionStatus, type RightPanelSnapshot } from "./right-panel.js";
+import {
+  buildRightPanelSnapshot,
+  type RightPanelDecision,
+  type RightPanelSessionStatus,
+  type RightPanelSnapshot,
+} from "./right-panel.js";
+import {
+  buildLiveRightPanelSnapshot,
+  resolvePinnedRowsForGroup,
+  sanitizeCachedSnapshot,
+} from "./right-panel-snapshot.js";
 import type { SessionViewStatusBar } from "./session-view.js";
 import type { DraftRecoveryRecord } from "./draft-recovery-view.js";
 import {
@@ -700,6 +716,8 @@ type HarnessOptions = {
   columns?: number;
   rows?: number;
   tty?: boolean;
+  /** Reuse an existing fictitious home directory across station reopen. */
+  home?: string;
   /** Raw content of the persisted station state, or absent. */
   state?: string;
   /** INJ L2 hosts answer the ping with `composerBrokerVersion: 1`. */
@@ -770,8 +788,8 @@ class Harness {
     const tty = options.tty ?? false;
     this.stdin = new FakeInput(tty);
     this.stdout = new FakeOutput(options.columns ?? 160, options.rows ?? 40, tty);
-    this.home = mkdtempSync(join(tmpdir(), "h2a-station-"));
-    tempDirs.push(this.home);
+    this.home = options.home ?? mkdtempSync(join(tmpdir(), "h2a-station-"));
+    if (options.home === undefined) tempDirs.push(this.home);
     this.statePath = join(this.home, "config", STATION_STATE_FILE_NAME);
     if (options.state !== undefined) {
       mkdirSync(dirname(this.statePath), { recursive: true });
@@ -805,11 +823,13 @@ class Harness {
       }
       host.add(fixture.id).emit(`${fixture.label} ready\r\n`);
     }
-    mkdirSync(join(this.home, ".h2a", "presence"), { recursive: true });
-    writeFileSync(
-      join(this.home, "registry.json"),
-      JSON.stringify({ version: 1, entries }, null, 2),
-    );
+    if (options.home === undefined) {
+      mkdirSync(join(this.home, ".h2a", "presence"), { recursive: true });
+      writeFileSync(
+        join(this.home, "registry.json"),
+        JSON.stringify({ version: 1, entries }, null, 2),
+      );
+    }
   }
 
   /** Queue a step: one runs each time the station reaches its idle pause. */
@@ -4371,6 +4391,703 @@ describe("explicit pane stop", () => {
       expect(h.execCalls).toEqual([]);
       expect(JSON.parse(readFileSync(path, "utf8")).entries[0].stopIntent).toBeUndefined();
     }
+  });
+});
+
+describe("durable stopped-row projection (#997 D)", () => {
+  it("owner_stopped_row_survives_station_reopen_even_when_unpinned", async () => {
+    await import("../index.js");
+    const socket = "/fake/host-1.sock";
+    const name = "h2a-unpinned-lane";
+    const h1 = new Harness({
+      sessions: [{
+        id: name,
+        project: "h2a",
+        label: "unpinned-lane",
+        host: socket,
+        mtime: 1_700_000_100_000,
+        convId: S2C1,
+      }],
+    });
+    const path = join(h1.home, "registry.json");
+    const reg = JSON.parse(readFileSync(path, "utf8")) as { version: number; entries: RegistryEntry[] };
+    reg.entries[0]!.launchConfigCapturedAt = "2026-01-01T00:00:00.000Z";
+    reg.entries[0]!.remoteControlName = "custom-rc";
+    writeFileSync(path, JSON.stringify(reg, null, 2));
+    const session = h1.fleet.session(name);
+    session.facet = "cli";
+    session.foregroundProcessGroup = 123;
+    h1.fleet.host(socket).onPaneStop = () => session.end(0);
+    h1.step(
+      (x) => x.gesture(name, "pane-stop"),
+      h1.waitUntil((x) => squashed(x.stdout.text()).includes(`Stop ${name}?`), "stop confirmation"),
+      (x) => x.stdin.type("\r"),
+      h1.waitUntil((x) => x.of("gesture").some((e) => e.gesture === "pane-stop"), "pane stop outcome", 4000),
+    );
+    await h1.run();
+    const afterStop = loadRegistry(path);
+    expect(afterStop.state).toBe("ok");
+    if (afterStop.state !== "ok") throw new Error("registry unreadable after stop");
+    const stoppedEntry = afterStop.entries[0]!;
+    expect(stoppedEntry.stopIntent?.state).toBe("effect.succeeded");
+
+    for (const lazy of [false, true] as const) {
+      const reopened = new Harness({
+        home: h1.home,
+        tty: true,
+        sessions: [],
+        station: { lazy },
+      });
+      reopened.autoDetach = false;
+      reopened.step(
+        reopened.waitUntil(
+          (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+          `hydrated reopen (lazy=${lazy})`,
+        ),
+        (x) => {
+          const row = x.row(name) as RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+            stoppedByOwner?: boolean;
+            ownerRestart?: unknown;
+            relaunch?: unknown;
+          };
+          expect(row.status).toBe("paused");
+          expect(row.stoppedByOwner).toBe(true);
+          expect(row.relaunch).toBeUndefined();
+          expect(row.ownerRestart).toMatchObject({
+            state: "ready",
+            id: name,
+            managedName: name,
+            opId: stoppedEntry.stopIntent?.opId,
+            revision: stoppedEntry.stopIntent?.revision,
+            convId: S2C1,
+          });
+          expect(panelTreeRows(x).some((line) => line.includes("unpinned-lane"))).toBe(true);
+          x.selectRow(name);
+          x.stdin.type(DETACH);
+        },
+      );
+      expect(await reopened.run()).toBe(0);
+      expect(reopened.execCalls).toEqual([]);
+    }
+
+    const unknownEntry: RegistryEntry = {
+      ...stoppedEntry,
+      id: "unpinned-unknown",
+      tmuxSession: "h2a-unpinned-unknown",
+      label: "unpinned-unknown",
+      convId: S2C2,
+      stopIntent: { ...stoppedEntry.stopIntent!, state: "effect.unknown" },
+    };
+    const missingProofEntry: RegistryEntry = {
+      ...stoppedEntry,
+      id: "unpinned-no-proof",
+      tmuxSession: "h2a-unpinned-no-proof",
+      label: "unpinned-no-proof",
+      convId: undefined,
+      stopIntent: { ...stoppedEntry.stopIntent!, convId: undefined },
+    };
+    const multiReg = join(h1.home, "registry-variants.json");
+    writeFileSync(multiReg, JSON.stringify({ version: 1, entries: [stoppedEntry, unknownEntry, missingProofEntry] }));
+    const liveSnap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home: h1.home,
+      registryPath: multiReg,
+      config: {
+        layout: {
+          groups: [
+            { title: "core", open: true, projects: ["h2a"], pinned: [{ convId: S2C1, label: "pinned-lane" }] },
+          ],
+        },
+      },
+      collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      trackSources: [],
+    });
+    const core = liveSnap.workspaces.find((w) => w.title === "core")!;
+    const pinnedRow = core.pinned?.[0] as (typeof core.pinned extends readonly (infer T)[] ? T : never) & {
+      ownerRestart?: unknown;
+    };
+    expect(pinnedRow?.relaunch).toBeUndefined();
+    expect(pinnedRow?.ownerRestart).toMatchObject({ state: "ready", convId: S2C1 });
+    const unknownRow = core.sessions.find((s) => s.id === "h2a-unpinned-unknown") as {
+      stoppedByOwner?: boolean;
+      stopOutcome?: string;
+      ownerRestart?: unknown;
+    } | undefined;
+    expect(unknownRow).toMatchObject({
+      stoppedByOwner: true,
+      stopOutcome: "effect.unknown",
+      ownerRestart: { state: "stop-unknown", id: "unpinned-unknown" },
+    });
+    const noProofRow = core.sessions.find((s) => s.id === "h2a-unpinned-no-proof") as {
+      ownerRestart?: unknown;
+    } | undefined;
+    expect(noProofRow?.ownerRestart).toMatchObject({ state: "unavailable", reason: "conversation-unverified" });
+
+    const sanitized = sanitizeCachedSnapshot(liveSnap);
+    const cachedCore = sanitized.workspaces.find((w) => w.title === "core")!;
+    expect((cachedCore.pinned?.[0] as { ownerRestart?: unknown })?.ownerRestart).toBeUndefined();
+    expect(cachedCore.sessions.every((s) => (s as { ownerRestart?: unknown }).ownerRestart === undefined)).toBe(true);
+    const cachedPins = resolvePinnedRowsForGroup({
+      group: { title: "core", projects: ["h2a"], pinned: [{ convId: S2C1, label: "pinned-lane" }] },
+      home: h1.home,
+      registryEntries: [stoppedEntry],
+      cached: true,
+    });
+    expect((cachedPins.pinned[0] as { ownerRestart?: unknown })?.ownerRestart).toBeUndefined();
+  });
+
+  it("ordinary_click_and_automatic_restore_cannot_restart_owner_stopped_session", async () => {
+    const p0Group = {
+      title: "P0",
+      open: true,
+      permanent: true,
+      managerConvId: S2C1,
+      projects: ["h2a"],
+      pinned: [{ convId: S2C1, label: "p0-stopped", role: "conductor" }],
+    };
+    const otherGroup = { title: "lanes", open: true, projects: ["track"] };
+    const h = new Harness({
+      tty: true,
+      sessions: [],
+      deadSessions: [
+        {
+          id: "h2a-p0-stopped",
+          project: "h2a",
+          label: "p0-stopped",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_200_000,
+          convId: S2C1,
+        },
+        {
+          id: "h2a-unpinned-stopped",
+          project: "track",
+          label: "unpinned-stopped",
+          host: "/fake/host-1.sock",
+          mtime: 1_700_000_100_000,
+          convId: S2C2,
+        },
+      ],
+      layoutConfig: { layout: { groups: [p0Group, otherGroup] } },
+      scanReader: (_maxAge, home) => [
+        {
+          project: "h2a",
+          mtimeMs: 1_700_000_200_000,
+          tool: "claude",
+          sid: S2C1,
+          cwd: join(home, "src", "h2a"),
+          origin: "scan",
+          label: "p0-stopped",
+          managedName: "h2a-p0-stopped",
+        },
+        {
+          project: "track",
+          mtimeMs: 1_700_000_100_000,
+          tool: "claude",
+          sid: S2C2,
+          cwd: join(home, "src", "track"),
+          origin: "scan",
+          label: "unpinned-stopped",
+          managedName: "h2a-unpinned-stopped",
+        },
+      ],
+      station: { lazy: false },
+    });
+    h.autoDetach = false;
+    const regPath = join(h.home, "registry.json");
+    const reg = JSON.parse(readFileSync(regPath, "utf8")) as { version: number; entries: RegistryEntry[] };
+    for (const entry of reg.entries) {
+      entry.launchConfigCapturedAt = "2026-01-01T00:00:00.000Z";
+      entry.remoteControlName = `rc-${entry.label}`;
+    }
+    writeFileSync(regPath, JSON.stringify(reg, null, 2));
+    for (const [id, convId] of [["h2a-p0-stopped", S2C1], ["h2a-unpinned-stopped", S2C2]] as const) {
+      const target = { id, kind: "local-native" as const, managedName: id, convId };
+      const receipt = recordOwnerStopIntent({
+        ...target,
+        nativeStop: { generation: "fake-gen", incarnation: `inc-${id}`, bindingConvId: convId },
+      }, { path: regPath });
+      finalizeOwnerStopIntent(target, { opId: receipt.opId, state: "effect.succeeded" }, { path: regPath });
+    }
+
+    let cardsBefore = 0;
+    h.step(
+      h.waitUntil(
+        (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+        "automatic restore settled",
+      ),
+      (x) => {
+        expect(x.execCalls).toEqual([]);
+        const p0Pin = x.lastSnapshot().workspaces.find((w) => w.title === "P0")?.pinned?.[0] as {
+          relaunch?: unknown;
+          ownerRestart?: unknown;
+          stoppedByOwner?: boolean;
+        } | undefined;
+        expect(p0Pin?.stoppedByOwner).toBe(true);
+        expect(p0Pin?.relaunch).toBeUndefined();
+        expect(p0Pin?.ownerRestart).toMatchObject({ state: "ready", convId: S2C1 });
+        const unpinnedRow = x.row("h2a-unpinned-stopped") as {
+          relaunch?: unknown;
+          ownerRestart?: unknown;
+          stoppedByOwner?: boolean;
+        };
+        expect(unpinnedRow.stoppedByOwner).toBe(true);
+        expect(unpinnedRow.relaunch).toBeUndefined();
+        expect(unpinnedRow.ownerRestart).toMatchObject({ state: "ready", convId: S2C2 });
+
+        cardsBefore = x.of("card").length;
+        x.selectRow("h2a-unpinned-stopped");
+        x.stdin.type("\r");
+      },
+      h.waitUntil((x) => x.of("card").length > cardsBefore, "unpinned ordinary-enter card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended" });
+        expect(x.of("card").at(-1)?.text).toContain("arrêt manuel");
+        expect(x.execCalls).toEqual([]);
+        x.stdin.type("\r");
+        cardsBefore = x.of("card").length;
+        const clickRow = panelRowOf(x, 1, "unpinned-stopped");
+        x.stdin.type(`\x1b[<0;4;${clickRow}M\x1b[<0;4;${clickRow}m`);
+      },
+      h.waitUntil((x) => x.of("card").length > cardsBefore, "unpinned ordinary-click card"),
+      (x) => {
+        expect(x.execCalls).toEqual([]);
+        x.stdin.type("\r");
+        cardsBefore = x.of("card").length;
+        x.walkTo((line) => line.includes("p0-stopped"), "p0-stopped");
+        x.stdin.type("\r");
+      },
+      h.waitUntil((x) => x.of("card").length > cardsBefore, "pinned ordinary-enter card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended" });
+        expect(x.of("card").at(-1)?.text).toContain("arrêt manuel");
+        expect(x.execCalls).toEqual([]);
+        x.stdin.type("\r");
+        x.stdin.type(DETACH);
+      },
+    );
+    expect(await h.run()).toBe(0);
+    expect(h.execCalls).toEqual([]);
+    expect(h.fleet.all().every((s) => s.writes.length === 0)).toBe(true);
+  });
+
+  it("pin_owner_restart_rejects_conflicting_conv_id_and_requires_exact_match", async () => {
+    const home = mkdtempSync(join(tmpdir(), "h2a-pin-collision-"));
+    tempDirs.push(home);
+    const cwd = join(home, "src", "h2a");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(join(home, ".h2a", "presence"), { recursive: true });
+    const verifiedOther = {
+      id: "shared-pin-other",
+      tool: "claude",
+      kind: "local-native",
+      cwd,
+      label: "shared-pin",
+      tmuxSession: "h2a-shared-pin",
+      source: "run",
+      sessionClass: "human",
+      convId: S2C2,
+      launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+      remoteControlName: "rc-other",
+      restorePolicy: "manual",
+      restorePolicyRevision: 2,
+      lastSeenAt: "2026-01-01T00:02:00.000Z",
+      enrolledAt: "2026-01-01T00:00:00.000Z",
+      stopIntent: {
+        opId: "op-other-verified",
+        revision: 2,
+        state: "effect.succeeded",
+        convId: S2C2,
+        requestedAt: "2026-01-01T00:02:00.000Z",
+        updatedAt: "2026-01-01T00:02:00.000Z",
+        nativeStop: {
+          managedName: "h2a-shared-pin",
+          generation: "fake-gen",
+          incarnation: "inc-other",
+          verifiedConvId: S2C2,
+          launch: {
+            tool: "claude",
+            cwd,
+            launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+            remoteControlName: "rc-other",
+            memoryMaxBytes: null,
+          },
+        },
+      },
+    } as RegistryEntry;
+    const unverifiedPinned = {
+      id: "shared-pin-owner",
+      tool: "claude",
+      kind: "local-native",
+      cwd,
+      label: "shared-pin",
+      tmuxSession: "h2a-shared-pin",
+      source: "run",
+      sessionClass: "human",
+      convId: S2C1,
+      restorePolicy: "manual",
+      restorePolicyRevision: 1,
+      lastSeenAt: "2026-01-01T00:01:00.000Z",
+      enrolledAt: "2026-01-01T00:00:00.000Z",
+      stopIntent: {
+        opId: "op-pinned-unverified",
+        revision: 1,
+        state: "effect.succeeded",
+        convId: S2C1,
+        requestedAt: "2026-01-01T00:01:00.000Z",
+        updatedAt: "2026-01-01T00:01:00.000Z",
+      },
+    } as RegistryEntry;
+    const convlessSameName = {
+      ...unverifiedPinned,
+      id: "shared-pin-convless",
+      convId: undefined,
+      stopIntent: {
+        ...unverifiedPinned.stopIntent!,
+        opId: "op-convless",
+        convId: undefined,
+      },
+    } as RegistryEntry;
+    const config = {
+      layout: {
+        groups: [
+          {
+            title: "core",
+            open: true,
+            projects: ["h2a"],
+            pinned: [{ convId: S2C1, label: "shared-pin" }],
+          },
+        ],
+      },
+    };
+    const regBoth = join(home, "reg-both.json");
+    writeFileSync(regBoth, JSON.stringify({ version: 1, entries: [unverifiedPinned, verifiedOther] }));
+    const regConvless = join(home, "reg-convless.json");
+    writeFileSync(regConvless, JSON.stringify({ version: 1, entries: [convlessSameName, verifiedOther] }));
+    const noUnmanaged = {
+      listProcesses: () => [],
+      readUid: () => undefined,
+      readCwd: () => undefined,
+    };
+    const fakeProbes = {
+      listTmuxPanes: async () => ({ known: true as const, panes: [] }),
+      listProcProcesses: () => [],
+      listClaudeSessions: () => [],
+    };
+    for (const consultationMode of [false, true] as const) {
+      const snapBoth = await buildLiveRightPanelSnapshot({
+        currentSessionId: "",
+        home,
+        h2aRoot: join(home, ".h2a"),
+        env: {},
+        registryPath: regBoth,
+        config,
+        consultationMode,
+        collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+        listTmux: async () => ({ known: true, sessions: [] }),
+        activeWriterProbes: fakeProbes,
+        unmanagedProbe: noUnmanaged,
+        listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+        trackSources: [],
+      });
+      const pinBoth = snapBoth.workspaces.find((w) => w.title === "core")?.pinned?.[0];
+      expect(pinBoth?.stoppedByOwner).toBe(true);
+      expect(pinBoth?.relaunch).toBeUndefined();
+      expect(pinBoth?.ownerRestart).toMatchObject({
+        state: "unavailable",
+        reason: "conversation-unverified",
+        id: "shared-pin-owner",
+        convId: S2C1,
+        opId: "op-pinned-unverified",
+        revision: 1,
+      });
+      expect(pinBoth?.ownerRestart?.convId).not.toBe(S2C2);
+      expect(pinBoth?.ownerRestart?.opId).not.toBe("op-other-verified");
+
+      const snapConvless = await buildLiveRightPanelSnapshot({
+        currentSessionId: "",
+        home,
+        h2aRoot: join(home, ".h2a"),
+        env: {},
+        registryPath: regConvless,
+        config,
+        consultationMode,
+        collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+        listTmux: async () => ({ known: true, sessions: [] }),
+        activeWriterProbes: fakeProbes,
+        unmanagedProbe: noUnmanaged,
+        listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+        trackSources: [],
+      });
+      const pinConvless = snapConvless.workspaces.find((w) => w.title === "core")?.pinned?.[0];
+      expect(pinConvless?.stoppedByOwner).toBe(true);
+      expect(pinConvless?.relaunch).toBeUndefined();
+      expect(pinConvless?.ownerRestart).toMatchObject({
+        state: "unavailable",
+        reason: "conversation-unverified",
+        convId: S2C1,
+      });
+      expect(pinConvless?.ownerRestart?.convId).not.toBe(S2C2);
+      expect(pinConvless?.ownerRestart?.opId).not.toBe("op-other-verified");
+    }
+  });
+
+  it("unpinned_stopped_rows_survive_name_collisions_with_unambiguous_ids_and_conflict_status", async () => {
+    const mkVerifiedStopped = (
+      id: string,
+      label: string,
+      managedName: string,
+      convId: string,
+      cwd: string,
+      opId: string,
+      revision: number,
+    ): RegistryEntry => ({
+      id,
+      tool: "claude",
+      kind: "local-native",
+      cwd,
+      label,
+      tmuxSession: managedName,
+      source: "run",
+      sessionClass: "human",
+      convId,
+      launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+      remoteControlName: `rc-${id}`,
+      restorePolicy: "manual",
+      restorePolicyRevision: revision,
+      lastSeenAt: `2026-01-01T00:0${revision}:00.000Z`,
+      enrolledAt: "2026-01-01T00:00:00.000Z",
+      stopIntent: {
+        opId,
+        revision,
+        state: "effect.succeeded",
+        convId,
+        requestedAt: `2026-01-01T00:0${revision}:00.000Z`,
+        updatedAt: `2026-01-01T00:0${revision}:00.000Z`,
+        nativeStop: {
+          managedName,
+          generation: "fake-gen",
+          incarnation: `inc-${id}`,
+          verifiedConvId: convId,
+          launch: {
+            tool: "claude",
+            cwd,
+            launchConfigCapturedAt: "2026-01-01T00:00:00.000Z",
+            remoteControlName: `rc-${id}`,
+            memoryMaxBytes: null,
+          },
+        },
+      },
+    } as RegistryEntry);
+
+    // 1) Live different-conversation session sharing the stopped session's managed name.
+    const hLive = new Harness({
+      tty: true,
+      sessions: [{
+        id: "h2a-shared-lane",
+        project: "h2a",
+        label: "shared-live",
+        host: "/fake/host-1.sock",
+        mtime: 1_700_000_200_000,
+        convId: S2C2,
+      }],
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
+      station: { lazy: false },
+    });
+    hLive.autoDetach = false;
+    const liveRegPath = join(hLive.home, "registry.json");
+    const liveReg = JSON.parse(readFileSync(liveRegPath, "utf8")) as { version: number; entries: RegistryEntry[] };
+    const liveCwd = join(hLive.home, "src", "h2a");
+    const stoppedColliding = mkVerifiedStopped("shared-old", "shared-old", "h2a-shared-lane", S2C1, liveCwd, "op-old", 1);
+    writeFileSync(liveRegPath, JSON.stringify({ version: 1, entries: [stoppedColliding, ...liveReg.entries] }, null, 2));
+
+    let liveCardsBefore = 0;
+    let collidingRowId = "";
+    hLive.step(
+      hLive.waitUntil(
+        (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+        "live collision hydrated",
+      ),
+      (x) => {
+        const core = x.lastSnapshot().workspaces.find((w) => w.title === "core")!;
+        const liveRow = core.sessions.find((s) => s.id === "h2a-shared-lane");
+        expect(liveRow).toBeDefined();
+        expect(liveRow?.convId).toBe(S2C2);
+        const stoppedRow = core.sessions.find((s) => s.convId === S2C1) as
+          | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+              stoppedByOwner?: boolean;
+              ownerRestart?: unknown;
+              relaunch?: unknown;
+            })
+          | undefined;
+        expect(stoppedRow).toBeDefined();
+        expect(stoppedRow?.id).not.toBe("h2a-shared-lane");
+        expect(new Set(core.sessions.map((s) => s.id)).size).toBe(core.sessions.length);
+        expect(stoppedRow?.stoppedByOwner).toBe(true);
+        expect(stoppedRow?.status).toBe("paused");
+        expect(stoppedRow?.relaunch).toBeUndefined();
+        expect(stoppedRow?.ownerRestart).toMatchObject({
+          state: "unavailable",
+          reason: "active-elsewhere",
+          id: "shared-old",
+          managedName: "h2a-shared-lane",
+          convId: S2C1,
+          opId: "op-old",
+          revision: 1,
+        });
+        collidingRowId = stoppedRow!.id;
+        liveCardsBefore = x.of("card").length;
+        x.selectRow(collidingRowId);
+        x.stdin.type("\r");
+      },
+      hLive.waitUntil((x) => x.of("card").length > liveCardsBefore, "colliding stopped enter card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended", sessionId: S2C1 });
+        x.stdin.type("\r");
+        x.stdin.type(DETACH);
+      },
+    );
+    expect(await hLive.run()).toBe(0);
+    expect(hLive.execCalls).toEqual([]);
+    expect(hLive.fleet.all().every((s) => s.writes.length === 0)).toBe(true);
+
+    // Verify consultationMode also preserves the stopped row as unavailable across live name collision.
+    const consultLiveSnap = await buildLiveRightPanelSnapshot({
+      currentSessionId: "",
+      home: hLive.home,
+      h2aRoot: join(hLive.home, ".h2a"),
+      env: {},
+      registryPath: liveRegPath,
+      config: { layout: { groups: [{ title: "core", open: true, projects: ["h2a"] }] } },
+      consultationMode: true,
+      collectNative: async () => ({
+        complete: true,
+        sessions: [{
+          id: "h2a-shared-lane",
+          socketPath: "/fake/host-1.sock",
+          pid: 4242,
+          cwd: liveCwd,
+          startedAt: 1_700_000_200_000,
+          status: "running",
+          latestSeq: 1,
+          exit: null,
+          stopSignal: null,
+          controlled: false,
+          controller: null,
+          controllerEpoch: 0,
+          cols: 88,
+          rows: 39,
+          generation: "fake-gen",
+          incarnation: "inc-live",
+        }],
+        hosts: [{ socketPath: "/fake/host-1.sock", client: { list: async () => [], close() {} } }],
+      }),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      activeWriterProbes: {
+        listTmuxPanes: async () => ({ known: true, panes: [] }),
+        listProcProcesses: () => [],
+        listClaudeSessions: () => [],
+      },
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
+      listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+      trackSources: [],
+    });
+    const consultCore = consultLiveSnap.workspaces.find((w) => w.title === "core")!;
+    const consultStopped = consultCore.sessions.find((s) => s.convId === S2C1) as
+      | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+          stoppedByOwner?: boolean;
+          ownerRestart?: unknown;
+        })
+      | undefined;
+    expect(consultStopped).toBeDefined();
+    expect(consultStopped?.id).not.toBe("h2a-shared-lane");
+    expect(consultStopped?.ownerRestart).toMatchObject({
+      state: "unavailable",
+      reason: "active-elsewhere",
+      convId: S2C1,
+      managedName: "h2a-shared-lane",
+    });
+
+    // 2) Two historical stopped conversations sharing the same managed name.
+    const hHist = new Harness({
+      tty: true,
+      sessions: [],
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
+      station: { lazy: false },
+    });
+    hHist.autoDetach = false;
+    const histCwd = join(hHist.home, "src", "h2a");
+    mkdirSync(histCwd, { recursive: true });
+    const histRegPath = join(hHist.home, "registry.json");
+    const histOne = mkVerifiedStopped("hist-1", "hist-one", "h2a-hist-lane", S2C1, histCwd, "op-h1", 1);
+    const histTwo = mkVerifiedStopped("hist-2", "hist-two", "h2a-hist-lane", S2C2, histCwd, "op-h2", 2);
+    writeFileSync(histRegPath, JSON.stringify({ version: 1, entries: [histOne, histTwo] }, null, 2));
+
+    let histCardsBefore = 0;
+    let histRow1Id = "";
+    let histRow2Id = "";
+    hHist.step(
+      hHist.waitUntil(
+        (x) => x.lastSnapshot().cached !== true && x.lastSnapshot().workspaces.every((w) => w.loaded !== false),
+        "historical collision hydrated",
+      ),
+      (x) => {
+        const core = x.lastSnapshot().workspaces.find((w) => w.title === "core")!;
+        const r1 = core.sessions.find((s) => s.convId === S2C1) as
+          | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+              stoppedByOwner?: boolean;
+              ownerRestart?: unknown;
+            })
+          | undefined;
+        const r2 = core.sessions.find((s) => s.convId === S2C2) as
+          | (RightPanelSnapshot["workspaces"][number]["sessions"][number] & {
+              stoppedByOwner?: boolean;
+              ownerRestart?: unknown;
+            })
+          | undefined;
+        expect(r1).toBeDefined();
+        expect(r2).toBeDefined();
+        expect(r1!.id).not.toBe(r2!.id);
+        expect(new Set(core.sessions.map((s) => s.id)).size).toBe(2);
+        expect(r1?.ownerRestart).toMatchObject({
+          state: "ready",
+          id: "hist-1",
+          managedName: "h2a-hist-lane",
+          convId: S2C1,
+          opId: "op-h1",
+          revision: 1,
+        });
+        expect(r2?.ownerRestart).toMatchObject({
+          state: "ready",
+          id: "hist-2",
+          managedName: "h2a-hist-lane",
+          convId: S2C2,
+          opId: "op-h2",
+          revision: 2,
+        });
+        histRow1Id = r1!.id;
+        histRow2Id = r2!.id;
+        histCardsBefore = x.of("card").length;
+        x.selectRow(histRow1Id);
+        x.stdin.type("\r");
+      },
+      hHist.waitUntil((x) => x.of("card").length > histCardsBefore, "hist row 1 card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended", sessionId: S2C1 });
+        x.stdin.type("\r");
+        histCardsBefore = x.of("card").length;
+        x.selectRow(histRow2Id);
+        x.stdin.type("\r");
+      },
+      hHist.waitUntil((x) => x.of("card").length > histCardsBefore, "hist row 2 card"),
+      (x) => {
+        expect(x.of("card").at(-1)).toMatchObject({ kind: "ended", sessionId: S2C2 });
+        x.stdin.type("\r");
+        x.stdin.type(DETACH);
+      },
+    );
+    expect(await hHist.run()).toBe(0);
+    expect(hHist.execCalls).toEqual([]);
   });
 });
 
