@@ -10,12 +10,13 @@ export function nativeCliPresent(host: string): boolean {
     catch (e) { if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; return false; }
   });
 }
-export function inspectNativeHost(host: NativeHost, root = nativeRoot(host)) {
-  let rootPresent = false;
-  try { rootPresent = lstatSync(root).isDirectory(); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+export function nativeHostDetected(host: NativeHost, root: string): boolean {
   // Shared Gemini files are never evidence of an Antigravity installation.
-  const detected = host === 'agy' ? nativeCliPresent('agy') : rootPresent || nativeCliPresent(host);
+  if (host === 'agy') return nativeCliPresent('agy');
+  return lstatSync(root, { throwIfNoEntry: false })?.isDirectory() || nativeCliPresent(host);
+}
+export function inspectNativeHost(host: NativeHost, root = nativeRoot(host)) {
+  const detected = nativeHostDetected(host, root);
   const configPath = join(root, host === 'vibe' ? 'config.toml' : host === 'agy' ? 'config/mcp_config.json' : 'settings.json');
   const configFile = snapshot(configPath);
   const config = configFile ? host === 'vibe' ? parseNativeToml(configFile.bytes.toString()) : JSON.parse(configFile.bytes.toString()) : {};

@@ -23,6 +23,10 @@ test('should preserve notification dedup and separate production, delivery and C
   const delivered=dispatcher.checkpointState();
   assert.equal(delivered.deliveredSequence,1);
   assert.equal(delivered.notifications[0].applicationAcknowledged,false);
+  assert.equal(delivered.notifications[0].sequence,1);
+  assert.equal(delivered.notifications[0].delivered,true);
+  assert.equal(delivered.notifications[0].notification,undefined,'CB01-05 payload evicted');
+  assert.equal(typeof delivered.notifications[0].deliveredAt,'number');
   assert.deepEqual(delivered.snapshots[0].observedInbox,[]);
   dispatcher.setSink(()=>({accepted:true})); dispatcher.tick();
   assert.deepEqual(dispatcher.checkpointState().snapshots[0].observedInbox,['e']);

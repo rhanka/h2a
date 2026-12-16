@@ -8,13 +8,17 @@
 // *.min.*, *.map, *.bundle.*, *.generated.*, lockfiles, *.tsbuildinfo).
 // Binary rows count 0. Every other added line counts, comments included.
 // Usage: node scripts/check-prod-lines.mjs [--base <ref>] [--head <ref>] [--limit <n>]
+//   [--pr <n>] [--exemptions <path>]
 // Base defaults to $GITHUB_BASE_SHA, then $PROD_LINES_BASE, then origin/main.
-// Exit: 0 at or under the limit, 1 above it, 2 on usage or git errors.
+// Exit: 0 at or under the limit (or matching an audited exemption), 1 above it, 2 on errors.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_PRODUCTION_LINES = 150;
+export const DEFAULT_EXEMPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), 'prod-lines-exemptions.json');
+const HEX_SHA_40 = /^[0-9a-f]{40}$/;
 
 const EXCLUDED_DIRS = new Set([
   'test', 'tests', '__tests__', '__snapshots__', 'fixtures', '__fixtures__',
@@ -29,8 +33,12 @@ const DOC_FILE = /\.(md|markdown|mdx|rst|adoc)$/i;
 const TEST_FILE = /(^test[-_.])|([-_.](test|spec)[-_.])|([-_.]test$)/;
 const GENERATED_FILE = /(\.min\.(js|css|mjs|cjs)$)|(\.map$)|(\.bundle\.)|(\.generated\.)|(\.tsbuildinfo$)|(\.snap$)/i;
 
+function normalizePath(raw) {
+  return String(raw ?? '').replaceAll('\\', '/').replace(/^\.\//, '');
+}
+
 export function isProductionPath(raw) {
-  const path = String(raw ?? '').replaceAll('\\', '/').replace(/^\.\//, '');
+  const path = normalizePath(raw);
   if (!path) return false;
   const parts = path.split('/').filter(Boolean);
   const base = parts[parts.length - 1];
@@ -55,12 +63,59 @@ export function parseNumstatZ(text) {
   return out;
 }
 
-export function evaluate(entries, limit = MAX_PRODUCTION_LINES) {
+function assertRule(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+function validateExemption(entry, index) {
+  const tag = `exemption[${index}]`;
+  assertRule(entry && typeof entry === 'object', `${tag} must be an object`);
+  assertRule(Number.isInteger(entry.pr) && entry.pr >= 1, `${tag}.pr must be a positive integer`);
+  assertRule(typeof entry.lot === 'string' && entry.lot.trim(), `${tag}.lot must be a non-empty string`);
+  assertRule(typeof entry.headSha === 'string' && HEX_SHA_40.test(entry.headSha), `${tag}.headSha must be 40-char hex`);
+  assertRule(Number.isInteger(entry.ceiling) && entry.ceiling >= 1, `${tag}.ceiling must be a positive integer`);
+  assertRule(typeof entry.review === 'string' && entry.review.trim(), `${tag}.review must be a non-empty string`);
+  assertRule(Array.isArray(entry.paths) && entry.paths.length > 0, `${tag}.paths must be a non-empty array`);
+  const paths = entry.paths.map(normalizePath);
+  const validPaths = new Set(paths).size === paths.length && paths.every((p) => isProductionPath(p));
+  assertRule(validPaths, `${tag}.paths must list unique production paths`);
+  return {
+    pr: entry.pr,
+    lot: entry.lot.trim(),
+    headSha: entry.headSha,
+    ceiling: entry.ceiling,
+    review: entry.review.trim(),
+    paths,
+  };
+}
+
+export function loadExemptions(filePath = DEFAULT_EXEMPTIONS_PATH) {
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+  assertRule(parsed && Array.isArray(parsed.exemptions), `exemptions file ${filePath} requires an exemptions array`);
+  return parsed.exemptions.map(validateExemption);
+}
+
+export function findExemption(exemptions, { pr, headSha, paths }) {
+  if (!Number.isInteger(pr) || pr < 1 || typeof headSha !== 'string' || !HEX_SHA_40.test(headSha)) return null;
+  const counted = new Set(paths.map(normalizePath));
+  for (const entry of exemptions) {
+    if (entry.pr !== pr || entry.headSha !== headSha) continue;
+    const allowed = entry.paths.map(normalizePath);
+    if (allowed.length === counted.size && allowed.every((p) => counted.has(p))) return entry;
+  }
+  return null;
+}
+
+export function evaluate(entries, limit = MAX_PRODUCTION_LINES, options = {}) {
   const files = entries
     .filter((entry) => isProductionPath(entry.path) && entry.additions > 0)
     .sort((a, b) => b.additions - a.additions || a.path.localeCompare(b.path));
   const total = files.reduce((sum, entry) => sum + entry.additions, 0);
-  return { total, limit, ok: total <= limit, files };
+  if (total <= limit) return { total, limit, ok: true, files, exemption: null };
+  const paths = files.map((file) => file.path);
+  const match = findExemption(options.exemptions ?? [], { pr: options.pr, headSha: options.headSha, paths });
+  const exemption = match && total <= match.ceiling ? match : null;
+  return { total, limit, ok: Boolean(exemption), files, exemption };
 }
 
 function git(args, options = {}) {
@@ -79,29 +134,46 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   let base = env.GITHUB_BASE_SHA || env.PROD_LINES_BASE || 'origin/main';
   let head = 'HEAD';
   let limit = MAX_PRODUCTION_LINES;
+  let pr = null;
+  let exemptionsPath = DEFAULT_EXEMPTIONS_PATH;
+  const knownFlags = ['--base', '--head', '--limit', '--pr', '--exemptions'];
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = argv[i + 1];
-    if (!['--base', '--head', '--limit'].includes(flag) || !value || value.startsWith('--')) {
-      console.error(`check-prod-lines: usage: node scripts/check-prod-lines.mjs [--base <ref>] [--head <ref>] [--limit <n>] (got ${flag ?? ''})`);
+    if (!knownFlags.includes(flag) || !value || value.startsWith('--')) {
+      const usage = '[--base <ref>] [--head <ref>] [--limit <n>] [--pr <n>] [--exemptions <path>]';
+      console.error(`check-prod-lines: usage: node scripts/check-prod-lines.mjs ${usage} (got ${flag ?? ''})`);
       return 2;
     }
     if (flag === '--base') base = value;
     else if (flag === '--head') head = value;
-    else limit = Number(value);
+    else if (flag === '--limit') limit = Number(value);
+    else if (flag === '--pr') pr = Number(value);
+    else exemptionsPath = value;
     i++;
   }
   if (!Number.isInteger(limit) || limit < 1) {
     console.error(`check-prod-lines: --limit must be a positive integer (got ${limit})`);
     return 2;
   }
+  if (pr !== null && (!Number.isInteger(pr) || pr < 1)) {
+    console.error(`check-prod-lines: --pr must be a positive integer (got ${pr})`);
+    return 2;
+  }
   try {
+    const exemptions = loadExemptions(exemptionsPath);
+    const headSha = git(['rev-parse', '--verify', `${head}^{commit}`]).trim().toLowerCase();
     const entries = parseNumstatZ(git(['diff', '--numstat', '-z', '--find-renames', `${base}...${head}`]));
     for (const e of entries)
       if (e.oldPath && !isProductionPath(e.oldPath) && isProductionPath(e.path)) e.additions = countHeadLines(head, e.path);
-    const result = evaluate(entries, limit);
+    const result = evaluate(entries, limit, { pr, headSha, exemptions });
     console.log(`Production lines added: ${result.total} (limit ${result.limit})`);
     for (const file of result.files) console.log(`  ${file.additions}\t${file.path}`);
+    if (result.exemption) {
+      const ex = result.exemption;
+      const scope = `PR #${ex.pr} lot ${ex.lot} head ${ex.headSha}`;
+      console.log(`Exemption applied: ${scope} (${result.total}/${ex.ceiling} lines; ${ex.review})`);
+    }
     if (!result.ok) {
       console.error(`::error::Production lines added (${result.total}) exceed the limit (${result.limit}) by ${result.total - result.limit}; split the PR (ticket rhanka/h2a#826, increment A0).`);
       return 1;
