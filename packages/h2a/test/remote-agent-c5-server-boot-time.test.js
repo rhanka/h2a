@@ -162,3 +162,23 @@ test("C5-CLK-02: a wall step forward keeps a healthy link", () => {
     }
   }
 });
+
+test("C5-CLK guard: a renewal is refused when boot time is unreadable, went backwards or ran past the deadline", () => {
+  for (const [label, read] of [
+    ["unreadable", () => null],
+    ["backwards", () => BOOT_AT_NOW - 1],
+    // A suspend: boot time advances while the timers and the wall clock do not.
+    ["suspended", () => BOOT_AT_NOW + WINDOW_MS]
+  ]) {
+    const link = openLink();
+    try {
+      link.clock.advance(RENEW_AFTER_MS);
+      link.boot.read = read;
+      link.renew();
+      assert.equal(link.client.getState(), "disconnected", `${label}: the link closes`);
+      assert.deepEqual(link.authority(), { state: "invalid", reason: "authority-absent" }, `${label}: nothing is left readable`);
+    } finally {
+      link.close();
+    }
+  }
+});

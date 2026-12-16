@@ -95,7 +95,11 @@ function defaultBootMs(): number | null {
   return readProcUptime()?.bootMs ?? null;
 }
 
-function readBootMs(options: RunnerAuthorityStoreOptions): number | null {
+/**
+ * The boot reading every authority deadline is measured on. Exported so the
+ * trunk client extrapolates server time on the SAME clock the store judges it.
+ */
+export function readBootMs(options: RunnerAuthorityStoreOptions): number | null {
   try {
     const value = (options.readBootMs ?? defaultBootMs)();
     if (value === null || !Number.isFinite(value) || value < 0) return null;
