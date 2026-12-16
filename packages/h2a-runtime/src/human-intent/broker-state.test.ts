@@ -269,3 +269,106 @@ describe("CONCURRENT_CONSUME_ONCE", () => {
     expect(retry.detail).toBe("already_consumed");
   });
 });
+
+describe("EXPIRED_REFUSED", () => {
+  it("EXPIRED_REFUSED: refuses grants at and after the 60-second TTL boundary and burns them", async () => {
+    const stateRoot = createFictitiousStateRoot("expired-");
+    const clock = { value: BASE_TIME_MS };
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1, NONCE_2]));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const issuedExact = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issuedExact.ok).toBe(true);
+    if (!issuedExact.ok) return;
+
+    const expectedExpiry = BASE_TIME_MS + HUMAN_INTENT_MAX_AUTH_TTL_MS;
+    clock.value = expectedExpiry;
+    const atBoundary = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(atBoundary).toEqual({
+      ok: false,
+      status: "expired",
+      sessionClass: "background",
+      reason: "authorization_expired",
+      detail: "authorization_expired",
+      expiredAtMs: expectedExpiry,
+      response: {
+        schema: HUMAN_INTENT_BROKER_RESPONSE_SCHEMA,
+        version: 1,
+        status: "expired",
+        operationDigest: op,
+        reason: "authorization_expired",
+        expiredAtMs: expectedExpiry,
+      },
+    });
+
+    const retryExpired = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(retryExpired.ok).toBe(false);
+    if (retryExpired.ok) return;
+    expect(retryExpired.reason).toBe("authorization_replayed");
+    expect(retryExpired.detail).toBe("already_consumed");
+
+    clock.value = BASE_TIME_MS + 100_000;
+    const issuedPast = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issuedPast.ok).toBe(true);
+    if (!issuedPast.ok) return;
+
+    clock.value = BASE_TIME_MS + 100_000 + HUMAN_INTENT_MAX_AUTH_TTL_MS + 5_000;
+    const pastExpiry = await opened.store.consume({ nonce: NONCE_2, operationDigest: op, ownerUid: OWNER_UID });
+    expect(pastExpiry.ok).toBe(false);
+    if (pastExpiry.ok) return;
+    expect(pastExpiry.status).toBe("expired");
+    if (pastExpiry.status !== "expired") return;
+    expect(pastExpiry.sessionClass).toBe("background");
+    expect(pastExpiry.reason).toBe("authorization_expired");
+    expect(pastExpiry.expiredAtMs).toBe(BASE_TIME_MS + 100_000 + HUMAN_INTENT_MAX_AUTH_TTL_MS);
+  });
+
+  it("EXPIRED_REFUSED: enforces custom TTL bounds and refuses TTL above 60 seconds or clock rollback", async () => {
+    const stateRoot = createFictitiousStateRoot("ttl-bounds-");
+    for (const badTtl of [0, -1, 1.5, HUMAN_INTENT_MAX_AUTH_TTL_MS + 1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const rejected = openBrokerStateStore(makePolicy(stateRoot, { ttlMs: badTtl }));
+      expect(rejected, `ttl:${String(badTtl)}`).toEqual({
+        ok: false,
+        sessionClass: "background",
+        reason: "broker_failure",
+        detail: "invalid_input",
+      });
+    }
+
+    const clock = { value: BASE_TIME_MS };
+    const opened = openBrokerStateStore(makePolicy(stateRoot, { ttlMs: 5_000 }), makeDeps(clock, [NONCE_1, NONCE_2]));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const issuedValid = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issuedValid.ok).toBe(true);
+
+    clock.value = BASE_TIME_MS + 4_999;
+    const consumedInWindow = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(consumedInWindow.ok).toBe(true);
+
+    clock.value = BASE_TIME_MS + 10_000;
+    const issuedRollback = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issuedRollback.ok).toBe(true);
+
+    clock.value = BASE_TIME_MS + 9_999;
+    const rollback = await opened.store.consume({ nonce: NONCE_2, operationDigest: op, ownerUid: OWNER_UID });
+    expect(rollback).toEqual({
+      ok: false,
+      status: "refused",
+      sessionClass: "background",
+      reason: "broker_failure",
+      detail: "clock_regression",
+      response: {
+        schema: HUMAN_INTENT_BROKER_RESPONSE_SCHEMA,
+        version: 1,
+        status: "refused",
+        operationDigest: op,
+        reason: "broker_failure",
+      },
+    });
+  });
+});
