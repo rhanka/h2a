@@ -174,10 +174,9 @@ export const H2A_RUNTIME_HELP_GROUPS: readonly H2aRuntimeHelpGroup[] = [
       "plugin",
       "check",
       // Vendored excerpt 3 row "Enroll with sentropic | `h2a enroll …`": the sentropic sign-in
-      // and workspace binding. Spelled `h2a sentropic …` as planned in
-      // docs/specs/2026-07-11-sentropic-h2a-enrollment-PLAN.md (Lot 1), because the runtime's
-      // top-level `enroll` is the live-session registry (see SESSION_RECOVERY below).
-      "sentropic",
+      // and workspace binding, reached as `h2a cluster login|logout|workspaces|bind|unbind|tools`
+      // (owner order, 16/12: `h2a sentropic` was removed). Not spelled `enroll`, because the
+      // runtime's top-level `enroll` is the live-session registry (see SESSION_RECOVERY below).
       "cluster",
       // Not from the vendored study — `tmux` postdates it. Grouped alongside
       // `config` (which already manages "the local tmux profile") because it

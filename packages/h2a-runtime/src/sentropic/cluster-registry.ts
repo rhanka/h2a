@@ -4,18 +4,19 @@ import { dirname, join } from "node:path";
 import type { Command } from "commander";
 import { resolveXdgConfigHome } from "../onboarding-core.js";
 import {
-  CLUSTER_LOGIN_SURFACE,
-  CLUSTER_LOGOUT_SURFACE,
   CLUSTER_PREFIX,
   authStateLine,
-  performLogin,
-  performLogout,
-  runSentropicSubcommand,
+  makeRuntime,
+  registerClusterAuthVerbs,
   sentropicCliDeps,
-  type LoginCliOptions,
+  statusForFederation,
   type SentropicCliDeps,
+  CLUSTER_OPTION_DESCRIPTION,
+  CLUSTER_OPTION_FLAGS,
+  FEDERATION_OPTION_DESCRIPTION,
+  FEDERATION_OPTION_FLAGS,
 } from "./cli.js";
-import { SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
+import { resolveAllPublishConfigs, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 import { publicErrorMessage, SentropicPublishError } from "./publish-errors.js";
 
 export interface ClusterRecord {
@@ -139,8 +140,13 @@ export function registerClusterCommand(program: Command, {
   /** Replacements for the process-bound sentropic deps (tests); the login/logout wiring owns them. */
   sentropic?: Partial<SentropicCliDeps>;
 } = {}): void {
-  const deps: SentropicCliDeps = sentropicCliDeps({ ...sentropic, out, err, setExitCode });
-  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout");
+  const deps: SentropicCliDeps = sentropicCliDeps({
+    ...sentropic,
+    out: sentropic.out ?? out,
+    err: sentropic.err ?? err,
+    setExitCode: sentropic.setExitCode ?? setExitCode,
+  });
+  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools");
   function run(action: () => void): void {
     try {
       action();
@@ -155,64 +161,95 @@ export function registerClusterCommand(program: Command, {
   }));
   cluster.command("use <alias>").description("Set the default cluster")
     .action((alias: string) => run(() => updateRegistry(path, alias)));
-  cluster.command("status").description("Show cluster trust, the default, and each cluster's authentication state")
-    .option("--cluster <alias>")
-    .action(({ cluster: explicitAlias }: { cluster?: string }) => run(() => {
-      const registry = loadClusterRegistry(path);
-      const alias = explicitAlias ?? registry.defaultAlias;
-      const entries = alias === null ? registry.clusters : [findCluster(registry, alias)];
-      const lines = entries.map((entry) => `${entry.alias}: ${entry.trust}`);
-      out(
-        [
-          `Default cluster: ${registry.defaultAlias ?? "none"}`,
-          ...lines,
-          ...entries.map((entry) => `${entry.alias}: ${authStateLine(deps, entry.alias)}`),
-        ].join("\n") + "\n",
-      );
-    }));
 
   /** `--cluster` > default cluster > error, never a silent fallback to a built-in federation. */
-  function destinationAlias(explicit?: string): string {
-    if (explicit !== undefined) return findCluster(loadClusterRegistry(path), explicit).alias;
-    const fallback = loadClusterRegistry(path).defaultAlias;
-    if (fallback === null) throw new SentropicPublishError("usage", "No default cluster. Pass --cluster or run h2a cluster use.");
-    return fallback;
+  function resolveAlias(explicit?: string): string {
+    const registry = loadClusterRegistry(path);
+    if (explicit !== undefined) return findCluster(registry, explicit).alias;
+    if (registry.defaultAlias === null) {
+      throw new SentropicPublishError("usage", "No default cluster. Pass --cluster or run h2a cluster use.");
+    }
+    return registry.defaultAlias;
   }
 
-  const authOptions = (command: Command) => command
-    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
-    .option("--federation <name>", "deprecated alias of --cluster");
+  interface ScopeEntry {
+    readonly alias: string;
+    readonly trust: string;
+  }
 
-  authOptions(cluster.command("login")
-    .description("Sign in to a cluster through the browser (OAuth authorization code + PKCE, 127.0.0.1 loopback redirect)")
-    .option("--no-browser", "print the sign-in URL instead of opening a browser")
-    .option("--tenant <id>", "the sentropic organization (tid) to sign in to, for an account in several")
-    .option("--timeout <seconds>", "how long to wait for the browser sign-in (default 300)")
-    .option("--no-refresh", "do not ask for a refresh token even when the server offers one"))
-    .action((opts: LoginCliOptions & { cluster?: string; federation?: string }) => {
-      let alias: string;
-      try {
-        alias = destinationAlias(opts.cluster ?? opts.federation);
-      } catch (error) {
-        err(`${CLUSTER_PREFIX} ${publicErrorMessage(error)}\n`);
-        setExitCode(1);
-        return;
-      }
-      return runSentropicSubcommand(deps, { federation: alias }, (rt) => performLogin(rt, deps, opts, CLUSTER_LOGIN_SURFACE));
-    });
+  cluster
+    .command("status")
+    .description("Show the default cluster, each cluster's trust and authentication state, and the workspace binding")
+    .option(CLUSTER_OPTION_FLAGS, CLUSTER_OPTION_DESCRIPTION)
+    .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
+    .option("--json", "machine-readable output")
+    .action((opts: { cluster?: string; federation?: string; json?: boolean }) =>
+      run(() => {
+        const registry = loadClusterRegistry(path);
+        const explicit = opts.cluster ?? opts.federation;
+        // Registry trust for the registry rows in scope; a bare --federation is a declared federation.
+        const scope: ScopeEntry[] =
+          opts.cluster !== undefined
+            ? [findCluster(registry, opts.cluster)]
+            : opts.federation !== undefined
+              ? [{ alias: opts.federation, trust: "declared" }]
+              : registry.defaultAlias !== null
+                ? [findCluster(registry, registry.defaultAlias)]
+                : registry.clusters;
+        const described = scope.map((entry) => ({
+          alias: entry.alias,
+          trust: entry.trust,
+          authentication: authStateLine(deps, entry.alias),
+        }));
 
-  authOptions(cluster.command("logout")
-    .description("Revoke the token on the authorization server when it offers revocation, then remove it locally")
-    .option("--local-only", "only remove the local token; do not call the authorization server"))
-    .action((opts: { cluster?: string; federation?: string; localOnly?: boolean }) => {
-      let alias: string;
-      try {
-        alias = destinationAlias(opts.cluster ?? opts.federation);
-      } catch (error) {
-        err(`${CLUSTER_PREFIX} ${publicErrorMessage(error)}\n`);
-        setExitCode(1);
-        return;
-      }
-      return runSentropicSubcommand(deps, { federation: alias }, (rt) => performLogout(rt, opts, CLUSTER_LOGOUT_SURFACE));
-    });
+        // The historical status detail of every resolved federation (or of the selected one).
+        const local = deps.resolveWorkspace(deps.cwd());
+        let activeView: ReturnType<typeof statusForFederation> | undefined;
+        let allViews: ReturnType<typeof statusForFederation>[] = [];
+        let defaultFederation: string | undefined;
+        try {
+          const resolved = resolveAllPublishConfigs(deps.env, deps.homeDir(), { federation: explicit });
+          defaultFederation = resolved.defaultFederation;
+          activeView = statusForFederation(makeRuntime(deps, resolved.active), local);
+          allViews = resolved.federations.map((cfg) =>
+            cfg.federation === resolved.active.federation ? activeView! : statusForFederation(makeRuntime(deps, cfg), local),
+          );
+        } catch {
+          activeView = undefined;
+          allViews = [];
+        }
+
+        if (opts.json) {
+          out(
+            `${JSON.stringify(
+              {
+                ...(activeView?.json ?? {}),
+                defaultFederation: defaultFederation ?? null,
+                federations: allViews.map((view) => view.json),
+                defaultCluster: registry.defaultAlias,
+                clusters: described,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          return;
+        }
+        // `--cluster`/`--federation` shows one federation's detail; otherwise every resolved one.
+        const body =
+          allViews.length === 0
+            ? ""
+            : (explicit !== undefined || allViews.length === 1 ? allViews.slice(0, 1) : allViews)
+                .map((view) => view.lines.join("\n"))
+                .join("\n\n");
+        const header = [
+          `Default cluster: ${registry.defaultAlias ?? "none"}`,
+          ...described.map((entry) => `${entry.alias}: ${entry.trust}`),
+          ...described.map((entry) => `${entry.alias}: ${entry.authentication}`),
+        ];
+        out(`${header.join("\n")}${body === "" ? "" : `\n\n${body}`}\n`);
+      }),
+    );
+
+  registerClusterAuthVerbs(cluster, deps, resolveAlias);
 }
