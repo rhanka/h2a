@@ -445,6 +445,83 @@ describe("F1 — resume host precedence", () => {
   });
 });
 
+describe("D2 — resume session class (attach + tty are both required)", () => {
+  async function withResumeEnv(
+    inherited: string | undefined,
+    run: () => Promise<number>,
+  ): Promise<number> {
+    const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    const stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+    const prior = process.env.H2A_SESSION_CLASS;
+    if (inherited === undefined) delete process.env.H2A_SESSION_CLASS;
+    else process.env.H2A_SESSION_CLASS = inherited;
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: true });
+    try {
+      return await run();
+    } finally {
+      if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+      if (stdoutTty) Object.defineProperty(process.stdout, "isTTY", stdoutTty);
+      else Reflect.deleteProperty(process.stdout, "isTTY");
+      if (prior === undefined) delete process.env.H2A_SESSION_CLASS;
+      else process.env.H2A_SESSION_CLASS = prior;
+    }
+  }
+
+  it("D2_NATIVE_TTY_ATTACH_NO_INHERITED_IS_HUMAN_AND_ENROLLS_HUMAN", async () => {
+    const slug = `d2-native-human-${process.pid}`;
+    writeRegistry([nativeRow(slug, { cwd: scratch })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv(undefined, () =>
+      main(["node", "h2a", "resume", slug, "--attach"]));
+    expect(code).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "human" });
+    expect(loadEntries().find((e) => e.id === slug)?.sessionClass).toBe("human");
+  });
+
+  it("D2_NATIVE_TTY_WITHOUT_ATTACH_IS_BACKGROUND_AND_ENROLLS_BACKGROUND", async () => {
+    const slug = `d2-native-noattach-${process.pid}`;
+    writeRegistry([nativeRow(slug, { cwd: scratch })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv(undefined, () =>
+      main(["node", "h2a", "resume", slug]));
+    expect(code).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "background" });
+    expect(loadEntries().find((e) => e.id === slug)?.sessionClass).toBe("background");
+    expect(stderrLines.join("")).toContain(`h2a resume ${slug} --attach`);
+    expect(stderrLines.join("")).toContain("cannot approve trust");
+  });
+
+  it.each([
+    ["claude", {}],
+    ["agy", { tool: "agy" }],
+  ])("D2_NATIVE_INHERITED_BACKGROUND_VETOES_TTY_ATTACH (%s)", async (profile, over) => {
+    const slug = `d2-native-veto-${profile}-${process.pid}`;
+    writeRegistry([nativeRow(slug, { cwd: scratch, ...over })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv("background", () =>
+      main(["node", "h2a", "resume", slug, "--attach"]));
+    expect(code).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[0]).toBe(profile);
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "background" });
+    expect(loadEntries().find((e) => e.id === slug)?.sessionClass).toBe("background");
+  });
+
+  it("D2_TMUX_INHERITED_BACKGROUND_VETOES_TTY_ATTACH_AND_ENROLLS_BACKGROUND", async () => {
+    const slug = `d2-tmux-veto-${process.pid}`;
+    writeRegistry([tmuxRow(slug, { cwd: scratch })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv("background", () =>
+      main(["node", "h2a", "resume", slug, "--attach"]));
+    expect(code).toBe(0);
+    expect(startLocalSession).toHaveBeenCalledTimes(1);
+    expect(startLocalSession.mock.calls[0]?.[6]).toMatchObject({ sessionClass: "background" });
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(loadEntries().find((e) => e.id === slug)?.sessionClass).toBe("background");
+  });
+});
+
 describe("F2 — stop host attribution", () => {
   it("RECORDED_TMUX_STOP_CANNOT_KILL_HOMONYMOUS_NATIVE_PROCESS", async () => {
     const slug = `f2-lane-${process.pid}`;
