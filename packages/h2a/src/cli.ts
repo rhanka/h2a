@@ -229,7 +229,7 @@ import {
 } from "./runtime/remote-agent/cli-up-runner.js";
 import { stopDetachedRunner } from "./runtime/remote-agent/runner-detached.js";
 import { probeRunnerStatus, revokeSessionOnRunner } from "./runtime/remote-agent/runner-session.js";
-import { resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
+import { readPublicNodeIdentity, resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
 import {
   buildInstanceMirror,
   isPushableHttpUrl,
@@ -562,6 +562,7 @@ export function renderCliHelp(
     "  h2a remote send --url <u> --instance <signer> --private-key <pem> --json <envelope>",
     "  h2a remote mirror-serve [--port <n>] [--host <h>] [--path </h2a/mirror>] [--enrolled-keys-file <json>] [--root <path>]   (EVO-13 instance-mirror ingester; enrolled keys also via H2A_MIRROR_ENROLLED_KEYS base64)",
     "  h2a remote mirror --url <u> --instance <id> --private-key <pem> [--root <path>] [--interval-ms <n> [--max <n>]]   (push this instance's registration to a remote ingester; ONE-SHOT by default. --interval-ms >= 5000 opts into the live daemon: same payload, repeated on a monotonic beat (15000-30000 recommended), overlap-guarded, backing off on transient errors and STOPPING on repeated 401/403 because re-enrollment is required. Kill-switch: H2A_MIRROR_PUSH_OFF)",
+    "  h2a remote identity [--config-dir <path>] [--json]",
     ...(remoteControlEnabled
       ? [
           "  h2a remote enrol [--root <path>] [--confirm enrol]   (remote control: enroll this workstation node on the remote-control site; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
@@ -8869,6 +8870,10 @@ export function runCli(
     return cmdDrive(flags, streams);
   }
   if (command === "remote") {
+    const sub = argv[1];
+    if (sub === "identity") {
+      return runRemoteIdentityCommand(argv.slice(2), streams, options);
+    }
     // RULING H2A-RA §2.1: `up` must wait for the detached worker's startup
     // verdict, which travels over an IPC pipe. Node drains that pipe only on
     // the event loop, so this one branch returns a promise. `runCli` already
@@ -8878,7 +8883,6 @@ export function runCli(
       // `remote serve`/`remote send` are async and dispatched from bin.ts; if we
       // reach here it is a misuse (e.g. via the sync runCli) or an old verb
       // routed through the sync API.
-      const sub = argv[1];
       // LH-02 / LH-06 remote-control verbs: shared service behind the LH-00 flag.
       // The four envelope verbs below keep byte-identical text.
       if (sub !== undefined && isRemoteControlVerb(sub)) {
@@ -9182,4 +9186,44 @@ export function runCli(
   streams.stderr.write(`Unknown command: ${command}\n`);
   streams.stderr.write("Run `h2a --help`.\n");
   return 1;
+}
+
+function runRemoteIdentityCommand(
+  tokens: readonly string[],
+  streams: H2ACliStreams,
+  options?: H2ACliOptions
+): number {
+  let json = false;
+  let configDir: string | undefined;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "--help" || tok === "-h") {
+      streams.stdout.write("usage: h2a remote identity [--config-dir <path>] [--json]\n");
+      return 0;
+    }
+    if (tok === "--json") {
+      json = true;
+    } else if (tok === "--config-dir") {
+      const val = tokens[++i];
+      if (val === undefined || val.startsWith("-")) {
+        streams.stderr.write("h2a remote identity: --config-dir requires a value\n");
+        return 1;
+      }
+      configDir = val;
+    } else {
+      streams.stderr.write(`h2a remote identity: unsupported argument "${tok}"\n`);
+      return 1;
+    }
+  }
+  const env = options?.env ?? process.env;
+  const res = readPublicNodeIdentity({ ...(configDir !== undefined ? { configDir } : {}), env });
+  if (!res.ok) {
+    const out = json ? streams.stdout : streams.stderr;
+    out.write(json ? `${JSON.stringify(res, null, 2)}\n` : `h2a remote identity: ${res.reason}\n`);
+    return 2;
+  }
+  const { nodeId, keyId, fingerprint, publicKeyPem } = res;
+  const text = `nodeId: ${nodeId}\nkeyId: ${keyId}\nfingerprint: ${fingerprint}\n${publicKeyPem.trim()}\n`;
+  streams.stdout.write(json ? `${JSON.stringify({ nodeId, keyId, fingerprint, publicKeyPem }, null, 2)}\n` : text);
+  return 0;
 }
