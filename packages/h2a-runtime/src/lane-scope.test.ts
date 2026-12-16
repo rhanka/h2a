@@ -161,9 +161,11 @@ describe("RUN-SCOPE-01 base scope construction", () => {
     ]) {
       const gateChild = makeFakeChild(4243, 0, -1);
       const badGate = await runInTransientScope(
-        { ...runSpec, verifyTimeoutMs: 40, pollIntervalMs: 5 },
+        runSpec,
         {
           ...deps,
+          verifyTimeoutMs: 40,
+          pollIntervalMs: 5,
           spawn: () => gateChild,
           runSystemctl: (args) =>
             args[1] === "stop"
