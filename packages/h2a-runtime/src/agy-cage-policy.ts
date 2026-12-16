@@ -45,7 +45,7 @@ export function resolveAgyCageModel(model?: string, effort?: string): AgyCageMod
 function loadHostConfig(req: AgyCagePolicyRequest, deps: AgyCagePolicyDeps): { config: Record<string, unknown> } | { decision: AgyCagePolicyDecision } {
   if (deps.operatorConfig !== undefined) return isPlain(deps.operatorConfig) ? { config: deps.operatorConfig } : { decision: fail("agy-cage-disabled", "invalid host config") };
   const env = deps.env ?? process.env, cfgPath = join(resolveXdgConfigHome(env), "sentropic", "h2a", "config.json");
-  const cands = deps.laneWritableRoots ?? [req.worktree, deps.conductorRepo, "/tmp", "/var/tmp", env["H2A_CAGE_DIR"], env["H2A_LANE_WORKTREE"]].filter((x): x is string => Boolean(x));
+  const cands = deps.laneWritableRoots ?? [req.worktree, deps.conductorRepo, "/tmp", "/var/tmp", env["H2A_CAGE_DIR"], env["H2A_LANE_WORKTREE"]].filter((x): x is string => typeof x === "string" && x.length > 0);
   const roots = collectExistingLaneWritableRoots(cands, cfgPath);
   if (roots.lexicalRejected) return { decision: fail("agy-cage-disabled", `host config inside lane-writable root ${roots.lexicalRejected}`) };
   const read = readProtectedOperatorFile(cfgPath, { laneWritableRoots: roots.existing, allowUnmappedRootUserns: true, ...(deps.ownerUid !== undefined ? { ownerUid: deps.ownerUid } : {}) }, 65_536);
@@ -85,27 +85,29 @@ export function evaluateAgyCagePolicy(request: AgyCagePolicyRequest, deps: AgyCa
   if ("decision" in host) return host.decision;
   const cfg = host.config;
   if (cfg["agyBuildBackend"] !== AGY_CAGE_BACKEND) return fail("agy-cage-disabled", "agyBuildBackend is disabled by default");
-  if ((deps.platform ?? process.platform) !== "linux" || request.profile !== "agy" || (request.activity !== "BUILD" && request.activity !== "build") || request.headless !== true || !LANE_RE.test(request.laneName) || !CONDUCTOR_RE.test(request.conductor)) {
+  if ((deps.platform ?? process.platform) !== "linux" || request.profile !== "agy" || request.activity !== "BUILD" || request.headless !== true ||
+      typeof request.laneName !== "string" || !LANE_RE.test(request.laneName) || typeof request.conductor !== "string" || !CONDUCTOR_RE.test(request.conductor)) {
     return fail("agy-cage-unsupported-selector", "agy-cage-v1 supports only Linux headless agy BUILD lanes");
   }
-  try { assertAgentLaunchPrompt(request.brief); } catch (e) { return fail("agy-cage-unsupported-selector", (e as Error).message); }
+  try { if (typeof request.brief !== "string") throw new Error("agent launch prompt must be a string"); assertAgentLaunchPrompt(request.brief); } catch (e) { return fail("agy-cage-unsupported-selector", (e as Error).message); }
   const model = resolveAgyCageModel(request.model, request.effort);
   if (!model) return fail("agy-cage-unsupported-model", `agy-cage-v1 permits only ${GEMINI_4_HYDROGEN_HIGH} and ${GEMINI_4_NEON_HIGH}`);
-  const roots = cfg["conductorRoots"];
-  if (roots !== undefined && !isPlain(roots)) return fail("agy-cage-foreign-worktree-refused", "invalid conductorRoots configuration");
-  const cfgRepo = roots ? roots[request.conductor] : undefined;
-  if (roots !== undefined && !exactPath(cfgRepo)) return fail("agy-cage-foreign-worktree-refused", "conductor has no registered repository");
-  const conductorRepo = cfgRepo ?? deps.conductorRepo;
+  const roots = cfg["conductorRoots"], rawReg = cfg["registeredWorktrees"];
+  if (!isPlain(roots) || !Object.hasOwn(roots, request.conductor) || !Array.isArray(rawReg) || !rawReg.every((p) => typeof p === "string")) {
+    return fail("agy-cage-foreign-worktree-refused", "missing or invalid conductorRoots or registeredWorktrees configuration");
+  }
+  const conductorRepo = roots[request.conductor];
   if (!exactPath(conductorRepo) || (deps.conductorRepo !== undefined && safeRealpath(deps.conductorRepo) !== conductorRepo) || !exactPath(request.worktree)) {
     return fail("agy-cage-foreign-worktree-refused", "worktree or conductor repository path is invalid or unregistered");
   }
   const facts = (deps.inspectWorktree ?? ((w, c) => defaultInspectWorktree(w, c, deps.env ?? process.env)))(request.worktree, conductorRepo);
   if (!facts) return fail("agy-cage-foreign-worktree-refused", "worktree is not a registered linked Git worktree");
   if (facts.isMainCheckout) return fail("agy-cage-main-checkout-refused", "primary repository checkout is refused");
-  const reg = deps.registeredWorktrees ? new Set([...deps.registeredWorktrees].map((p) => safeRealpath(p) ?? resolve(p))) : undefined;
+  const cfgReg = new Set(rawReg.filter((p) => exactPath(p)));
+  const depsReg = deps.registeredWorktrees ? new Set([...deps.registeredWorktrees].filter((p) => exactPath(p))) : undefined;
   if (!facts.isLinkedWorktree || facts.worktree !== request.worktree || facts.gitCommonDir !== facts.conductorCommonDir ||
       !isPathUnderPrefix(request.worktree, conductorRepo) || !isPathUnderPrefix(request.worktree, facts.repoRoot) ||
-      (reg !== undefined && !reg.has(request.worktree))) {
+      !cfgReg.has(request.worktree) || (depsReg !== undefined && !depsReg.has(request.worktree))) {
     return fail("agy-cage-foreign-worktree-refused", "worktree does not belong to the requesting conductor repository");
   }
   return { allowed: true, backend: AGY_CAGE_BACKEND, model, conductor: request.conductor, laneName: request.laneName,
