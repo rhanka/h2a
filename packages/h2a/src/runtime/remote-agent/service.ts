@@ -77,6 +77,7 @@ export const REMOTE_CONTROL_GROUP = [
   "send",
   "mirror-serve",
   "mirror",
+  "identity",
   ...REMOTE_CONTROL_VERBS
 ] as const;
 
