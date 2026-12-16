@@ -113,16 +113,18 @@ export async function openMemoryClient(service: MemoryServicePort, caller: Sessi
   }
   const { session_pseudo_id: session, workspace_id: workspace } = acceptSessionBinding(await bounded(call => service.resolveSession(call)), caller);
 
-  const captureMandate = (): string => {
-    const mandate = authority?.header(workspace, [CAPTURE_RIGHT]);
+  /** One mandate granting all these rights, or a refusal before anything is sent. */
+  const authorized = (...rights: string[]): string => {
+    const mandate = authority?.header(workspace, rights);
     if (mandate === undefined) throw new MemoryUnavailableError("memory-authority-absent");
     return mandate;
   };
   /** One call, answered with the whole published envelope once its value is accepted. */
   async function invoke(name: string, args: Record<string, unknown>): Promise<{ answer: unknown; value: Record<string, unknown> }> {
-    if (name === "engram_memory_capture") captureMandate();
-    // A mandate that cannot assemble this context would cost the session its binding: it is left out.
-    const answer = await bounded(call => service.callTool(name, args, call), authority?.header(workspace, [CONTEXT_RIGHT]));
+    // The host binds a tool call under its mandate: one that cannot assemble this context
+    // would cost the session its binding. A read goes without it, a capture cannot.
+    const mandate = name === "engram_memory_capture" ? authorized(CAPTURE_RIGHT, CONTEXT_RIGHT) : authority?.header(workspace, [CONTEXT_RIGHT]);
+    const answer = await bounded(call => service.callTool(name, args, call), mandate);
     const code = isRecord(answer) && answer.ok === false ? codeOf(answer.error) : undefined;
     if (code) throw new MemoryToolError(code);
     return { answer, value: acceptToolValue(name, args, answer) };
@@ -135,7 +137,7 @@ export async function openMemoryClient(service: MemoryServicePort, caller: Sessi
     get: (recordId: string) => tool("get", { record_id: recordId, purpose_ref: service.purposeRef }),
     /** Commit one work event of this session; a retry of the same entry is idempotent. */
     async recordEvent(event: { entryId: string; ordinal: number; text: string }): Promise<IngestReceipt> {
-      const contentDigest = digestOf(event.text), mandate = captureMandate();
+      const contentDigest = digestOf(event.text), mandate = authorized(CAPTURE_RIGHT);
       const citation = { sessionId: session, entryId: event.entryId, ordinal: event.ordinal, contentDigest };
       return acceptIngestReceipt(await bounded(call => service.ingest({
         citation,
