@@ -1,10 +1,10 @@
 /** Shared fleet incident (V03): one suspension file under $XDG_RUNTIME_DIR (§5). */
 import { constants } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync,
-  renameSync, unlinkSync, writeFileSync, writeSync, type Stats } from "node:fs";
+  renameSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { readProcessStartTime, readSelfProcessStartTime } from "../proc-identity.js";
 export const TEMPORARY_REASONS = new Set(["KEYRING_LOCKED", "KEYRING_UNAVAILABLE", "KEYRING_TIMEOUT"]);
 export type TemporaryReason = "KEYRING_LOCKED" | "KEYRING_UNAVAILABLE" | "KEYRING_TIMEOUT";
 export type Incident = { version: 1; incidentId: string; openedAt: string;
@@ -18,13 +18,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?Z$/;
 const MAX_BYTES = 4096;
 const LOCK = ".incident.lock";
-const RECLAIM = ".incident.reclaim.lock";
-const LOCK_LINE = /^(\d+) (-|\d+) ([0-9a-f-]{36})\n$/;
+const FLOCK_TOOLS = ["/usr/bin/flock", "/bin/flock"] as const;
 type LockHandle = { fd: number; path: string };
-type LockHolder = { pid: number; start: string; token: string; dev: number; ino: number };
-export type LockHooks = { readonly afterStaleObservation?: () => void;
-  readonly afterStaleRename?: () => void; readonly afterLockAcquired?: () => void;
-  readonly afterReclaimObservation?: () => void; readonly afterReclaimRename?: () => void };
+export type LockHooks = { readonly afterLockBusy?: () => void;
+  readonly afterLockAcquired?: () => void };
 export type ClearIncidentHooks = LockHooks & { readonly afterInitialVerification?: () => void };
 export function incidentRoot(env: NodeJS.ProcessEnv): string | null {
   const runtime = env.XDG_RUNTIME_DIR;
@@ -106,152 +103,77 @@ const dropTemp = (temp: string): void => { try { unlinkSync(temp); } catch { /* 
 function chainOk(root: string): boolean {
   return chainOf(root).every((path) => dirState(path) === "ok"); }
 // Single-winner lock inside the validated root, serializing publication
-// and conditional removal across processes. Nonblocking: acquisition makes
-// one create attempt, plus one retry after breaking a provably dead
-// holder's lock (below), and otherwise fails closed at once — callers map
-// a busy lock to the invalid result (exit 78). It never waits. The holder
-// identity line ("<pid> <starttime|-> <uuid>") is completed in a private
-// temp file and published by exclusive hard link, so the lock name never
-// appears empty or partial; a crash before the link leaves only an
-// ignored temp file, never a held lock.
-function sameFile(a: Stats, b: Stats): boolean {
-  return a.dev === b.dev && a.ino === b.ino; }
-function holderLine(): string {
-  return `${process.pid} ${readSelfProcessStartTime() ?? "-"} ${randomUUID()}\n`; }
-function createLockOnce(root: string, path: string): LockHandle | "busy" | null {
-  const temp = join(root, `.incident.lock.tmp-${process.pid}-${randomUUID()}`);
+// and conditional removal across processes. The lock is a kernel flock(2)
+// held on an open fd of the lock file, taken nonblocking through the
+// util-linux flock(1) tool inheriting the fd as `3` (the pattern used by
+// the webjobs journal in this package: Node has no flock binding). The
+// kernel releases the lock when the holding process dies, so there is no
+// stale-holder takeover and no second reclaim lock to race: a contender
+// either flocks the file or fails closed at once (callers map busy to the
+// invalid result, exit 78). The lock file is never unlinked — unlinking
+// would let a contender flock a recreated inode concurrently — so an
+// unlocked `.incident.lock` remains in the root after release.
+// util-linux `flock`, resolved from fixed absolute paths, never `PATH`:
+// a candidate this UID cannot replace through its file or directory.
+function flockTool(): string | null {
+  for (const candidate of FLOCK_TOOLS) {
+    try {
+      const tool = statSync(candidate);
+      const parent = statSync(dirname(candidate));
+      const qualified = tool.isFile() && tool.uid !== process.getuid?.()
+        && parent.uid !== process.getuid?.()
+        && !(tool.mode & 0o022) && !(parent.mode & 0o022);
+      if (qualified) return candidate; }
+    catch { /* candidate absent: try the next fixed path */ } }
+  return null; }
+/** `LOCK_EX|LOCK_NB` on the open lock file: the child inherits the fd as `3`. */
+function flockTry(tool: string, fd: number): boolean {
+  return spawnSync(tool, ["--exclusive", "--nonblock", "3"],
+    { stdio: ["ignore", "ignore", "ignore", fd], env: {} }).status === 0; }
+// Open the lock file, creating it `0600` on first use, and validate the
+// inode actually opened (regular file, our uid, exact mode, no symlink):
+// a foreign, loose or non-regular lock file fails closed.
+function openLockFile(path: string): number | null {
+  const nofollow = constants.O_NOFOLLOW ?? 0;
+  const nonblock = constants.O_NONBLOCK ?? 0;
   let fd = -1;
   try {
-    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL
-      | (constants.O_NOFOLLOW ?? 0), 0o600);
-    writeSync(fd, holderLine());
-    const mine = fstatSync(fd);
-    closeSync(fd);
-    fd = -1;
-    try { linkSync(temp, path); }
-    catch (error) {
-      dropTemp(temp);
-      return codeOf(error) === "EEXIST" ? "busy" : null; }
-    dropTemp(temp);
-    let held = -1;
     try {
-      held = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      if (!sameFile(fstatSync(held), mine)) {
-        closeSync(held);
-        held = -1;
-        if (sameFile(lstatSync(path), mine)) dropTemp(path);
-        return null; }
-      return { fd: held, path }; }
-    catch {
-      if (held >= 0) { try { closeSync(held); } catch { /* already closed */ } }
-      try { if (sameFile(lstatSync(path), mine)) dropTemp(path); } catch { /* not ours */ }
-      return null; } }
+      fd = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL
+        | nofollow | nonblock, 0o600); }
+    catch (error) {
+      if (codeOf(error) !== "EEXIST") return null;
+      fd = openSync(path, constants.O_RDWR | nofollow | nonblock); }
+    if (!statOk(fstatSync(fd), false)) {
+      closeSync(fd);
+      return null; }
+    return fd; }
   catch {
     if (fd >= 0) { try { closeSync(fd); } catch { /* already closed */ } }
-    dropTemp(temp);
     return null; } }
-function readLockHolder(path: string): LockHolder | null {
-  let fd = -1;
-  try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
-      | (constants.O_NOFOLLOW ?? 0));
-    const stats = fstatSync(fd);
-    if (!statOk(stats, false) || stats.size > 512) return null;
-    const buffer = Buffer.alloc(513);
-    let offset = 0;
-    while (offset <= 512) {
-      const read = readSync(fd, buffer, offset, 513 - offset, offset);
-      if (read === 0) break;
-      offset += read; }
-    const match = LOCK_LINE.exec(buffer.subarray(0, offset).toString("utf8"));
-    if (match === null) return null;
-    return { pid: Number(match[1]), start: match[2]!, token: match[3]!,
-      dev: stats.dev, ino: stats.ino }; }
-  catch { return null; }
-  finally {
-    if (fd >= 0) { try { closeSync(fd); } catch { /* already closed */ } } } }
-// A holder is provably dead only when its pid is gone (ESRCH) or when the
-// pid now belongs to a different incarnation (starttime mismatch). A live
-// pid with a matching start, an unreadable start, an unknown recorded
-// start, or our own pid are all treated as alive: fail closed, busy.
-function holderDead(holder: LockHolder): boolean {
-  if (holder.pid === process.pid) return false;
-  try { process.kill(holder.pid, 0); }
-  catch (error) { return codeOf(error) === "ESRCH"; }
-  if (holder.start === "-") return false;
-  const live = readProcessStartTime(holder.pid);
-  return live !== undefined && String(live) !== holder.start; }
-function sameHolder(a: LockHolder, b: LockHolder): boolean {
-  return a.pid === b.pid && a.start === b.start && a.token === b.token
-    && a.dev === b.dev && a.ino === b.ino; }
-// Exclusive reclaim primitive: a second short-lived lock, held only
-// across one identity re-check and rename, never across the caller's
-// critical section. A dead reclaim holder (crash inside that brief
-// window) is recovered the same identity-checked way, bounded to the
-// attempts below; a live or unreadable reclaim holder fails closed.
-function acquireReclaimLock(root: string, path: string, hooks: LockHooks = {}): LockHandle | null {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const created = createLockOnce(root, path);
-    if (created !== "busy") return created;
-    const holder = readLockHolder(path);
-    if (holder === null || !holderDead(holder)) return null;
-    hooks.afterReclaimObservation?.();
-    const trash = join(root, `.incident.reclaim.stale-${process.pid}-${randomUUID()}`);
-    try { renameSync(path, trash); }
-    catch { return null; }
-    hooks.afterReclaimRename?.();
-    const moved = readLockHolder(trash);
-    if (moved !== null && sameHolder(moved, holder)) {
-      dropTemp(trash);
-      continue; }
-    try { linkSync(trash, path); } catch { /* a newer holder owns the name */ }
-    dropTemp(trash);
-    return null; }
-  return null; }
-// Break a dead holder's lock under the reclaim lock: only its holder
-// may rename the lock name, and only after re-reading the lock and
-// finding the exact identity (pid, start, token, inode) first
-// observed dead. A second reclaimer therefore either fails to take
-// the reclaim lock or re-reads a newer live holder and renames
-// nothing; it can never rename away a live lock acquired by the
-// first reclaimer. The stale file is renamed to a unique tombstone,
-// verified against that identity, and unlinked only then; the caller
-// re-acquires through the normal exclusive create. On any mismatch
-// the moved file is linked back and the caller stays busy.
-function breakStaleLock(root: string, path: string, hooks: LockHooks = {}): boolean {
-  const holder = readLockHolder(path);
-  if (holder === null || !holderDead(holder)) return false;
-  hooks.afterStaleObservation?.();
-  const reclaim = acquireReclaimLock(root, join(root, RECLAIM), hooks);
-  if (reclaim === null) return false;
-  try {
-    const current = readLockHolder(path);
-    if (current === null || !sameHolder(current, holder) || !holderDead(current)) return false;
-    const trash = join(root, `.incident.lock.stale-${process.pid}-${randomUUID()}`);
-    try { renameSync(path, trash); }
-    catch (error) { return codeOf(error) === "ENOENT"; }
-    hooks.afterStaleRename?.();
-    const moved = readLockHolder(trash);
-    if (moved !== null && sameHolder(moved, current)) {
-      dropTemp(trash);
-      return true; }
-    try { linkSync(trash, path); } catch { /* a newer holder owns the name */ }
-    dropTemp(trash);
-    return false; }
-  finally { releaseLock(reclaim); } }
+// One nonblocking flock attempt inside the chain-validated root: no
+// waiting, no stale takeover. A busy lock fires the busy seam and fails
+// closed at once.
 function acquireLock(root: string, hooks: LockHooks = {}): LockHandle | null {
   if (!chainOk(root)) return null;
+  const tool = flockTool();
+  if (tool === null) return null;
   const path = join(root, LOCK);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const created = createLockOnce(root, path);
-    if (created !== "busy") return created;
-    if (attempt === 0 && breakStaleLock(root, path, hooks)) continue;
-    return null; }
+  const fd = openLockFile(path);
+  if (fd === null) return null;
+  if (flockTry(tool, fd)) return { fd, path };
+  try { hooks.afterLockBusy?.(); }
+  catch (error) {
+    try { closeSync(fd); } catch { /* already closed */ }
+    throw error; }
+  try { closeSync(fd); } catch { /* already closed */ }
   return null; }
+// No reclaim lock and no stale-holder takeover remain: the kernel flock
+// above is released automatically when a holder dies, so a crashed
+// holder (or a contender killed while busy) never blocks the next one.
+// Release by closing the fd: the kernel drops the flock with the last
+// reference to the open file description. The lock file itself stays.
 function releaseLock(lock: LockHandle): void {
-  try {
-    if (sameFile(fstatSync(lock.fd), lstatSync(lock.path))) unlinkSync(lock.path); }
-  catch { /* lock name already gone */ }
   try { closeSync(lock.fd); } catch { /* fd already closed */ } }
 export function publishIncident(root: string, reason: TemporaryReason,
   hooks: LockHooks = {}): Publish {
