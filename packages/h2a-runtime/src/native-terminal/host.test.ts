@@ -469,6 +469,7 @@ describe("NativeTerminalHost", () => {
         latestSeq: 1,
         exit: { exitCode: 7, signal: 15 },
         stopSignal: null,
+        processGroupEmpty: true,
         controlled: false,
         holderKind: "none",
         controller: null,
