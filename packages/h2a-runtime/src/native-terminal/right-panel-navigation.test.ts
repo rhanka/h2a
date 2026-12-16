@@ -854,10 +854,10 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
     mkdirSync(join(repoB, ".git"), { recursive: true });
     mkdirSync(join(repoBroken, ".git"), { recursive: true });
 
-    const [jA, jB] = await Promise.all([
-      initTrackJournal(repoA, "repo-a", "Decision from repo A"),
-      initTrackJournal(repoB, "repo-b", "Decision from repo B"),
-    ]);
+    // Initialize Track journals sequentially so decision creation timestamps
+    // and render order are deterministic and setup avoids competing Node bursts.
+    const jA = await initTrackJournal(repoA, "repo-a", "Decision from repo A");
+    const jB = await initTrackJournal(repoB, "repo-b", "Decision from repo B");
     const statABefore = statSync(join(jA.trackDir, "events.jsonl"));
     const statBBefore = statSync(join(jB.trackDir, "events.jsonl"));
 
@@ -963,6 +963,7 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
       },
       registryPath,
       h2aRoot,
+      env: {},
       nowMs,
       collectNative: async () =>
         makeInventory([
@@ -972,6 +973,7 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
         ]),
       trackCache: cache,
       unmanagedProbe: NO_UNMANAGED_PROCESSES,
+      listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
     });
 
     // 1) Both readable Track projects survive with journal-of-record citations (linked worktree cites repoA/.track!)
@@ -1014,6 +1016,7 @@ describe("PANEL L1 Étape 3 — multi-store Track citations, isolated degradatio
       stdout: out as unknown as NodeJS.WriteStream,
       snapshot: snap,
       width: 44,
+      env: {},
     });
     panel.toggle();
     // Tab selects the portfolio (`fleet`) so multi-project decisions/questions/degraded rows appear in scope.
