@@ -16,8 +16,8 @@
   "rendererVersion": "0.98.13-rc.2",
   "validatorVersion": "0.6.2",
   "sources": {
-    "vue/package.json": "a652e88e0c9b1dc5a772342789a25d64475ebc8f26c73120a29f921480894794",
-    "vue/package-lock.json": "d58aa50685f1996329e738b2bc7052125c2cc68176d451222fdbddd9154b009d",
+    "vue/package.json": "816ba9703013f61a8d6ea2a09d6b26cc57c2f00f8e3ae8bf2123cfb17eb89999",
+    "vue/package-lock.json": "c2716ef1f74dfdb834a9f788a586c3f4a38f09e2470688f8c8aa6d58d5f8bc7e",
     "vue/App.vue": "70c0ba818da95854e952002e81c478274d57f04f1dc3198a4f8c0fb312cb3ce7",
     "vue/Canvas.vue": "f97a98c4ccc306a8e9c1dfeb218b33088a46f1385d2c065300fde5eb880290b0",
     "vue/Citation.vue": "02393524fe0ac9950707c2fafc1e69a0ccbc907ffe2f3fd816de66314de12395",
@@ -28,7 +28,7 @@
     "vue/citation-callers.js": "34fc1f9f39bf1279a47616e46a2512ecdfce9f4481f37260e20baf0755dedbd6",
     "vue/main.js": "2ba1655be848a029bda8f7533be7f8cf37428cd56b7f9606a372214dd0341193",
     "vue/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
-    "package-lock.json": "c2d4844318574f4246c5d1add671bc1f0955eaf88fba31d9bcb2b3aa3bd7dbd9",
+    "package-lock.json": "a9342e76d96f9b6b72808820c3684e920bf9fdaadf8f899edca87a157c95f36a",
     "src/style.css": "6e03b19aa796408e34fc4132166fdb2bd42cf3f7bf346f0423de66055436460d",
     "src/evidence-search.js": "ba531b0680e85c2fcac108de34ccce8d1638bf3a89650804fd716cda9e31f2ff",
     "src/takeaway.js": "e50d6ebcbede6f7112d047e6d2978a5096a3675669be26fc8f5c294beb4801bb",
@@ -46,8 +46,8 @@
     "../../focus/src/render/evidence-figures.ts": "372f6866b152567d3567f1840fd07b8e03cfc245d5e456ef73fd3fb2a8331b43",
     "../../../scripts/build-focus-vue.mjs": "882d619c29333adeb866c6f907bbebfd777abe0fce74a74baffb4fc406d12f02"
   },
-  "html": "38de18279e5ec7abf7704f1f5a5573d37f7f68c1f310897a73cae0e6b1d74040",
-  "validator": "0ace3b0c2d2801e1462bdbb66d66167e99cc71474a2fec61eec5a993c6a4d27c",
+  "html": "86c2be974a58fc3be3516126d11e8945db0b1c5b185d67120876d95983fb14c8",
+  "validator": "6142e1bd811fb3da5d7541ebe076cce3dac7603da4d2f39b87528281b473160f",
   "modules": [
     "\u0000plugin-vue:export-helper",
     "App.vue",
@@ -67,6 +67,7 @@
     "focus/src/render/markdown-table.ts",
     "focus/src/render/presentation.ts",
     "focus/src/render/prose.ts",
+    "focus/src/validation/component-props.ts",
     "focus/src/validation/diagram-intent.ts",
     "focus/src/validation/evidence-bytes.ts",
     "focus/src/validation/evidence-shape.ts",
