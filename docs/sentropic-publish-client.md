@@ -1,26 +1,27 @@
-# `h2a sentropic` — sign in and bind a workspace for publishing
+# `h2a cluster` — sign in, bind a workspace, and publish
 
 Piece 3 of the sentropic "h2a publish" plan: the OAuth client that lets h2a reach a declared
 cluster-mesh MCP resource server (with sentropic **preprod** as the built-in default federation).
 The publish call itself is exercised by the end-to-end test with the sentropic side; this surface
 proves the path (sign-in, workspace listing, binding, `tools/list`), carries the `tools/call`
-rules the publish uses, and leaves room under `h2a sentropic` for
-`h2a sentropic artifact appscript push|get|status [--federation <name>]`.
+rules the publish uses, and leaves room under `h2a cluster` for the artifact verbs
+(`h2a cluster artifact appscript push|get|status [--cluster <alias>]`) and is backward compatible
+with the retired `h2a sentropic` spelling for stored flags only (`--federation`).
 
 ## Commands
 
 | Command | What it does | Network |
 |---|---|---|
-| `h2a sentropic login [--federation <name>] [--no-browser] [--tenant <id>] [--timeout <s>] [--no-refresh]` | Browser sign-in: authorization code + PKCE S256, `http://127.0.0.1:<port>/callback` loopback redirect. Prints the URL as the fallback. | AS |
-| `h2a sentropic status [--federation <name>] [--json]` | Account (`sub`), tenant (`tid`), token expiry, refresh token yes/no, and this workspace's binding. Without `--federation`, lists all declared federations. Never prints a token. | none |
-| `h2a sentropic workspaces [--federation <name>] [--json]` | The workspaces this account can read now on the selected federation, from the `workspaces_list` MCP host tool: id, role, publishable, name; `*` marks the one bound here. Never prints a token. | RS |
-| `h2a sentropic bind <workspace-id> [--federation <name>]` | Records the explicit sentropic workspace for this local workspace on the selected federation (recording the `federation` name), after checking it against `workspaces_list`: an id the account cannot read, or cannot publish to, is refused and nothing is recorded. | RS |
-| `h2a sentropic unbind [--federation <name>]` | Removes this workspace's binding for the selected federation. | none |
-| `h2a sentropic logout [--federation <name>] [--local-only]` | Revokes the refresh and access tokens at the AS revocation endpoint (RFC 7009) when advertised, then removes them locally for the selected federation. A failed revocation still removes them locally and says so. | AS unless `--local-only` |
-| `h2a sentropic tools --federation <name> \| --preprod` | The minimal MCP call: `initialize` + `tools/list` on a declared federation's resource server with the stored token, for the bound workspace. `--preprod` is kept as an alias for `--federation preprod`. Refuses without `--federation` (or `--preprod`), and refuses any undeclared resource server or cross-federation token. | RS |
+| `h2a cluster login [--federation <name>] [--no-browser] [--tenant <id>] [--timeout <s>] [--no-refresh]` | Browser sign-in: authorization code + PKCE S256, `http://127.0.0.1:<port>/callback` loopback redirect. Prints the URL as the fallback. | AS |
+| `h2a cluster status [--federation <name>] [--json]` | Account (`sub`), tenant (`tid`), token expiry, refresh token yes/no, and this workspace's binding. Without `--federation`, lists all declared federations. Never prints a token. | none |
+| `h2a cluster workspaces [--federation <name>] [--json]` | The workspaces this account can read now on the selected federation, from the `workspaces_list` MCP host tool: id, role, publishable, name; `*` marks the one bound here. Never prints a token. | RS |
+| `h2a cluster bind <workspace-id> [--federation <name>]` | Records the explicit sentropic workspace for this local workspace on the selected federation (recording the `federation` name), after checking it against `workspaces_list`: an id the account cannot read, or cannot publish to, is refused and nothing is recorded. | RS |
+| `h2a cluster unbind [--federation <name>]` | Removes this workspace's binding for the selected federation. | none |
+| `h2a cluster logout [--federation <name>] [--local-only]` | Revokes the refresh and access tokens at the AS revocation endpoint (RFC 7009) when advertised, then removes them locally for the selected federation. A failed revocation still removes them locally and says so. | AS unless `--local-only` |
+| `h2a cluster tools --federation <name> \| --preprod` | The minimal MCP call: `initialize` + `tools/list` on a declared federation's resource server with the stored token, for the bound workspace. `--preprod` is kept as an alias for `--federation preprod`. Refuses without `--federation` (or `--preprod`), and refuses any undeclared resource server or cross-federation token. | RS |
 
 An expired session (no refresh token, or a refused refresh) prints
-`… run \`h2a sentropic login\``, exits 1, and sends nothing to the resource server.
+`… run \`h2a cluster login\``, exits 1, and sends nothing to the resource server.
 
 ## Workspaces and binding
 
@@ -46,13 +47,13 @@ An expired session (no refresh token, or a refused refresh) prints
   workspace; the bound id travels with it anyway when there is one.
 - The server re-checks at every call. When the account lost the bound workspace since the bind
   (revoked membership, lower role), the call is refused (`access_denied`, or no publish tool
-  listed for it) and the client says so, inviting to run `h2a sentropic workspaces`, then to bind
-  another workspace or `h2a sentropic unbind`.
+  listed for it) and the client says so, inviting to run `h2a cluster workspaces`, then to bind
+  another workspace or `h2a cluster unbind`.
 - Train 1b checks membership at authentication: a removed member gets a 403 `access_denied` on
   the bound `workspaceRef` itself, `tools/list` included. `workspaces` then reads the listing
   again without that `workspaceRef` (`workspaces_list` binds no workspace) and warns that the
   workspace bound here is no longer accessible (`staleBinding: true` in `--json`): bind another
-  one, or `h2a sentropic unbind`.
+  one, or `h2a cluster unbind`.
 - Without a `workspaceRef`, `tools/list` binds the account's default workspace (its most recent
   membership). An account with none gets a 403 `access_denied` there: the client says the
   resource server finds no workspace for this account (join one, or bind one), not to log in
@@ -131,7 +132,7 @@ configured: the client is public (`token_endpoint_auth_method=none`).
   (`server`, `issuer`, `federation?`, `resource?`, `accessToken`, `refreshToken?`, `expiresAt`,
   `subject`), keyed by the composite federation key `federation|issuer|resource` so two federations
   sharing the same origin never collide and several federations can stay logged in at once
-  (`h2a sentropic status` lists them all); existing single-server records keyed by origin are
+  (`h2a cluster status` lists them all); existing single-server records keyed by origin are
   migrated safely on read/write. This client always writes `expiresAt`. Logout and refresh-token
   rotation use `removeAuth` / `updateAuth` (same locked path as `writeAuth`; compare-and-set on the
   refresh token): a pair another process already rotated is never overwritten, and an old refresh
