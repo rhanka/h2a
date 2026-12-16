@@ -75,6 +75,7 @@ test("freshH2aSessionRecallsAdmittedDecisionAfterMeshRestart", { timeout: 60_000
   // `withdraw` only leaves `pending`; an admitted record leaves recall through `forget`.
   const sessionB = await openMemoryClient(f.mesh.port("agent@demo"), b.memory.session);
   await assert.rejects(sessionB.withdraw(captured.candidate_id, "fixture:reason"), { code: "ILLEGAL_TRANSITION" });
+  await f.mesh.request("projectionSurfaces", { proven: true });
   const forgotten = await sessionB.forget(admission.record_id, "fixture:reason");
   assert.equal(forgotten.receipt.to_state, "tombstoned");
   assert.equal(forgotten.projection_invalidation, "complete");

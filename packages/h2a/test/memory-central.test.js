@@ -15,6 +15,7 @@ import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js
 import { centralMcpMarkerPath, readCentralClientMarker } from "../dist/runtime/mcp-central-discovery.js";
 import { canonicalize } from "../dist/canonical.js";
 import { runCentralMcpServe } from "../dist/cli.js";
+import * as installedMesh from "@sentropic/cluster-mesh";
 import { entry, fixture } from "./helpers/engram-memory-contract.js";
 import { mandate, NEGOTIATION, WORKSPACE, withMemoryFixture } from "./helpers/memory-session-fixture.mjs";
 
@@ -22,6 +23,8 @@ const DECISION = "Use a segmented LRU eviction policy for the demo index cache."
 const QUESTION = "Which eviction policy applies to the demo index cache?";
 const POLICY = { hostScope: "host-demo", purposeRef: "purpose-demo" };
 const limit = { timeout: 120_000 };
+/** What an installed mesh answers while no deployment has bound its memory host. */
+const UNBOUND = typeof installedMesh.createH2AMemoryHostAdapterV1 === "function" ? "memory_host_unbound" : "missing_binding";
 
 /** A real central on an isolated runtime directory; `memory` is its trusted registration. */
 async function withCentral(f, options, fn) {
@@ -142,9 +145,9 @@ test("a central whose memory cannot be composed serves without it and says why",
   const serving = runCentralMcpServe({ root: f.root, "runtime-base": runtimeBase }, { stderr, env: { HOME: f.state }, signal: controller.signal, physicalPrefix });
   try {
     for (let attempt = 0; attempt < 300 && !log.includes("listening on"); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
-    assert.match(log, /memory is not configured: missing_binding: .*createH2AMemoryHostAdapterV1/);
+    assert.match(log, new RegExp(`memory is not configured: ${UNBOUND}: `));
     const { report } = await centralMemoryHook({ phase: "launch", workspace: f.workspace, host: "codex", prompt: QUESTION }, { runtimeBase });
-    assert.equal(report.reason, "memory-service-not-bound", log);
+    assert.deepEqual(report, { requested: "engram", effective: "unavailable", reason: "memory-service-not-bound", code: UNBOUND }, log);
   } finally { controller.abort(); await serving; }
   assert.equal(await serving, 0);
 }));
@@ -185,8 +188,8 @@ test("the central composes memory only from trusted configuration and a complete
   const registry = await configuredMemoryRegistry(env, load);
   assert.deepEqual(Object.keys(registry), ["memory"]);
   assert.equal(registry.memory.service("claude:demo").hostScope, "host-demo");
-  // The installed mesh does not export the adapter yet: configured memory says so instead of pretending.
-  await assert.rejects(configuredMemoryRegistry(env), /missing_binding: .*createH2AMemoryHostAdapterV1/);
+  // No deployment bound a host in this process: configured memory says so instead of pretending.
+  await assert.rejects(configuredMemoryRegistry(env), { code: UNBOUND });
   writeFileSync(join(config, "config.json"), JSON.stringify({ h2a: { memory: { ...POLICY, hostBindingRef: "memory-pilot", tenant: "forged" } } }));
   await assert.rejects(configuredMemoryRegistry(env, load), /invalid_parameters/);
 }));

@@ -747,6 +747,12 @@
   "packages/h2a/test/memory-evidence.test.js": [
     "a decision cites the digest of its verified source bytes, never of its own text"
   ],
+  "packages/h2a/test/memory-host-contract.test.js": [
+    "the central opens memory only from a bound host, and an unbound one is named in every launch",
+    "each coded refusal of the host keeps its code and gets the reason it stands for",
+    "a removal is reported complete only when the host proves its projection surfaces",
+    "the lock pins the mesh entry, and only an explicit rotation renews it for a new release"
+  ],
   "packages/h2a/test/memory-note-builder.test.js": [],
   "packages/h2a/test/memory-port-v1.test.js": [],
   "packages/h2a/test/memory-port-v2-adapter.test.js": [],
