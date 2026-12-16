@@ -41,9 +41,9 @@ function countingStore(counts) {
       counts.inbox += 1;
       return [{ id: `env:${instance}` }];
     },
-    readNegotiationJournal() {
+    readNegotiationJournalTail() {
       counts.journal += 1;
-      return [{ seq: 1 }, { seq: 2 }];
+      return { count: 2, last: { seq: 2 } };
     }
   };
 }
@@ -250,9 +250,9 @@ test("journalReadFailurePreservesBaselineAndReportsError", () => {
   let journal = [{ seq: 1 }, { seq: 2 }];
   const store = {
     readInbox: () => [],
-    readNegotiationJournal() {
+    readNegotiationJournalTail() {
       if (shouldThrow) throw new Error("EIO journal read");
-      return journal;
+      return { count: journal.length, last: journal.at(-1) };
     }
   };
   const runCase = (drive, dispatcher, errors, received) => {
@@ -405,9 +405,9 @@ test("productionStoreSharingAndMeshWiringIntegration", async (t) => {
   const store = createLocalStore({ root, initialize: true });
   const reads = { inbox: 0, journal: 0 };
   const origInbox = store.readInbox.bind(store);
-  const origJournal = store.readNegotiationJournal.bind(store);
+  const origJournal = store.readNegotiationJournalTail.bind(store);
   store.readInbox = (instance) => { reads.inbox += 1; return origInbox(instance); };
-  store.readNegotiationJournal = (id) => { reads.journal += 1; return origJournal(id); };
+  store.readNegotiationJournalTail = (id) => { reads.journal += 1; return origJournal(id); };
 
   const startAttachment = (extra = {}) => {
     const ac = new AbortController(), stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();

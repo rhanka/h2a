@@ -432,6 +432,21 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
         record.signal,
       );
     }
+    case "stop-pane-if-current": {
+      const record = requiredRecord(params, "params");
+      const id = sessionId(record);
+      return host.stopIfIncarnation(
+        id,
+        requiredIdentifier(record.generation, "host generation"),
+        requiredIdentifier(record.incarnation, "session incarnation"),
+        "SIGTERM",
+        {
+          controllerEpoch: requiredNonNegativeInteger(record.controllerEpoch, "controller epoch"),
+          foregroundRevision: requiredNonNegativeInteger(record.foregroundRevision, "foreground revision"),
+          lease: context.leases.get(id),
+        },
+      );
+    }
     case "respawn-if-incarnation":
       return host.respawnIfIncarnation(respawnOptions(params));
   }

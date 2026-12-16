@@ -32,12 +32,9 @@ import {
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
-function quoteDoctorShellPath(p: string): string {
-  return /[^A-Za-z0-9_./:@=-]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p;
-}
 import type { H2ASession } from "../session.js";
 import { resolveHostConfigCompanionBase, resolveHostConfigRoot } from "../runtime/host-config-root.js";
 import { currentCliVersion } from "../runtime/upgrade/index.js";
@@ -47,9 +44,18 @@ import { ensureLocalBinH2aFallback, readPluginDeclaration, rebootstrapMissingPlu
 import { registryPackageManifest } from "../registry/manifest.js";
 import { CLAUDE_NATIVE_MCP_ROOT_KEY } from "./installation-doctor-contract.js";
 import {
+  assertOwnedDirectArtifact,
+  selectDirectArtifact,
+  type DirectArtifactAction
+} from "./direct-artifact-action.js";
+import { backUpDirectArtifact, replaceDirectArtifact, writePrivateFileAtomically } from "./direct-artifact-write.js";
+import {
   collectExpectedDirectHostSkills,
   convergeDirectHostSkillsAndCommand,
-  trackSlashCommandTarget
+  directHostArtifacts,
+  inspectDirectArtifact,
+  preserveDirectArtifactCommand,
+  quoteDoctorShellPath
 } from "./native-skills.js";
 
 export const H2A_PLUGIN_SELECTOR = "h2a@sentropic";
@@ -78,6 +84,8 @@ export interface HostInstallationDoctorOptions {
   readonly home?: string;
   /** `false` is inspect-only. `true` performs the documented repair. */
   readonly repair?: boolean;
+  /** One explicitly selected direct artifact. */
+  readonly artifactAction?: DirectArtifactAction;
   /** Injectable for hermetic tests; production uses the running CLI version. */
   readonly version?: string;
   /** Injectable for hermetic tests; production invokes the native host CLI. */
@@ -96,6 +104,10 @@ export interface HostInstallationDoctorOptions {
   };
   /** Injectable for hermetic tests; production writes the durable repair marker. */
   readonly writeRepairMarker?: (path: string, content: string) => void;
+  readonly testDirectArtifactWrite?: {
+    readonly beforeBackup?: (path: string) => void;
+    readonly beforeReplace?: () => void;
+  };
   /** Report host repair findings and planned actions without mutating the host. */
   readonly dryRun?: boolean;
   /** Test-only Claude uninstall requests used to exercise the native-command boundary. */
@@ -142,6 +154,7 @@ export interface HostInstallationFinding {
   readonly path?: string;
   readonly currentDigest?: string;
   readonly expectedDigest?: string;
+  readonly suggestedAction?: string;
 }
 
 export interface HostRepairMarker {
@@ -174,6 +187,7 @@ export interface HostInstallationReport {
   readonly repairMarkerPath: string;
   /** Durable fact recorded after this host installation was repaired. */
   readonly repairMarker?: HostRepairMarker;
+  readonly backupPath?: string;
   /** Plugin bridge lock status recorded when doctor --repair runs. */
   readonly bridgeLock?: {
     readonly lockPath: string;
@@ -259,6 +273,7 @@ interface MutableHostReport {
   host: Host;
   findings: HostInstallationFinding[];
   diagnostics: HostInstallationFinding[];
+  backupPath?: string;
   changed: string[];
   preserved: HostInstallationFinding[];
   unrepaired: HostInstallationFinding[];
@@ -1149,7 +1164,16 @@ function hostCliCanRunNativeRepair(
 
 function absentHostReport(home: string, host: Host): MutableHostReport {
   const hostName = host === "claude" ? "Claude" : "Codex";
-  const report: MutableHostReport = {
+  const report = newHostReport(home, host);
+  report.findings.push(finding(
+    "host-not-installed",
+    `${hostName} is not installed: its CLI is absent from PATH and no host configuration artifacts were found.`
+  ));
+  return report;
+}
+
+function newHostReport(home: string, host: Host): MutableHostReport {
+  return {
     host,
     findings: [],
     diagnostics: [],
@@ -1160,11 +1184,6 @@ function absentHostReport(home: string, host: Host): MutableHostReport {
     plannedActions: [],
     repairMarkerPath: repairMarkerPath(home, host)
   };
-  report.findings.push(finding(
-    "host-not-installed",
-    `${hostName} is not installed: its CLI is absent from PATH and no host configuration artifacts were found.`
-  ));
-  return report;
 }
 
 function unavailableHostConfigurationReport(
@@ -1315,43 +1334,34 @@ function recordRepairMarker(
   }
 }
 
-function inspectHostSkillsAndCommand(host: Host, root: string, report: MutableHostReport): void {
-  const skillsDir = join(root, "skills");
-  if (existsSync(skillsDir)) {
-    const expectedSkills = collectExpectedDirectHostSkills();
-    for (const skill of expectedSkills) {
-      const skillDir = join(skillsDir, skill.installName);
-      const skillPath = join(skillDir, "SKILL.md");
-      if (existsSync(skillPath)) {
-        try {
-          if (!readFileSync(skillPath).equals(Buffer.from(skill.raw))) {
-            report.findings.push(
-              finding("skill-stale", `${host} installed skill ${skill.installName} differs from current version.`, skillPath)
-            );
-          }
-        } catch (error) {
-          report.findings.push(
-            finding("skill-stale", `cannot read ${host} skill ${skill.installName}: ${(error as Error).message}`, skillPath)
-          );
-        }
-      } else if (existsSync(skillDir)) {
-        report.findings.push(
-          finding("skill-missing", `${host} installed skill ${skill.installName} is missing SKILL.md.`, skillPath)
-        );
-      }
-    }
-  }
-  const cmdTarget = trackSlashCommandTarget(host, root);
-  if (cmdTarget && existsSync(cmdTarget.path)) {
+function inspectHostSkillsAndCommand(host: Host, root: string, version: string, report: MutableHostReport): void {
+  for (const artifact of directHostArtifacts(host, root, version)) {
+    const { path, skillTarget } = artifact;
     try {
-      if (!readFileSync(cmdTarget.path).equals(Buffer.from(cmdTarget.expected))) {
-        report.findings.push(
-          finding("command-stale", `${host} /track command differs from current version.`, cmdTarget.path)
-        );
+      const observed = inspectDirectArtifact(artifact);
+      if (observed.status === "missing") {
+        if (path === skillTarget && existsSync(dirname(path))) {
+          report.findings.push(finding("skill-missing", `${host} installed skill is missing SKILL.md.`, path));
+        }
+        continue;
       }
+      if (observed.status === "current") continue;
+      const kind = skillTarget ? "skill artifact" : "/track command";
+      report.findings.push(finding(
+        skillTarget ? "skill-stale" : "command-stale", `${host} ${kind} differs from current version.`, path
+      ));
+      if (observed.status !== "locally-modified") continue;
+      report.diagnostics.push({
+        code: "locally-modified",
+        message: "This copy differs from the current version and its digest is unknown to the catalogue.",
+        path,
+        currentDigest: observed.currentDigest,
+        expectedDigest: observed.expectedDigest,
+        suggestedAction: preserveDirectArtifactCommand(host, root, path)
+      });
     } catch (error) {
       report.findings.push(
-        finding("command-stale", `cannot read ${host} /track command: ${(error as Error).message}`, cmdTarget.path)
+        finding("runtime-artifact-unavailable", `cannot inspect ${host} artifact: ${(error as Error).message}`, path)
       );
     }
   }
@@ -1370,10 +1380,10 @@ function repairHostSkillsAndCommand(
   const hasStaleCommand = report.findings.some((entry) => entry.code === "command-stale");
   if (skillFindings.length === 0 && !hasStaleCommand) return;
 
-  const affectedPaths = new Set(skillFindings.map((entry) => entry.path).filter((p): p is string => Boolean(p)));
-  const expectedSkills = collectExpectedDirectHostSkills().filter((skill) =>
-    affectedPaths.has(join(root, "skills", skill.installName, "SKILL.md"))
-  );
+  const affectedSkills = new Set(skillFindings.map((entry) =>
+    relative(join(root, "skills"), entry.path!).split(sep)[0]
+  ));
+  const expectedSkills = collectExpectedDirectHostSkills().filter((skill) => affectedSkills.has(skill.installName));
   const converged = convergeDirectHostSkillsAndCommand({
     host,
     root,
@@ -1384,15 +1394,6 @@ function repairHostSkillsAndCommand(
     dryRun,
     checkTrackCommand: hasStaleCommand
   });
-  for (const { path, currentDigest, expectedDigest } of converged.skipped) {
-    report.diagnostics.push({
-      code: "locally-modified",
-      message: "Skipped this copy because its digest differs from the current version and is unknown to the catalogue.",
-      path,
-      currentDigest,
-      expectedDigest
-    });
-  }
   for (const path of converged.installed) {
     if (dryRun) planAction(report, `converge ${host} skill artifact ${path}`);
     else pushUnique(report.changed, path);
@@ -1493,7 +1494,7 @@ function inspectCodex(home: string, version: string): MutableHostReport {
     report.findings.push(finding("standalone-track-mcp", "Codex has a standalone track-mcp endpoint; track_* must be served by h2a.", configPath));
   }
   report.coherencePaths.push(...loadBearingArtifacts(report, [currentCachePath], [configPath]));
-  inspectHostSkillsAndCommand("codex", codexRoot(home), report);
+  inspectHostSkillsAndCommand("codex", codexRoot(home), version, report);
   inspectRepairMarker(home, report);
   return report;
 }
@@ -1600,7 +1601,7 @@ function inspectClaude(home: string, version: string): MutableHostReport {
     canonicalEntries.flatMap((entry) => typeof entry.installPath === "string" ? [entry.installPath] : []),
     claudeConfigPaths(home)
   ));
-  inspectHostSkillsAndCommand("claude", claudeRoot(home), report);
+  inspectHostSkillsAndCommand("claude", claudeRoot(home), version, report);
   inspectRepairMarker(home, report);
   return report;
 }
@@ -2874,9 +2875,43 @@ function freezeReport(report: MutableHostReport): HostInstallationReport {
     plannedActions: report.plannedActions,
     repairMarkerPath: report.repairMarkerPath,
     ...(report.repairMarker ? { repairMarker: report.repairMarker } : {}),
+    ...(report.backupPath ? { backupPath: report.backupPath } : {}),
     ...(report.bridgeLock ? { bridgeLock: report.bridgeLock } : {}),
     ...(report.pathFallback ? { pathFallback: report.pathFallback } : {})
   };
+}
+
+function doctorDirectArtifact(
+  action: DirectArtifactAction, home: string, version: string, dryRun: boolean, options: HostInstallationDoctorOptions
+): MutableHostReport {
+  const target = selectDirectArtifact(action, home, version);
+  const report = newHostReport(home, action.host);
+  const path = target.artifact.path;
+  if (action.kind === "preserve") {
+    if (!dryRun) throw new Error("--preserve is not available for writes yet");
+    planAction(report, `preserve ${path}`);
+    return report;
+  }
+  if (dryRun) {
+    planAction(report, `create a private adjacent backup of ${path}`);
+    planAction(report, `replace ${path} with current catalogue bytes`);
+    planAction(report, `record repair marker at ${report.repairMarkerPath}`);
+    return report;
+  }
+  try {
+    report.backupPath = backUpDirectArtifact(target, options.testDirectArtifactWrite?.beforeBackup);
+    replaceDirectArtifact(target, options.testDirectArtifactWrite?.beforeReplace);
+    pushUnique(report.changed, path);
+    const writeMarker = options.writeRepairMarker ?? ((markerPath, bytes) => {
+      writePrivateFileAtomically(markerPath, bytes, () => {
+        if (lstatSync(markerPath, { throwIfNoEntry: false })) assertOwnedDirectArtifact(target.root, markerPath);
+      });
+    });
+    recordRepairMarker(home, report, [path], writeMarker);
+  } catch (error) {
+    report.unrepaired.push(finding("runtime-artifact-unavailable", (error as Error).message, path));
+  }
+  return report;
 }
 
 /** Inspect, and optionally repair, the H2A installation state of both supported hosts. */
@@ -2952,7 +2987,13 @@ export function doctorHostInstallations(
     if (!cliReachable) report.unrepaired.push(unreachableHostCliDiagnostic(host, artifacts.present));
     return report;
   };
-  const mutable = (options.hosts ?? ["claude", "codex"]).map(inspectOrRepair);
+  const action = options.artifactAction;
+  if (action && (!repair || options.hosts?.length !== 1 || options.hosts[0] !== action.host)) {
+    throw new Error("targeted copy actions require repair and exactly one explicit matching host");
+  }
+  const mutable = action
+    ? [doctorDirectArtifact(action, home, version, dryRun, options)]
+    : (options.hosts ?? ["claude", "codex"]).map(inspectOrRepair);
   const hosts = mutable.map(freezeReport);
   return {
     ok: hosts.every((host) => host.ok),
