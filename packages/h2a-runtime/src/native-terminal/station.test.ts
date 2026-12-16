@@ -4980,7 +4980,7 @@ describe("durable stopped-row projection (#997 D)", () => {
           generation: "fake-gen",
           incarnation: "inc-live",
         }],
-        hosts: [],
+        hosts: [{ socketPath: "/fake/host-1.sock", client: { list: async () => [], close() {} } }],
       }),
       listTmux: async () => ({ known: true, sessions: [] }),
       activeWriterProbes: {

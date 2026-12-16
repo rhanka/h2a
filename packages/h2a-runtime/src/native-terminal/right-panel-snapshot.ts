@@ -3550,8 +3550,8 @@ function stoppedEntryBetter(a: RegistryEntry, b: RegistryEntry): boolean {
   const ms = (e: RegistryEntry): number => Date.parse(e.lastSeenAt ?? e.enrolledAt ?? "") || 0;
   return (r(a) - r(b) || rev(a) - rev(b) || ms(a) - ms(b)) >= 0;
 }
-const exactConv = (e: RegistryEntry): string | undefined => [e.convId, e.stopIntent?.convId,
-  e.stopIntent?.nativeStop?.verifiedConvId].find((c) => isExactConversationId(c, e.label));
+const exactConv = (e: RegistryEntry): string | undefined =>
+  [e.convId, e.stopIntent?.convId].find((c) => isExactConversationId(c, e.label));
 function ownerRestartDesc(e: RegistryEntry, elsewhere = false): RightPanelOwnerRestartDescriptor {
   const convId = exactConv(e);
   const rev = e.stopIntent?.revision ?? e.restorePolicyRevision;
