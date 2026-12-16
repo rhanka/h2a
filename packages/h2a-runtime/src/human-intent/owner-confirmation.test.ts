@@ -172,3 +172,131 @@ describe("PTY_INPUT_CANNOT_CONFIRM", () => {
     }
   });
 });
+
+describe("CACHED_AUTH_INSUFFICIENT", () => {
+  it("CACHED_AUTH_INSUFFICIENT: refuses keyring/cached channels before invoking the OS agent", async () => {
+    const operation = makeOperation();
+    const expectedDigest = computeHumanIntentOperationDigest(operation);
+
+    for (const channel of ["keyring", "secret-service", "keychain"] as const) {
+      let agentCalls = 0;
+      const result = await requestOwnerConfirmation(
+        operation,
+        makePolicy({ channel }),
+        (prompt: HumanIntentConfirmationPrompt) => {
+          agentCalls += 1;
+          return makeConfirmedResponse(prompt, { channel, usedKeyring: true });
+        },
+        makeDeps(),
+      );
+
+      expect(agentCalls, `channel:${channel}`).toBe(0);
+      expect(result, `channel:${channel}`).toEqual({
+        ok: false,
+        confirmed: false,
+        sessionClass: "background",
+        reason: "confirmation_unavailable",
+        detail: "keyring_auth_rejected",
+        operationDigest: expectedDigest,
+      });
+      expect(Object.isFrozen(result)).toBe(true);
+    }
+  });
+
+  it("CACHED_AUTH_INSUFFICIENT: rejects cached, non-fresh, keyring, stale, and timed-out confirmations", async () => {
+    const operation = makeOperation();
+    const expectedDigest = computeHumanIntentOperationDigest(operation);
+
+    const prompt = buildOwnerConfirmationPrompt(operation, CHALLENGE_ID);
+    expect(prompt.requireFreshInteraction).toBe(true);
+    expect(prompt.allowCachedAuth).toBe(false);
+    expect(prompt.allowKeyringFallback).toBe(false);
+
+    const cachedCases: readonly {
+      readonly name: string;
+      readonly patch: Partial<Extract<HumanIntentConfirmationAgentResponse, { status: "confirmed" }>>;
+      readonly times?: readonly number[];
+      readonly expectedReason: "confirmation_unavailable" | "owner_denied";
+      readonly expectedDetail: "cached_auth_rejected" | "keyring_auth_rejected" | "stale_confirmation"
+        | "confirmation_timeout";
+    }[] = [
+      {
+        name: "polkit keep / cached auth",
+        patch: { usedCachedAuth: true },
+        expectedReason: "confirmation_unavailable",
+        expectedDetail: "cached_auth_rejected",
+      },
+      {
+        name: "missing fresh interaction",
+        patch: { freshInteraction: false },
+        expectedReason: "confirmation_unavailable",
+        expectedDetail: "cached_auth_rejected",
+      },
+      {
+        name: "keyring lookup without fresh auth",
+        patch: { usedKeyring: true },
+        expectedReason: "confirmation_unavailable",
+        expectedDetail: "keyring_auth_rejected",
+      },
+      {
+        name: "keyring channel returned",
+        patch: { channel: "keyring" },
+        expectedReason: "confirmation_unavailable",
+        expectedDetail: "keyring_auth_rejected",
+      },
+      {
+        name: "pre-prompt cached timestamp",
+        patch: { confirmedAtMs: BASE_TIME_MS - 1 },
+        expectedReason: "confirmation_unavailable",
+        expectedDetail: "stale_confirmation",
+      },
+      {
+        name: "future-dated forged timestamp",
+        patch: { confirmedAtMs: BASE_TIME_MS + 1_000 },
+        times: [BASE_TIME_MS, BASE_TIME_MS + 500],
+        expectedReason: "confirmation_unavailable",
+        expectedDetail: "stale_confirmation",
+      },
+      {
+        name: "clock moved backwards during confirmation",
+        patch: { confirmedAtMs: BASE_TIME_MS },
+        times: [BASE_TIME_MS, BASE_TIME_MS - 10],
+        expectedReason: "confirmation_unavailable",
+        expectedDetail: "stale_confirmation",
+      },
+      {
+        name: "confirmation exceeded timeout window",
+        patch: { confirmedAtMs: BASE_TIME_MS + HUMAN_INTENT_DEFAULT_CONFIRMATION_TIMEOUT_MS + 1 },
+        times: [BASE_TIME_MS, BASE_TIME_MS + HUMAN_INTENT_DEFAULT_CONFIRMATION_TIMEOUT_MS + 1],
+        expectedReason: "owner_denied",
+        expectedDetail: "confirmation_timeout",
+      },
+    ];
+
+    for (const testCase of cachedCases) {
+      let agentCalls = 0;
+      const result = await requestOwnerConfirmation(
+        operation,
+        makePolicy(),
+        (seenPrompt: HumanIntentConfirmationPrompt) => {
+          agentCalls += 1;
+          expect(seenPrompt.allowCachedAuth).toBe(false);
+          expect(seenPrompt.allowKeyringFallback).toBe(false);
+          return makeConfirmedResponse(seenPrompt, testCase.patch);
+        },
+        makeDeps(testCase.times),
+      );
+
+      expect(agentCalls, testCase.name).toBe(1);
+      expect(result, testCase.name).toEqual({
+        ok: false,
+        confirmed: false,
+        sessionClass: "background",
+        reason: testCase.expectedReason,
+        detail: testCase.expectedDetail,
+        operationDigest: expectedDigest,
+      });
+      expect(Object.isFrozen(result)).toBe(true);
+    }
+  });
+});
