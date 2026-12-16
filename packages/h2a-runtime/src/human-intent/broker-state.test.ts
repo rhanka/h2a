@@ -1,5 +1,8 @@
+import { spawn } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -105,10 +108,12 @@ function makeDeps(
   nowRef: { value: number },
   nonces: readonly string[] = [NONCE_1, NONCE_2],
   bootId = BOOT_1,
+  monoRef: { value: number } = nowRef,
 ): HumanIntentBrokerStateDeps {
   let nonceIdx = 0;
   return {
     nowMs: () => nowRef.value,
+    monotonicNowMs: () => monoRef.value,
     createNonce: () => {
       const value = nonces[Math.min(nonceIdx, nonces.length - 1)]!;
       nonceIdx += 1;
@@ -284,6 +289,97 @@ describe("CONCURRENT_CONSUME_ONCE", () => {
     expect(retry.reason).toBe("authorization_replayed");
     expect(retry.detail).toBe("already_consumed");
   });
+
+  it("CONCURRENT_CONSUME_ONCE: exactly one winner among independent worker processes", async () => {
+    const stateRoot = createFictitiousStateRoot("workers-");
+    const scriptDir = dirname(stateRoot);
+    const clock = { value: BASE_TIME_MS };
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const operationDigest = computeHumanIntentOperationDigest(makeOperation());
+    const stateUrl = new URL("./broker-state.ts", import.meta.url).href;
+    const loaderUrl = new URL(
+      "../../../../node_modules/tsx/dist/loader.mjs",
+      import.meta.url,
+    ).href;
+    const loaderPath = fileURLToPath(loaderUrl);
+    const workerPath = join(scriptDir, "consume-worker.mjs");
+    const workerSource = [
+      "import { existsSync, writeFileSync } from 'node:fs';",
+      "const [stateUrl, root, dir, nonce, digest, uid, boot, nowMs] = process.argv.slice(2);",
+      "const mod = await import(stateUrl);",
+      "const deps = { nowMs: () => Number(nowMs), createBootId: () => boot };",
+      "const policy = { platform: 'linux', brokerIsolated: true,",
+      "  brokerUid: process.getuid(), ownerUid: Number(uid), stateRoot: root, ttlMs: 60000 };",
+      "const opened = mod.openBrokerStateStore(policy, deps);",
+      "if (!opened.ok) { console.log(JSON.stringify({ ok: false, stage: 'open', detail: opened.detail }));",
+      "  process.exit(3); }",
+      "writeFileSync(dir + '/ready-' + process.pid, '');",
+      "while (!existsSync(dir + '/barrier')) { /* spin until barrier */ }",
+      "const res = await opened.store.consume({ nonce, operationDigest: digest, ownerUid: Number(uid) });",
+      "const out = { ok: res.ok, status: res.status, detail: res.ok ? null : res.detail };",
+      "console.log(JSON.stringify(out));",
+      "",
+    ].join("\n");
+    writeFileSync(workerPath, workerSource, { mode: 0o600 });
+    const runWorker = () =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise) => {
+        const child = spawn(
+          process.execPath,
+          [
+            "--import",
+            loaderPath,
+            workerPath,
+            stateUrl,
+            stateRoot,
+            scriptDir,
+            NONCE_1,
+            operationDigest,
+            String(OWNER_UID),
+            BOOT_1,
+            String(BASE_TIME_MS + 1_500),
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.on("close", (code) => resolvePromise({ code, stdout, stderr }));
+      });
+    const first = runWorker();
+    const second = runWorker();
+    const deadline = Date.now() + 25_000;
+    const readyNames = () =>
+      readdirSync(scriptDir).filter((name) => name.startsWith("ready-"));
+    while (readyNames().length < 2 && Date.now() < deadline) {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+    }
+    expect(readyNames().length).toBe(2);
+    const issued = await opened.store.issue({ operationDigest, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    writeFileSync(join(scriptDir, "barrier"), "", { mode: 0o600 });
+    const results = await Promise.all([first, second]);
+    const parsed = results.map((entry) => {
+      expect(entry.code, entry.stderr).toBe(0);
+      const line = entry.stdout.trim().split("\n").pop() ?? "";
+      return JSON.parse(line) as { ok: boolean; status: string; detail: string | null };
+    });
+    expect(parsed.filter((entry) => entry.ok)).toHaveLength(1);
+    expect(parsed.filter((entry) => !entry.ok)).toHaveLength(1);
+    const loser = parsed.find((entry) => !entry.ok)!;
+    expect(loser.status).toBe("refused");
+    expect(loser.detail).toBe("already_consumed");
+    const retry = await opened.store.consume({ nonce: NONCE_1, operationDigest, ownerUid: OWNER_UID });
+    expect(retry.ok).toBe(false);
+    if (retry.ok) return;
+    expect(retry.detail).toBe("already_consumed");
+  }, 30_000);
 });
 
 describe("EXPIRED_REFUSED", () => {
@@ -386,6 +482,44 @@ describe("EXPIRED_REFUSED", () => {
         reason: "broker_failure",
       },
     });
+  });
+
+  it("EXPIRED_REFUSED: wall-clock forward jump does not expire within monotonic TTL", async () => {
+    const stateRoot = createFictitiousStateRoot("wall-forward-");
+    const clock = { value: BASE_TIME_MS };
+    const mono = { value: BASE_TIME_MS };
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1], BOOT_1, mono));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const issued = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    clock.value = BASE_TIME_MS + 600_000;
+    mono.value = BASE_TIME_MS + 1_500;
+    const consumed = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(consumed.ok).toBe(true);
+    if (!consumed.ok) return;
+    expect(consumed.consumedAtMs).toBe(BASE_TIME_MS + 600_000);
+  });
+
+  it("EXPIRED_REFUSED: wall-clock backward jump cannot extend monotonic TTL", async () => {
+    const stateRoot = createFictitiousStateRoot("wall-backward-");
+    const clock = { value: BASE_TIME_MS };
+    const mono = { value: BASE_TIME_MS };
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1], BOOT_1, mono));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const issued = await opened.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(issued.ok).toBe(true);
+    clock.value = BASE_TIME_MS - 120_000;
+    mono.value = BASE_TIME_MS + HUMAN_INTENT_MAX_AUTH_TTL_MS + 1_000;
+    const res = await opened.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.status).toBe("expired");
+    if (res.status !== "expired") return;
+    expect(res.expiredAtMs).toBe(BASE_TIME_MS + HUMAN_INTENT_MAX_AUTH_TTL_MS);
   });
 });
 
@@ -507,6 +641,97 @@ describe("RESTART_INVALIDATES_PENDING", () => {
         reason: "authorization_replayed",
       },
     });
+  });
+});
+
+describe("RESTART_RECOVERY_INTERMEDIATE_STATES", () => {
+  const grantPayload = (op: string) =>
+    JSON.stringify({
+      schema: HUMAN_INTENT_GRANT_SCHEMA,
+      bootId: BOOT_1,
+      nonce: NONCE_1,
+      operationDigest: op,
+      ownerUid: OWNER_UID,
+      issuedAtMs: BASE_TIME_MS,
+      expiresAtMs: BASE_TIME_MS + HUMAN_INTENT_MAX_AUTH_TTL_MS,
+    });
+
+  async function setupIntermediate(kind: string) {
+    const stateRoot = createFictitiousStateRoot(`recover-${kind}-`);
+    const clock = { value: BASE_TIME_MS };
+    const op = computeHumanIntentOperationDigest(makeOperation());
+    const first = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_1], BOOT_1));
+    expect(first.ok).toBe(true);
+    const pendingPath = join(stateRoot, "pending", `${NONCE_1}.json`);
+    const consumedPath = join(stateRoot, "consumed", `${NONCE_1}.json`);
+    if (kind !== "consumed-only") {
+      writeFileSync(pendingPath, grantPayload(op), { mode: 0o600 });
+      chmodSync(pendingPath, 0o600);
+    }
+    if (kind === "hardlink-grant") {
+      linkSync(pendingPath, consumedPath);
+    } else if (kind === "tombstone") {
+      const tomb = JSON.stringify({ outcome: "invalidated_by_restart", bootId: BOOT_1 });
+      writeFileSync(consumedPath, tomb, { mode: 0o600 });
+      chmodSync(consumedPath, 0o600);
+    } else if (kind === "empty-consumed") {
+      writeFileSync(consumedPath, "", { mode: 0o600 });
+      chmodSync(consumedPath, 0o600);
+    } else if (kind === "partial-consumed") {
+      writeFileSync(consumedPath, '{"outcome":"inval', { mode: 0o600 });
+      chmodSync(consumedPath, 0o600);
+    } else if (kind === "consumed-only") {
+      writeFileSync(consumedPath, grantPayload(op), { mode: 0o600 });
+      chmodSync(consumedPath, 0o600);
+    }
+    clock.value = BASE_TIME_MS + 2_000;
+    const second = openBrokerStateStore(makePolicy(stateRoot), makeDeps(clock, [NONCE_3], BOOT_2));
+    return { stateRoot, clock, op, second };
+  }
+
+  async function expectRecovered(kind: string, detail: string, pendingCount: number) {
+    const { stateRoot, op, second } = await setupIntermediate(kind);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.store.invalidatedPendingCount).toBe(pendingCount);
+    expect(readdirSync(join(stateRoot, "pending"))).toEqual([]);
+    const res = await second.store.consume({ nonce: NONCE_1, operationDigest: op, ownerUid: OWNER_UID });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.reason).toBe("authorization_replayed");
+    expect(res.detail).toBe(detail);
+    const fresh = await second.store.issue({ operationDigest: op, ownerUid: OWNER_UID });
+    expect(fresh.ok).toBe(true);
+    const consumedFresh = await second.store.consume({
+      nonce: NONCE_3,
+      operationDigest: op,
+      ownerUid: OWNER_UID,
+    });
+    expect(consumedFresh.ok).toBe(true);
+  }
+
+  it("RESTART_INVALIDATES_PENDING: pending-only intermediate is invalidated", async () => {
+    await expectRecovered("pending-only", "invalidated_by_restart", 1);
+  });
+
+  it("RESTART_INVALIDATES_PENDING: hard-linked grant intermediate is burned", async () => {
+    await expectRecovered("hardlink-grant", "already_consumed", 1);
+  });
+
+  it("RESTART_INVALIDATES_PENDING: pending plus tombstone intermediate is invalidated", async () => {
+    await expectRecovered("tombstone", "invalidated_by_restart", 1);
+  });
+
+  it("RESTART_INVALIDATES_PENDING: pending plus empty consumed intermediate is invalidated", async () => {
+    await expectRecovered("empty-consumed", "invalidated_by_restart", 1);
+  });
+
+  it("RESTART_INVALIDATES_PENDING: pending plus partial consumed intermediate is invalidated", async () => {
+    await expectRecovered("partial-consumed", "invalidated_by_restart", 1);
+  });
+
+  it("RESTART_INVALIDATES_PENDING: consumed-only grant stays burned, broker available", async () => {
+    await expectRecovered("consumed-only", "already_consumed", 0);
   });
 });
 
