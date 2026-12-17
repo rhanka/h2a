@@ -15,11 +15,8 @@
  *
  * 1. It refuses to start at all if it was not started by `up` (no IPC pipe) or
  *    if it carries another worker's marker -- a worker never spawns a worker.
- * 2. In production it outlives `up`: the startup IPC is disconnected after
- *    the acknowledged verdict, so a parent exit never takes a serving worker
- *    down. The parent-death guard is test-only (`testOnly: true`).
- * 3. It keeps a finite pre-`ready` ceiling, then re-arms a ceiling tied to
- *    `hardExpiresAt` once ready (never disarms to unbounded).
+ * 2. The worker outlives its parent after flushing the startup verdict.
+ * 3. The first ready replaces the startup ceiling with the broker's hard deadline.
  * 4. Every exit runs the same cleanup: control socket closed, record removed,
  *    runner stopped.
  */
@@ -58,7 +55,7 @@ export interface RemoteRunnerWorkerOptions extends RemoteRunnerRecordOptions {
 }
 
 export type RemoteRunnerWorkerResult =
-  | { readonly ok: true; readonly pid: number; readonly runnerId: string; readonly socketPath: string }
+  | { readonly ok: true; readonly pid: number; readonly runnerId: string; readonly socketPath: string; readonly cleanup: () => void }
   | { readonly ok: false; readonly reason: string; readonly message?: string };
 
 /**
@@ -160,19 +157,15 @@ export async function startRemoteRunnerWorker(
       })
     });
     if (!runner.ok) {
-      // The worker still exists: the record and the socket are how an operator
-      // reaches it. What failed is the link, and the reason is its own.
+      cleanup();
       return {
         ok: false,
         reason: runner.reason ?? "runner-start-failed",
         ...(runner.message !== undefined ? { message: runner.message } : {})
       };
     }
-    return { ok: true, pid: process.pid, runnerId, socketPath };
+    return { ok: true, pid: process.pid, runnerId, socketPath, cleanup };
   } catch (err) {
-    // The catch is the last step of the hand-off, so it is the one place that
-    // may reach `cleanup`. Leaving the error handler installed here is what let
-    // an in-process refusal hold its caller's IPC channel open.
     cleanup();
     return { ok: false, reason: "worker-failed", message: (err as Error).message };
   }
@@ -267,33 +260,28 @@ export async function runRemoteRunnerWorkerCli(
   // Armed BEFORE the verdict is reported, and on BOTH outcomes. A worker that
   // refused still holds the whole module graph: leaving it alive until the
   // parent kills it is precisely how a refused `up` leaked a process per run.
-  const stop = (): void => {
-    stopRemoteUpRunnerForCli("worker-shutdown");
-  };
   const onDie = (): void => {
-    stop();
-    if (result.ok) clearRemoteRunnerRecord(options, result.runnerId);
+    if (result.ok) result.cleanup();
   };
-  // Production workers outlive `up`: IPC severed after the flushed verdict.
   if (options.parentPid !== undefined) {
     installRunnerWorkerParentDeathHandler({ parentPid: options.parentPid, onDie, testOnly: true });
   }
   for (const sig of ["SIGTERM", "SIGINT"] as NodeJS.Signals[]) process.on(sig, () => { onDie(); process.exit(0); });
   const injectedLifetime = options.maxLifetimeMs !== undefined;
-  const disarmLifetime = installRunnerWorkerLifetimeDeadline({
+  let disarmLifetime = installRunnerWorkerLifetimeDeadline({
     ...(options.maxLifetimeMs !== undefined ? { maxLifetimeMs: options.maxLifetimeMs } : {}),
     onDie
   });
-  const watchReady = setInterval(() => {
-    const r = activeRemoteUpRunner(), s = r?.status().state ?? "idle", h = r?.client?.getHardExpiryRemainingMs() ?? null;
-    const d = decideRunnerWorkerLifetime({ injected: injectedLifetime, state: s, hardRemainingMs: h });
-    if (d.action === "keep") return;
-    clearInterval(watchReady);
-    if (d.action === "clear") return;
-    disarmLifetime();
-    installRunnerWorkerLifetimeDeadline({ maxLifetimeMs: d.delayMs, onDie });
-  }, 1_000);
-  watchReady.unref?.();
+  const ended = new Promise<void>((resolve) => {
+    const client = activeRemoteUpRunner()?.client;
+    client?.watchWorkerLifetime(() => {
+      const hardRemainingMs = client.getHardExpiryRemainingMs();
+      const decision = decideRunnerWorkerLifetime({ injected: injectedLifetime, state: "ready", hardRemainingMs });
+      if (decision.action !== "arm-hard") return;
+      disarmLifetime();
+      disarmLifetime = installRunnerWorkerLifetimeDeadline({ maxLifetimeMs: decision.delayMs, onDie });
+    }, resolve);
+  });
   await new Promise<void>((resolve) => {
     const verdict = result.ok ? { ok: true, pid: result.pid, runnerId: result.runnerId } : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) };
     reportRemoteRunnerStartup(verdict, () => { try { process.disconnect?.(); } catch {} resolve(); });
@@ -304,9 +292,8 @@ export async function runRemoteRunnerWorkerCli(
     return exitRefusedRunnerWorker({ cleanup: () => clearRemoteRunnerRecord(options) });
   }
 
-  // Keep the process alive: the control server and the trunk timer do not by
-  // themselves hold the event loop open, and a worker that exits here would be
-  // indistinguishable from a crash.
-  await new Promise<void>(() => undefined);
-  return 0;
+  // Finish the terminal event and flush startup IPC before closing the worker.
+  await ended;
+  onDie();
+  process.exit(0);
 }

@@ -1048,28 +1048,13 @@ export function describeLastWorkerVerdict(): string {
   );
 }
 
-/**
- * PRODUCTION WORKERS OUTLIVE `UP`. The worker disconnects its startup IPC
- * immediately after the verdict, so `installRunnerWorkerParentDeathHandler`
- * never arms in production: a serving worker must survive the `up` process
- * exiting (that exit is the normal hand-off, not a crash).
- */
-
-/**
- * TEST-ONLY parent-death guard. Production workers never arm this: they are
- * disconnected from `up` and outlive it. A test that wants the guard passes
- * `testOnly: true`. `onDie` runs the worker's OWN cleanup and must not throw;
- * the exit is unconditional.
- */
+/** Test-only guard. Production workers disconnect after startup and outlive their parent. */
 export function installRunnerWorkerParentDeathHandler(options: {
   readonly parentPid?: number;
   readonly onDie: (reason: string) => void;
   readonly pollMs?: number;
   readonly testOnly?: boolean;
 }): () => void {
-  // Production detached workers outlive their `up` launcher: the IPC pipe is
-  // severed after the verdict, so a parent-death guard would kill a serving
-  // worker. It arms only when a test explicitly opts in.
   if (options.testOnly !== true) return () => {};
   const parentPid = options.parentPid ?? process.ppid;
   let armed = true;
@@ -1107,10 +1092,7 @@ export function installRunnerWorkerParentDeathHandler(options: {
  * A worker may not outlive `maxLifetimeMs`. The timer is NOT unref'd: a worker
  * that has parked on an empty promise must be woken by something, and this is
  * the last line of defence between a leak and an OOM.
- *
- * Production workers keep a finite pre-`ready` ceiling, then a ceiling tied
- * to `hardExpiresAt` once ready (re-armed, never disarmed to unbounded).
- * A test may inject a shorter bound, which ready never disarms.
+ * Ready replaces the default ceiling with hardExpiresAt and preserves injected test bounds.
  */
 export function installRunnerWorkerLifetimeDeadline(options: {
   readonly onDie: (reason: string) => void;
@@ -1120,13 +1102,21 @@ export function installRunnerWorkerLifetimeDeadline(options: {
 }): () => void {
   const set = options.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clear = options.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
-  const timer = set(() => {
+  const maxDelay = 2_147_483_647;
+  let remaining = options.maxLifetimeMs ?? REMOTE_RUNNER_MAX_LIFETIME_MS;
+  const fire = (): void => {
+    if (remaining > maxDelay) {
+      remaining -= maxDelay;
+      timer = set(fire, Math.min(remaining, maxDelay));
+      return;
+    }
     try {
       options.onDie("lifetime-exceeded");
     } finally {
       process.exit(0);
     }
-  }, options.maxLifetimeMs ?? REMOTE_RUNNER_MAX_LIFETIME_MS);
+  };
+  let timer = set(fire, Math.min(remaining, maxDelay));
   return () => clear(timer);
 }
 
