@@ -299,7 +299,7 @@ test("a fresh up publishes an authority for its own runner incarnation", () => {
   }
 });
 
-test("a ready runner propagates its runnerIncarnation into the durable authority", () => {
+test("a ready runner propagates its runnerIncarnation into the durable authority", async () => {
   const fx = makeFixture();
   const clock = new FakeClock(NOW);
   const contract = createSimulatedTrunkContractProvider();
@@ -332,6 +332,7 @@ test("a ready runner propagates its runnerIncarnation into the durable authority
       ...fx.options,
       env: { ...fx.env, H2A_TEST_FAKES: "1" },
       connector: peer.createConnector("r4auth-incarnation"),
+      qualifiedClockSources: { bootTimeMs: fx.options.readBootMs, utcMs: () => NOW, utcErrorBoundMs: () => 40 },
       contract,
       clock,
       catalogue: createEmptyCatalogueSource()
@@ -339,6 +340,7 @@ test("a ready runner propagates its runnerIncarnation into the durable authority
     const started = runner.start();
     assert.equal(started.ok, true, JSON.stringify(started));
     assert.ok(runner.runnerIncarnation, "the live runner owns a non-empty incarnation token");
+    await new Promise(setImmediate);
     const bound = readRunnerAuthority(fx.options);
     assert.equal(bound.state, "valid");
     assert.equal(

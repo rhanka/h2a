@@ -21,8 +21,8 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const script = join(repo, 'scripts/release-candidate.mjs')
 const { validateLockstepForTag } = await import(pathToFileURL(script).href)
 const workflow = YAML.parse(readFileSync(join(repo, '.github/workflows/release.yml'), 'utf8'))
-const names = ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'focus']
-const packageVersion = name => name === 'focus' ? '0.5.0-rc.1' : version
+const names = ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'focus', 'cli']
+const packageVersion = name => name === 'focus' ? '0.5.0-rc.1' : name === 'cli' ? '0.6.0-rc.1' : version
 const version = '0.98.6-rc.1', tree = 'a'.repeat(40), sha = 'b'.repeat(40)
 
 function fixture(t) {
@@ -32,15 +32,15 @@ function fixture(t) {
   for (const name of names) {
     mkdirSync(join(root, 'packages', name), { recursive: true })
     writeFileSync(join(root, 'packages', name, 'package.json'), JSON.stringify({
-      name: '@sentropic/' + name, version: name === 'focus' ? '0.5.0' : '0.98.6',
+      name: '@sentropic/' + name, version: name === 'focus' ? '0.5.0' : name === 'cli' ? '0.6.0' : '0.98.6',
       dependencies: { '@sentropic/track': '0.98.6', external: '^1.0.0' },
-      peerDependencies: { '@sentropic/h2a-runtime': '0.98.6' },
+      peerDependencies: { '@sentropic/h2a-runtime': '0.98.6', '@sentropic/h2a': '0.98.6' },
       optionalDependencies: { '@sentropic/h2a-cli': '0.98.6' },
       devDependencies: { '@sentropic/h2a': '0.98.6' },
     }))
     writeFileSync(join(root, 'dist-tarballs', `sentropic-${name}-${packageVersion(name)}.tgz`), 'verified bytes: ' + name)
   }
-  writeFileSync(join(root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n")
+  writeFileSync(join(root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n")
   writeFileSync(join(root, 'scripts/wait-npm-visibility.mjs'), readFileSync(join(repo, 'scripts/wait-npm-visibility.mjs')))
   const env = { PATH: join(root, 'bin') + ':' + process.env.PATH, HOME: root,
     XDG_RUNTIME_DIR: join(root, 'run'), TMPDIR: root,
@@ -55,10 +55,10 @@ function fixture(t) {
   fake('npm', `const fs=require('node:fs'),a=process.argv.slice(2);
     fs.appendFileSync(process.env.FAKE_ROOT+'/npm-calls',JSON.stringify(a)+'\\n');
     if(a[0]==='publish'){fs.writeFileSync(process.env.FAKE_ROOT+'/published','yes');process.exit(process.env.FAKE_PUBLISH_FAIL==='1'?37:0)}
-    if(a[0]==='view'&&a[2]==='dist-tags.next'){console.log(JSON.stringify((a[1]==='@sentropic/focus'?process.env.FAKE_FOCUS_NEXT:process.env.FAKE_NEXT)||(a[1]==='@sentropic/focus'?'0.5.0-rc.1':'${version}')));process.exit(0)}
+    if(a[0]==='view'&&a[2]==='dist-tags.next'){console.log(JSON.stringify((a[1]==='@sentropic/focus'?process.env.FAKE_FOCUS_NEXT:a[1]==='@sentropic/cli'?process.env.FAKE_CLI_NEXT:process.env.FAKE_NEXT)||(a[1]==='@sentropic/focus'?'0.5.0-rc.1':a[1]==='@sentropic/cli'?'0.6.0-rc.1':'${version}')));process.exit(0)}
     if(a[0]==='view'&&a[2]==='dist.integrity'){
       const name=a[1].slice('@sentropic/'.length).split('@')[0];
-      const bytes=fs.readFileSync(process.env.FAKE_ROOT+'/dist-tarballs/sentropic-'+name+'-'+(name==='focus'?'0.5.0-rc.1':'${version}')+'.tgz');
+      const bytes=fs.readFileSync(process.env.FAKE_ROOT+'/dist-tarballs/sentropic-'+name+'-'+(name==='focus'?'0.5.0-rc.1':name==='cli'?'0.6.0-rc.1':'${version}')+'.tgz');
       console.log(JSON.stringify('sha512-'+require('node:crypto').createHash('sha512').update((process.env.FAKE_BAD_INTEGRITY==='1'||(name==='focus'&&process.env.FAKE_FOCUS_BAD_INTEGRITY==='1'))?'other source tree':bytes).digest('base64')));process.exit(0);
     }
     if(a[0]==='view'&&a[2]==='dist.tarball'){
@@ -123,7 +123,7 @@ test('RC tag stamps five packages with independent focus version and every inter
   assert.match(readFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), 'utf8'), /0\.98\.6-rc\.1/)
   writeFileSync(join(f.root, 'dist-tarballs/sha256sums.txt'), sums.join('\n') + '\n')
   const publishes = workflow.jobs.publish.steps.filter(s => String(s.run).includes('npm publish "./dist-tarballs/'))
-  assert.equal(publishes.length, 5)
+  assert.equal(publishes.length, 6)
   for (const latest of ['', '0.98.5', '99.0.0']) for (const step of publishes) {
     rmSync(join(f.root, 'published'), { force: true })
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
@@ -132,8 +132,8 @@ test('RC tag stamps five packages with independent focus version and every inter
     assert.equal(result.status, 0, result.stdout + result.stderr)
   }
   const calls = readFileSync(join(f.root, 'npm-calls'), 'utf8').trim().split('\n').map(JSON.parse).filter(a => a[0] === 'publish')
-  assert.equal(calls.length, 15)
-  for (const args of calls) assert.deepEqual(args.slice(2), ['--access', 'public', ...(args[1].includes('sentropic-focus-') ? ['--provenance'] : []), '--tag', 'next'])
+  assert.equal(calls.length, 18)
+  for (const args of calls) assert.deepEqual(args.slice(2), ['--access', 'public', ...(args[1].includes('sentropic-focus-') || args[1].includes('sentropic-cli-') ? ['--provenance'] : []), '--tag', 'next'])
 })
 
 test('RC prepare rewrites both smoke pins to the exact RC versions so the smoke version gate passes', t => {
@@ -143,12 +143,15 @@ test('RC prepare rewrites both smoke pins to the exact RC versions so the smoke 
   const smoke = readFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), 'utf8')
   assert.match(smoke, /^const PINNED_RUNTIME_VERSION = '0\.98\.6-rc\.1'$/m)
   assert.match(smoke, /^const PINNED_FOCUS_VERSION = '0\.5\.0-rc\.1'$/m)
+  assert.match(smoke, /^const PINNED_CLI_VERSION = '0\.6\.0-rc\.1'$/m)
   // The smoke version gate compares each prepared manifest to its rewritten
   // pin: both must match exactly, otherwise verify fails before publish.
   const runtimeVersion = JSON.parse(readFileSync(join(f.root, 'packages', 'h2a-runtime', 'package.json'))).version
   const focusVersion = JSON.parse(readFileSync(join(f.root, 'packages', 'focus', 'package.json'))).version
+  const cliVersion = JSON.parse(readFileSync(join(f.root, 'packages', 'cli', 'package.json'))).version
   assert.equal(runtimeVersion, '0.98.6-rc.1')
   assert.equal(focusVersion, '0.5.0-rc.1')
+  assert.equal(cliVersion, '0.6.0-rc.1')
 })
 
 test('stable prepare leaves both smoke pins on their trains', t => {
@@ -158,12 +161,13 @@ test('stable prepare leaves both smoke pins on their trains', t => {
   const smoke = readFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), 'utf8')
   assert.match(smoke, /^const PINNED_RUNTIME_VERSION = '0\.98\.6'$/m)
   assert.match(smoke, /^const PINNED_FOCUS_VERSION = '0\.5\.0'$/m)
+  assert.match(smoke, /^const PINNED_CLI_VERSION = '0\.6\.0'$/m)
 })
 
 test('RC prepare fails closed when the focus pin drifts, before writing any manifest', t => {
   const f = fixture(t), manifest = join(f.root, 'packages/track/package.json')
   const before = readFileSync(manifest, 'utf8')
-  writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6'\nconst PINNED_FOCUS_VERSION = '0.4.0'\n")
+  writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6'\nconst PINNED_FOCUS_VERSION = '0.4.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n")
   const result = f.invoke('prepare')
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /focus.*pin/)
@@ -292,7 +296,7 @@ test('RC install smoke refuses install propagation lag and broken doctor; only c
     }
     const pkg = decodeURIComponent(req.url.slice(1))
     const pkgName = pkg.slice('@sentropic/'.length)
-    const pkgVer = pkg === '@sentropic/focus' ? '0.5.0-rc.1' : version
+    const pkgVer = pkg === '@sentropic/focus' ? '0.5.0-rc.1' : pkg === '@sentropic/cli' ? '0.6.0-rc.1' : version
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
       name: pkg,
@@ -303,7 +307,7 @@ test('RC install smoke refuses install propagation lag and broken doctor; only c
   for (const overrides of [{ FAKE_INSTALL_FAIL: '1' }, { FAKE_DOCTOR: '{"ok":false,"unrepaired":[{"code":"broken"}]}' }, {}]) {
     rmSync(f.env.GITHUB_OUTPUT, { force: true })
     const result = await execAsync('bash', ['-e', '-o', 'pipefail', '-c', smoke.run], {
-      cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', NPM_REGISTRY_URL: registryUrl, ...overrides }, timeout: 20_000,
+      cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', CLI_RELEASE_VERSION: '0.6.0-rc.1', NPM_REGISTRY_URL: registryUrl, ...overrides }, timeout: 20_000,
     })
     if (Object.keys(overrides).length) {
       assert.notEqual(result.status, 0, result.stdout + result.stderr)
@@ -353,7 +357,7 @@ test('RC install smoke waits for tarball CDN HTTP 200 after packument is visible
     }
     const pkg = decodeURIComponent(req.url.slice(1))
     const pkgName = pkg.slice('@sentropic/'.length)
-    const pkgVer = pkg === '@sentropic/focus' ? '0.5.0-rc.1' : version
+    const pkgVer = pkg === '@sentropic/focus' ? '0.5.0-rc.1' : pkg === '@sentropic/cli' ? '0.6.0-rc.1' : version
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
       name: pkg,
@@ -370,7 +374,7 @@ test('RC install smoke waits for tarball CDN HTTP 200 after packument is visible
   rmSync(f.env.GITHUB_OUTPUT, { force: true })
   rmSync(join(f.root, 'npm-calls'), { force: true })
   const stuck404 = await execAsync('bash', ['-e', '-o', 'pipefail', '-c', fastTimeoutSmoke], {
-    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
+    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', CLI_RELEASE_VERSION: '0.6.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
   })
   assert.notEqual(stuck404.status, 0, stuck404.stdout + stuck404.stderr)
   assert.match(stuck404.stderr, /tarball.*refusing RC attestation/s)
@@ -383,7 +387,7 @@ test('RC install smoke waits for tarball CDN HTTP 200 after packument is visible
   h2aHeadHits = 0
   rmSync(f.env.GITHUB_OUTPUT, { force: true })
   const recovered = await execAsync('bash', ['-e', '-o', 'pipefail', '-c', fastRecoverSmoke], {
-    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
+    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', CLI_RELEASE_VERSION: '0.6.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
   })
   assert.equal(recovered.status, 0, recovered.stdout + recovered.stderr)
   assert.ok(h2aHeadHits >= 3, 'must poll tarball HEAD until CDN serves 200')
@@ -393,7 +397,7 @@ test('RC install smoke waits for tarball CDN HTTP 200 after packument is visible
   mode = 'corrupt-download'
   rmSync(f.env.GITHUB_OUTPUT, { force: true })
   const badIntegrity = await execAsync('bash', ['-e', '-o', 'pipefail', '-c', fastRecoverSmoke], {
-    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
+    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', CLI_RELEASE_VERSION: '0.6.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
   })
   assert.notEqual(badIntegrity.status, 0, badIntegrity.stdout + badIntegrity.stderr)
   assert.match(badIntegrity.stderr, /dist\.integrity.*refusing RC attestation/s)
@@ -412,7 +416,7 @@ test('RC install smoke fails closed without attestation when registry visibility
   assert.notEqual(fastSmoke, smoke.run, 'budget override must apply')
   rmSync(f.env.GITHUB_OUTPUT, { force: true })
   const result = await execAsync('bash', ['-e', '-o', 'pipefail', '-c', fastSmoke], {
-    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
+    cwd: f.root, encoding: 'utf8', env: { ...f.env, RELEASE_VERSION: version, FOCUS_RELEASE_VERSION: '0.5.0-rc.1', CLI_RELEASE_VERSION: '0.6.0-rc.1', NPM_REGISTRY_URL: registryUrl }, timeout: 20_000,
   })
   assert.notEqual(result.status, 0, result.stdout + result.stderr)
   assert.match(result.stderr, /refusing RC attestation/)
@@ -432,7 +436,7 @@ test('tag validation and manifest drift fail before any RC file is written; stab
   const stable = f.invoke('prepare', { GITHUB_REF: 'refs/tags/v0.98.6' })
   assert.equal(stable.status, 0, stable.stderr)
   assert.equal(readFileSync(manifest, 'utf8'), before)
-  writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.5'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n")
+  writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.5'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n")
   assert.notEqual(f.invoke('prepare').status, 0)
   assert.equal(readFileSync(manifest, 'utf8'), before)
 })
@@ -469,7 +473,7 @@ test('publish sanity refuses legacy four-package preparation and stale focus ver
     for (const name of names) {
       const path = join(f.root, 'packages', name, 'package.json')
       const pkg = JSON.parse(readFileSync(path))
-      pkg.version = name === 'focus' ? '0.5.0' : tagVersion
+      pkg.version = name === 'focus' ? '0.5.0' : name === 'cli' ? '0.6.0' : tagVersion
       for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
         for (const dep of Object.keys(pkg[field])) if (dep.startsWith('@sentropic/')) pkg[field][dep] = tagVersion
       }
@@ -493,6 +497,7 @@ test('five-package prepare hands the independent focus version to the publicatio
     assert.equal(result.status, 0, result.stdout + result.stderr)
     const prepared = Object.fromEntries(readFileSync(f.env.GITHUB_ENV, 'utf8').trim().split('\n').map(line => line.split('=')))
     assert.equal(prepared.FOCUS_RELEASE_VERSION, tagVersion === version ? '0.5.0-rc.1' : '0.5.0')
+    assert.equal(prepared.CLI_RELEASE_VERSION, tagVersion === version ? '0.6.0-rc.1' : '0.6.0')
     const sanity = workflow.jobs.publish.steps.find(s => s.name === 'Version sanity gate (tag vs package.json)')
     const script = sanity.run.replaceAll('${{ needs.verify.outputs.release-sha }}', sha)
     const gate = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], { cwd: f.root, env: { ...f.env, ...prepared, GITHUB_REF: 'refs/tags/v' + tagVersion }, encoding: 'utf8' })
@@ -503,32 +508,32 @@ test('five-package prepare hands the independent focus version to the publicatio
 test('prepare accepts a committed X.Y.Z-rc.N lockstep train for same-base RC tags (including cleanse -rc.999) and refuses unpromoted stable tags', t => {
   for (const tagVersion of ['0.98.6-rc.1', '0.98.6-rc.2', '0.98.6-rc.999']) {
     const f = fixture(t)
-    for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli']) {
+    for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'cli']) {
       const p = join(f.root, 'packages', name, 'package.json')
       const pkg = JSON.parse(readFileSync(p, 'utf8'))
-      pkg.version = '0.98.6-rc.1'
+      if (name !== 'cli') pkg.version = '0.98.6-rc.1'
       for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
         for (const dep of Object.keys(pkg[field] ?? {})) if (dep !== 'external') pkg[field][dep] = '0.98.6-rc.1'
       }
       writeFileSync(p, JSON.stringify(pkg))
     }
-    writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6-rc.1'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n")
+    writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6-rc.1'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n")
     const result = f.invoke('prepare', { GITHUB_REF: 'refs/tags/v' + tagVersion })
     assert.equal(result.status, 0, `${tagVersion}: ${result.stdout}\n${result.stderr}`)
     assert.equal(JSON.parse(readFileSync(join(f.root, 'packages/h2a/package.json'), 'utf8')).version, tagVersion)
     assert.match(readFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), 'utf8'), new RegExp(`const PINNED_RUNTIME_VERSION = '${tagVersion.replaceAll('.', '\\.')}'`))
   }
   const f = fixture(t)
-  for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli']) {
+  for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'cli']) {
     const p = join(f.root, 'packages', name, 'package.json')
     const pkg = JSON.parse(readFileSync(p, 'utf8'))
-    pkg.version = '0.98.6-rc.1'
+    if (name !== 'cli') pkg.version = '0.98.6-rc.1'
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
       for (const dep of Object.keys(pkg[field] ?? {})) if (dep !== 'external') pkg[field][dep] = '0.98.6-rc.1'
     }
     writeFileSync(p, JSON.stringify(pkg))
   }
-  writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6-rc.1'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n")
+  writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), "const PINNED_RUNTIME_VERSION = '0.98.6-rc.1'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n")
   assert.notEqual(f.invoke('prepare', { GITHUB_REF: 'refs/tags/v0.98.6' }).status, 0, 'stable tag must be refused while manifests remain -rc.1')
   assert.notEqual(f.invoke('prepare', { GITHUB_REF: 'refs/tags/v0.98.7-rc.1' }).status, 0, 'different base RC tag must be refused')
 })
@@ -546,16 +551,16 @@ test('prepare refuses an rc.M tag lower than lockstep rc.N (numeric) before writ
     ['0.98.6-rc.10', '0.98.6-rc.2']
   ]) {
     const f = fixture(t)
-    for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli']) {
+    for (const name of ['track', 'h2a-runtime', 'h2a', 'h2a-cli', 'cli']) {
       const p = join(f.root, 'packages', name, 'package.json')
       const pkg = JSON.parse(readFileSync(p, 'utf8'))
-      pkg.version = lockstepVer
+      if (name !== 'cli') pkg.version = lockstepVer
       for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
         for (const dep of Object.keys(pkg[field] ?? {})) if (dep !== 'external') pkg[field][dep] = lockstepVer
       }
       writeFileSync(p, JSON.stringify(pkg))
     }
-    writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), `const PINNED_RUNTIME_VERSION = '${lockstepVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n`)
+    writeFileSync(join(f.root, 'scripts/smoke-artifact.mjs'), `const PINNED_RUNTIME_VERSION = '${lockstepVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n`)
     const manifestPath = join(f.root, 'packages/h2a/package.json')
     const before = readFileSync(manifestPath, 'utf8')
     const res = f.invoke('prepare', { GITHUB_REF: 'refs/tags/v' + lowerTag })
@@ -600,7 +605,7 @@ test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.
       ']);',
       ''
     ].join('\n'),
-    'scripts/smoke-artifact.mjs': `const PINNED_RUNTIME_VERSION = '${rcVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0-rc.1'\n`
+    'scripts/smoke-artifact.mjs': `const PINNED_RUNTIME_VERSION = '${rcVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0-rc.1'\nconst PINNED_CLI_VERSION = '0.6.0-rc.1'\n`
   }
 
   const stableH2aEntry = structuredClone(h2aEntry)
@@ -622,7 +627,7 @@ test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.
       ']);',
       ''
     ].join('\n'),
-    'scripts/smoke-artifact.mjs': `const PINNED_RUNTIME_VERSION = '${stableVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\n`
+    'scripts/smoke-artifact.mjs': `const PINNED_RUNTIME_VERSION = '${stableVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n`
   }
 
   for (const [rel, content] of Object.entries(stableFiles)) {

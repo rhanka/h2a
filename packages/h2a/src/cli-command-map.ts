@@ -191,6 +191,7 @@ const CORE_GROUP_BY_FIRST_WORD: Readonly<Record<string, H2ACommandGroupId>> = {
   thread: "COORDINATE",
   drive: "COORDINATE",
   drumbeat: "COORDINATE",
+  agent: "COORDINATE",
   conductor: "COORDINATE",
   subcontractor: "COORDINATE",
   "conductor-launch": "COORDINATE",
@@ -309,8 +310,7 @@ const RUNTIME_VERBS: readonly {
   { group: "SET_UP", verb: "workspace", summary: "Map this project to a persistent remote workspace." },
   { group: "SET_UP", verb: "plugin", summary: "Install npm plugin packages into the agent CLIs." },
   { group: "SET_UP", verb: "check", summary: "End-to-end probe: create a session, await it, stop it (alias: smoke)." },
-  { group: "SET_UP", verb: "sentropic", summary: "Sign in to sentropic (preprod) and bind this workspace for publishing." },
-  { group: "SET_UP", verb: "cluster", summary: "List clusters, set the default, and show pairing status." },
+  { group: "SET_UP", verb: "cluster", summary: "List clusters, set the default, log in or out, publish, and show trust plus authentication." },
   { group: "SET_UP", verb: "tmux", summary: "Manage h2a's local tmux naming and status surface." },
   { group: "SET_UP", verb: "trust", summary: "Manage owner-only workspace trust baselines, approvals, and audit alerts." },
 

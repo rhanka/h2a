@@ -15,10 +15,11 @@ const triple = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)'
 const command = (bin, args) => execFileSync(bin, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim()
 const tree = () => command('git', ['rev-parse', 'HEAD^{tree}'])
 
-export function packageVersionsFor(releaseVersion, focusBase) {
+export function packageVersionsFor(releaseVersion, focusBase, cliBase = '0.6.0') {
   return {
     ...Object.fromEntries(names.map(name => ['@sentropic/' + name, releaseVersion])),
     '@sentropic/focus': focusBase + releaseVersion.slice(releaseVersion.split('-')[0].length),
+    '@sentropic/cli': cliBase + releaseVersion.slice(releaseVersion.split('-')[0].length),
   }
 }
 
@@ -52,8 +53,10 @@ function initReleaseContext() {
     throw new Error('focus must have its own valid release version')
   }
   const focusBase = focus.version.split('-')[0]
-  const packages = packageVersionsFor(version, focusBase)
-  return { tag, version, base, rc, repository, focus, focusBase, packages }
+  const cli = JSON.parse(readFileSync('packages/cli/package.json', 'utf8'))
+  if (cli.name !== '@sentropic/cli' || !new RegExp(`^${triple}(-rc\\.(0|[1-9]\\d*))?$`).test(cli.version)) throw new Error('cli must have its own valid release version')
+  const cliBase = cli.version.split('-')[0], packages = packageVersionsFor(version, focusBase, cliBase)
+  return { tag, version, base, rc, repository, focus, focusBase, cli, cliBase, packages }
 }
 
 const versionedAllowlist = new Set([
@@ -63,6 +66,7 @@ const versionedAllowlist = new Set([
   'packages/h2a-cli/package.json',
   'packages/h2a-runtime/package.json',
   'packages/track/package.json',
+  'packages/cli/package.json',
   'packages/h2a/.claude-plugin/plugin.json',
   'packages/h2a/.codex-plugin/plugin.json',
   'packages/h2a/registry/entries.v1.json',
@@ -170,7 +174,7 @@ function updateShippedEntriesForVersion(releaseVersion) {
 }
 
 function prepare(ctx) {
-  const { tag, version, rc, focus, focusBase, packages } = ctx
+  const { tag, version, rc, focus, focusBase, cli, cliBase, packages } = ctx
   const currentLockstep = checkLockstepVersions(process.cwd())
   validateLockstepForTag(currentLockstep, version)
   const smokePath = 'scripts/smoke-artifact.mjs'
@@ -187,6 +191,9 @@ function prepare(ctx) {
     throw new Error('smoke focus pin must match the focus train exactly once')
   }
   if (focus.version !== focusBase) throw new Error('focus must keep its stable version in the source checkout')
+  const cliPin = `const PINNED_CLI_VERSION = '${cliBase}'`, cliRcPin = `const PINNED_CLI_VERSION = '${packages['@sentropic/cli']}'`
+  if (smoke.split(cliPin).length !== 2 && !(rc && smoke.split(cliRcPin).length === 2)) throw new Error('smoke cli pin must match the cli train exactly once')
+  if (cli.version !== cliBase) throw new Error('cli must keep its stable version in the source checkout')
   const pluginManifestRels = ['packages/h2a/.claude-plugin/plugin.json', 'packages/h2a/.codex-plugin/plugin.json']
   const hasPluginManifests = pluginManifestRels.some((rel) => existsSync(rel))
   // Check plugin content bump BEFORE CI workspace stamps manifests so unbumped RC tags cannot mask stale git plugin.json.
@@ -196,7 +203,7 @@ function prepare(ctx) {
     else checkPluginManifestSync(process.cwd())
   }
   if (rc) {
-    for (const name of [...names, 'focus']) {
+    for (const name of [...names, 'focus', 'cli']) {
       const path = join('packages', name, 'package.json'), manifest = JSON.parse(readFileSync(path, 'utf8'))
       manifest.version = packages[manifest.name]
       for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
@@ -228,9 +235,10 @@ function prepare(ctx) {
     let nextSmoke = smoke
     if (lockstepPin !== versionPin) nextSmoke = nextSmoke.replace(lockstepPin, versionPin)
     if (nextSmoke.includes(focusPin)) nextSmoke = nextSmoke.replace(focusPin, focusRcPin)
+    if (nextSmoke.includes(cliPin)) nextSmoke = nextSmoke.replace(cliPin, cliRcPin)
     writeFileSync(smokePath, nextSmoke)
   }
-  appendFileSync(process.env.GITHUB_ENV, `RELEASE_VERSION=${version}\nRELEASE_TAG=${tag}\nFOCUS_RELEASE_VERSION=${packages['@sentropic/focus']}\n`)
+  appendFileSync(process.env.GITHUB_ENV, `RELEASE_VERSION=${version}\nRELEASE_TAG=${tag}\nFOCUS_RELEASE_VERSION=${packages['@sentropic/focus']}\nCLI_RELEASE_VERSION=${packages['@sentropic/cli']}\n`)
   console.log(`Prepared ${version}; registry tag: ${rc ? 'next' : 'latest/backfill'}`)
 }
 
@@ -270,11 +278,12 @@ export function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer, opt
   const cwd = options.cwd ?? process.cwd()
   const resolvedFocusBase = options.focusBase ?? JSON.parse(readFileSync(join(cwd, 'packages/focus/package.json'), 'utf8')).version.split('-')[0]
   if (rel === 'scripts/smoke-artifact.mjs') {
-    const candidateFocus = packageVersionsFor(candidateVer, resolvedFocusBase)['@sentropic/focus']
-    const targetFocus = packageVersionsFor(targetVer, resolvedFocusBase)['@sentropic/focus']
+    const cliBase = options.cliBase ?? (existsSync(join(cwd, 'packages/cli/package.json')) ? JSON.parse(readFileSync(join(cwd, 'packages/cli/package.json'), 'utf8')).version.split('-')[0] : '0.6.0')
+    const cand = packageVersionsFor(candidateVer, resolvedFocusBase, cliBase), targ = packageVersionsFor(targetVer, resolvedFocusBase, cliBase)
     return rcBytes
       .replace(`const PINNED_RUNTIME_VERSION = '${candidateVer}'`, `const PINNED_RUNTIME_VERSION = '${targetVer}'`)
-      .replace(`const PINNED_FOCUS_VERSION = '${candidateFocus}'`, `const PINNED_FOCUS_VERSION = '${targetFocus}'`)
+      .replace(`const PINNED_FOCUS_VERSION = '${cand['@sentropic/focus']}'`, `const PINNED_FOCUS_VERSION = '${targ['@sentropic/focus']}'`)
+      .replace(`const PINNED_CLI_VERSION = '${cand['@sentropic/cli']}'`, `const PINNED_CLI_VERSION = '${targ['@sentropic/cli']}'`)
   }
   if (rel === 'packages/h2a/.claude-plugin/plugin.json' || rel === 'packages/h2a/.codex-plugin/plugin.json') {
     const parsed = JSON.parse(rcBytes)
@@ -347,7 +356,7 @@ export function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer, opt
   }
   if (rel.endsWith('package.json')) {
     const parsed = JSON.parse(rcBytes)
-    parsed.version = targetVer
+    if (rel !== 'packages/cli/package.json') parsed.version = targetVer
     for (const field of ['dependencies', 'peerDependencies']) {
       for (const dep of ['@sentropic/h2a', '@sentropic/h2a-cli', '@sentropic/track', '@sentropic/h2a-runtime']) {
         if (parsed[field] && Object.hasOwn(parsed[field], dep)) parsed[field][dep] = targetVer
@@ -358,10 +367,10 @@ export function applyVersionOnlyDelta(rel, rcBytes, candidateVer, targetVer, opt
   if (rel === 'package-lock.json') {
     const parsed = JSON.parse(rcBytes)
     parsed.version = targetVer
-    for (const key of ['', 'packages/h2a', 'packages/h2a-cli', 'packages/h2a-runtime', 'packages/track']) {
+    for (const key of ['', 'packages/h2a', 'packages/h2a-cli', 'packages/h2a-runtime', 'packages/track', 'packages/cli']) {
       const pkg = parsed.packages?.[key]
       if (!pkg) continue
-      pkg.version = targetVer
+      if (key !== 'packages/cli') pkg.version = targetVer
       for (const field of ['dependencies', 'peerDependencies']) {
         for (const dep of ['@sentropic/h2a', '@sentropic/h2a-cli', '@sentropic/track', '@sentropic/h2a-runtime']) {
           if (pkg[field] && Object.hasOwn(pkg[field], dep)) pkg[field][dep] = targetVer
@@ -383,7 +392,7 @@ function isVersionManifestOnlyPromotion(api, runHeadSha, headSha, candidateVer, 
       const rcBlob = api(`repos/${ctx.repository}/contents/${file.filename}?ref=${runHeadSha}`)
       if (!rcBlob || typeof rcBlob.content !== 'string') return false
       const rcText = Buffer.from(rcBlob.content, 'base64').toString('utf8')
-      const transformed = applyVersionOnlyDelta(file.filename, rcText, candidateVer, targetVer, { focusBase: ctx.focusBase })
+      const transformed = applyVersionOnlyDelta(file.filename, rcText, candidateVer, targetVer, { focusBase: ctx.focusBase, cliBase: ctx.cliBase })
       if (transformed === null || !existsSync(file.filename) || readFileSync(file.filename, 'utf8') !== transformed) {
         return false
       }
@@ -395,7 +404,7 @@ function isVersionManifestOnlyPromotion(api, runHeadSha, headSha, candidateVer, 
 }
 
 function requireRc(ctx) {
-  const { base, rc, repository, focusBase } = ctx
+  const { base, rc, repository, focusBase, cliBase } = ctx
   if (rc) { console.log('RC publication does not require an earlier candidate'); return }
   context(ctx)
   const sourceTree = tree()
@@ -427,7 +436,7 @@ function requireRc(ctx) {
         isVersionManifestOnlyPromotion(api, run.head_sha, headSha, candidate, base, ctx)
       const expected = { schema: 1, kind: 'rc', repository, runId: String(run.id), runAttempt: String(run.run_attempt),
         version: candidate, sourceSha: run.head_sha, sourceTree: record?.sourceTree, registryTag: 'next', smokePassed: true,
-        packages: packageVersionsFor(candidate, focusBase) }
+        packages: packageVersionsFor(candidate, focusBase, cliBase) }
       if (!treeMatched || !rcTreeSha || record?.sourceTree !== rcTreeSha || !isDeepStrictEqual(record, expected)) continue
       console.log(`Accepted RC run ${run.id}: ${candidate}, RC tree ${rcTreeSha}${rcTreeSha === sourceTree ? '' : ` -> stable ${sourceTree} (version-manifest-only promotion)`}`)
       return
