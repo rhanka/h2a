@@ -187,6 +187,9 @@ test("C5-UTC cache: one sample serves every renewal for at most five seconds", a
   const fresh = await cached.sample();
   assert.equal(reads, 2, "past the cache age a new sample is taken");
   assert.equal(fresh.sample.utcMs, now);
+  now -= 1;
+  await cached.sample();
+  assert.equal(reads, 3, "a backward wall step invalidates the cached reading");
 });
 
 test("C5-UTC timeout: a source that does not answer inside the bound is no sample", async () => {
