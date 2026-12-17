@@ -198,6 +198,7 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
       ".config/antigravity",
       ".gemini/antigravity-cli",
     ]);
+    const bound = bindPairs(argv).flatMap((bind) => [bind.source, bind.target]);
     for (const excluded of [
       `${HOME}/.cache`,
       `${HOME}/.codex`,
@@ -206,10 +207,11 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
       `${HOME}/src/sibling`,
       REPO,
       `${REPO}/.git`,
-      "/tmp",
     ]) {
-      expect(argv).not.toContain(excluded);
+      expect(bound).not.toContain(excluded);
     }
+    // The host /tmp is never a bind source; the private /tmp is a distinct directory.
+    expect(bindPairs(argv).map((bind) => bind.source)).not.toContain("/tmp");
     // No caller-controlled writable root, extra mount or ISO_RW-style grant can be smuggled in.
     const smuggledRoots = refusal({ writableRoots: [REPO] } as unknown as Partial<AgyCageMountRequest>);
     expect(smuggledRoots.code).toBe("agy-cage-mount-request-invalid");
