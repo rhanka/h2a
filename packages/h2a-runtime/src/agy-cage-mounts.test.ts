@@ -1,0 +1,183 @@
+import { basename, dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  AGY_CAGE_MASK_REFUSAL_EXIT,
+  agyCageEnv,
+  type AgyCageMaskFacts,
+} from "./agy-cage-masks.js";
+import {
+  AGY_CAGE_WRITABLE_CACHES,
+  buildAgyCageMountPlan,
+  type AgyCageMountPlan,
+  type AgyCageMountRequest,
+} from "./agy-cage-mounts.js";
+
+/**
+ * AGY-CAGE-01 C4 — cage mount vector, temporary namespace, masks and hooks.
+ *
+ * Every case runs against injected filesystem facts: no bubblewrap, no systemd,
+ * no host configuration and no real credential is read or executed here. The
+ * assertions pin the argument VECTOR the runtime hands to bubblewrap, which is
+ * the whole confinement contract of ARCH §5.
+ */
+
+const HOME = "/home/fixture";
+const REPO = "/home/fixture/src/h2a";
+const WORKTREE = "/home/fixture/src/h2a/tmp/worktrees/lane-1";
+const RUN_TMP = "/home/fixture/src/h2a/tmp/.h2a-tmp/run-c4-1";
+const HOOKS = "/home/fixture/trusted/hooks.json";
+const HOOKS_SHA = "a".repeat(64);
+const AGY_BIN = "/opt/h2a/bin/agy";
+const UID = 4242;
+const STATE_MASKS = [
+  `/run/user/${UID}/h2a-nt`,
+  `${HOME}/.config/sentropic/h2a`,
+  `${HOME}/.local/state/h2a`,
+  `${HOME}/.npm-global/lib/node_modules/@sentropic`,
+  `${HOME}/h2a-workspace/.h2a`,
+];
+const ENV: Readonly<Record<string, string>> = {
+  HOME,
+  PATH: "/usr/bin:/bin",
+  LANG: "C.UTF-8",
+  XDG_RUNTIME_DIR: `/run/user/${UID}`,
+  GH_TOKEN: "ghs_inherited_secret",
+  GITHUB_TOKEN: "ghp_inherited_secret",
+  ANTHROPIC_API_KEY: "sk-inherited-secret",
+  GOOGLE_APPLICATION_CREDENTIALS: "/home/fixture/.config/gcp.json",
+  SSH_AUTH_SOCK: `/run/user/${UID}/ssh-agent.sock`,
+  DOCKER_HOST: "unix:///run/docker.sock",
+};
+
+interface FakeFs {
+  dirs: string[];
+  files: Record<string, string>;
+  modes?: Record<string, number>;
+}
+
+/** Injected facts: the cage compiler never touches the host filesystem in these suites. */
+function facts(fake: FakeFs): AgyCageMaskFacts {
+  const dirs = new Set(fake.dirs);
+  const files = new Map(Object.entries(fake.files));
+  const exists = (path: string) => dirs.has(path) || files.has(path);
+  return {
+    exists,
+    isDirectory: (path: string) => dirs.has(path),
+    listDirectory: (path: string) =>
+      [...dirs, ...files.keys()].filter((child) => dirname(child) === path).map((child) => basename(child)),
+    sha256: (path: string) => files.get(path),
+    realpath: (path: string) => (exists(path) ? path : undefined),
+    mode: (path: string) => fake.modes?.[path] ?? (dirs.has(path) ? 0o040700 : 0o100600),
+  };
+}
+
+function fixture(): FakeFs {
+  return {
+    dirs: [
+      HOME,
+      `${HOME}/.ssh`,
+      `${HOME}/.gnupg`,
+      `${HOME}/.config`,
+      `${HOME}/.config/gh`,
+      `${HOME}/.npm`,
+      `${HOME}/.cache`,
+      `${HOME}/.cache/sentropic-probe`,
+      `${HOME}/.cache/ms-playwright`,
+      `${HOME}/.config/antigravity`,
+      `${HOME}/.gemini`,
+      `${HOME}/.gemini/antigravity-cli`,
+      `${HOME}/.codex`,
+      `${HOME}/.npm-global`,
+      `${HOME}/.npm-global/lib`,
+      `${HOME}/.npm-global/lib/node_modules`,
+      `${HOME}/.npm-global/lib/node_modules/@sentropic`,
+      `${HOME}/.local`,
+      `${HOME}/.local/state`,
+      `${HOME}/.local/state/h2a`,
+      `${HOME}/src`,
+      `${HOME}/src/sibling`,
+      `${HOME}/trusted`,
+      REPO,
+      `${REPO}/.git`,
+      `${REPO}/tmp`,
+      `${REPO}/tmp/.h2a-tmp`,
+      RUN_TMP,
+      WORKTREE,
+    ],
+    files: {
+      [`${HOME}/.env`]: "b".repeat(64),
+      [`${WORKTREE}/.env.local`]: "c".repeat(64),
+      [`${WORKTREE}/hooks.json`]: HOOKS_SHA,
+      [`${HOME}/.npm-global/lib/node_modules/@sentropic/hooks.json`]: HOOKS_SHA,
+      [HOOKS]: HOOKS_SHA,
+    },
+  };
+}
+
+function request(overrides: Partial<AgyCageMountRequest> = {}): AgyCageMountRequest {
+  return {
+    worktree: WORKTREE,
+    repositoryRoots: [REPO],
+    runTmp: RUN_TMP,
+    command: { file: AGY_BIN, args: ["--print-timeout", "0", "-p", "brief"] },
+    hooks: { path: HOOKS, sha256: `sha256:${HOOKS_SHA}` },
+    env: ENV,
+    uid: UID,
+    ...overrides,
+  };
+}
+
+function plan(overrides: Partial<AgyCageMountRequest> = {}, fake: FakeFs = fixture()): Extract<AgyCageMountPlan, { ok: true }> {
+  const result = buildAgyCageMountPlan(request(overrides), facts(fake));
+  if (!result.ok) throw new Error(`expected a mount plan, got ${result.code}: ${result.reason}`);
+  return result;
+}
+
+function refusal(overrides: Partial<AgyCageMountRequest> = {}, fake: FakeFs = fixture()): Extract<AgyCageMountPlan, { ok: false }> {
+  const result = buildAgyCageMountPlan(request(overrides), facts(fake));
+  if (result.ok) throw new Error("expected a refusal, got a mount plan");
+  return result;
+}
+
+function bindPairs(argv: readonly string[]): { index: number; source: string; target: string }[] {
+  const out: { index: number; source: string; target: string }[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== "--bind") continue;
+    out.push({ index: i, source: argv[i + 1] ?? "", target: argv[i + 2] ?? "" });
+  }
+  return out;
+}
+
+function setenvPairs(argv: readonly string[]): [string, string][] {
+  const out: [string, string][] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--setenv") out.push([argv[i + 1] ?? "", argv[i + 2] ?? ""]);
+  }
+  return out;
+}
+
+describe("AGY-CAGE-01 C4 cage mounts", () => {
+  it("root-readonly: the host filesystem is a read-only baseline and no writable ancestor is ever granted", () => {
+    const { argv } = plan();
+    expect(argv.slice(0, 3)).toEqual(["--ro-bind", "/", "/"]);
+    expect(argv.slice(3, 6)).toEqual(["--dev-bind", "/dev", "/dev"]);
+    expect(argv.filter((arg) => arg === "--")).toHaveLength(1);
+    expect(argv.indexOf("--proc")).toBeGreaterThan(0);
+    expect(argv[argv.indexOf("--proc") + 1]).toBe("/proc");
+    const binds = bindPairs(argv);
+    expect(binds.length).toBeGreaterThan(1);
+    for (const { source } of binds) {
+      expect(source.startsWith("/")).toBe(true);
+      expect(source).not.toBe("/");
+      expect(source).not.toBe(HOME);
+      expect(source).not.toBe(REPO);
+      expect(HOME === source || HOME.startsWith(`${source}/`)).toBe(false);
+      expect(REPO === source || REPO.startsWith(`${source}/`)).toBe(false);
+    }
+    // The private /tmp mapping is the only bind that precedes the PID namespace.
+    expect(binds.filter((bind) => bind.index < argv.indexOf("--proc")).map((bind) => [bind.source, bind.target])).toEqual([
+      [RUN_TMP, "/tmp"],
+    ]);
+  });
+
+});
