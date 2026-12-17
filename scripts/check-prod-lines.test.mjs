@@ -475,19 +475,24 @@ describe('exemption allowlist and matching', () => {
     const pr1051 = exemptions.find((e) => e.pr === 1051);
     assert.ok(pr1051);
     assert.equal(pr1051.lot, 'cond5 PR3 H5 + H6 + H7 + H9');
-    assert.equal(pr1051.headSha, '86961e482c5016f4eb0d2d1f4d531a9e4b89eac9');
-    assert.equal(pr1051.ceiling, 1300);
+    assert.equal(pr1051.headSha, '6c70ad334fdc76cc7048919e1712a06558556628');
+    assert.equal(pr1051.ceiling, 1900);
     assert.deepEqual([...pr1051.paths].sort(), [
       'packages/h2a/src/runtime/remote-agent/authority-ids.ts',
       'packages/h2a/src/runtime/remote-agent/cli-up-runner.ts',
       'packages/h2a/src/runtime/remote-agent/generation-authority.ts',
       'packages/h2a/src/runtime/remote-agent/index.ts',
       'packages/h2a/src/runtime/remote-agent/lease-deadline.ts',
+      'packages/h2a/src/runtime/remote-agent/native-effect-gate.ts',
+      'packages/h2a/src/runtime/remote-agent/qualified-clock-anchor.ts',
+      'packages/h2a/src/runtime/remote-agent/qualified-native-clock.ts',
       'packages/h2a/src/runtime/remote-agent/ready-authority.ts',
       'packages/h2a/src/runtime/remote-agent/runner-authority-store.ts',
+      'packages/h2a/src/runtime/remote-agent/runner-authority.ts',
       'packages/h2a/src/runtime/remote-agent/runner-control.ts',
       'packages/h2a/src/runtime/remote-agent/runner-worker.ts',
       'packages/h2a/src/runtime/remote-agent/service.ts',
+      'packages/h2a/src/runtime/remote-agent/status.ts',
       'packages/h2a/src/runtime/remote-agent/terminal-bridge.ts',
       'packages/h2a/src/runtime/remote-agent/terminal-input.ts',
       'packages/h2a/src/runtime/remote-agent/trunk-client.ts',
