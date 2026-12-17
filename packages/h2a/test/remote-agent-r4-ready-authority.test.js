@@ -173,9 +173,9 @@ test("a ready without a live generation authority is not a wire record", () => {
   }
   for (const [field, value] of [
     ["brokerGeneration", 18446744073709551617],
-    ["bootId", "07"],
+    ["bootId", "0 7"],
     ["stateGeneration", "-9"],
-    ["trunkId", "4e2"],
+    ["trunkId", "4 e2"],
     ["authorityExpiresAtMs", "1700000900000"],
     ["authorityExpiresAtMs", 0],
     ["hardExpiresAt", 1.5]
@@ -576,7 +576,7 @@ test("authority.renew updates the live authority and timer up to hardExpiresAt a
     const validWire = buildAuthorityRenewRecord(baseAuth, 2, NOW + 150_000);
     assert.equal(isTrunkRecord(validWire), true, "authority.renew is a valid wire record");
     assert.equal(isTrunkRecord({ ...validWire, ch: 1 }), false, "authority.renew is channel 0 only");
-    assert.equal(isTrunkRecord({ ...validWire, bootId: "07" }), false, "non-canonical ids are rejected");
+    assert.equal(isTrunkRecord({ ...validWire, bootId: "0 7" }), false, "non-opaque ids are rejected");
 
     const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
     assert.equal(key.state, "present");

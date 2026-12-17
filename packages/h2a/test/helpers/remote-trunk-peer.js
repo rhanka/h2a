@@ -143,11 +143,15 @@ export function provisionalWireRow(row) {
   if (row.name !== undefined) out.name = row.name;
   if (row.workspaceLabel !== undefined) out.workspaceLabel = row.workspaceLabel;
   if (row.startedAt !== undefined) out.startedAt = row.startedAt;
-  if (row.heartbeatAt !== undefined) out.heartbeatAt = row.heartbeatAt;
+  const heartbeat = row.lastHeartbeat ?? row.heartbeatAt;
+  if (heartbeat !== undefined) out.lastHeartbeat = heartbeat;
   if (row.workStatus !== undefined) out.workStatus = row.workStatus;
   if (row.hostKind !== undefined) out.terminalHost = row.hostKind;
   out.operable = Boolean(row.operable);
   if (row.excluded === true) out.excluded = true;
+  if (row.generation !== undefined) out.generation = row.generation;
+  if (row.incarnation !== undefined) out.incarnation = row.incarnation;
+  if (row.shareRevision !== undefined) out.shareRevision = row.shareRevision;
   return out;
 }
 
@@ -683,7 +687,7 @@ export class FakeBinaryTrunkPeer {
       t: "hello",
       ch: 0,
       s: ++conn.serverSeq,
-      protocolVersions: [TRUNK_PROTOCOL_VERSION],
+      protocolVersions: [1, 2],
       nonce,
       meshId: this.#meshId,
       endpoint: this.#endpoint,

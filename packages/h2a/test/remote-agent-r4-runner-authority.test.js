@@ -217,7 +217,7 @@ test("isRunnerAuthorityCurrent refuses omitted or non-canonical identity fields"
       { brokerGeneration: LIVE_IDS.brokerGeneration, trunkId: LIVE_IDS.trunkId },
       { bootId: LIVE_IDS.bootId, trunkId: LIVE_IDS.trunkId },
       { ...LIVE_IDS, brokerGeneration: "018446744073709551617" },
-      { ...LIVE_IDS, bootId: "07" },
+      { ...LIVE_IDS, bootId: "bad id" },
       { ...LIVE_IDS, trunkId: "" },
       { ...LIVE_IDS, trunkId: 42 }
     ]) {
