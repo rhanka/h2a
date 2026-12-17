@@ -187,6 +187,9 @@ test("C5-UTC cache: one sample serves every renewal for at most five seconds", a
   const fresh = await cached.sample();
   assert.equal(reads, 2, "past the cache age a new sample is taken");
   assert.equal(fresh.sample.utcMs, now);
+  now -= 1;
+  await cached.sample();
+  assert.equal(reads, 3, "a backward wall step invalidates the cached reading");
 });
 
 test("C5-UTC timeout: a source that does not answer inside the bound is no sample", async () => {
@@ -225,4 +228,104 @@ test("C5-UTC invalid: an impossible reading is refused, never clamped", async ()
   ).sample();
   assert.equal(negative.ok, false);
   assert.equal(negative.reason, "clock-invalid");
+
+  // A negative root delay or dispersion is not "a very good clock": it is a
+  // report this host cannot sum, and clamping it to zero would invent certainty.
+  for (const [label, text] of [
+    ["a negative root delay", tracking({ delaySeconds: -0.012 })],
+    ["a negative root dispersion", tracking({ dispersionSeconds: -0.003 })]
+  ]) {
+    const spread = await sampler(text).sample();
+    assert.equal(spread.ok, false, `${label}: no sample`);
+    assert.equal(spread.reason, "clock-invalid", `${label}: the report is impossible`);
+  }
+});
+
+test("C5-UTC-06 a reference reading ahead of this host is refused", async () => {
+  // `Ref time` is the daemon's own statement of when it last set the clock, so
+  // it cannot be in this host's future. If it is, one of the two readings is
+  // wrong and the report cannot say which: that is not a good clock, it is an
+  // unusable one.
+  const ahead = await sampler(tracking({ refAgeMs: -120_000 })).sample();
+  assert.equal(ahead.ok, false);
+  assert.equal(ahead.reason, "clock-invalid");
+
+  // chronyc truncates `Ref time` to whole seconds, so a reading a moment ahead
+  // is print granularity, not a lie: it stays qualified.
+  const granular = await sampler(tracking({ refAgeMs: -500 })).sample();
+  assert.equal(granular.ok, true, "sub-second truncation is tolerated");
+});
+
+test("C5-UTC-07 the readings are taken after the command returns", async () => {
+  // The sample is a PAIR: a boot reading and a UTC reading of the same instant.
+  // Taking them before the command would date the pair by when the command
+  // started, so a slow `chronyc` would hand the boundary a bound for earlier
+  // than the moment the answer actually describes.
+  let now = NOW;
+  const slow = createChronyClockSampler({
+    readTracking: async () => {
+      await new Promise((r) => setImmediate(r));
+      now += 4_000;
+      return tracking();
+    },
+    bootTimeMs: () => BOOT + (now - NOW),
+    utcMs: () => now
+  });
+  const read = await slow.sample();
+  assert.equal(read.ok, true);
+  assert.equal(read.sample.utcMs, NOW + 4_000, "the UTC reading is the one taken after the answer");
+  assert.equal(read.sample.bootTimeMs, BOOT + 4_000, "so is the boot reading");
+});
+
+test("C5-UTC-07 concurrent renewals are serialized into one read", async () => {
+  // Two renewals can arrive together. Each answer dates a deadline, so two
+  // commands racing would let the older answer land last; the ruling requires
+  // one read at a time, and every concurrent caller gets that read.
+  let reads = 0;
+  const serialized = createChronyClockSampler({
+    readTracking: async () => {
+      reads += 1;
+      await new Promise((r) => setImmediate(r));
+      return tracking();
+    },
+    bootTimeMs: () => BOOT,
+    utcMs: () => NOW
+  });
+  const [first, second] = await Promise.all([serialized.sample(), serialized.sample()]);
+  assert.equal(reads, 1, "one command, not two");
+  assert.deepEqual(first, second, "both callers judge the same reading");
+});
+
+test("C5-UTC-07 a fresh read bypasses a settled cache", async () => {
+  // A `ready` establishes a NEW authority, so it must never be qualified by a
+  // bound that was read for the previous one, however recently.
+  let reads = 0;
+  const samplerWithCache = createChronyClockSampler({
+    readTracking: async () => {
+      reads += 1;
+      return tracking();
+    },
+    bootTimeMs: () => BOOT,
+    utcMs: () => NOW
+  });
+  assert.equal((await samplerWithCache.sample()).ok, true);
+  assert.equal((await samplerWithCache.sample()).ok, true);
+  assert.equal(reads, 1, "an ordinary renewal reuses the settled sample");
+  const fresh = await samplerWithCache.sample({ fresh: true });
+  assert.equal(fresh.ok, true);
+  assert.equal(reads, 2, "a fresh read is taken even though the cache is still young");
+
+  // A refusal is never cached at all: the clock must be free to recover on the
+  // very next renewal.
+  let refusals = 0;
+  const flapping = createChronyClockSampler({
+    readTracking: async () => {
+      refusals += 1;
+      return refusals === 1 ? tracking({ leap: "Not synchronised" }) : tracking();
+    },
+    bootTimeMs: () => BOOT,
+    utcMs: () => NOW
+  });
+  assert.equal((await flapping.sample()).ok, false);
+  assert.equal((await flapping.sample()).ok, true, "the refusal was not reused as evidence");
 });

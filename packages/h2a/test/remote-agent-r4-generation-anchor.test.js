@@ -114,9 +114,12 @@ test("RA-R4-09: ready installs the qualified anchor, and down drops it with the 
       anchor = readPublishedQualifiedClock({ root: fx.root });
     }
     assert.equal(anchor.state, "valid", "ready installs the anchor");
-    assert.equal(anchor.sample.utcMs, NOW);
-    assert.equal(anchor.sample.utcErrorBoundMs, 4);
-    assert.equal(anchor.sample.bootTimeMs, 1_000_000);
+    assert.equal(anchor.anchor.sample.utcMs, NOW);
+    assert.equal(anchor.anchor.sample.utcErrorBoundMs, 4);
+    assert.equal(anchor.anchor.sample.bootTimeMs, 1_000_000);
+    // The anchor is published for the deadline and identity it was taken for,
+    // not merely stored next to them (REVUE Q4).
+    assert.equal(anchor.anchor.boundExpiresAtMs > NOW, true, "the record names the deadline it was taken for");
 
     runner.stop("down");
     runner = null;

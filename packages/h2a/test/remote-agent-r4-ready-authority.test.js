@@ -121,7 +121,9 @@ function makeFixture() {
   // stamps them against the wall clock, so a runner pinned to `NOW` would refuse
   // every live `ready` as already expired. The authority therefore records a
   // wall-clock `issuedAtMs`, and `readyRecord()` carries the virtual `NOW`.
-  return { base, root, configDir, env, options: { root, configDir, env, now: () => Date.now() } };
+  const readBootMs = () => 1_000_000; // Inject the server-time calibration as well as the UTC sample.
+  const qualifiedClockSources = { bootTimeMs: readBootMs, utcMs: () => NOW, utcErrorBoundMs: () => 40 };
+  return { base, root, configDir, env, options: { root, configDir, env, now: () => Date.now(), readBootMs, qualifiedClockSources } };
 }
 
 function makePeer(fx, contract, key, readyGeneration = liveAuthority()) {
@@ -343,6 +345,7 @@ test("a superseded link invalidates the durable authority it was serving", { tim
     const peer = makePeer(fx, contract, key);
     const client = (tag, root) =>
       new TrunkClient({
+        qualifiedClockSources: fx.options.qualifiedClockSources,
         root,
         env: fx.env,
         enrolment: {
@@ -405,6 +408,7 @@ test("the trunk client writes its authority where its node key lives, not in the
     // never to a bare `{}` -- which resolves to the developer's real
     // ~/.config/h2a/remote-control and would fence a live runner there.
     const client = new TrunkClient({
+      qualifiedClockSources: fx.options.qualifiedClockSources,
       root: join(fx.base, "root-store"),
       env: fx.env,
       enrolment: {
@@ -470,7 +474,7 @@ test("a link whose authority expires is closed and fenced, not served indefinite
   }
 });
 
-test("a server clock that jumps backwards never extends an authority", () => {
+test("a server clock that jumps backwards never extends an authority", async () => {
   const fx = makeFixture();
   const contract = createSimulatedTrunkContractProvider();
   // One virtual clock for the peer AND the client, so a rewind is exact and
@@ -496,6 +500,7 @@ test("a server clock that jumps backwards never extends an authority", () => {
     // An authority 10 minutes out, in the shared virtual time.
     peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 600_000, hardExpiresAt: new Date(NOW + 3_600_000).toISOString() }));
     const client = new TrunkClient({
+      qualifiedClockSources: fx.options.qualifiedClockSources,
       root: join(fx.base, "root-rewind"),
       env: fx.env,
       enrolment: {
@@ -510,10 +515,11 @@ test("a server clock that jumps backwards never extends an authority", () => {
       contract,
       clock,
       catalogue: createEmptyCatalogueSource(),
-      authorityStore: { configDir: fx.configDir, env: fx.env }
+      authorityStore: fx.options
     });
     client.start();
     assert.equal(client.getState(), "ready", "the link is ready");
+    await new Promise(setImmediate);
     const first = readRunnerAuthority({ configDir: fx.configDir, env: fx.env });
     assert.equal(first.state, "valid");
     const deadline = first.record.authorityExpiresAtMs;
@@ -538,6 +544,7 @@ test("a server clock that jumps backwards never extends an authority", () => {
     // Reconnect runs on the virtual clock's backoff timer.
     clock.advance(60_000);
     assert.equal(client.getState(), "ready", "the link reconnected");
+    await new Promise(setImmediate);
     const second = readRunnerAuthority({ configDir: fx.configDir, env: fx.env });
     assert.equal(second.state, "valid");
     assert.equal(
@@ -561,7 +568,7 @@ test("a server clock that jumps backwards never extends an authority", () => {
   }
 });
 
-test("authority.renew updates the live authority and timer up to hardExpiresAt and refuses past it", () => {
+test("authority.renew updates the live authority and timer up to hardExpiresAt and refuses past it", async () => {
   const fx = makeFixture();
   const contract = createSimulatedTrunkContractProvider();
   const clock = new FakeClock(NOW);
@@ -597,6 +604,7 @@ test("authority.renew updates the live authority and timer up to hardExpiresAt a
     const hard = NOW + 180_000;
     peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 60_000, hardExpiresAt: new Date(hard).toISOString() }));
     const client = new TrunkClient({
+      qualifiedClockSources: fx.options.qualifiedClockSources,
       root: join(fx.base, "root-renew"),
       env: fx.env,
       enrolment: {
@@ -611,7 +619,7 @@ test("authority.renew updates the live authority and timer up to hardExpiresAt a
       contract,
       clock,
       catalogue: createEmptyCatalogueSource(),
-      authorityStore: { configDir: fx.configDir, env: fx.env }
+      authorityStore: fx.options
     });
     client.start();
     assert.equal(client.getState(), "ready");
@@ -628,6 +636,7 @@ test("authority.renew updates the live authority and timer up to hardExpiresAt a
       trunkId: baseAuth.trunkId,
       authorityExpiresAtMs: NOW + 150_000
     });
+    await new Promise(setImmediate);
     const renewed = readRunnerAuthority({ configDir: fx.configDir, env: fx.env });
     assert.equal(renewed.state, "valid");
     assert.equal(renewed.record.authorityExpiresAtMs, NOW + 150_000);

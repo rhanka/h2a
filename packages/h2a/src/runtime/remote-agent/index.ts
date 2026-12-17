@@ -449,6 +449,7 @@ export {
 } from "./lease-deadline.js";
 export {
   REMOTE_QUALIFIED_CLOCK_FILENAME,
+  QUALIFIED_CLOCK_ANCHOR_VERSION,
   resolveQualifiedClockPath,
   publishQualifiedClockAnchor,
   readPublishedQualifiedClock,
@@ -466,10 +467,17 @@ export {
   clearTrunkPongAnchor
 } from "./trunk-pong-anchor.js";
 export {
-  CHRONY_TRACKING_FILENAMES,
-  readSystemClockErrorBoundMs,
+  CHRONY_TRACKING_COMMAND,
+  CHRONY_TRACKING_MAX_REF_AGE_MS,
+  CHRONY_TRACKING_TIMEOUT_MS,
+  CLOCK_SAMPLE_MAX_CACHE_MS,
+  createChronyClockSampler,
+  readChronyUtcErrorBoundMs,
   qualifiedNativeClockSources,
   readQualifiedNativeClock,
+  type ChronyBoundRead,
+  type ChronyClockSamplerOptions,
+  type QualifiedClockSampler,
   type QualifiedNativeClockOptions
 } from "./qualified-native-clock.js";
 export {
