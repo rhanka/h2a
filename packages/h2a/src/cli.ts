@@ -8663,7 +8663,7 @@ export function runCli(
   if (argv[0] === "agent" && argv[1] === "switch") return import("./runtime/agent-switch.js").then(async ({ switchAgent }) => {
     const out = await switchAgent(argv.slice(2), resolveRoot({}, process.cwd), options.agentSwitch, options.env);
     streams.stdout.write(JSON.stringify(out) + "\n");
-    return "error" in out ? out.exit : 0;
+    return "exit" in out ? out.exit ?? 0 : 0;
   });
   const { command, flags } = parseFlags(argv);
 

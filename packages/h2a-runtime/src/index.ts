@@ -8112,6 +8112,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(gatewayMode !== "auto" || pinnedLaunch?.gatewayProvenance === "explicit"
               ? { gatewayMode: launchGatewayMode, gatewayProvenance: "explicit" as const }
               : {}),
+            ...(runModel && (profile === "muse" || profile === "claude") ? { model: runModel } : {}),
+            ...(opts.effort && profile === "muse" ? { effort: opts.effort } : {}),
             ...(enrollmentBare !== undefined ? { bare: enrollmentBare } : {}),
           });
           const nativeOwnerSocket = launchOwnership?.host === "native"
