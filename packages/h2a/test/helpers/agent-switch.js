@@ -88,3 +88,35 @@ export function runtimeFixture() {
   const ready = () => f.mcp(muse, { agent: muse, ready: f.messages[0].id });
   return { ...f, id, launched, registry, doc, claims, reads, checks, handover, offer, ready };
 }
+
+export function governanceFixture() {
+  const f = runtimeFixture(), writes = [], reads = [];
+  const events = [{ ...f.claims[0], type: "claim", workspaceId: scope, gitCommonDir: f.binding.gitCommonDir }];
+  const elect = options => {
+    reads.push(options);
+    return { ...f.election };
+  };
+  function write(type, args, options) {
+    const { instance } = args;
+    writes.push({ type, args, options });
+    const at = new Date(++f.clock.now).toISOString();
+    events.push({ type, workspaceId: scope, instance, at, gitCommonDir: f.binding.gitCommonDir });
+    const next = type === "claim" ? instance : null;
+    f.claims.splice(0, f.claims.length, ...(next ? [{ instance, at }] : []));
+    Object.assign(f.election, { conductor: next, claimedBy: next });
+    return { ...f.election };
+  }
+  Object.assign(f.deps, {
+    events: () => events, elect, lookup: (_, args) => elect(args),
+    release: (_, args) => write("release", args),
+    claim: (_, args, options) => write("claim", args, options)
+  });
+  function reply(actor, to, body) {
+    f.deps.send(null, { instance: actor, privateKeyPem: f.keys[actor].privateKey },
+      { to, message: JSON.stringify(body), backend: "local" });
+    return f.messages.at(-1).id;
+  }
+  const turn = (actor, action, ref = f.messages.at(-1).id) => f.mcp(actor, { agent: actor, [action]: ref });
+  const last = () => f.messages.at(-1).id;
+  return { ...f, writes, events, electionReads: reads, reply, turn, last };
+}

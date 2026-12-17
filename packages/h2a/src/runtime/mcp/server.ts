@@ -949,7 +949,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return withoutLockOwnership(() => handleSessionCloseAsync(sessions, args as never));
       }
       if (name === "h2a_conductor") return handleConductorAsync(store.paths.root, args as never);
-      if (name === "h2a_conductor_claim") return handleConductorClaimAsync(store.paths.root, args as never);
+      if (name === "h2a_conductor_claim") return handleConductorClaimAsync(store.paths.root, args as never,
+        { identity: identityStatus(), env: options.focusEnv });
       if (name === "h2a_conductor_release") return handleConductorReleaseAsync(store.paths.root, args as never);
       if (name === "h2a_conductor_launch_check") {
         return handleConductorLaunchCheckAsync(store.paths.root, args as never);

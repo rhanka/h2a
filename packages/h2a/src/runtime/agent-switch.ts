@@ -13,11 +13,13 @@ import type { QuarantineCaller } from "./identity/quarantine-grant.js";
 import { conductorFor } from "./governance/conductor.js";
 import type { H2AEnvelope } from "../types.js";
 import { verifyEnvelopeSignature } from "../envelope.js";
-import { activeConductorClaims } from "./governance/claims.js";
-import { checkConductorClaim, handleInbox, handleSend } from "./mcp/handlers.js";
+import { activeConductorClaims, listConductorClaims } from "./governance/claims.js";
+import { checkConductorClaim, handleInbox, handleSend, handleConductor, handleConductorClaim, handleConductorRelease } from "./mcp/handlers.js";
 export interface SwitchDeps {
   tracked?: (path: string, file: string) => boolean;
   file?: (path: string) => Buffer; inbox?: typeof handleInbox; signal?: AbortSignal;
+  events?: typeof listConductorClaims; lookup?: typeof handleConductor;
+  claim?: typeof handleConductorClaim; release?: typeof handleConductorRelease;
   active?: typeof activeConductorClaims; eligible?: typeof checkConductorClaim;
   registry?: typeof import("@sentropic/h2a-runtime").readTempAuditRegistry;
   run?: (args: Record<string, unknown>) => unknown;
@@ -72,6 +74,8 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
   caller?: () => QuarantineCaller | undefined) {
   const a = caller && Array.isArray(raw) ? undefined : decode(raw);
   if (!a) return { error: "Invalid agent switch form", exit: 1 };
+  const transfer = a.release || a.claim, evidence: string[] = [];
+  let recovery = { id: "", source: "", target: "", run: "" };
   try {
     const store = d.store ?? createLocalStore({ root, initialize: false }), now = (d.now ?? Date.now)();
     const sessions = (d.presence ?? listPresence)(root, { sweep: false, now }), rows = store.listInstances();
@@ -99,10 +103,13 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       requireProof(matches.length === 1 && signed(e, e.actor.instance, to) && Date.parse(e.createdAt) <= now &&
         now - Date.parse(e.createdAt) < 120000, "Missing, expired or invalid reply. Reconcile before continuing");
       const body = JSON.parse(e.body.text) as Record<string,string>;
-      requireProof(body.phase === phase && uuid.test(body.id) && body.source === e.actor.instance && body.target === to, "Wrong switch participants");
+      const reverse = phase === "READY" || phase === "CLAIMED";
+      requireProof(body.phase === phase && uuid.test(body.id) && (reverse ? body.target : body.source) === e.actor.instance &&
+        (reverse ? body.source : body.target) === to, "Wrong switch participants");
       return body;
     }
-    const prior = a.ready ? receive(actor, a.ready, "OFFER") : undefined;
+    const prior = transfer ? receive(actor, transfer, a.release ? "READY" : "RELEASED") : a.ready ? receive(actor, a.ready, "OFFER") : undefined;
+    if (prior) recovery = { id: prior.id, source: prior.source, target: prior.target, run: prior.run };
     const source = party(prior?.source ?? a.agent), to = prior?.target ?? a.to, target = to ? party(to) : undefined;
     requireProof((caller ? auth?.sessionId === self.sessionId : !env.H2A_INSTANCE || env.H2A_INSTANCE === actor) &&
       env.H2A_SESSION_CLASS !== "background" && !CHILD_MARKERS.some(k => env[k]?.trim()), "Ineligible caller");
@@ -115,13 +122,26 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
     requireProof(target ? (target.workspace?.id === workspaceId && target.workspace.path === path &&
       ((source.host === "claude" && target.host === "muse") || (source.host === "muse" && target.host === "claude"))) : source.host === "claude", "Unexpected receiver");
     const elected = (d.elect ?? conductorFor)({ root, workspaceId, gitCommonDir, now });
-    requireProof(elected.conductor === source.instance && elected.claimedBy === source.instance, "No incumbent proof");
-    const control = () => rows.some(r => r.instance === actor && r.roles.length === 1 && r.roles[0] === "CONTROL" && r.scopes.includes(workspaceId)) ||
-      store.listOrgMembership().some(g => g.instance === actor && g.role === "CONTROL" && g.scope === workspaceId);
-    requireProof(!a.release && !a.claim && (actor === a.agent || (!a.handover && !prior && control())), "Unauthorized turn");
+    requireProof(transfer || (elected.conductor === source.instance && elected.claimedBy === source.instance), "No incumbent proof");
+    const control = (who = actor) => rows.some(r => r.instance === who && r.roles.length === 1 && r.roles[0] === "CONTROL" && r.scopes.includes(workspaceId)) ||
+      store.listOrgMembership().some(g => g.instance === who && g.role === "CONTROL" && g.scope === workspaceId);
+    requireProof(actor === a.agent || (!a.handover && !prior && control()), "Unauthorized turn");
+    const aliases = [workspaceId, binding.legacyWorkspaceId].map(canonicalAddress);
+    const history = () => (d.events ?? listConductorClaims)(root).filter(e => aliases.includes(canonicalAddress(e.workspaceId)));
+    const matches = (instance: string, ref: string) => (e: ReturnType<typeof history>[number]) =>
+      e.instance === instance && e.at === ref && (!e.gitCommonDir || e.gitCommonDir === gitCommonDir);
+    if (target?.host === "claude") {
+      const last = history().reverse().find(e => e.type === "release" && e.instance !== source.instance);
+      requireProof(last && matches(target.instance, last.at)(last) && inbox(source.instance).some(e => {
+        try {
+          const b = JSON.parse(e.body.text);
+          return b.phase === "RELEASED" && b.releasedAt === last.at && b.localCloneKey === localCloneKey && signed(e, target.instance, source.instance);
+        } catch { return false; }
+      }), "Unknown returning Claude");
+    }
     const id = prior?.id ?? a.handover ?? randomUUID(), file = join(path, ".h2a", "handovers", id, "handover.md");
     const result = { id, phase: "PREPARE", holder: source.instance, source: source.instance, target: to ?? a.cli, run: null,
-      evidence: [] as string[], next: a.agent + " accept or decline, pause and prepare " + file };
+      evidence, next: a.agent + " accept or decline, pause and prepare " + file };
     async function send(to: string, data: object) {
       const args = { to, message: JSON.stringify(data), backend: "local" };
       const deliver = () => (d.send ?? handleSend)(store, signer, args);
@@ -134,9 +154,10 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       if (actor !== a.agent) await send(a.agent, { ...a, id, phase: "REQUEST", workspaceId, localCloneKey, session: source.sessionId, initiator: self.sessionId });
       return result;
     }
-    const standing = (d.active ?? activeConductorClaims)(root, workspaceId, [binding.legacyWorkspaceId]);
-    requireProof(standing.length === 1 && standing[0].instance === source.instance, "Expected sole incumbent");
-    const claim = standing[0].at, name = "switch-" + id;
+    const active = () => (d.active ?? activeConductorClaims)(root, workspaceId, [binding.legacyWorkspaceId]);
+    const standing = active();
+    requireProof(transfer || (standing.length === 1 && standing[0].instance === source.instance), "Expected sole incumbent");
+    const claim = transfer ? prior!.claim : standing[0].at, name = "switch-" + id;
     requireProof(Date.parse(claim) <= now, "Invalid claim timestamp");
     const registry = (d.registry ?? (await import("@sentropic/h2a-runtime")).readTempAuditRegistry)();
     requireProof(registry.state === "ok" && !registry.unreadable?.length, "Registry uncertain");
@@ -170,17 +191,121 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
         `Verify pane, activity and actual model. Checkpoint and stop ${name}. After verified exit and complete conversation record use h2a resume ${name} --attach ` +
         `or reconstruct with h2a run muse ${path} --name switch-live-${id} --model ${model} --effort xhigh --h2a --no-gw` };
     }
-    const record = { ...facts, id, model, receiverRun: receiver!.id, source: source.instance, target: target.instance, sourceSession: source.sessionId,
+    const requests = inbox(source.instance).filter(e => {
+      try {
+        const req = JSON.parse(e.body.text);
+        return req.phase === "REQUEST" && req.id === id && req.agent === source.instance && req.session === source.sessionId &&
+          req.workspaceId === workspaceId && req.localCloneKey === localCloneKey && (!req.to || req.to === target.instance) &&
+          control(e.actor.instance) && signed(e, e.actor.instance, source.instance);
+      } catch { return false; }
+    });
+    requireProof(requests.length <= 1, "Ambiguous initiator");
+    const initiator = requests[0]?.actor.instance ?? source.instance, request = requests[0]?.id ?? "";
+    const record = { ...facts, id, initiator, request, model, receiverRun: receiver!.id, source: source.instance, target: target.instance, sourceSession: source.sessionId,
       targetSession: target.sessionId, workspaceId, localCloneKey, claim };
     const phase = prior ? "READY" : "OFFER", recipient = prior ? source.instance : target.instance;
+    const consistent = (body: Record<string,string>) => Object.entries(record).every(([k,v]) => body[k] === v);
+    if (prior) requireProof(env.H2A_SESSION_CLASS === "human" && consistent(prior), "Changed handover or unattached caller");
+    if (transfer && prior) {
+      const from = source.instance, dest = target.instance, args = { instance: actor, workspacePath: path };
+      const ready = a.release ? prior : receive(from, prior.previous, "READY");
+      const offer = receive(dest, ready.previous, "OFFER");
+      requireProof(consistent(ready) && consistent(offer) && (!request || offer.previous === request) && actor === (a.release ? from : dest), "Broken handover chain");
+      evidence.push(ready.previous, a.release || prior.previous);
+      function readElection() {
+        const claims = active(), clone = (d.elect ?? conductorFor)({ root, workspaceId, gitCommonDir });
+        const workspace = (d.lookup ?? handleConductor)(root, { workspacePath: args.workspacePath });
+        const holder = claims[0]?.instance ?? null;
+        requireProof(!("error" in workspace) && Array.isArray(workspace.candidates), "Unknown workspace candidates");
+        requireProof(claims.length <= 1 && !("error" in workspace) && clone.conductor === holder && clone.claimedBy === holder &&
+          workspace.conductor === holder && workspace.claimedBy === holder, "Conflicting election");
+        evidence.push(JSON.stringify({ holder, at: claims[0]?.at, workspaceId, gitCommonDir }));
+        return { holder, at: claims[0]?.at, candidates: [...clone.candidates, ...workspace.candidates] };
+      }
+      const event = (index: number, type: "release" | "claim", who: string, stamp?: string) => {
+        const item = history().at(index);
+        requireProof(item?.type === type && matches(who, stamp ?? item.at)(item) && Number.isFinite(Date.parse(item.at)), "Claim log changed");
+        return item.at;
+      };
+      const fresh = (d.presence ?? listPresence)(root, { sweep: false });
+      for (const p of [source,target]) {
+        const same = fresh.filter(s => canonicalAddress(s.instance) === canonicalAddress(p.instance));
+        requireProof(same.length === 1 && same[0].sessionId === p.sessionId && same[0].workspace?.path === path &&
+          same[0].state === "live" && same[0].mirroredAt === undefined && (d.alive ?? hasLivePresenceOwner)(same[0]), "Participant changed");
+      }
+      requireProof(!caller || caller()?.sessionId === self.sessionId, "Signer session changed");
+      const state = readElection();
+      const outcome = (phase: string, holder: string | null, next: string) => ({ ...result, run: facts.run, phase, holder, next });
+      if (a.release && state.holder === from) {
+        requireProof(state.at === claim && !state.candidates.some(c => c.roles.includes("CONDUCTOR")), "Rival or role fallback");
+        event(-1, "claim", actor, claim);
+        const write = (d.release ?? handleConductorRelease)(root, args);
+        const after = readElection(), releasedAt = event(-1, "release", from);
+        requireProof(!("error" in write) && write.conductor === null && write.claimedBy === null && after.holder === null && event(-2, "claim", from, claim) <= releasedAt, "Release uncertain");
+        await send(dest, { ...record, phase: "RELEASED", previous: a.release, releasedAt });
+        return outcome("RELEASED", null, dest + " verify vacancy and self-claim. Both stay parked");
+      }
+      if (a.claim && state.holder === null) {
+        event(-2, "claim", from, claim);
+        const releasedAt = event(-1, "release", from, prior.releasedAt);
+        requireProof(releasedAt >= claim && prior.releasedAt === releasedAt, "Missing release proof");
+        const write = (d.claim ?? handleConductorClaim)(root, args, { identity: { state: "identity_ready", instance: actor, sessionId: self.sessionId }, env });
+        const after = readElection(), claimedAt = event(-1, "claim", dest);
+        requireProof(!("error" in write) && write.conductor === dest && write.claimedBy === dest && after.holder === dest && after.at === claimedAt &&
+          event(-2, "release", from, releasedAt) <= claimedAt, "Claim uncertain");
+        await send(from, { ...record, phase: "CLAIMED", previous: a.claim, claimedAt });
+        return outcome("CLAIMED", dest, from + " repeat --release with the same READY ID to verify and acknowledge. Wait for ACK before work");
+      }
+      requireProof(state.holder === dest && state.at, "Unexpected holder");
+      const claimedAt = event(-1, "claim", dest, state.at), releasedAt = event(-2, "release", from);
+      event(-3, "claim", from, claim);
+      function reply(by: string, to: string, phase: string, previous: string) {
+        const entries = inbox(to).flatMap(e => {
+          if (e.actor.instance !== by || !e.body?.text) return [];
+          try {
+            const body = JSON.parse(e.body.text) as Record<string,string>;
+            return body.phase === phase && body.id === id && body.previous === previous ? [{ e, body }] : [];
+          } catch { return []; }
+        });
+        if (!entries.length) return;
+        const { e, body } = entries[0];
+        requireProof(entries.length === 1 && signed(e,by,to) && now - Date.parse(e.createdAt) < 120000 && Date.parse(e.createdAt) <= now &&
+          (phase === "CONFIRMED" || consistent(body)), "Invalid or conflicting reply");
+        evidence.push(e.id);
+        return { ref: e.id, body };
+      }
+      const released = reply(from,dest,"RELEASED",a.release || prior.previous);
+      requireProof(released?.body.releasedAt === releasedAt && (!a.claim || released.ref === a.claim), "Reconcile lost RELEASED");
+      const claimed = reply(dest,from,"CLAIMED",released.ref);
+      requireProof(claimed?.body.claimedAt === claimedAt, "Reconcile lost CLAIMED");
+      const ack = reply(from,dest,"ACK",claimed.ref);
+      if (!ack && a.release) await send(dest, { ...record, phase: "ACK", previous: claimed.ref });
+      const confirm = dest + " verify a live result, decide once and send CONFIRMED to " + [...new Set([from, initiator])].join(" and ");
+      if (!ack) return outcome(a.release ? "ACK" : "CLAIMED", dest, a.release ? confirm : from + " acknowledge before work");
+      const confirmation = reply(dest,from,"CONFIRMED",ack.ref);
+      if (!confirmation) return outcome("ACK", dest, confirm);
+      const proof = confirmation.body;
+      requireProof(proof.address === dest && [proof.evidence,proof.decision,proof.go].every(s => typeof s === "string" && s.trim()), "Incomplete live result");
+      if (initiator !== from) {
+        const copy = reply(dest,initiator,"CONFIRMED",ack.ref);
+        if (!copy) return outcome("ACK", dest, confirm);
+        requireProof(Object.entries(proof).every(([k,v]) => copy.body[k] === v), "Confirmation mismatch");
+      }
+      evidence.push(proof.evidence, proof.decision, proof.go);
+      const parked = registry.entries.filter(r => !r.endedAt && r.cwd === path && r.tool === source.host && r.kind.startsWith("local-") &&
+        r.tmuxSession && r.tmuxSession === terminal(source) && r.sessionClass === "human");
+      const slug = parked.length === 1 && /^[\w-]+$/.test(parked[0].id) && !parked[0].role ? parked[0].id : undefined;
+      const stop = slug && registry.entries.filter(r => r.id === slug).length === 1 ?
+        " Operator must verify local host, exact slug and no other duties before h2a stop " + slug + " --reason agent-switch. Verify exit, companion, pane and holder." : "";
+      return outcome("CONFIRMED", dest, "STOP_PENDING until checkpoint, assent and end of handback window." + stop);
+    }
     if (prior) {
-      requireProof(env.H2A_SESSION_CLASS === "human" && Object.entries(record).every(([k,v]) => prior[k] === v), "Changed OFFER or unattached caller");
       const gate = (d.eligible ?? checkConductorClaim)(root, { instance: actor, workspacePath: path },
         { identity: { state: "identity_ready", instance: actor, sessionId: self.sessionId }, env });
       requireProof(!("error" in gate), "Claim eligibility refused");
       result.evidence.push(a.ready);
     }
-    const message = { ...record, phase, previous: a.ready };
+    const message = { ...record, phase, previous: a.ready || request || undefined };
     const duplicate = inbox(recipient).find(e => {
       if (!e.body?.text || e.actor.instance !== actor) return false;
       let sent;
@@ -192,6 +317,8 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
     if (duplicate) result.evidence.push(duplicate.id); else await send(recipient, message);
     return { ...result, phase, run: facts.run, next: recipient + (prior ? " review reconstruction before release" : " verify file and lanes, report decisions, blockers, discrepancies and first safe action before READY") };
   } catch (e) {
+    if (transfer) return { ...recovery, evidence, phase: "RECOVERY_REQUIRED", holder: null, error: (e as Error).message, exit: 2,
+      next: "Freeze both. Inspect events, sessions and election. Never clear a claim or race a holder" };
     return { error: (e as Error).message, exit: (e as NodeJS.ErrnoException).code?.startsWith("E") ? 3 : 2 };
   }
 }

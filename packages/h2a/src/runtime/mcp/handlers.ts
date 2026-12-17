@@ -1386,7 +1386,10 @@ export function checkConductorClaim(
   }
 }
 
-export async function handleConductorClaimAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_claim: missing 'instance'" } : conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
+export async function handleConductorClaimAsync(root: string, args: ClaimArgs[1], options?: ClaimArgs[2]): Promise<McpToolResult | McpErrorResult> {
+  if (!args?.instance || typeof args.instance !== "string") return { error: "h2a_conductor_claim: missing 'instance'" };
+  return conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) }, options));
+}
 
 /**
  * h2a_conductor_release — append a conductor release for (workspaceId, instance)
