@@ -1,14 +1,17 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LOCK_STALE_MS } from "../file-lock.js";
+import { readAuth, writeAuth } from "./auth-token.js";
 import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
 import { requireClientId, resolvePublishConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
+import { registerRemovedSentropicCommand } from "./cli.js";
+import { readBinding, writeBinding } from "./workspace-binding.js";
 
 function paired(alias: string): ClusterRecord {
   const origin = `https://${alias}.example.test`;
@@ -42,6 +45,7 @@ describe("local cluster registry", () => {
     const program = new Command().exitOverride();
     registerClusterCommand(program, {
       path, out: (line) => { out += line; }, err: (line) => { err += line; }, setExitCode: (value) => { code = value; },
+      sentropic: { env: {}, homeDir: () => dir, cwd: () => "/repo", resolveWorkspace: () => undefined, clientVersion: "0.0.0-test" },
     });
     program.parse(["cluster", ...args], { from: "user" });
     return { out, err, code };
@@ -119,10 +123,14 @@ describe("local cluster registry", () => {
   it("reports paired, unpaired and predefined states and shows the default separately", () => {
     const predefined = loadClusterRegistry(path).clusters;
     seed([...predefined, paired("first"), { ...paired("second"), trust: "unpaired", pairedAt: null }]);
-    expect(run("status").out).toBe("Default cluster: none\npreprod: predefined\nprod: predefined\nfirst: paired\nsecond: unpaired\n");
+    const all = run("status").out;
+    expect(all).toMatch(/^Default cluster: none\npreprod: predefined\nprod: predefined\nfirst: paired\nsecond: unpaired\n/);
+    expect(all).toMatch(/\npreprod: not signed in\n/);
+    expect(all).toMatch(/\nprod: (not signed in|authentication unavailable)\n/);
+    expect(all).toMatch(/\nfirst: authentication unavailable\n/);
     expect(run("use", "first").code).toBe(0);
-    expect(run("status").out).toBe("Default cluster: first\nfirst: paired\n");
-    expect(run("status", "--cluster", "preprod").out).toBe("Default cluster: first\npreprod: predefined\n");
+    expect(run("status").out).toMatch(/^Default cluster: first\nfirst: paired\nfirst: authentication unavailable\n/);
+    expect(run("status", "--cluster", "preprod").out).toMatch(/^Default cluster: first\npreprod: predefined\npreprod: not signed in\n/);
   });
 
   it("resolves explicit alias, then default, then an error, and requires pairing", () => {
@@ -148,7 +156,7 @@ describe("local cluster registry", () => {
       expect(resolvePublishConfig({}, dir, { federation: alias, userConfig: {} })).toMatchObject({ issuer, mcpUrl });
     }
     expect(requireClientId(resolvePublishConfig({}, dir, { userConfig: {} }))).toBe("h2a-cli");
-    expect(() => requireClientId(resolvePublishConfig({}, dir, { federation: "prod", userConfig: {} }))).toThrow(/registration/);
+    expect(requireClientId(resolvePublishConfig({}, dir, { federation: "prod", userConfig: {} }))).toBe("h2a-cli");
     expect(run("use", "preprod").code).toBe(0);
     const before = statSync(path);
     expect(loadClusterRegistry(path)).toEqual({ ...registry, defaultAlias: "preprod" });
@@ -403,5 +411,198 @@ describe("cluster discovery v0.4", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("h2a cluster login and logout", () => {
+  const STAGE_ISSUER = "https://auth.stage.example.test";
+  const STAGE_MCP = "https://stage.example.test/mcp";
+  const BETA_ISSUER = "https://auth.beta.example.test";
+  const BETA_MCP = "https://beta.example.test/mcp";
+  const LOCAL_WS = `ws:${"c".repeat(64)}`;
+  const BETA_SCOPE = { federation: "beta", issuer: BETA_ISSUER, resource: BETA_MCP };
+  let home: string;
+  let path: string;
+
+  /** The sentropic state directory of this HOME, where the token and binding files live. */
+  const stateDir = () => join(home, ".sentropic");
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "h2a-cluster-auth-"));
+    path = join(home, "clusters.json");
+    mkdirSync(join(home, ".config", "sentropic", "h2a"), { recursive: true });
+    writeFileSync(
+      join(home, ".config", "sentropic", "h2a", "config.json"),
+      JSON.stringify({
+        defaultFederation: "stage",
+        federations: [
+          { name: "stage", issuer: STAGE_ISSUER, mcpUrl: STAGE_MCP, clientId: "stage-cli" },
+          { name: "beta", issuer: BETA_ISSUER, mcpUrl: BETA_MCP, clientId: "beta-cli" },
+        ],
+      }),
+    );
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  function seedRegistry(defaultAlias: string | null, clusters: ClusterRecord[] = [{ ...paired("stage"), issuer: STAGE_ISSUER }]): void {
+    const registry: ClusterRegistry = { version: 1, defaultAlias, clusters };
+    writeFileSync(path, JSON.stringify(registry));
+  }
+
+  /** `h2a cluster <args>` through the real registration, with a fake network and a temp HOME. */
+  async function cluster(args: string[], fetch: typeof globalThis.fetch, resolveWorkspace: () => string | undefined = () => undefined) {
+    let out = "";
+    let err = "";
+    let code = 0;
+    const program = new Command().exitOverride();
+    registerClusterCommand(program, {
+      path, out: (line) => { out += line; }, err: (line) => { err += line; }, setExitCode: (value) => { code = value; },
+      sentropic: { env: {}, fetch, homeDir: () => home, openBrowser: () => false, cwd: () => "/repo", resolveWorkspace, clientVersion: "0.0.0-test" },
+    });
+    await program.parseAsync(["cluster", ...args], { from: "user" });
+    return { out, err, code };
+  }
+
+  const discovery = (fetch: ReturnType<typeof vi.fn>) => fetch.mock.calls.map(([url]) => String(url));
+  // The discovery URL names the client: the AS only advertises offline_access to a refresh-eligible one.
+  const discoveryUrlOf = (issuer: string, clientId: string) => `${issuer}/.well-known/oauth-authorization-server?client_id=${clientId}`;
+  const offline = () => vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline"); });
+  // The anti-exfiltration guard decodes aud/iss/exp before any network call: a real JWT is required.
+  const jwt = (claims: Record<string, unknown>): string =>
+    `${Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "JWT" })).toString("base64url")}.` +
+    `${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
+
+  it("targets --cluster, then the selected default cluster, then the historical federation chain", async () => {
+    seedRegistry(null);
+    const unselected = offline();
+    const legacy = await cluster(["login"], unselected);
+    // Nothing selected yet: the config default federation still decides, as it did before the registry existed.
+    expect(discovery(unselected)[0]).toBe(discoveryUrlOf(STAGE_ISSUER, "stage-cli"));
+    expect(legacy.err).toMatch(/authorization server discovery/i);
+
+    seedRegistry("beta", [{ ...paired("stage"), issuer: STAGE_ISSUER }, paired("beta")]);
+    const selected = offline();
+    const chosen = await cluster(["login"], selected);
+    expect(discovery(selected)[0]).toBe(discoveryUrlOf(BETA_ISSUER, "beta-cli"));
+    expect(chosen.err).toMatch(/authorization server discovery/i);
+  });
+
+  it("dispatches login to the historical OAuth implementation through --cluster or --federation", async () => {
+    seedRegistry("stage");
+    const forCluster = offline();
+    await cluster(["login", "--cluster", "stage"], forCluster);
+    const forFederation = offline();
+    await cluster(["login", "--federation", "stage"], forFederation);
+    expect(discovery(forCluster)).toEqual(discovery(forFederation));
+    expect(discovery(forCluster).length).toBeGreaterThan(0);
+  });
+
+  it("accepts --federation as the deprecated flag name on the cluster verbs", async () => {
+    seedRegistry("stage");
+    const fetch = offline();
+    await cluster(["login", "--federation", "stage"], fetch);
+    expect(discovery(fetch)[0]).toBe(discoveryUrlOf(STAGE_ISSUER, "stage-cli"));
+  });
+
+  it("accepts a --cluster naming a federation that only the publish config declares", async () => {
+    // The registry knows `stage` alone: `--cluster beta` must still reach the federation config.json
+    // declares, instead of failing with "Unknown cluster alias" while `--federation beta` works.
+    seedRegistry("stage");
+    const fetch = offline();
+    const run = await cluster(["login", "--cluster", "beta"], fetch);
+    expect(run.err).not.toMatch(/unknown cluster alias/i);
+    expect(discovery(fetch)[0]).toBe(discoveryUrlOf(BETA_ISSUER, "beta-cli"));
+    expect(run.code).toBe(1);
+    expect(run.err).toMatch(/authorization server discovery/i);
+  });
+
+  it("sends workspaces, bind and tools to the --cluster resource server, not to the config default", async () => {
+    seedRegistry("stage", [{ ...paired("stage"), issuer: STAGE_ISSUER }, paired("beta")]);
+    writeAuth(
+      {
+        server: BETA_MCP, issuer: BETA_ISSUER, subject: "subject-beta", federation: "beta", resource: BETA_MCP,
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        accessToken: jwt({ iss: BETA_ISSUER, sub: "subject-beta", aud: BETA_MCP, exp: Math.floor(Date.now() / 1000) + 3600, tid: "tenant-beta" }),
+      },
+      stateDir(),
+    );
+    for (const args of [["workspaces", "--cluster", "beta"], ["bind", "ws-sentropic-beta", "--cluster", "beta"], ["tools", "--cluster", "beta"]]) {
+      const fetch = offline();
+      const run = await cluster(args, fetch, () => LOCAL_WS);
+      expect(run.code, args.join(" ")).toBe(1);
+      expect(String(fetch.mock.calls[0]?.[0]), `${args.join(" ")}: ${run.err}`).toBe(BETA_MCP);
+    }
+  });
+
+  it("unbinds the --cluster binding slot, not the config default federation's", async () => {
+    seedRegistry("stage", [{ ...paired("stage"), issuer: STAGE_ISSUER }, paired("beta")]);
+    writeBinding(
+      { localWorkspace: LOCAL_WS, server: BETA_MCP, workspaceId: "ws-sentropic-beta", boundAt: new Date().toISOString(), federation: "beta", subject: "subject-beta" },
+      stateDir(),
+      BETA_SCOPE,
+    );
+    const run = await cluster(["unbind", "--cluster", "beta"], vi.fn<typeof globalThis.fetch>(), () => LOCAL_WS);
+    expect(run.code, run.err).toBe(0);
+    expect(run.err).toMatch(/binding removed/i);
+    expect(readBinding(BETA_SCOPE, LOCAL_WS, stateDir())).toBeUndefined();
+  });
+
+  it("targets the registry default cluster, not the config default federation", async () => {
+    seedRegistry("prod", [{ ...paired("stage"), issuer: STAGE_ISSUER }, paired("prod")]);
+    const run = await cluster(["status"], vi.fn<typeof globalThis.fetch>());
+    expect(run.code, run.err).toBe(0);
+    // `prod` is a built-in environment, the registry default must still win over the config default `stage`.
+    expect(run.out).toMatch(/^Default cluster: prod\nprod: paired\nprod: not signed in\nsentropic prod\n/);
+    expect(run.out).not.toContain("sentropic stage");
+  });
+
+  it("prints the registry block when --cluster names a cluster the publish config does not declare", async () => {
+    seedRegistry("stage", [{ ...paired("stage"), issuer: STAGE_ISSUER }, paired("first")]);
+    const run = await cluster(["status", "--cluster", "first"], vi.fn<typeof globalThis.fetch>());
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toBe("Default cluster: stage\nfirst: paired\nfirst: authentication unavailable\n");
+    // Nothing to report about an account the publish config cannot resolve: --json says so instead of inventing keys.
+    const asJson = await cluster(["status", "--cluster", "first", "--json"], vi.fn<typeof globalThis.fetch>());
+    expect(asJson.code).toBe(1);
+    expect(asJson.out).toBe("");
+    expect(asJson.err).toMatch(/not declared/i);
+  });
+
+  it("logs out of the sentropic token store without unpairing the cluster", async () => {
+    seedRegistry("stage");
+    writeAuth({ server: STAGE_MCP, issuer: STAGE_ISSUER, accessToken: "fixture-access-token", subject: "subject-stage", federation: "stage", resource: STAGE_MCP }, stateDir());
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const run = await cluster(["logout", "--cluster", "stage", "--local-only"], fetch);
+    expect(run.code, run.err).toBe(0);
+    expect(run.err).toMatch(/logged out/i);
+    expect(readAuth({ federation: "stage", issuer: STAGE_ISSUER, resource: STAGE_MCP }, stateDir())).toBeUndefined();
+    expect(loadClusterRegistry(path).clusters.map(({ alias }) => alias)).toEqual(["stage"]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("removes h2a sentropic: exit 2 and exactly one stderr line, for every argument", () => {
+    for (const args of [["sentropic"], ["sentropic", "login"], ["sentropic", "--help"], ["sentropic", "bind", "ws-1", "--federation", "stage"]]) {
+      let out = "";
+      let err = "";
+      let code = 0;
+      const program = new Command().exitOverride();
+      registerRemovedSentropicCommand(program, {
+        err: (line) => { err += line; }, setExitCode: (value) => { code = value; },
+      });
+      program.parse(args, { from: "user" });
+      expect(out, args.join(" ")).toBe("");
+      expect(err, args.join(" ")).toBe("h2a sentropic was removed; use h2a cluster <verb>\n");
+      expect(code, args.join(" ")).toBe(2);
+    }
+  });
+
+  it("appends the redacted authentication state per cluster to status", async () => {
+    seedRegistry("stage");
+    writeAuth({ server: STAGE_MCP, issuer: STAGE_ISSUER, accessToken: "fixture-access-token", subject: "subject-stage", federation: "stage", resource: STAGE_MCP }, stateDir());
+    const run = await cluster(["status"], vi.fn<typeof globalThis.fetch>());
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toMatch(/^Default cluster: stage\nstage: paired\n/);
+    expect(run.out).toContain("signed in as subject-stage");
+    expect(run.out).not.toContain("fixture-access-token");
   });
 });

@@ -160,6 +160,15 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
 export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const runner = status.runner.owned ? `runner=owned${status.runner.incarnation !== null ? "" : "-unpublished"}` : "runner=free";
   const link = status.link === null ? "link=idle" : `link=${status.link.state}`;
+  // Q3/G8: whether this host's UTC clock qualified for the link, and either the
+  // bound it measured or the reason it refused. Without it the line says
+  // "link=ready" about a workstation that is authorizing nothing.
+  const clock =
+    status.link === null || status.link.clockQualified === undefined
+      ? "clock=unknown"
+      : status.link.clockQualified
+        ? `clock=qualified:${status.link.utcErrorBoundMs ?? 0}ms`
+        : `clock=unqualified:${status.link.clockRefusalReason ?? "unknown"}`;
   const shares = `shares=${status.shares.length}`;
   const kill = status.kill.killed ? "kill=set" : "kill=clear";
   const enforcement = status.enforcement === "committed" ? "enforcement=committed" : "enforcement=cleanup-unconfirmed";
@@ -169,5 +178,5 @@ export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const serving = status.serving.serving
     ? "serving=serving"
     : `serving=latched:${SERVING_LATCH_RETURN_PATH}`;
-  return `${runner} ${link} ${shares} ${kill} ${enforcement} ${serving}`;
+  return `${runner} ${link} ${clock} ${shares} ${kill} ${enforcement} ${serving}`;
 }
