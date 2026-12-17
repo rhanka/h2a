@@ -29,8 +29,8 @@ import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 
-/** The five published packages, in installable dependency order. */
-export const PUBLISHED_PACKAGES = ['@sentropic/track', '@sentropic/h2a-runtime', '@sentropic/h2a', '@sentropic/h2a-cli', '@sentropic/focus']
+/** The six published packages, in installable dependency order. */
+export const PUBLISHED_PACKAGES = ['@sentropic/track', '@sentropic/h2a-runtime', '@sentropic/h2a', '@sentropic/h2a-cli', '@sentropic/focus', '@sentropic/cli']
 
 export const MODES = ['pr', 'release']
 export const OUTCOMES = ['not-published', 'published', 'superseded', 'unreadable']

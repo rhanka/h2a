@@ -58,6 +58,17 @@
       ]
     },
     {
+      "pr": 1015,
+      "lot": "AGY-CAGE C5 lifecycle",
+      "headSha": "6a6095b12bd8aebbccb51f2327d133fcaa75d9de",
+      "ceiling": 600,
+      "review": "review-1015-r3 Astra split ruling cap 600; review-1015-r4 Muse GO",
+      "paths": [
+        "packages/h2a-runtime/src/agy-cage-lifecycle.ts",
+        "packages/h2a-runtime/src/index.ts"
+      ]
+    },
+    {
       "pr": 1050,
       "lot": "cond5 PR1 H1a+H1b+H8",
       "headSha": "88f0ee31716595e9a82570794faa497357b3a92d",
