@@ -97,8 +97,12 @@ export function centralMcpClientEndpoint(
 ): CentralMcpClientEndpoint | undefined {
   if (!centralMcpEnabled(env)) return undefined;
   const marker = readCentralClientMarker(centralMcpMarkerPath(paths));
-  const endpoint = parseCentralMcpEndpoint(env[H2A_MCP_CENTRAL_ENDPOINT_ENV] ?? marker.endpoint);
-  if (marker.endpoint !== endpoint) {
+  const hint = parseCentralMcpEndpoint(env[H2A_MCP_CENTRAL_ENDPOINT_ENV] ?? marker.endpoint);
+  // A child can inherit the previous generation's port between lane
+  // preparation and host setup. Only a ready v2 discovery supersedes it.
+  const discovered = marker.schemaVersion === 2 && marker.protocol === 2 &&
+    marker.state === "ready" && marker.endpointMode === "discovered";
+  if (!discovered && marker.endpoint !== hint) {
     throw new Error(
       `${H2A_MCP_CENTRAL_ENDPOINT_ENV} does not match the private central MCP marker endpoint`
     );
@@ -108,7 +112,7 @@ export function centralMcpClientEndpoint(
     args: [
       "mcp-central-connect",
       "--endpoint",
-      endpoint,
+      parseCentralMcpEndpoint(marker.endpoint),
       ...(paths.runtimeBase ? ["--runtime-base", paths.runtimeBase] : [])
     ]
   };
