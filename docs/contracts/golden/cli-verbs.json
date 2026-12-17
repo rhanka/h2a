@@ -1,5 +1,6 @@
 [
   "--help",
+  "agent switch",
   "attest-comprehension",
   "blockage list",
   "blockage raise",

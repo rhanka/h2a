@@ -125,6 +125,7 @@ import { inspectIdentitySlots, operatorCanQuarantine, quarantineWithGrant, RECON
 import type { QuarantineCaller } from "../identity/quarantine-grant.js";
 
 export interface CreateMcpServerOptions {
+  agentSwitch?: import("../agent-switch.js").SwitchDeps;
   /** In-memory notices captured/refreshed outside request handling. */
   operatorNotices?: () => readonly string[];
   participant?: AttachmentParticipant;
@@ -772,6 +773,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return handleBlockageList(store, args as never);
       case "h2a_blockage_resolve":
         return handleBlockageResolve(store, args as never);
+      case "h2a_agent_switch":
+        return import("../agent-switch.js").then(({ switchAgent }) => switchAgent(args ?? {}, store.paths.root,
+          { ...options.agentSwitch, store }, options.focusEnv, quarantineCaller));
       case "h2a_conductor":
         return handleConductor(store.paths.root, args as never);
       case "h2a_conductor_claim":

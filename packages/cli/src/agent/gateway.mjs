@@ -22,7 +22,7 @@ function readJson(path) {
   catch { return null; }
 }
 
-export async function gatewayTurn({ prompt, model, home, env, signal, onModel, fetchImpl = fetch }) {
+export async function gatewayTurn({ prompt, history = [], clientSessionId, model, home, env, signal, onModel, fetchImpl = fetch }) {
   const { baseUrl, pid } = readJson(join(home, ".sentropic", "llm-mesh-token.json")) ?? {};
   if (!Number.isSafeInteger(pid) || pid < 1 || typeof baseUrl !== "string" ||
       !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\/?$/.test(baseUrl)) {
@@ -59,7 +59,7 @@ export async function gatewayTurn({ prompt, model, home, env, signal, onModel, f
   await request("/readyz");
   const sessionId = randomUUID();
   const session = await request("/v1/session", {
-    sessionId, clientSessionId: sessionId, workspaceId: realpathSync(process.cwd()),
+    sessionId, clientSessionId: clientSessionId ?? sessionId, workspaceId: realpathSync(process.cwd()),
   }, 201);
   token = session?.gatewayToken;
   if (!validId(token)) throw new PromptError(`Invalid gateway session. ${restart}`);
@@ -78,7 +78,7 @@ export async function gatewayTurn({ prompt, model, home, env, signal, onModel, f
   if (!validId(model) || model.includes(token)) throw new PromptError("Invalid model ID");
   onModel(model);
   const reply = await request("/v1/messages", {
-    model, max_tokens: 1024, stream: false, messages: [{ role: "user", content: prompt }],
+    model, max_tokens: 1024, stream: false, messages: [...history, { role: "user", content: prompt }],
   });
   if (reply?.stop_reason === "refusal") throw new PromptError("Model refused the request");
   if (reply?.type !== "message" || reply.role !== "assistant" || reply.stop_reason !== "end_turn" ||

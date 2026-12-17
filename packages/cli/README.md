@@ -8,6 +8,9 @@ CLI1–CLI7 delivery plan.
 ## Usage
 
 ```bash
+stp                        # Chat in a terminal, or show help when stdin is piped
+stp chat [--model ID]      # Read one question per line from the terminal or a pipe
+stp -p TEXT [--model ID]   # Ask once, or use -p - to read a single prompt from stdin
 stp --help | -h            # List registered subcommands
 stp --version | -v         # Print CLI version and registered subcommand versions
 stp commands [--json]      # Inspect the historical/planned command compatibility inventory
@@ -16,6 +19,11 @@ stp <subcommand> [args...] # Dispatch to an installed or federated subcommand
 
 Both `stp` and `sentropic` point to `./bin/stp.mjs` and share the exact same dispatcher,
 help, version, compatibility inventory, exit codes, and federation behaviour.
+
+Chat uses the running local gateway. It keeps completed exchanges in memory until
+you type `/clear` or end the session. Press Ctrl-C during a reply to cancel it and
+ask another question. Use `/help` for the commands and `/exit` or EOF to finish.
+With piped input, only answers go to stdout.
 
 ## Historical `stp h2a` delegation
 
