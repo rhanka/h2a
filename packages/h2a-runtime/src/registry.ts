@@ -2464,9 +2464,9 @@ function applyEnroll(
   if (trackWp !== undefined) entry.trackWp = trackWp;
   const throttle = input.throttle ?? prev?.throttle;
   if (throttle !== undefined) entry.throttle = throttle;
-  const model = input.model ?? prev?.model;
+  const model = input.model ?? (input.freshConversation && (input.tool === "muse" || input.tool === "claude") ? undefined : prev?.model);
   if (model !== undefined) entry.model = model;
-  const effort = input.effort ?? prev?.effort;
+  const effort = input.effort ?? (input.freshConversation && input.tool === "muse" ? undefined : prev?.effort);
   if (effort !== undefined) entry.effort = effort;
   // Consent belongs to one conversation/workspace/tool. A fresh run or a
   // different identity clears the previous id's pin; only a caller-provided
@@ -3019,6 +3019,7 @@ export function coerceRegistryTool(profile: string): RegistryTool | undefined {
  * plumbing: never throws (a registry hiccup must not break the run).
  */
 export function enrollFromRun(args: {
+  model?: string; effort?: string;
   profile: string;
   slug: string;
   tmuxSession: string;
@@ -3069,6 +3070,7 @@ export function enrollFromRun(args: {
       source: "run",
       label: args.slug,
       freshConversation: args.convId === undefined,
+      ...(args.model ? { model: args.model } : {}), ...(args.effort ? { effort: args.effort } : {}),
       tmuxSession: args.tmuxSession,
       sessionClass: args.sessionClass,
       ...(args.pid !== undefined ? { pid: args.pid } : {}),

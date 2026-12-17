@@ -22,15 +22,18 @@ import { enableRemoteControlServing } from "./serving-state.js";
 import { createStaticTrunkContractProvider } from "./trunk-contract.js";
 import type {
   TrunkCatalogueSource,
+  TrunkClock,
   TrunkConnector,
   TrunkContractProvider,
   TrunkTerminalConsumer
 } from "./trunk-client.js";
+import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { createWebSocketTrunkConnector } from "./trunk-websocket.js";
 import { spawnRemoteRunnerWorker } from "./runner-control.js";
 import { createRemoteUpNativeEffects, type RemoteUpCatalogue } from "./up-native-effects.js";
-import { createRemoteUpRunner, type RemoteUpRunner } from "./up-runner.js";
+import { createRemoteUpRunner, type RemoteDrainReport, type RemoteUpRunner } from "./up-runner.js";
 import type { TerminalBridgeOptions } from "./terminal-bridge.js";
+import type { TerminalInputOptions } from "./terminal-input.js";
 
 export interface CliUpRunnerOptions {
   readonly root: string;
@@ -46,6 +49,18 @@ export interface CliUpRunnerOptions {
   readonly scope?: string;
   /** Injected by tests: the native host the bridge talks to. */
   readonly bridge?: Omit<TerminalBridgeOptions, "catalogue" | "input">;
+  /** Injected by tests: the native host the terminal input talks to. */
+  readonly input?: Omit<TerminalInputOptions, "root" | "scope" | "withShareAllowed" | "runnerAuthority">;
+  /**
+   * Injected by tests: the qualified clock sample a `ready` publishes, the
+   * `CLOCK_BOOTTIME` reading the authority and the lease deadlines are judged
+   * on, and the trunk's own timers. A drain test needs a worker that is
+   * genuinely SERVING, and a workflow with no `chronyc` on the host honestly
+   * refuses to judge a lease deadline -- so the seam is the clock, not the gate.
+   */
+  readonly qualifiedClockSources?: QualifiedNativeClockOptions;
+  readonly readBootMs?: () => number | null;
+  readonly clock?: TrunkClock;
   /**
    * The CLI entry the detached worker re-executes. Resolved from this module
    * when absent; never `process.argv[1]` (in a test that is the test file).
@@ -147,6 +162,8 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     catalogue: options.catalogue,
     scope: options.scope ?? "local",
     ...(options.bridge !== undefined ? { bridge: options.bridge } : {}),
+    ...(options.input !== undefined ? { input: options.input } : {}),
+    ...(options.readBootMs !== undefined ? { readBootMs: options.readBootMs } : {}),
     // The boundary asks the RUNNER on every effect, so a gate the runner
     // installs after `up` is honoured and one it withdrew is not.
     readRunnerAuthority: (): RunnerAuthorityCheck | undefined => activeRunnerGate()
@@ -165,7 +182,12 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     // channels, so the runner answers through it -- without it the verb ends
     // `committed-cleanup-unconfirmed` and latches the workstation closed for a
     // cleanup that in fact happened.
-    ...(effects.bridge !== undefined ? { terminalBridge: effects.bridge } : {})
+    ...(effects.bridge !== undefined ? { terminalBridge: effects.bridge } : {}),
+    ...(options.qualifiedClockSources !== undefined
+      ? { qualifiedClockSources: options.qualifiedClockSources }
+      : {}),
+    ...(options.readBootMs !== undefined ? { readBootMs: options.readBootMs } : {}),
+    ...(options.clock !== undefined ? { clock: options.clock } : {})
   });
   // REVUE DELTA PR #691 B.4: the slot is published BEFORE the link opens. A
   // runner whose client is still null reads its gate through
@@ -250,4 +272,32 @@ export function stopRemoteUpRunnerForCli(reason = "down"): boolean {
   active.dispose();
   active = null;
   return true;
+}
+
+/**
+ * H9 (ruling Q7): drain the runner `up` started, then let go of it.
+ *
+ * The worker's exit path is the caller: `down` over the control socket, and
+ * `SIGTERM`. Both need the SAME ordered, bounded teardown, so the caller gets a
+ * report it can answer with rather than a `process.exit(0)` racing the very
+ * releases it was supposed to wait for (audit G18).
+ *
+ * Returns `null` when there is no runner: a stop with nothing to stop is not a
+ * failure, and a worker that already stopped must not report one.
+ */
+export async function drainRemoteUpRunnerForCli(
+  reason = "down",
+  options: { readonly deadlineMs?: number } = {}
+): Promise<RemoteDrainReport | null> {
+  if (active === null) return null;
+  const { runner, dispose } = active;
+  // The slot is cleared FIRST: a drain is asynchronous, and a second `stop`
+  // arriving while it runs must find nothing to stop rather than a half-fenced
+  // runner it could start using again.
+  active = null;
+  try {
+    return await runner.drain(reason, options);
+  } finally {
+    dispose();
+  }
 }

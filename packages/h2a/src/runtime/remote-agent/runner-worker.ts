@@ -15,11 +15,8 @@
  *
  * 1. It refuses to start at all if it was not started by `up` (no IPC pipe) or
  *    if it carries another worker's marker -- a worker never spawns a worker.
- * 2. It dies with its parent: `disconnect`, `SIGHUP`/`SIGTERM`, and a poll of
- *    the parent pid, because `detached` + `disconnect()` otherwise leave it
- *    with no liveness link at all.
- * 3. It has a hard ceiling (`REMOTE_RUNNER_MAX_LIFETIME_MS`), so a leak dies on
- *    its own instead of accumulating.
+ * 2. The worker outlives its parent after flushing the startup verdict.
+ * 3. The first ready replaces the startup ceiling with the broker's hard deadline.
  * 4. Every exit runs the same cleanup: control socket closed, record removed,
  *    runner stopped.
  */
@@ -45,20 +42,45 @@ import { enableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import {
   activeRemoteUpRunner,
+  drainRemoteUpRunnerForCli,
   productionUpWiring,
   startRemoteUpRunnerForCli,
-  stopRemoteUpRunnerForCli
+  stopRemoteUpRunnerForCli,
+  type CliUpRunnerOptions
 } from "./cli-up-runner.js";
+import { REMOTE_DRAIN_MAX_MS, REMOTE_KILL_DRAIN_MAX_MS } from "./up-runner.js";
 
 export interface RemoteRunnerWorkerOptions extends RemoteRunnerRecordOptions {
   readonly root: string;
-  /** The parent that spawned us; defaults to `process.ppid` at entry. */
+  /** Test-only opt-in for the parent-death guard. */
   readonly parentPid?: number;
   readonly maxLifetimeMs?: number;
+  /**
+   * H9: the transport and native host the worker serves through.
+   *
+   * Production passes nothing and gets `productionUpWiring`; a test passes the
+   * fake peer and the fake PTY host, because the point of a drain test is that
+   * everything EXCEPT those two is the real serving path: the control socket,
+   * the record, the serving latch, the durable authority, the bridge, the lease
+   * port and the `bye`.
+   */
+  readonly wiring?: Pick<
+    CliUpRunnerOptions,
+    | "connector"
+    | "contract"
+    | "catalogue"
+    | "catalogueSource"
+    | "bridge"
+    | "input"
+    | "scope"
+    | "qualifiedClockSources"
+    | "readBootMs"
+    | "clock"
+  >;
 }
 
 export type RemoteRunnerWorkerResult =
-  | { readonly ok: true; readonly pid: number; readonly runnerId: string; readonly socketPath: string }
+  | { readonly ok: true; readonly pid: number; readonly runnerId: string; readonly socketPath: string; readonly cleanup: () => void }
   | { readonly ok: false; readonly reason: string; readonly message?: string };
 
 /**
@@ -124,14 +146,25 @@ export async function startRemoteRunnerWorker(
       ...options,
       runnerId,
       socketPath,
-      handle: (request: RemoteRunnerControlRequest): RemoteRunnerControlResponse => {
-        const response = handleWorkerControl(request, runnerId, cleanup);
-        if (request.op === "stop") {
-          // Answer FIRST, then leave: the caller must learn that its request
-          // was accepted, not merely that the socket closed.
-          setImmediate(() => process.exit(0));
-        }
-        return response;
+      handle: async (
+        request: RemoteRunnerControlRequest
+      ): Promise<RemoteRunnerControlResponse> => {
+        if (request.op !== "stop") return handleWorkerControl(request, runnerId);
+        // H9 (review amendment 11): drain BEFORE answering, so the answer is
+        // only sent once the runner lock is released and the record is cleared.
+        // A `down` that answered while the old worker still held either would
+        // let the next `up` be told a runner is active -- or be refused the lock
+        // -- for a worker that is already leaving.
+        await drainRemoteUpRunnerForCli("down", { deadlineMs: REMOTE_DRAIN_MAX_MS });
+        clearRemoteRunnerRecord(options, runnerId);
+        return { ok: true, op: "stop", running: false, runnerId, pid: process.pid };
+      },
+      // The process leaves only AFTER its answer is flushed: a worker that exits
+      // first makes `down` report a stop it never heard back from (audit G18).
+      onAnswered: (response: RemoteRunnerControlResponse): void => {
+        if (response.op !== "stop" || response.ok !== true) return;
+        cleanup();
+        process.exit(0);
       }
     });
     if (!started.ok) {
@@ -149,30 +182,32 @@ export async function startRemoteRunnerWorker(
       return { ok: false, reason: "runner-record-unwritable" };
     }
 
+    // H9: the wiring is a seam, not a hardcode. Production passes nothing and
+    // gets the WebSocket transport and the real catalogue projector; a drain
+    // test passes its fake peer and PTY host so everything else stays real.
+    const wiring =
+      options.wiring ??
+      productionUpWiring({
+        root: options.root,
+        configDir: options.configDir!,
+        env: options.env ?? process.env
+      });
     const runner = startRemoteUpRunnerForCli({
       root: options.root,
       configDir: options.configDir!,
       env: options.env ?? process.env,
-      ...productionUpWiring({
-        root: options.root,
-        configDir: options.configDir!,
-        env: options.env ?? process.env
-      })
+      ...wiring
     });
     if (!runner.ok) {
-      // The worker still exists: the record and the socket are how an operator
-      // reaches it. What failed is the link, and the reason is its own.
+      cleanup();
       return {
         ok: false,
         reason: runner.reason ?? "runner-start-failed",
         ...(runner.message !== undefined ? { message: runner.message } : {})
       };
     }
-    return { ok: true, pid: process.pid, runnerId, socketPath };
+    return { ok: true, pid: process.pid, runnerId, socketPath, cleanup };
   } catch (err) {
-    // The catch is the last step of the hand-off, so it is the one place that
-    // may reach `cleanup`. Leaving the error handler installed here is what let
-    // an in-process refusal hold its caller's IPC channel open.
     cleanup();
     return { ok: false, reason: "worker-failed", message: (err as Error).message };
   }
@@ -180,8 +215,7 @@ export async function startRemoteRunnerWorker(
 
 function handleWorkerControl(
   request: RemoteRunnerControlRequest,
-  runnerId: string,
-  cleanup: () => void
+  runnerId: string
 ): RemoteRunnerControlResponse {
   if (request.op === "status") {
     const runner = activeRemoteUpRunner();
@@ -195,7 +229,8 @@ function handleWorkerControl(
     };
   }
   if (request.op === "stop") {
-    cleanup();
+    // The answer only. The drain that follows it is the worker's exit path
+    // (`onAnswered`), so the reply leaves before the releases are awaited.
     return { ok: true, op: "stop", running: false, runnerId, pid: process.pid };
   }
   // `revoke-session` is answered by the runner's own revocation path; a worker
@@ -240,6 +275,13 @@ export function exitRefusedRunnerWorker(options: RefusedRunnerWorkerExit): numbe
   return 1;
 }
 
+export type RunnerWorkerLifetimeDecision = { readonly action: "keep" } | { readonly action: "clear" } | { readonly action: "arm-hard"; readonly delayMs: number };
+export function decideRunnerWorkerLifetime(o: { readonly injected: boolean; readonly state: string; readonly hardRemainingMs: number | null }): RunnerWorkerLifetimeDecision {
+  if (o.state !== "ready" || (!o.injected && o.hardRemainingMs === null)) return { action: "keep" };
+  if (o.injected) return { action: "clear" };
+  return { action: "arm-hard", delayMs: o.hardRemainingMs! };
+}
+
 /**
  * The CLI entry for `h2a remote __runner-worker`.
  *
@@ -260,37 +302,50 @@ export async function runRemoteRunnerWorkerCli(
   // Armed BEFORE the verdict is reported, and on BOTH outcomes. A worker that
   // refused still holds the whole module graph: leaving it alive until the
   // parent kills it is precisely how a refused `up` leaked a process per run.
-  const stop = (): void => {
-    stopRemoteUpRunnerForCli("worker-shutdown");
-  };
   const onDie = (): void => {
-    stop();
-    if (result.ok) clearRemoteRunnerRecord(options, result.runnerId);
+    if (result.ok) result.cleanup();
   };
-  installRunnerWorkerParentDeathHandler({
-    ...(options.parentPid !== undefined ? { parentPid: options.parentPid } : {}),
-    onDie
-  });
-  installRunnerWorkerLifetimeDeadline({
+  if (options.parentPid !== undefined) {
+    installRunnerWorkerParentDeathHandler({ parentPid: options.parentPid, onDie, testOnly: true });
+  }
+  // The same bounded drain handles signals, lifetime expiry and terminal
+  // broker events. A local control stop owns its reply and exits in onAnswered.
+  let draining: Promise<void> | undefined;
+  const drain = (reason: string): Promise<void> => {
+    const deadlineMs = reason === "killed" ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
+    return draining ??= drainRemoteUpRunnerForCli(reason, { deadlineMs }).then(onDie, onDie);
+  };
+  const exit = (): never => process.exit(0);
+  process.once("SIGTERM", () => void drain("SIGTERM").finally(exit));
+  process.once("SIGINT", () => void drain("SIGINT").finally(exit));
+  const injectedLifetime = options.maxLifetimeMs !== undefined;
+  let disarmLifetime = installRunnerWorkerLifetimeDeadline({
     ...(options.maxLifetimeMs !== undefined ? { maxLifetimeMs: options.maxLifetimeMs } : {}),
-    onDie
+    onDie: drain
   });
-  // The verdict goes out AFTER the handlers are armed, so `up` never waits on a
-  // process that cannot die, and a parent that exits first still takes us down.
-  reportRemoteRunnerStartup(
-    result.ok
-      ? { ok: true, pid: result.pid, runnerId: result.runnerId }
-      : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) }
-  );
+  const ended = new Promise<string>((resolve) => {
+    const client = activeRemoteUpRunner()?.client;
+    client?.watchWorkerLifetime(() => {
+      const hardRemainingMs = client.getHardExpiryRemainingMs();
+      const decision = decideRunnerWorkerLifetime({ injected: injectedLifetime, state: "ready", hardRemainingMs });
+      if (decision.action !== "arm-hard") return;
+      disarmLifetime();
+      disarmLifetime = installRunnerWorkerLifetimeDeadline({ maxLifetimeMs: decision.delayMs, onDie: drain });
+    }, resolve);
+  });
+  await new Promise<void>((resolve) => {
+    const verdict = result.ok ? { ok: true, pid: result.pid, runnerId: result.runnerId } : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) };
+    reportRemoteRunnerStartup(verdict, () => { try { process.disconnect?.(); } catch {} resolve(); });
+  });
   if (!result.ok) {
     // The verdict is out, so the hand-off is over: leave immediately rather than
     // leave an exit code for a process that was never going to reach an exit.
     return exitRefusedRunnerWorker({ cleanup: () => clearRemoteRunnerRecord(options) });
   }
 
-  // Keep the process alive: the control server and the trunk timer do not by
-  // themselves hold the event loop open, and a worker that exits here would be
-  // indistinguishable from a crash.
-  await new Promise<void>(() => undefined);
-  return 0;
+  // Finish the terminal event and flush startup IPC before closing the worker.
+  const cause = await ended;
+  disarmLifetime();
+  await drain(cause);
+  return exit();
 }

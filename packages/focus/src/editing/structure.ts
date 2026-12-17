@@ -62,3 +62,4 @@ export function matchesSchema(schema: Schema, value: unknown): boolean {
   }
   return true;
 }
+export { type Schema, text, id, array, object };

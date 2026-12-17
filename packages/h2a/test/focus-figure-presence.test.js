@@ -54,7 +54,9 @@ test('figure-presence case 1: a table-only v2 decision dossier builds with no di
   const payload = JSON.parse(outcome.html.match(/<script type="application\/json" data-focus-document>([\s\S]*?)<\/script>/)[1])
   assert.deepEqual(payload.diagrams, {}, 'zero diagrams is an empty drawing set, not a missing one')
   const manifest = JSON.parse(outcome.artifact.manifestJson)
-  assert.deepEqual(manifest.derived, [], 'no derived views.json for an empty scene set')
+  assert.deepEqual(manifest.derived.map(file => file.path), ['composition.json'], 'no views for an empty scene set')
+  const pages = JSON.parse(outcome.artifact.compositionJson).pages
+  assert.deepEqual(pages.at(-1).blocks.at(-1), { sectionId: doc.sections.at(-1).id, ...doc.annexes[0].blocks[0] })
   assert.equal(outcome.artifact.viewsJson, undefined, 'zero diagrams derives no views document')
   assert.doesNotMatch(JSON.stringify(manifest.anchors), /diagram/, 'no diagram anchor is declared')
 })

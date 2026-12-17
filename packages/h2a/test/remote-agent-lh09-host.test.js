@@ -32,6 +32,7 @@ import {
   generateNodeKey,
   nativeCatalogueSid,
   readShareAllowlist,
+  readTrunkPongAnchorBootMs,
   setShareOptIn,
   TrunkClient
 } from "../dist/runtime/remote-agent/index.js";
@@ -385,6 +386,7 @@ function setupRealStack(fx, sockets, opts = {}) {
     env: fx.env,
     enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef, nodeId: key.nodeId },
     nodeKeyOptions: { configDir: fx.configDir, env: fx.env },
+    authorityStore: { configDir: fx.configDir, env: fx.env, readBootMs: opts.readBootMs },
     connector: peer.createConnector("lh09-host-client"),
     contract,
     clock,
@@ -1188,8 +1190,16 @@ ready.unref?.();
   if (childSock) { try { childSock.destroy(); } catch { /* ignore */ } }
 
   // Relaunch agent on same root
-  const stack2 = setupRealStack(fx, () => [socketPath], { key, enrolmentRef, pollIntervalMs: 100 });
+  const lastPong = readTrunkPongAnchorBootMs(fx.storeDir);
+  assert.notEqual(lastPong, null, "SIGKILL leaves the broker pong anchor intact");
+  // Model a restart after the 47 s hold-off. C5-HB-02d covers the wait itself.
+  const restartAt = performance.now();
+  const stack2 = setupRealStack(fx, () => [socketPath], {
+    key, enrolmentRef, pollIntervalMs: 100,
+    readBootMs: () => lastPong + 47_000 + Math.floor(performance.now() - restartAt)
+  });
   const conn2 = stack2.conn;
+  assert.equal(conn2?.phase, "ready", "LH-09b #22 must reconnect after the broker pong window before replay");
   stack2.peer.sendWatchStart(conn2);
   await stack2.optIn(sid);
   const rx2 = new HostReceiver();

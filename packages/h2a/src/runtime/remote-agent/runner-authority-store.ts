@@ -28,6 +28,7 @@ import { dirname, join } from "node:path";
 import {
   isAbsoluteDeadlineMs,
   isCanonicalDecimalString,
+  isOpaqueAsciiId,
   type RemoteRunnerAuthorityIds
 } from "./authority-ids.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
@@ -144,8 +145,8 @@ function parseRecord(raw: string): RunnerAuthorityRecord | null {
   // share revision; the runner authority is runner-scoped and has none, so the
   // generation/boot/trunk fields are validated with the same predicates here.
   if (!isCanonicalDecimalString(rec["brokerGeneration"])) return null;
-  if (!isCanonicalDecimalString(rec["bootId"])) return null;
-  if (!isCanonicalDecimalString(rec["trunkId"])) return null;
+  if (!isOpaqueAsciiId(rec["bootId"])) return null;
+  if (!isOpaqueAsciiId(rec["trunkId"])) return null;
   if (!isNonEmpty(rec["runnerIncarnation"])) return null;
   if (typeof rec["issuedAtMs"] !== "number" || !Number.isSafeInteger(rec["issuedAtMs"])) return null;
   if (!isAbsoluteDeadlineMs(rec["authorityExpiresAtMs"])) return null;
@@ -241,8 +242,8 @@ export function publishRunnerAuthority(
   };
   if (
     !isCanonicalDecimalString(record.brokerGeneration) ||
-    !isCanonicalDecimalString(record.bootId) ||
-    !isCanonicalDecimalString(record.trunkId) ||
+    !isOpaqueAsciiId(record.bootId) ||
+    !isOpaqueAsciiId(record.trunkId) ||
     !isAbsoluteDeadlineMs(record.authorityExpiresAtMs) ||
     !isAbsoluteDeadlineMs(record.serverNowMs)
   ) {
@@ -295,8 +296,8 @@ export function isRunnerAuthorityCurrent(
     !query ||
     typeof query !== "object" ||
     !isCanonicalDecimalString(query.brokerGeneration) ||
-    !isCanonicalDecimalString(query.bootId) ||
-    !isCanonicalDecimalString(query.trunkId)
+    !isOpaqueAsciiId(query.bootId) ||
+    !isOpaqueAsciiId(query.trunkId)
   ) {
     return { valid: false, reason: "authority-invalid" };
   }

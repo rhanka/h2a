@@ -138,6 +138,18 @@ function cleanup(iso) {
   rmSync(iso.base, { recursive: true, force: true });
 }
 
+/**
+ * Forget the durable pong anchor (H7, amendment 10) before a fixture restarts a
+ * worker on the SAME root. The anchor is what a real crash or `SIGKILL` leaves
+ * behind, so the next worker waits out the broker's pong window before dialling;
+ * a fixture that "restarts" in-process is not that crash, and the wait it stands
+ * for is proved by the crash-restart cases themselves (C5-HB-02d). Without this
+ * the restarted client comes up `disconnected` and never dials.
+ */
+function forgetResumeHoldOff(iso) {
+  rmSync(join(iso.root, "remote-control", "trunk-pong-anchor.json"), { force: true });
+}
+
 function makeSimHost(options = {}) {
   const sessions = new Map();
   const calls = {
@@ -710,6 +722,7 @@ test("LH-09a #2/#3/#4: Une seule écriture, Doublon, Redémarrage", async () => 
       const clock2 = new AsyncFakeClock(clock.now() + 100);
       const host2 = makeSimHost();
       host2.setSession("h2a-w1");
+      forgetResumeHoldOff(iso);
       const stack2 = setupStack(iso, host2, clock2, { key });
       await openAndAttachSession(stack2, clock2, "h2a-w1", 2);
 
@@ -1237,6 +1250,7 @@ test("LH-09a #10: Cinq époques closes — 1st evicted=true/released, 4 others r
 
     // Epochs 4 (released), 5 (taken-back) on stack 2 with fresh clock
     const clock2 = new AsyncFakeClock(clock.now() + 100);
+    forgetResumeHoldOff(iso);
     const stack2 = setupStack(iso, host, clock2, { key });
     await openAndAttachSession(stack2, clock2, "h2a-5e", 2);
     async function runOneEpochOn(stack, clk, closeKind) {
@@ -2333,6 +2347,10 @@ test("LH-09a #25: onLinkTerminated fires on all 6 causes after onClose, and flag
         readNativeInventory: async () => host.inventory(), readPresences: () => []
       });
       const terms = [];
+      // The `disabled` in-flight cause above is the fail-safe teardown: it keeps
+      // the anchor, so this client would owe the resume hold-off and never dial
+      // the refusal it is here to observe.
+      forgetResumeHoldOff(iso);
       const client = new TrunkClient({
         root: iso.root, env: iso.env,
         enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "unknown-enr", nodeId: key.nodeId },

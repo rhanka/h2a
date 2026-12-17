@@ -369,3 +369,30 @@ h2a agent switch <self> --claim <released-envelope-id>
 ```
 
 Each turn returns a JSON resource with `id`, `phase`, `holder`, `source`, `target`, `run`, `evidence` and `next`. Exit 0 includes ordinary waits, 1 means invalid input, 2 means refusal or uncertainty and 3 means an I/O error. A scoped CONTROL request only asks the incumbent to prepare. The incumbent may decline. For PREPARE, pause coordination, settle active work, save the native return reference and fill the [private handover](handover/template.md) at the returned path. Keep every existing grant and identity in place.
+
+### Reconstruction and READY
+
+Use the exact workspace ID as `scope`, the active claim's ISO `at` as `source_claim_ref`, and the saved return reference as `source_run`. The UUID directory and regular file must be owner-private (0700 and 0600). Keep the template's plain scalar order, eleven headings, and per-section budgets. Use a new linked UUID for corrections.
+
+The incumbent repeats the opening form with `--handover`. A new preparation run is visible, interactive and background-class. Check its pane, activity, actual model and effort. For LAUNCHING inspect `h2a_run` by name on the same server. On uncertainty inspect receipts before any retry. At ATTACH_REQUIRED checkpoint the preparation session, verify its exact local slug, stop it and confirm exit. Use the returned resume command from a terminal only with a complete registry entry and conversation ID. Otherwise reconstruct in the fresh attached run shown in `next`. Verify the final pane, session, model, effort and registered address independently.
+
+For an attached receiver use `--to` with the handover UUID. The source sends OFFER. Check the live lanes and file digest and report decisions, blockers, discrepancies and the first safe action to the source before explicitly answering READY with the OFFER envelope ID. Each party reads its own inbox. Reconcile after 120 seconds of silence. The source retains its claim through READY.
+
+### Release, acknowledgement and handback
+
+The gap between release and claim is non-atomic. Stay parked through the gap. Save the envelope IDs from the messages and the election reads in `evidence`.
+
+1. The source reviews the receiver's reconstruction and uses `--release <ready-envelope-id>`. Only a verified vacancy produces RELEASED. A standing rival or potential registered-role fallback blocks release.
+2. The named receiver uses `--claim <released-envelope-id>`. CLAIMED records a verified election. Wait for the incumbent's ACK before work.
+3. After receiving CLAIMED, the source repeats its original `--release` turn with the same READY envelope ID. This independently verifies the new election and acknowledges the receiver. A repeated turn never releases the successor.
+4. The receiver checks a real result or CI and makes one permitted decision. Use `h2a_send` with `backend="local"` to send the same JSON text to the source and any requesting CONTROL instance. Replace the example values with actual observations.
+
+```json
+{"phase":"CONFIRMED","id":"<handover-uuid>","previous":"<ack-envelope-id>","address":"<new-holder-instance>","evidence":"<verified result or CI reference>","decision":"<one permitted decision>","go":"<outstanding owner approvals or NONE>"}
+```
+
+Repeat the receiver's original `--claim` turn to verify the signed receipts and election. Only CONFIRMED records success. With RECOVERY_REQUIRED freeze both participants and reconcile the log, live sessions and both election reads. Never clear a claim. A predecessor may self-claim only after explicit candidate withdrawal, no claim in flight and verified vacancy.
+
+For handback reconcile new work, make a fresh handover for the verified returning Claude, and repeat the whole exchange with `--to`. Use the registered Claude model or `unknown` for an unrecorded setting and verify the actual model in the pane. Resume a retired participant first. Resuming grants no role.
+
+Leave the old session parked through the handback window. Retirement remains STOP_PENDING until checkpoint and assent. An operator must verify the local host, exact slug, surviving holder and absence of other duties before using `h2a stop <old-slug> --reason agent-switch`. Verify exit, companion shutdown, surviving pane and election afterwards. A missing local slug can route remotely. On doubt leave the session parked.
