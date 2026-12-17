@@ -516,6 +516,15 @@ test('release version gate refuses floating dependencies, peers and mismatched s
     const run = spawnSync(process.execPath, [resolve(ROOT, 'scripts/check-lockstep-versions.mjs')], {cwd: dir, encoding: 'utf8'});
     assert.equal(run.status, 1, run.stdout + run.stderr);
     assert.match(run.stderr, /Lockstep package h2a-runtime/);
+    write(originals);
+    mkdirSync(resolve(dir, 'packages/cli'), {recursive: true});
+    const validCli = {name: '@sentropic/cli', version: '0.6.0', peerDependencies: {'@sentropic/h2a': originals[0].version}};
+    writeFileSync(resolve(dir, 'packages/cli/package.json'), JSON.stringify(validCli));
+    assert.equal(checkLockstepVersions(dir), originals[0].version);
+    writeFileSync(resolve(dir, 'packages/cli/package.json'), JSON.stringify({...validCli, peerDependencies: {'@sentropic/h2a': '^' + originals[0].version}}));
+    assert.throws(() => checkLockstepVersions(dir), /@sentropic\/cli peerDependencies\.@sentropic\/h2a must be exactly/);
+    writeFileSync(resolve(dir, 'packages/cli/package.json'), JSON.stringify({...validCli, dependencies: {'@sentropic/build-cli': 'workspace:*'}}));
+    assert.throws(() => checkLockstepVersions(dir), /forbidden protocol/);
   } finally {rmSync(dir, {recursive: true, force: true});}
 });
 
@@ -869,7 +878,7 @@ test("end-to-end 0.98.11 -> 0.98.12-rc.1 -> 0.98.12 release train simulation on 
   mkdirSync(join(repo, "packages/track/registry"), { recursive: true });
   mkdirSync(join(repo, "packages/h2a/src/registry"), { recursive: true });
   mkdirSync(join(repo, "packages/h2a/src/runtime"), { recursive: true });
-  for (const pkgName of ["h2a", "h2a-cli", "h2a-runtime", "track", "focus"]) {
+  for (const pkgName of ["h2a", "h2a-cli", "h2a-runtime", "track", "focus", "cli"]) {
     mkdirSync(join(repo, "packages", pkgName), { recursive: true });
   }
 
@@ -911,7 +920,8 @@ test("end-to-end 0.98.11 -> 0.98.12-rc.1 -> 0.98.12 release train simulation on 
         "packages/h2a": { name: "@sentropic/h2a", version: initVer, dependencies: { "@sentropic/track": initVer, "@sentropic/focus": focusVer }, peerDependencies: { "@sentropic/h2a-runtime": initVer } },
         "packages/h2a-cli": { name: "@sentropic/h2a-cli", version: initVer, dependencies: { "@sentropic/h2a": initVer } },
         "packages/h2a-runtime": { name: "@sentropic/h2a-runtime", version: initVer },
-        "packages/track": { name: "@sentropic/track", version: initVer }
+        "packages/track": { name: "@sentropic/track", version: initVer },
+        "packages/cli": { name: "@sentropic/cli", version: "0.6.0", peerDependencies: { "@sentropic/h2a": initVer } }
       }
     }, null, 2) + "\n"
   );
@@ -920,10 +930,11 @@ test("end-to-end 0.98.11 -> 0.98.12-rc.1 -> 0.98.12 release train simulation on 
   writeFileSync(join(repo, "packages/h2a-runtime/package.json"), JSON.stringify({ name: "@sentropic/h2a-runtime", version: initVer }, null, 2) + "\n");
   writeFileSync(join(repo, "packages/track/package.json"), JSON.stringify({ name: "@sentropic/track", version: initVer }, null, 2) + "\n");
   writeFileSync(join(repo, "packages/focus/package.json"), JSON.stringify({ name: "@sentropic/focus", version: focusVer }, null, 2) + "\n");
+  writeFileSync(join(repo, "packages/cli/package.json"), JSON.stringify({ name: "@sentropic/cli", version: "0.6.0", peerDependencies: { "@sentropic/h2a": initVer } }, null, 2) + "\n");
   writeFileSync(join(repo, "packages/h2a/.claude-plugin/plugin.json"), JSON.stringify({ name: "h2a", version: initVer }, null, 2) + "\n");
   writeFileSync(join(repo, "packages/h2a/.codex-plugin/plugin.json"), JSON.stringify({ name: "h2a", version: initVer }, null, 2) + "\n");
   writeFileSync(join(repo, "packages/h2a/skills/h2a/SKILL.md"), "# initial skill\n");
-  writeFileSync(join(repo, "scripts/smoke-artifact.mjs"), `const PINNED_RUNTIME_VERSION = '${initVer}'\nconst PINNED_FOCUS_VERSION = '${focusVer}'\n`);
+  writeFileSync(join(repo, "scripts/smoke-artifact.mjs"), `const PINNED_RUNTIME_VERSION = '${initVer}'\nconst PINNED_FOCUS_VERSION = '${focusVer}'\nconst PINNED_CLI_VERSION = '0.6.0'\n`);
   writeFileSync(join(repo, "packages/h2a/src/runtime/mcp-central-descriptor.js"), `export const embeddedTools = [{ name: "h2a_send" }];\nexport const embeddedPackageVersion = "${initVer}";\n`);
 
   const h2aEntry0 = { format: "sentropic.registry-entry/v1", id: "sentropic.h2a", description: "shipped 0.98.11", publisher: { packageName: "@sentropic/h2a", packageVersion: initVer } };
@@ -1031,7 +1042,7 @@ test("end-to-end 0.98.11 -> 0.98.12-rc.1 -> 0.98.12 release train simulation on 
   writeFileSync(join(stubBin, "package.json"), '{"type":"module"}\n');
   const distTarballs = join(repo, "dist-tarballs");
   mkdirSync(distTarballs, { recursive: true });
-  for (const [pkgShort, pkgVer] of [["track", "0.98.12-rc.1"], ["h2a-runtime", "0.98.12-rc.1"], ["h2a", "0.98.12-rc.1"], ["h2a-cli", "0.98.12-rc.1"], ["focus", "0.6.1-rc.1"]]) {
+  for (const [pkgShort, pkgVer] of [["track", "0.98.12-rc.1"], ["h2a-runtime", "0.98.12-rc.1"], ["h2a", "0.98.12-rc.1"], ["h2a-cli", "0.98.12-rc.1"], ["focus", "0.6.1-rc.1"], ["cli", "0.6.0-rc.1"]]) {
     writeFileSync(join(distTarballs, `sentropic-${pkgShort}-${pkgVer}.tgz`), `tarball-${pkgShort}-${pkgVer}`);
   }
   writeFileSync(
@@ -1041,7 +1052,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "view" && args[2] === "dist-tags.next") {
-  console.log(JSON.stringify(args[1] === "@sentropic/focus" ? "0.6.1-rc.1" : "0.98.12-rc.1"));
+  console.log(JSON.stringify(args[1] === "@sentropic/focus" ? "0.6.1-rc.1" : args[1] === "@sentropic/cli" ? "0.6.0-rc.1" : "0.98.12-rc.1"));
 } else if (args[0] === "view" && args[2] === "dist.integrity") {
   const short = args[1].slice("@sentropic/".length).split("@")[0];
   const ver = args[1].slice(args[1].lastIndexOf("@") + 1);
