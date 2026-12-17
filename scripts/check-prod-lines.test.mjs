@@ -466,7 +466,7 @@ describe('exemption allowlist and matching', () => {
     const pr1050 = exemptions.find((e) => e.pr === 1050);
     assert.ok(pr1050);
     assert.equal(pr1050.lot, 'cond5 PR1 H1a+H1b+H8');
-    assert.equal(pr1050.headSha, '0e97702708314632abef2a8286f297d9df3f3a92');
+    assert.equal(pr1050.headSha, '672bb85fb327348cccd01cc57b6b5d378daa0c35');
     assert.equal(pr1050.ceiling, 260);
   });
 });
