@@ -160,4 +160,29 @@ describe("AGY-CAGE-01 C3 shared fleet gate", () => {
     expect(gate.pending.size).toBe(5);
     expect(new Set(attempts.flatMap((attempt) => (attempt.value?.ok ? [attempt.value.lease.slot.index] : []))).size).toBe(6);
   });
+
+  it("cancel-waiter: cancelling a queued waiter drops its entry and frees its place", async () => {
+    const gate = makeGateFixture({ wrapper: [1, 2, 3, 4, 5, 6] });
+    const controller = new AbortController();
+    const cancelling = track(admitAgyCageRun(gate.deps, { signal: controller.signal }));
+    await flush();
+    const survivor = track(admitAgyCageRun(gate.deps));
+    await flush();
+    expect(cancelling.done).toBe(false);
+    expect(survivor.done).toBe(false);
+    expect(gate.pending.size).toBe(2);
+    controller.abort();
+    gate.tick();
+    await flush();
+    expect(cancelling.done).toBe(true);
+    expect(cancelling.value?.ok).toBe(false);
+    expect(cancelling.value?.ok === false && cancelling.value.code).toBe("agy-gate-cancelled");
+    expect(gate.pending.size).toBe(1);
+    gate.held.delete(2);
+    gate.tick();
+    await flush();
+    expect(survivor.value?.ok && survivor.value.lease.slot.index).toBe(2);
+    expect(gate.pending.size).toBe(0);
+    expect(gate.held.size).toBe(6);
+  });
 });
