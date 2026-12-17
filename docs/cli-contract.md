@@ -355,3 +355,17 @@ Stderr lines always follow the form `h2a <verb> [sub]: <message>` so callers can
 `h2a central status|stop [--runtime-base <private-directory>] [--json]` emits a resource JSON object. `stop` persists the MCP operator pause and waits up to two seconds for verified closure. Exit 0 acknowledges the durable pause; `state: stopped` requires the source closure journal. `pause_active_stop_deferred` remains armed until drain reaches zero. Runtime failures return 2, user/flag errors 1, filesystem errors 3. Explicit serve resumes before commitment; an upgrade never clears pause or forces pending work.
 
 `h2a central compact [--root <path>] [--runtime-base <private-directory>] [--dry-run] [--restore] [--json]` performs local-only (no HTTP) reversible compaction or restoration of terminal handover state files under `<canonicalRoot>/.h2a-writer-control/.mutation.lock`. `--dry-run` computes eligible counts per family without writing. Default mode archives eligible files in sub-lots of at most 32 into `<stateDirectory>/archive/batch-<YYYYMMDD>/` with an append-only `manifest.jsonl` and bumps `participant-revision.json`. `--restore` refuses with exit code 2 unless central owner liveness is proven `dead`, restores in sub-lots of at most 32, never overwrites divergent root files (exiting 2 with `conflictCount > 0` and `conflicts`), and returns 0 when clean. Unknown flags or extra positional arguments exit 1; authority/state conflicts exit 2; filesystem errors (`EACCES`/`EPERM`/`EROFS`/`ENOSPC`/`EIO`) exit 3.
+
+## Attended local conductor transfer (public contract 1.1.0)
+
+Use full registered instances on the same bus. Plugin agents call `h2a_agent_switch` with the positional instance as `agent` and the flag names as string keys. Supply exactly one form. The terminal uses its owning session. MCP uses its ready signer and live session.
+
+```text
+h2a agent switch <source> --cli muse --model muse-ember-1.1 --effort xhigh [--handover <uuid>]
+h2a agent switch <source> --to <receiver> [--handover <uuid>]
+h2a agent switch <self> --ready <offer-envelope-id>
+h2a agent switch <self> --release <ready-envelope-id>
+h2a agent switch <self> --claim <released-envelope-id>
+```
+
+Each turn returns a JSON resource with `id`, `phase`, `holder`, `source`, `target`, `run`, `evidence` and `next`. Exit 0 includes ordinary waits, 1 means invalid input, 2 means refusal or uncertainty and 3 means an I/O error. A scoped CONTROL request only asks the incumbent to prepare. The incumbent may decline. For PREPARE, pause coordination, settle active work, save the native return reference and fill the [private handover](handover/template.md) at the returned path. Keep every existing grant and identity in place.
