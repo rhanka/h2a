@@ -6,7 +6,6 @@ import type { LaneScopeDeps } from "./lane-scope.js";
 import {
   LANE_SCOPE_SLICE,
   buildLaneScopeSpec,
-  laneScopePolicy,
   launchLaneInScope,
   readLaneCentralCgroup,
   resolveLaneScopeBudget,
@@ -128,7 +127,7 @@ describe("lane-scope-placement.red", () => {
     expect(argv).toContain("TasksMax=256");
     expect(argv).toContain("MemorySwapMax=0");
     expect(argv).toContain("RuntimeMaxSec=10800s");
-    expect(argv.slice(argv.indexOf("--") + 1)).toEqual([lane.command, ...lane.args]);
+    expect(argv.slice(argv.lastIndexOf("--") + 1)).toEqual([lane.command, ...lane.args]);
 
     expect(result).toMatchObject({ ok: true, unit: UNIT, slice: LANE_SCOPE_SLICE, cgroupPath: SCOPE_CG });
     if (result.ok) {
@@ -198,17 +197,6 @@ describe("lane-scope-placement.red", () => {
     });
     expect(unverifiable).toMatchObject({ ok: false, code: "lane-isolation-unavailable" });
 
-    // A central in the root cgroup has no bounded scope to escape and no user manager to place into:
-    // placement is declined (the caller spawns directly), never silently attempted and failed.
-    const unbounded = await launchLaneInScope({ ...lane, centralCgroup: undefined }, {
-      ...deps({ cgroupPath: SCOPE_CG }),
-      readProcCgroup: () => "0::/\n",
-      spawn: () => {
-        throw new Error("must never spawn when the central cgroup is unbounded");
-      },
-    });
-    expect(unbounded).toMatchObject({ ok: false, code: "lane-scope-unbounded" });
-
     const darwin = await launchLaneInScope(lane, {
       ...deps({ cgroupPath: SCOPE_CG }),
       platform: "darwin",
@@ -217,6 +205,76 @@ describe("lane-scope-placement.red", () => {
       },
     });
     expect(darwin).toMatchObject({ ok: false, code: "lane-isolation-unavailable" });
+  });
+
+  it("refuses the root central cgroup before spawn whether explicit or read from proc", async () => {
+    for (const centralCgroup of [undefined, "/"]) {
+      const { centralCgroup: _, ...base } = lane;
+      const result = await launchLaneInScope(centralCgroup ? { ...base, centralCgroup } : base, {
+        ...deps({ cgroupPath: SCOPE_CG }),
+        readProcCgroup: () => "0::/\n",
+        spawn: () => { throw new Error("must never spawn"); },
+      });
+      expect(result).toMatchObject({ ok: false, code: "lane-isolation-unavailable", reason: expect.stringMatching(/central.*root cgroup/i) });
+    }
+  });
+
+  it("uses the caller environment for every budget override unless an explicit budget wins", () => {
+    const env = { H2A_RUN_SCOPE_MEMORY_HIGH: "768M", H2A_RUN_SCOPE_MEMORY_MAX: "1G",
+      H2A_RUN_SCOPE_TASKS_MAX: "42", H2A_RUN_SCOPE_RUNTIME_MAX_MS: "8000" };
+    expect(buildLaneScopeSpec({ ...lane, env })).toMatchObject({
+      properties: { MemoryHigh: "768M", MemoryMax: "1G", TasksMax: 42, MemorySwapMax: "0" },
+      runtimeLimitMs: 8000,
+    });
+    const budget = resolveLaneScopeBudget({});
+    expect(buildLaneScopeSpec({ ...lane, env, budget })).toMatchObject(budget);
+  });
+
+  it("never executes the workload in the central while D-Bus placement is pending", async () => {
+    const gate = fakeChild(4246, -1);
+    const calls: string[] = [];
+    const result = await launchLaneInScope({ ...lane, command: "/fixture/workload" }, {
+      ...deps({ cgroupPath: SCOPE_CG }),
+      spawn(command) {
+        calls.push(command);
+        return command === "systemd-run" ? enoentChild() : gate;
+      },
+      startTransientUnit() {
+        expect((gate.stdin as PassThrough).readableLength).toBe(0);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(calls).toEqual(["systemd-run", process.execPath]);
+    expect(result.ok).toBe(true);
+    expect((gate.stdin as PassThrough).read().toString()).toBe("GO\n");
+  });
+
+  it("stops a verified unit identity on excessive runtime without releasing the gate", async () => {
+    const child = fakeChild(4247, -1);
+    const fixture = deps({ cgroupPath: SCOPE_CG, runtimeMaxUSec: "infinity" });
+    const stops: string[] = [];
+    const result = await launchLaneInScope(lane, {
+      ...fixture, verifyTimeoutMs: 40, spawn: () => child,
+      runSystemctl(args) {
+        if (args[1] === "stop") stops.push(args[2]!);
+        return fixture.runSystemctl!(args);
+      },
+    });
+    expect(result).toMatchObject({ ok: false, code: "lane-isolation-unavailable", reason: expect.stringContaining("RuntimeMaxUSec") });
+    expect(stops).toEqual([UNIT]);
+    expect((child.stdin as PassThrough).readableLength).toBe(0);
+  });
+
+  it("refuses a child that closed before placement was verified", async () => {
+    const child = fakeChild(4248, -1);
+    const result = await launchLaneInScope(lane, {
+      ...deps({ cgroupPath: SCOPE_CG }),
+      spawn() {
+        queueMicrotask(() => child.emit("close", 1, null));
+        return child;
+      },
+    });
+    expect(result).toMatchObject({ ok: false, code: "lane-isolation-unavailable", reason: expect.stringMatching(/exited/i) });
   });
 
   it("budget: Q0 defaults, owner overrides, and a central cgroup read from the caller's own cgroup", () => {
@@ -240,8 +298,5 @@ describe("lane-scope-placement.red", () => {
     // unreadable or non-unified stays a refusal rather than a silent unscoped launch.
     expect(readLaneCentralCgroup({ readProcCgroup: () => "0::/\n" })).toBe("/");
     expect(() => readLaneCentralCgroup({ readProcCgroup: () => "1:name=systemd:/user.slice\n" })).toThrow();
-    expect(laneScopePolicy({})).toBe("required");
-    expect(laneScopePolicy({ H2A_RUN_LANE_SCOPE: "off" })).toBe("off");
-    expect(laneScopePolicy({ H2A_RUN_LANE_SCOPE: "nonsense" })).toBe("required");
   });
 });
