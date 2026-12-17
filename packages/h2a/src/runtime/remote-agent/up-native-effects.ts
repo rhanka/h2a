@@ -108,12 +108,10 @@ export interface RemoteUpNativeEffects {
  * is one whose expiry this process cannot enforce, and `terminal-input`
  * documents `undefined` as "no deadline is judged" rather than "no deadline".
  *
- * H6 (ruling Q4): the pair is read, not captured. `ready` publishes both files
- * and a fenced link removes the record, so the same read that answers "is this
- * link serving" answers "which clock judges its leases". The cache exists so a
- * PTY write does not rebuild the arithmetic — and lose the continuity baseline
- * — on every keystroke; its key is every field the clock is built from, so a
- * new generation, a new trunk or a new sample rebinds.
+ * Renewals advance the authority deadline and refresh the sample checked by
+ * the effect gate. The server time still derives from the same ready/boot
+ * pair. Keep the lease projections and continuity baseline for that link,
+ * including when a renewal arrives between a suspend and the next tick.
  */
 interface LeaseClockBinding {
   readonly key: string;
@@ -128,18 +126,7 @@ function readLeaseClockBinding(options: RemoteUpNativeEffectsOptions): LeaseCloc
   if (anchor.state !== "valid") return null;
   const ready = record.record;
   const sample = anchor.anchor.sample;
-  const key = [
-    ready.brokerGeneration,
-    ready.bootId,
-    ready.trunkId,
-    ready.runnerIncarnation,
-    ready.authorityExpiresAtMs,
-    ready.serverNowMs,
-    ready.serverBootMs,
-    sample.bootTimeMs,
-    sample.utcMs,
-    sample.utcErrorBoundMs
-  ].join("|");
+  const key = JSON.stringify([ready.brokerGeneration, ready.bootId, ready.trunkId, ready.runnerIncarnation]);
   return { key, record: ready, sample };
 }
 
