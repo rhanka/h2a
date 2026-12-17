@@ -1,17 +1,24 @@
 // stp-first-question-on-running-mesh: real local router with fake planner/upstream (fixtures only).
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import manifest from "../../cli/package.json" with { type: "json" };
 
 process.env.NODE_ENV = "test";
 process.env.H2A_LLM_MESH_OWNER_SCOPE = "cli:test-owner";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const stpBin = join(repoRoot, "packages/cli/bin/stp.mjs");
+const bin = (name) => join(repoRoot, "packages/cli", manifest.bin[name]);
+const router = makeTempHome("stp-router-");
+process.env.HOME = router.home;
+process.env.XDG_CONFIG_HOME = join(router.home, ".config");
+after(() => rmSync(router.dir, { recursive: true, force: true }));
+afterEach(() => { resetSessions(); resetSessionLedger(); });
 const { createLocalGatewayApp } = await import("../../h2a-runtime/dist/gateway-host/host.js");
 const { resetSessionLedger } = await import("../../h2a-runtime/dist/gateway-host/ledger.js");
 const { resetSessions } = await import("../../h2a-runtime/dist/gateway-host/sessions.js");
@@ -28,16 +35,22 @@ function makeTempHome(prefix = "stp-a1-") {
   return { dir, home };
 }
 
-async function invokeCli(argv, home, { input = undefined, envExtra = {}, cwd = undefined } = {}) {
+function cliHome(t) {
+  const { dir, home } = makeTempHome();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return home;
+}
+
+async function invokeCli(argv, home, { input = undefined, envExtra = {}, name = "stp" } = {}) {
   const env = {
-    ...process.env,
+    PATH: process.env.PATH, TMPDIR: home, TMP: home, TEMP: home,
     HOME: home,
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local/share"),
     XDG_STATE_HOME: join(home, ".local/state"),
     ...envExtra,
   };
-  const child = spawn(process.execPath, [stpBin, ...argv], { env, cwd: cwd ?? home });
+  const child = spawn(process.execPath, [bin(name), ...argv], { env, cwd: home });
   let out = "", err = "";
   child.stdout.on("data", (d) => { out += d; });
   child.stderr.on("data", (d) => { err += d; });
@@ -47,16 +60,13 @@ async function invokeCli(argv, home, { input = undefined, envExtra = {}, cwd = u
   return { status: code, stdout: out, stderr: err };
 }
 
-async function startFakeGateway({ home, answer = "mesh answer", empty = false, delayMs = 0 } = {}) {
-  process.env.HOME = home;
-  process.env.XDG_CONFIG_HOME = join(home, ".config");
+async function startFakeGateway({ answer = "mesh answer", empty = false, onTurn } = {}) {
   const { createLlmMesh, createProviderRegistry, MuseAdapter, InMemoryRoutePlanner } = mesh;
   const runtime = createLlmMesh({
     registry: createProviderRegistry([
       new MuseAdapter({
         client: {
           async generate() {
-            if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
             return {
               id: "msg_test",
               providerId: "muse",
@@ -104,15 +114,15 @@ async function startFakeGateway({ home, answer = "mesh answer", empty = false, d
     },
   });
   const app = await createLocalGatewayApp({ routePlanner: planner, claudeClient: {}, ownerScopeRef: "cli:test-owner" });
-  let lastTurn = null;
+  const turns = [], sessions = [], paths = [];
   const wrappedFetch = async (request, env) => {
-    try {
-      const url = new URL(request.url);
-      if (url.pathname === "/v1/messages" && request.method === "POST") {
-        const text = await request.clone().text();
-        lastTurn = JSON.parse(text);
-      }
-    } catch {}
+    const { pathname } = new URL(request.url);
+    paths.push(pathname);
+    if (pathname === "/v1/session") sessions.push(await request.clone().json());
+    if (pathname === "/v1/messages") {
+      turns.push(await request.clone().json());
+      if (onTurn) return onTurn(request);
+    }
     return app.fetch(request, env);
   };
   const server = await new Promise((resolveServer, reject) => {
@@ -123,20 +133,26 @@ async function startFakeGateway({ home, answer = "mesh answer", empty = false, d
   const port = address.port;
   const baseUrl = `http://127.0.0.1:${port}`;
   const pid = process.pid;
-  return { server, baseUrl, pid, lastTurn: () => lastTurn, app, stop: async () => new Promise((res) => server.close(() => res())) };
+  return { server, baseUrl, pid, turns, sessions, paths, stop: async () => new Promise((res) => server.close(() => res())) };
 }
 
 test("stp-first-question-on-running-mesh", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-happy-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
-  const gw = await startFakeGateway({ home, answer: "mesh answer" });
+  const home = cliHome(t);
+  const gw = await startFakeGateway();
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
   const { status, stdout, stderr } = await invokeCli(["-p", "Explain the difference between a branch and a worktree"], home);
   assert.equal(status, 0, `stderr: ${stderr}`);
-  assert.equal(stdout.trim(), "mesh answer");
+  assert.equal(stdout, "mesh answer\n");
   assert.equal(stderr, "");
-  const turn = gw.lastTurn();
+  assert.deepEqual(gw.paths, ["/readyz", "/v1/session", "/v1/models", "/v1/messages"]);
+  const [session] = gw.sessions;
+  assert.match(session.sessionId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(session, {
+    sessionId: session.sessionId, clientSessionId: session.sessionId, workspaceId: realpathSync(home),
+  });
+  const [turn] = gw.turns;
+  assert.deepEqual(Object.keys(turn).sort(), ["max_tokens", "messages", "model", "stream"]);
   assert.ok(turn, "gateway must receive one turn");
   assert.equal(turn.stream, false);
   assert.equal(turn.max_tokens, 1024);
@@ -145,14 +161,16 @@ test("stp-first-question-on-running-mesh", async (t) => {
   assert.doesNotMatch(stdout + stderr, /gw-v2-/);
 
   // sentropic alias shares the same bin and must behave identically.
-  const second = await invokeCli(["-p", "ping"], home);
+  const second = await invokeCli(["--prompt", "-"], home, { name: "sentropic", input: "ping 🐝" });
+  assert.equal(gw.turns.length, 2);
+  assert.equal(gw.turns[1].messages[0].content, "ping 🐝");
+  assert.notEqual(gw.sessions[1].sessionId, session.sessionId);
   assert.equal(second.status, 0);
-  assert.equal(second.stdout.trim(), "mesh answer");
+  assert.equal(second.stdout, "mesh answer\n");
 });
 
 test("stopped daemon exits 1 with h2a llm-mesh start hint and no prompt sent", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-stopped-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
+  const home = cliHome(t);
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: "http://127.0.0.1:1", pid: 999999 }));
   const { status, stdout, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
@@ -162,20 +180,19 @@ test("stopped daemon exits 1 with h2a llm-mesh start hint and no prompt sent", a
 });
 
 test("stale daemon (pid mismatch) exits 1 with h2a llm-mesh start", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-stale-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
-  const gw = await startFakeGateway({ home, answer: "mesh answer" });
+  const home = cliHome(t);
+  const gw = await startFakeGateway();
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: 999999 }));
   const { status, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
+  assert.deepEqual(gw.paths, ["/readyz"]);
   assert.match(stderr, /h2a llm-mesh start/);
   assert.doesNotMatch(stderr, /gw-v2-/);
 });
 
 test("missing h2a metadata exits 1 with h2a llm-mesh start and no network leak", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-missing-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
+  const home = cliHome(t);
   const { status, stdout, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
   assert.equal(stdout, "");
@@ -184,9 +201,8 @@ test("missing h2a metadata exits 1 with h2a llm-mesh start and no network leak",
 });
 
 test("empty models exits 1 with enrollment guidance before any turn", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-empty-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
-  const gw = await startFakeGateway({ home, empty: true });
+  const home = cliHome(t);
+  const gw = await startFakeGateway({ empty: true });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
   const { status, stdout, stderr } = await invokeCli(["-p", "hello"], home);
@@ -194,14 +210,13 @@ test("empty models exits 1 with enrollment guidance before any turn", async (t) 
   assert.equal(stdout, "");
   assert.match(stderr, /enroll|no models/i);
   assert.match(stderr, /h2a llm-mesh start/);
-  assert.equal(gw.lastTurn(), null);
+  assert.deepEqual(gw.turns, []);
   assert.doesNotMatch(stderr, /gw-v2-/);
 });
 
 test("refusal (unknown model) exits 1 without silent substitution", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-refuse-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
-  const gw = await startFakeGateway({ home, answer: "mesh answer" });
+  const home = cliHome(t);
+  const gw = await startFakeGateway();
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
   const { status, stdout, stderr } = await invokeCli(["-p", "hello", "--model", "unknown-model-xyz"], home);
@@ -213,30 +228,41 @@ test("refusal (unknown model) exits 1 without silent substitution", async (t) =>
 });
 
 test("secrets never leak on error surfaces", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-redact-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
-  const gw = await startFakeGateway({ home, empty: true });
+  const home = cliHome(t);
+  const gw = await startFakeGateway({
+    onTurn: (req) => Response.json({
+      error: { message: "Authorization: Bearer private-upstream " + req.headers.get("x-api-key") },
+    }, { status: 403 }),
+  });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
   const { status, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
-  assert.match(stderr, /enroll|no models/i);
-  assert.doesNotMatch(stderr, /gw-v2-|x-api-key|Authorization/i);
+  assert.match(stderr, /refused/i);
+  assert.doesNotMatch(stderr, /private-upstream|gw-v2-|x-api-key|Authorization/i);
 });
 
 test("Ctrl-C aborts the turn with exit 130", { timeout: 20000 }, async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-abort-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
-  const gw = await startFakeGateway({ home, answer: "mesh answer", delayMs: 4000 });
+  const home = cliHome(t);
+  let child;
+  const gw = await startFakeGateway({
+    onTurn: () => {
+      const body = new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode('{"content":')); },
+      });
+      setImmediate(() => child.kill("SIGINT"));
+      return new Response(body);
+    },
+  });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config") };
-  const child = spawn(process.execPath, [stpBin, "-p", "slow question"], { env, stdio: ["ignore", "pipe", "pipe"] });
+  const env = { HOME: home, TMPDIR: home, TMP: home, TEMP: home };
+  child = spawn(process.execPath, [bin("stp"), "-p", "slow question"], { env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "", err = "";
   child.stdout.on("data", (d) => { out += d; });
   child.stderr.on("data", (d) => { err += d; });
   const closed = once(child, "close");
-  setTimeout(() => { try { child.kill("SIGINT"); } catch {} }, 300);
+  t.after(() => child.kill());
   const [code, signal] = await closed;
   assert.equal(out, "");
   assert.equal(code, 130, `code ${code} signal ${signal} stderr ${err}`);
@@ -244,17 +270,17 @@ test("Ctrl-C aborts the turn with exit 130", { timeout: 20000 }, async (t) => {
 });
 
 test("dispatch and help stay on the umbrella path", async (t) => {
-  const { dir, home } = makeTempHome("stp-a1-help-");
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
+  const home = cliHome(t);
   for (const argv of [["--help"], ["-h"]]) {
     const { status, stdout } = await invokeCli(argv, home);
     assert.equal(status, 0, argv.join(" "));
     assert.match(stdout, /Usage:/);
+    assert.match(stdout, /-p .*--model/);
   }
   for (const argv of [["--version"], ["-v"]]) {
     const { status, stdout } = await invokeCli(argv, home);
     assert.equal(status, 0, argv.join(" "));
-    assert.match(stdout, /stp 0\.6\.0/);
+    assert.ok(stdout.includes("stp " + manifest.version));
   }
   const unknown = await invokeCli(["hello world"], home);
   assert.equal(unknown.status, 1);
@@ -262,4 +288,89 @@ test("dispatch and help stay on the umbrella path", async (t) => {
   const empty = await invokeCli(["-p", ""], home);
   assert.equal(empty.status, 1);
   assert.match(empty.stderr, /empty|requires/i);
+});
+
+test("model precedence is flag, environment, config, then authenticated catalog", async (t) => {
+  const home = cliHome(t);
+  const gw = await startFakeGateway();
+  t.after(gw.stop);
+  writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
+  const dir = join(home, ".config", "sentropic", "stp");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ defaultModel: "configured" }));
+  for (const [flags, STP_MODEL, expected] of [
+    [["--model", "explicit"], "environment", "explicit"],
+    [[], "environment", "environment"],
+    [[], "  ", "configured"],
+  ]) {
+    const result = await invokeCli([...flags, "--prompt=literal"], home, { envExtra: { STP_MODEL } });
+    assert.equal(gw.turns.at(-1)?.model, expected);
+    assert.equal(result.status, 1, "unknown model must fail without substitution");
+  }
+  assert.ok(!gw.paths.includes("/v1/models"));
+  assert.equal(gw.turns.length, 3);
+});
+
+test("invalid syntax and oversized input fail before contacting the gateway", async (t) => {
+  const home = cliHome(t);
+  for (const [argv, input] of [
+    [["-p", "--help"]], [["--model= ", "-p", "hi"]], [["-p", "a", "--prompt=b"]],
+    [["-p", "-"], " ".repeat(10)], [["-p", "-"], "é".repeat(32769)],
+  ]) {
+    const result = await invokeCli(argv, home, { input });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.doesNotMatch(result.stderr, /llm-mesh/);
+  }
+});
+
+test("require loopback metadata, strict readiness and 201, never follow redirects", async (t) => {
+  const { runCli } = await import("../../cli/src/index.mjs");
+  const home = cliHome(t);
+  const base = "http://127.0.0.1:12345";
+  for (const [baseUrl, pid, ready, status, expected] of [
+    ["https://example.invalid", "42", true, 201, []],
+    ["http://user:secret@localhost", "42", true, 201, []],
+    [base + "?secret", "42", true, 201, []],
+    [base, "42junk", true, 201, ["/readyz"]],
+    [base, "42", false, 201, ["/readyz"]],
+    [base, "42", true, 302, ["/readyz", "/v1/session"]],
+    [base, "42", true, 200, ["/readyz", "/v1/session"]],
+  ]) {
+    writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl, pid: 42 }));
+    const calls = [], errors = [];
+    const fetchImpl = async (url, opts) => {
+      calls.push([new URL(url).pathname, opts.redirect]);
+      if (calls.length === 1) return Response.json({ ready }, { headers: { "x-h2a-gateway-pid": pid } });
+      return Response.json({ gatewayToken: "secret" }, { status });
+    };
+    const result = await runCli(["-p", "private"], null, {
+      env: { HOME: home }, fetchImpl, log: assert.fail, error: (m) => errors.push(m),
+    });
+    assert.equal(result, 1);
+    assert.deepEqual(calls.map(([path]) => path), expected);
+    assert.ok(calls.every(([, redirect]) => ["error", "manual"].includes(redirect)));
+    assert.doesNotMatch(errors.join(""), /secret|private/);
+  }
+});
+
+test("refused, malformed, oversized or incomplete answers never print partial text", async (t) => {
+  const home = cliHome(t);
+  const content = [{ type: "text", text: "partial" }];
+  const replies = [
+    { content }, { content, stop_reason: "refusal" }, { content, stop_reason: "max_tokens" },
+    { content: [...content, { type: "tool_use" }], stop_reason: "end_turn" },
+    { content: [{ type: "text", text: "x".repeat(2 ** 20) }], stop_reason: "end_turn" },
+  ];
+  const gw = await startFakeGateway({
+    onTurn: () => Response.json({ type: "message", role: "assistant", ...replies.shift() }),
+  });
+  t.after(gw.stop);
+  writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
+  for (const reply of [...replies]) {
+    const result = await invokeCli(["-p", "hi"], home);
+    assert.equal(result.status, 1, String(reply.stop_reason));
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /refus|invalid|incomplete|large|limit/i);
+  }
 });
