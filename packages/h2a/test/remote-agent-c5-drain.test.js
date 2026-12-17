@@ -67,9 +67,15 @@ function makeFixture(prefix) {
   for (const dir of [root, configHome, configDir, join(base, "home")]) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  // The runtime root must be one a confined child may inherit: the CI harness
+  // attests the run's own root and refuses a child whose `XDG_RUNTIME_DIR`
+  // escapes it (`test-sandbox-contract.mjs`, `ensureWorkerEnvironment`), so
+  // `/dev/shm` is only the dev-shell fallback. 48 characters still leaves the
+  // socket directory room inside `sun_path`, and `resolveSocketAddress` handles
+  // what is left over.
   let runtimeDir;
-  for (const candidate of [process.env.XDG_RUNTIME_DIR, "/dev/shm"]) {
-    if (typeof candidate !== "string" || !candidate.startsWith("/") || candidate.length > 30) continue;
+  for (const candidate of [process.env.XDG_RUNTIME_DIR, process.env.TMPDIR, "/dev/shm"]) {
+    if (typeof candidate !== "string" || !candidate.startsWith("/") || candidate.length > 48) continue;
     const dir = join(candidate, `h2a-${prefix}-${process.pid}-${Date.now().toString(36)}`);
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
