@@ -369,7 +369,7 @@ function livePaneStopRow(snapshot: RightPanelSnapshot | undefined, id: string): 
   return snapshot?.workspaces
     .filter((workspace) => workspace.cached !== true && workspace.loaded !== false && !workspace.readOnlyReason)
     .flatMap((workspace) => workspace.sessions)
-    .find((row) => row.id === id && !row.unmanaged && row.readOnlyConversation === undefined);
+    .find((row) => row.id === id && !row.unmanaged && row.readOnlyConversation === undefined && !row.stoppedByOwner);
 }
 
 /** The real client is a station host client (compile-time proof). */
@@ -2008,8 +2008,8 @@ class Station {
     const { draftCapability: _capability, extraBadges: _badges, extraRows: _rows, ...base } = row;
     return {
       ...base,
-      displayedHere,
-      controlledElsewhere: state?.controlled === true && !ours,
+      displayedHere: row.stoppedByOwner === true ? false : displayedHere,
+      controlledElsewhere: row.stoppedByOwner === true ? false : state?.controlled === true && !ours,
       compatGuard: guard !== undefined,
       ...(draftCapability !== undefined ? { draftCapability } : {}),
       draftRecovery: this.#draftRecoveryState(status),
@@ -5093,6 +5093,14 @@ class Station {
     this.#humanActivatedLine = true;
     const row = this.#rawSnapshot?.workspaces.flatMap((workspace) => workspace.sessions)
       .find((candidate) => candidate.id === sessionId);
+    if (row?.stoppedByOwner === true) {
+      const label = row.label || row.id;
+      const note = row.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
+      const text = `${label} : arrêt manuel${note} — reprendre via h2a resume ${label}`;
+      this.#emit({ type: "card", kind: "ended", sessionId: row.convId ?? row.id, text });
+      this.#showCard([text], this.#t("station.card.dismiss"));
+      return;
+    }
     if (row?.unmanaged || isUnmanagedSessionId(sessionId) || row?.readOnlyConversation !== undefined) {
       const target = row?.unmanagedProcess ? { process: row.unmanagedProcess } : row?.readOnlyConversation ?? undefined;
       this.#showTranscript(sessionId, target);
@@ -6556,7 +6564,7 @@ class Station {
     const openWorkspaces = snapshot.workspaces.filter((w) => w.open !== false);
     const live = new Set(
       openWorkspaces.flatMap((w) =>
-        w.sessions.filter((s) => s.unmanaged !== true && !isUnmanagedSessionId(s.id)).map((s) => s.id),
+        w.sessions.filter((s) => !s.unmanaged && !isUnmanagedSessionId(s.id) && !s.stoppedByOwner).map((s) => s.id),
       ),
     );
     const push = (id: string | undefined): void => {
