@@ -109,4 +109,27 @@ describe("AGY-CAGE-01 C2 admission", () => {
       scopeUnits: () => [...lanes, lane("h2a-h-cond--lane7-010101.scope"), ...nonLane],
     }))).toMatchObject({ admitted: false, code: "lanes-total" });
   });
+
+  it("docker-4: refuses the fourth active Docker test or e2e stack", () => {
+    const testStacks = (count: number): string[] => Array.from({ length: count }, (_, index) => `app-test-${index}`);
+    const productionStacks = ["app-prod", "app-staging", "cache", "web", "metrics"];
+
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
+      composeProjects: () => [...testStacks(3), ...productionStacks],
+    }))).toMatchObject({ admitted: true });
+
+    // Fourth classified stack, every other project unchanged.
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
+      composeProjects: () => [...testStacks(3), "api-e2e", ...productionStacks],
+    }))).toMatchObject({ admitted: false, outcome: "refuse", code: "docker", exitCode: 75 });
+
+    // Degraded preservation of the wrapper classification: e2e prefix and suffix
+    // both count, ordinary stacks never do.
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
+      composeProjects: () => ["e2e-web", "api-test", ...productionStacks],
+    }))).toMatchObject({ admitted: true });
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
+      composeProjects: () => ["e2e-web", "api-test", "test-db", "web-e2e"],
+    }))).toMatchObject({ admitted: false, code: "docker" });
+  });
 });
