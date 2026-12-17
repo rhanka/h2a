@@ -252,12 +252,22 @@ export function createStaticTrunkContractProvider(
     if (source["name"] !== undefined) out["name"] = source["name"];
     if (source["workspaceLabel"] !== undefined) out["workspaceLabel"] = source["workspaceLabel"];
     if (source["startedAt"] !== undefined) out["startedAt"] = source["startedAt"];
-    if (source["heartbeatAt"] !== undefined) out["heartbeatAt"] = source["heartbeatAt"];
+    const heartbeat = source["lastHeartbeat"] ?? source["heartbeatAt"];
+    if (heartbeat !== undefined) out["lastHeartbeat"] = heartbeat;
     if (source["workStatus"] !== undefined) out["workStatus"] = source["workStatus"];
     if (source["hostKind"] !== undefined) out["terminalHost"] = source["hostKind"];
     out["operable"] = Boolean(source["operable"]);
     if (source["excluded"] === true) out["excluded"] = true;
+    if (source["generation"] !== undefined) out["generation"] = source["generation"];
+    if (source["incarnation"] !== undefined) out["incarnation"] = source["incarnation"];
+    if (source["shareRevision"] !== undefined) out["shareRevision"] = source["shareRevision"];
     return out;
+  }
+
+  function compareWireSid(a: WireRow, b: WireRow): number {
+    const sa = String(a["sid"] ?? "");
+    const sb = String(b["sid"] ?? "");
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
   }
 
   /** Greedy paging: fill a part until the next row would overflow the bound. */
@@ -294,7 +304,7 @@ export function createStaticTrunkContractProvider(
     readonly truncatedRows: number;
   }): { readonly partCount: number; readonly totalEncodedBytes: number } {
     const pages = buildSnapshotPages(
-      request.rows.map(toWireRow),
+      request.rows.map(toWireRow).sort(compareWireSid),
       request.nodeId,
       request.snapId
     );
@@ -343,7 +353,7 @@ export function createStaticTrunkContractProvider(
     if (request.mode === "snapshot") {
       const cursor = (request.cursor ?? null) as Cursor | null;
       if (cursor?.phase === "done") return null;
-      const wireRows = cursor?.wireRows ?? request.rows.map(toWireRow);
+      const wireRows = cursor?.wireRows ?? request.rows.map(toWireRow).sort(compareWireSid);
       const pages = cursor?.pages ?? buildSnapshotPages(wireRows, nodeId, request.snapId);
       const partIndex = cursor?.partIndex ?? 0;
 
@@ -398,7 +408,7 @@ export function createStaticTrunkContractProvider(
     const removesLeft = cursor ? [...(cursor.removesLeft ?? [])] : [...request.removes];
     const upsertsLeft = cursor
       ? [...(cursor.upsertsLeft ?? [])]
-      : request.upserts.map(toWireRow);
+      : request.upserts.map(toWireRow).sort(compareWireSid);
     if (removesLeft.length === 0 && upsertsLeft.length === 0) return null;
 
     const chosenRemoves: string[] = [];

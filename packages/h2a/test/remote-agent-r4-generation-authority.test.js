@@ -63,7 +63,7 @@ test("a missing or non-canonical authority field is a refusal, never a permissiv
     ["brokerGeneration", "017"],
     ["bootId", "7 "],
     ["stateGeneration", "-9"],
-    ["trunkId", "4e2"],
+    ["trunkId", "4 e2"],
     ["authorityExpiresAtMs", "1700000000000"],
     ["authorityExpiresAtMs", 0]
   ]) {

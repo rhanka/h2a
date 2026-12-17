@@ -20,7 +20,7 @@
  * three seconds closer to it, never three seconds further.
  */
 
-import { isAbsoluteDeadlineMs, isCanonicalDecimalString } from "./authority-ids.js";
+import { isAbsoluteDeadlineMs, isCanonicalDecimalString, isOpaqueAsciiId } from "./authority-ids.js";
 
 export interface GenerationAuthority {
   readonly brokerGeneration: string;
@@ -48,6 +48,16 @@ export type GenerationAuthorityParse =
   | { readonly ok: true; readonly authority: GenerationAuthority; readonly hardExpiresAtMs: number }
   | { readonly ok: false; readonly reason: GenerationAuthorityRefusal; readonly field?: string };
 
+/** Canonical R2 ISO 8601 UTC string or legacy epoch-ms (for unit fixtures). */
+export function parseHardExpiresAtMs(value: unknown): number | null {
+  if (isAbsoluteDeadlineMs(value)) return value;
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
+  }
+  return null;
+}
+
 /**
  * Read the generation authority out of an untrusted `ready` record.
  *
@@ -67,10 +77,15 @@ export function parseReadyGenerationAuthority(
     return { ok: false, reason: "generation-field-malformed", field: "ready" };
   }
   const rec = ready as Record<string, unknown>;
-  const decimalFields = ["brokerGeneration", "bootId", "stateGeneration", "trunkId"] as const;
-  for (const field of decimalFields) {
+  for (const field of ["brokerGeneration", "stateGeneration"] as const) {
     if (!(field in rec)) return { ok: false, reason: "generation-field-missing", field };
     if (!isCanonicalDecimalString(rec[field])) {
+      return { ok: false, reason: "generation-field-malformed", field };
+    }
+  }
+  for (const field of ["bootId", "trunkId"] as const) {
+    if (!(field in rec)) return { ok: false, reason: "generation-field-missing", field };
+    if (!isOpaqueAsciiId(rec[field])) {
       return { ok: false, reason: "generation-field-malformed", field };
     }
   }
@@ -83,8 +98,8 @@ export function parseReadyGenerationAuthority(
   if (!("hardExpiresAt" in rec) && !("hardExpiresAtMs" in rec)) {
     return { ok: false, reason: "hard-deadline-missing", field: "hardExpiresAt" };
   }
-  const hardRaw = rec["hardExpiresAt"] ?? rec["hardExpiresAtMs"];
-  if (!isAbsoluteDeadlineMs(hardRaw)) {
+  const hardRaw = parseHardExpiresAtMs(rec["hardExpiresAt"] ?? rec["hardExpiresAtMs"]);
+  if (hardRaw === null) {
     return { ok: false, reason: "hard-deadline-malformed", field: "hardExpiresAt" };
   }
   const authority: GenerationAuthority = {

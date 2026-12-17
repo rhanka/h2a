@@ -1047,42 +1047,28 @@ export function describeLastWorkerVerdict(): string {
 }
 
 /**
- * THE IPC PIPE *IS* THE LIVENESS SIGNAL. Do not disconnect it.
- *
- * A `detachRemoteRunnerWorker()` used to live here and had no caller in `src`.
- * Calling it -- which the next lane would naturally do, since the name says
- * "detach" and the worker is spawned `detached` -- severs the worker's only link
- * to its parent: the `disconnect` handler in
- * `installRunnerWorkerParentDeathHandler` can then never fire, so the worker goes
- * DEAF to its parent's death while the parent-death poll keeps watching a pipe
- * nobody holds. Leaking a worker per run is the failure this branch opened on.
- *
- * `detached: true` gives the child its own process group so a `SIGTERM` to the
- * CLI does not take the runner down; the pipe is what still lets a worker whose
- * `up` ended die with it. Both are needed, and they are not in tension.
+ * PRODUCTION WORKERS OUTLIVE `UP`. The worker disconnects its startup IPC
+ * immediately after the verdict, so `installRunnerWorkerParentDeathHandler`
+ * never arms in production: a serving worker must survive the `up` process
+ * exiting (that exit is the normal hand-off, not a crash).
  */
 
 /**
- * The worker dies with its parent, before AND after readiness.
- *
- * `detached` + `disconnect()` sever the only liveness link a child process has,
- * so a worker whose `up` ended (test process exited, lane killed, terminal
- * closed) used to keep serving with nobody able to name it. Three independent
- * signals, because each one can be missed on its own:
- *
- * - `disconnect`: the IPC channel the parent owned is gone.
- * - `SIGHUP`: the controlling terminal went away.
- * - a parent-pid poll: the parent died without either of the above.
- *
- * `onDie` runs the worker's OWN cleanup and must not throw; the exit is
- * unconditional, because a cleanup that half-succeeds still must not leave a
- * serving process behind.
+ * TEST-ONLY parent-death guard. Production workers never arm this: they are
+ * disconnected from `up` and outlive it. A test that wants the guard passes
+ * `testOnly: true`. `onDie` runs the worker's OWN cleanup and must not throw;
+ * the exit is unconditional.
  */
 export function installRunnerWorkerParentDeathHandler(options: {
   readonly parentPid?: number;
   readonly onDie: (reason: string) => void;
   readonly pollMs?: number;
+  readonly testOnly?: boolean;
 }): () => void {
+  // Production detached workers outlive their `up` launcher: the IPC pipe is
+  // severed after the verdict, so a parent-death guard would kill a serving
+  // worker. It arms only when a test explicitly opts in.
+  if (options.testOnly !== true) return () => {};
   const parentPid = options.parentPid ?? process.ppid;
   let armed = true;
   const die = (reason: string): void => {
@@ -1119,20 +1105,28 @@ export function installRunnerWorkerParentDeathHandler(options: {
  * A worker may not outlive `maxLifetimeMs`. The timer is NOT unref'd: a worker
  * that has parked on an empty promise must be woken by something, and this is
  * the last line of defence between a leak and an OOM.
+ *
+ * Production detached workers have no hard ceiling: remote lifetime is
+ * governed by the broker's `hardExpiresAt` and explicit `down`/`kill`. The
+ * deadline arms only when a caller explicitly injects `maxLifetimeMs` (tests).
  */
 export function installRunnerWorkerLifetimeDeadline(options: {
   readonly onDie: (reason: string) => void;
   readonly maxLifetimeMs?: number;
+  readonly setTimeout?: (fn: () => void, ms: number) => unknown;
+  readonly clearTimeout?: (handle: unknown) => void;
 }): () => void {
-  const bound = options.maxLifetimeMs ?? REMOTE_RUNNER_MAX_LIFETIME_MS;
-  const timer = setTimeout(() => {
+  if (options.maxLifetimeMs === undefined) return () => {};
+  const set = options.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clear = options.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const timer = set(() => {
     try {
       options.onDie("lifetime-exceeded");
     } finally {
       process.exit(0);
     }
-  }, bound);
-  return () => clearTimeout(timer);
+  }, options.maxLifetimeMs);
+  return () => clear(timer);
 }
 
 /** Host identity, for the record's operator-facing message only. */

@@ -44,13 +44,22 @@ test("C5-WORK-02: lifetime deadline is inert without an explicit maxLifetimeMs",
 });
 
 test("C5-WORK-02b: lifetime deadline arms when a test injects maxLifetimeMs", () => {
+  let armed = null;
   let died = null;
-  const disarm = installRunnerWorkerLifetimeDeadline({
-    onDie: (reason) => { died = reason; },
-    maxLifetimeMs: 60_000,
-    setTimeout: (fn) => fn(),
-    clearTimeout: () => {}
-  });
-  disarm();
-  assert.equal(died, "lifetime-exceeded", "explicit test bound still fires");
+  const realExit = process.exit;
+  process.exit = () => { throw new Error("exit-called"); };
+  try {
+    const disarm = installRunnerWorkerLifetimeDeadline({
+      onDie: (reason) => { died = reason; },
+      maxLifetimeMs: 60_000,
+      setTimeout: (fn) => { armed = fn; return 1; },
+      clearTimeout: () => {}
+    });
+    assert.ok(armed, "explicit test bound arms a timer");
+    assert.throws(() => armed(), /exit-called/);
+    assert.equal(died, "lifetime-exceeded", "explicit test bound still fires");
+    disarm();
+  } finally {
+    process.exit = realExit;
+  }
 });

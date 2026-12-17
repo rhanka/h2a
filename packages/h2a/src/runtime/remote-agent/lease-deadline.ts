@@ -32,6 +32,7 @@ import { readFileSync } from "node:fs";
 import {
   isAbsoluteDeadlineMs,
   isCanonicalDecimalString,
+  isOpaqueAsciiId,
   type AuthorityDeadlines,
   type TrunkReadyAuthority
 } from "./authority-ids.js";
@@ -341,8 +342,8 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       }
       if (
         !isCanonicalDecimalString(authority?.brokerGeneration) ||
-        !isCanonicalDecimalString(authority?.bootId) ||
-        !isCanonicalDecimalString(authority?.trunkId) ||
+        !isOpaqueAsciiId(authority?.bootId) ||
+        !isOpaqueAsciiId(authority?.trunkId) ||
         !isCanonicalDecimalString(authority?.stateGeneration) ||
         !isAbsoluteDeadlineMs(authority?.authorityExpiresAtMs) ||
         !isAbsoluteDeadlineMs(authority?.stateExpiresAtMs)

@@ -18,6 +18,7 @@
 import {
   isAbsoluteDeadlineMs,
   isCanonicalDecimalString,
+  isOpaqueAsciiId,
   type TrunkReadyAuthority
 } from "./authority-ids.js";
 
@@ -38,12 +39,8 @@ const AUTHORITY_FIELDS: readonly (keyof TrunkReadyAuthority)[] = [
   "stateExpiresAtMs"
 ];
 
-const DECIMAL_GENERATION_FIELDS = [
-  "brokerGeneration",
-  "bootId",
-  "trunkId",
-  "stateGeneration"
-] as const;
+const DECIMAL_GENERATION_FIELDS = ["brokerGeneration", "stateGeneration"] as const;
+const OPAQUE_ID_FIELDS = ["bootId", "trunkId"] as const;
 
 /**
  * Serialize the r4 authority block for the wire. Throws on an invalid value:
@@ -55,6 +52,11 @@ export function serializeTrunkReadyAuthority(
   for (const field of DECIMAL_GENERATION_FIELDS) {
     if (!isCanonicalDecimalString(authority[field])) {
       throw new Error(`authority-ids: ${field} must be a canonical decimal string`);
+    }
+  }
+  for (const field of OPAQUE_ID_FIELDS) {
+    if (!isOpaqueAsciiId(authority[field])) {
+      throw new Error(`authority-ids: ${field} must be an opaque ASCII id`);
     }
   }
   if (!isAbsoluteDeadlineMs(authority.authorityExpiresAtMs)) {
@@ -96,6 +98,11 @@ function parseAuthorityBlock(
   }
   for (const field of DECIMAL_GENERATION_FIELDS) {
     if (!isCanonicalDecimalString(obj[field])) {
+      return { ok: false, reason: "authority-malformed", field };
+    }
+  }
+  for (const field of OPAQUE_ID_FIELDS) {
+    if (!isOpaqueAsciiId(obj[field])) {
       return { ok: false, reason: "authority-malformed", field };
     }
   }
@@ -182,7 +189,11 @@ export function readTrunkReadyAuthority(
   if (!Number.isFinite(serverTimeMs)) {
     return { ok: false, reason: "ready-malformed", field: "serverTime" };
   }
-  const hardExpiresAt = rec["hardExpiresAt"];
+  const hardRaw = rec["hardExpiresAt"];
+  const hardExpiresAt =
+    typeof hardRaw === "string" && ISO_UTC_24_RE.test(hardRaw)
+      ? Date.parse(hardRaw)
+      : hardRaw;
   if (!isAbsoluteDeadlineMs(hardExpiresAt)) {
     return { ok: false, reason: "ready-malformed", field: "hardExpiresAt" };
   }
