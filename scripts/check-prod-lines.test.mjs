@@ -475,7 +475,7 @@ describe('exemption allowlist and matching', () => {
     const pr1051 = exemptions.find((e) => e.pr === 1051);
     assert.ok(pr1051);
     assert.equal(pr1051.lot, 'cond5 PR3 H5 + H6 + H7 + H9');
-    assert.equal(pr1051.headSha, '6b4bb44f18ee7fbe71d03d0cbff966a05f20036c');
+    assert.equal(pr1051.headSha, '86961e482c5016f4eb0d2d1f4d531a9e4b89eac9');
     assert.equal(pr1051.ceiling, 1300);
     assert.deepEqual([...pr1051.paths].sort(), [
       'packages/h2a/src/runtime/remote-agent/authority-ids.ts',
