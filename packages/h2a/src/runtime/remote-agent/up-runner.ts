@@ -20,6 +20,7 @@ import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import { readRemoteControlKillFlag } from "./service.js";
+import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
 import type { TerminalBridge } from "./terminal-bridge.js";
@@ -313,7 +314,32 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
    * `committed` instead of a workstation latched closed for a cleanup nobody
    * confirmed.
    */
-  readonly terminalBridge?: Pick<TerminalBridge, "revokeLocal" | "openChannels" | "servedSids">;
+  readonly terminalBridge?: Pick<
+    TerminalBridge,
+    "revokeLocal" | "openChannels" | "servedSids" | "releaseAllLeases"
+  >;
+}
+
+/**
+ * H9 (ruling Q7.2): the hard total cap of a drain. It fits strictly inside
+ * `REMOTE_RUNNER_STOP_TIMEOUT_MS = 2 000` (`runner-detached.ts:37`), so a worker
+ * that drains finishes BEFORE its caller's fallback `SIGTERM`, and inside the
+ * broker's own `KILL_BYE_WAIT_MS = 1 500` acknowledgement window
+ * (`trunk-v1-static.ts:142`).
+ */
+export const REMOTE_DRAIN_MAX_MS = 1_500 as const;
+/** Q7.2: the share of the budget the lease releases may take. */
+const REMOTE_DRAIN_RELEASE_BUDGET_MS = 1_000 as const;
+
+/** What a bounded drain achieved, and what it could not finish in time. */
+export interface RemoteDrainReport {
+  /** True when every step completed inside the deadline. */
+  readonly drained: boolean;
+  readonly leasesReleased: number;
+  readonly byeFlushed: boolean;
+  readonly elapsedMs: number;
+  /** The steps that ran out of budget, in the order they are attempted. */
+  readonly timedOut?: readonly ("leases" | "bye")[];
 }
 
 export interface RemoteUpRunnerStatus {
@@ -329,6 +355,15 @@ export interface RemoteUpRunner {
   status(): RemoteUpRunnerStatus;
   /** `down` / `kill`: revoke every opt-in, stop the link, persist the stop. */
   stop(reason?: string): RemoteUpRunnerStatus;
+  /**
+   * H9 (ruling Q7): the bounded exit used by `down`, `SIGTERM` and `kill`.
+   *
+   * `stop` is the local-first teardown (it never waits for anybody); `drain` is
+   * the same teardown in the ruling's ORDER, with the one thing a broker can
+   * still observe -- the final `term.ctl.state { released }` and the `bye` --
+   * given a bounded chance to travel before the process leaves.
+   */
+  drain(reason?: string, options?: { readonly deadlineMs?: number }): Promise<RemoteDrainReport>;
   readonly client: TrunkClient | null;
   /** The exclusive runner lock, absent until a successful `start`. */
   readonly lock: RunnerLockHandle | null;
@@ -535,10 +570,73 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     return status();
   }
 
+  /**
+   * H9 (ruling Q7): the bounded exit, in the mandatory order.
+   *
+   * The order is the whole point. The fence is FIRST and synchronous, so no
+   * effect can be authorized in the window where releases are being awaited;
+   * the releases come SECOND, while the channels and the trunk are still open,
+   * because a `term.ctl.state { released }` written after the link closed is a
+   * state the broker never reads; the `bye` comes THIRD, so the broker sees the
+   * released epoch before the link ends; the close and the cleanup come LAST.
+   *
+   * Every wait is bounded by `deadlineMs`, and the deadline covers the whole
+   * sequence rather than each step, so a slow host cannot be paid for twice.
+   */
+  async function drain(
+    reason = "down",
+    drainOptions: { readonly deadlineMs?: number } = {}
+  ): Promise<RemoteDrainReport> {
+    const deadlineMs = Math.min(
+      REMOTE_DRAIN_MAX_MS,
+      Math.max(1, drainOptions.deadlineMs ?? REMOTE_DRAIN_MAX_MS)
+    );
+    const startedAt = Date.now();
+    const timedOut: ("leases" | "bye")[] = [];
+
+    // 1. Synchronous local fence (Q7 step 1).
+    disableRemoteControlServing(options.root);
+    invalidateRunnerAuthority({ ...options });
+    clearQualifiedClockAnchor({ root: options.root });
+    revokeAllShareOptIns(options);
+    stopAckController();
+
+    // 2. Release every lease and wait for the host, while the trunk is open.
+    const bridge = options.terminalBridge;
+    const releases =
+      bridge !== undefined
+        ? await bridge.releaseAllLeases(Math.min(REMOTE_DRAIN_RELEASE_BUDGET_MS, deadlineMs))
+        : { released: 0, timedOut: false };
+    if (releases.timedOut) timedOut.push("leases");
+
+    // 3. `bye` on ch 0, then the WebSocket close in the same turn.
+    const bye = client?.stop(reason) ?? { byeSent: false };
+    if (!bye.byeSent) timedOut.push("bye");
+    // A connector that holds a socket needs one turn to leave; bounded by what
+    // is left of the budget rather than by a second timer of its own.
+    if (bye.byeSent) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // 4. What a stopped runner must not leave behind.
+    lock?.release();
+    lock = null;
+    runnerIncarnation = null;
+    stopped = { reason };
+
+    const elapsedMs = Date.now() - startedAt;
+    return {
+      drained: timedOut.length === 0 && elapsedMs <= deadlineMs,
+      leasesReleased: releases.released,
+      byeFlushed: bye.byeSent,
+      elapsedMs,
+      ...(timedOut.length > 0 ? { timedOut } : {})
+    };
+  }
+
   return {
     start,
     status,
     stop,
+    drain,
     get client() {
       return client;
     },

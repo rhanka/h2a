@@ -17,7 +17,11 @@ import {
   TERMINAL_OUTPUT_POLL_INTERVAL_MS,
   TerminalOutputAssembler
 } from "./terminal-output.js";
-import type { TerminalChannelCloseReason, TerminalInputModule } from "./terminal-input.js";
+import type {
+  TerminalChannelCloseReason,
+  TerminalInputModule,
+  TerminalLeaseReleaseReport
+} from "./terminal-input.js";
 import type { ShareRevocationController } from "./share-revocation.js";
 import type {
   TrunkChannelContext,
@@ -146,6 +150,12 @@ export interface TerminalBridge extends TrunkTerminalConsumer {
   onClockDiscontinuity(
     listener: ((info: { readonly reason: "clock-jump" | "clock-uncertain" }) => void) | null
   ): void;
+  /**
+   * H9 (ruling Q7 step 2): release every lease this agent still holds and wait,
+   * within `budgetMs`, for the host to confirm -- while the channels are still
+   * open, so the final `term.ctl.state` travels on a live trunk.
+   */
+  releaseAllLeases(budgetMs: number): Promise<TerminalLeaseReleaseReport>;
   dispose(): void;
 }
 
@@ -895,6 +905,13 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
     onClockDiscontinuity(listener): void {
       input?.setClockDiscontinuityListener(listener);
+    },
+
+    releaseAllLeases(budgetMs: number): Promise<TerminalLeaseReleaseReport> {
+      // No terminal input means no lease this agent could hold: the drain has
+      // nothing to wait for and says so rather than inventing a release.
+      if (input === undefined) return Promise.resolve({ released: 0, timedOut: false });
+      return input.releaseAllAsync(budgetMs);
     },
 
     onOpen(open: TermOpen, ctx: TrunkChannelContext) {

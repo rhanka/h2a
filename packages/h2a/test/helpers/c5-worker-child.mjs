@@ -22,13 +22,17 @@ import { join } from "node:path";
 
 import {
   createEmptyCatalogueSource,
-  createSimulatedTrunkContractProvider,
   generateNodeKey,
   nativeCatalogueSid,
   runRemoteRunnerWorkerCli,
+  setShareOptIn,
   writeCatalogueIdsIndex
 } from "../../dist/runtime/remote-agent/index.js";
-import { FakeBinaryTrunkPeer, FakeClock } from "./remote-trunk-peer.js";
+import {
+  FakeBinaryTrunkPeer,
+  FakeClock,
+  createSimulatedTrunkContractProvider
+} from "./remote-trunk-peer.js";
 
 const NATIVE_ID = "c5-worker-session";
 const MESH = "c5w-mesh";
@@ -73,6 +77,10 @@ process.on("exit", writeEvidence);
 const sid = nativeCatalogueSid(NATIVE_ID);
 writeCatalogueIdsIndex([sid], { root, configDir, env });
 mkdirSync(join(root, "remote-control"), { recursive: true, mode: 0o700 });
+// The parent waits on this file, so its existence says "the worker is up" and
+// its absence says "the worker never got that far". The `granted` flag says
+// which of the two the test is looking at.
+writeEvidence();
 
 const contract = createSimulatedTrunkContractProvider();
 const clock = new FakeClock();
@@ -161,6 +169,13 @@ function makeNativeHost() {
 
 const host = makeNativeHost();
 
+// Both clock readings advance with the wall clock and keep their offset, so the
+// continuity check sees a clock that is merely far from boot and not one that
+// jumped: a fixture that stalled `CLOCK_BOOTTIME` would be indistinguishable
+// from a suspend, and the H7 recovery would tear the link down mid-test.
+const BOOT_EPOCH_OFFSET_MS = 86_400_000;
+const readBootMs = () => Date.now() - BOOT_EPOCH_OFFSET_MS;
+
 const wiring = {
   connector: peer.createConnector("c5-worker"),
   contract,
@@ -180,7 +195,16 @@ const wiring = {
   },
   catalogueSource: createEmptyCatalogueSource(),
   bridge: { connectNativeClient: host.observer, readTimeoutMs: 20, pollIntervalMs: 5 },
-  input: { connectControlPort: host.control }
+  input: { connectControlPort: host.control },
+  // The acquire needs a lease clock to judge the deadline it carries, and a
+  // lease clock exists only under a qualified anchor: without these the worker
+  // is refused `clock-anchor-absent` and never serves anything to drain.
+  readBootMs,
+  qualifiedClockSources: {
+    bootTimeMs: readBootMs,
+    utcMs: () => Date.now(),
+    utcErrorBoundMs: () => 5
+  }
 };
 
 /**
@@ -194,6 +218,20 @@ async function serveOneLease() {
     const conn = peer.allConnections().find((c) => c.phase === "ready");
     if (conn !== undefined) {
       peer.sendTermOpen(conn, { ch: 2, sid, mode: "control", cols: 80, rows: 24 });
+      // `term.open` attaches the channel ASYNCHRONOUSLY: an acquire that arrives
+      // before the attach completed is refused `channel-not-ready`, which is a
+      // correctness answer, not the lease this fixture is here to hold.
+      while (host.calls.attach.length === 0) {
+        if (Date.now() > deadline) throw new Error("the channel never attached");
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      // The worker's own `start` revoked every opt-in with the runner lock claim,
+      // so the share the broker is serving goes in AFTER that claim, exactly as
+      // `on` would have written it. Written any earlier it is revoked, and the
+      // effect gate then refuses the acquire as `stale-incarnation` -- leaving
+      // no lease for the drain to release.
+      const opted = setShareOptIn({ sid, hostGeneration: "gen-1", incarnation: "inc-1", configDir, env });
+      if (opted.ok !== true) throw new Error(`share opt-in refused: ${JSON.stringify(opted)}`);
       peer.sendRecord(conn, {
         t: "term.ctl",
         ch: 2,
@@ -201,7 +239,9 @@ async function serveOneLease() {
         generation: "gen-1",
         incarnation: "inc-1",
         action: "acquire",
-        leaseExpiresAtMs: clock.now() + 600_000
+        // Judged against the qualified anchor above, which reads the wall clock:
+        // a deadline minted from the peer's own fake epoch would already be past.
+        leaseExpiresAtMs: Date.now() + 600_000
       });
       // The lease is granted when the boundary answers on this channel.
       while (Date.now() < deadline) {
@@ -210,6 +250,14 @@ async function serveOneLease() {
         );
         if (answered && host.calls.acquires.length > 0) {
           evidence.granted = true;
+          writeEvidence();
+          return;
+        }
+        // A refusal is evidence too: the parent then reports the boundary's own
+        // code instead of a bare timeout.
+        const refused = conn.decodedClientRecords.find((r) => r.t === "err");
+        if (refused !== undefined) {
+          evidence.refusal = refused;
           writeEvidence();
           return;
         }
@@ -243,11 +291,15 @@ void serveOneLease().catch((err) => {
 
 // The REAL worker entry: IPC verdict, control socket, runner record, serving
 // latch, drain on `down`/`SIGTERM`.
+//
+// NO `parentPid`: production workers outlive `up`, so the test-only
+// parent-death guard must not arm here either. It would fire on the
+// `process.disconnect()` that follows the startup verdict and kill the worker
+// before it ever serves -- which is not the drain this test is about.
 const code = await runRemoteRunnerWorkerCli({
   root,
   configDir,
   env,
-  parentPid: process.ppid,
   wiring
 });
 process.exit(code);

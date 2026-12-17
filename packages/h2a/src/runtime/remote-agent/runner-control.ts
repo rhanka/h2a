@@ -535,6 +535,15 @@ export interface RemoteRunnerControlServerOptions extends RemoteRunnerRecordOpti
   readonly handle: (
     request: RemoteRunnerControlRequest
   ) => RemoteRunnerControlResponse | Promise<RemoteRunnerControlResponse>;
+  /**
+   * H9 (ruling Q7): called once a reply has actually left the socket.
+   *
+   * The exit has to follow the answer, not race it: a worker that leaves while
+   * its `{ ok: true, op: 'stop' }` is still in the socket buffer makes `down`
+   * report a stop it never heard back from. This is the hook that orders the
+   * two without the handler having to know about sockets.
+   */
+  readonly onAnswered?: (response: RemoteRunnerControlResponse) => void;
 }
 
 export interface RemoteRunnerControlServer {
@@ -580,12 +589,20 @@ export async function startRemoteRunnerControlServer(
     socket.setEncoding("utf8");
     let buffered = "";
     const answer = (response: RemoteRunnerControlResponse): void => {
+      const answered = (): void => {
+        try {
+          options.onAnswered?.(response);
+        } catch {
+          // A caller's hook that throws must not keep the socket open.
+        }
+      };
       try {
-        socket.write(encodeControl(response));
+        // `end(chunk, cb)`: the callback runs once the reply has been flushed,
+        // which is the only moment at which handing the process to `exit` is
+        // safe (H9, ruling Q7).
+        socket.end(encodeControl(response), answered);
       } catch {
-        // peer gone; nothing to report
-      } finally {
-        socket.end();
+        answered();
       }
     };
     socket.on("data", (chunk: string) => {

@@ -74,6 +74,31 @@ function frameRevision(fromFrame?: string, fromChannel?: string): string | undef
 }
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
+/**
+ * H9: resolve with the work's value, or with `null` once `ms` has passed.
+ *
+ * The timer is REAL (`globalThis.setTimeout`, unref'd) because this is only used
+ * on the exit path, where the injected clock is about to stop being driven: a
+ * budget that only fires when a test advances the clock would not bound a
+ * process that is leaving.
+ */
+function settlesWithin<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), Math.max(0, ms));
+    (timer as { unref?: () => void }).unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    );
+  });
+}
+
 export interface TerminalControlLease {
   readonly role: "controller";
   readonly id: string;
@@ -110,6 +135,16 @@ export interface TerminalInputClock {
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
+}
+
+/**
+ * H9: what a bounded `releaseAllAsync` achieved. `timedOut` means the budget
+ * expired before every host answered; the leases are closed locally either way,
+ * because a drain that waits for a silent host is a drain that does not end.
+ */
+export interface TerminalLeaseReleaseReport {
+  readonly released: number;
+  readonly timedOut: boolean;
 }
 
 export interface TerminalInputAuditEvent {
@@ -191,6 +226,13 @@ export interface TerminalInputModule {
     readonly at: number;
   }): void;
   releaseAll(cause?: string): void;
+  /**
+   * H9 (ruling Q7 step 2): release every lease and WAIT for the host to confirm,
+   * while the channels are still open so the final `term.ctl.state` is written
+   * on a live trunk. Bounded: a host that never answers is reported, not
+   * waited on.
+   */
+  releaseAllAsync(budgetMs: number): Promise<TerminalLeaseReleaseReport>;
   /** RA-3b §7.4: release every lease if the clocks jumped. */
   checkClockContinuity(): void;
   /** H6: how many leases this module still holds, for the drain and for tests. */
@@ -1680,6 +1722,38 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
   }
 
+  /**
+   * H9 (ruling Q7 step 2): the same release, awaited.
+   *
+   * The bound is REAL time, not the injected clock: this runs on the exit path,
+   * where the process is about to leave and a `setTimeout` on a test clock would
+   * never fire. `closeEpoch` still runs for a lease whose host never answered,
+   * so the port is closed and the epoch logged even when `timedOut` is set --
+   * what the caller loses in that case is the host's confirmation, not the
+   * release.
+   */
+  async function releaseAllAsync(budgetMs: number): Promise<TerminalLeaseReleaseReport> {
+    const held = [...leasesBySid.values()].filter((lease) => !lease.closing && !lease.incarnationEnded);
+    if (held.length === 0) return { released: 0, timedOut: false };
+    let released = 0;
+    let timedOut = false;
+    await Promise.all(
+      held.map(async (lease) => {
+        const answered = await settlesWithin(
+          (async (): Promise<boolean> => {
+            await lease.port.release(lease.lease);
+            return true;
+          })(),
+          budgetMs
+        );
+        if (answered) released += 1;
+        else timedOut = true;
+        closeEpoch(lease, "released");
+      })
+    );
+    return { released, timedOut };
+  }
+
   return {
     attachChannel(attachment: TerminalInputChannelAttachment): void {
       if (disposed) return;
@@ -1810,6 +1884,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
 
     releaseAll(cause = "released"): void {
       releaseAll(cause);
+    },
+
+    releaseAllAsync(budgetMs: number): Promise<TerminalLeaseReleaseReport> {
+      return releaseAllAsync(budgetMs);
     },
 
     getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined {
