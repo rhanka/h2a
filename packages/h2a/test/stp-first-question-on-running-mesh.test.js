@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { after, afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -408,4 +409,156 @@ test("only the newly minted key authenticates discovery and the single turn", as
   assert.equal(result, 0);
   assert.deepEqual(stdout, ["Hi [REDACTED]"]);
   assert.deepEqual(stderr, []);
+});
+
+test("second-turn-pipe-safe", { timeout: 20000 }, async (t) => {
+  const home = cliHome(t);
+  const gw = await startFakeGateway();
+  t.after(gw.stop);
+  writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
+  const input = "first 🐝\r\n\nsecond\n/clear\nthird\n/exit\nignored\n";
+  const bare = await invokeCli([], home, { input });
+  assert.equal(bare.status, 0);
+  assert.match(bare.stdout, /Usage:/);
+  assert.deepEqual(gw.paths, []);
+
+  const chat = await invokeCli(["chat"], home, { input });
+  assert.equal(chat.status, 0, chat.stderr);
+  assert.equal(chat.stderr, "");
+  assert.equal(chat.stdout, "mesh answer\n".repeat(3));
+  const first = { role: "user", content: "first 🐝" };
+  assert.deepEqual(gw.turns.map(({ messages }) => messages), [
+    [first],
+    [first, { role: "assistant", content: "mesh answer" }, { role: "user", content: "second" }],
+    [{ role: "user", content: "third" }],
+  ]);
+  const [a, b, c] = gw.sessions;
+  assert.equal(a.clientSessionId, b.clientSessionId);
+  assert.notEqual(a.clientSessionId, c.clientSessionId);
+});
+
+test("bare terminal Ctrl-C cancels an unfinished reply and returns to chat", {
+  skip: process.platform !== "linux", timeout: 15000,
+}, async (t) => {
+  const home = cliHome(t);
+  let terminal, requests = 0;
+  const gw = await startFakeGateway({
+    onTurn() {
+      if (++requests === 1) {
+        setImmediate(() => terminal.stdin.write("\x03"));
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new TextEncoder().encode('{"content":"unfinished')); },
+        }));
+      }
+      return Response.json({
+        type: "message", role: "assistant", stop_reason: "end_turn",
+        content: [{ type: "text", text: "back in chat" }],
+      });
+    },
+  });
+  writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
+  // util-linux script gives the bin a controlling terminal without a native addon.
+  terminal = spawn("script", ["-qefc", 'exec "$NODE" "$BIN"', "/dev/null"], {
+    cwd: home, env: {
+      HOME: home, TMPDIR: home, TMP: home, TEMP: home, PATH: process.env.PATH,
+      SHELL: "/bin/sh", NODE: process.execPath, BIN: bin("stp"), TERM: "xterm",
+    },
+  });
+  t.after(async () => {
+    if (terminal.exitCode === null) terminal.kill();
+    gw.server.closeAllConnections();
+    await gw.stop();
+  });
+  let output = "", prompts = 0;
+  const inputs = ["slow\r", "again\r", "/exit\r"];
+  terminal.stdout.on("data", (data) => {
+    output += data;
+    if (prompts < inputs.length && output.split("stp> ").length - 1 > prompts) {
+      terminal.stdin.write(inputs[prompts++]);
+    }
+  });
+  const [code] = await once(terminal, "close");
+  assert.equal(code, 0, output);
+  assert.match(output, /Cancelled.*back in chat/s);
+  assert.doesNotMatch(output, /unfinished|gw-v2-|invalid JSON/);
+  assert.deepEqual(gw.turns.map((turn) => turn.messages), [
+    [{ role: "user", content: "slow" }],
+    [{ role: "user", content: "again" }],
+  ]);
+});
+
+test("piped chat reads fragmented UTF-8 before EOF and drops a late cancelled answer", { timeout: 5000 }, async () => {
+  const { runCli } = await import("../../cli/src/index.mjs");
+  const stdin = new PassThrough();
+  const calls = [], out = [], err = [];
+  const before = ["SIGINT", "SIGTERM"].map((name) => process.listenerCount(name));
+  const task = runCli(["chat", "--model", "fake"], null, {
+    stdin, log: (m) => out.push(m), error: (m) => err.push(m),
+    async turn(input) {
+      calls.push(input);
+      if (calls.length === 1) {
+        stdin.end("stop\n-");
+        return "hello";
+      }
+      if (calls.length === 2) {
+        process.emit("SIGINT", "SIGINT");
+        return "too late";
+      }
+      return "done";
+    },
+  });
+  const bytes = Buffer.from("/help\nhi 🐝\n");
+  stdin.write(bytes.subarray(0, -3));
+  stdin.write(bytes.subarray(-3));
+  assert.equal(await task, 0);
+  assert.deepEqual(out, ["hello", "done"]);
+  assert.match(err.join(" "), /\/clear.*\/exit.*Cancelled/);
+  assert.deepEqual(calls.map(({ prompt, model, signal }) => [prompt, model, signal.aborted]), [
+    ["hi 🐝", "fake", false], ["stop", "fake", true], ["-", "fake", false],
+  ]);
+  assert.deepEqual(calls[2].history, [
+    { role: "user", content: "hi 🐝" }, { role: "assistant", content: "hello" },
+  ]);
+  assert.deepEqual(["SIGINT", "SIGTERM"].map((name) => process.listenerCount(name)), before);
+});
+
+test("chat rejects invalid options and oversized lines before the turn port", async () => {
+  const { runCli } = await import("../../cli/src/index.mjs");
+  for (const args of [["-p", "question"], ["--model", " "], ["unknown"], []]) {
+    const err = [], calls = [];
+    const status = await runCli(["chat", ...args], null, {
+      stdin: Readable.from([Buffer.from("é".repeat(32769))]),
+      turn: (input) => calls.push(input), log: assert.fail, error: (m) => err.push(m),
+    });
+    assert.equal(status, 1);
+    assert.deepEqual(calls, []);
+    assert.match(err.join(""), args.length ? /stp chat/ : /64 KiB/);
+  }
+});
+
+test("chat rejects malformed UTF-8 and bounds an open pipe without waiting for EOF", { timeout: 5000 }, async () => {
+  const { runCli } = await import("../../cli/src/index.mjs");
+  for (const bytes of [Buffer.from([0xc2, 10]), Buffer.alloc(65537, 65)]) {
+    const stdin = new PassThrough();
+    const errors = [], calls = [];
+    stdin.write(bytes);
+    const code = await runCli(["chat"], null, {
+      stdin, turn: (input) => calls.push(input), log: assert.fail, error: (m) => errors.push(m),
+    });
+    assert.equal(code, 1);
+    assert.equal(errors.length, 1);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("external cancellation while waiting for a line closes chat", { timeout: 5000 }, async () => {
+  const { runCli } = await import("../../cli/src/index.mjs");
+  const stdin = new PassThrough();
+  const controller = new AbortController();
+  const task = runCli(["chat"], null, {
+    stdin, signal: controller.signal, log: assert.fail, error: assert.fail, turn: assert.fail,
+  });
+  setImmediate(() => controller.abort());
+  assert.equal(await task, 130);
+  assert.equal(stdin.destroyed, true);
 });
