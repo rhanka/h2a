@@ -775,7 +775,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return handleBlockageResolve(store, args as never);
       case "h2a_agent_switch":
         return import("../agent-switch.js").then(({ switchAgent }) => switchAgent(args ?? {}, store.paths.root,
-          { ...options.agentSwitch, store }, options.focusEnv, quarantineCaller));
+          { run: args => callToolUnfenced("h2a_run", args, context), signal: context?.signal,
+            ...options.agentSwitch, store }, options.focusEnv, quarantineCaller));
       case "h2a_conductor":
         return handleConductor(store.paths.root, args as never);
       case "h2a_conductor_claim":
@@ -926,7 +927,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return state === "identity_ready" || state === "identity_failed" ? callTool(name, args, context) : guardIdentity(name, args) ?? identityPendingError();
       });
     }
-    const preserveResult = name === "h2a_run";
+    const preserveResult = name === "h2a_run" || name === "h2a_agent_switch";
     const invoke = typeof options.participant.callAsync === "function"
       ? (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.callAsync(fn, undefined, preserveResult)
       : (fn: () => Promise<McpToolResult | McpErrorResult | McpTransportResult>) => options.participant!.call(fn, preserveResult);

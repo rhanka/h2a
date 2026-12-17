@@ -143,3 +143,53 @@ test("switch refuses invalid files and inspects an uncertain launch by name only
   assert.deepEqual(f.launched.slice(1), [{ name: "switch-" + f.id }]);
   assert.equal(f.election.conductor, source);
 });
+
+test("switch confines private handover files and refuses tracked or linked input", async t => {
+  const { mkdirSync, symlinkSync, writeFileSync, rmSync, chmodSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const f = runtimeFixture();
+  const dir = join(f.binding.repoMainRoot, ".h2a", "handovers", f.id);
+  const file = join(dir, "handover.md");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  t.after(() => rmSync(f.root, { recursive: true }));
+  delete f.deps.file;
+  f.deps.tracked = () => false;
+  writeFileSync(file + ".other", f.doc.text, { mode: 0o600 });
+  symlinkSync(file + ".other", file);
+  assert.ok((await f.offer()).error);
+  rmSync(file);
+  writeFileSync(file, f.doc.text, { mode: 0o600 });
+  chmodSync(file, 0o644);
+  assert.ok((await f.offer()).error);
+  chmodSync(file, 0o600);
+  f.deps.tracked = () => true;
+  assert.ok((await f.offer()).error);
+  assert.equal(f.messages.length, 0);
+  f.deps.tracked = () => false;
+  const offered = await f.offer();
+  assert.equal(offered.phase, "OFFER", offered.error);
+  writeFileSync(file, f.doc.text.replace("NONE\n\n## 2", "Changed\n\n## 2"));
+  assert.ok((await f.offer()).error);
+  assert.equal(f.messages.length, 1);
+});
+
+test("switch checks launches and eligibility with injected caller observations", async () => {
+  const f = runtimeFixture();
+  const launchRun = f.deps.run;
+  f.deps.run = args => {
+    const result = launchRun(args);
+    result.session.effectiveModel = "wrong";
+    return result;
+  };
+  assert.ok((await f.mcp(source, { ...launch, handover: f.id })).error);
+  f.deps.run = args => ({ state: "launching", launchId: args.name });
+  assert.equal((await f.mcp(source, { ...launch, handover: f.id })).phase, "LAUNCHING");
+  f.registry[2].sessionClass = "background";
+  assert.ok((await f.offer()).error);
+  f.registry[2].sessionClass = "human";
+  const offered = await f.cli(source, { agent: source, to: muse, handover: f.id });
+  assert.equal(offered.value.phase, "OFFER", offered.stdout);
+  const ready = await f.cli(muse, { agent: muse, ready: f.messages[0].id });
+  assert.equal(ready.value.phase, "READY", ready.stdout);
+  assert.equal(f.checks[0][2].identity.sessionId, f.sessions[2].sessionId);
+});

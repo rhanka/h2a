@@ -369,3 +369,11 @@ h2a agent switch <self> --claim <released-envelope-id>
 ```
 
 Each turn returns a JSON resource with `id`, `phase`, `holder`, `source`, `target`, `run`, `evidence` and `next`. Exit 0 includes ordinary waits, 1 means invalid input, 2 means refusal or uncertainty and 3 means an I/O error. A scoped CONTROL request only asks the incumbent to prepare. The incumbent may decline. For PREPARE, pause coordination, settle active work, save the native return reference and fill the [private handover](handover/template.md) at the returned path. Keep every existing grant and identity in place.
+
+### Reconstruction and READY
+
+Use the exact workspace ID as `scope`, the active claim's ISO `at` as `source_claim_ref`, and the saved return reference as `source_run`. The UUID directory and regular file must be owner-private (0700 and 0600). Keep the template's plain scalar order, eleven headings, and per-section budgets. Use a new linked UUID for corrections.
+
+The incumbent repeats the opening form with `--handover`. A new preparation run is visible, interactive and background-class. Check its pane, activity, actual model and effort. For LAUNCHING inspect `h2a_run` by name on the same server. On uncertainty inspect receipts before any retry. At ATTACH_REQUIRED checkpoint the preparation session, verify its exact local slug, stop it and confirm exit. Use the returned resume command from a terminal only with a complete registry entry and conversation ID. Otherwise reconstruct in the fresh attached run shown in `next`. Verify the final pane, session, model, effort and registered address independently.
+
+For an attached receiver use `--to` with the handover UUID. The source sends OFFER. Check the live lanes and file digest and report decisions, blockers, discrepancies and the first safe action to the source before explicitly answering READY with the OFFER envelope ID. Each party reads its own inbox. Reconcile after 120 seconds of silence. The source retains its claim through READY.
