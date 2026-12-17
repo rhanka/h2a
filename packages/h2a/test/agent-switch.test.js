@@ -70,3 +70,76 @@ test("switch rejects mixed forms, caller overrides, shortcuts and duplicate flag
   assert.ok((await f.mcp(swarm, { ...launch, handover: "00000000-0000-4000-a000-000000000000" })).error);
   assert.deepEqual(f.effects, []);
 });
+
+import { runtimeFixture } from "./helpers/agent-switch.js";
+import { createHash } from "node:crypto";
+
+test("emberStartsVisibleAndClaudeKeepsClaim", async () => {
+  const f = runtimeFixture(), args = { ...launch, handover: f.id };
+  const started = await f.mcp(source, args);
+  assert.equal(started.phase, "ATTACH_REQUIRED", started.error);
+  assert.equal(started.holder, source);
+  assert.equal(f.launched.length, 1);
+  const { prompt, ...request } = f.launched[0];
+  assert.deepEqual(request, { profile: "muse", model: launch.model, effort: "xhigh", gateway: "off", name: "switch-" + f.id,
+    workspace: f.binding.repoMainRoot, h2aSidecar: true, background: true, headless: false });
+  assert.match(prompt, /read.only/i);
+  assert.ok(prompt.includes(createHash("sha256").update(f.doc.text).digest("hex")));
+  assert.match(started.next, /resume .*--attach/);
+  assert.equal(f.messages.length, 0);
+  const offer = await f.offer();
+  assert.equal(offer.phase, "OFFER", offer.error);
+  assert.equal(f.launched.length, 1);
+  const ready = await f.ready();
+  assert.equal(ready.phase, "READY", ready.error);
+  assert.equal(ready.holder, source);
+  assert.equal(f.checks.length, 1);
+  assert.equal(f.checks[0][1].instance, muse);
+  assert.equal(f.checks[0][2].env.H2A_SESSION_CLASS, "human");
+  assert.equal(f.messages[1].target.instance, source);
+  assert.equal(JSON.parse(f.messages[1].body.text).previous, f.messages[0].id);
+  assert.ok(f.reads.some(a => a.action === "read" && a.instance === muse));
+  await f.ready();
+  assert.equal(f.messages.length, 2);
+  assert.equal(f.claims[0].instance, source);
+});
+
+test("backgroundOrChangedHandoverCannotBeReady", async () => {
+  for (const change of [
+    f => f.env.H2A_SESSION_CLASS = "background",
+    f => f.env.H2A_JOB_ID = "child",
+    f => f.registry[2].sessionClass = "background",
+    f => f.registry[2].model = "other",
+    f => f.registry[2].effort = "low",
+    f => f.deps.eligible = () => ({ error: "denied" }),
+    f => f.doc.text += "changed\n",
+    f => f.sessions[0].sessionId = "new",
+    f => f.claims[0].at = "2025-01-01T00:00:00Z",
+    f => f.messages[0].body.text += " ",
+    f => f.clock.now += 120001,
+  ]) {
+    const f = runtimeFixture();
+    const offer = await f.offer();
+    assert.equal(offer.phase, "OFFER", offer.error);
+    change(f);
+    assert.ok((await f.ready()).error, String(change));
+    assert.equal(f.messages.length, 1);
+    assert.equal(f.launched.length, 0);
+  }
+});
+
+test("switch refuses invalid files and inspects an uncertain launch by name only", async () => {
+  const f = runtimeFixture(), original = f.doc.text;
+  for (const bad of [original.replace(scope, "other"), original.replace(f.id, "other"), original.replace("v1","v2"),
+    original.replace(source, muse), original.replace("## 10. Evidence",""), original + "é".repeat(8200)]) {
+    f.doc.text = bad;
+    assert.ok((await f.offer()).error);
+  }
+  assert.equal(f.messages.length, 0);
+  f.doc.text = original;
+  f.deps.run = args => { f.launched.push(args); return { state: f.launched.length === 1 ? "launching" : "unknown" }; };
+  const result = await f.mcp(source, { ...launch, handover: f.id });
+  assert.ok(result.error);
+  assert.deepEqual(f.launched.slice(1), [{ name: "switch-" + f.id }]);
+  assert.equal(f.election.conductor, source);
+});
