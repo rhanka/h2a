@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import {
+  AGY_CAGE_GATE_MAX_SLOTS,
+  admitAgyCageRun,
+  reconcileAgyCageGate,
+  releaseAgyCageRun,
+  resolveAgyCageGateDir,
+  type AgyCageGateAdmission,
+  type AgyCageGateDeps,
+  type AgyCageGateReservation,
+  type AgyCageGateStore,
+} from "./agy-cage-gate.js";
+
+type Held = "wrapper" | "native";
+type FixtureInit = {
+  readonly wrapper?: readonly number[];
+  readonly native?: readonly number[];
+  readonly queued?: readonly AgyCageGateReservation[];
+  readonly alive?: readonly number[];
+  readonly controls?: Readonly<Record<string, string>>;
+};
+type GateFixture = {
+  readonly deps: AgyCageGateDeps;
+  readonly held: Map<number, Held>;
+  readonly pending: Map<string, AgyCageGateReservation>;
+  heldBy(holder: Held): number;
+  /** Resolve the oldest in-flight poll sleep, i.e. let waiters look again. */
+  tick(): void;
+};
+
+/** Injected fleet fixture: the shared slot files, the queue entries, and pid liveness.
+ *  No real flock, systemd, docker or host state is touched. */
+function makeGateFixture(init: FixtureInit = {}): GateFixture {
+  const held = new Map<number, Held>();
+  for (const index of init.wrapper ?? []) held.set(index, "wrapper");
+  for (const index of init.native ?? []) held.set(index, "native");
+  const pending = new Map<string, AgyCageGateReservation>();
+  for (const reservation of init.queued ?? []) pending.set(reservation.id, reservation);
+  const alive = new Set<number>(init.alive ?? []);
+  const sleepers: (() => void)[] = [];
+  let clock = 1_000_000;
+  const store: AgyCageGateStore = {
+    takeSlot: (index) => {
+      if (held.has(index)) return undefined;
+      held.set(index, "native");
+      return { index, fd: index };
+    },
+    dropSlot: (slot) => {
+      held.delete(slot.index);
+    },
+    listReservations: () => [...pending.values()],
+    putReservation: (reservation) => {
+      pending.set(reservation.id, reservation);
+    },
+    dropReservation: (id) => {
+      pending.delete(id);
+    },
+    readControl: (name) => init.controls?.[name],
+  };
+  const deps: AgyCageGateDeps = {
+    store,
+    lane: "c3-lane",
+    ownerPid: 4242,
+    now: () => clock,
+    isAlive: (pid) => alive.has(pid),
+    sleep: (ms) =>
+      new Promise<void>((resolve) => {
+        clock += ms;
+        sleepers.push(resolve);
+      }),
+  };
+  return {
+    deps,
+    held,
+    pending,
+    heldBy: (holder) => [...held.values()].filter((value) => value === holder).length,
+    tick: () => {
+      sleepers.shift()?.();
+    },
+  };
+}
+
+/** Observe a pending admission without awaiting it (a queued waiter must NOT settle). */
+function track(admission: Promise<AgyCageGateAdmission>): { done: boolean; value?: AgyCageGateAdmission } {
+  const state: { done: boolean; value?: AgyCageGateAdmission } = { done: false };
+  void admission.then((value) => {
+    state.done = true;
+    state.value = value;
+  });
+  return state;
+}
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+describe("AGY-CAGE-01 C3 shared fleet gate", () => {
+  it("seventh-agy-waits: a seventh AGY queues on the fleet's six shared slots and enters when one frees", async () => {
+    expect(AGY_CAGE_GATE_MAX_SLOTS).toBe(6);
+    expect(resolveAgyCageGateDir({ XDG_RUNTIME_DIR: "/run/user/1000" })).toBe("/run/user/1000/agy-gate");
+    expect(resolveAgyCageGateDir({})).toBeUndefined();
+    expect(resolveAgyCageGateDir({ XDG_RUNTIME_DIR: "relative/run" })).toBeUndefined();
+    const gate = makeGateFixture({ wrapper: [1, 2, 3, 4, 5, 6] });
+    const seventh = track(admitAgyCageRun(gate.deps));
+    await flush();
+    await flush();
+    expect(seventh.done).toBe(false);
+    expect(gate.pending.size).toBe(1);
+    expect(gate.held.size).toBe(6);
+    gate.held.delete(4);
+    gate.tick();
+    await flush();
+    expect(seventh.done).toBe(true);
+    expect(seventh.value?.ok && seventh.value.lease.slot.index).toBe(4);
+    expect(seventh.value?.ok && seventh.value.lease.waitedMs).toBe(1_000);
+    expect(gate.held.get(4)).toBe("native");
+    expect(gate.held.size).toBe(6);
+    expect(gate.pending.size).toBe(0);
+  });
+});
