@@ -1,7 +1,7 @@
 /**
  * Local binding of an h2a workspace (its durable `ws:<sha256>` git identity) to ONE sentropic
  * workspace, per sentropic server. The binding is a local routing choice made explicitly by the
- * human (`h2a sentropic bind <workspace-id>`); the resource server still enforces membership on
+ * human (`h2a cluster bind <workspace-id>`); the resource server still enforces membership on
  * every call. One file per (server, local workspace): a bind replaces only its own file, so two
  * workspaces bound at the same time never race on a shared map.
  */

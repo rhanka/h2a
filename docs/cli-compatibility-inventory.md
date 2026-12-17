@@ -50,7 +50,7 @@ Recorded from the binding PR #1019 architectural review:
 2. **CLI2 authentication dependency (extracted lightweight shared auth package)**:
    - `@sentropic/cli` must **not** take a permanent direct dependency on the full `@sentropic/h2a-runtime` package (which pulls in AWS SDK, Hono, cluster-mesh, engram, LLM gateway, and `node-pty` and does not export a public `./sentropic/cli` entry).
    - **CLI2**: extract shared auth, configuration, token storage, OAuth/PKCE, and refresh logic into a lightweight shared authentication package with a reusable command/runtime interface.
-   - `@sentropic/cli` depends on that shared auth package **directly** (not optionally), and both `h2a sentropic` and `stp login`/`logout`/`whoami` consume the same implementation — preserving a single authentication authority while keeping clean installs of `@sentropic/cli` self-contained without requiring `@sentropic/h2a`.
+   - `@sentropic/cli` depends on that shared auth package **directly** (not optionally), and both `h2a cluster login|logout|status` and `stp login`/`logout`/`whoami` consume the same implementation — preserving a single authentication authority while keeping clean installs of `@sentropic/cli` self-contained without requiring `@sentropic/h2a`. The retired `h2a sentropic` spelling has no command left (it exits 2).
 3. **CLI lot grouping vs. 150-line production gate**:
    - **Binding plan wins — no artificial micro-PR splitting.** CLI1–CLI7 stay grouped by independently demonstrable capability with no arbitrary line ceiling.
    - Retain the 150-line production gate (`scripts/check-prod-lines.mjs`) for unrelated PRs.
