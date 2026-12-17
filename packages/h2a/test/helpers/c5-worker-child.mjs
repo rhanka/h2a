@@ -289,6 +289,16 @@ void serveOneLease().catch((err) => {
   process.exit(1);
 });
 
+// The broker's `kill` on demand: the parent cannot reach this process's peer, so
+// it signals, and the REAL record goes out on the live link exactly as
+// `trunk-v1-static.ts:998-1145` emits it. What the worker does next is the thing
+// under test -- the kill path is the one with a 1 000 ms budget.
+process.on("SIGUSR2", () => {
+  const conn = peer.allConnections().find((c) => c.phase === "ready");
+  if (conn === undefined) return;
+  peer.sendRecord(conn, { t: "kill", ch: 0, killId: "c5d-kill-1", reason: "owner-kill" });
+});
+
 // The REAL worker entry: IPC verdict, control socket, runner record, serving
 // latch, drain on `down`/`SIGTERM`.
 //

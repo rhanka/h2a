@@ -11,6 +11,7 @@ import {
   createRemoteUpRunner,
   generateNodeKey,
   nativeCatalogueSid,
+  readRemoteRunnerRecord,
   sendRemoteRunnerControl,
   setShareOptIn,
   writeCatalogueIdsIndex
@@ -425,6 +426,56 @@ test("C5-DRN-03: SIGTERM on a serving worker releases the lease and flushes `bye
     const evidence = JSON.parse(readFileSync(worker.evidencePath, "utf8"));
     assert.equal(evidence.released >= 1, true, `no lease left behind: ${JSON.stringify(evidence)}`);
     assert.equal(evidence.bye, true, `the bye was flushed: ${JSON.stringify(evidence)}`);
+  } finally {
+    if (child !== undefined && child.exitCode === null) child.kill("SIGKILL");
+    fx.dispose();
+  }
+});
+
+test("C5-DRN-04: a broker `kill` leaves the worker inside 1 000 ms, kill `bye` flushed", { timeout: 60_000 }, async () => {
+  const fx = makeFixture("c5d4");
+  let child;
+  try {
+    const worker = await startServingWorker(fx, "resolve");
+    child = worker.child;
+    const askedAt = Date.now();
+    // The child's peer sends the kill on ch 0: the real record the broker
+    // emits at `trunk-v1-static.ts:998-1145`, not a local stop dressed up.
+    process.kill(child.pid, "SIGUSR2");
+    const exit = await waitExit(child, 5_000);
+    // REVIEW amendment 11: the kill path is the tight one. The broker waits
+    // 1 500 ms for the `bye` (`trunk-v1-static.ts:142`), so a workstation cap of
+    // 1 500 ms that spent 1 000 ms on releases first would miss it under load.
+    assert.ok(exit.at - askedAt < 1_000, `the kill path left inside 1 000 ms: ${exit.at - askedAt} ms`);
+    const evidence = JSON.parse(readFileSync(worker.evidencePath, "utf8"));
+    assert.equal(evidence.released >= 1, true, `the lease was released: ${JSON.stringify(evidence)}`);
+    assert.equal(evidence.bye, true, `the kill \`bye\` was flushed: ${JSON.stringify(evidence)}`);
+    assert.equal(exit.code, 0, `clean exit: ${JSON.stringify(exit)}`);
+    assert.equal(readRemoteRunnerRecord(fx.options)?.runnerId, undefined, "the runner record was cleared");
+  } finally {
+    if (child !== undefined && child.exitCode === null) child.kill("SIGKILL");
+    fx.dispose();
+  }
+});
+
+test("C5-DRN-05: `down` answers only after the record and lock are cleared", { timeout: 60_000 }, async () => {
+  const fx = makeFixture("c5d5");
+  let child;
+  try {
+    const worker = await startServingWorker(fx, "resolve");
+    child = worker.child;
+    const answer = await sendRemoteRunnerControl(
+      { root: fx.root, configDir: fx.configDir, env: fx.env, timeoutMs: REMOTE_RUNNER_STOP_TIMEOUT_MS },
+      { op: "stop", reason: "down" }
+    );
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    // The hand-over property (amendment 11): a `down` that answered while the
+    // old worker still held the record or the lock would let the next `up` be
+    // told a runner is active -- or be refused the lock -- for a worker that is
+    // already leaving.
+    assert.equal(readRemoteRunnerRecord(fx.options), undefined, "the record was cleared before the answer");
+    const exit = await waitExit(child, 5_000);
+    assert.equal(exit.code, 0, `clean exit: ${JSON.stringify(exit)}`);
   } finally {
     if (child !== undefined && child.exitCode === null) child.kill("SIGKILL");
     fx.dispose();
