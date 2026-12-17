@@ -9,15 +9,45 @@ import YAML from "yaml";
 const repo = new URL("../../../", import.meta.url);
 const workflow = name => YAML.parse(readFileSync(new URL(`.github/workflows/${name}`, repo), "utf8"));
 
-test("should qualify Node 22 and 24 in CI and release with no Node 20 job", () => {
-  const ci = workflow("ci.yml"), release = workflow("release.yml");
-  assert.deepEqual(ci.jobs["build-and-test"].strategy.matrix.node, ["22", "24"]);
-  assert.deepEqual(release.jobs.verify.strategy.matrix.node, ["22", "24"]);
-  for (const name of ["ci.yml", "release.yml", "release-prepare.yml", "node-qualification.yml", "native-namespace-qualification.yml", "smoke.yml", "docker.yml", "codex-drift.yml", "publish-rehearsal.yml"]) {
-    for (const job of Object.values(workflow(name).jobs)) {
-      for (const step of job.steps ?? []) assert.notEqual(String(step.with?.["node-version"]), "20");
+test("node-proofs-share-version", () => {
+  const pin = "24.22.1";
+  for (const name of [
+    "ci", "node-qualification", "release-prepare", "release", "publish-rehearsal",
+    "native-host-equipment", "native-namespace-qualification", "native-recovery",
+    "smoke", "codex-drift", "focus-dossier",
+  ]) {
+    const { jobs, env } = workflow(name + ".yml");
+    const caller = jobs["node-qualification"];
+    if (caller) assert.equal(caller.with["pin-node-24"], pin, name);
+    let setups = 0;
+    for (const [id, job] of Object.entries(jobs)) {
+      const label = name + "/" + id;
+      const matrix = job.strategy?.matrix;
+      if (matrix?.node) {
+        assert.deepEqual(matrix.node, ["24"], label);
+        assert.equal(matrix.include, undefined, label);
+        assert.equal(matrix.exclude, undefined, label);
+      }
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("actions/setup-node@")) continue;
+        setups++;
+        const version = step.with["node-version"];
+        if (name === "node-qualification") {
+          assert.equal(version, "${{ inputs.pin-node-24 }}", label);
+        } else {
+          assert.equal(version === "${{ env.PIN_NODE_24 }}" ? env.PIN_NODE_24 : version, pin, label);
+        }
+      }
     }
+    assert.ok(setups > 0, name);
   }
+});
+
+test("Docker keeps its separate digest-pinned Node 26 stages", () => {
+  const docker = readFileSync(new URL("Dockerfile", repo), "utf8");
+  const stages = docker.match(/^FROM .+$/gm);
+  assert.equal(stages.length, 4);
+  for (const stage of stages) assert.match(stage, /base\/node(?:-dev)?:26@sha256:[a-f0-9]{64} AS /);
 });
 
 for (const built of [true, false]) {
