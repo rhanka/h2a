@@ -1542,3 +1542,25 @@ test('composition v1 preserves evidence anchors, inline runs and the requested f
   delete prose.runs[5].href
   assert.equal(validateComposition(composition), false)
 })
+
+test('composition v1 keeps Markdown delimiters in annex code literal', async () => {
+  const { composeDecisionDossier } = await import('@sentropic/focus')
+  const doc = evidenceFixture()
+  const text = '*literal* **bold** _name_ [link](#target)'
+  doc.annexes[0].blocks = [{ kind: 'code', text }]
+  const annex = composeDecisionDossier(doc).pages.find(p => p.id === 'annex:detail')
+  assert.deepEqual(annex.blocks.at(-1).runs, [{ kind: 'plain', text }])
+})
+
+test('composition v1 rejects whitespace-only diagram frames', async () => {
+  const { composeDecisionDossier } = await import('@sentropic/focus')
+  assert.throws(() => composeDecisionDossier(withEcosystemDiagram(fixture()), '  \t'), /nonempty diagram frame/)
+})
+
+test('report release bundles omit composition from the artifact and manifest', async () => {
+  const { buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+  const doc = JSON.parse(readFileSync(new URL('../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'))
+  const { artifact } = buildFocusReleaseBundle(doc, { includeArtifact: true })
+  assert.equal(Object.hasOwn(artifact, 'compositionJson'), false)
+  assert.equal(JSON.parse(artifact.manifestJson).derived.some(f => f.path === 'composition.json'), false)
+})
