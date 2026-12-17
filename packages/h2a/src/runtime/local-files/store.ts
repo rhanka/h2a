@@ -450,6 +450,26 @@ function cacheConsentIndex(key: string, index: SharedConsentCacheEntry): void {
   });
 }
 
+// Keep the timer outside the store closure so it cannot keep a dead store alive.
+function scheduleConsentMaintenance(historyRef: WeakRef<{ verifyAsync(ms: number): Promise<void> }>): void {
+  const historyTimer = setInterval(() => {
+    const maintenance = historyRef.deref();
+    if (maintenance) {
+      void maintenance.verifyAsync(8).catch((error) => {
+        console.error(JSON.stringify({
+          event: "drive-consent.verification-error",
+          stage: "timer",
+          code: (error as NodeJS.ErrnoException)?.code ?? null,
+          message: error instanceof Error ? error.message : String(error)
+        }));
+      });
+    } else {
+      clearInterval(historyTimer);
+    }
+  }, 60_000);
+  historyTimer.unref();
+}
+
 export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   const paths = localStorePaths(options.root);
   const initialize = options.initialize !== false;
@@ -1459,13 +1479,12 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     last?: H2AJournalEntry<unknown>; high: number;
     admissions: Map<string, number>;
   };
-  const consentIndexes = new Map<string, ConsentIndex>();
   const consentFailures = new Map<string, unknown>();
   const consentFailureStamps = new Map<string, string>();
   let verifyingHistory = false;
+  // The live store retains the timer target through its consent index.
   const consentMaintenance = {
-    indexes: consentIndexes,
-    verify: verifyConsentHistory,
+    indexes: new Map<string, ConsentIndex>(),
     verifyAsync: verifyConsentHistoryAsync
   };
   function consentStamp(id: string): string {
@@ -1474,8 +1493,10 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     if (!s) return "";
     return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
   }
-  async function consentStampAsync(id: string): Promise<string> {
-    const file = negotiationJournalFile(paths, id);
+  function consentStampAsync(id: string): Promise<string> {
+    return fileStampAsync(negotiationJournalFile(paths, id));
+  }
+  async function fileStampAsync(file: string): Promise<string> {
     try {
       const s = await fsPromises.stat(file, { bigint: true });
       return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
@@ -1569,20 +1590,88 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       index.admissions.delete(id);
     }
   }
-  async function pruneConsentIndexAsync(index: ConsentIndex, now: number, maxSliceMs = 8): Promise<void> {
-    const regCache = new Map<string, ReturnType<typeof findInstance>>();
-    const reg = (id: string) => {
-      if (!regCache.has(id)) regCache.set(id, findInstance(id));
-      return regCache.get(id);
-    };
-    const keysCache = new Map<string, string[]>();
-    const memoListInstanceKeys = (id: string) => {
-      let cached = keysCache.get(id);
-      if (!cached) { cached = listInstanceKeys(id); keysCache.set(id, cached); }
-      return cached;
-    };
-    let cachedKeyEvents: H2AKeyEvent[] | undefined;
-    const memoListKeyEvents = () => (cachedKeyEvents ??= listKeyEvents());
+  // A journal slice can contain a single expired request that needs the entire
+  // registry. Build the two lookups lazily, once per maintenance pass. Never
+  // use these snapshots for live authorization or publish a torn projection.
+  function consentRegistry(maxSliceMs: number) {
+    const stamps = new Map<string, string>();
+    let actors: Map<string, H2AActorRegistration> | undefined;
+    let events: Map<string, H2AKeyEvent[]> | undefined;
+
+    async function scan<T>(file: string, accept: (row: T) => void): Promise<void> {
+      const stamp = await fileStampAsync(file);
+      stamps.set(file, stamp);
+      if (!stamp) return;
+      const stream = createReadStream(file, { encoding: "utf8", highWaterMark: 64 * 1024 });
+      let tail = "", start = performance.now(), count = 0;
+      for await (const chunk of stream) {
+        const lines = (tail + chunk).split("\n");
+        tail = lines.pop()!;
+        for (const line of lines) {
+          if (line) accept(JSON.parse(line));
+          if (++count >= CONSENT_ASYNC_SLICE_ENTRIES || performance.now() - start >= maxSliceMs) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            start = performance.now();
+            count = 0;
+          }
+        }
+      }
+      if (tail) accept(JSON.parse(tail));
+    }
+
+    async function registrations() {
+      if (!actors) {
+        const rows = new Map<string, H2AActorRegistration>();
+        await scan<H2AActorRegistration>(paths.instances, row => {
+          if (!rows.has(row.id)) rows.set(row.id, normalizeInstance(row));
+        });
+        actors = rows;
+      }
+      return actors;
+    }
+
+    async function validRequest(sender: string, to: string, entry: H2AJournalEntry<unknown>, now: number) {
+      const rows = await registrations();
+      if (!events) {
+        const byInstance = new Map<string, H2AKeyEvent[]>();
+        await scan<H2AKeyEvent>(paths.keys, event => {
+          const history = byInstance.get(event.instance);
+          if (history) history.push(event);
+          else byInstance.set(event.instance, [event]);
+        });
+        events = byInstance;
+      }
+      // A single request is valid if any historical key verifies it. Limit
+      // signature checks per turn even for a sender with many key rotations.
+      const history = events.get(sender) ?? [];
+      const batchSize = 32;
+      for (let i = 0; i === 0 || i < history.length; i += batchSize) {
+        if (i) await new Promise<void>(resolve => setImmediate(resolve));
+        const result = projectConsent({
+          findInstance: id => rows.get(id),
+          listKeyEvents: () => history.slice(i, i + batchSize),
+          listInstanceKeys: () => { throw Error("unexpected live key lookup during historical verification"); }
+        }, sender, to, [entry], now);
+        if (result.requests > 0) return true;
+      }
+      return false;
+    }
+
+    async function unchanged() {
+      for (const [file, stamp] of stamps) {
+        if (stamp !== await fileStampAsync(file)) {
+          stamps.clear();
+          actors = events = undefined;
+          return false;
+        }
+      }
+      return true;
+    }
+    return { registrations, validRequest, unchanged };
+  }
+
+  type ConsentRegistry = ReturnType<typeof consentRegistry>;
+  async function pruneConsentIndexAsync(index: ConsentIndex, now: number, registry: ConsentRegistry, maxSliceMs: number): Promise<void> {
     const live = new Set<unknown>();
     const known = new Set<unknown>();
     const terminalHashes = new Set<unknown>();
@@ -1608,7 +1697,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       } else if (p.kind === 'h2a.drive.consent.grant') {
         const hash = computeHash(p), previous = grantHashes.get(p.requestHash);
         if (previous !== undefined && previous !== hash ||
-          p.principal === undefined && typeof p.to === 'string' && reg(p.to)?.principal !== undefined) {
+          p.principal === undefined && typeof p.to === 'string' && (await registry.registrations()).get(p.to)?.principal !== undefined) {
           decisiveGrantHashes.add(p.requestHash);
         }
         grantHashes.set(p.requestHash, hash);
@@ -1625,7 +1714,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       if (!Number.isFinite(end) || end > now) live.add(p.requestId);
       else if ((!lastExpired || end > lastExpired.end) &&
         typeof p.from === 'string' && typeof p.to === 'string' &&
-        projectConsent({findInstance:reg,listInstanceKeys:memoListInstanceKeys,listKeyEvents:memoListKeyEvents},p.from,p.to,[entry],now).requests > 0) {
+        await registry.validRequest(p.from, p.to, entry, now)) {
         lastExpired = {id:p.requestId,end};
       }
     }
@@ -1662,7 +1751,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   }
   const sharedConsentKey = (id: string): string => `${paths.root}\0${id}`;
   function cachedConsentIndex(id: string, currentStamp: string): ConsentIndex | undefined {
-    const local = consentIndexes.get(id);
+    const local = consentMaintenance.indexes.get(id);
     if (local && local.stamp === currentStamp) return local;
     const shared = sharedConsentCache.get(sharedConsentKey(id));
     if (!shared || shared.stamp !== currentStamp) return undefined;
@@ -1670,7 +1759,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
       stamp: shared.stamp, entries: [...shared.entries], last: shared.last,
       high: shared.high, admissions: new Map(shared.admissions)
     };
-    consentIndexes.set(id, copy);
+    consentMaintenance.indexes.set(id, copy);
     return copy;
   }
   function rebuildConsentIndex(id: string): ConsentIndex {
@@ -1680,18 +1769,18 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     const index: ConsentIndex = {stamp,entries:[],high:0,admissions:new Map()};
     for (const entry of entries) indexConsentEntry(index,entry);
     pruneConsentIndex(index,index.high);
-    consentIndexes.set(id,index);
+    consentMaintenance.indexes.set(id,index);
     cacheConsentIndex(sharedConsentKey(id), index);
     consentFailures.delete(id);
     consentFailureStamps.delete(id);
     return index;
   }
-  async function rebuildConsentIndexAsync(id: string, maxSliceMs = 8): Promise<void> {
+  async function rebuildConsentIndexAsync(id: string, registry: ConsentRegistry, maxSliceMs: number): Promise<void> {
     const file = negotiationJournalFile(paths, id);
     for (let attempt = 0; attempt < 3; attempt++) {
       const startStamp = await consentStampAsync(id);
       if (startStamp === "") {
-        consentIndexes.set(id, { stamp: "", entries: [], high: 0, admissions: new Map() });
+        consentMaintenance.indexes.set(id, { stamp: "", entries: [], high: 0, admissions: new Map() });
         consentFailures.delete(id);
         consentFailureStamps.delete(id);
         return;
@@ -1729,13 +1818,19 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         rl.close();
         stream.destroy();
       }
-      await pruneConsentIndexAsync(index, index.high, maxSliceMs);
+      try {
+        await pruneConsentIndexAsync(index, index.high, registry, maxSliceMs);
+      } catch (error) {
+        if (!await registry.unchanged()) continue;
+        throw error;
+      }
+      if (!await registry.unchanged()) continue;
       const endStamp = await consentStampAsync(id);
       if (endStamp !== startStamp) {
         // Concurrent write during a setImmediate yield: retry up to 2 times, then abandon cleanly without polluting consentFailures.
         continue;
       }
-      consentIndexes.set(id, index);
+      consentMaintenance.indexes.set(id, index);
       cacheConsentIndex(sharedConsentKey(id), index);
       consentFailures.delete(id);
       consentFailureStamps.delete(id);
@@ -1821,6 +1916,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         }));
         return;
       }
+      const registry = consentRegistry(maxSliceMs);
       let sliceStart = performance.now();
       for (const dir of dirs) {
         if (!dir.startsWith('drive-consent__')) continue;
@@ -1829,7 +1925,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         try {
           currentStamp = await consentStampAsync(id);
           if (cachedConsentIndex(id, currentStamp) && !consentFailures.has(id)) continue;
-          await rebuildConsentIndexAsync(id, maxSliceMs);
+          await rebuildConsentIndexAsync(id, registry, maxSliceMs);
         } catch (error) {
           consentFailures.set(id, error);
           consentFailureStamps.set(id, currentStamp ?? "__stat_error__");
@@ -1845,24 +1941,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
   }
   if (!options.deferConsentHistoryVerification) verifyConsentHistory();
-  // Weak reference avoids retaining short-lived CLI/MCP stores indefinitely.
-  const historyRef = new WeakRef(consentMaintenance);
-  const historyTimer = setInterval(() => {
-    const maintenance = historyRef.deref();
-    if (maintenance) {
-      void maintenance.verifyAsync(8).catch((error) => {
-        console.error(JSON.stringify({
-          event: "drive-consent.verification-error",
-          stage: "timer",
-          code: (error as NodeJS.ErrnoException)?.code ?? null,
-          message: error instanceof Error ? error.message : String(error)
-        }));
-      });
-    } else {
-      clearInterval(historyTimer);
-    }
-  }, 60_000);
-  historyTimer.unref();
+  scheduleConsentMaintenance(new WeakRef(consentMaintenance));
 
   // Scan/rebuild before taking registryLock, then check the file stamp under
   // the original registry -> pair lock order. Never scan under registryLock.
