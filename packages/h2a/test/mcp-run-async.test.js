@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { spawn } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import childProcess, { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -14,9 +16,69 @@ import { CentralCallDrain } from "../dist/runtime/central-call-drain.js";
 import { AttachmentParticipant } from "../dist/runtime/handover/participants.js";
 
 import { createMcpServer } from "../dist/runtime/mcp/server.js";
-import { createH2aRunLauncher, ensureH2aRunEnvPath, executeH2aRunWithAsyncSpawn, executeH2aRunWithSpawn } from "../dist/runtime/mcp/agent-launch.js";
+import { handleH2aRun, createH2aRunLauncher, ensureH2aRunEnvPath, executeH2aRunWithAsyncSpawn, executeH2aRunWithSpawn } from "../dist/runtime/mcp/agent-launch.js";
 
 const request = { name: "worker", profile: "codex", workspace: process.cwd(), prompt: "one brief", background: true, gateway: "off", headless: false, h2aSidecar: true };
+
+// Exercise the default spawn and real adapter. Only kernel reads and subprocesses are fixtures.
+function scopeFixture(t, central) {
+  const read = fs.readFileSync;
+  const child = Object.assign(new EventEmitter(), {
+    pid: 4242, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+  });
+  let cgroup;
+  const files = { "memory.high": "1073741824", "memory.max": "2147483648",
+    "pids.max": "64", "memory.swap.max": "0", "cgroup.events": "populated 1" };
+  t.mock.method(fs, "readFileSync", (path, ...args) => {
+    if (path === "/proc/self/cgroup") return `0::${central}\n`;
+    if (path === "/proc/4242/cgroup") return `0::${cgroup}\n`;
+    if (String(path).startsWith("/sys/fs/cgroup/")) return files[path.split("/").at(-1)];
+    return read(path, ...args);
+  });
+  const start = t.mock.method(childProcess, "spawn", (command, args) => {
+    assert.equal(command, "systemd-run", "unexpected direct launch");
+    cgroup = "/user.slice/h2a-runs.slice/" + args.find(arg => arg.startsWith("--unit=")).slice(7);
+    return child;
+  });
+  t.mock.method(childProcess, "spawnSync", command => {
+    assert.equal(command, "systemctl");
+    return { status: 0, stdout: `ActiveState=active\nControlGroup=${cgroup}\nInvocationID=fixture\nRuntimeMaxUSec=60s` };
+  });
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+  return { child, start };
+}
+
+test("lane-scope-placement.red: off cannot bypass the scoped child or caller limits", { skip: process.platform !== "linux" }, async t => {
+  const { child, start } = scopeFixture(t, "/user.slice/central.scope");
+  const result = { kind: "h2a.run.result", version: 1, apiVersion: "h2a.run/v1", runtimeVersion: "1.0.0", ok: true, state: "started",
+    session: { id: request.name, tmuxSession: "fixture", host: "native", profile: request.profile, workspace: request.workspace,
+      mode: "interactive", background: true, gateway: "direct", h2aSidecar: true, pid: 4243 }, attach: { command: "h2a", args: ["attach", request.name] } };
+  let input = "";
+  child.stdin.on("data", chunk => { input += chunk; });
+  child.stdin.on("finish", () => {
+    child.stdout.end(JSON.stringify(result));
+    child.emit("close", 0);
+  });
+  const env = { H2A_RUN_LANE_SCOPE: "off", H2A_RUN_SCOPE_TASKS_MAX: "64", H2A_RUN_SCOPE_RUNTIME_MAX_MS: "60000" };
+  assert.deepEqual(await executeH2aRunWithAsyncSpawn(request, undefined, 1000, env), result);
+  assert.equal(start.mock.callCount(), 1);
+  const [, args] = start.mock.calls[0].arguments;
+  assert.ok(args.includes("TasksMax=64") && args.includes("RuntimeMaxSec=60s"));
+  assert.equal(input, "GO\n" + request.prompt);
+});
+
+test("lane-scope-placement.red: root central refuses without spawning and reports a non-retryable reason", { skip: process.platform !== "linux" }, async t => {
+  const { start } = scopeFixture(t, "/");
+  await assert.rejects(executeH2aRunWithAsyncSpawn(request), {
+    code: "lane-isolation-unavailable", message: /central.*root cgroup/i,
+  });
+  const failure = await handleH2aRun(request, request.workspace);
+  assert.equal(failure.code, "lane-isolation-unavailable");
+  assert.equal(failure.retrySafe, false);
+  assert.match(failure.error, /central.*root cgroup/i);
+  assert.equal(start.mock.callCount(), 0);
+});
 
 const capabilityFailure = {
   kind: "h2a.run.failure", version: 1, state: "not-started", code: "native-host-capability-mismatch", launchId: request.name,

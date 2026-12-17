@@ -195,8 +195,13 @@ let text='';process.stdin.on('data',bytes=>{for(const c of bytes.toString().repl
   }
   async function mcpLaunch(name) {
     assertIsolatedNativeOperation(env, qualRoot);
+    // Run the fixture CLI through the async executor without requiring a host systemd session.
     const source = `import {runMcpStdio} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/index.js")).href)};
-      await runMcpStdio({root:${JSON.stringify(env.H2A_ROOT)},workspaceRoot:${JSON.stringify(workspace)},stdin:process.stdin,stdout:process.stdout,stderr:process.stderr});`;
+      import {spawn} from "node:child_process";
+      import {executeH2aRunWithAsyncSpawn} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/mcp/agent-launch.js")).href)};
+      await runMcpStdio({
+        runExecutor: request => executeH2aRunWithAsyncSpawn(request, (...args) => spawn(...args)),
+        root:${JSON.stringify(env.H2A_ROOT)},workspaceRoot:${JSON.stringify(workspace)},stdin:process.stdin,stdout:process.stdout,stderr:process.stderr});`;
     const child = spawn(process.execPath, ["--input-type=module", "-e", source], { env, cwd: workspace, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stderr.on("data", data => { stderr += data; });

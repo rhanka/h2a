@@ -96,6 +96,7 @@ async function runWorker(): Promise<void> {
       artifactBytes =
         Buffer.byteLength(bundle.artifact.documentJson, "utf8") +
         Buffer.byteLength(bundle.artifact.manifestJson, "utf8") +
+        Buffer.byteLength(bundle.artifact.compositionJson ?? "", "utf8") +
         (bundle.artifact.viewsJson !== undefined ? Buffer.byteLength(bundle.artifact.viewsJson, "utf8") : 0);
 
       // Lazily load @sentropic/h2a-runtime ONLY when publishing so @sentropic/h2a stays a strict leaf package.
@@ -122,6 +123,7 @@ async function runWorker(): Promise<void> {
         bindingName: bundle.artifact.bindingName,
         documentJson: bundle.artifact.documentJson,
         manifestJson: bundle.artifact.manifestJson,
+        compositionJson: bundle.artifact.compositionJson,
         ...(bundle.artifact.viewsJson !== undefined ? { viewsJson: bundle.artifact.viewsJson } : {}),
         idempotencyKey: payload.publish!.idempotencyKey ?? `focus:${payload.jobId}`,
         ...(payload.publish!.federation !== undefined ? { federation: payload.publish!.federation } : {}),
