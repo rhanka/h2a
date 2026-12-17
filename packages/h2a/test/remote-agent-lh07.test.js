@@ -1441,6 +1441,12 @@ test("instance lifecycle on live link: ready.revokedInstances before snapshot, i
       const fpA = formatWET2Fingerprint(Buffer.from(rawPubA, "base64"));
       assert.match(fpA, /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/);
       {
+        // C5-HB-02d: the live `fx.client` above has published a pong anchor, so a
+        // client constructed on that root owes the resume hold-off and would come up
+        // `disconnected` instead of `ready`. This sub-block is not testing the
+        // hold-off (lh09 does), it borrows the same root for a second peer, so forget
+        // the anchor first -- the durable wait it stands for is proved in lh09.
+        rmSync(join(fx.dirs.root, "remote-control", "trunk-pong-anchor.json"), { force: true });
         const peerBad = new FakeBinaryTrunkPeer({ meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clock: fx.clock, env: TEST_ENV });
         peerBad.registerEnrolment({ nodeId: fx.key.nodeId, enrolmentRef: "enr-badbind", publicKeyPem: fx.key.publicKeyPem });
         const cBad = new TrunkClient({
