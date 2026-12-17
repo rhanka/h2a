@@ -10,6 +10,7 @@ import test from 'node:test';
 import { prepareCentralMcpForLaunch } from '../../h2a-runtime/dist/central-mcp.js';
 import { setH2aConfig } from '../../h2a-runtime/dist/config.js';
 import { bridgeCentralMcpStdio } from '../dist/runtime/mcp-central-client.js';
+import { centralMcpClientEndpoint } from '../dist/runtime/mcp-central-discovery.js';
 import { currentIdentity, prepareAuthority } from '../src/runtime/handover/admission.js';
 import { createAuthenticatedServer } from '../src/runtime/handover/authenticated-http.js';
 import { ConnectionAuthentication } from '../src/runtime/handover/authentication.js';
@@ -17,7 +18,10 @@ import { recordGenerationEnd } from '../src/runtime/handover/generation-end.js';
 import { marker } from './helpers/mh-l0-fixtures.js';
 import { descriptor, json } from './helpers/mh-l3-network.js';
 
-test('live-bridge-and-lane-launch-follow-central-to-new-port', { timeout: 15000 }, async t => {
+test('live-bridge-and-lane-launch-follow-central-to-new-port', { timeout: 30000 }, t => follow(t, false));
+test('idle bridge follows a new publication after exhausting the dead owner budget', { timeout: 30000 }, t => follow(t, true));
+
+async function follow(t, idle) {
   const dir = mkdtempSync(join(tmpdir(), 'bridge-follow-'));
   const runtimeBase = join(dir, 'run'), root = join(dir, 'store');
   const directory = join(runtimeBase, 'h2a-mcp-central');
@@ -73,11 +77,15 @@ test('live-bridge-and-lane-launch-follow-central-to-new-port', { timeout: 15000 
   const launch = () => prepareCentralMcpForLaunch({ profile: 'claude', cwd: dir, paths: { runtimeBase } });
   assert.equal((await launch()).endpoint, one.publication.endpoint);
 
-  let now = Date.now(), id = 0;
+  let now = Date.now(), id = 0, tick, attempts = 0;
   t.mock.method(Date, 'now', () => now);
   // Drive demand independently of the real one-second supervision interval.
   const interval = globalThis.setInterval;
-  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => interval(fn, ms === 1000 ? 60000 : ms, ...args));
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms !== 1000) return interval(fn, ms, ...args);
+    tick = fn;
+    return interval(() => {}, 60000);
+  });
   const reader = createInterface({ input: stdout });
   const rpc = async (method, params) => {
     stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
@@ -87,7 +95,8 @@ test('live-bridge-and-lane-launch-follow-central-to-new-port', { timeout: 15000 
     }
   };
   const tool = (name = 'h2a_identity_status', args = {}) => rpc('tools/call', { name, arguments: args });
-  running = bridgeCentralMcpStdio({ runtimeBase, stdin, stdout, workspaceRoot: dir });
+  running = bridgeCentralMcpStdio({ runtimeBase, stdin, stdout, workspaceRoot: dir,
+    ensure: async () => { attempts++; throw new Error('fixture relaunch failed'); } });
   await rpc('initialize', { protocolVersion: '2025-06-18' });
   assert.equal((await tool()).generation, 1);
   await stop(one);
@@ -99,18 +108,43 @@ test('live-bridge-and-lane-launch-follow-central-to-new-port', { timeout: 15000 
 
   await stop(two);
   assert.equal((await tool()).data.code, 'central_unavailable');
-  now += 61000;
-  assert.equal((await tool()).data.code, 'central_unavailable');
+  if (idle) {
+    // A stale process incarnation proves death without signalling a process.
+    publish({ publication: { ...two.publication, processIdentity: { ...identity, startTime: identity.startTime + 1 } } });
+    for (const advance of [1100, 1100, 2100, 4100]) {
+      now += advance;
+      assert.equal((await tool()).data.code, 'central_unavailable');
+    }
+    assert.equal(attempts, 3);
+  } else {
+    now += 61000;
+    assert.equal((await tool()).data.code, 'central_unavailable');
+    assert.equal(attempts, 0);
+  }
   publish(three);
   now += 1000;
+  if (idle) {
+    const gap = once(reader, 'line', { signal: AbortSignal.timeout(5000) });
+    tick();
+    assert.equal(JSON.parse((await gap)[0]).params.reason, 'generation_replaced');
+  }
   const status = await tool();
   const lane = await tool('h2a_run', { profile: 'claude', name: 'fixture-lane', workspace: dir, prompt: 'Fixture', background: true });
+  const inherited = { ...process.env };
   const prepared = await launch();
   const third = { generation: 3, session: 'session-3' };
   assert.deepEqual({ firstAfterRestart, status, lane, prepared }, {
     firstAfterRestart: { generation: 2, session: 'session-2' }, status: third, lane: third,
     prepared: { status: 'central', generation: three.publication.generation, endpoint: three.publication.endpoint }
   });
-  assert.equal(readFileSync(join(dir, ".mcp.json"), "utf8").trim(), three.publication.endpoint);
+  assert.equal(readFileSync(join(dir, '.mcp.json'), 'utf8').trim(), three.publication.endpoint);
+  assert.equal(centralMcpClientEndpoint(inherited, { runtimeBase }).args[2], three.publication.endpoint);
   assert.deepEqual(calls.filter(([, name]) => name === 'h2a_run'), [[3, 'h2a_run']]);
-});
+  assert.equal(attempts, idle ? 3 : 0);
+
+  const fixed = { ...three.publication, endpointMode: 'fixed',
+    handoverCapabilities: { ...three.publication.handoverCapabilities, endpointPinned: true } };
+  publish({ publication: fixed });
+  assert.throws(() => centralMcpClientEndpoint(inherited, { runtimeBase }), /does not match/);
+  assert.equal((await launch()).status, 'degraded');
+}
