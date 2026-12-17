@@ -306,4 +306,18 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
     expect(argv[at - 2]).toBe("--ro-bind");
   });
 
+  it("alias-conflict-refused: duplicate, aliased and mask-swallowed targets are refused", () => {
+    expect(refusal({ stateMasks: [`${HOME}/.local/state/h2a`] }).code).toBe("agy-cage-alias-conflict");
+    expect(refusal({ stateMasks: [`${HOME}/.local/state/../state/h2a-extra`] }).code).toBe("agy-cage-alias-conflict");
+    expect(refusal({ stateMasks: [`${HOME}/.local/state/h2a/`] }).code).toBe("agy-cage-alias-conflict");
+    expect(refusal({ readMasks: [WORKTREE] }).code).toBe("agy-cage-alias-conflict");
+    expect(refusal({ stateMasks: [`${HOME}/.npm`] }).code).toBe("agy-cage-alias-conflict");
+    // A mask policy that cannot be resolved is fail-closed, never silently empty.
+    const bare: FakeFs = {
+      dirs: [HOME, `${HOME}/trusted`, REPO, WORKTREE, RUN_TMP],
+      files: { [HOOKS]: HOOKS_SHA },
+    };
+    expect(refusal({}, bare).code).toBe("agy-cage-mask-policy-missing");
+    expect(refusal({ readMasks: [`${HOME}/mask-missing`] }).code).toBe("agy-cage-mask-policy-missing");
+  });
 });
