@@ -1058,7 +1058,7 @@ describe("main", () => {
       expect.any(Array),
       "proj",
       undefined,
-      { attachedTerminal: true, sessionClass: "background" },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
     );
   });
 
@@ -1081,7 +1081,7 @@ describe("main", () => {
       expect.any(Array),
       "proj",
       undefined,
-      { attachedTerminal: true, sessionClass: "background" },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
     );
   });
 
@@ -1109,7 +1109,7 @@ describe("main", () => {
         expect.any(Array),
         "proj",
         undefined,
-        { attachedTerminal: true, sessionClass: "human" },
+        { attachedTerminal: true, sessionClass: "human", refuseExisting: true },
       );
     } finally {
       if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
@@ -1143,7 +1143,7 @@ describe("main", () => {
         expect.any(Array),
         "proj",
         undefined,
-        { attachedTerminal: true, sessionClass: "background" },
+        { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
       );
       const err = stderrWrite.mock.calls.map((call) => String(call[0])).join("");
       expect(err).toContain("h2a resume proj --attach");
@@ -1183,7 +1183,7 @@ describe("main", () => {
         expect.any(Array),
         "proj",
         undefined,
-        { attachedTerminal: true, sessionClass: "background" },
+        { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
       );
     } finally {
       if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);
@@ -1221,7 +1221,7 @@ describe("main", () => {
           expect.any(Array),
           "proj",
           undefined,
-          { attachedTerminal: true, sessionClass: "background" },
+          { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
         );
       } finally {
         if (stdinTty) Object.defineProperty(process.stdin, "isTTY", stdinTty);

@@ -6465,6 +6465,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         const liveActTarget = hostIsExisting && actLiveness === "live"
           ? { kind: hostResolution.kind, name: hostResolution.name }
           : undefined;
+        if (
+          opts.tmux === true &&
+          hostIsExisting &&
+          hostResolution.kind === "local-native"
+        ) {
+          process.stderr.write(
+            `[h2a] --tmux ignored for ${displaySlug}: an existing session keeps its recorded host (--tmux only applies to a brand-new session).\n`,
+          );
+        }
         // A live NATIVE session can be an EMPTY PTY: the pty host outlives its
         // agent and keeps a bare login shell alive, so "running" is not "an
         // agent is running". Adoption is only correct when the host proves an
@@ -6483,6 +6492,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 1;
             return;
           }
+          // Reconnecting preserves the running agent's class and restore policy.
+          // A background row can be absent from the human resume lookup.
+          if (opts.attach) {
+            process.exitCode = attachNativeSession(liveActTarget.name);
+          } else {
+            process.stderr.write(`[h2a] attach: h2a attach ${displaySlug}\n`);
+          }
+          return;
         }
         // Idle is a TMUX pane concept; a live native session is conservatively
         // NOT idle (never auto-replaced without an explicit --replace).
@@ -6596,15 +6613,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
-        if (
-          opts.tmux === true &&
-          hostIsExisting &&
-          hostResolution.kind === "local-native"
-        ) {
-          process.stderr.write(
-            `[h2a] --tmux ignored for ${displaySlug}: an existing session keeps its recorded host (--tmux only applies to a brand-new session).\n`,
-          );
-        }
         const resumeHost: SessionHostKind = hostIsExisting
           ? hostResolution.kind === "local-native"
             ? "native"
@@ -6631,9 +6639,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
-        // A live NATIVE session without --replace deliberately falls PAST
-        // these tmux gates to the start path: startNativeSession ADOPTS the
-        // existing native session (Lot A semantics) — nothing is killed.
         if (
           liveActTarget &&
           liveActTarget.kind === "local-tmux" &&
@@ -6885,6 +6890,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeSlug,
                 {
                   sessionClass,
+                  refuseExisting: true,
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
               ))
@@ -6895,7 +6901,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeArgs,
                 resumeSlug,
                 undefined,
-                { sessionClass, attachedTerminal: true },
+                { sessionClass, attachedTerminal: true, refuseExisting: true },
               );
         enrollFromRun({
           profile,
@@ -6951,10 +6957,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         process.stderr.write(`[h2a] attach: h2a attach ${resumeSlug}\n`);
         process.stderr.write(
-          `[h2a] background session: h2a resume ${resumeSlug} --attach from your terminal\n`,
-        );
-        process.stderr.write(
-          `[h2a] without --attach it is background and cannot approve trust\n`,
+          "[h2a] A background session cannot approve trust, even after you attach.\n" +
+            "[h2a] For trust, safely stop this session, verify its writer has exited, then launch afresh from your terminal.\n" +
+            `[h2a] Run h2a resume ${resumeSlug} --attach with the profile and conversation ID if needed.\n`,
         );
       },
     );
