@@ -46,16 +46,41 @@ import { enableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import {
   activeRemoteUpRunner,
+  drainRemoteUpRunnerForCli,
   productionUpWiring,
   startRemoteUpRunnerForCli,
-  stopRemoteUpRunnerForCli
+  stopRemoteUpRunnerForCli,
+  type CliUpRunnerOptions
 } from "./cli-up-runner.js";
+import { REMOTE_DRAIN_MAX_MS } from "./up-runner.js";
 
 export interface RemoteRunnerWorkerOptions extends RemoteRunnerRecordOptions {
   readonly root: string;
   /** The parent that spawned us; defaults to `process.ppid` at entry. */
   readonly parentPid?: number;
   readonly maxLifetimeMs?: number;
+  /**
+   * H9: the transport and native host the worker serves through.
+   *
+   * Production passes nothing and gets `productionUpWiring`; a test passes the
+   * fake peer and the fake PTY host, because the point of a drain test is that
+   * everything EXCEPT those two is the real serving path: the control socket,
+   * the record, the serving latch, the durable authority, the bridge, the lease
+   * port and the `bye`.
+   */
+  readonly wiring?: Pick<
+    CliUpRunnerOptions,
+    | "connector"
+    | "contract"
+    | "catalogue"
+    | "catalogueSource"
+    | "bridge"
+    | "input"
+    | "scope"
+    | "qualifiedClockSources"
+    | "readBootMs"
+    | "clock"
+  >;
 }
 
 export type RemoteRunnerWorkerResult =
@@ -85,6 +110,21 @@ export async function startRemoteRunnerWorker(
       // no runner of our own
     }
     clearRemoteRunnerRecord(options, runnerId);
+  };
+
+  /**
+   * H9 (ruling Q7): the one exit a serving worker takes, bounded by
+   * `REMOTE_DRAIN_MAX_MS` and reported before it leaves.
+   */
+  const drainThenLeave = async (reason: string): Promise<void> => {
+    try {
+      await drainRemoteUpRunnerForCli(reason, { deadlineMs: REMOTE_DRAIN_MAX_MS });
+    } catch {
+      // A drain that threw is still a drain that must not keep the worker alive.
+    } finally {
+      cleanup();
+      process.exit(0);
+    }
   };
 
   try {
@@ -125,14 +165,15 @@ export async function startRemoteRunnerWorker(
       ...options,
       runnerId,
       socketPath,
-      handle: (request: RemoteRunnerControlRequest): RemoteRunnerControlResponse => {
-        const response = handleWorkerControl(request, runnerId, cleanup);
-        if (request.op === "stop") {
-          // Answer FIRST, then leave: the caller must learn that its request
-          // was accepted, not merely that the socket closed.
-          setImmediate(() => process.exit(0));
-        }
-        return response;
+      handle: (request: RemoteRunnerControlRequest): RemoteRunnerControlResponse =>
+        handleWorkerControl(request, runnerId),
+      // H9 (ruling Q7): the drain runs AFTER the reply has left the socket and
+      // BEFORE the process leaves, which is the order audit G18 found broken --
+      // `process.exit(0)` used to follow the stop directly, so the releases the
+      // broker needed were started and abandoned.
+      onAnswered: (response: RemoteRunnerControlResponse): void => {
+        if (response.op !== "stop" || response.ok !== true) return;
+        void drainThenLeave("down");
       }
     });
     if (!started.ok) {
@@ -150,15 +191,21 @@ export async function startRemoteRunnerWorker(
       return { ok: false, reason: "runner-record-unwritable" };
     }
 
+    // H9: the wiring is a seam, not a hardcode. Production passes nothing and
+    // gets the WebSocket transport and the real catalogue projector; a drain
+    // test passes its fake peer and PTY host so everything else stays real.
+    const wiring =
+      options.wiring ??
+      productionUpWiring({
+        root: options.root,
+        configDir: options.configDir!,
+        env: options.env ?? process.env
+      });
     const runner = startRemoteUpRunnerForCli({
       root: options.root,
       configDir: options.configDir!,
       env: options.env ?? process.env,
-      ...productionUpWiring({
-        root: options.root,
-        configDir: options.configDir!,
-        env: options.env ?? process.env
-      })
+      ...wiring
     });
     if (!runner.ok) {
       // The worker still exists: the record and the socket are how an operator
@@ -181,8 +228,7 @@ export async function startRemoteRunnerWorker(
 
 function handleWorkerControl(
   request: RemoteRunnerControlRequest,
-  runnerId: string,
-  cleanup: () => void
+  runnerId: string
 ): RemoteRunnerControlResponse {
   if (request.op === "status") {
     const runner = activeRemoteUpRunner();
@@ -196,7 +242,8 @@ function handleWorkerControl(
     };
   }
   if (request.op === "stop") {
-    cleanup();
+    // The answer only. The drain that follows it is the worker's exit path
+    // (`onAnswered`), so the reply leaves before the releases are awaited.
     return { ok: true, op: "stop", running: false, runnerId, pid: process.pid };
   }
   // `revoke-session` is answered by the runner's own revocation path; a worker
@@ -268,6 +315,26 @@ export async function runRemoteRunnerWorkerCli(
     stop();
     if (result.ok) clearRemoteRunnerRecord(options, result.runnerId);
   };
+  /**
+   * H9 (ruling Q7): `SIGTERM` and `SIGINT` drain exactly like `down`, because
+   * the operator, the supervisor and `h2a remote down` all end the same worker.
+   * An exit that skipped the releases left the broker holding leases against a
+   * process that was gone (audit G18/G19). The drain is bounded by
+   * `REMOTE_DRAIN_MAX_MS`, so a host that never answers cannot keep a killed
+   * worker resident.
+   */
+  const drainThenDie = (reason: string): void => {
+    void (async (): Promise<void> => {
+      try {
+        await drainRemoteUpRunnerForCli(reason, { deadlineMs: REMOTE_DRAIN_MAX_MS });
+      } catch {
+        // A drain that threw is still a drain that must not keep the worker.
+      } finally {
+        onDie();
+        process.exit(0);
+      }
+    })();
+  };
   // Production detached workers outlive `up`: the startup IPC is severed
   // after the acknowledged verdict, so the parent-death guard never arms.
   // The lifetime deadline is a finite pre-`ready` ceiling: it is disarmed
@@ -303,6 +370,11 @@ export async function runRemoteRunnerWorkerCli(
     // leave an exit code for a process that was never going to reach an exit.
     return exitRefusedRunnerWorker({ cleanup: () => clearRemoteRunnerRecord(options) });
   }
+
+  // H9 (ruling Q7): both signals end in the same bounded drain, because a
+  // supervisor's `SIGTERM` must not leave the broker holding leases either.
+  process.once("SIGTERM", () => drainThenDie("SIGTERM"));
+  process.once("SIGINT", () => drainThenDie("SIGINT"));
 
   // Keep the process alive: the control server and the trunk timer do not by
   // themselves hold the event loop open, and a worker that exits here would be

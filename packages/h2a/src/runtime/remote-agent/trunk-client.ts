@@ -646,15 +646,35 @@ export class TrunkClient {
     return this.#attemptConnect();
   }
 
-  stop(reason = "local-stop"): void {
+  /**
+   * H9 (ruling Q7 step 3): stop the link, and say whether the `bye` that ends it
+   * actually went out. The drain reports that instead of assuming it, because a
+   * `bye` written into a socket the broker never answers is not a flush.
+   *
+   * `bye` carries the broker's own acknowledgement shape when the stop is the
+   * answer to a remote `kill`: `{ reason: 'killed', killId }`
+   * (`trunk-v1-static.ts:670-682` only counts a matching explicit `bye` on the
+   * same authenticated link).
+   */
+  stop(
+    reason = "local-stop",
+    bye?: { readonly reason?: string; readonly killId?: string }
+  ): { readonly byeSent: boolean } {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     this.#resumeHoldOffUntilBootMs = null;
     this.#lastBrokerPongSentBootMs = null;
+    let byeSent = false;
     const conn = this.#activeConn;
     if (conn && !conn.closed) {
       if (conn.phase === "ready" || conn.phase === "syncing") {
-        this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, t: "bye", ch: 0 });
+        byeSent = this.#sendRecord(conn, {
+          v: TRUNK_PROTOCOL_VERSION,
+          t: "bye",
+          ch: 0,
+          ...(bye?.reason !== undefined ? { reason: bye.reason } : {}),
+          ...(bye?.killId !== undefined ? { killId: bye.killId } : {})
+        });
       }
       this.#teardownConnection(conn, reason, { notifyLoss: false });
     }
@@ -666,6 +686,7 @@ export class TrunkClient {
     this.#clearStatusRetryTimer();
     this.#emitLinkEvent({ kind: "stopped", at, reason });
     this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "stopped", at });
+    return { byeSent };
   }
 
   bindInstance(instanceId: string): { readonly ok: boolean; readonly reason?: string } {

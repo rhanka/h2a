@@ -12,6 +12,7 @@ import {
   generateNodeKey,
   nativeCatalogueSid,
   sendRemoteRunnerControl,
+  setShareOptIn,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
 import { REMOTE_RUNNER_STOP_TIMEOUT_MS } from "../dist/runtime/remote-agent/runner-detached.js";
@@ -51,7 +52,7 @@ async function eventually(read, accept, label, timeoutMs = 20_000) {
   for (;;) {
     const value = await read();
     if (accept(value)) return value;
-    assert.ok(Date.now() < deadline, `${label}: ${JSON.stringify(value)}`);
+    assert.ok(Date.now() < deadline, `${typeof label === "function" ? label() : label}: ${JSON.stringify(value)}`);
     await delay(10);
   }
 }
@@ -216,10 +217,15 @@ test("C5-DRN-01: leases are released before `bye`", { timeout: 40_000 }, async (
       seenAtRelease.push(conn !== undefined && conn.decodedClientRecords.some((r) => r.t === "bye"));
     });
     const built = { runner: null };
+    // One boot reading for everything that judges a deadline: the authority the
+    // trunk client publishes, the qualified anchor `ready` carries, and the
+    // lease clock the boundary builds from them. Two sources would disagree.
+    const boot = { ms: 1_000_000 };
     const effects = createRemoteUpNativeEffects({
       ...fx.options,
       catalogue: alwaysAllowedCatalogue(),
       scope: "acct-c5d",
+      readBootMs: () => boot.ms,
       readRunnerAuthority: () => built.runner?.effectGate,
       bridge: { connectNativeClient: host.observer, readTimeoutMs: 20, pollIntervalMs: 5 },
       input: { connectControlPort: host.control }
@@ -232,8 +238,9 @@ test("C5-DRN-01: leases are released before `bye`", { timeout: 40_000 }, async (
       terminalConsumer: effects.terminalConsumer,
       runnerAuthority: effects.runnerAuthority,
       terminalBridge: effects.bridge,
+      readBootMs: () => boot.ms,
       qualifiedClockSources: {
-        bootTimeMs: () => 1_000_000,
+        bootTimeMs: () => boot.ms,
         utcMs: () => peerClock.now(),
         utcErrorBoundMs: () => 5
       }
@@ -241,6 +248,20 @@ test("C5-DRN-01: leases are released before `bye`", { timeout: 40_000 }, async (
     built.runner = runner;
     up = { runner, effects, peer, host };
     assert.equal(runner.start().ok, true);
+    // A fresh `up` starts with zero shared entries: the runner lock claim
+    // revokes every opt-in atomically with `start`. The opt-in a real `on` would
+    // have written therefore goes in AFTER the claim, or the effect gate refuses
+    // the acquire as `stale-incarnation` and there is no lease to release.
+    assert.equal(
+      setShareOptIn({
+        sid: fx.sid,
+        hostGeneration: "gen-1",
+        incarnation: "inc-1",
+        configDir: fx.configDir,
+        env: fx.env
+      }).ok,
+      true
+    );
 
     const conn = await eventually(() => peer.allConnections()[0], Boolean, "the runner opened one link");
     await eventually(() => conn.phase, (p) => p === "ready", "the runner reached ready");
@@ -269,11 +290,12 @@ test("C5-DRN-01: leases are released before `bye`", { timeout: 40_000 }, async (
       action: "acquire",
       leaseExpiresAtMs: peerClock.now() + 600_000
     });
-    await eventually(
+    const answered = await eventually(
       () => frames.find((f) => f.t === "term.ctl.state" || f.t === "err"),
       (v) => v !== undefined,
       "the lease was answered"
     );
+    assert.equal(answered.state, "granted", `the lease was refused: ${JSON.stringify(answered)}`);
     assert.equal(effects.heldLeaseCount(), 1, "a lease is held across the drain");
 
     const started = Date.now();
@@ -300,6 +322,7 @@ test("C5-DRN-01: leases are released before `bye`", { timeout: 40_000 }, async (
 
 /** A worker child that serves one lease, ready to be stopped. */
 async function startServingWorker(fx, releaseMode) {
+  let stderr = "";
   const child = spawn(process.execPath, [CHILD], {
     detached: true,
     stdio: ["ignore", "ignore", "pipe", "ipc"],
@@ -311,19 +334,22 @@ async function startServingWorker(fx, releaseMode) {
       C5_RELEASE_MODE: releaseMode
     }
   });
+  child.stderr.on("data", (chunk) => {
+    stderr += String(chunk);
+  });
   const evidencePath = join(fx.root, "c5-drain-evidence.json");
   await eventually(
     () => {
       if (!existsSync(evidencePath)) return null;
       try {
         const doc = JSON.parse(readFileSync(evidencePath, "utf8"));
-        return doc.granted === true ? doc : doc.error !== undefined ? doc : null;
+        return doc.granted === true || doc.error !== undefined || doc.refusal !== undefined ? doc : null;
       } catch {
         return null;
       }
     },
     (v) => v !== null,
-    "the worker served a lease"
+    () => `the worker served a lease (stderr: ${stderr.slice(-2_000) || "<none>"})`
   );
   const first = JSON.parse(readFileSync(evidencePath, "utf8"));
   assert.equal(first.granted, true, `the worker never took a lease: ${JSON.stringify(first)}`);

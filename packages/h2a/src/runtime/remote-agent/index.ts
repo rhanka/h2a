@@ -405,6 +405,8 @@ export {
   ownerAccessWarningLines,
   createEmptyCatalogueSource,
   createRemoteUpRunner,
+  REMOTE_DRAIN_MAX_MS,
+  type RemoteDrainReport,
   type RemoteUpEnrolment,
   type RemoteUpEndpointCheck,
   type RemoteUpEndpointRefusal,
@@ -528,10 +530,18 @@ export {
   remoteRunnerHost,
   isRemoteRunnerSlotLive,
   cooperateRemoteRunnerSlot,
+  type RemoteRunnerControlRequest,
+  type RemoteRunnerControlResponse,
   type RemoteRunnerRecord,
   type RemoteRunnerWorkerSpawnOptions,
   type RemoteRunnerWorkerStartup
 } from "./runner-control.js";
+export {
+  runRemoteRunnerWorkerCli,
+  startRemoteRunnerWorker,
+  type RemoteRunnerWorkerOptions,
+  type RemoteRunnerWorkerResult
+} from "./runner-worker.js";
 export {
   RUNNER_AUTHORITY_FILENAME,
   resolveRunnerAuthorityPath,
