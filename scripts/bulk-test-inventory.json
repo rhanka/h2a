@@ -27,7 +27,7 @@
   ],
   "packages/h2a/test/candidate-artifacts.test.js": [
     "verify, rehearsal and cross-platform smoke consume the same closed candidate producer",
-    "candidate tarballs include both verified payloads and the exact five-package release cohort"
+    "candidate tarballs include both verified payloads and the exact six-package release cohort"
   ],
   "packages/h2a/test/mh-l1-package.test.js": [
     "MH-L1 prototype should pack/install twice offline with exact runtime, integrated transport and a real legacy node-pty probe"

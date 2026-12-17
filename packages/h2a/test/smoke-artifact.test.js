@@ -57,6 +57,10 @@ assert.ok(PINNED_FOCUS, "the smoke must declare exactly one `const PINNED_FOCUS_
 assert.match(PINNED_FOCUS, RELEASE_TRAIN_RE, "the focus pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train");
 const PINNED_FOCUS_DECL_COUNT = (SMOKE_SOURCE.match(/^const PINNED_FOCUS_VERSION = '[^']*'$/gm) ?? []).length;
 assert.equal(PINNED_FOCUS_DECL_COUNT, 1, "the smoke must declare the focus pin exactly once");
+const PINNED_CLI = /^const PINNED_CLI_VERSION = '([^']+)'$/m.exec(SMOKE_SOURCE)?.[1];
+assert.ok(PINNED_CLI, "the smoke must declare exactly one `const PINNED_CLI_VERSION = 'X.Y.Z'` literal");
+assert.match(PINNED_CLI, RELEASE_TRAIN_RE, "the cli pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train");
+assert.equal((SMOKE_SOURCE.match(/^const PINNED_CLI_VERSION = '[^']*'/gm) ?? []).length, 1, "the smoke must declare the cli pin exactly once");
 
 test("C9 A10/A11: execute smoke orchestration and observe seed, install, faults, identity, prune and PTYs", async () => {
   await observeSmoke(SMOKE_SOURCE, SMOKE_PATH);
@@ -89,6 +93,13 @@ test("C9 A10: smoke must fail when the installed track has a different version",
 test("C9 A10: smoke must fail when the installed focus has a different version", async () => {
   assert.notEqual("0.4.0", PINNED_FOCUS, "the mismatch fixture must differ from the pinned focus train");
   await assert.rejects(observeSmoke(SMOKE_SOURCE, SMOKE_PATH, { loadedFocusVersion: "0.4.0" }), /focus version/);
+});
+
+test("C9 A10: smoke must fail when the installed cli has a different version, bad dep protocol, wrong h2a pin, or wrong bin output", async () => {
+  await assert.rejects(observeSmoke(SMOKE_SOURCE, SMOKE_PATH, { loadedCliVersion: "0.4.0" }), /cli version/);
+  await assert.rejects(observeSmoke(SMOKE_SOURCE, SMOKE_PATH, { cliDeps: { "@sentropic/build-cli": "workspace:*" } }), /forbidden spec/);
+  await assert.rejects(observeSmoke(SMOKE_SOURCE, SMOKE_PATH, { cliH2aDep: "0.98.4" }), /@sentropic\/h2a dep/);
+  await assert.rejects(observeSmoke(SMOKE_SOURCE, SMOKE_PATH, { cliBinVersion: "0.0.0" }), /--version/);
 });
 
 test("C9 A10: smoke must fail when the packaged binary prints the wrong version", async () => {
@@ -244,14 +255,14 @@ test("R8.3: the smoke packs and installs the candidate track tarball, never the 
   );
 });
 
-test(`R8.3: the smoke installs all five candidate tarballs including track at ${PINNED} and focus at ${PINNED_FOCUS}`, async () => {
+test(`R8.3: the smoke installs all six candidate tarballs including track at ${PINNED}, focus at ${PINNED_FOCUS}, and cli at ${PINNED_CLI}`, async () => {
   const observations = await observeSmoke(SMOKE_SOURCE, SMOKE_PATH);
   assert.deepEqual(
     observations.packed.sort(),
-    ["@sentropic/focus", "@sentropic/h2a", "@sentropic/h2a-cli", "@sentropic/h2a-runtime", "@sentropic/track"],
-    "the smoke must pack the four lockstep packages plus the focus candidate",
+    ["@sentropic/cli", "@sentropic/focus", "@sentropic/h2a", "@sentropic/h2a-cli", "@sentropic/h2a-runtime", "@sentropic/track"],
+    "the smoke must pack the four lockstep packages plus the focus and cli candidates",
   );
-  assert.equal(observations.installed.length, 5, "the prefix install must take exactly the five candidate tarballs");
+  assert.equal(observations.installed.length, 6, "the prefix install must take exactly the six candidate tarballs");
   for (const name of ["h2a", "h2a-runtime", "h2a-cli", "track"]) {
     assert.ok(
       observations.installed.some((path) => path.endsWith(`sentropic-${name}-${PINNED}.tgz`)),
@@ -261,6 +272,10 @@ test(`R8.3: the smoke installs all five candidate tarballs including track at ${
   assert.ok(
     observations.installed.some((path) => path.endsWith(`sentropic-focus-${PINNED_FOCUS}.tgz`)),
     `candidate focus must be installed from its local ${PINNED_FOCUS} tarball, never the registry`,
+  );
+  assert.ok(
+    observations.installed.some((path) => path.endsWith(`sentropic-cli-${PINNED_CLI}.tgz`)),
+    `candidate cli must be installed from its local ${PINNED_CLI} tarball, never the registry`,
   );
 });
 
