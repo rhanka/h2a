@@ -27,7 +27,7 @@ const trace = (steps) => ({
     kind: 'list', items: steps.map(s => [s.at, s.author, s.summary].join(' — ')),
 });
 export function composeDecisionDossier(doc, frame = 'column-992') {
-    if (!frame)
+    if (!frame.trim())
         throw new Error('A nonempty diagram frame is required');
     const pages = [];
     const first = doc.sections[0]?.id, last = doc.sections.at(-1)?.id;
@@ -82,7 +82,13 @@ export function composeDecisionDossier(doc, frame = 'column-992') {
         for (const a of doc.annexes) {
             const anchor = doc.sections.find(s => a.backRefs.includes(s.id))?.id ?? last;
             add('annex:' + a.id, 'references', anchor, [heading(a.title), paragraph(a.summary),
-                ...a.blocks.map(b => 'text' in b ? paragraph(b.text) : b)]);
+                ...a.blocks.map(b => {
+                    if (!('text' in b))
+                        return b;
+                    if (b.kind === 'code')
+                        return { kind: 'paragraph', runs: [{ kind: 'plain', text: b.text }] };
+                    return paragraph(b.text);
+                })]);
         }
         if (doc.citations.length)
             add('references', 'references', last, [{ kind: 'references', citationRefs: doc.citations.map(c => c.id) }]);

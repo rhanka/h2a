@@ -39,7 +39,7 @@ const trace = (steps: readonly AmendmentStep[]): Content => ({
 });
 
 export function composeDecisionDossier(doc: DecisionDossierDocument, frame = 'column-992'): Composition {
-  if (!frame) throw new Error('A nonempty diagram frame is required');
+  if (!frame.trim()) throw new Error('A nonempty diagram frame is required');
   const pages: Page[] = [];
   const first = doc.sections[0]?.id, last = doc.sections.at(-1)?.id;
   if (!first || !last) return { pages };
@@ -79,7 +79,11 @@ export function composeDecisionDossier(doc: DecisionDossierDocument, frame = 'co
     for (const a of doc.annexes) {
       const anchor = doc.sections.find(s => a.backRefs.includes(s.id))?.id ?? last;
       add('annex:' + a.id, 'references', anchor, [heading(a.title), paragraph(a.summary),
-        ...a.blocks.map(b => 'text' in b ? paragraph(b.text) : b)]);
+        ...a.blocks.map<Content>(b => {
+          if (!('text' in b)) return b;
+          if (b.kind === 'code') return { kind: 'paragraph', runs: [{ kind: 'plain', text: b.text }] };
+          return paragraph(b.text);
+        })]);
     }
     if (doc.citations.length) add('references', 'references', last,
       [{ kind: 'references', citationRefs: doc.citations.map(c => c.id) }]);
