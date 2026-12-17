@@ -132,3 +132,4 @@ export type {
   FocusManifestValidator,
   FocusViewsDocument,
 } from "./artifact/index.js";
+export { type Composition, FOCUS_COMPOSITION_PIN, composeDecisionDossier, validateComposition } from './composition.js';

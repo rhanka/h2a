@@ -1488,6 +1488,7 @@ test('composition-v1-from-dossier-is-valid-and-pinned', async () => {
   const accepts = new Ajv().compile(schema)
   const { createHash } = await import('node:crypto')
   const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+  assert.equal(focus.FOCUS_COMPOSITION_PIN.contentDigest, 'sha256:6d31c008d7919f52383456f03ab8770f79daa2a5c215a9378522d3cc4871f4a4')
   assert.deepEqual(focus.FOCUS_COMPOSITION_PIN, {
     id: 'focus-composition', version: 1, contentDigest: digest(focus.canonicalJsonString(schema)),
   })
@@ -1512,4 +1513,32 @@ test('composition-v1-from-dossier-is-valid-and-pinned', async () => {
     path: 'composition.json', mimeType: 'application/json', bytes: Buffer.byteLength(artifact.compositionJson),
     digest: digest(artifact.compositionJson),
   })
+})
+
+test('composition v1 preserves evidence anchors, inline runs and the requested frame', async () => {
+  const { composeDecisionDossier, validateComposition } = await import('@sentropic/focus')
+  const doc = withEcosystemDiagram(JSON.parse(readFileSync(join(kit, 'dossier.evidence.template.json'), 'utf8')))
+  doc.sections[0].markdown = 'See **A** *now* [here](#a) test_case_name.\n\n- Alpha\n- Beta'
+  doc.sections.push({ kind: 'outcome', id: 'chosen', targetRef: 'chosen', statement: 'Alpha', modality: 'decision' })
+  doc.amendmentTrace.push({ at: '2026-01-01', author: 'Example', summary: 'Chose Alpha' })
+  const composition = composeDecisionDossier(doc, 'free')
+  const { pages } = composition
+  assert.ok(validateComposition(composition))
+  assert.deepEqual(pages.slice(-4).map(p => p.role), ['outcome', 'trace', 'references', 'references'])
+  assert.equal(pages.find(p => p.role === 'diagram').blocks[0].frame, 'free')
+  assert.ok(pages.at(-2).blocks.every(b => b.sectionId === 'context'))
+  assert.ok(pages.at(-2).blocks.some(b => b.kind === 'table'))
+  assert.deepEqual(pages.at(-1).blocks[0].citationRefs, doc.citations.map(c => c.id))
+  const [prose, list] = pages[2].blocks
+  assert.deepEqual(prose.runs, [
+    { kind: 'plain', text: 'See ' }, { kind: 'strong', text: 'A' },
+    { kind: 'plain', text: ' ' }, { kind: 'emphasis', text: 'now' },
+    { kind: 'plain', text: ' ' }, { kind: 'link', text: 'here', href: '#a' },
+    { kind: 'plain', text: ' test_case_name.' },
+  ])
+  assert.deepEqual(list.items, ['Alpha', 'Beta'])
+  list.splitPoints = [1]
+  assert.ok(validateComposition(composition))
+  delete prose.runs[5].href
+  assert.equal(validateComposition(composition), false)
 })

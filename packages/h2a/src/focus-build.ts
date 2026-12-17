@@ -4,6 +4,7 @@ import { resolve, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
   FOCUS_THEME_MAX_CSS_BYTES,
+  composeDecisionDossier, isReportDocument,
   extractRootThemeCustomProperties,
   validateThemeCss,
   validateThemeId,
@@ -151,7 +152,7 @@ export interface FocusBuildOutcome {
 export interface FocusReleaseBundleOptions extends FocusBuildOptions {
   /** Whether to emit the standalone/fragment HTML output (`true` when writing local `.html`). */
   readonly includeHtml?: boolean;
-  /** Whether to assemble the `focus-dossier/1` release JSONs (`dossier.json`, `focus.manifest.json`, `views.json`). */
+  /** Assemble the dossier, manifest, decision composition and optional diagram views. */
   readonly includeArtifact?: boolean;
   /** Optional prior `focus.manifest.json` object for R3/R4 revision verification. */
   readonly previousManifest?: unknown;
@@ -165,6 +166,7 @@ export interface FocusReleaseArtifactBundle {
   readonly documentJson: string;
   readonly manifestJson: string;
   readonly viewsJson?: string;
+  readonly compositionJson?: string;
 }
 
 export interface FocusReleaseBundleOutcome {
@@ -380,6 +382,8 @@ export function buildFocusReleaseBundle(
       derived.push(buildDerivedFileEntry('views.json', viewsDoc, 'application/json'));
     }
 
+    const composition = isReportDocument(inputDocument) ? undefined : composeDecisionDossier(inputDocument);
+    if (composition) derived.push(buildDerivedFileEntry('composition.json', composition, 'application/json'));
     const manifestDoc = buildFocusArtifactManifest({
       document: inputDocument,
       renderer: rendererSpec,
@@ -401,6 +405,7 @@ export function buildFocusReleaseBundle(
       documentDigest: canonicalDocumentDigest,
       documentJson: canonicalDocumentJson,
       manifestJson,
+      ...(composition && { compositionJson: canonicalJsonString(composition) }),
       ...(viewsJson !== undefined ? { viewsJson } : {}),
     };
   }
