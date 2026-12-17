@@ -83,7 +83,11 @@ mkdirSync(join(root, "remote-control"), { recursive: true, mode: 0o700 });
 writeEvidence();
 
 const contract = createSimulatedTrunkContractProvider();
-const clock = new FakeClock();
+// The peer stamps absolute UTC deadlines (`authorityExpiresAtMs`) and the
+// workstation judges them against its own wall-clock sample, so the two must
+// share one epoch: a peer left on the helper's default start would hand out a
+// deadline that is already past next to `Date.now()`.
+const clock = new FakeClock(Date.now());
 const key = generateNodeKey({ configDir, env });
 if (key.state !== "present") throw new Error(`no node key: ${JSON.stringify(key)}`);
 const peer = new FakeBinaryTrunkPeer({

@@ -127,7 +127,7 @@ function readLeaseClockBinding(options: RemoteUpNativeEffectsOptions): LeaseCloc
   const anchor = readPublishedQualifiedClock({ root: options.root });
   if (anchor.state !== "valid") return null;
   const ready = record.record;
-  const sample = anchor.sample;
+  const sample = anchor.anchor.sample;
   const key = [
     ready.brokerGeneration,
     ready.bootId,

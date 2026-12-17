@@ -17,7 +17,7 @@ import { loadNodeKey } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
-import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
+import type { QualifiedClockSampler, QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import { readRemoteControlKillFlag } from "./service.js";
 import { disableRemoteControlServing } from "./serving-state.js";
@@ -305,6 +305,12 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
    */
   readonly qualifiedClockSources?: QualifiedNativeClockOptions;
   /**
+   * The sampler behind that seam, for a caller that must control WHEN the
+   * sample is taken. H2 takes a fresh one at every `ready` and every strictly
+   * newer renewal, so a test injects readings here instead of spawning chronyc.
+   */
+  readonly clockSampler?: QualifiedClockSampler;
+  /**
    * The terminal bridge serving this runner, when the caller wired one.
    *
    * `h2a remote off` typed in another terminal removes the opt-in and then
@@ -539,6 +545,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       ...(options.qualifiedClockSources !== undefined
         ? { qualifiedClockSources: options.qualifiedClockSources }
         : {}),
+      ...(options.clockSampler !== undefined ? { clockSampler: options.clockSampler } : {}),
       runnerIncarnation,
       // H9 (review amendment 11): the worker's way to learn the link is over.
       onLinkTerminated: (info) => linkTerminationListener?.(info.cause)
