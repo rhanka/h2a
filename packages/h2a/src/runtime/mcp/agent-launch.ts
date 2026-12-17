@@ -769,15 +769,10 @@ const launchBudgetMs = (request: H2aRunRequest): number => request.profile === "
 const durableLaunchReceipt = (workspace: string, name: string, token?: string) => {
   try { const receipt = JSON.parse(readFileSync(join(workspace, ".h2a", "runs", name, "launch.json"), "utf8")); if (!token || receipt.token === token) return receipt; } catch { /* Absent or foreign receipt. */ } };
 
-/** Loaded lazily: the published @sentropic/h2a artifact must not resolve the runtime package at startup. */
-async function placeLaneInOwnScope(lane: LaneScopeRequest): Promise<LaneScopePlacement> {
-  try {
-    const { launchLaneInScope } = await import("@sentropic/h2a-runtime/lane-scope-adapter");
-    return await launchLaneInScope(lane);
-  } catch (error) {
-    return { ok: false, code: "lane-isolation-unavailable", reason: `lane scope adapter unavailable: ${(error as Error).message}` };
-  }
-}
+/** Lazy: the published @sentropic/h2a artifact must not resolve the runtime package at startup. */
+const placeLaneInOwnScope = (lane: LaneScopeRequest): Promise<LaneScopePlacement> =>
+  import("@sentropic/h2a-runtime/lane-scope-adapter").then((adapter) => adapter.launchLaneInScope(lane),
+    (error: Error) => ({ ok: false, code: "lane-isolation-unavailable", reason: `lane scope adapter unavailable: ${error.message}` }));
 
 export async function executeH2aRunWithAsyncSpawn(
   request: H2aRunRequest,
