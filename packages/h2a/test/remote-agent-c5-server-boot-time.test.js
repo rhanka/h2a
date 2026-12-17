@@ -82,7 +82,8 @@ function openLink() {
       clearTimeout: (handle) => clock.clearTimeout(handle)
     },
     catalogue: createEmptyCatalogueSource(),
-    authorityStore: store
+    authorityStore: store,
+    qualifiedClockSources: { bootTimeMs: store.readBootMs, utcMs: () => clock.now(), utcErrorBoundMs: () => 40 }
   });
   client.start();
   assert.equal(client.getState(), "ready", "the link is ready");
@@ -110,13 +111,14 @@ function localDeadlineBootMs(record) {
   return record.serverBootMs + (record.authorityExpiresAtMs - record.serverNowMs);
 }
 
-test("C5-CLK-01: a wall step back never moves the deadline later", () => {
+test("C5-CLK-01: a wall step back never moves the deadline later", async () => {
   for (const stepMs of [-1_000, -10_000, -3_600_000]) {
     const link = openLink();
     try {
       link.clock.advance(RENEW_AFTER_MS);
       link.wall.stepMs = stepMs;
       const deadline = link.renew();
+      await new Promise(setImmediate);
       const bound = link.authority();
       assert.equal(bound.state, "valid", `the renewal is stored (step ${stepMs} ms)`);
       assert.equal(
@@ -136,7 +138,7 @@ test("C5-CLK-01: a wall step back never moves the deadline later", () => {
   }
 });
 
-test("C5-CLK-02: a wall step forward keeps a healthy link", () => {
+test("C5-CLK-02: a wall step forward keeps a healthy link", async () => {
   for (const stepMs of [2_000, 10_000, 3_600_000]) {
     const link = openLink();
     try {
@@ -146,6 +148,7 @@ test("C5-CLK-02: a wall step forward keeps a healthy link", () => {
       assert.equal(link.client.getState(), "ready", `the renewal is accepted (step ${stepMs} ms)`);
       link.clock.advance(RENEW_AFTER_MS);
       const deadline = link.renew();
+      await new Promise(setImmediate);
       const bound = link.authority();
       assert.equal(bound.state, "valid", `the next renewal is stored (step ${stepMs} ms)`);
       assert.equal(

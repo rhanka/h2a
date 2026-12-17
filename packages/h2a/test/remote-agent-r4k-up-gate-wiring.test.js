@@ -7,6 +7,7 @@ import {
   acquireRunnerLock,
   createRemoteUpNativeEffects,
   disableRemoteControlServing,
+  localBootDeadline,
   nativeCatalogueSid,
   publishQualifiedClockAnchor,
   publishRunnerAuthority,
@@ -14,6 +15,7 @@ import {
   setShareOptIn,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
+import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
 
 // REVUE PR #691, P0-2 "la porte n'est câblée sur aucun chemin de production".
 //
@@ -32,6 +34,17 @@ const NOW = 1_700_000_000_000;
 const NATIVE_ID = "r4k-session";
 const IDS = { brokerGeneration: "11", bootId: "12", trunkId: "13" };
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The boot reading this host actually holds. The boundary projects the anchor
+ * onto the LIVE boot clock, so a fixture sample taken at an invented uptime
+ * describes an expired anchor.
+ */
+function liveBootMs() {
+  const bootMs = readBootMs({});
+  assert.ok(bootMs !== null, "publishRunnerAuthority needs CLOCK_BOOTTIME too");
+  return bootMs;
+}
 
 function fixture() {
   assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
@@ -77,9 +90,17 @@ function makeAuthoritative(fx) {
     serverNowMs: NOW
   });
   assert.equal(published.state, "valid", JSON.stringify(published));
+  const anchorSample = { bootTimeMs: liveBootMs(), utcMs: NOW, utcErrorBoundMs: 5 };
+  // REVUE Q4: one atomic record pairing the sample with the deadline it was
+  // taken for, the boot bound projected from it, and the identity it belongs to.
   publishQualifiedClockAnchor({
     root: fx.root,
-    sample: { bootTimeMs: 1_000_000, utcMs: NOW, utcErrorBoundMs: 5 },
+    anchor: {
+      sample: anchorSample,
+      boundExpiresAtMs: NOW + 600_000,
+      bootDeadlineMs: localBootDeadline(anchorSample, NOW + 600_000),
+      ...IDS
+    },
     replace: true
   });
   const opted = setShareOptIn({

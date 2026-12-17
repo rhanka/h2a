@@ -123,7 +123,7 @@ function buildLeaseDeadlineClock(
     readyServerTimeMs: record.record.serverNowMs,
     bootWhenAuthWasSentMs: record.record.serverBootMs,
     monoWhenAuthWasSentMs: performance.now(),
-    qualifiedClock: anchor.sample
+    qualifiedClock: anchor.anchor.sample
   });
 }
 
