@@ -10,6 +10,7 @@ import {
 import { LockTimeoutError, withLocksAsync } from "../local-files/locks.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { interactiveTerminalReceipt, stoppedReceiptFacts } from "../handover/launch-receipt.js";
+import { laneScopePolicy, launchLaneInScope } from "@sentropic/h2a-runtime/lane-scope-adapter";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
@@ -777,10 +778,15 @@ export async function executeH2aRunWithAsyncSpawn(
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
   const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
+  const laneEnv = { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken };
+  // A real launch is placed in its own transient scope or refused, never inside the central scope.
+  const placement = spawnRuntime === spawn && laneScopePolicy(environment) === "required"
+    ? await launchLaneInScope({ runId: request.name, incarnation: launchToken, command: invocation.command, args: invocation.args, cwd: invocation.cwd, env: laneEnv })
+    : undefined;
+  if (placement && !placement.ok) throw Object.assign(new Error(`h2a_run: lane isolation unavailable (${placement.reason})`), { code: placement.code });
   const result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
-    const child = spawnRuntime(invocation.command, invocation.args, {
-      cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"],
-      env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
+    const child = placement?.ok ? placement.child : spawnRuntime(invocation.command, invocation.args, {
+      cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: laneEnv,
     });
     let stdout = "", stderr = "", timedOut = false, overflow = false;
     let escalation: ReturnType<typeof setTimeout> | undefined;
