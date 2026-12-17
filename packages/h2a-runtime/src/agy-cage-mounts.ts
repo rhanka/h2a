@@ -1,15 +1,14 @@
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { compileAgyCageSecretMasks, resolveAgyCageFacts, type AgyCageMaskFacts, type AgyCageMaskRequest } from "./agy-cage-masks.js";
+import { compileAgyCageSecretMasks, resolveAgyCageFacts, type AgyCageMaskFacts, type AgyCageMaskRefusalCode, type AgyCageMaskRequest } from "./agy-cage-masks.js";
 import { isPathUnderPrefix, resolveHomeDir } from "./onboarding-core.js";
 import { isSystemTempPath } from "./scoped-temp.mjs";
 
 /** Closed writable inventory (ARCH §5.2), relative to the resolved home. Nothing else is ever bound read-write. */
 export const AGY_CAGE_WRITABLE_CACHES = [".npm", ".cache/sentropic-probe", ".cache/ms-playwright", ".config/antigravity", ".gemini/antigravity-cli"] as const;
 
-export type AgyCageMountRefusalCode = "agy-cage-mount-request-invalid" | "agy-cage-private-tmp-refused" | "agy-cage-mask-policy-missing" | "agy-cage-hooks-unqualified" | "agy-cage-alias-conflict";
-export interface AgyCageMountRequest {
-  readonly worktree: string; readonly repositoryRoots?: readonly string[]; readonly runTmp: string; readonly command: { readonly file: string; readonly args: readonly string[] };
-  readonly hooks?: { readonly path: string; readonly sha256: string }; readonly readMasks?: readonly string[]; readonly stateMasks?: readonly string[]; readonly env?: Readonly<Record<string, string | undefined>>; readonly uid?: number; }
+export type AgyCageMountRefusalCode = "agy-cage-mount-request-invalid" | "agy-cage-private-tmp-refused" | AgyCageMaskRefusalCode;
+export interface AgyCageMountRequest extends Omit<AgyCageMaskRequest, "home"> {
+  readonly runTmp: string; readonly command: { readonly file: string; readonly args: readonly string[] }; readonly stateMasks?: readonly string[]; readonly uid?: number; }
 export type AgyCageMountPlan =
   | { readonly ok: true; readonly argv: readonly string[]; readonly env: Record<string, string>; readonly worktree: string; readonly runTmp: string }
   | { readonly ok: false; readonly code: AgyCageMountRefusalCode; readonly reason: string; readonly exitCode: number };
@@ -35,36 +34,38 @@ export function agyCageStateMaskTargets(home: string, env: Readonly<Record<strin
 /** Compile the ordered bubblewrap argument vector; callers cannot add, remove or reorder a mount. */
 export function buildAgyCageMountPlan(request: AgyCageMountRequest, maskFacts: AgyCageMaskFacts = {}): AgyCageMountPlan {
   if (typeof request !== "object" || request === null || Object.keys(request).some((key) => !REQUEST_KEYS.has(key))) return refuse("agy-cage-mount-request-invalid", "the cage compiles its own mounts; caller-supplied mount arguments are refused");
-  const facts = resolveAgyCageFacts(maskFacts), env = request.env ?? process.env, home = resolveHomeDir(env), command = request.command, runTmp = request.runTmp;
-  const canonical = (path: unknown): path is string => typeof path === "string" && isAbsolute(path) && facts.real(path) === path;
-  if (!canonical(request.worktree) || !(request.repositoryRoots ?? []).every(canonical)) return refuse("agy-cage-mount-request-invalid", `the lane worktree must be a canonical absolute directory: ${String(request.worktree)}`);
-  if (!command || !isAbsolute(command.file) || basename(command.file) !== "agy" || !Array.isArray(command.args) || !command.args.every((arg) => typeof arg === "string")) return refuse("agy-cage-mount-request-invalid", "the cage runs the fixed agy executable only");
-  if (!canonical(runTmp) || runTmp === "/" || runTmp === home || isSystemTempPath(runTmp) || ((facts.mode(runTmp) ?? 0o077) & 0o077) !== 0) return refuse("agy-cage-private-tmp-refused", `the private /tmp must be a canonical 0700 directory outside the host temp: ${String(runTmp)}`);
-  const secretRequest: AgyCageMaskRequest = {
-    home, worktree: request.worktree, env, ...(request.repositoryRoots ? { repositoryRoots: request.repositoryRoots } : {}),
-    ...(request.readMasks ? { readMasks: request.readMasks } : {}), ...(request.hooks ? { hooks: request.hooks } : {}),
-  };
-  const secrets = compileAgyCageSecretMasks(secretRequest, maskFacts);
-  if (!secrets.ok) return { ok: false, code: secrets.code, reason: secrets.reason, exitCode: secrets.exitCode };
-  const writable = [
-    { source: request.worktree, target: request.worktree },
-    ...AGY_CAGE_WRITABLE_CACHES.map((cache) => join(home, cache)).filter((path) => facts.exists(path) && facts.isDir(path)).map((path) => ({ source: path, target: path })),
-  ];
-  const states = [...agyCageStateMaskTargets(home, env, request.uid), ...(request.stateMasks ?? [])], masked = [...states, ...secrets.masks.map((mask) => mask.target)];
-  const targets = [...writable.map((bind) => bind.target), "/tmp", ...masked];
-  if (new Set(targets).size !== targets.length) return refuse("agy-cage-alias-conflict", "two mounts target the same path");
-  if (!masked.every((target) => isAbsolute(target) && resolve(target) === target)) return refuse("agy-cage-alias-conflict", "a mount target is not its own canonical spelling");
-  if (writable.some((bind) => masked.some((target) => isPathUnderPrefix(bind.target, target)))) return refuse("agy-cage-alias-conflict", "a writable grant would be swallowed by a mask");
-  if ([command.file, secrets.hooks.source].some((path) => masked.some((target) => isPathUnderPrefix(path, target)))) return refuse("agy-cage-alias-conflict", "the executable or the hooks would hide behind a masked runtime installation");
-  return {
-    ok: true, worktree: request.worktree, runTmp, env: secrets.env,
-    argv: [
-      ...BASE_MOUNTS, "--bind", runTmp, "/tmp", ...PRIVATE_TMP_ENV, "--unshare-pid", "--proc", "/proc",
-      ...writable.flatMap((bind) => ["--bind", bind.source, bind.target]),
-      ...states.flatMap((target) => ["--tmpfs", target]),
-      "--ro-bind", secrets.hooks.source, secrets.hooks.target,
-      ...secrets.masks.flatMap((mask) => (mask.kind === "tmpfs" ? ["--tmpfs", mask.target] : ["--ro-bind", "/dev/null", mask.target])),
-      "--", command.file, ...command.args,
-    ],
-  };
+  try {
+    const { worktree, runTmp, command, env = process.env } = request, facts = resolveAgyCageFacts(maskFacts), home = resolveHomeDir(env);
+    const writableDir = (path: string) => isAbsolute(path) && path !== "/" && !isSystemTempPath(path) && facts.real(path) === path && facts.isDir(path)
+      && ![home, ...(request.repositoryRoots ?? [])].some((root) => isPathUnderPrefix(root, path));
+    if (!writableDir(worktree)) return refuse("agy-cage-mount-request-invalid", "expected a dedicated canonical worktree directory");
+    if (!writableDir(runTmp) || ((facts.mode(runTmp) ?? 0) & 0o7777) !== 0o700) return refuse("agy-cage-private-tmp-refused", "expected a private 0700 directory outside host temp");
+    if (!command || !isAbsolute(command.file) || resolve(command.file) !== command.file || basename(command.file) !== "agy" ||
+        !Array.isArray(command.args) || !command.args.every((arg) => typeof arg === "string")) return refuse("agy-cage-mount-request-invalid", "expected the fixed agy executable and string arguments");
+    const executable = facts.real(command.file);
+    if (!executable) return refuse("agy-cage-mount-request-invalid", "cannot resolve the agy executable");
+    const secrets = compileAgyCageSecretMasks({ ...request, home, env }, maskFacts);
+    if (!secrets.ok) return secrets;
+    const { hooks, masks } = secrets, caches = AGY_CAGE_WRITABLE_CACHES.map((cache) => join(home, cache)).filter(facts.exists);
+    if (!caches.every(writableDir)) return refuse("agy-cage-alias-conflict", "writable cache is not a canonical directory");
+    const writable = [worktree, ...caches];
+    if ([runTmp, ...writable].some((root) => isPathUnderPrefix(hooks.source, root))) return refuse("agy-cage-hooks-unqualified", "hooks source is writable");
+    const states = [...agyCageStateMaskTargets(home, env, request.uid), ...(request.stateMasks ?? [])], masked = [...states, ...masks.map((mask) => mask.target)];
+    const targets = ["/", "/dev", "/proc", "/tmp", ...writable, hooks.target, ...masked];
+    if (new Set(targets).size !== targets.length) return refuse("agy-cage-alias-conflict", "two mounts target the same path");
+    if (!states.every((path) => isAbsolute(path) && resolve(path) === path && (!facts.exists(path) || facts.real(path) === path))) return refuse("agy-cage-alias-conflict", "noncanonical state mask");
+    const required = [...writable, command.file, executable, hooks.source, hooks.target];
+    if (required.some((path) => masked.some((target) => isPathUnderPrefix(path, target)))) return refuse("agy-cage-alias-conflict", "a mask hides a required path");
+    return {
+      ok: true, worktree, runTmp, env: secrets.env,
+      argv: [
+        ...BASE_MOUNTS, "--bind", runTmp, "/tmp", ...PRIVATE_TMP_ENV, "--unshare-pid", "--proc", "/proc",
+        ...writable.flatMap((path) => ["--bind", path, path]),
+        ...states.flatMap((target) => ["--tmpfs", target]),
+        "--ro-bind", hooks.source, hooks.target,
+        ...masks.flatMap(({ kind, target }) => kind === "tmpfs" ? ["--tmpfs", target] : ["--ro-bind", "/dev/null", target]),
+        "--", command.file, ...command.args,
+      ],
+    };
+  } catch { return refuse("agy-cage-mount-request-invalid", "cannot resolve the requested mount paths"); }
 }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isPathUnderPrefix, safeRealpath } from "./onboarding-core.js";
 import { isSystemTempPath } from "./scoped-temp.mjs";
@@ -18,22 +18,21 @@ export interface AgyCageMaskRequest {
   readonly hooks?: { readonly path: string; readonly sha256: string }; readonly env?: Readonly<Record<string, string | undefined>>; }
 export type AgyCageSecretMasks = { readonly ok: true; readonly masks: readonly AgyCageMaskEntry[]; readonly hooks: { readonly source: string; readonly target: string }; readonly env: Record<string, string> }
   | { readonly ok: false; readonly code: AgyCageMaskRefusalCode; readonly reason: string; readonly exitCode: number };
-export type AgyCageFacts = {
-  exists: (path: string) => boolean; isDir: (path: string) => boolean; list: (path: string) => readonly string[];
-  sha256: (path: string) => string | undefined; real: (path: string) => string | undefined; mode: (path: string) => number | undefined; };
+export type AgyCageFacts = ReturnType<typeof resolveAgyCageFacts>;
 
 const SECRET_ENV_RE = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|AUTH|SESSION|COOKIE|DOCKER|GITHUB|^GH_/i;
 const DIGEST_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
 const attempt = <T>(read: () => T): T | undefined => { try { return read(); } catch { return undefined; } };
 const refuse = (code: AgyCageMaskRefusalCode, reason: string): AgyCageSecretMasks => ({ ok: false, code, reason, exitCode: AGY_CAGE_MASK_REFUSAL_EXIT });
 
-export const resolveAgyCageFacts = (facts: AgyCageMaskFacts = {}): AgyCageFacts => ({
-  exists: facts.exists ?? existsSync,
-  isDir: facts.isDirectory ?? ((path) => attempt(() => lstatSync(path).isDirectory()) ?? false),
-  list: facts.listDirectory ?? ((path) => attempt(() => readdirSync(path)) ?? []),
-  sha256: facts.sha256 ?? ((path) => attempt(() => createHash("sha256").update(readFileSync(path)).digest("hex"))),
+export const resolveAgyCageFacts = (facts: AgyCageMaskFacts = {}) => ({
+  // Only ENOENT means an optional directory is absent. Other probe failures must reach the compiler.
+  exists: facts.exists ?? ((path: string) => !!lstatSync(path, { throwIfNoEntry: false })),
+  isDir: facts.isDirectory ?? ((path: string) => lstatSync(path).isDirectory()),
+  list: facts.listDirectory ?? ((path: string) => readdirSync(path)),
+  sha256: facts.sha256 ?? ((path: string) => attempt(() => createHash("sha256").update(readFileSync(path)).digest("hex"))),
   real: facts.realpath ?? safeRealpath,
-  mode: facts.mode ?? ((path) => attempt(() => lstatSync(path).mode)),
+  mode: facts.mode ?? ((path: string) => attempt(() => lstatSync(path).mode)),
 });
 
 /** ARCH §5.4: the cage starts from an allowlist, so inherited tokens and agent sockets never cross into it. */
@@ -55,20 +54,24 @@ function qualifyHooks(request: AgyCageMaskRequest, facts: AgyCageFacts): { sourc
 
 /** Compile the secret masks and the hooks mount; any unresolved requirement refuses with exit 97. */
 export function compileAgyCageSecretMasks(request: AgyCageMaskRequest, maskFacts: AgyCageMaskFacts = {}): AgyCageSecretMasks {
-  const facts = resolveAgyCageFacts(maskFacts), hooks = qualifyHooks(request, facts);
-  if ("ok" in hooks) return hooks;
-  const masks: AgyCageMaskEntry[] = [];
-  const overlay = (target: string) => { if (facts.isDir(target)) masks.push({ kind: "tmpfs", target }); };
-  const hide = (target: string) => { if (facts.exists(target) && !facts.isDir(target)) masks.push({ kind: "dev-null", target }); };
-  for (const name of [".ssh", ".gnupg", join(".config", "gh")]) overlay(join(request.home, name));
-  // A worktree .env is no more readable than the host's, so the lane's own secret files are masked too.
-  for (const root of [request.home, ...(request.repositoryRoots ?? []), request.worktree]) {
-    for (const name of [...facts.list(root)].sort()) if (name.startsWith(".env")) hide(join(root, name));
-  }
-  for (const path of request.readMasks ?? []) {
-    if (!isAbsolute(path) || !facts.exists(path)) return refuse("agy-cage-mask-policy-missing", `configured read mask does not resolve: ${path}`);
-    (facts.isDir(path) ? overlay : hide)(path);
-  }
-  if (masks.length === 0) return refuse("agy-cage-mask-policy-missing", "no secret mask could be discovered");
-  return { ok: true, masks, hooks: { source: hooks.source, target: join(request.home, ".gemini/config/hooks.json") }, env: agyCageEnv(request.env) };
+  try {
+    const facts = resolveAgyCageFacts(maskFacts), hooks = qualifyHooks(request, facts);
+    if ("ok" in hooks) return hooks;
+    const masks: AgyCageMaskEntry[] = [], roots = [request.home, ...(request.repositoryRoots ?? []), request.worktree];
+    const defaults = [".ssh", ".gnupg", ".config/gh"].map((name) => join(request.home, name)).filter(facts.exists);
+    const files: string[] = [];
+    for (const root of roots) {
+      if (!isAbsolute(root) || root === "/" || facts.real(root) !== root || !facts.isDir(root)) return refuse("agy-cage-mask-policy-missing", `invalid discovery root: ${root}`);
+      for (const name of [...facts.list(root)].sort()) if (name.startsWith(".env")) files.push(join(root, name));
+    }
+    for (const target of [...defaults, ...files, ...(request.readMasks ?? [])]) {
+      if (target === "/") return refuse("agy-cage-alias-conflict", "cannot mask the filesystem root");
+      if (!isAbsolute(target) || facts.real(target) !== target) return refuse("agy-cage-mask-policy-missing", `secret mask does not resolve canonically: ${target}`);
+      const directory = facts.isDir(target);
+      if (!directory && defaults.includes(target)) return refuse("agy-cage-mask-policy-missing", `expected a secret directory: ${target}`);
+      masks.push({ kind: directory ? "tmpfs" : "dev-null", target });
+    }
+    if (!masks.length) return refuse("agy-cage-mask-policy-missing", "no secret mask could be discovered");
+    return { ok: true, masks, hooks: { source: hooks.source, target: join(request.home, ".gemini/config/hooks.json") }, env: agyCageEnv(request.env) };
+  } catch { return refuse("agy-cage-mask-policy-missing", "secret mask discovery failed"); }
 }
