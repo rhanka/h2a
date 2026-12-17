@@ -12,13 +12,13 @@ with the retired `h2a sentropic` spelling for stored flags only (`--federation`)
 
 | Command | What it does | Network |
 |---|---|---|
-| `h2a cluster login [--federation <name>] [--no-browser] [--tenant <id>] [--timeout <s>] [--no-refresh]` | Browser sign-in: authorization code + PKCE S256, `http://127.0.0.1:<port>/callback` loopback redirect. Prints the URL as the fallback. | AS |
-| `h2a cluster status [--federation <name>] [--json]` | Account (`sub`), tenant (`tid`), token expiry, refresh token yes/no, and this workspace's binding. Without `--federation`, lists all declared federations. Never prints a token. | none |
-| `h2a cluster workspaces [--federation <name>] [--json]` | The workspaces this account can read now on the selected federation, from the `workspaces_list` MCP host tool: id, role, publishable, name; `*` marks the one bound here. Never prints a token. | RS |
-| `h2a cluster bind <workspace-id> [--federation <name>]` | Records the explicit sentropic workspace for this local workspace on the selected federation (recording the `federation` name), after checking it against `workspaces_list`: an id the account cannot read, or cannot publish to, is refused and nothing is recorded. | RS |
-| `h2a cluster unbind [--federation <name>]` | Removes this workspace's binding for the selected federation. | none |
-| `h2a cluster logout [--federation <name>] [--local-only]` | Revokes the refresh and access tokens at the AS revocation endpoint (RFC 7009) when advertised, then removes them locally for the selected federation. A failed revocation still removes them locally and says so. | AS unless `--local-only` |
-| `h2a cluster tools --federation <name> \| --preprod` | The minimal MCP call: `initialize` + `tools/list` on a declared federation's resource server with the stored token, for the bound workspace. `--preprod` is kept as an alias for `--federation preprod`. Refuses without `--federation` (or `--preprod`), and refuses any undeclared resource server or cross-federation token. | RS |
+| `h2a cluster login [--cluster <alias>] [--federation <name>] [--no-browser] [--tenant <id>] [--timeout <s>] [--no-refresh]` | Browser sign-in: authorization code + PKCE S256, `http://127.0.0.1:<port>/callback` loopback redirect. Prints the URL as the fallback. | AS |
+| `h2a cluster status [--cluster <alias>] [--federation <name>] [--json]` | Account (`sub`), tenant (`tid`), token expiry, refresh token yes/no, and this workspace's binding. Targets `--cluster` (else the registry default cluster); without either flag, lists every declared federation and shows a cluster the config does not declare as `declared`. Never prints a token. | none |
+| `h2a cluster workspaces [--cluster <alias>] [--federation <name>] [--json]` | The workspaces this account can read now on the selected federation, from the `workspaces_list` MCP host tool: id, role, publishable, name; `*` marks the one bound here. Never prints a token. | RS |
+| `h2a cluster bind <workspace-id> [--cluster <alias>] [--federation <name>]` | Records the explicit sentropic workspace for this local workspace on the selected federation (recording the `federation` name), after checking it against `workspaces_list`: an id the account cannot read, or cannot publish to, is refused and nothing is recorded. | RS |
+| `h2a cluster unbind [--cluster <alias>] [--federation <name>]` | Removes this workspace's binding for the selected federation. | none |
+| `h2a cluster logout [--cluster <alias>] [--federation <name>] [--local-only]` | Revokes the refresh and access tokens at the AS revocation endpoint (RFC 7009) when advertised, then removes them locally for the selected federation. A failed revocation still removes them locally and says so. | AS unless `--local-only` |
+| `h2a cluster tools --cluster <alias> \| --federation <name> \| --preprod` | The minimal MCP call: `initialize` + `tools/list` on a declared federation's resource server with the stored token, for the bound workspace. `--preprod` is kept as an alias for `--cluster preprod`. Refuses without `--cluster`, `--federation` or `--preprod`, and refuses any undeclared resource server or cross-federation token. | RS |
 
 An expired session (no refresh token, or a refused refresh) prints
 `… run \`h2a cluster login\``, exits 1, and sends nothing to the resource server.
@@ -36,7 +36,7 @@ An expired session (no refresh token, or a refused refresh) prints
   than the token's) or an explicit one the account cannot read. The client counts that answer as
   `workspaces_list` absent (bind recorded with the warnings, `workspaces` says not offered); once
   bound, every call carries the bound `workspaceRef`, and a readable workspace of the right tenant
-  lists normally. `tools --federation <name>` (or `--preprod`) without a binding points to `bind` on
+  lists normally. `tools --cluster <alias>` (or `--preprod`) without a binding points to `bind` on
   such a `-32603`.
 - `publishable` is a hint for choosing. The listing is read live for each `workspaces` and each
   `bind`, and never stored: the binding file keeps the routing choice only (local `ws:` identity,
@@ -99,14 +99,15 @@ and an optional `defaultFederation` under the `sentropic` key (never mutated by 
   or fragment), a plain `clientId`, an optional integer `redirectPort` (`1024..65535`), and an
   optional printable `label` (no control or bidirectional formatting characters).
 
-### Precedence (`flag > env > config default > built-in`)
+### Precedence (`cluster flag > default cluster > env > config default > built-in`)
 
 | Rank | Source | Selection | Endpoint / client settings |
 |---|---|---|---|
-| **1 (highest)** | CLI flag | `--federation <name>` (or `--preprod` alias for `preprod` on `tools`) | Uses the `<name>` entry's declared `issuer`, `mcpUrl`, `clientId`, `redirectPort`, `label` (env overrides directed at another federation never overwrite an explicitly selected federation; built-in `preprod` accepts env overrides only when env/config default also targets `preprod`) |
-| **2** | Environment variables | `H2A_SENTROPIC_FEDERATION` (or `H2A_SENTROPIC_ENV`) | `H2A_SENTROPIC_ISSUER`, `H2A_SENTROPIC_MCP_URL`, `H2A_SENTROPIC_CLIENT_ID` override the selected config/built-in entry |
-| **3** | User config default | `sentropic.defaultFederation` in `config.json` | Uses the declared federation entry in `sentropic.federations` |
-| **4 (lowest)** | Built-in default | `preprod` | `https://preprod.auth.sent-tech.ca` and `https://preprod.sentropic.sent-tech.ca/api/v1/mcp` |
+| **1 (highest)** | CLI flag | `--cluster <alias>` (deprecated spelling: `--federation <name>`; `--preprod` alias for `preprod` on `tools`); an alias naming a federation that only `config.json` declares is accepted too | Uses the `<name>` entry's declared `issuer`, `mcpUrl`, `clientId`, `redirectPort`, `label` (env overrides directed at another federation never overwrite an explicitly selected federation; built-in `preprod` accepts env overrides only when env/config default also targets `preprod`) |
+| **2** | Registry default cluster | `h2a cluster use <alias>` (`defaultAlias` in `clusters.json`) | Same as rank 1, without the flag |
+| **3** | Environment variables | `H2A_SENTROPIC_FEDERATION` (or `H2A_SENTROPIC_ENV`) | `H2A_SENTROPIC_ISSUER`, `H2A_SENTROPIC_MCP_URL`, `H2A_SENTROPIC_CLIENT_ID` override the selected config/built-in entry |
+| **4** | User config default | `sentropic.defaultFederation` in `config.json` | Uses the declared federation entry in `sentropic.federations` |
+| **5 (lowest)** | Built-in default | `preprod` | `https://preprod.auth.sent-tech.ca` and `https://preprod.sentropic.sent-tech.ca/api/v1/mcp` |
 
 ### Environment variables
 
