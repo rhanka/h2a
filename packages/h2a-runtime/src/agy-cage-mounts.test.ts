@@ -287,4 +287,23 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
     });
   });
 
+  it("hooks-required: a missing, untrusted or changed hooks file refuses the launch", () => {
+    const missing = refusal({ hooks: undefined });
+    expect(missing.code).toBe("agy-cage-hooks-unqualified");
+    expect(missing.exitCode).toBe(AGY_CAGE_MASK_REFUSAL_EXIT);
+    expect(refusal({ hooks: { path: HOOKS, sha256: "d".repeat(64) } }).code).toBe("agy-cage-hooks-unqualified");
+    expect(refusal({ hooks: { path: HOOKS, sha256: "not-a-digest" } }).code).toBe("agy-cage-hooks-unqualified");
+    expect(refusal({ hooks: { path: `${WORKTREE}/hooks.json`, sha256: `sha256:${HOOKS_SHA}` } }).code).toBe(
+      "agy-cage-hooks-unqualified",
+    );
+    expect(refusal({ hooks: { path: `${HOME}/missing-hooks.json`, sha256: `sha256:${HOOKS_SHA}` } }).code).toBe(
+      "agy-cage-hooks-unqualified",
+    );
+    const { argv } = plan();
+    const at = argv.indexOf(`${HOME}/.gemini/config/hooks.json`);
+    expect(at).toBeGreaterThan(0);
+    expect(argv[at - 1]).toBe(HOOKS);
+    expect(argv[at - 2]).toBe("--ro-bind");
+  });
+
 });
