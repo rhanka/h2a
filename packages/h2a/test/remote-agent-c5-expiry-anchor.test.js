@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import fs, { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { basename, join, resolve } from "node:path";
 import test from "node:test";
 
 import {
@@ -134,6 +135,7 @@ function openLink(fx, samplerFor) {
     },
     catalogue: createEmptyCatalogueSource(),
     authorityStore: store,
+    runnerIncarnation: fx.runner,
     clockSampler: sampler
   });
   client.start();
@@ -168,6 +170,62 @@ function openLink(fx, samplerFor) {
     }
   };
 }
+
+test("C5-EXP-05 ready and renewal rename each anchor before the matching authority", async (t) => {
+  const fx = fixture();
+  const writes = [];
+  const rename = fs.renameSync;
+  const spy = t.mock.method(fs, "renameSync", (src, dest) => {
+    rename(src, dest);
+    const name = basename(dest);
+    if (name === "qualified-clock.json" || name === "runner-authority.json") writes.push(name);
+  });
+  syncBuiltinESMExports();
+  let link;
+  try {
+    link = openLink(fx, liveSampler);
+    assert.equal(readRunnerAuthority(link.store).reason, "authority-absent", "ready awaits qualification");
+    await link.settled();
+    link.clock.advance(2_000);
+    link.renew();
+    await tick();
+    const order = ["qualified-clock.json", "runner-authority.json"];
+    assert.deepEqual(writes, [...order, ...order]);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+    link?.client.stop("test-teardown");
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-05 term.in remains authorized while renewal waits for its sample", async () => {
+  const fx = gateFixture();
+  const pending = Promise.withResolvers();
+  const link = openLink(fx, (clock) => {
+    const live = liveSampler(clock);
+    return { sample: (options) => options?.fresh ? live.sample() : pending.promise.then(live.sample) };
+  });
+  try {
+    await link.settled();
+    const old = readRunnerAuthority(link.store);
+    assert.deepEqual(ask(fx, link.store), { allowed: true });
+    link.clock.advance(2_000);
+    const deadline = link.renew();
+    await tick();
+    assert.deepEqual(ask(fx, link.store), { allowed: true }, "the old pair is still live");
+    assert.deepEqual(readRunnerAuthority(link.store), old);
+    assert.equal(link.anchor().anchor.boundExpiresAtMs, old.record.authorityExpiresAtMs);
+    pending.resolve();
+    await tick();
+    assert.equal(link.anchor().anchor.boundExpiresAtMs, deadline);
+    assert.equal(readRunnerAuthority(link.store).record.authorityExpiresAtMs, deadline);
+    assert.deepEqual(ask(fx, link.store), { allowed: true });
+  } finally {
+    link.client.stop("test-teardown");
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
 
 test("C5-EXP-01 an unqualified ready removes the old anchor", async () => {
   const fx = fixture();

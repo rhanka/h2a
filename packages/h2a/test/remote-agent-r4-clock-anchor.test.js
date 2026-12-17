@@ -75,6 +75,26 @@ test("RA-R4-08: an anchor is published privately and reads back exactly", () => 
   }
 });
 
+test("C5 interop: v2 round-trips broker hex bootId and base64url trunkId", (t) => {
+  const { root, base } = fixture();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const pair = anchor({ bootTimeMs: 1_111, utcMs: READY, utcErrorBoundMs: 7 }, {
+    brokerGeneration: "18446744073709551617",
+    bootId: "0123456789abcdef0123456789abcdef",
+    trunkId: "aB-_0123456789abcdefgQ"
+  });
+  assert.deepEqual(publishQualifiedClockAnchor({ root, anchor: pair }), { ok: true });
+  assert.deepEqual(readPublishedQualifiedClock({ root }), { state: "valid", anchor: pair });
+  for (const bad of [{ brokerGeneration: "07" }, { bootId: "" }, { trunkId: "a/b" },
+    { bootId: "a".repeat(65) }, { trunkId: 42 }, { bootId: null }]) {
+    const malformed = { ...pair, ...bad };
+    assert.deepEqual(publishQualifiedClockAnchor({ root, anchor: malformed, replace: true }),
+      { ok: false, reason: "anchor-invalid" });
+    writeFileSync(resolveQualifiedClockPath(root), JSON.stringify({ version: 2, ...malformed }));
+    assert.equal(readPublishedQualifiedClock({ root }).state, "invalid");
+  }
+});
+
 test("RA-R4-08: an absent anchor is a named state, never a synthesized sample", () => {
   const fx = fixture();
   try {
