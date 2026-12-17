@@ -180,4 +180,42 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
     ]);
   });
 
+  it("only-approved-writes: the writable inventory is closed and caller-supplied mounts are refused", () => {
+    const { argv } = plan();
+    expect(bindPairs(argv).map((bind) => [bind.source, bind.target])).toEqual([
+      [RUN_TMP, "/tmp"],
+      [WORKTREE, WORKTREE],
+      [`${HOME}/.npm`, `${HOME}/.npm`],
+      [`${HOME}/.cache/sentropic-probe`, `${HOME}/.cache/sentropic-probe`],
+      [`${HOME}/.cache/ms-playwright`, `${HOME}/.cache/ms-playwright`],
+      [`${HOME}/.config/antigravity`, `${HOME}/.config/antigravity`],
+      [`${HOME}/.gemini/antigravity-cli`, `${HOME}/.gemini/antigravity-cli`],
+    ]);
+    expect([...AGY_CAGE_WRITABLE_CACHES]).toEqual([
+      ".npm",
+      ".cache/sentropic-probe",
+      ".cache/ms-playwright",
+      ".config/antigravity",
+      ".gemini/antigravity-cli",
+    ]);
+    for (const excluded of [
+      `${HOME}/.cache`,
+      `${HOME}/.codex`,
+      `${HOME}/.gemini`,
+      `${HOME}/.config/gh`,
+      `${HOME}/src/sibling`,
+      REPO,
+      `${REPO}/.git`,
+      "/tmp",
+    ]) {
+      expect(argv).not.toContain(excluded);
+    }
+    // No caller-controlled writable root, extra mount or ISO_RW-style grant can be smuggled in.
+    const smuggledRoots = refusal({ writableRoots: [REPO] } as unknown as Partial<AgyCageMountRequest>);
+    expect(smuggledRoots.code).toBe("agy-cage-mount-request-invalid");
+    expect(smuggledRoots.exitCode).toBe(AGY_CAGE_MASK_REFUSAL_EXIT);
+    const smuggledMounts = refusal({ extraMounts: ["--bind", REPO, REPO] } as unknown as Partial<AgyCageMountRequest>);
+    expect(smuggledMounts.code).toBe("agy-cage-mount-request-invalid");
+  });
+
 });
