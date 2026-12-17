@@ -533,7 +533,7 @@ import {
   type LineageId,
 } from "./lineage-lease.js";
 import { checkReadiness } from "./readiness.js";
-import { registerSentropicCommand } from "./sentropic/cli.js";
+import { registerRemovedSentropicCommand } from "./sentropic/cli.js";
 import { registerClusterCommand } from "./sentropic/cluster-registry.js";
 import { createInterface } from "node:readline";
 const H2A_RUN_API_VERSION = "h2a.run/v1";
@@ -4196,8 +4196,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       },
     );
 
-  // sentropic publish client (preprod): login / status / bind / unbind / logout / tools.
-  registerSentropicCommand(program);
+  // `h2a sentropic` was removed; its verbs live under `h2a cluster` (owner order, 16/12).
+  registerRemovedSentropicCommand(program);
   registerClusterCommand(program);
 
   const authCommand = program
