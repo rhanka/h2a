@@ -32,6 +32,7 @@ import {
   generateNodeKey,
   nativeCatalogueSid,
   readShareAllowlist,
+  readTrunkPongAnchorBootMs,
   setShareOptIn,
   TrunkClient
 } from "../dist/runtime/remote-agent/index.js";
@@ -1188,8 +1189,11 @@ ready.unref?.();
   if (childSock) { try { childSock.destroy(); } catch { /* ignore */ } }
 
   // Relaunch agent on same root
+  const lastPong = readTrunkPongAnchorBootMs(fx.storeDir);
+  assert.notEqual(lastPong, null, "SIGKILL leaves the broker pong anchor intact");
   const stack2 = setupRealStack(fx, () => [socketPath], { key, enrolmentRef, pollIntervalMs: 100 });
   const conn2 = stack2.conn;
+  assert.equal(conn2?.phase, "ready", "LH-09b #22 must reconnect after the broker pong window before replay");
   stack2.peer.sendWatchStart(conn2);
   await stack2.optIn(sid);
   const rx2 = new HostReceiver();
