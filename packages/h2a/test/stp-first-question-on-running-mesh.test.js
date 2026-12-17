@@ -409,3 +409,29 @@ test("only the newly minted key authenticates discovery and the single turn", as
   assert.deepEqual(stdout, ["Hi [REDACTED]"]);
   assert.deepEqual(stderr, []);
 });
+
+test("second-turn-pipe-safe", { timeout: 20000 }, async (t) => {
+  const home = cliHome(t);
+  const gw = await startFakeGateway();
+  t.after(gw.stop);
+  writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
+  const input = "first 🐝\r\n\nsecond\n/clear\nthird\n/exit\nignored\n";
+  const bare = await invokeCli([], home, { input });
+  assert.equal(bare.status, 0);
+  assert.match(bare.stdout, /Usage:/);
+  assert.deepEqual(gw.paths, []);
+
+  const chat = await invokeCli(["chat"], home, { input });
+  assert.equal(chat.status, 0, chat.stderr);
+  assert.equal(chat.stderr, "");
+  assert.equal(chat.stdout, "mesh answer\n".repeat(3));
+  const first = { role: "user", content: "first 🐝" };
+  assert.deepEqual(gw.turns.map(({ messages }) => messages), [
+    [first],
+    [first, { role: "assistant", content: "mesh answer" }, { role: "user", content: "second" }],
+    [{ role: "user", content: "third" }],
+  ]);
+  const [a, b, c] = gw.sessions;
+  assert.equal(a.clientSessionId, b.clientSessionId);
+  assert.notEqual(a.clientSessionId, c.clientSessionId);
+});
