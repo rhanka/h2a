@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AGY_CAGE_GATE_MAX_SLOTS,
   admitAgyCageRun,
@@ -65,8 +65,7 @@ function makeGateFixture(init: FixtureInit = {}): GateFixture {
     isAlive: (pid) => alive.has(pid),
     sleep: (ms) =>
       new Promise<void>((resolve) => {
-        clock += ms;
-        sleepers.push(resolve);
+        sleepers.push(() => { clock += ms; resolve(); });
       }),
     pollMs: 1_000,
   };
@@ -94,9 +93,35 @@ function track(admission: Promise<AgyCageGateAdmission>): { done: boolean; value
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("AGY-CAGE-01 C3 shared fleet gate", () => {
+  it("concurrent-admission-atomic: twelve simultaneous admissions stop at six and count each waiter once", async () => {
+    // Start with a fresh sequence so the six waiters span 9 -> 10 even in isolation.
+    vi.resetModules();
+    const { admitAgyCageRun } = await import("./agy-cage-gate.js");
+    const gate = makeGateFixture();
+    const attempts = Array.from({ length: 12 }, () => track(admitAgyCageRun(gate.deps)));
+    await flush();
+    await flush();
+    expect(attempts.filter((attempt) => attempt.done)).toHaveLength(6);
+    expect(gate.held.size).toBe(6);
+    expect(gate.pending.size).toBe(6);
+    expect(new Set([...gate.pending.values()].map((entry) => entry.queuedAtMs)).size).toBe(1);
+    const slots = attempts.flatMap((attempt) => (attempt.value?.ok ? [attempt.value.lease.slot.index] : []));
+    expect(slots).toHaveLength(6);
+    expect(new Set(slots).size).toBe(6);
+    expect(gate.heldBy("native")).toBe(6);
+    gate.held.delete(1);
+    gate.tick();
+    await flush();
+    expect(attempts[6]?.value).toMatchObject({ ok: true, lease: { slot: { index: 1 } } });
+    expect(attempts.filter((attempt) => attempt.done)).toHaveLength(7);
+    expect(gate.held.size).toBe(6);
+    expect(gate.pending.size).toBe(5);
+    expect(new Set(attempts.flatMap((attempt) => (attempt.value?.ok ? [attempt.value.lease.slot.index] : []))).size).toBe(6);
+  });
+
   it("seventh-agy-waits: a seventh AGY queues on the fleet's six shared slots and enters when one frees", async () => {
     expect(AGY_CAGE_GATE_MAX_SLOTS).toBe(6);
-    expect(resolveAgyCageGateDir({ XDG_RUNTIME_DIR: "/run/user/1000" })).toBe("/run/user/1000/agy-gate");
+    expect(resolveAgyCageGateDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, 1000)).toBe("/run/user/1000/agy-gate");
     expect(resolveAgyCageGateDir({})).toBeUndefined();
     expect(resolveAgyCageGateDir({ XDG_RUNTIME_DIR: "relative/run" })).toBeUndefined();
     const gate = makeGateFixture({ wrapper: [1, 2, 3, 4, 5, 6] });
@@ -139,27 +164,6 @@ describe("AGY-CAGE-01 C3 shared fleet gate", () => {
     expect(seventh.value?.ok && seventh.value.lease.slot.index).toBe(6);
     expect(gate.held.size).toBe(6);
     expect(gate.heldBy("native")).toBe(2);
-  });
-
-  it("concurrent-admission-atomic: twelve simultaneous admissions stop at six and count each waiter once", async () => {
-    const gate = makeGateFixture();
-    const attempts = Array.from({ length: 12 }, () => track(admitAgyCageRun(gate.deps)));
-    await flush();
-    await flush();
-    expect(attempts.filter((attempt) => attempt.done)).toHaveLength(6);
-    expect(gate.held.size).toBe(6);
-    expect(gate.pending.size).toBe(6);
-    const slots = attempts.flatMap((attempt) => (attempt.value?.ok ? [attempt.value.lease.slot.index] : []));
-    expect(slots).toHaveLength(6);
-    expect(new Set(slots).size).toBe(6);
-    expect(gate.heldBy("native")).toBe(6);
-    gate.held.delete(1);
-    gate.tick();
-    await flush();
-    expect(attempts.filter((attempt) => attempt.done)).toHaveLength(7);
-    expect(gate.held.size).toBe(6);
-    expect(gate.pending.size).toBe(5);
-    expect(new Set(attempts.flatMap((attempt) => (attempt.value?.ok ? [attempt.value.lease.slot.index] : []))).size).toBe(6);
   });
 
   it("cancel-waiter: cancelling a queued waiter drops its entry and frees its place", async () => {
@@ -206,5 +210,31 @@ describe("AGY-CAGE-01 C3 shared fleet gate", () => {
     expect(behindLive.value?.ok && behindLive.value.lease.slot.index).toBe(6);
     expect(gate.pending.size).toBe(0);
     expect(gate.held.size).toBe(6);
+  });
+
+  it("refuses an absent shared store and a mismatched wrapper directory", async () => {
+    expect(await admitAgyCageRun({})).toMatchObject({ ok: false, code: "agy-gate-unavailable" });
+    for (const path of ["/", "/run/user/1001", "/other"]) {
+      expect(resolveAgyCageGateDir({ XDG_RUNTIME_DIR: path }, 1000)).toBeUndefined();
+    }
+  });
+
+  it("does not publish a pre-cancelled waiter", async () => {
+    const gate = makeGateFixture();
+    const put = vi.spyOn(gate.deps.store!, "putReservation");
+    expect(await admitAgyCageRun(gate.deps, { signal: AbortSignal.abort() })).toMatchObject({ code: "agy-gate-cancelled" });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("rechecks quota before leasing a slot freed mid-wait", async () => {
+    const controls: Record<string, string> = {};
+    const gate = makeGateFixture({ wrapper: [1, 2, 3, 4, 5, 6], controls });
+    const waiter = admitAgyCageRun(gate.deps);
+    controls["quota-block"] = "2000 depleted";
+    gate.held.delete(1);
+    gate.tick();
+    expect(await waiter).toMatchObject({ ok: false, code: "agy-gate-quota-blocked" });
+    expect(gate.pending.size).toBe(0);
+    expect(gate.held.has(1)).toBe(false);
   });
 });
