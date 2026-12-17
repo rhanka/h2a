@@ -205,3 +205,43 @@ test("C5-HB-02e: a clean stop clears the anchor, so the next `up` dials at once"
     rmSync(link.base, { recursive: true, force: true });
   }
 });
+
+test("C5-HB-02f: a ping on a link that is gone is never answered", () => {
+  const link = openLink({ windowMs: 86_400_000 });
+  try {
+    const first = link.peer.allConnections().at(-1);
+    // The old transport is ABORTED before anything is dialled, and a `probeId`
+    // that arrives on it afterwards must not be answered: row 15 makes the probe
+    // answerable, so an overlap probe on a displaced link is exactly how this
+    // workstation would be mistaken for a stolen key and have its key burned
+    // (`trunk-v1-static.ts:671`, REVIEW amendment 10).
+    link.peer.dropConnection(first, "transport-closed");
+    const pongsBefore = first.decodedClientRecords.filter((r) => r.t === "pong").length;
+    link.peer.sendRecord(first, { t: "ping", ch: 0, at: NOW, probeId: "PROBEID22chars_________".slice(0, 22) });
+    assert.equal(
+      first.decodedClientRecords.filter((r) => r.t === "pong").length,
+      pongsBefore,
+      "the dead link was answered"
+    );
+    // The hold-off is what proves the abort came FIRST: nothing is dialled while
+    // the broker can still hold the old link, and when the dial happens the old
+    // transport is the closed one.
+    assert.equal(link.peer.attemptsFor("c5hb"), 1, "no dial inside the pong window");
+    link.clock.advance(48_000);
+    assert.equal(link.peer.attemptsFor("c5hb"), 2, "the fresh handshake went out after the window");
+    assert.equal(first.closed, true, "the old transport stayed closed");
+    assert.equal(link.client.getState(), "ready", "and the fresh link is ready");
+    // The control: the SAME record on the live connection IS answered, so the
+    // assertion above is about the connection, not about a frame nobody reads.
+    const fresh = link.peer.allConnections().at(-1);
+    assert.notEqual(fresh, first);
+    link.peer.sendRecord(fresh, { t: "ping", ch: 0, at: NOW, probeId: "PROBEID22chars_________".slice(0, 22) });
+    assert.equal(
+      fresh.decodedClientRecords.filter((r) => r.t === "pong" && r.probeId !== undefined).length,
+      1,
+      "the live link answers the probe"
+    );
+  } finally {
+    link.close();
+  }
+});
