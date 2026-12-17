@@ -88,4 +88,25 @@ describe("AGY-CAGE-01 C2 admission", () => {
       scopeOwners: { "h2a-legacy-a-010101.scope": "h-cond" },
     }))).toMatchObject({ admitted: false, code: "lanes-conductor" });
   });
+
+  it("nonlane-scopes-excluded: native terminal hosts, interactive sessions and MCP central are not lanes", () => {
+    const lanes = Array.from({ length: 7 }, (_, index) => lane(`h2a-h-cond--lane${index}-010101.scope`));
+    const nonLane = [
+      ...Array.from({ length: 20 }, (_, index) => lane(`h2a-native-${4_000 + index}-a1b2c3.scope`)),
+      ...Array.from({ length: 20 }, (_, index) => lane(`h2a-session-${index}.scope`)),
+      lane("h2a-mcp-central-1.scope"),
+      lane("h2a-h-cond--stopped-010101.scope", "inactive"),
+      lane("h2a-h-cond--failed-010101.scope", "failed"),
+    ];
+
+    // Seven real lanes plus forty-two non-lane scopes stay under the eight-lane cap.
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
+      scopeUnits: () => [...lanes, ...nonLane],
+    }))).toMatchObject({ admitted: true });
+
+    // The eighth real lane trips the cap although no non-lane scope changed.
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
+      scopeUnits: () => [...lanes, lane("h2a-h-cond--lane7-010101.scope"), ...nonLane],
+    }))).toMatchObject({ admitted: false, code: "lanes-total" });
+  });
 });
