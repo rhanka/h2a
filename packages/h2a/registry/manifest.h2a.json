@@ -858,6 +858,27 @@
       }
     },
     {
+      "name": "h2a_agent_switch",
+      "description": "Attended local conductor transfer. Use full agent instance with cli=muse model=muse-ember-1.1 effort=xhigh or to=instance, optionally handover=UUID. For self use ready, release or claim with the previous envelope ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "additionalProperties": false,
+        "patternProperties": {
+          "^(cli|model|effort|to|handover|ready|release|claim)$": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
       "name": "h2a_conductor",
       "description": "Resolve the live conductor/owner of a workspace (WP-G1, read-only). conductor = the earliest active-claim live agent (WP-G1b), or the live agent registered with role CONDUCTOR (WP-G1a), or null. candidates = all in-workspace live agents. Accepts workspaceId (ws:…) or workspacePath (filesystem path).",
       "inputSchema": {
