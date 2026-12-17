@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { OwnershipRegistry, OperationLedger } from './ownership.js';
 import { WakeJournal, isWakeResidue, wakeResidueItem } from './wake.js';
 import { LaunchJournal } from './launch-memo.js';
-import { establishWriterControl, establishWriterControlAsync, readWriterGate, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
+import { acquireAttachmentLock, establishWriterControl, establishWriterControlAsync, readWriterGate, updateWriterControl, writerDirectory, withExecution, currentExecution, MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
 import { readState, publishState } from './state.js';
 import { digest } from './wire.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
@@ -61,23 +61,31 @@ export class Participants {
       updateWriterControl(this.root, { restriction: verdict, closureEvidenceDigest: proof.evidenceDigest });
     }
   }
-  _attachLocked(attachmentId, context = {}) {
+  _attachLocked(attachmentId, context, asyncWrite = false) {
     if (this.writerControl().gate !== 'OPEN') throw new Error('store_admission_closed');
     const input = { attachmentId, presenceSessionId: `pending:${attachmentId}`, expectedInstance: context.expectedInstance ?? 'identity_disabled' };
     const previous = readState(this.registry.ownerPath(attachmentId), 'ownership');
-    const token = previous && context.attachment?.resume
-      ? this.registry.rebaseline(input, owner => ownerLiveness({ processIdentity: owner.ownerProcessIdentity }, currentIdentity()) === 'dead' ||
-        Boolean(this.authenticationKey && endedOwner(owner, this.marker, this.authenticationKey, this.ledger)))
-      : this.registry.claim(input);
-    const participant = new AttachmentParticipant(this, token, context);
-    this.attachments.set(attachmentId, participant); this.inventoryRevision++;
-    return participant;
+    const proveEnded = context.attachment?.resume
+      ? owner => ownerLiveness({ processIdentity: owner.ownerProcessIdentity }, currentIdentity()) === 'dead' ||
+        Boolean(this.authenticationKey && endedOwner(owner, this.marker, this.authenticationKey, this.ledger))
+      : undefined;
+    const register = token => {
+      const participant = new AttachmentParticipant(this, token, context);
+      this.attachments.set(attachmentId, participant); this.inventoryRevision++;
+      return participant;
+    };
+    if (asyncWrite) return this.registry.publishAttachmentLocked(input, previous, proveEnded).then(register);
+    return register(previous && proveEnded ? this.registry.rebaseline(input, proveEnded) : this.registry.claim(input));
   }
   attach(attachmentId, context = {}) {
     return this.registry.withLock(() => this._attachLocked(attachmentId, context));
   }
-  attachAsync(attachmentId, context = {}, options) {
-    return this.registry.withLockAsync(() => this._attachLocked(attachmentId, context), options);
+  async attachAsync(attachmentId, context = {}, options) {
+    const release = await acquireAttachmentLock(this.registry.lockDirectory, options);
+    try {
+      if (this.registry.indeterminate) throw new Error('reconciliation_required');
+      return await this._attachLocked(attachmentId, context, true);
+    } finally { release(); }
   }
   inventory() {
     this.registry.syncIfExternalChange();

@@ -17,7 +17,10 @@ type Schema = {
     $schema?: string;
     $id?: string;
 };
+declare const text: Schema, id: Schema;
+declare const array: (items: Schema, uniqueItems?: boolean) => Schema;
+declare const object: (properties: Record<string, Schema>, optional?: string[]) => Schema;
 export declare const manifestSchema: Schema;
 export declare const returnSchema: Schema;
 export declare function matchesSchema(schema: Schema, value: unknown): boolean;
-export {};
+export { type Schema, text, id, array, object };
