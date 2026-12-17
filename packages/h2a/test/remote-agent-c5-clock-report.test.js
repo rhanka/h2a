@@ -80,7 +80,7 @@ function openLink(sampler) {
     ...IDS,
     serverTime: new Date(NOW).toISOString(),
     authorityExpiresAtMs: NOW + WINDOW_MS,
-    hardExpiresAt: NOW + 7_200_000
+    hardExpiresAt: new Date(NOW + 7_200_000).toISOString()
   });
   const audits = [];
   const client = new TrunkClient({
