@@ -299,7 +299,7 @@ test("R8.2: verify packs the four lockstep packages, records sha256, uploads the
   const verify = job("verify");
   const pack = verify.steps.find((step) => String(step.run ?? "").includes("node scripts/pack-candidate.mjs"));
   assert.ok(pack, "verify must npm pack the candidate packages");
-  for (const pkg of ["@sentropic/h2a", "@sentropic/h2a-runtime", "@sentropic/h2a-cli", "@sentropic/track", "@sentropic/focus"]) {
+  for (const pkg of ["@sentropic/h2a", "@sentropic/h2a-runtime", "@sentropic/h2a-cli", "@sentropic/track", "@sentropic/focus", "@sentropic/cli"]) {
     assert.ok(
       readFileSync(join(REPO_ROOT, "scripts/pack-candidate.mjs"), "utf8").includes(pkg.replace("@sentropic/", "'") + "'"),
       `verify must pack ${pkg} — the tarball publish later MUST be these exact bytes`,
@@ -369,7 +369,7 @@ test("R8.2: the sha256 manifest covers the FOUR lockstep tarballs — generation
     // Run the real version gate too: the lab contains a coherent package set.
     mkdirSync(join(lab, 'scripts'));
     writeFileSync(join(lab, 'scripts/check-lockstep-versions.mjs'), readFileSync(join(REPO_ROOT, 'scripts/check-lockstep-versions.mjs')));
-    for (const name of ['h2a', 'h2a-cli', 'h2a-runtime', 'track', 'focus']) {
+    for (const name of ['h2a', 'h2a-cli', 'h2a-runtime', 'track', 'focus', 'cli']) {
       const base=join(lab, 'packages', name);mkdirSync(base, {recursive:true});
       writeFileSync(join(base, 'package.json'), readFileSync(join(REPO_ROOT, 'packages', name, 'package.json')));
     }
@@ -392,7 +392,7 @@ test("R8.2: the sha256 manifest covers the FOUR lockstep tarballs — generation
       'printf "candidate original bytes: %s\\n" "$name" > "${dest}/sentropic-${name}-0.98.5.tgz"',
       "",
     ].join("\n"), { mode: 0o700 });
-    writeFileSync(join(lab, "scripts/pack-candidate.mjs"), 'import {execFileSync} from "node:child_process"; for (const name of ["h2a", "h2a-runtime", "h2a-cli", "track", "focus"]) execFileSync("npm", ["pack", "--workspace", "@sentropic/"+name, "--pack-destination", process.argv[2]]);\n');
+    writeFileSync(join(lab, "scripts/pack-candidate.mjs"), 'import {execFileSync} from "node:child_process"; for (const name of ["h2a", "h2a-runtime", "h2a-cli", "track", "focus", "cli"]) execFileSync("npm", ["pack", "--workspace", "@sentropic/"+name, "--pack-destination", process.argv[2]]);\n');
     const runWorkflowScript = (script, name) => {
       const file = join(lab, name);
       // The only ${{ }} expressions in these two scripts resolve to the one
@@ -414,7 +414,7 @@ test("R8.2: the sha256 manifest covers the FOUR lockstep tarballs — generation
       .map((line) => line.trim().split(/\s+/)[1]);
     assert.deepEqual(
       [...covered].sort(),
-      ["sentropic-focus-0.98.5.tgz", "sentropic-h2a-0.98.5.tgz", "sentropic-h2a-cli-0.98.5.tgz", "sentropic-h2a-runtime-0.98.5.tgz", "sentropic-track-0.98.5.tgz"],
+      ["sentropic-cli-0.98.5.tgz", "sentropic-focus-0.98.5.tgz", "sentropic-h2a-0.98.5.tgz", "sentropic-h2a-cli-0.98.5.tgz", "sentropic-h2a-runtime-0.98.5.tgz", "sentropic-track-0.98.5.tgz"],
       "the manifest the pack step GENERATES must cover all FOUR lockstep tarballs — a CLI-only manifest is the round-5 false green",
     );
     assert.equal(
@@ -477,6 +477,7 @@ test("R8.2 (0.98.6 git-shorthand incident): every npm publish tarball arg is an 
     "sentropic-h2a-${v}.tgz",
     "sentropic-h2a-cli-${v}.tgz",
     "sentropic-focus-${v}.tgz",
+    "sentropic-cli-${v}.tgz",
   ]) {
     const holders = publishes.filter((step) => String(step.run).includes(`"./dist-tarballs/${tarball}"`));
     assert.equal(
@@ -748,7 +749,7 @@ test('post-publish smoke waits for exact registry visibility, packument, and tar
   assert.match(script, /--budget-seconds 1200/);
   assert.match(script, /--check-tarball/);
   assert.match(script, /--verify-tarball-integrity/);
-  for (const pkg of ['@sentropic/h2a', '@sentropic/h2a-runtime', '@sentropic/track', '@sentropic/h2a-cli', '@sentropic/focus']) {
+  for (const pkg of ['@sentropic/h2a', '@sentropic/h2a-runtime', '@sentropic/track', '@sentropic/h2a-cli', '@sentropic/focus', '@sentropic/cli']) {
     assert.ok(script.includes(pkg), `RC visibility and tarball wait must cover ${pkg}`);
   }
   const delaysMatch = script.match(/install_delays=\(([^)]+)\)/);
