@@ -68,6 +68,7 @@ function makeGateFixture(init: FixtureInit = {}): GateFixture {
         clock += ms;
         sleepers.push(resolve);
       }),
+    pollMs: 1_000,
   };
   return {
     deps,
