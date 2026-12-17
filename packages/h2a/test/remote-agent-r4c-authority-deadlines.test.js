@@ -199,9 +199,10 @@ test("RA-R4-11: a mismatched, stale or shorter renewal is refused", () => {
     [{ brokerGeneration: "18446744073709551618", stateGeneration: "10" }, "authority-identity-mismatch"],
     [{ bootId: "8", stateGeneration: "10" }, "authority-identity-mismatch"],
     [{ trunkId: "43", stateGeneration: "10" }, "authority-identity-mismatch"],
-    // A renewal must move the state generation forward: replaying the last
-    // accepted one is a replay, an older one is a rollback.
-    [{ stateGeneration: READY.stateGeneration }, "authority-generation-stale"],
+    // Only a REGRESSION is stale. The broker's heartbeats never increment
+    // `state_generation` (`broker-generation.ts:54`), so a renewal that restates
+    // the generation `ready` shipped IS the steady renewal: refusing it latched
+    // every real link closed on its first heartbeat (REVIEW amendment 6).
     [{ stateGeneration: "8" }, "authority-generation-stale"],
     // No bound may move earlier, and a malformed one is not a deadline at all.
     [{ stateGeneration: "10", authorityExpiresAtMs: READY.authorityExpiresAtMs - 1 }, "authority-deadline-shortened"],
@@ -212,6 +213,21 @@ test("RA-R4-11: a mismatched, stale or shorter renewal is refused", () => {
     const result = makeClock().clock.renewAuthority({ ...base, ...patch });
     assert.equal(result.ok, false, `${JSON.stringify(patch)} must refuse`);
     assert.equal(result.reason, reason);
+  }
+
+  // The steady renewal, and the reason the alignment cannot wait for H11: the
+  // same `stateGeneration` with later bounds is what a real 2 s heartbeat
+  // carries, so it must be applied rather than latched into a refusal.
+  {
+    const steady = makeClock();
+    const equal = steady.clock.renewAuthority({
+      ...base,
+      stateGeneration: READY.stateGeneration,
+      authorityExpiresAtMs: READY.authorityExpiresAtMs + 5_800,
+      stateExpiresAtMs: READY.stateExpiresAtMs + 5_800
+    });
+    assert.equal(equal.ok, true, JSON.stringify(equal));
+    assert.equal(equal.authority.stateGeneration, READY.stateGeneration);
   }
 
   // The accepted case: every bound kept, the generation moved forward.
