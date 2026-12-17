@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
+import type { LaneScopeDeps } from "./lane-scope.js";
 import {
   LANE_SCOPE_SLICE,
   buildLaneScopeSpec,
@@ -9,7 +10,6 @@ import {
   launchLaneInScope,
   readLaneCentralCgroup,
   resolveLaneScopeBudget,
-  type LaneScopeAdapterDeps,
 } from "./lane-scope-adapter.js";
 
 const CENTRAL = "/user.slice/user-1000.slice/user@1000.service/h2a-mcp-central.scope";
@@ -21,17 +21,21 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!();
 });
 
-function fakeChild(pid: number | undefined, delayMs = 5): ChildProcess & { killed: string[] } {
-  const child = new EventEmitter() as ChildProcess & { killed: string[] };
+type LaneChild = ChildProcess & { killed: string[] };
+
+function fakeChild(pid: number | undefined, delayMs = 5): LaneChild {
+  const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
   child.killed = [];
-  Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-  if (pid !== undefined) child.pid = pid;
-  child.kill = ((signal?: NodeJS.Signals | number) => {
-    child.killed.push(String(signal ?? "SIGTERM"));
+  child.pid = pid;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.kill = (signal?: string) => {
+    (child.killed as string[]).push(String(signal ?? "SIGTERM"));
     return true;
-  }) as ChildProcess["kill"];
+  };
   if (delayMs >= 0) setTimeout(() => child.emit("close", 0, null), delayMs);
-  return child;
+  return child as unknown as LaneChild;
 }
 
 function enoentChild(): ChildProcess {
@@ -51,12 +55,12 @@ type Fixture = {
 };
 
 /** Fixture-only supervisor: no real systemd, no real D-Bus, no real cgroup. */
-function deps(fixture: Fixture, overrides: Partial<LaneScopeAdapterDeps> = {}): LaneScopeAdapterDeps {
+function deps(fixture: Fixture, overrides: Partial<LaneScopeDeps> = {}): LaneScopeDeps {
   return {
     platform: "linux",
     cgroupRoot: "/sys/fs/cgroup",
     readProcCgroup: () => `0::${fixture.cgroupPath}\n`,
-    readCgroupFile: (path) => {
+    readCgroupFile: (path: string) => {
       const files = fixture.files ?? {
         "memory.high": "1610612736",
         "memory.max": "2147483648",
@@ -69,7 +73,7 @@ function deps(fixture: Fixture, overrides: Partial<LaneScopeAdapterDeps> = {}): 
       if (value === undefined) throw new Error(`ENOENT ${path}`);
       return value;
     },
-    runSystemctl: (args) => {
+    runSystemctl: (args: readonly string[]) => {
       const stop = args[1] === "stop";
       return {
         status: 0,
