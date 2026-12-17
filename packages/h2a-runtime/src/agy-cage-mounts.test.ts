@@ -254,4 +254,37 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
     );
   });
 
+  it("secret-masks-last: every secret mask is emitted after all other mounts, immediately before the command", () => {
+    const { argv } = plan();
+    const dash = argv.indexOf("--");
+    expect(dash).toBeGreaterThan(12);
+    expect(argv.slice(dash - 12, dash)).toEqual([
+      "--tmpfs",
+      `${HOME}/.ssh`,
+      "--tmpfs",
+      `${HOME}/.gnupg`,
+      "--tmpfs",
+      `${HOME}/.config/gh`,
+      "--ro-bind",
+      "/dev/null",
+      `${HOME}/.env`,
+      "--ro-bind",
+      "/dev/null",
+      `${WORKTREE}/.env.local`,
+    ]);
+    expect(argv.slice(dash)).toEqual(["--", AGY_BIN, "--print-timeout", "0", "-p", "brief"]);
+    expect(argv.slice(dash - 12).some((arg) => arg === "--bind")).toBe(false);
+    // The lane's own secret files are masked, and the environment starts from an allowlist.
+    expect(argv).toContain(`${WORKTREE}/.env.local`);
+    expect(agyCageEnv(ENV)).toEqual({
+      HOME,
+      PATH: "/usr/bin:/bin",
+      LANG: "C.UTF-8",
+      XDG_RUNTIME_DIR: `/run/user/${UID}`,
+      TMPDIR: "/tmp",
+      TMP: "/tmp",
+      TEMP: "/tmp",
+    });
+  });
+
 });
