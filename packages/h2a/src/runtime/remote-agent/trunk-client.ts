@@ -519,7 +519,8 @@ export class TrunkClient {
   #pendingStatusPatch: Partial<TrunkLinkStatus> | null = null;
   #instanceManager: TrunkInstanceManager | null = null;
   #activeAuthority: TrunkAuthorityState | null = null;
-  #hardExpiresAtMs: number | null = null;
+  #hardDeadlineBootMs: number | null = null;
+  #workerLifetime?: { onReady: () => void; onEnd: () => void };
 
   constructor(options: TrunkClientOptions) {
     this.#opts = options;
@@ -538,9 +539,16 @@ export class TrunkClient {
   }
 
   getHardExpiryRemainingMs(): number | null {
-    if (this.#hardExpiresAtMs === null || this.#activeConn === null) return null;
-    const s = this.#serverClock(this.#activeConn);
-    return s === null ? null : Math.max(0, this.#hardExpiresAtMs - s.serverNowMs);
+    if (this.#hardDeadlineBootMs === null) return null;
+    const bootMs = readBootMs(this.#authorityStoreOptions());
+    return bootMs === null ? 0 : Math.max(0, this.#hardDeadlineBootMs - bootMs);
+  }
+
+  /** Replay a handshake that completed before the worker installed its handlers. */
+  watchWorkerLifetime(onReady: () => void, onEnd: () => void): void {
+    this.#workerLifetime = { onReady, onEnd };
+    if (this.#terminalStopped) onEnd();
+    else if (this.#hardDeadlineBootMs !== null) onReady();
   }
 
   /**
@@ -724,9 +732,11 @@ export class TrunkClient {
     conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
+      if (delayMs > 2_147_483_647) return this.#armAuthorityDeadline(conn, expiresAtMs);
       this.#fenceRunnerAuthority();
       this.#handleConnectionLoss(conn, "authority-expired", true);
-    }, delayMs);
+      this.#workerLifetime?.onEnd();
+    }, Math.min(delayMs, 2_147_483_647));
   }
 
   #clearAuthorityDeadline(conn: ActiveConnectionState): void {
@@ -751,7 +761,7 @@ export class TrunkClient {
       // Remote control is off: nothing local may keep authorizing effects.
       this.#fenceRunnerAuthority();
       this.#state = "disabled";
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
+      this.#notifyTermination("disabled", this.#opts.clock.now());
       return { ok: false, reason: "remote-control-disabled" };
     }
     if (isRemoteControlKilledByEnv(env)) {
@@ -764,7 +774,7 @@ export class TrunkClient {
       this.#emitAudit({ kind: "kill-switch-env", reason: "killed-by-env" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed-by-env" });
       this.#fenceRunnerAuthority();
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
+      this.#notifyTermination("killed", at);
       return { ok: false, reason: "killed-by-env" };
     }
     if (readRemoteControlKillFlag(this.#opts.root).kill) {
@@ -776,7 +786,7 @@ export class TrunkClient {
       this.#emitAudit({ kind: "kill-switch-file", reason: "killed" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed" });
       this.#fenceRunnerAuthority();
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
+      this.#notifyTermination("killed", at);
       return { ok: false, reason: "killed" };
     }
     if (!this.#opts.contract) {
@@ -999,6 +1009,10 @@ export class TrunkClient {
       return;
     }
 
+    if (rec.t === "enrol.lifecycle") {
+      if (rec.kind !== "hard-expired") return this.#closeProtocolError(conn, "invalid-record");
+      return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+    }
     if (conn.phase === "syncing") {
       this.#dispatchSyncingRecord(conn, rec);
       return;
@@ -1086,7 +1100,7 @@ export class TrunkClient {
         updatedAt: at
       });
       this.#emitAudit({ kind: "auth-refused", reason: code });
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "auth-refused", at });
+      this.#notifyTermination("auth-refused", at);
       return;
     }
     this.#scheduleReconnectBackoff();
@@ -1120,7 +1134,6 @@ export class TrunkClient {
     }
     conn.authority = parse.authority;
     conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
-    this.#hardExpiresAtMs = parse.hardExpiresAtMs;
     // The durable authority lane A checks at the native boundary must speak the
     // same identity this link was just bound to. A record the boundary cannot
     // read is a refusal, not a link that merely logs and runs on.
@@ -1168,6 +1181,10 @@ export class TrunkClient {
     }
     // The link may not outlive the authority it was bound to: the deadline the
     // broker stamped is a bound on serving, not a hint.
+    // Keep the earliest accepted hard ceiling across transport loss and reconnect.
+    const deadline = server.bootMs + (parse.hardExpiresAtMs - server.serverNowMs);
+    this.#hardDeadlineBootMs = Math.min(this.#hardDeadlineBootMs ?? deadline, deadline);
+    this.#workerLifetime?.onReady();
     this.#armAuthorityDeadline(conn, boundExpiresAtMs);
     conn.credit = new TrunkCreditManager({
       maxWindowRecords: MAX_CREDIT_WINDOW_RECORDS,
@@ -1331,13 +1348,6 @@ export class TrunkClient {
         return;
       case "kill":
         this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
-        return;
-      case "enrol.lifecycle":
-        if (rec.kind === "hard-expired") {
-          this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
-        } else {
-          this.#closeProtocolError(conn, "invalid-record");
-        }
         return;
       case "bye":
         this.#handleTerminalCause(conn, "stopped", "bye");
@@ -1558,13 +1568,6 @@ export class TrunkClient {
           return;
         case "kill":
           this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
-          return;
-        case "enrol.lifecycle":
-          if (rec.kind === "hard-expired") {
-            this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
-          } else {
-            this.#closeProtocolError(conn, "invalid-record");
-          }
           return;
         case "bye":
           this.#handleTerminalCause(conn, "stopped", "bye");
@@ -1907,7 +1910,7 @@ export class TrunkClient {
           this.#clearReconnectTimer();
           this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
           this.#state = "disabled";
-          this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
+          this.#notifyTermination("disabled", this.#opts.clock.now());
           return;
         }
         scheduleKillWatchdog();
@@ -1970,6 +1973,11 @@ export class TrunkClient {
     this.#stopIdleLiveness(conn);
   }
 
+  #notifyTermination(cause: TrunkLinkTerminationCause, at: number): void {
+    this.#workerLifetime?.onEnd();
+    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause, at });
+  }
+
   #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
@@ -2016,7 +2024,7 @@ export class TrunkClient {
     });
     this.#emitAudit({ kind: `link-${state}`, reason, linkGeneration: conn.linkGeneration });
     this.#emitLinkEvent({ kind: state, at, reason, linkGeneration: conn.linkGeneration });
-    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: state, at });
+    this.#notifyTermination(state, at);
   }
 
   #closeSyncFault(conn: ActiveConnectionState): void {
