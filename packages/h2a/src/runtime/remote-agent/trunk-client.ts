@@ -94,6 +94,47 @@ import {
 
 const PING_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS = 45_000;
+/**
+ * H7 (ruling Q6, audit G16): a link lost without the broker saying it let go may
+ * still be held by the broker until ITS pong window closes, and dialling inside
+ * that window is what gets this workstation durably quarantined. A fresh
+ * handshake therefore waits until `lastBrokerPongSentBootMs + 47 000`: the
+ * broker's 45 000 ms pong timeout (`trunk-v1-static.ts:139-142`) plus the margin
+ * its close needs to land.
+ */
+const RESUME_HOLD_OFF_MS = 47_000;
+/**
+ * How often the hold-off re-reads `CLOCK_BOOTTIME`. The wait is re-checked
+ * rather than slept as one timer because boottime keeps counting across the
+ * suspend that caused the recovery: a single 47 s timer would wake a machine
+ * that has been asleep for an hour into another 47 s of silence.
+ */
+const RESUME_HOLD_OFF_POLL_MS = 1_000;
+/**
+ * A close FRAME arrived, so the peer is done with the link and the broker is not
+ * holding it: nothing to wait for. `trunk-websocket.ts:89` is the only source of
+ * this shape, and it reports `1006` when the socket died with no frame at all —
+ * the one code that proves nothing, so it is excluded here.
+ */
+const RESUME_HOLD_OFF_CLEAN_CLOSE = /^ws-close-(?!1006)\d{4}$/;
+/** Refusals that already prove the broker dropped the old link. */
+const RESUME_HOLD_OFF_CLEAN_ERR: ReadonlySet<string> = new Set([
+  "broker-fence-pending",
+  "recovery-required",
+  "broker-generation-unconfirmed"
+]);
+/**
+ * Local teardowns where our own close frame cannot have arrived either: the far
+ * side stopped answering, or the transport refused the write. Everything else
+ * local (a protocol error, an expired authority, a kill, a revocation, `bye`) is
+ * a decided close on a live socket, and the frame reaches the broker.
+ */
+const RESUME_HOLD_OFF_LOST_LIVENESS: ReadonlySet<string> = new Set([
+  "pong-timeout",
+  "sync-timeout",
+  "write-error",
+  "encode-error"
+]);
 const IDLE_LIVENESS_INTERVAL_MS = 5_000;
 const KILL_WATCHDOG_INTERVAL_MS = 500;
 const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
@@ -186,6 +227,14 @@ export interface TrunkTerminalConsumer {
   onLinkLost?(info: { readonly linkGeneration: number; readonly reason: string; readonly at: number }): void;
   onLinkTerminated?(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void;
   onLinkReady?(info: { readonly linkGeneration: number; readonly at: number }): void;
+  /**
+   * H7 (ruling Q6): register the recovery to run when the terminal input detects
+   * a clock discontinuity. The consumer is built before this client, so the
+   * client installs its callback instead of being handed one.
+   */
+  onClockDiscontinuity?(
+    listener: ((info: { readonly reason: "clock-jump" | "clock-uncertain" }) => void) | null
+  ): void;
 }
 
 export interface TrunkInstanceBindPayload {
@@ -514,6 +563,15 @@ export class TrunkClient {
   #backoffAttempt = 0;
   #reconnectTimer: unknown = null;
   #lastLostAt: number | null = null;
+  /**
+   * H7: the boot reading at which this workstation last proved liveness to the
+   * broker — it sent a `pong`, or the link was accepted at `ready`. The
+   * broker's own window starts when it last heard from us, so the hold-off is
+   * measured from here and not from the moment we noticed the link was gone.
+   */
+  #lastBrokerPongSentBootMs: number | null = null;
+  /** H7: no dial before this boot reading; `null` when nothing holds us back. */
+  #resumeHoldOffUntilBootMs: number | null = null;
   #statusRetryTimer: unknown = null;
   #pendingStatusPatch: Partial<TrunkLinkStatus> | null = null;
   #instanceManager: TrunkInstanceManager | null = null;
@@ -590,6 +648,8 @@ export class TrunkClient {
   stop(reason = "local-stop"): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
+    this.#resumeHoldOffUntilBootMs = null;
+    this.#lastBrokerPongSentBootMs = null;
     const conn = this.#activeConn;
     if (conn && !conn.closed) {
       if (conn.phase === "ready" || conn.phase === "syncing") {
@@ -1308,6 +1368,7 @@ export class TrunkClient {
         this.#handleAuthorityRecord(conn, rec);
         return;
       case "ping":
+        this.#noteBrokerPongSent();
         this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
         return;
       case "pong":
@@ -1455,6 +1516,9 @@ export class TrunkClient {
     if (!sync.initialCompleted) {
       sync.initialCompleted = true;
       conn.phase = "ready";
+      // H7: the broker has just heard from us, so this is the reading its own
+      // pong window starts from if this link is later lost without a close.
+      this.#noteBrokerPongSent();
       this.#linkGeneration = conn.linkGeneration;
       this.#state = "ready";
       this.#backoffAttempt = 0;
@@ -1528,6 +1592,7 @@ export class TrunkClient {
           this.#handleAuthorityRenew(conn, rec);
           return;
         case "ping":
+          this.#noteBrokerPongSent();
           this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
           return;
         case "pong":
@@ -2012,13 +2077,13 @@ export class TrunkClient {
     const conn = this.#activeConn;
     if (!conn || conn.id !== connId || conn.closed) return;
     // Never leak raw exception text into status or audit.
-    this.#handleConnectionLoss(conn, "transport-error", true);
+    this.#handleConnectionLoss(conn, "transport-error", true, "transport");
   }
 
   #onClose(connId: number, reason?: string): void {
     const conn = this.#activeConn;
     if (!conn || conn.id !== connId || conn.closed) return;
-    this.#handleConnectionLoss(conn, reason ?? "transport-closed", true);
+    this.#handleConnectionLoss(conn, reason ?? "transport-closed", true, "transport");
   }
 
   #teardownConnection(conn: ActiveConnectionState, reason: string, options: { notifyLoss: boolean }): void {
@@ -2074,7 +2139,17 @@ export class TrunkClient {
     }
   }
 
-  #handleConnectionLoss(conn: ActiveConnectionState, reason: string, scheduleReconnect: boolean): void {
+  /**
+   * `origin` is who ended the link: `"transport"` when the connector reported
+   * it, `"local"` when this client decided to close. It is what tells a decided
+   * close (our frame reaches the broker) from a link that simply went away.
+   */
+  #handleConnectionLoss(
+    conn: ActiveConnectionState,
+    reason: string,
+    scheduleReconnect: boolean,
+    origin: "local" | "transport" = "local"
+  ): void {
     if (conn.closed) return;
     const wasReady = conn.phase === "ready" && !this.#terminalStopped;
     this.#teardownConnection(conn, reason, { notifyLoss: wasReady });
@@ -2087,8 +2162,80 @@ export class TrunkClient {
       updatedAt: this.#opts.clock.now()
     });
     if (scheduleReconnect) {
+      this.#holdOffAfterLoss(reason, origin);
       this.#scheduleReconnectBackoff();
     }
+  }
+
+  /** H7: the boot reading every hold-off is measured on. */
+  #bootNowMs(): number | null {
+    return readBootMs(this.#authorityStoreOptions());
+  }
+
+  /** H7: note the liveness proof the broker's window is measured from. */
+  #noteBrokerPongSent(): void {
+    const bootMs = this.#bootNowMs();
+    if (bootMs !== null) this.#lastBrokerPongSentBootMs = bootMs;
+  }
+
+  /** H7: the hold-off still to serve, in milliseconds. */
+  #resumeHoldOffRemainingMs(): number {
+    const until = this.#resumeHoldOffUntilBootMs;
+    if (until === null) return 0;
+    const bootMs = this.#bootNowMs();
+    if (bootMs === null) return 0;
+    return Math.max(0, until - bootMs);
+  }
+
+  /**
+   * H7: what a link loss owes the broker. A close frame from the peer, a refusal
+   * that already says the broker dropped us, a decided local close (our frame
+   * reaches it) and an OS-level transport error (the peer's stack sees that too)
+   * all leave no link to collide with. A loss the workstation merely observed —
+   * a bare `transport-closed`, `1006`, or a liveness timeout — cannot prove the
+   * broker let go, so it leaves the broker holding the link until its own pong
+   * window closes, and dialling inside that window is what gets this workstation
+   * durably quarantined.
+   */
+  #holdOffAfterLoss(reason: string, origin: "local" | "transport"): void {
+    const clean =
+      RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason) ||
+      RESUME_HOLD_OFF_CLEAN_ERR.has(reason) ||
+      reason === "transport-error" ||
+      (origin === "local" && !RESUME_HOLD_OFF_LOST_LIVENESS.has(reason));
+    const anchor = this.#lastBrokerPongSentBootMs;
+    this.#resumeHoldOffUntilBootMs = clean || anchor === null ? null : anchor + RESUME_HOLD_OFF_MS;
+  }
+
+  /**
+   * H7 (ruling Q6): recover from a clock discontinuity.
+   *
+   * The order is the ruling's, and each step is what makes the next one safe:
+   * fence the durable authority FIRST, so no effect can be authorized by the
+   * link that is about to disappear; close the old link, so nothing is left
+   * half-open pointing at a clock the workstation no longer trusts; then
+   * re-handshake, because only a fresh `ready` publishes an authority whose
+   * deadlines are judged on the new baseline.
+   *
+   * Leases are released by the terminal input before it asks for this, in the
+   * same turn the discontinuity was detected.
+   */
+  resumeRecovery(reason = "clock-jump"): { readonly ok: boolean; readonly holdOffMs: number } {
+    if (this.#terminalStopped) return { ok: false, holdOffMs: 0 };
+    this.#fenceRunnerAuthority();
+    const conn = this.#activeConn;
+    const at = this.#opts.clock.now();
+    if (conn !== null) this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
+    this.#state = "disconnected";
+    this.#persistStatus({ state: "disconnected", reason: `resume-recovery:${reason}`, updatedAt: at });
+    this.#emitLinkEvent({ kind: "resume-recovery", at, reason });
+    const anchor = this.#lastBrokerPongSentBootMs;
+    this.#resumeHoldOffUntilBootMs = anchor === null ? null : anchor + RESUME_HOLD_OFF_MS;
+    const holdOffMs = this.#resumeHoldOffRemainingMs();
+    // Never synchronous: the caller is the terminal input's continuity tick, and
+    // a dial inside it would race the leases that tick is still releasing.
+    this.#scheduleReconnectWithDelay(0);
+    return { ok: true, holdOffMs };
   }
 
   #scheduleReconnectBackoff(): void {
@@ -2104,11 +2251,18 @@ export class TrunkClient {
 
   #scheduleReconnectWithDelay(delayMs: number): void {
     if (this.#terminalStopped || this.#reconnectTimer !== null) return;
+    const holdOffWaitMs = Math.min(this.#resumeHoldOffRemainingMs(), RESUME_HOLD_OFF_POLL_MS);
     this.#reconnectTimer = this.#opts.clock.setTimeout(() => {
       this.#reconnectTimer = null;
       if (this.#terminalStopped) return;
+      const remaining = this.#resumeHoldOffRemainingMs();
+      if (remaining > 0) {
+        this.#scheduleReconnectWithDelay(Math.min(remaining, RESUME_HOLD_OFF_POLL_MS));
+        return;
+      }
+      this.#resumeHoldOffUntilBootMs = null;
       this.#attemptConnect();
-    }, delayMs);
+    }, Math.max(delayMs, holdOffWaitMs));
   }
 
   #clearReconnectTimer(): void {

@@ -150,6 +150,15 @@ export interface TerminalInputOptions {
    */
   readonly deadlineClock?: LeaseDeadlineClock;
   /**
+   * H7 (ruling Q6): asked once, in the same turn as the leases are released, when
+   * the continuity check fails. The recovery — fence the durable authority, close
+   * the old link, hold off, re-handshake — belongs to the link and not to the
+   * terminal input, so this is a notification and not an action.
+   */
+  readonly onClockDiscontinuity?: (
+    info: { readonly reason: "clock-jump" | "clock-uncertain" }
+  ) => void;
+  /**
    * H6 (ruling Q4): where the LIVE deadline clock is read. `ready` publishes the
    * authority record and the qualified anchor the clock is built from, and a
    * fenced link removes the record, so a caller must ASK for the clock rather
@@ -186,6 +195,13 @@ export interface TerminalInputModule {
   checkClockContinuity(): void;
   /** H6: how many leases this module still holds, for the drain and for tests. */
   heldLeaseCount(): number;
+  /**
+   * H7: where the link registers its recovery. The consumer is built before the
+   * trunk client exists, so the callback is installed rather than passed.
+   */
+  setClockDiscontinuityListener(
+    listener: ((info: { readonly reason: "clock-jump" | "clock-uncertain" }) => void) | null
+  ): void;
   getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined;
   dispose(): void;
 }
@@ -348,6 +364,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    * live link published and `undefined` while the link is fenced, so no effect
    * is ever judged on the clock of a link that is gone.
    */
+  let clockDiscontinuityListener = options.onClockDiscontinuity ?? null;
+
   function liveDeadlineClock(): LeaseDeadlineClock | undefined {
     return options.readDeadlineClock?.() ?? options.deadlineClock;
   }
@@ -541,6 +559,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
     if (deadlineClock !== lastDeadlineClock) {
       lastDeadlineClock = deadlineClock;
+      // The new clock takes its baseline now, so the very next tick measures the
+      // interval since the binding instead of spending a tick establishing it.
+      deadlineClock.observeContinuity();
       rejudgeHeldLeases(deadlineClock);
       return;
     }
@@ -552,6 +573,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       closeLeaseAtDeadline(lease, "clock-jump");
     }
     audit("control-clock-continuity", 0, "", { reason: continuity.reason });
+    // H7: the leases are gone and the clock is invalid; the link has to be
+    // re-established before anything can be authorized again.
+    clockDiscontinuityListener?.({ reason: continuity.reason ?? "clock-uncertain" });
   }
 
   /** H6: judge every lease still held against the clock that now judges. */
@@ -1799,6 +1823,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
 
     heldLeaseCount(): number {
       return heldLeaseCount();
+    },
+
+    setClockDiscontinuityListener(listener): void {
+      clockDiscontinuityListener = listener;
     },
 
     dispose(): void {

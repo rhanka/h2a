@@ -487,6 +487,14 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
         : {}),
       runnerIncarnation
     });
+    // H7 (ruling Q6): the terminal input detects the discontinuity — it is the
+    // module with the clock and the leases — and THIS client recovers: fence,
+    // close the old link, hold off, re-handshake. Registered on the consumer
+    // because the consumer exists before the link does.
+    const recoveryClient = client;
+    options.terminalConsumer?.onClockDiscontinuity?.((info) => {
+      recoveryClient.resumeRecovery(info.reason);
+    });
     const res = client.start();
     if (!res.ok) {
       // A link that never opened must not keep the slot: the next `up` would
