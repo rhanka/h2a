@@ -193,3 +193,90 @@ test("switch checks launches and eligibility with injected caller observations",
   assert.equal(ready.value.phase, "READY", ready.stdout);
   assert.equal(f.checks[0][2].identity.sessionId, f.sessions[2].sessionId);
 });
+
+import { governanceFixture } from "./helpers/agent-switch.js";
+import { randomUUID } from "node:crypto";
+
+test("claudeReleasesThenMuseWinsAndHandsBack", async () => {
+  const f = governanceFixture();
+  const transfer = async (from, to, id) => {
+    const offer = await f.mcp(from, { agent: from, to, handover: id });
+    assert.equal(offer.phase, "OFFER", offer.error);
+    const ready = await f.turn(to, "ready");
+    assert.equal(ready.phase, "READY", ready.error);
+    const readyRef = f.last();
+    assert.equal(f.election.claimedBy, from);
+    const release = await f.turn(from, "release");
+    assert.equal(release.phase, "RELEASED", release.error);
+    assert.equal(release.holder, null);
+    assert.equal(f.election.claimedBy, null);
+    const releasedRef = f.last(), data = JSON.parse(f.messages.at(-1).body.text);
+    assert.equal(data.previous, readyRef);
+    assert.equal(data.releasedAt, f.events.at(-1).at);
+    const claim = await f.turn(to, "claim");
+    assert.equal(claim.phase, "CLAIMED", claim.error);
+    assert.equal(claim.holder, to);
+    assert.equal(f.claims.length, 1);
+    assert.equal(f.claims[0].instance, to);
+    const claimed = f.last();
+    assert.equal(JSON.parse(f.messages.at(-1).body.text).previous, releasedRef);
+    assert.equal(f.writes.at(-1).options.identity.instance, to);
+    assert.equal(f.writes.at(-1).options.env.H2A_SESSION_CLASS, "human");
+    assert.deepEqual(f.writes.slice(-2).map(w => w.args), [from, to].map(instance => ({ instance, workspacePath: f.binding.repoMainRoot })));
+    const ack = await f.turn(from, "release", readyRef);
+    assert.equal(ack.phase, "ACK", ack.error);
+    assert.equal(JSON.parse(f.messages.at(-1).body.text).previous, claimed);
+    f.reply(to, from, { phase: "CONFIRMED", id, previous: f.last(), address: to, evidence: "CI run 42 passed", decision: "accept lane A", go: "owner review outstanding" });
+    const confirmed = await f.turn(to, "claim", releasedRef);
+    assert.equal(confirmed.phase, "CONFIRMED", confirmed.error);
+    assert.ok(confirmed.next.includes("STOP_PENDING"));
+    assert.equal(f.election.conductor, to);
+  };
+  await transfer(source, muse, f.id);
+  const revision = randomUUID();
+  f.doc.text = f.handover(muse, f.claims[0].at, revision, "claude", "opus");
+  await transfer(muse, source, revision);
+  assert.deepEqual(f.writes.map(w => w.type), ["release", "claim", "release", "claim"]);
+  assert.ok(f.electionReads.filter(o => o.gitCommonDir === f.binding.gitCommonDir).length >= 8);
+  assert.ok(f.electionReads.filter(o => o.workspacePath === f.binding.repoMainRoot).length >= 8);
+});
+
+test("rivalOrLostReplyStopsWorkWithoutClearing", async () => {
+  for (const mode of ["rival", "lost", "fallback", "legacy", "stale", "disagree", "claim lost", "gap", "tamper"]) {
+    const f = governanceFixture();
+    await f.offer();
+    await f.ready();
+    const readyRef = f.last(), send = f.deps.send, write = f.deps.claim;
+    if (mode === "fallback") f.election.candidates.push({ instance: swarm, roles: ["CONDUCTOR"] });
+    if (mode === "legacy") f.claims.push({ instance: swarm, at: f.claims[0].at });
+    if (mode === "stale") f.sessions[2].sessionId = "changed";
+    if (mode === "tamper") f.messages[0].body.text += " ";
+    if (mode === "disagree") f.deps.lookup = () => ({ conductor: null, claimedBy: null });
+    if (mode === "lost") f.deps.send = () => ({ error: "delivery unknown" });
+    const released = await f.turn(source, "release");
+    if (["rival", "claim lost", "gap"].includes(mode)) {
+      assert.equal(released.phase, "RELEASED", released.error);
+      if (mode === "gap") f.events.push({ ...f.events.at(-1), instance: swarm });
+      if (mode === "claim lost") f.deps.send = () => ({ error: "lost" });
+      if (mode === "rival") f.deps.claim = (...args) => {
+        write(...args);
+        f.claims.unshift({ instance: swarm, at: f.events[0].at });
+        f.election.conductor = f.election.claimedBy = swarm;
+        return f.election;
+      };
+      const result = await f.turn(muse, "claim");
+      assert.equal(result.phase, "RECOVERY_REQUIRED", mode);
+      assert.equal(f.writes.length, mode === "gap" ? 1 : 2);
+      assert.equal(f.election.conductor, mode === "gap" ? null : mode === "rival" ? swarm : muse);
+    } else {
+      assert.equal(released.phase, "RECOVERY_REQUIRED", mode);
+      assert.equal(f.writes.length, mode === "lost" ? 1 : 0);
+      assert.equal(f.election.conductor, mode === "lost" ? null : source);
+    }
+    const count = f.writes.length;
+    f.deps.send = send;
+    await f.turn(source, "release", readyRef);
+    assert.equal(f.writes.length, count, mode);
+    assert.equal(f.writes.filter(w => w.type === "release" && w.args.instance !== source).length, 0);
+  }
+});
