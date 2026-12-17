@@ -459,6 +459,13 @@ export {
   type PublishedQualifiedClockRead
 } from "./qualified-clock-anchor.js";
 export {
+  REMOTE_TRUNK_PONG_ANCHOR_FILENAME,
+  resolveTrunkPongAnchorPath,
+  readTrunkPongAnchorBootMs,
+  publishTrunkPongAnchorBootMs,
+  clearTrunkPongAnchor
+} from "./trunk-pong-anchor.js";
+export {
   CHRONY_TRACKING_FILENAMES,
   readSystemClockErrorBoundMs,
   qualifiedNativeClockSources,
