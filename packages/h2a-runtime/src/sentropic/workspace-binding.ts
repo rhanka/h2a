@@ -3,7 +3,7 @@
  *
  * The local workspace is identified by its durable git identity `ws:<sha256>` (the same id
  * track and h2a compute: root commits + linked-worktree name), never by a path or a name. The
- * sentropic workspace is the id the human names explicitly (`h2a sentropic bind <id>`): a
+ * sentropic workspace is the id the human names explicitly (`h2a cluster bind <id>`): a
  * pre-existing workspace is never adopted by name. The binding is a LOCAL routing choice for
  * publishing; it grants nothing — the resource server re-checks membership on every call. It
  * records who bound it (subject, tenant) and nothing of the workspace listing (role,
@@ -151,7 +151,7 @@ function readSlotFile(path: string, expectedOrigin: string, localWorkspace: stri
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw bindingError(`the binding file is damaged (not JSON); run \`h2a sentropic unbind\`: ${path}`);
+    throw bindingError(`the binding file is damaged (not JSON); run \`h2a cluster unbind\`: ${path}`);
   }
   if (
     !isBinding(parsed) ||
@@ -159,7 +159,7 @@ function readSlotFile(path: string, expectedOrigin: string, localWorkspace: stri
     serverKey(parsed.server) !== expectedOrigin ||
     !SENTROPIC_WORKSPACE.test(parsed.workspaceId)
   ) {
-    throw bindingError(`the binding file does not hold this workspace's binding; run \`h2a sentropic unbind\`: ${path}`);
+    throw bindingError(`the binding file does not hold this workspace's binding; run \`h2a cluster unbind\`: ${path}`);
   }
   return parsed;
 }
