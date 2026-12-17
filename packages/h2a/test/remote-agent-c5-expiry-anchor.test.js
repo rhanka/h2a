@@ -1,0 +1,388 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import {
+  TrunkClient,
+  acquireRunnerLock,
+  checkQualifiedClock,
+  createEmptyCatalogueSource,
+  createNativeEffectGate,
+  generateNodeKey,
+  localBootDeadline,
+  publishQualifiedClockAnchor,
+  publishRunnerAuthority,
+  readLinkStatusFile,
+  readPublishedQualifiedClock,
+  readRunnerAuthority,
+  setShareOptIn
+} from "../dist/runtime/remote-agent/index.js";
+import {
+  FakeBinaryTrunkPeer,
+  FakeClock,
+  createSimulatedTrunkContractProvider
+} from "./helpers/remote-trunk-peer.js";
+
+// Remote activation condition (5), increment H4 (audit gaps G9, G10, G11; Q4).
+//
+// Three bindings are pinned here:
+//
+// 1. NO STALE ANCHOR (G10): a `ready` or a renewal that cannot qualify the
+//    clock removes the anchor a previous authority left behind, so the gate
+//    cannot keep authorizing on a sample taken for another boot reading.
+// 2. FRESH PROJECTION (G11/Q4): each strictly newer `authority.renew` takes its
+//    own sample and projects its own boot deadline, which is what lets a
+//    multi-hour session survive: one fixed anchor spends the 0.2 % rate guard
+//    and stops authorizing within seconds of the handshake.
+// 3. NO EXTENSION (Q4.1): a renewal whose deadline does NOT advance keeps the
+//    sample its deadline was already matched to.
+//
+// The gate itself (G9) now judges the deadline instead of only asking that an
+// anchor exists.
+
+const NOW = 1_700_000_000_000;
+const BOOT_AT_NOW = 1_000_000;
+const WINDOW_MS = 5_800;
+const ENROLMENT = {
+  meshId: "example-mesh",
+  tenantId: "example-tenant",
+  endpoint: "wss://remote.example.invalid/trunk",
+  enrolmentRef: "enr-c5exp"
+};
+const IDS = { brokerGeneration: "7", bootId: "7", stateGeneration: "9", trunkId: "42" };
+
+/** Let a settled promise chain run; cheap and deterministic. */
+const tick = () => new Promise((r) => setImmediate(r));
+
+function fixture() {
+  assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
+  const base = mkdtempSync(join(process.env.TMPDIR, "c5exp-"));
+  const root = join(base, "root");
+  const configDir = join(base, "config");
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const env = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: base,
+    TMPDIR: process.env.TMPDIR,
+    XDG_CONFIG_HOME: configDir,
+    H2A_ROOT: root,
+    H2A_REMOTE_CONTROL: "1",
+    H2A_REMOTE_SHARE_MODE: "opt-in",
+    H2A_TEST_FAKES: "1"
+  };
+  return { base, root, configDir, env };
+}
+
+/** The production sampler, injected: readings move with the link's clock. */
+function liveSampler(clock, state = { qualified: true, boundMs: 40 }) {
+  return {
+    sample: async () => {
+      if (!state.qualified) return { ok: false, reason: "clock-uncertain" };
+      return {
+        ok: true,
+        sample: {
+          bootTimeMs: BOOT_AT_NOW + (clock.now() - NOW),
+          utcMs: clock.now(),
+          utcErrorBoundMs: state.boundMs
+        }
+      };
+    }
+  };
+}
+
+function openLink(fx, samplerFor) {
+  const clock = new FakeClock(NOW);
+  const sampler = samplerFor(clock);
+  const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
+  assert.equal(key.state, "present");
+  const contract = createSimulatedTrunkContractProvider();
+  const peer = new FakeBinaryTrunkPeer({ ...ENROLMENT, contract, env: fx.env, clock });
+  peer.registerEnrolment({
+    nodeId: key.nodeId,
+    enrolmentRef: ENROLMENT.enrolmentRef,
+    publicKeyPem: key.publicKeyPem,
+    fingerprint: key.fingerprint
+  });
+  peer.setReadyGeneration({
+    ...IDS,
+    serverTime: new Date(NOW).toISOString(),
+    authorityExpiresAtMs: NOW + WINDOW_MS,
+    hardExpiresAt: NOW + 7_200_000
+  });
+  const store = {
+    configDir: fx.configDir,
+    env: fx.env,
+    readBootMs: () => BOOT_AT_NOW + (clock.now() - NOW)
+  };
+  const client = new TrunkClient({
+    root: fx.root,
+    env: fx.env,
+    enrolment: { ...ENROLMENT, nodeId: key.nodeId },
+    nodeKeyOptions: { configDir: fx.configDir, env: fx.env },
+    connector: peer.createConnector("c5exp"),
+    contract,
+    clock: {
+      now: () => clock.now(),
+      setTimeout: (fn, ms) => clock.setTimeout(fn, ms),
+      clearTimeout: (handle) => clock.clearTimeout(handle)
+    },
+    catalogue: createEmptyCatalogueSource(),
+    authorityStore: store,
+    clockSampler: sampler
+  });
+  client.start();
+  assert.equal(client.getState(), "ready", "the link is ready");
+  const settle = async (predicate) => {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      if (predicate()) return true;
+      if (Date.now() > deadline) return false;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+  return {
+    clock,
+    client,
+    store,
+    settle,
+    /** Wait until the link has reported a qualification at all. */
+    settled: async () => {
+      assert.equal(await settle(() => readLinkStatusFile(fx.root)?.clockQualified !== undefined), true);
+    },
+    anchor: () => readPublishedQualifiedClock({ root: fx.root }),
+    status: () => readLinkStatusFile(fx.root),
+    renew(expiresAtMs = clock.now() + WINDOW_MS) {
+      peer.sendRecord(peer.allConnections()[0], {
+        t: "authority.renew",
+        ch: 0,
+        ...IDS,
+        authorityExpiresAtMs: expiresAtMs
+      });
+      return expiresAtMs;
+    }
+  };
+}
+
+test("C5-EXP-01 an unqualified ready removes the old anchor", async () => {
+  const fx = fixture();
+  try {
+    // An anchor left by a previous authority, for a boot reading an hour old:
+    // nothing about it describes the handshake that follows.
+    assert.equal(
+      publishQualifiedClockAnchor({
+        root: fx.root,
+        sample: { bootTimeMs: BOOT_AT_NOW - 100_000, utcMs: NOW - 3_600_000, utcErrorBoundMs: 40 }
+      }).ok,
+      true
+    );
+    const link = openLink(fx, () => ({ sample: async () => ({ ok: false, reason: "clock-unqualified" }) }));
+    try {
+      await link.settled();
+      assert.equal(link.status().clockQualified, false);
+      assert.deepEqual(link.anchor(), { state: "absent" }, "the stale anchor is removed");
+    } finally {
+      link.client.stop("test-teardown");
+    }
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-01 an unqualified renewal removes the anchor too", async () => {
+  const fx = fixture();
+  try {
+    const state = { qualified: true, boundMs: 40 };
+    const link = openLink(fx, (clock) => liveSampler(clock, state));
+    try {
+      await link.settled();
+      assert.equal(link.anchor().state, "valid", "the handshake installed an anchor");
+      // The clock loses qualification: the next renewal must not leave the old
+      // anchor behind for the gate to keep authorizing on.
+      state.qualified = false;
+      link.clock.advance(2_000);
+      link.renew();
+      assert.equal(await link.settle(() => link.anchor().state === "absent"), true, "the anchor is gone");
+      assert.equal(link.status().clockRefusalReason, "clock-uncertain");
+    } finally {
+      link.client.stop("test-teardown");
+    }
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-03 renewals still authorize after 60 minutes", async () => {
+  const fx = fixture();
+  try {
+    const link = openLink(fx, (clock) => liveSampler(clock));
+    try {
+      await link.settled();
+      assert.equal(link.anchor().state, "valid");
+
+      // 900 renewals at the broker's 4 s early-renew cadence: one hour. One
+      // anchor taken at `ready` cannot carry this session, because each
+      // projection spends the 0.2 % rate guard and the window is only 5.8 s.
+      for (let step = 0; step < 900; step += 1) {
+        link.clock.advance(4_000);
+        link.renew(link.clock.now() + WINDOW_MS);
+        await tick();
+      }
+
+      const record = readRunnerAuthority(link.store);
+      assert.equal(record.state, "valid", "the durable authority is still being renewed");
+      const anchor = link.anchor();
+      assert.equal(anchor.state, "valid", "the anchor is still readable");
+      assert.equal(anchor.sample.utcMs, link.clock.now(), "the anchor is the LAST renewal's own sample");
+      const bootNow = BOOT_AT_NOW + (link.clock.now() - NOW);
+      const projected = localBootDeadline(anchor.sample, record.record.authorityExpiresAtMs);
+      assert.deepEqual(
+        checkQualifiedClock(anchor.sample, record.record.authorityExpiresAtMs, projected, bootNow),
+        { state: "valid" },
+        "an hour in, the qualified clock still authorizes the current window"
+      );
+      assert.equal(link.status().clockQualified, true);
+    } finally {
+      link.client.stop("test-teardown");
+    }
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-04 a renewal never extends an earlier deadline", async () => {
+  const fx = fixture();
+  try {
+    const link = openLink(fx, (clock) => liveSampler(clock));
+    try {
+      await link.settled();
+      const first = link.anchor();
+      assert.equal(first.state, "valid");
+      assert.equal(first.sample.utcMs, NOW);
+
+      // The same deadline again. The client accepts it (only a shrinking
+      // deadline is malformed), takes a fresh sample, and must KEEP the sample
+      // the deadline was matched to: re-projecting the same deadline from a
+      // later sample could move the boot deadline later.
+      link.clock.advance(2_000);
+      link.renew(NOW + WINDOW_MS);
+      assert.equal(
+        await link.settle(() => (link.status().clockSampledAt ?? 0) > NOW),
+        true,
+        "a fresh sample was taken"
+      );
+      assert.deepEqual(link.anchor().sample, first.sample, "the anchor still carries the original sample");
+    } finally {
+      link.client.stop("test-teardown");
+    }
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+// --- the gate -------------------------------------------------------------
+
+function gateFixture() {
+  const fx = fixture();
+  const options = {
+    root: fx.root,
+    configDir: fx.configDir,
+    env: fx.env,
+    now: () => NOW,
+    readBootMs: () => BOOT_AT_NOW
+  };
+  const claim = acquireRunnerLock({ waitMs: 0, ...options });
+  assert.equal(claim.ok, true, "the fixture must own the runner lock");
+  const sid = "n-0123456789abcdef0123456789abcdef";
+  const opted = setShareOptIn({ ...options, sid, hostGeneration: "gen-1", incarnation: "inc-1" });
+  assert.equal(opted.ok, true);
+  return { ...fx, options, sid, shareRevision: opted.entry.shareRevision, runner: claim.handle.owner.token };
+}
+
+function publishGate(fx, { deadlineMs = NOW + 60_000, boundMs = 50 } = {}) {
+  assert.equal(
+    publishQualifiedClockAnchor({
+      root: fx.root,
+      sample: { bootTimeMs: BOOT_AT_NOW, utcMs: NOW, utcErrorBoundMs: boundMs },
+      replace: true
+    }).ok,
+    true
+  );
+  const published = publishRunnerAuthority({
+    ...fx.options,
+    ...IDS,
+    runnerIncarnation: fx.runner,
+    authorityExpiresAtMs: deadlineMs,
+    serverNowMs: NOW
+  });
+  assert.equal(published.state, "valid");
+}
+
+function ask(fx, options = {}) {
+  const gate = createNativeEffectGate({ ...fx.options, ...options });
+  return gate(
+    {
+      sid: fx.sid,
+      generation: "gen-1",
+      incarnation: "inc-1",
+      operation: "term.in",
+      epoch: "1",
+      shareRevision: fx.shareRevision
+    },
+    IDS
+  );
+}
+
+test("C5-EXP-02 the gate refuses past the qualified deadline", () => {
+  const fx = gateFixture();
+  try {
+    publishGate(fx);
+    assert.deepEqual(ask(fx), { allowed: true }, "inside the projection the effect is authorized");
+
+    // The UTC upper bound of the anchor is still before the deadline, but the
+    // boot reading has reached the projected boot deadline: the projection is
+    // what the gate judges, not the raw deadline.
+    const projection = localBootDeadline({ bootTimeMs: BOOT_AT_NOW, utcMs: NOW, utcErrorBoundMs: 50 }, NOW + 60_000);
+    assert.equal(projection, BOOT_AT_NOW + 59_810);
+    assert.equal(ask(fx, { readBootMs: () => projection }).reason, "clock-anchor-expired");
+    assert.equal(ask(fx, { readBootMs: () => projection - 1 }).allowed, true);
+
+    // A boot clock that answered for the authority and then fails at the
+    // boundary refuses: the gate never reads a missing boot clock as "zero
+    // elapsed" and never falls back to the anchor's own past reading.
+    let bootReads = 0;
+    assert.equal(
+      ask(fx, { readBootMs: () => (bootReads++ === 0 ? BOOT_AT_NOW : null) }).reason,
+      "clock-anchor-invalid"
+    );
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-02 the gate refuses on the UTC bound alone", () => {
+  const fx = gateFixture();
+  try {
+    // The anchor admits up to 250 ms of error; a deadline only 200 ms away is
+    // already behind that upper bound, so no boot reading can authorize it.
+    publishGate(fx, { deadlineMs: NOW + 200, boundMs: 250 });
+    assert.equal(ask(fx).reason, "clock-anchor-expired");
+    // The same deadline with a bound that fits inside it authorizes: the
+    // refusal is about the bound, not about the deadline being close.
+    publishGate(fx, { deadlineMs: NOW + 200, boundMs: 100 });
+    assert.deepEqual(ask(fx), { allowed: true });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-02 an absent anchor still refuses before the deadline is even read", () => {
+  const fx = gateFixture();
+  try {
+    publishGate(fx);
+    rmSync(join(fx.root, "remote-control", "qualified-clock.json"), { force: true });
+    assert.equal(ask(fx).reason, "clock-anchor-absent");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
