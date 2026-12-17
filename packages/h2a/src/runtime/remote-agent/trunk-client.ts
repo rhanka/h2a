@@ -37,7 +37,7 @@ import {
 } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
-import { publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
+import { clearQualifiedClockAnchor, publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { readQualifiedNativeClock, type QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import {
@@ -214,7 +214,8 @@ export type TrunkLinkTerminationCause =
   | "killed"
   | "stopped"
   | "disabled"
-  | "auth-refused";
+  | "auth-refused"
+  | "hard-expired";
 
 export interface TrunkTerminalConsumer {
   onOpen(
@@ -581,7 +582,7 @@ export class TrunkClient {
     this.#opts = options;
     this.#protocolVersions = options.protocolVersions && options.protocolVersions.length > 0
       ? [...options.protocolVersions]
-      : [TRUNK_PROTOCOL_VERSION];
+      : [1, 2];
     this.#random = options.random ?? Math.random;
   }
 
@@ -1067,7 +1068,7 @@ export class TrunkClient {
       return;
     }
     const selectedVersion = Math.max(...commonVersions);
-    if (selectedVersion !== TRUNK_PROTOCOL_VERSION) {
+    if (selectedVersion !== 1 && selectedVersion !== 2) {
       this.#closeProtocolError(conn, "unsupported-protocol-version");
       return;
     }
@@ -1369,7 +1370,7 @@ export class TrunkClient {
         return;
       case "ping":
         this.#noteBrokerPongSent();
-        this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
+        this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at, ...(typeof rec.probeId === "string" && rec.probeId.length > 0 ? { probeId: rec.probeId } : {}) });
         return;
       case "pong":
         conn.lastPongAt = this.#opts.clock.now();
@@ -1382,7 +1383,14 @@ export class TrunkClient {
         this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
         return;
       case "kill":
-        this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill");
+        this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
+        return;
+      case "enrol.lifecycle":
+        if (rec.kind === "hard-expired") {
+          this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+        } else {
+          this.#closeProtocolError(conn, "invalid-record");
+        }
         return;
       case "bye":
         this.#handleTerminalCause(conn, "stopped", "bye");
@@ -1593,7 +1601,7 @@ export class TrunkClient {
           return;
         case "ping":
           this.#noteBrokerPongSent();
-          this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at });
+          this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at, ...(typeof rec.probeId === "string" && rec.probeId.length > 0 ? { probeId: rec.probeId } : {}) });
           return;
         case "pong":
           conn.lastPongAt = this.#opts.clock.now();
@@ -1606,7 +1614,14 @@ export class TrunkClient {
           this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
           return;
         case "kill":
-          this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill");
+          this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
+          return;
+        case "enrol.lifecycle":
+          if (rec.kind === "hard-expired") {
+            this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+          } else {
+            this.#closeProtocolError(conn, "invalid-record");
+          }
           return;
         case "bye":
           this.#handleTerminalCause(conn, "stopped", "bye");
@@ -2015,13 +2030,16 @@ export class TrunkClient {
     this.#stopIdleLiveness(conn);
   }
 
-  #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped", reason: string): void {
+  #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     // Every terminal cause ends this runner's authority: a superseded link
     // serves another runner's trunk now, a revoked or killed one must never act
     // again. Fence before the teardown so no effect races the removal.
     this.#fenceRunnerAuthority();
+    if (state === "hard-expired") {
+      clearQualifiedClockAnchor({ root: this.#opts.root });
+    }
 
     // BRIEF r4 §9: commit the durable flag, then the deny, and answer `bye`
     // only once both are confirmed. A failure at either step sends nothing:
@@ -2029,7 +2047,7 @@ export class TrunkClient {
     // it could not persist or enforce.
     let kill: RemoteControlDurableKillResult | undefined;
     if (state === "killed") {
-      kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation());
+      kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), killId === undefined ? {} : { killId });
       if (kill.ok && !conn.closed) {
         this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye });
         this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });

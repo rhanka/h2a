@@ -173,6 +173,7 @@ export interface RemoteControlKillBye {
   readonly t: "bye";
   readonly ch: 0;
   readonly reason: "killed";
+  readonly killId?: string;
 }
 
 export type RemoteControlDurableKillResult =
@@ -216,7 +217,7 @@ export type RemoteControlDurableKillResult =
 export function remoteControlDurableKill(
   root: string,
   options: ExclusionsLocationOptions,
-  _wiring: { readonly namespace?: string } = {}
+  _wiring: { readonly namespace?: string; readonly killId?: string } = {}
 ): RemoteControlDurableKillResult {
   let flagWritten = false;
   try {
@@ -272,7 +273,7 @@ export function remoteControlDurableKill(
     flagWritten: true,
     denyConfirmed: true,
     revoked: revoked.revoked,
-    bye: { t: "bye", ch: 0, reason: "killed" },
+    bye: _wiring.killId === undefined ? { t: "bye", ch: 0, reason: "killed" } : { t: "bye", ch: 0, reason: "killed", killId: _wiring.killId },
     byeAfterFlagAndDeny: true
   };
 }

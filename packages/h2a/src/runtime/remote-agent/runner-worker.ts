@@ -15,11 +15,12 @@
  *
  * 1. It refuses to start at all if it was not started by `up` (no IPC pipe) or
  *    if it carries another worker's marker -- a worker never spawns a worker.
- * 2. It dies with its parent: `disconnect`, `SIGHUP`/`SIGTERM`, and a poll of
- *    the parent pid, because `detached` + `disconnect()` otherwise leave it
- *    with no liveness link at all.
- * 3. It has a hard ceiling (`REMOTE_RUNNER_MAX_LIFETIME_MS`), so a leak dies on
- *    its own instead of accumulating.
+ * 2. In production it outlives `up`: the startup IPC is disconnected after
+ *    the acknowledged verdict, so a parent exit never takes a serving worker
+ *    down. The parent-death guard is test-only (`testOnly: true`).
+ * 3. It keeps a finite pre-`ready` ceiling (`REMOTE_RUNNER_MAX_LIFETIME_MS`),
+ *    disarmed once the link is ready: serving is then bounded by the broker's
+ *    `hardExpiresAt` via the trunk client's authority deadline.
  * 4. Every exit runs the same cleanup: control socket closed, record removed,
  *    runner stopped.
  */
@@ -267,20 +268,35 @@ export async function runRemoteRunnerWorkerCli(
     stop();
     if (result.ok) clearRemoteRunnerRecord(options, result.runnerId);
   };
-  installRunnerWorkerParentDeathHandler({
-    ...(options.parentPid !== undefined ? { parentPid: options.parentPid } : {}),
-    onDie
-  });
-  installRunnerWorkerLifetimeDeadline({
+  // Production detached workers outlive `up`: the startup IPC is severed
+  // after the acknowledged verdict, so the parent-death guard never arms.
+  // The lifetime deadline is a finite pre-`ready` ceiling: it is disarmed
+  // once the link is ready (serving is then bounded by `hardExpiresAt`).
+  if (options.parentPid !== undefined) {
+    installRunnerWorkerParentDeathHandler({ parentPid: options.parentPid, onDie, testOnly: true });
+  }
+  const disarmLifetime = installRunnerWorkerLifetimeDeadline({
     ...(options.maxLifetimeMs !== undefined ? { maxLifetimeMs: options.maxLifetimeMs } : {}),
     onDie
   });
-  // The verdict goes out AFTER the handlers are armed, so `up` never waits on a
-  // process that cannot die, and a parent that exits first still takes us down.
+  const watchReady = setInterval(() => {
+    if (activeRemoteUpRunner()?.status().state === "ready") {
+      disarmLifetime();
+      clearInterval(watchReady);
+    }
+  }, 1_000);
+  watchReady.unref?.();
   reportRemoteRunnerStartup(
     result.ok
       ? { ok: true, pid: result.pid, runnerId: result.runnerId }
-      : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) }
+      : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) },
+    () => {
+      try {
+        process.disconnect?.();
+      } catch {
+        // no IPC channel (in-process test): nothing to sever
+      }
+    }
   );
   if (!result.ok) {
     // The verdict is out, so the hand-off is over: leave immediately rather than
