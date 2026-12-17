@@ -43,6 +43,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, 
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
+import { isCanonicalDecimalString } from "./authority-ids.js";
 import { MAX_UTC_ERROR_MS, type QualifiedClockSample } from "./qualified-clock.js";
 
 export const REMOTE_QUALIFIED_CLOCK_FILENAME = "qualified-clock.json" as const;
@@ -119,12 +120,12 @@ function isDeadline(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-function isIdentityPart(value: unknown): value is string {
-  return typeof value === "string" && /^\d+$/u.test(value) && value === String(BigInt(value));
+function isOpaqueAsciiId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
 }
 
-function isIdentity(value: QualifiedClockAnchorIdentity): boolean {
-  return isIdentityPart(value.brokerGeneration) && isIdentityPart(value.bootId) && isIdentityPart(value.trunkId);
+function isIdentity(value: Partial<Record<keyof QualifiedClockAnchorIdentity, unknown>>): value is QualifiedClockAnchorIdentity {
+  return isCanonicalDecimalString(value.brokerGeneration) && isOpaqueAsciiId(value.bootId) && isOpaqueAsciiId(value.trunkId);
 }
 
 /** The exact key set this build writes: an extra field is another shape. */
@@ -243,15 +244,15 @@ export function readPublishedQualifiedClock(
   if (!isDeadline(boundExpiresAtMs) || !isDeadline(bootDeadlineMs)) {
     return { state: "invalid", reason: "anchor-invalid" };
   }
+  if (!isIdentity(rec)) return { state: "invalid", reason: "anchor-invalid" };
   const anchor: QualifiedClockAnchor = {
     sample,
     boundExpiresAtMs,
     bootDeadlineMs,
-    brokerGeneration: String(rec["brokerGeneration"] ?? ""),
-    bootId: String(rec["bootId"] ?? ""),
-    trunkId: String(rec["trunkId"] ?? "")
+    brokerGeneration: rec.brokerGeneration,
+    bootId: rec.bootId,
+    trunkId: rec.trunkId
   };
-  if (!isIdentity(anchor)) return { state: "invalid", reason: "anchor-invalid" };
   return { state: "valid", anchor };
 }
 

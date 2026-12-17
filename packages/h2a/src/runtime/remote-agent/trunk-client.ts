@@ -38,7 +38,7 @@ import {
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 import { clearQualifiedClockAnchor, publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
-import { localBootDeadline } from "./qualified-clock.js";
+import { localBootDeadline, type QualifiedClockSampleResult } from "./qualified-clock.js";
 import {
   createChronyClockSampler,
   readQualifiedNativeClock,
@@ -533,12 +533,10 @@ interface ActiveConnectionState {
   /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
   authorityDeadlineTimer: unknown;
   sync: SyncConnectionState | null;
-  /**
-   * Q4: the authority deadline this connection's published clock anchor was
-   * projected for. A sample may replace the anchor only when the deadline
-   * strictly advances; the same deadline keeps the sample it was matched to.
-   */
-  anchoredExpiresAtMs?: number;
+  /** Retain the deadline even after refusal so it can never be projected twice. */
+  clockDeadlineMs?: number;
+  /** The first completed sample on each connection always produces a ready audit. */
+  clockQualified?: boolean;
   /** Discards a qualification that a newer `ready`/renewal overtook. */
   clockSeq: number;
   // Catalogue streaming state for this connection generation
@@ -571,8 +569,6 @@ export class TrunkClient {
    * that injects a sampler (or the older synchronous sources) replaces it.
    */
   readonly #clockSampler: QualifiedClockSampler;
-  /** false once a read has been refused, true once one qualified, null before any. */
-  #clockQualified: boolean | null = null;
 
   constructor(options: TrunkClientOptions) {
     this.#opts = options;
@@ -1173,35 +1169,7 @@ export class TrunkClient {
     }
     conn.authority = parse.authority;
     conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
-    // The durable authority lane A checks at the native boundary must speak the
-    // same identity this link was just bound to. A record the boundary cannot
-    // read is a refusal, not a link that merely logs and runs on.
     const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
-    const published = publishRunnerAuthority({
-      ...this.#authorityStoreOptions(),
-      ...(this.#opts.runnerIncarnation !== undefined ? { runnerIncarnation: this.#opts.runnerIncarnation } : {}),
-      brokerGeneration: parse.authority.brokerGeneration,
-      bootId: parse.authority.bootId,
-      trunkId: parse.authority.trunkId,
-      authorityExpiresAtMs: boundExpiresAtMs,
-      // The deadline is a SERVER stamp, so the calibration anchor stored with
-      // it is the server reading of this same `ready`, with the boot reading it
-      // was derived from: a second one would add the gap to the deadline.
-      serverNowMs: Math.round(server.serverNowMs),
-      readBootMs: () => server.bootMs,
-      now: () => this.#opts.clock.now()
-    });
-    if (published.state !== "valid") {
-      this.#closeProtocolError(conn, published.reason);
-      return;
-    }
-    // BRIEF §7 / Q2-Q4: this `ready` establishes a NEW authority, so its clock
-    // qualification is taken now and replaces whatever a previous authority
-    // left behind. A host that cannot qualify its clock still opens the link:
-    // the brief bounds EFFECTS on the qualified clock, and refusing the
-    // handshake would make the workstation unserviceable without ever
-    // reporting why. The anchor is cleared in that case (G10).
-    conn.anchoredExpiresAtMs = undefined;
     void this.#qualifyClock(conn, boundExpiresAtMs, true).catch(() => undefined);
     // The link may not outlive the authority it was bound to: the deadline the
     // broker stamped is a bound on serving, not a hint.
@@ -1679,122 +1647,63 @@ export class TrunkClient {
       return;
     }
     const boundExpiresAtMs = Math.min(checked.authority.authorityExpiresAtMs, hardExpiresAtMs);
-    const published = publishRunnerAuthority({
-      ...this.#authorityStoreOptions(),
-      ...(this.#opts.runnerIncarnation !== undefined ? { runnerIncarnation: this.#opts.runnerIncarnation } : {}),
-      brokerGeneration: checked.authority.brokerGeneration,
-      bootId: checked.authority.bootId,
-      trunkId: checked.authority.trunkId,
-      authorityExpiresAtMs: boundExpiresAtMs,
-      serverNowMs: Math.round(server.serverNowMs),
-      readBootMs: () => server.bootMs,
-      now: () => this.#opts.clock.now()
-    });
-    if (published.state !== "valid") {
-      this.#closeProtocolError(conn, published.reason);
-      return;
-    }
     conn.authority = checked.authority;
     this.#armAuthorityDeadline(conn, boundExpiresAtMs);
-    // Q4/G11: each renewal projects its OWN deadline from its OWN sample, which
-    // is what lets a multi-hour session survive the 0.2 % rate guard. The
-    // anchor moves only when the deadline strictly advances.
     void this.#qualifyClock(conn, boundExpiresAtMs).catch(() => undefined);
   }
 
-  /**
-   * Q2-Q4: qualify the workstation's UTC clock for one authority deadline and
-   * publish what it means for this link.
-   *
-   * Three outcomes, all reported and none of them a throw:
-   *
-   * - REFUSED: the previously published anchor is removed (G10, "no stale
-   *   anchor"), so the native boundary stops authorizing on a sample taken for
-   *   another authority. The link stays open observe-only.
-   * - QUALIFIED for a strictly newer deadline: that sample becomes the anchor,
-   *   and the boundary projects this deadline's boot bound from it.
-   * - QUALIFIED for the same or an older deadline: the anchor is left ALONE
-   *   (Q4.1). Re-projecting one deadline from a later sample with a smaller
-   *   bound would push the deadline later, which is the extension the ruling
-   *   forbids.
-   *
-   * REVUE Q4 also asks for the anchor to be written BEFORE the runner-authority
-   * record for the same deadline. The record has to be durable synchronously,
-   * when the frame is handled, while a sample is bounded by `chronyc`'s 500 ms,
-   * so the anchor is written after it — and the ORDER is made irrelevant rather
-   * than assumed: both files name the same deadline and the same broker
-   * identity, and the gate refuses on either mismatch. Whichever write lands
-   * first, a crash between the two leaves the boundary refusing.
-   */
+  // Keep the previous pair live while sampling. Only the latest frame on the
+  // current connection may replace it, even when two frames share one sample.
   async #qualifyClock(conn: ActiveConnectionState, expiresAtMs: number, ready = false): Promise<void> {
     const seq = ++conn.clockSeq;
-    // A `ready` establishes a new authority, so its bound is never taken from a
-    // sample cached for the previous one.
-    const result = await this.#clockSampler.sample(ready ? { fresh: true } : undefined);
-    // A newer handshake or renewal owns the answer now, and a closed link has
-    // no state left to publish.
-    if (conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq) return;
-    // REVUE Q2: samples are published in authority-deadline order. An answer for
-    // a deadline already behind the published one describes the past: it can
-    // neither move the anchor nor report a state the boundary is not judging.
-    if (conn.anchoredExpiresAtMs !== undefined && expiresAtMs < conn.anchoredExpiresAtMs) return;
-    const at = this.#opts.clock.now();
-    if (!result.ok) {
-      clearQualifiedClockAnchor({ root: this.#opts.root });
-      conn.anchoredExpiresAtMs = undefined;
-      this.#persistStatus({ clockQualified: false, clockRefusalReason: result.reason, clockSampledAt: at, updatedAt: at });
-      this.#noteClockQualification(false, result.reason, conn, ready);
-      return;
+    let result: QualifiedClockSampleResult;
+    try {
+      result = await this.#clockSampler.sample(ready ? { fresh: true } : undefined);
+    } catch {
+      result = { ok: false, reason: "clock-invalid" };
     }
-    if (conn.anchoredExpiresAtMs === undefined || expiresAtMs > conn.anchoredExpiresAtMs) {
-      const bootDeadlineMs = localBootDeadline(result.sample, expiresAtMs);
-      const published = conn.authority;
-      if (bootDeadlineMs === null || published === null) {
-        // Without a projection there is no bound to store, and without an
-        // authority there is no identity to store it under.
-        clearQualifiedClockAnchor({ root: this.#opts.root });
-        conn.anchoredExpiresAtMs = undefined;
-        this.#persistStatus({
-          clockQualified: false,
-          clockRefusalReason: "clock-anchor-invalid",
-          clockSampledAt: at,
-          updatedAt: at
-        });
-        this.#noteClockQualification(false, "clock-anchor-invalid", conn, ready);
+    if (conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq || !conn.authority) return;
+    const previous = conn.clockDeadlineMs;
+    if (previous !== undefined && expiresAtMs < previous) return;
+    conn.clockDeadlineMs = expiresAtMs;
+    const at = this.#opts.clock.now();
+    const refuse = (reason: string): void => {
+      this.#fenceRunnerAuthority();
+      clearQualifiedClockAnchor({ root: this.#opts.root });
+      this.#persistStatus({ clockQualified: false, clockRefusalReason: reason, clockSampledAt: at, updatedAt: at });
+      this.#noteClockQualification(false, reason, conn);
+    };
+    if (!result.ok) return refuse(result.reason);
+    if (expiresAtMs === previous && !conn.clockQualified) return refuse("clock-anchor-absent");
+    if (expiresAtMs !== previous) {
+      const server = this.#serverClock(conn);
+      if (!server || server.serverNowMs >= expiresAtMs) {
+        this.#closeProtocolError(conn, server ? "authority-expired" : "authority-unavailable");
         return;
       }
+      const bootDeadlineMs = localBootDeadline(result.sample, expiresAtMs);
+      if (bootDeadlineMs === null) return refuse("clock-anchor-invalid");
+      const { brokerGeneration, bootId, trunkId } = conn.authority;
+      // Amendment #9: synchronous renames in this order. A crash between
+      // them leaves a mismatch that the native gate refuses.
       const stored = publishQualifiedClockAnchor({
         root: this.#opts.root,
-        // REVUE Q4: one record, one rename. The sample, the deadline it was
-        // taken for, the boot bound projected from it, and the broker identity
-        // that deadline belongs to land together, so the boundary can refuse a
-        // mismatch instead of pairing halves that never belonged together.
-        anchor: {
-          sample: result.sample,
-          boundExpiresAtMs: expiresAtMs,
-          bootDeadlineMs,
-          brokerGeneration: published.brokerGeneration,
-          bootId: published.bootId,
-          trunkId: published.trunkId
-        },
+        anchor: { sample: result.sample, boundExpiresAtMs: expiresAtMs, bootDeadlineMs, brokerGeneration, bootId, trunkId },
         replace: true
       });
-      if (stored.ok) {
-        conn.anchoredExpiresAtMs = expiresAtMs;
-      } else {
-        // An unwritable anchor store is not a qualified clock either: the
-        // boundary reads the same store and refuses on it. The anchor left
-        // behind is cleared first, so a sample taken for an EARLIER deadline
-        // can never be projected onto this one.
+      if (!stored.ok) return refuse("clock-anchor-unavailable");
+      const published = publishRunnerAuthority({
+        ...this.#authorityStoreOptions(),
+        runnerIncarnation: this.#opts.runnerIncarnation,
+        brokerGeneration, bootId, trunkId,
+        authorityExpiresAtMs: expiresAtMs,
+        serverNowMs: Math.round(server.serverNowMs),
+        readBootMs: () => server.bootMs,
+        now: () => at
+      });
+      if (published.state !== "valid") {
         clearQualifiedClockAnchor({ root: this.#opts.root });
-        conn.anchoredExpiresAtMs = undefined;
-        this.#persistStatus({
-          clockQualified: false,
-          clockRefusalReason: "clock-anchor-unavailable",
-          clockSampledAt: at,
-          updatedAt: at
-        });
-        this.#noteClockQualification(false, "clock-anchor-unavailable", conn, ready);
+        this.#closeProtocolError(conn, published.reason);
         return;
       }
     }
@@ -1804,29 +1713,17 @@ export class TrunkClient {
       clockSampledAt: result.sample.utcMs,
       updatedAt: at
     });
-    this.#noteClockQualification(true, `bound=${result.sample.utcErrorBoundMs}ms`, conn, ready);
+    this.#noteClockQualification(true, `bound=${result.sample.utcErrorBoundMs}ms`, conn);
   }
 
-  /**
-   * G8/Q3 (REVUE Q3): the local audit trail of the clock's qualification. The
-   * event fires for a `ready` and for a STATE CHANGE — never once per renewal,
-   * because the broker renews every 2 s and an unqualified clock would then
-   * write ~1 800 events an hour for as long as NTP stays down. `link-status.json`
-   * always carries the current qualification, so nothing is lost by not
-   * repeating it here.
-   */
-  #noteClockQualification(qualified: boolean, reason: string, conn: ActiveConnectionState, ready = false): void {
-    const previous = this.#clockQualified;
-    this.#clockQualified = qualified;
-    if (!qualified) {
-      if (ready || previous !== false) {
-        this.#emitAudit({ kind: "clock-unqualified", reason, linkGeneration: conn.linkGeneration });
-      }
-      return;
-    }
-    if (ready || previous !== true) {
-      this.#emitAudit({ kind: "clock-qualified", reason, linkGeneration: conn.linkGeneration });
-    }
+  #noteClockQualification(qualified: boolean, reason: string, conn: ActiveConnectionState): void {
+    if (conn.clockQualified === qualified) return;
+    conn.clockQualified = qualified;
+    this.#emitAudit({
+      kind: qualified ? "clock-qualified" : "clock-unqualified",
+      reason,
+      linkGeneration: conn.linkGeneration
+    });
   }
 
   #handleTermOpen(conn: ActiveConnectionState, open: TermOpen): void {
