@@ -21,6 +21,7 @@
  */
 
 import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
+import { checkQualifiedClock, localBootDeadline } from "./qualified-clock.js";
 import {
   readShareOptIn,
   withShareGateDecision,
@@ -28,6 +29,7 @@ import {
 } from "./share-allowlist.js";
 import {
   isRunnerAuthorityCurrent,
+  readBootMs,
   readRunnerAuthority,
   type RunnerAuthorityStoreOptions
 } from "./runner-authority-store.js";
@@ -51,6 +53,8 @@ export type NativeEffectGateRefusal =
   | "serving-disabled"
   | "clock-anchor-absent"
   | "clock-anchor-invalid"
+  | "clock-anchor-expired"
+  | "clock-anchor-uncertain"
   | ShareGateFailureReason;
 
 /**
@@ -118,11 +122,30 @@ export function createNativeEffectGate(options: NativeEffectGateOptions): Runner
       return { allowed: false, reason: "serving-disabled" };
     }
 
-    // 3. The qualified clock the deadlines were matched to. Without an anchor
-    // there is no sample a deadline can be judged on, so nothing dispatches.
+    // 3. The qualified clock the deadlines were matched to (Q4/G9). Having an
+    // anchor is not the question: the anchor's sample is projected onto the
+    // live boot clock for THIS authority's deadline, and both the UTC upper
+    // bound and that projection must still hold at the instant of the effect.
+    // A boot clock the host cannot read refuses, never "zero elapsed".
     const anchor = readPublishedQualifiedClock({ root: options.root });
     if (anchor.state === "absent") return { allowed: false, reason: "clock-anchor-absent" };
     if (anchor.state === "invalid") return { allowed: false, reason: "clock-anchor-invalid" };
+    const bootNowMs = readBootMs(options);
+    if (bootNowMs === null) return { allowed: false, reason: "clock-anchor-invalid" };
+    const bootDeadlineMs = localBootDeadline(anchor.sample, record.record.authorityExpiresAtMs);
+    const clock = checkQualifiedClock(
+      anchor.sample,
+      record.record.authorityExpiresAtMs,
+      bootDeadlineMs ?? undefined,
+      bootNowMs
+    );
+    if (clock.state === "expired") return { allowed: false, reason: "clock-anchor-expired" };
+    if (clock.state === "refused") {
+      return {
+        allowed: false,
+        reason: clock.reason === "clock-uncertain" ? "clock-anchor-uncertain" : "clock-anchor-invalid"
+      };
+    }
 
     // 4. The share the session lives under, re-read under the shared lock. The
     // effect passed to `enqueue` is empty on purpose: the boundary performs its

@@ -40,6 +40,10 @@ export type RunnerAuthorityRefusal =
   | "serving-disabled"
   | "clock-anchor-absent"
   | "clock-anchor-invalid"
+  /** The anchor's projected boot deadline, or its UTC bound, has passed (G9). */
+  | "clock-anchor-expired"
+  /** The anchor's own bound is beyond the qualification limit. */
+  | "clock-anchor-uncertain"
   | "excluded"
   | "stale-incarnation"
   | "stale-share-revision"
