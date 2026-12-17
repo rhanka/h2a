@@ -428,7 +428,7 @@ describe('exemption allowlist and matching', () => {
 
   it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry and approved entries', () => {
     const exemptions = loadExemptions(DEFAULT_EXEMPTIONS_PATH);
-    assert.equal(exemptions.length, 6);
+    assert.equal(exemptions.length, 7);
     const seed = exemptions.find((e) => e.pr === 1019 && e.lot === 'CLI1');
     assert.ok(seed);
     assert.equal(seed.pr, 1019);
@@ -472,6 +472,11 @@ describe('exemption allowlist and matching', () => {
       'packages/h2a-runtime/src/agy-cage-lifecycle.ts',
       'packages/h2a-runtime/src/index.ts',
     ]);
+    const pr1050 = exemptions.find((e) => e.pr === 1050);
+    assert.ok(pr1050);
+    assert.equal(pr1050.lot, 'cond5 PR1 H1a+H1b+H8');
+    assert.equal(pr1050.headSha, '88f0ee31716595e9a82570794faa497357b3a92d');
+    assert.equal(pr1050.ceiling, 260);
     const pr1058 = exemptions.find((e) => e.pr === 1058);
     assert.ok(pr1058);
     assert.equal(pr1058.lot, 'cond5 PR2 H2 + H3 + H4');
