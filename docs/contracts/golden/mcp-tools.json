@@ -17,6 +17,7 @@
   "browser_take_screenshot",
   "browser_type",
   "browser_wait_for",
+  "h2a_agent_switch",
   "h2a_append_journal",
   "h2a_attest_comprehension",
   "h2a_blockage_list",
