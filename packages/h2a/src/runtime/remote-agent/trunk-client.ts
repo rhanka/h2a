@@ -733,9 +733,12 @@ export class TrunkClient {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
       if (delayMs > 2_147_483_647) return this.#armAuthorityDeadline(conn, expiresAtMs);
+      // A rolling lease fences this link. Only the hard deadline ends the worker.
+      if (this.getHardExpiryRemainingMs() === 0) {
+        return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+      }
       this.#fenceRunnerAuthority();
       this.#handleConnectionLoss(conn, "authority-expired", true);
-      this.#workerLifetime?.onEnd();
     }, Math.min(delayMs, 2_147_483_647));
   }
 
