@@ -253,7 +253,9 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.equal(b.stdout, "");
     assert.equal(normalizeOutput(a.stderr), normalizeOutput(b.stderr));
     assert.match(a.stderr, /CLI2/);
-    assert.match(a.stderr, /h2a sentropic login/);
+    // `h2a sentropic` was removed: the hint names the verb that exists.
+    assert.match(a.stderr, /h2a cluster login/);
+    assert.doesNotMatch(a.stderr, /h2a sentropic/);
   }
   {
     const a = runBinary(stpBin, ["harness"], isolatedProject, env);
@@ -371,7 +373,7 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     rmSync(badH2aDir, { recursive: true, force: true });
   }
 
-  // 8. Existing h2a binary still works unchanged (including h2a sentropic login path).
+  // 8. Existing h2a binary still works unchanged, including the `h2a cluster login` path.
   const h2aVer = spawnSync(process.execPath, [h2aBin, "--version"], { encoding: "utf8", env });
   assert.ifError(h2aVer.error);
   assert.equal(h2aVer.status, 0, h2aVer.stderr);

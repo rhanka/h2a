@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { Command } from "commander";
 import { resolveXdgConfigHome } from "../onboarding-core.js";
 import { authStateLine, registerClusterAuthVerbs, sentropicCliDeps, type SentropicCliDeps } from "./cli.js";
-import { SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
+import { readSentropicUserConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 import { publicErrorMessage, SentropicPublishError } from "./publish-errors.js";
 
 export interface ClusterRecord {
@@ -125,12 +125,10 @@ export function registerClusterCommand(program: Command, {
   out?: (line: string) => void;
   err?: (line: string) => void;
   setExitCode?: (code: number) => void;
-  /** Replacements for the process-bound sentropic deps (tests). */
   sentropic?: Partial<SentropicCliDeps>;
 } = {}): void {
   const deps = sentropicCliDeps({ ...sentropic, out: sentropic.out ?? out, err: sentropic.err ?? err, setExitCode: sentropic.setExitCode ?? setExitCode });
-  const cluster = program.command("cluster")
-    .description("Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools");
+  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools");
   function run(action: () => void): void {
     try {
       action();
@@ -150,22 +148,14 @@ export function registerClusterCommand(program: Command, {
     const registry = loadClusterRegistry(path);
     const alias = explicitAlias ?? registry.defaultAlias;
     const entries = alias === null ? registry.clusters : [registry.clusters.find((entry) => entry.alias === alias) ?? { alias, trust: "declared" }];
-    return [
-      `Default cluster: ${registry.defaultAlias ?? "none"}`,
-      ...entries.map((entry) => `${entry.alias}: ${entry.trust}`),
-      ...entries.map((entry) => `${entry.alias}: ${authStateLine(deps, entry.alias)}`),
-    ];
+    return [`Default cluster: ${registry.defaultAlias ?? "none"}`, ...entries.map((entry) => `${entry.alias}: ${entry.trust}`), ...entries.map((entry) => `${entry.alias}: ${authStateLine(deps, entry.alias)}`)];
   }
 
-  /** `--cluster` > default cluster > error, never a silent fallback to a built-in federation. */
-  function resolveAlias(explicit?: string): string {
-    const registry = loadClusterRegistry(path);
-    if (explicit !== undefined) return findCluster(registry, explicit).alias;
-    if (registry.defaultAlias === null) {
-      throw new SentropicPublishError("usage", "No default cluster. Pass --cluster or run h2a cluster use.");
-    }
-    return registry.defaultAlias;
+  /** `--cluster`, or the selected default cluster (`null` when none is selected). A federation the publish config declares is a cluster name too. */
+  function resolveAlias(explicit?: string): string | null {
+    if (explicit === undefined) return loadClusterRegistry(path).defaultAlias;
+    if (readSentropicUserConfig(deps.env, deps.homeDir()).federations.some((entry) => entry.name === explicit)) return explicit;
+    return findCluster(loadClusterRegistry(path), explicit).alias;
   }
-
   registerClusterAuthVerbs(cluster, deps, resolveAlias, registryLines);
 }
