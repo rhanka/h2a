@@ -40,7 +40,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DamagedAuthFileError, authFilePath, readAuth, serverKey, writeAuth } from "./auth-token.js";
 import { type SentropicCliDeps } from "./cli.js";
-import { loadClusterRegistry, registerClusterCommand } from "./cluster-registry.js";
+import { registerClusterCommand } from "./cluster-registry.js";
 import { pkceChallengeS256 } from "./enroll-flow.js";
 import { openMcpSession } from "./mcp-client.js";
 import { discoverAuthorizationServer, startLoopbackReceiver } from "./oauth-pkce.js";
@@ -568,12 +568,6 @@ async function runCli(args: string[], deps: Partial<SentropicCliDeps>): Promise<
   const userErr = deps.err;
   const defaultHome = deps.env?.H2A_SENTROPIC_HOME ?? freshDir();
   const registryPath = join(defaultHome, "clusters.json");
-  // `h2a cluster login` resolves --cluster > default cluster > error: these tests target the
-  // built-in preprod federation, so the registry defaults to it (the file stays in the temp home).
-  const registry = loadClusterRegistry(registryPath);
-  if (registry.defaultAlias === null) {
-    writeFileSync(registryPath, JSON.stringify({ ...registry, defaultAlias: "preprod" }) + "\n", { mode: 0o600 });
-  }
   registerClusterCommand(program, {
     path: registryPath,
     sentropic: {
@@ -1129,7 +1123,8 @@ describe("h2a cluster bind / unbind", () => {
     expect(again.code).toBe(1);
     expect(again.err).toMatch(/not publishable/);
     expect(f.toolCalls.filter((c) => c.name === "workspaces_list")).toHaveLength(2);
-    expect(readdirSync(dir).sort()).toEqual(["h2a-auth.json", "h2a-bindings"]);
+    // The cluster registry seeded by runCli in this temp home is the only extra file.
+    expect(readdirSync(dir).sort()).toEqual(["clusters.json", "h2a-auth.json", "h2a-bindings"]);
     expect(readdirSync(bindingsDir(dir))).toHaveLength(1);
     const stored = readFileSync(bindingFilePath(serverKey(f.mcpUrl), LOCAL_WS, dir), "utf8");
     for (const listed of ["publishable", "role", "Sentropic one", "ws-viewer", "workspaces"]) expect(stored).not.toContain(listed);
