@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "2baff897a31bc60aa198cbf73095c1c794201c72cb42ef22fb39841aea2e2a33"
+          "sha256": "1a1c282a1f439d91931257301d608b5bb324b5e7efa8aa4e421a40af00d8e020"
         }
       ],
       "mcp": {
@@ -154,6 +154,7 @@
               "h2a_blockage_raise",
               "h2a_blockage_list",
               "h2a_blockage_resolve",
+              "h2a_agent_switch",
               "h2a_conductor",
               "h2a_conductor_claim",
               "h2a_conductor_release",
