@@ -6,7 +6,9 @@ import test from "node:test";
 import {
   TrunkClient,
   createEmptyCatalogueSource,
-  generateNodeKey
+  generateNodeKey,
+  publishTrunkPongAnchorBootMs,
+  readTrunkPongAnchorBootMs
 } from "../dist/runtime/remote-agent/index.js";
 import {
   FakeBinaryTrunkPeer,
@@ -63,8 +65,9 @@ function openLink(options = {}) {
     authorityExpiresAtMs: NOW + windowMs,
     hardExpiresAt: new Date(NOW + 7_200_000).toISOString()
   });
+  const root = join(base, "root");
   const client = new TrunkClient({
-    root: join(base, "root"),
+    root,
     env,
     enrolment: { ...ENROLMENT, nodeId: key.nodeId },
     nodeKeyOptions: { configDir, env },
@@ -75,10 +78,14 @@ function openLink(options = {}) {
     authorityStore: { configDir, env, readBootMs: () => 1_000_000 + (clock.now() - NOW) },
     random: () => 0.5
   });
+  // A root another process already proved liveness on: what a worker restarted
+  // after a crash finds, and the reason it must not dial blind.
+  if (options.anchorBootMs !== undefined) publishTrunkPongAnchorBootMs(root, options.anchorBootMs);
   client.start();
-  assert.equal(client.getState(), "ready");
+  if (options.expectDeferred !== true) assert.equal(client.getState(), "ready");
   return {
     base,
+    root,
     client,
     clock,
     peer,
@@ -153,5 +160,48 @@ test("C5-HB-04b: broker-fence-pending recovery ends in ready within the 7 s barr
     assert.equal(link.client.getState(), "ready", "recovery ends in ready");
   } finally {
     link.close();
+  }
+});
+
+test("C5-HB-02c: `ready` records the boot reading the hold-off is measured from", () => {
+  const link = openLink({ windowMs: 86_400_000 });
+  try {
+    // H7 (amendment 10): the broker's pong window starts at its own heartbeat
+    // scheduling, so `ready` alone is already a liveness proof it counts from.
+    assert.equal(readTrunkPongAnchorBootMs(link.root), 1_000_000, "`ready` persisted the anchor");
+    link.clock.advance(15_000);
+    link.peer.sendPing(link.peer.allConnections().at(-1));
+    assert.equal(readTrunkPongAnchorBootMs(link.root), 1_015_000, "the pong moved the anchor forward");
+  } finally {
+    link.close();
+  }
+});
+
+test("C5-HB-02d: a worker restarted after a crash waits out the anchor it persisted", () => {
+  // The previous process died without a `bye`, so the anchor it proved is still
+  // on disk: dialling now is a second authenticated link the broker has not let
+  // go of, which is durable quarantine (G16).
+  const link = openLink({ windowMs: 86_400_000, anchorBootMs: 1_000_000, expectDeferred: true });
+  try {
+    assert.equal(link.client.getState(), "disconnected", "no dial while the broker may still hold the dead link");
+    assert.equal(link.peer.attemptsFor("c5hb"), 0, "nothing was dialled");
+    link.clock.advance(46_000);
+    assert.equal(link.peer.attemptsFor("c5hb"), 0, "inside the pong window");
+    link.clock.advance(2_000);
+    assert.equal(link.peer.attemptsFor("c5hb"), 1, "the window closed, the fresh handshake goes out");
+    assert.equal(link.client.getState(), "ready", "and it completes");
+  } finally {
+    link.close();
+  }
+});
+
+test("C5-HB-02e: a clean stop clears the anchor, so the next `up` dials at once", () => {
+  const link = openLink({ windowMs: 86_400_000 });
+  try {
+    assert.notEqual(readTrunkPongAnchorBootMs(link.root), null, "the live link has an anchor");
+    link.client.stop("down");
+    assert.equal(readTrunkPongAnchorBootMs(link.root), null, "a flushed `bye` owes the broker nothing");
+  } finally {
+    rmSync(link.base, { recursive: true, force: true });
   }
 });
