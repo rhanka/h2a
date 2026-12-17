@@ -499,7 +499,7 @@ export type RemoteCliConfig = {
   /** P4 — default concurrency cap for delegated jobs (local AND remote). */
   maxConcurrent?: number;
   /**
-   * Declarative OAuth/MCP federation list for `h2a sentropic` (read-only for agents;
+   * Declarative OAuth/MCP federation list for `h2a cluster` (read-only for agents;
    * preserved across config updates, never mutated by agent tools).
    */
   sentropic?: SentropicUserConfig;
