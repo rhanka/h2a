@@ -66,6 +66,9 @@ function openLink(options = {}) {
     hardExpiresAt: new Date(NOW + 7_200_000).toISOString()
   });
   const root = join(base, "root");
+  // A root another process already proved liveness on: what a worker restarted
+  // after a crash finds, and the reason it must not dial blind.
+  if (options.anchorBootMs !== undefined) publishTrunkPongAnchorBootMs(root, options.anchorBootMs);
   const client = new TrunkClient({
     root,
     env,
@@ -78,9 +81,6 @@ function openLink(options = {}) {
     authorityStore: { configDir, env, readBootMs: () => 1_000_000 + (clock.now() - NOW) },
     random: () => 0.5
   });
-  // A root another process already proved liveness on: what a worker restarted
-  // after a crash finds, and the reason it must not dial blind.
-  if (options.anchorBootMs !== undefined) publishTrunkPongAnchorBootMs(root, options.anchorBootMs);
   client.start();
   if (options.expectDeferred !== true) assert.equal(client.getState(), "ready");
   return {

@@ -38,6 +38,11 @@ import {
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 import { clearQualifiedClockAnchor, publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
+import {
+  clearTrunkPongAnchor,
+  publishTrunkPongAnchorBootMs,
+  readTrunkPongAnchorBootMs
+} from "./trunk-pong-anchor.js";
 import { readQualifiedNativeClock, type QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import {
@@ -585,6 +590,15 @@ export class TrunkClient {
       ? [...options.protocolVersions]
       : [1, 2];
     this.#random = options.random ?? Math.random;
+    // H7 (amendment 10): a worker that died without a `bye` left the broker
+    // holding its link. The reading it last proved liveness at is on disk, so
+    // the window is measured from THAT -- the process that has to wait is the
+    // one that just started, which is exactly the process that does not
+    // remember.
+    this.#lastBrokerPongSentBootMs = readTrunkPongAnchorBootMs(options.root);
+    if (this.#lastBrokerPongSentBootMs !== null) {
+      this.#resumeHoldOffUntilBootMs = this.#lastBrokerPongSentBootMs + RESUME_HOLD_OFF_MS;
+    }
   }
 
   getState(): string {
@@ -671,6 +685,10 @@ export class TrunkClient {
     this.#clearReconnectTimer();
     this.#resumeHoldOffUntilBootMs = null;
     this.#lastBrokerPongSentBootMs = null;
+    // H7 (amendment 10): a stop is the one teardown that owes the broker
+    // NOTHING -- the `bye` below and the close reach it -- so the next worker on
+    // this root must dial at once rather than wait out a window nobody holds.
+    clearTrunkPongAnchor(this.#opts.root);
     let byeSent = false;
     const conn = this.#activeConn;
     if (conn && !conn.closed) {
@@ -871,6 +889,20 @@ export class TrunkClient {
   #attemptConnect(): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
     if (this.#terminalStopped) {
       return { ok: false, reason: "stopped" };
+    }
+    // H7 (amendment 10): a hold-off restored from disk belongs to the window
+    // before the FIRST dial too, because the worker that learned it is gone and
+    // the broker may still be holding its link. Dialling here is exactly the
+    // duplicate connection that gets this node durably quarantined.
+    if (this.#resumeHoldOffRemainingMs() > 0) {
+      this.#state = "disconnected";
+      this.#persistStatus({
+        state: "disconnected",
+        reason: "resume-hold-off",
+        updatedAt: this.#opts.clock.now()
+      });
+      this.#scheduleReconnectWithDelay(0);
+      return { ok: true };
     }
     const guard = this.#checkPreConnectGuards();
     if (!guard.ok) {
@@ -2059,6 +2091,11 @@ export class TrunkClient {
   #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
+    // A terminal cause is a DECIDED end -- superseded, revoked, killed, stopped
+    // or hard-expired -- and in each the broker has already dropped this link,
+    // so no hold-off is owed and the durable anchor must not outlive it
+    // (H7, amendment 10).
+    clearTrunkPongAnchor(this.#opts.root);
     // Every terminal cause ends this runner's authority: a superseded link
     // serves another runner's trunk now, a revoked or killed one must never act
     // again. Fence before the teardown so no effect races the removal.
@@ -2219,7 +2256,12 @@ export class TrunkClient {
   /** H7: note the liveness proof the broker's window is measured from. */
   #noteBrokerPongSent(): void {
     const bootMs = this.#bootNowMs();
-    if (bootMs !== null) this.#lastBrokerPongSentBootMs = bootMs;
+    if (bootMs === null) return;
+    this.#lastBrokerPongSentBootMs = bootMs;
+    // Durable, because the next process to need this reading is the one that
+    // starts after this one dies: `ready` and every `pong` are the only two
+    // moments the broker's pong window restarts.
+    publishTrunkPongAnchorBootMs(this.#opts.root, bootMs);
   }
 
   /** H7: the hold-off still to serve, in milliseconds. */
