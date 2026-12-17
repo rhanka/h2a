@@ -28,9 +28,10 @@
 
 import type { CatalogueProjector } from "./catalogue-watch.js";
 import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
+import type { QualifiedClockSample } from "./qualified-clock.js";
 import { createRunnerEffectGate } from "./native-effect-gate.js";
 import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
-import { readRunnerAuthority } from "./runner-authority-store.js";
+import { readRunnerAuthority, type RunnerAuthorityRecord } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
 import { createTerminalBridge, type TerminalBridge, type TerminalBridgeOptions } from "./terminal-bridge.js";
@@ -76,12 +77,18 @@ export interface RemoteUpNativeEffects {
   /** The check `up` hands to the runner, so both sides share one object. */
   readonly runnerAuthority: RunnerAuthorityCheck;
   /**
-   * REVUE DELTA PR #691 E: the per-lease deadline the PTY boundary judges,
-   * built from the authority `up` published. `undefined` when either the
-   * record or the qualified anchor is missing, which is the honest state: a
-   * deadline that cannot be judged is not one this process can enforce.
+   * REVUE DELTA PR #691 E, H6: the per-lease deadline the PTY boundary judges,
+   * built from the authority the LAST `ready` published. This is a live
+   * binding, not a value: it is re-read on every access, so the clock appears
+   * when `ready` publishes an authority and disappears when the link is
+   * fenced. `undefined` means no deadline is judged — the honest state, since
+   * a deadline that cannot be judged is not one this process can enforce.
    */
   readonly deadlineClock?: LeaseDeadlineClock;
+  /** H6/H9: how many leases the boundary still holds. */
+  heldLeaseCount(): number;
+  /** RA-3b §7.4 / H7: run the continuity check now, without waiting for a tick. */
+  checkClockContinuity(): void;
   dispose(): void;
 }
 
@@ -100,14 +107,46 @@ export interface RemoteUpNativeEffects {
  * Either one missing means `undefined`: a lease whose deadline cannot be judged
  * is one whose expiry this process cannot enforce, and `terminal-input`
  * documents `undefined` as "no deadline is judged" rather than "no deadline".
+ *
+ * H6 (ruling Q4): the pair is read, not captured. `ready` publishes both files
+ * and a fenced link removes the record, so the same read that answers "is this
+ * link serving" answers "which clock judges its leases". The cache exists so a
+ * PTY write does not rebuild the arithmetic — and lose the continuity baseline
+ * — on every keystroke; its key is every field the clock is built from, so a
+ * new generation, a new trunk or a new sample rebinds.
  */
-function buildLeaseDeadlineClock(
-  options: RemoteUpNativeEffectsOptions
-): LeaseDeadlineClock | undefined {
+interface LeaseClockBinding {
+  readonly key: string;
+  readonly record: RunnerAuthorityRecord;
+  readonly sample: QualifiedClockSample;
+}
+
+function readLeaseClockBinding(options: RemoteUpNativeEffectsOptions): LeaseClockBinding | null {
   const record = readRunnerAuthority(options);
-  if (record.state !== "valid") return undefined;
+  if (record.state !== "valid") return null;
   const anchor = readPublishedQualifiedClock({ root: options.root });
-  if (anchor.state !== "valid") return undefined;
+  if (anchor.state !== "valid") return null;
+  const ready = record.record;
+  const sample = anchor.sample;
+  const key = [
+    ready.brokerGeneration,
+    ready.bootId,
+    ready.trunkId,
+    ready.runnerIncarnation,
+    ready.authorityExpiresAtMs,
+    ready.serverNowMs,
+    ready.serverBootMs,
+    sample.bootTimeMs,
+    sample.utcMs,
+    sample.utcErrorBoundMs
+  ].join("|");
+  return { key, record: ready, sample };
+}
+
+function buildLeaseDeadlineClock(
+  options: RemoteUpNativeEffectsOptions,
+  binding: LeaseClockBinding
+): LeaseDeadlineClock {
   return createLeaseDeadlineClock({
     wallNow: () => Date.now(),
     monoNow: () => performance.now(),
@@ -120,10 +159,10 @@ function buildLeaseDeadlineClock(
       if (bootMs === null || !Number.isFinite(bootMs)) throw new Error("boottime-unavailable");
       return bootMs;
     },
-    readyServerTimeMs: record.record.serverNowMs,
-    bootWhenAuthWasSentMs: record.record.serverBootMs,
+    readyServerTimeMs: binding.record.serverNowMs,
+    bootWhenAuthWasSentMs: binding.record.serverBootMs,
     monoWhenAuthWasSentMs: performance.now(),
-    qualifiedClock: anchor.sample
+    qualifiedClock: binding.sample
   });
 }
 
@@ -148,7 +187,24 @@ export function createRemoteUpNativeEffects(
   // boundary asks the gate `up` built rather than reporting `no-runner-authority`
   // for a session that is merely not yet attached (REVUE DELTA PR #691 B.4).
   const readRunnerAuthority = options.readRunnerAuthority ?? (() => gate);
-  const deadlineClock = buildLeaseDeadlineClock(options);
+  // H6: the live lease clock. Re-read on every access, rebuilt when the identity
+  // it was built from changed, and `undefined` whenever the record or the anchor
+  // is gone — which is what "the link was fenced" looks like from here.
+  let binding: LeaseClockBinding | null = null;
+  let boundClock: LeaseDeadlineClock | undefined;
+  function deadlineClock(): LeaseDeadlineClock | undefined {
+    const next = readLeaseClockBinding(options);
+    if (next === null) {
+      binding = null;
+      boundClock = undefined;
+      return undefined;
+    }
+    if (binding === null || binding.key !== next.key) {
+      binding = next;
+      boundClock = buildLeaseDeadlineClock(options, next);
+    }
+    return boundClock;
+  }
 
   const input = createTerminalInput({
     ...(options.input ?? {}),
@@ -156,7 +212,7 @@ export function createRemoteUpNativeEffects(
     scope: options.scope,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
-    ...(deadlineClock !== undefined ? { deadlineClock } : {}),
+    readDeadlineClock: deadlineClock,
     withShareAllowed: (sid, enqueue, frame) =>
       options.catalogue.withShareAllowed(sid, enqueue, frame),
     runnerAuthority: (request, identity) => {
@@ -178,7 +234,15 @@ export function createRemoteUpNativeEffects(
     terminalConsumer: bridge,
     bridge,
     runnerAuthority: gate,
-    deadlineClock,
+    get deadlineClock() {
+      return deadlineClock();
+    },
+    heldLeaseCount() {
+      return input.heldLeaseCount();
+    },
+    checkClockContinuity() {
+      input.checkClockContinuity();
+    },
     dispose() {
       bridge.dispose();
     }

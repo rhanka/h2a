@@ -9,6 +9,7 @@ import {
   generateNodeKey,
   nativeCatalogueSid,
   readRunnerAuthority,
+  setShareOptIn,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
 
@@ -241,6 +242,13 @@ async function startUp(fx) {
   built.runner = runner;
   const started = runner.start();
   assert.equal(started.ok, true, JSON.stringify(started));
+  // A fresh `up` starts with zero shared entries: the runner lock claim revokes
+  // every opt-in. The effect gate refuses an `acquire` for a session that is not
+  // shared, so the opt-in a real `on` would have written goes in AFTER `start`.
+  assert.equal(
+    setShareOptIn({ sid: fx.sid, hostGeneration: "gen-1", incarnation: "inc-1", configDir: fx.configDir, env: fx.env }).ok,
+    true
+  );
   return { peer, peerClock, trunkClock, inputClock, host, boot, runner, effects, contract };
 }
 
@@ -352,13 +360,17 @@ test("C5-EXP-05: a lease past its deadline is not rebound after a reconnect", { 
     const firstClock = up.effects.deadlineClock;
     assert.notEqual(firstClock, undefined, "the first `ready` bound a clock");
     await openAndAcquire(up, fx, 20_000);
+    const leaseDeadlineMs = up.peerClock.now() + 20_000;
 
     // The broker closes cleanly, so its link is already gone and there is no
     // hold-off. The lease outlives the link by its 30 s grace, and its deadline
-    // passes during the gap.
+    // passes during the gap: the machine sleeps 60 s while the BROKER's clock
+    // keeps counting, so the absolute deadline is 40 s behind by the time the
+    // fresh handshake completes.
     up.peer.dropConnection(first, "ws-close-1000");
     assert.equal(up.effects.deadlineClock, undefined, "a dropped link leaves no clock to judge with");
     up.boot.ms += 60_000;
+    up.peerClock.advance(60_000);
 
     up.trunkClock.advance(120_000);
     const second = await eventually(
@@ -376,7 +388,7 @@ test("C5-EXP-05: a lease past its deadline is not rebound after a reconnect", { 
     // broker dropped it with the link, and grace is not an extension.
     up.inputClock.advance(1_000);
     assert.equal(up.effects.heldLeaseCount(), 0, "the expired lease was closed on rebind, not revived");
-    assert.equal(rebound.expired(up.peerClock.now() + 20_000), true, "the deadline it passed is spent");
+    assert.equal(rebound.expired(leaseDeadlineMs), true, "the deadline it passed is spent");
   } finally {
     up?.runner.stop("test-done");
     rmSync(fx.base, { recursive: true, force: true });
