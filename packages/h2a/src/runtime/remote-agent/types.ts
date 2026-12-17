@@ -95,7 +95,7 @@ export interface TrunkReadyRecord extends TrunkEnvelope {
   readonly trunkId?: string;
   readonly authorityExpiresAtMs?: number;
   /** v1 hard deadline of the session: ISO 8601 UTC string on the wire. */
-  readonly hardExpiresAt?: string | number;
+  readonly hardExpiresAt?: string;
 }
 
 export interface AuthorityRenewRecord extends TrunkEnvelope {
@@ -201,7 +201,7 @@ export type TrunkLinkRecord =
   | (TrunkEnvelope & { readonly t: "superseded"; readonly reason?: string })
   | (TrunkEnvelope & { readonly t: "kill"; readonly reason?: string; readonly killId?: string })
   | (TrunkEnvelope & { readonly t: "bye"; readonly reason?: string; readonly killId?: string })
-  | (TrunkEnvelope & { readonly t: "enrol.lifecycle"; readonly kind: string; readonly hardExpiresAt?: string | number })
+  | (TrunkEnvelope & { readonly t: "enrol.lifecycle"; readonly kind: string; readonly hardExpiresAt?: string })
   | (TrunkEnvelope & { readonly t: "err"; readonly code: string; readonly retryable: boolean; readonly retryAfterMs?: number });
 
 export type InventoryHostKind = "native" | "tmux" | "unknown";
@@ -602,9 +602,9 @@ function isDeadlineMs(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 }
 
-/** `hardExpiresAt` accepts the canonical R2 ISO UTC string or legacy epoch-ms. */
+/** `hardExpiresAt` is the canonical R2 ISO 8601 UTC string, never epoch-ms. */
 function isHardExpiresAt(v: unknown): boolean {
-  return isDeadlineMs(v) || isIsoUtc24(v);
+  return isIsoUtc24(v);
 }
 
 function isStringArray(v: unknown): v is readonly string[] {

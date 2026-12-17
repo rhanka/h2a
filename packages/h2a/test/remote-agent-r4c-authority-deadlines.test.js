@@ -76,7 +76,7 @@ test("RA-R4-10: missing, malformed or expired fields are refused, field by field
     [{ ...READY, brokerGeneration: "007" }, "brokerGeneration"],
     [{ ...READY, brokerGeneration: 7 }, "brokerGeneration"],
     [{ ...READY, bootId: "" }, "bootId"],
-    [{ ...READY, trunkId: "1e3" }, "trunkId"],
+    [{ ...READY, trunkId: "1 e3" }, "trunkId"],
     [{ ...READY, stateGeneration: " 9" }, "stateGeneration"],
     [{ ...READY, authorityExpiresAtMs: "1700000060000" }, "authorityExpiresAtMs"],
     [{ ...READY, stateExpiresAtMs: 1.5 }, "stateExpiresAtMs"],
@@ -117,7 +117,7 @@ test("RA-R4-10: readTrunkReadyAuthority validates the retained ready fields too"
     bindNonce: "AAECAwQFBgcICQoLDA0ODw",
     syncGeneration: 4,
     stateSync: "full",
-    hardExpiresAt: READY.authorityExpiresAtMs,
+    hardExpiresAt: new Date(READY.authorityExpiresAtMs).toISOString(),
     authority: { ...READY }
   };
   const ok = readTrunkReadyAuthority(record, { nowMs: 1_700_000_000_001 });

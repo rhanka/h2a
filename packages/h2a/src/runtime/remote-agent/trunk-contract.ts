@@ -270,6 +270,18 @@ export function createStaticTrunkContractProvider(
     return sa < sb ? -1 : sa > sb ? 1 : 0;
   }
 
+  // The broker rejects any snapshot whose rows do not strictly ascend
+  // (`read-model.ts:143`): a duplicate sid must fail closed here, not be
+  // sorted into a snapshot the broker then discards whole.
+  function assertUniqueWireSid(rows: readonly WireRow[]): void {
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const sid = String(row["sid"] ?? "");
+      if (seen.has(sid)) throw new Error(`duplicate-sid: ${sid}`);
+      seen.add(sid);
+    }
+  }
+
   /** Greedy paging: fill a part until the next row would overflow the bound. */
   function buildSnapshotPages(rows: readonly WireRow[], nodeId: string, snapId: string): WireRow[][] {
     const pages: WireRow[][] = [];
@@ -303,11 +315,10 @@ export function createStaticTrunkContractProvider(
     readonly rows: readonly CatalogueSessionRow[];
     readonly truncatedRows: number;
   }): { readonly partCount: number; readonly totalEncodedBytes: number } {
-    const pages = buildSnapshotPages(
-      request.rows.map(toWireRow).sort(compareWireSid),
-      request.nodeId,
-      request.snapId
-    );
+    const wireRows = request.rows.map(toWireRow);
+    assertUniqueWireSid(wireRows);
+    wireRows.sort(compareWireSid);
+    const pages = buildSnapshotPages(wireRows, request.nodeId, request.snapId);
     let totalEncodedBytes = 0;
     for (let i = 0; i < pages.length; i += 1) {
       totalEncodedBytes += measureJcsBytes({
@@ -353,7 +364,9 @@ export function createStaticTrunkContractProvider(
     if (request.mode === "snapshot") {
       const cursor = (request.cursor ?? null) as Cursor | null;
       if (cursor?.phase === "done") return null;
-      const wireRows = cursor?.wireRows ?? request.rows.map(toWireRow).sort(compareWireSid);
+      const wireRows = [...(cursor?.wireRows ?? request.rows.map(toWireRow))];
+      assertUniqueWireSid(wireRows);
+      wireRows.sort(compareWireSid);
       const pages = cursor?.pages ?? buildSnapshotPages(wireRows, nodeId, request.snapId);
       const partIndex = cursor?.partIndex ?? 0;
 

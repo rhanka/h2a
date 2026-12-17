@@ -981,12 +981,16 @@ export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
 }
 
 /** The worker's half of the startup pipe: one verdict, then stop talking. */
-export function reportRemoteRunnerStartup(message: Record<string, unknown>): void {
+export function reportRemoteRunnerStartup(message: Record<string, unknown>, onFlushed?: () => void): void {
   if (typeof process.send !== "function") return;
   try {
-    process.send({ kind: "startup", ...message });
+    // `onFlushed` fires once the parent has received the verdict, so the
+    // caller severs the pipe only after an acknowledged handoff.
+    if (onFlushed !== undefined) process.send({ kind: "startup", ...message }, onFlushed);
+    else process.send({ kind: "startup", ...message });
   } catch {
     // no parent listening: this worker was not started by `up`
+    onFlushed?.();
   }
 }
 
@@ -1106,9 +1110,10 @@ export function installRunnerWorkerParentDeathHandler(options: {
  * that has parked on an empty promise must be woken by something, and this is
  * the last line of defence between a leak and an OOM.
  *
- * Production detached workers have no hard ceiling: remote lifetime is
- * governed by the broker's `hardExpiresAt` and explicit `down`/`kill`. The
- * deadline arms only when a caller explicitly injects `maxLifetimeMs` (tests).
+ * Production detached workers keep a finite pre-`ready` ceiling (default
+ * `REMOTE_RUNNER_MAX_LIFETIME_MS`): the worker disarms it once the link is
+ * ready, and serving is then bounded by the broker's `hardExpiresAt` via the
+ * trunk client's authority deadline. A test may inject a shorter bound.
  */
 export function installRunnerWorkerLifetimeDeadline(options: {
   readonly onDie: (reason: string) => void;
@@ -1116,7 +1121,6 @@ export function installRunnerWorkerLifetimeDeadline(options: {
   readonly setTimeout?: (fn: () => void, ms: number) => unknown;
   readonly clearTimeout?: (handle: unknown) => void;
 }): () => void {
-  if (options.maxLifetimeMs === undefined) return () => {};
   const set = options.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clear = options.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const timer = set(() => {
@@ -1125,7 +1129,7 @@ export function installRunnerWorkerLifetimeDeadline(options: {
     } finally {
       process.exit(0);
     }
-  }, options.maxLifetimeMs);
+  }, options.maxLifetimeMs ?? REMOTE_RUNNER_MAX_LIFETIME_MS);
   return () => clear(timer);
 }
 

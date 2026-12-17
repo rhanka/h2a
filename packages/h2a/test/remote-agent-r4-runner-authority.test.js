@@ -326,7 +326,7 @@ test("a ready runner propagates its runnerIncarnation into the durable authority
       stateGeneration: "9",
       serverTime: new Date(NOW).toISOString(),
       authorityExpiresAtMs: NOW + 60_000,
-      hardExpiresAt: NOW + 120_000
+      hardExpiresAt: new Date(NOW + 120_000).toISOString()
     });
     runner = createRemoteUpRunner({
       ...fx.options,

@@ -52,7 +52,7 @@ const readyRecord = (overrides = {}) => ({
   stateGeneration: "9",
   trunkId: "42",
   authorityExpiresAtMs: NOW + 900_000,
-  hardExpiresAt: NOW + 7_200_000,
+  hardExpiresAt: new Date(NOW + 7_200_000).toISOString(),
   ...overrides
 });
 
@@ -67,7 +67,7 @@ function liveAuthority(overrides = {}) {
     ...readyRecord(),
     serverTime: new Date(NOW).toISOString(),
     authorityExpiresAtMs: NOW + 900_000,
-    hardExpiresAt: NOW + 7_200_000,
+    hardExpiresAt: new Date(NOW + 7_200_000).toISOString(),
     ...overrides
   };
 }
@@ -283,7 +283,7 @@ test("a refused ready leaves no authority readable behind it", { timeout: 30_000
       stateGeneration: "9",
       trunkId: "42",
       authorityExpiresAtMs: 1,
-      hardExpiresAt: 2
+      hardExpiresAt: new Date(2).toISOString()
     });
     runner = createRemoteUpRunner({
       ...fx.options,
@@ -447,7 +447,7 @@ test("a link whose authority expires is closed and fenced, not served indefinite
     // `serverTime` at the virtual NOW): the link may become ready, but it must
     // not outlive its own deadline.
     const soon = NOW + 1_500;
-    const peer = makePeer(fx, contract, key, liveAuthority({ authorityExpiresAtMs: soon, hardExpiresAt: soon + 60_000 }));
+    const peer = makePeer(fx, contract, key, liveAuthority({ authorityExpiresAtMs: soon, hardExpiresAt: new Date(soon + 60_000).toISOString() }));
     runner = createRemoteUpRunner({
       ...fx.options,
       connector: peer.createConnector("r4ready-expiry"),
@@ -494,7 +494,7 @@ test("a server clock that jumps backwards never extends an authority", () => {
       fingerprint: key.fingerprint
     });
     // An authority 10 minutes out, in the shared virtual time.
-    peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 600_000, hardExpiresAt: NOW + 3_600_000 }));
+    peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 600_000, hardExpiresAt: new Date(NOW + 3_600_000).toISOString() }));
     const client = new TrunkClient({
       root: join(fx.base, "root-rewind"),
       env: fx.env,
@@ -528,7 +528,7 @@ test("a server clock that jumps backwards never extends an authority", () => {
     peer.setReadyGeneration(
       liveAuthority({
         authorityExpiresAtMs: NOW + 600_000,
-        hardExpiresAt: NOW + 3_600_000,
+        hardExpiresAt: new Date(NOW + 3_600_000).toISOString(),
         serverTime: new Date(NOW - 3_600_000).toISOString()
       })
     );
@@ -595,7 +595,7 @@ test("authority.renew updates the live authority and timer up to hardExpiresAt a
       fingerprint: key.fingerprint
     });
     const hard = NOW + 180_000;
-    peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 60_000, hardExpiresAt: hard }));
+    peer.setReadyGeneration(liveAuthority({ authorityExpiresAtMs: NOW + 60_000, hardExpiresAt: new Date(hard).toISOString() }));
     const client = new TrunkClient({
       root: join(fx.base, "root-renew"),
       env: fx.env,

@@ -131,6 +131,11 @@ test("C5-WIRE-02: the client offers protocol revision 2", () => {
   try {
     assert.equal(link.client.getState(), "ready", "link must reach ready with broker-shaped ids");
     const conn = link.peer.allConnections().at(-1);
+    // Full hello→auth exchange (amendment 1): hello offers [1,2], auth [1,2],
+    // and the v2 negotiation completes to ready with envelope v: 1.
+    const hello = conn.decodedServerRecords.find((r) => r.t === "hello");
+    assert.ok(hello, "hello captured");
+    assert.deepEqual([...hello.protocolVersions].sort(), [1, 2], "hello offers [1,2]");
     const auth = conn.decodedClientRecords.find((r) => r.t === "auth");
     assert.ok(auth, "auth record captured");
     assert.deepEqual([...auth.protocolVersions].sort(), [1, 2], "auth must offer [1,2]");

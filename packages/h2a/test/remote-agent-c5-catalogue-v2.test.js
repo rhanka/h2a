@@ -82,3 +82,17 @@ test("C5-CAT-01: toWireRow emits generation, incarnation, shareRevision and last
   assert.equal(rows[0].generation, "gen-a");
   assert.equal(rows[0].lastHeartbeat, "2026-12-16T11:00:00.000Z");
 });
+
+test("C5-CAT-02: duplicate sid fails closed (amendment 3)", () => {
+  const contract = createStaticTrunkContractProvider();
+  const dupes = [
+    { sessionId: "sess-a", hostKind: "native", operable: true },
+    { sessionId: "sess-a", hostKind: "native", operable: true }
+  ];
+  assert.throws(
+    () =>
+      contract.planCatalogueSnapshot({ nodeId: "node-c5cat", snapId: "snap-dup", rows: dupes, truncatedRows: 0 }),
+    /duplicate-sid/,
+    "duplicate sid must fail closed"
+  );
+});

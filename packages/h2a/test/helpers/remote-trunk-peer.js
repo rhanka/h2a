@@ -529,7 +529,7 @@ export class FakeBinaryTrunkPeer {
       stateGeneration: "1",
       trunkId: "1",
       authorityExpiresAtMs: nowMs + 86_400_000,
-      hardExpiresAt: nowMs + 172_800_000
+      hardExpiresAt: new Date(nowMs + 172_800_000).toISOString()
     };
     return { ...defaults, ...(this.#readyGeneration ?? {}) };
   }

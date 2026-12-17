@@ -61,7 +61,7 @@ function openLink(options = {}) {
     ...IDS,
     serverTime: new Date(NOW).toISOString(),
     authorityExpiresAtMs: NOW + windowMs,
-    hardExpiresAt: NOW + 7_200_000
+    hardExpiresAt: new Date(NOW + 7_200_000).toISOString()
   });
   const client = new TrunkClient({
     root: join(base, "root"),

@@ -48,9 +48,8 @@ export type GenerationAuthorityParse =
   | { readonly ok: true; readonly authority: GenerationAuthority; readonly hardExpiresAtMs: number }
   | { readonly ok: false; readonly reason: GenerationAuthorityRefusal; readonly field?: string };
 
-/** Canonical R2 ISO 8601 UTC string or legacy epoch-ms (for unit fixtures). */
+/** Canonical R2 ISO 8601 UTC string, never epoch-ms. */
 export function parseHardExpiresAtMs(value: unknown): number | null {
-  if (isAbsoluteDeadlineMs(value)) return value;
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
     const ms = Date.parse(value);
     return Number.isFinite(ms) && ms > 0 ? ms : null;
