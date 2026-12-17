@@ -53,7 +53,7 @@ function messages(text, type) {
 export async function bridgeCentralMcpStdio(options) {
   const markerPath = centralMcpMarkerPath(options), attachmentId = options.attachment?.id ?? randomUUID();
   const mappings = new RequestMappings();
-  const clock = options.clock ?? { now: Date.now, setInterval, clearInterval };
+  const clock = options.clock ?? { now: () => Date.now(), setInterval, clearInterval };
   let startup = options.startup;
   // The ADMITTED catalogue is what a generation proves; it replaces the local
   // one only once admitted. Serving the admitted list before that would expose
