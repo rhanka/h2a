@@ -238,4 +238,20 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
     expect(refusal({ runTmp: HOME }).code).toBe("agy-cage-private-tmp-refused");
   });
 
+  it("state-overlays: live h2a state is masked with empty tmpfs and the hooks stay reachable", () => {
+    const { argv } = plan();
+    const tmpfs = argv.flatMap((arg, index) => (arg === "--tmpfs" ? [argv[index + 1] ?? ""] : []));
+    for (const target of STATE_MASKS) expect(tmpfs).toContain(target);
+    // Overlays are emitted even though the runtime installation and state dirs do not exist in the fixture.
+    expect(tmpfs).toContain(`${HOME}/.npm-global/lib/node_modules/@sentropic`);
+    expect(plan().argv).toContain(STATE_MASKS[2]!);
+    // Additional configured live state is overlaid too.
+    expect(plan({ stateMasks: [`${HOME}/.config/h2a-live`] }).argv).toContain(`${HOME}/.config/h2a-live`);
+    // The executable and the hooks must not hide behind a masked runtime installation.
+    expect(refusal({ command: { file: `${STATE_MASKS[3]}/h2a/bin/agy`, args: [] } }).code).toBe("agy-cage-alias-conflict");
+    expect(refusal({ hooks: { path: `${HOME}/.npm-global/lib/node_modules/@sentropic/hooks.json`, sha256: `sha256:${HOOKS_SHA}` } }).code).toBe(
+      "agy-cage-alias-conflict",
+    );
+  });
+
 });
