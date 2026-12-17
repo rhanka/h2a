@@ -40,4 +40,22 @@ describe("AGY-CAGE-01 C2 admission", () => {
       code: "disk",
     });
   });
+
+  it("memory-8-boundary: admits at exactly 8388608 KiB MemAvailable and refuses one KiB below", () => {
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({ memAvailableKiB: () => 8_388_608 }))).toMatchObject({
+      admitted: true,
+    });
+
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({ memAvailableKiB: () => 8_388_607 }))).toMatchObject({
+      admitted: false,
+      outcome: "refuse",
+      code: "memory",
+      exitCode: 75,
+    });
+
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({ memAvailableKiB: () => 1_048_576 }))).toMatchObject({
+      admitted: false,
+      code: "memory",
+    });
+  });
 });
