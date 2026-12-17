@@ -1,5 +1,5 @@
 /**
- * The system browser opener of `h2a sentropic login`. The authorization URL carries `&` in its
+ * The system browser opener of `h2a cluster login`. The authorization URL carries `&` in its
  * query and its path comes from discovery: on Windows it must reach the browser as ONE argument
  * and never pass through cmd.exe (`cmd /c start "" <url>` cut it at the first `&` and ran the
  * rest as commands). Only an https URL — plain http on a loopback host, for local test servers —

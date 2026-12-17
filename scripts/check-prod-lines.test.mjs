@@ -428,7 +428,7 @@ describe('exemption allowlist and matching', () => {
 
   it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry and approved entries', () => {
     const exemptions = loadExemptions(DEFAULT_EXEMPTIONS_PATH);
-    assert.equal(exemptions.length, 5);
+    assert.equal(exemptions.length, 8);
     const seed = exemptions.find((e) => e.pr === 1019 && e.lot === 'CLI1');
     assert.ok(seed);
     assert.equal(seed.pr, 1019);
@@ -471,6 +471,32 @@ describe('exemption allowlist and matching', () => {
     assert.deepEqual([...pr1015.paths].sort(), [
       'packages/h2a-runtime/src/agy-cage-lifecycle.ts',
       'packages/h2a-runtime/src/index.ts',
+    ]);
+    const pr1050 = exemptions.find((e) => e.pr === 1050);
+    assert.ok(pr1050);
+    assert.equal(pr1050.lot, 'cond5 PR1 H1a+H1b+H8');
+    assert.equal(pr1050.headSha, 'ef9c3d659d5262489be2dc5a77f90e5d0fd66839');
+    assert.equal(pr1050.ceiling, 260);
+    const pr1051 = exemptions.find((e) => e.pr === 1051);
+    assert.ok(pr1051);
+    assert.equal(pr1051.headSha, '96a4f962b02b4f7ee8a926df53b4d72aec553d5d');
+    assert.equal(pr1051.ceiling, 1206);
+    assert.equal(pr1051.paths.length, 18);
+    const pr1058 = exemptions.find((e) => e.pr === 1058);
+    assert.ok(pr1058);
+    assert.equal(pr1058.lot, 'cond5 PR2 H2 + H3 + H4');
+    assert.equal(pr1058.headSha, 'e76d8731e43705ebc612c1f8949a9d946c14ee1e');
+    assert.equal(pr1058.ceiling, 700);
+    assert.deepEqual([...pr1058.paths].sort(), [
+      'packages/h2a/src/runtime/remote-agent/index.ts',
+      'packages/h2a/src/runtime/remote-agent/native-effect-gate.ts',
+      'packages/h2a/src/runtime/remote-agent/qualified-clock-anchor.ts',
+      'packages/h2a/src/runtime/remote-agent/qualified-native-clock.ts',
+      'packages/h2a/src/runtime/remote-agent/runner-authority.ts',
+      'packages/h2a/src/runtime/remote-agent/status.ts',
+      'packages/h2a/src/runtime/remote-agent/trunk-client.ts',
+      'packages/h2a/src/runtime/remote-agent/up-native-effects.ts',
+      'packages/h2a/src/runtime/remote-agent/up-runner.ts',
     ]);
   });
 });

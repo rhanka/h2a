@@ -53,6 +53,8 @@ function messages(text, type) {
 export async function bridgeCentralMcpStdio(options) {
   const markerPath = centralMcpMarkerPath(options), attachmentId = options.attachment?.id ?? randomUUID();
   const mappings = new RequestMappings();
+  const clock = options.clock ?? { now: () => Date.now(), setInterval, clearInterval };
+  let startup = options.startup;
   // The ADMITTED catalogue is what a generation proves; it replaces the local
   // one only once admitted. Serving the admitted list before that would expose
   // memory tools that could still be refused (or never be reached). Local tools
@@ -117,7 +119,7 @@ export async function bridgeCentralMcpStdio(options) {
   const controller = new AbortController(), work = new Set();
   let current, pendingOwner, connecting, initialized, answered = false, stopped = false, writer = Promise.resolve(), queued = 0;
   let viewOrigin = { generation: null, buildId: buildInfo.buildId, profileId: `linux-${process.arch}-node${process.versions.node.split('.')[0]}` };
-  const lazy = Boolean(options.attachment?.lazy) && !options.registryTools;
+  const lazy = Boolean(options.attachment?.lazy) && !options.registryTools && !startup;
   let transportState = lazy ? 'LAZY' : 'CONNECTING', buffer = '', discarding = false, eventOwner;
   let leasing = false, nextRecovery = 0, failures = 0, recoveryStarted, healthySince, unavailableReason = 'central_unavailable';
   let relaunch = { generation: null, attempts: 0, dead: false };
@@ -135,8 +137,8 @@ export async function bridgeCentralMcpStdio(options) {
     // Both supervision and downstream demand must leave the first backoff
     // interval available to an externally restarted central before autostart.
     if (transportState === 'READY') {
-      healthySince = undefined; recoveryStarted ??= Date.now();
-      nextRecovery = Math.max(nextRecovery, Date.now() + 1000 * (0.5 + Math.random() / 2));
+      healthySince = undefined; recoveryStarted ??= clock.now();
+      nextRecovery = Math.max(nextRecovery, clock.now() + 1000 * (0.5 + Math.random() / 2));
     }
     transportState = 'RECOVERING';
   };
@@ -336,10 +338,15 @@ export async function bridgeCentralMcpStdio(options) {
   const connect = () => {
     if (!connecting) healthySince = undefined;
     connecting ??= (async () => {
+      if (startup) {
+        await startup();
+        if (stopped) throw new Error('cancelled');
+      }
       let marker;
       try { marker = readCentralClientMarker(markerPath); }
-      catch (e) { if (e.code !== 'ENOENT') throw e; await options.ensure?.(); marker = readCentralClientMarker(markerPath); }
+      catch (e) { if (startup || e.code !== 'ENOENT') throw e; await options.ensure?.(); marker = readCentralClientMarker(markerPath); }
       if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
+      if (startup && options.attachment && marker.root !== options.attachment.root) throw new Error('central_root_mismatch');
       checkCentralPluginAlignment(marker);
       if (options.endpoint && !current && marker.endpoint !== parseCentralMcpEndpoint(options.endpoint)) throw new Error('central MCP marker does not match requested endpoint');
       if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0, dead: false };
@@ -350,7 +357,7 @@ export async function bridgeCentralMcpStdio(options) {
       // startup reservation refuse ensure() before pinging; failed relaunches
       // are capped per dead generation before falling back to a passive 30 s
       // watch of marker.json.
-      if ([current, pendingOwner].some(owner => owner?.generation === marker.generation) && typeof options.ensure === 'function') {
+      if (!startup && [current, pendingOwner].some(owner => owner?.generation === marker.generation) && typeof options.ensure === 'function') {
         const identity = currentIdentity();
         if (ownerLiveness(marker, identity) === 'dead') {
           checkDeadOwnerRelaunch(marker, identity);
@@ -477,7 +484,7 @@ export async function bridgeCentralMcpStdio(options) {
                   AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
                 );
               }
-            } else if (typeof options.ensure === 'function') {
+            } else if (!startup && typeof options.ensure === 'function') {
               // Central is unresponsive or dead. Outside live-transfer PUBLISHED/RETIRED,
               // invoke ensure() (which runs preclaim probe + eviction + successor launch),
               // re-read marker.json, and retry initialize against the new generation.
@@ -554,15 +561,16 @@ export async function bridgeCentralMcpStdio(options) {
       // A generation that proved its catalogue admits the registry tools: swap
       // the served list and tell the host, once per admission.
       admitCatalogue();
-      healthySince ??= Date.now(); unavailableReason = 'central_unavailable';
+      startup = undefined;
+      healthySince ??= clock.now(); unavailableReason = 'central_unavailable';
       relaunch = { generation: null, attempts: 0, dead: false }; return owner;
     }).catch(e => {
       if (e.message === 'legacy_requires_cold_upgrade' || e.message === 'deferred_paused') unavailableReason = e.message;
       else if (unavailableReason === 'deferred_paused') unavailableReason = 'central_unavailable';
-      transportState = 'DEGRADED_TRANSPORT'; healthySince = undefined; recoveryStarted ??= Date.now(); failures++;
+      transportState = 'DEGRADED_TRANSPORT'; healthySince = undefined; recoveryStarted ??= clock.now(); failures++;
       const exhausted = relaunch.dead && relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS;
-      const degraded = exhausted || Date.now() - recoveryStarted >= 60000;
-      nextRecovery = Date.now() + (degraded ? 30000 * (0.8 + Math.random() * 0.4) : [1000, 2000, 4000, 8000, 15000][Math.min(failures - 1, 4)] * (0.5 + Math.random() / 2));
+      const degraded = exhausted || clock.now() - recoveryStarted >= 60000;
+      nextRecovery = clock.now() + (degraded ? 30000 * (0.8 + Math.random() * 0.4) : [1000, 2000, 4000, 8000, 15000][Math.min(failures - 1, 4)] * (0.5 + Math.random() / 2));
       throw unavailableReason === 'legacy_requires_cold_upgrade' ? new Error(unavailableReason, { cause: e }) : e;
     }).finally(() => { connecting = undefined; });
     return connecting;
@@ -570,7 +578,7 @@ export async function bridgeCentralMcpStdio(options) {
   const available = async () => {
     if (connecting) return connecting;
     if (current && transportState === 'READY') return current;
-    if (transportState !== 'LAZY' && Date.now() < nextRecovery) throw new Error(unavailableReason);
+    if (transportState !== 'LAZY' && clock.now() < nextRecovery) throw new Error(unavailableReason);
     return connect();
   };
   // A not_started refusal carrying a handover hint (unmanaged quiesce-and-swap)
@@ -694,7 +702,7 @@ export async function bridgeCentralMcpStdio(options) {
       const handshake = { protocolVersion };
       initialized = handshake;
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
-      if (!options.registryTools) {
+      if (startup || !options.registryTools) {
         answered = true;
         reply();
         if (!lazy) track(connect().catch(() => {}));
@@ -739,6 +747,10 @@ export async function bridgeCentralMcpStdio(options) {
         initialized ? 'central_unavailable' : 'initialize_required', undefined, true);
       return;
     }
+    if (startup && message.method === 'tools/call') {
+      if (message.id !== undefined) error(message.id, 'central_unavailable', undefined, true);
+      return;
+    }
     if (message.method === 'notifications/initialized') return;
     if (message.method === 'tools/list') {
       if (message.id !== undefined) {
@@ -776,21 +788,21 @@ export async function bridgeCentralMcpStdio(options) {
   };
   options.stdin.on('data', onData); options.stdin.once('end', stop); options.stdin.once('close', stop);
   options.signal?.addEventListener('abort', stop, { once: true }); if (options.signal?.aborted) stop();
-  const supervision = setInterval(() => {
+  const supervision = clock.setInterval(() => {
     if (stopped || !initialized || leasing || transportState === 'LAZY') return; leasing = true;
-    track((async () => {
+    return track((async () => {
       if (transportState !== 'READY') {
-        if (Date.now() < nextRecovery) return;
+        if (clock.now() < nextRecovery) return;
         try { await connect(); } catch { /* connect retains the bounded recovery schedule */ }
         return;
       }
-      if (healthySince && Date.now() - healthySince >= 10000) { failures = 0; recoveryStarted = undefined; }
+      if (healthySince && clock.now() - healthySince >= 10000) { failures = 0; recoveryStarted = undefined; }
       if (!view.upstream) await ensureCatalogue(current).catch(() => { view.state = 'DEGRADED_CATALOGUE'; });
       const observed = readCentralClientMarker(markerPath);
       if (observed.schemaVersion !== 2 || observed.protocol !== 2) { recover(observed); return; }
       await pollOffer(current);
       if (observed.generation !== current.marker.generation) { recover(observed); return; }
-      if (Date.now() - (current.lastLease ?? 0) >= 5000) {
+      if (clock.now() - (current.lastLease ?? 0) >= 5000) {
         let response;
         try { response = await request(current, `/_h2a-central/lease/${current.sessionId}`, { headers: headers(current) }); }
         catch (error) {
@@ -804,12 +816,12 @@ export async function bridgeCentralMcpStdio(options) {
         if (!response.ok) throw new Error('lease_unavailable');
         const status = await response.json();
         if (options.attachment && status.state === 'identity_ready' && status.instance) options.attachment.expectedInstance = status.instance;
-        current.lastLease = Date.now(); notifications(current);
+        current.lastLease = clock.now(); notifications(current);
       }
     })().catch(() => recover()).finally(() => { leasing = false; }));
   }, 1000);
   supervision.unref(); await ended;
-  clearInterval(supervision); options.signal?.removeEventListener('abort', stop);
+  clock.clearInterval(supervision); options.signal?.removeEventListener('abort', stop);
   options.stdin.off('end', stop); options.stdin.off('close', stop);
   await Promise.allSettled([...work]); await writer.catch(() => {});
   if (current?.sessionId) {
