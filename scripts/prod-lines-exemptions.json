@@ -67,6 +67,22 @@
         "packages/h2a-runtime/src/agy-cage-lifecycle.ts",
         "packages/h2a-runtime/src/index.ts"
       ]
+    },
+    {
+      "pr": 1058,
+      "lot": "cond5 PR2 H2 + H3 + H4",
+      "headSha": "f40105643cc49dbe5a24da66d89e6fb17dff0ab9",
+      "ceiling": 490,
+      "review": "ARCH-neon.md section 4 sizes cond5 PR2 at ~310 production lines; owner instruction 2026-12-17 to record the sized lot rather than split it",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/index.ts",
+        "packages/h2a/src/runtime/remote-agent/native-effect-gate.ts",
+        "packages/h2a/src/runtime/remote-agent/qualified-native-clock.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/status.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/up-runner.ts"
+      ]
     }
   ]
 }
