@@ -215,17 +215,28 @@ test("C5-UTC-07 a qualification transition is audited, a steady state is not", a
   }
 });
 
-test("C5-UTC-07 every unqualified renewal is audited", async () => {
+test("C5-UTC-07 an unqualified clock staying unqualified is audited once, not per renewal", async () => {
   const link = openLink(fixedSampler(unqualified("clock-invalid")));
   try {
     assert.equal((await link.reported()).clockQualified, false);
-    link.clock.advance(2_000);
-    link.renew(NOW + 2 * WINDOW_MS);
-    const deadline = Date.now() + 5_000;
-    while (link.audits.filter((event) => event.kind === "clock-unqualified").length < 2 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 5));
+    // The broker renews every 2 s, so a clock that stays unqualified for an hour
+    // would write ~1 800 identical events if every renewal were audited. The
+    // current state is in `link-status.json` regardless, so repeating it in the
+    // audit trail buys nothing and costs the log.
+    for (let step = 2; step <= 5; step += 1) {
+      link.clock.advance(2_000);
+      link.renew(NOW + step * WINDOW_MS);
     }
-    assert.equal(link.audits.filter((event) => event.kind === "clock-unqualified").length, 2);
+    // Waiting for the LAST renewal's stamp proves all four were processed.
+    const steady = await link.report((status) => status?.clockSampledAt === NOW + 8_000);
+    assert.equal(steady.clockSampledAt, NOW + 8_000, "every renewal was processed");
+    assert.equal(steady.clockQualified, false);
+    assert.equal(steady.clockRefusalReason, "clock-invalid");
+    assert.equal(
+      link.audits.filter((event) => event.kind === "clock-unqualified").length,
+      1,
+      "one event for the ready, none while the state is unchanged"
+    );
   } finally {
     link.close();
   }
