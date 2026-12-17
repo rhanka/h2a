@@ -205,3 +205,46 @@ test("C5-WIRE-05: ping probeId is echoed in pong", () => {
     link.close();
   }
 });
+
+test("C5-WIRE-03e2e: TrunkClient kill emits bye with the same killId", () => {
+  const link = openLink();
+  try {
+    const conn = link.peer.allConnections().at(-1);
+    const killId = "KILLID22chars__________".slice(0, 22);
+    link.peer.sendRecord(conn, { t: "kill", ch: 0, killId, reason: "owner-kill" });
+    const bye = conn.decodedClientRecords.filter((r) => r.t === "bye").at(-1);
+    assert.ok(bye, "bye must be emitted after durable kill");
+    assert.equal(bye.reason, "killed");
+    assert.equal(bye.killId, killId, "bye must echo killId");
+    assert.equal(link.client.getState(), "killed");
+    const attempts = link.peer.attemptsFor("c5wire");
+    link.clock.advance(30_000);
+    assert.equal(link.peer.attemptsFor("c5wire"), attempts, "no reconnect after kill");
+  } finally {
+    link.close();
+  }
+});
+
+test("C5-WIRE-03b: kill with unconfirmed durable flag suppresses bye", () => {
+  const link = openLink();
+  try {
+    const conn = link.peer.allConnections().at(-1);
+    mkdirSync(join(link.base, "root", "remote-control"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(link.base, "root", "remote-control", "kill"), { recursive: true, mode: 0o700 });
+    const killId = "KILLID22chars__________".slice(0, 22);
+    link.peer.sendRecord(conn, { t: "kill", ch: 0, killId, reason: "owner-kill" });
+    const byes = conn.decodedClientRecords.filter((r) => r.t === "bye");
+    assert.equal(byes.length, 0, "unconfirmed durable kill must send no bye");
+    assert.equal(link.client.getState(), "killed");
+  } finally {
+    link.close();
+  }
+});
+
+test("C5-WIRE-07: hardExpiresAtMs legacy field is not accepted (ISO-only)", () => {
+  const rec = brokerReady();
+  delete rec.hardExpiresAt;
+  rec.hardExpiresAtMs = HARD_ISO;
+  const parsed = parseReadyGenerationAuthority(rec, NOW);
+  assert.equal(parsed.ok, false, `legacy hardExpiresAtMs must be refused, got ${JSON.stringify(parsed)}`);
+});
