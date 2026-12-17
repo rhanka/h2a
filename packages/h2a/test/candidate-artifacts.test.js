@@ -27,7 +27,7 @@ test('verify, rehearsal and cross-platform smoke consume the same closed candida
   }
 });
 
-test('candidate tarballs include both verified payloads and the exact five-package release cohort', { timeout: 590_000 }, async () => {
+test('candidate tarballs include both verified payloads and the exact six-package release cohort', { timeout: 590_000 }, async () => {
   // Candidates shared with the other packed-tree suites (see
   // helpers/shared-pack-candidates.mjs): one pack per tree state. The
   // producer still runs warning-free; the helper asserts that centrally.
@@ -48,8 +48,9 @@ test('candidate tarballs include both verified payloads and the exact five-packa
     }
     const version = JSON.parse(fs.readFileSync(join(repo, 'packages/h2a/package.json'))).version;
     const focusVersion = JSON.parse(fs.readFileSync(join(repo, 'packages/focus/package.json'))).version;
+    const cliVersion = JSON.parse(fs.readFileSync(join(repo, 'packages/cli/package.json'))).version;
     const cohort = [...['h2a', 'h2a-cli', 'h2a-runtime', 'track']
-      .map(name => `sentropic-${name}-${version}.tgz`), `sentropic-focus-${focusVersion}.tgz`].sort();
+      .map(name => `sentropic-${name}-${version}.tgz`), `sentropic-focus-${focusVersion}.tgz`, `sentropic-cli-${cliVersion}.tgz`].sort();
     // The shared directory also carries the cache manifest and lock; the
     // tarball cohort itself must match exactly either way.
     assert.deepEqual(fs.readdirSync(output).filter((name) => name.endsWith('.tgz')).sort(), cohort);
