@@ -438,15 +438,18 @@ test("registry-bridge serve --auto-upgrade refreshes a verified prior-version pl
 test("bridge-survives-central-down-at-startup-and-attaches-when-it-returns", async (t) => {
   const { fixture, json, descriptor } = await import("./helpers/mh-l3-network.js");
   const { bridgeCentralMcpStdio } = await import("../dist/runtime/mcp-central-client.js");
+  const { captureCentralAttachment } = await import("../dist/runtime/mcp-central-context.js");
   for (const scenario of ["missing marker", "auto-start failure", "failed ping"]) {
     await t.test(scenario, async () => {
       const clock = createManualClock();
       const calls = [], attempts = [];
       const auto = scenario !== "missing marker";
       let published, markerPath, exit;
+      const delegated = Promise.withResolvers();
       const f = await fixture(async request => {
         if (request.method === "DELETE") return new Response(null, { status: 204 });
-        if (request.method === "GET") return new Response(": ready\n\n", { headers: { "content-type": "text/event-stream" } });
+        if (request.method === "GET") return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+        if (new URL(request.url).pathname.endsWith("/register")) return json({});
         const m = await request.json();
         if (m.method === "initialize") {
           calls.push(m.method);
@@ -481,7 +484,9 @@ test("bridge-survives-central-down-at-startup-and-attaches-when-it-returns", asy
               },
               delegateServe: async (flags, registry) => {
                 assert.equal(flags["runtime-base"], runtimeBase);
-                await bridgeCentralMcpStdio({ ...options, clock, startup: registry.startup });
+                const attachment = captureCentralAttachment(root, dir, flags, process.env);
+                delegated.resolve();
+                await bridgeCentralMcpStdio({ ...options, clock, attachment, startup: registry.startup });
                 return 0;
               }
             });
@@ -490,6 +495,7 @@ test("bridge-survives-central-down-at-startup-and-attaches-when-it-returns", asy
         }
       });
       try {
+        await Promise.race([delegated.promise, f.running]);
         f.send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
         assert.equal((await f.wait(m => m.id === 1)).result.capabilities.tools.listChanged, true);
         f.send({ method: "notifications/initialized" });
@@ -511,7 +517,8 @@ test("bridge-survives-central-down-at-startup-and-attaches-when-it-returns", asy
         f.send({ id: 3, method: "tools/list" });
         assert.deepEqual((await f.wait(m => m.id === 3)).result.tools, descriptor.tools);
         f.send({ id: 4, method: "tools/call", params });
-        assert.equal((await f.wait(m => m.id === 4)).result.content[0].text, "fixture response");
+        const reply = await f.wait(m => m.id === 4);
+        assert.equal(reply.result?.content[0].text, "fixture response", JSON.stringify(reply));
         assert.deepEqual(calls, ["initialize", params.name]);
         assert.equal(f.frames.filter(m => m.id === 1).length, 1);
       } finally { await f.close(); }
@@ -536,7 +543,7 @@ test("registry-bridge serve --auto-open auto-starts an absent central while stil
       const lockPath = defaultPluginBridgeLockPath("claude", "default");
       provisionBridgeLock({ lockPath, host: "claude", profile: "default" });
 
-      // Absent marker + --auto-open: invokes ensureCentral and delegates once marker is published
+      // Absent marker + --auto-open: the shim can start the central after local initialization
       let ensured = 0;
       let delegated = 0;
       const io = streams();
@@ -549,8 +556,9 @@ test("registry-bridge serve --auto-open auto-starts an absent central while stil
           ensured++;
           writeFakeProtocol2Marker(paths.runtimeBase ?? iso.xdgRuntime, iso.root);
         },
-        delegateServe: async () => {
+        delegateServe: async (_, registry) => {
           delegated++;
+          await registry.startup();
           return 0;
         }
       });
