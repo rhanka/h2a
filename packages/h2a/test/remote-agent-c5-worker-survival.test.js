@@ -338,7 +338,8 @@ for (const [scenario, name] of [
   ["syncing", "C5-WORK-07: hard-expired during sync exits immediately"],
   ["early", "C5-WORK-08: hard-expired immediately after ready exits"],
   ["late", "C5-WORK-09: hard-expired interrupts an already armed deadline"],
-  ["authority", "C5-WORK-10: authority expiry ends the worker before hardExpiresAt"]
+  ["recover", "detached-worker-survives-authority-expired-before-hard-expiry"],
+  ["hard", "C5-WORK-10: worker exits when authority expires at hardExpiresAt"]
 ]) {
   test(name, { timeout: 35_000 }, async () => {
     const fx = spawnFixture();
@@ -347,13 +348,15 @@ for (const [scenario, name] of [
       assert.equal(generateDefaultKey({ env: fx.env }).ok, true);
       const entry = fileURLToPath(new URL("./helpers/remote-worker-expiry.js", import.meta.url));
       child = spawn(process.execPath, [entry, fx.configDir, scenario], {
-        stdio: ["ignore", "ignore", "pipe", "ipc"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: { ...fx.env, H2A_TEST_FAKES: "1" },
         killSignal: "SIGKILL",
         timeout: 30_000
       });
       let stderr = "";
+      let stdout = "";
       let verdict;
+      child.stdout.on("data", (chunk) => { stdout += chunk; });
       child.stderr.on("data", (chunk) => { stderr += chunk; });
       child.on("message", (message) => { verdict = message; });
       const code = await new Promise((resolve, reject) => {
@@ -362,6 +365,8 @@ for (const [scenario, name] of [
       });
       assert.equal(verdict?.ok, true, stderr || JSON.stringify(verdict));
       assert.equal(code, 0, stderr || "worker failed to exit normally");
+      if (scenario === "recover") assert.equal(stdout, "reconnected", "worker exited before reconnecting after authority expiry");
+      if (scenario === "hard" || scenario === "disconnect") assert.equal(stdout, "deadline reached", "premature exit");
       assert.equal(readRemoteRunnerRecord(fx), null, "worker must clear its record");
       assert.equal(existsSync(remoteRunnerSocketPath(fx)), false, "worker must unlink its control socket");
     } finally {
