@@ -337,11 +337,25 @@ describe("publish builds dist first (rev352-F6, rev352r2-F5)", SUBPROCESS_SUITE,
     expect(packageJson.scripts["build"]).toBe("tsc -p tsconfig.json");
   });
 
+  const generated = ["src/composition.generated.ts", "schemas/generated/focus-composition.v1.schema.json"];
+
+  it("leaves current composition files untouched in a read-only checkout", () => {
+    const mtimes = () => generated.map(file => statSync(join(pkgRoot, file)).mtimeMs);
+    const before = mtimes();
+    const result = spawnSync(process.execPath, ["--import", "tsx", "scripts/build-composition.mjs"], {
+      cwd: pkgRoot,
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(mtimes()).toEqual(before);
+  });
+
   it("a tree without dist rebuilds it through the prepack chain", () => {
     const root = mkdtempSync(join(tmpdir(), "focus-prepack-rebuild-"));
     try {
       const copy = spawnSync("cp", ["-a", `${pkgRoot}/.`, root], { encoding: "utf8" });
       expect(copy.status).toBe(0);
+      for (const file of generated) rmSync(join(root, file));
       rmSync(join(root, "dist"), { recursive: true, force: true });
       // A clean source tree has no incremental record of the removed output.
       rmSync(join(root, "tsconfig.tsbuildinfo"), { force: true });
@@ -353,7 +367,10 @@ describe("publish builds dist first (rev352-F6, rev352r2-F5)", SUBPROCESS_SUITE,
         cwd: root,
         encoding: "utf8",
       });
-      expect(build.status).toBe(0);
+      expect(build.status, build.stderr).toBe(0);
+      for (const file of generated) {
+        expect(readFileSync(join(root, file), "utf8")).toBe(readFileSync(join(pkgRoot, file), "utf8"));
+      }
       expect(existsSync(join(root, "dist", "registry", "definitions.js"))).toBe(true);
       expect(existsSync(join(root, "dist", "validation", "index.js"))).toBe(true);
     } finally {
