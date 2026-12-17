@@ -139,4 +139,25 @@ describe("AGY-CAGE-01 C3 shared fleet gate", () => {
     expect(gate.held.size).toBe(6);
     expect(gate.heldBy("native")).toBe(2);
   });
+
+  it("concurrent-admission-atomic: twelve simultaneous admissions stop at six and count each waiter once", async () => {
+    const gate = makeGateFixture();
+    const attempts = Array.from({ length: 12 }, () => track(admitAgyCageRun(gate.deps)));
+    await flush();
+    await flush();
+    expect(attempts.filter((attempt) => attempt.done)).toHaveLength(6);
+    expect(gate.held.size).toBe(6);
+    expect(gate.pending.size).toBe(6);
+    const slots = attempts.flatMap((attempt) => (attempt.value?.ok ? [attempt.value.lease.slot.index] : []));
+    expect(slots).toHaveLength(6);
+    expect(new Set(slots).size).toBe(6);
+    expect(gate.heldBy("native")).toBe(6);
+    gate.held.delete(1);
+    gate.tick();
+    await flush();
+    expect(attempts.filter((attempt) => attempt.done)).toHaveLength(7);
+    expect(gate.held.size).toBe(6);
+    expect(gate.pending.size).toBe(5);
+    expect(new Set(attempts.flatMap((attempt) => (attempt.value?.ok ? [attempt.value.lease.slot.index] : []))).size).toBe(6);
+  });
 });
