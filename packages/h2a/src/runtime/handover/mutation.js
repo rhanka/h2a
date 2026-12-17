@@ -169,10 +169,11 @@ export function mutationLock(directory, fn, options = {}) {
   const remaining = (request?.deadline ?? Infinity) - performance.now();
   if (remaining <= 0) throw new MutationLockUnavailableError({ source: 'request-budget' });
   const queued = localQueues.get(path);
+  if (attachmentWrites.has(path)) throw localQueueUnavailable(path, queued);
   if (queued) {
     // A nonBlocking caller never waits and never warns: refuse in memory
     // through the FIFO diagnosis instead of spawning flock on this loop.
-    if (nonBlocking || attachmentWrites.has(path)) throw localQueueUnavailable(path, queued);
+    if (nonBlocking) throw localQueueUnavailable(path, queued);
     warnSyncWaitBehindAsyncTurn(lockFile, path);
   }
   const fd = openPrivateLockFd(path);
@@ -258,7 +259,7 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
     // Departing: drop the slot BEFORE signalling, so a caller that arrives on
     // the same tick as the release never reads a departing turn as an active
     // predecessor (it would wait out its whole budget behind a dead holder).
-    if (localQueues.get(path) === entry) localQueues.delete(path);
+    if (progress.depth === 0) localQueues.delete(path);
     releaseQueueProgress(path, progress);
     releaseTurn();
   };
