@@ -34,7 +34,7 @@ function workspace(cwd, env) {
 const from = "codex:fixture", to = "claude:fixture";
 const iso = ms => new Date(Date.UTC(2026, 0, 1) + ms).toISOString();
 
-function seedRegistry(paths, publicKey) {
+function seedRegistry(paths, publicKey, batches = 240) {
   const registrations = [from, to].map(id => JSON.stringify({
     id, instance: id, roles: ["AGENTS"], scopes: ["scope:default"], capabilities: [],
     endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: iso(0)
@@ -42,7 +42,7 @@ function seedRegistry(paths, publicKey) {
   fs.writeFileSync(paths.instances, registrations.join("\n") + "\n");
   // No derived launch index. Only the last event supplies the historical signing key.
   const row = instance => JSON.stringify({ instance, publicKey, type: "added", at: iso(0) }) + "\n";
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < batches; i++) {
     fs.appendFileSync(paths.keys, Array.from({ length: 1000 }, (_, j) => row(`codex:peer-${i}-${j}`)).join(""));
   }
   fs.appendFileSync(paths.keys, row(from));
@@ -136,5 +136,46 @@ test("session-open-large-workspace-keeps-loop-responsive", { timeout: 60_000 }, 
   t.diagnostic(`max event-loop lag (ms) ${JSON.stringify(gaps)}`);
   assert.ok(Math.max(...Object.values(gaps)) <= 250, JSON.stringify(gaps));
   assert.deepEqual(syncReads, [], "background maintenance must not synchronously load the registry");
-  assert.equal(store.findDriveConsent(from, to).decision.reason, "consent-expired");
+  assert.equal(store.findDriveConsent(from, to, Date.parse(iso(180_000))).decision.reason, "consent-expired");
+});
+
+test("consent maintenance retries a registry replacement before caching expired evidence", { timeout: 15_000 }, async t => {
+  const root = fs.mkdtempSync(join(tmpdir(), "consent-replacement-"));
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const store = createLocalStore({ root, alwaysEmitConsentBudget: true, deferConsentHistoryVerification: true });
+  const keys = generateKeyPairSync("ed25519");
+  seedRegistry(store.paths, keys.publicKey.export({ format: "pem", type: "spki" }).toString(), 0);
+  publishHistory(store.paths, {
+    by: from, privateKeyPem: keys.privateKey.export({ format: "pem", type: "pkcs8" }).toString()
+  });
+
+  const next = store.paths.keys + ".next";
+  const priorKey = generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" }).toString();
+  const prior = JSON.stringify({ instance: from, type: "added", publicKey: priorKey, at: iso(0) }) + "\n";
+  fs.writeFileSync(next, prior.repeat(40) + fs.readFileSync(store.paths.keys, "utf8"));
+  fs.writeFileSync(store.paths.keys, "\n");
+  let scans = 0;
+  const open = fs.createReadStream;
+  t.mock.method(fs, "createReadStream", (path, ...args) => {
+    const stream = open(path, ...args);
+    if (path === store.paths.keys && ++scans === 1) {
+      stream.once("open", () => fs.renameSync(next, path));
+    }
+    return stream;
+  });
+  syncBuiltinESMExports();
+  const done = new Promise(resolve => {
+    t.mock.method(console, "error", line => {
+      if (String(line).includes("drive-consent.full-verification")) resolve();
+    });
+  });
+  t.mock.timers.tick(60_000);
+  await done;
+  assert.equal(scans, 2);
+  assert.equal(store.findDriveConsent(from, to, Date.parse(iso(180_000))).decision.reason, "consent-expired");
 });
