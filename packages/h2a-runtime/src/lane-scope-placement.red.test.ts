@@ -137,7 +137,7 @@ describe("lane-scope-placement.red", () => {
   });
 
   it("nested placement: a cgroup that resolves inside the central scope is refused and torn down", async () => {
-    const child = fakeChild(4243);
+    const child = fakeChild(4243, -1); // Keep the gate alive until verification kills it.
     const result = await launchLaneInScope(lane, {
       ...deps({ cgroupPath: `${CENTRAL}/h2a-run-r7-i1.scope` }),
       spawn: () => child,
