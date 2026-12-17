@@ -428,7 +428,7 @@ describe('exemption allowlist and matching', () => {
 
   it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry and approved entries', () => {
     const exemptions = loadExemptions(DEFAULT_EXEMPTIONS_PATH);
-    assert.equal(exemptions.length, 5);
+    assert.equal(exemptions.length, 6);
     const seed = exemptions.find((e) => e.pr === 1019 && e.lot === 'CLI1');
     assert.ok(seed);
     assert.equal(seed.pr, 1019);
@@ -471,6 +471,20 @@ describe('exemption allowlist and matching', () => {
     assert.deepEqual([...pr1015.paths].sort(), [
       'packages/h2a-runtime/src/agy-cage-lifecycle.ts',
       'packages/h2a-runtime/src/index.ts',
+    ]);
+    const pr1058 = exemptions.find((e) => e.pr === 1058);
+    assert.ok(pr1058);
+    assert.equal(pr1058.lot, 'cond5 PR2 H2 + H3 + H4');
+    assert.equal(pr1058.headSha, 'f40105643cc49dbe5a24da66d89e6fb17dff0ab9');
+    assert.equal(pr1058.ceiling, 490);
+    assert.deepEqual([...pr1058.paths].sort(), [
+      'packages/h2a/src/runtime/remote-agent/index.ts',
+      'packages/h2a/src/runtime/remote-agent/native-effect-gate.ts',
+      'packages/h2a/src/runtime/remote-agent/qualified-native-clock.ts',
+      'packages/h2a/src/runtime/remote-agent/runner-authority.ts',
+      'packages/h2a/src/runtime/remote-agent/status.ts',
+      'packages/h2a/src/runtime/remote-agent/trunk-client.ts',
+      'packages/h2a/src/runtime/remote-agent/up-runner.ts',
     ]);
   });
 });
