@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import {
   installRunnerWorkerParentDeathHandler,
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
+  remoteRunnerSocketPath,
   spawnRemoteRunnerWorker
 } from "../dist/runtime/remote-agent/runner-control.js";
 import * as runnerWorkerMod from "../dist/runtime/remote-agent/runner-worker.js";
@@ -323,10 +324,82 @@ test("C5-WORK-05: SIGTERM runs cleanup (record cleared) before exit", { timeout:
     assert.equal(exit.kind, "exit", "worker must exit on SIGTERM");
     assert.equal(exit.code, 0, `SIGTERM with cleanup must exit 0, got code ${String(exit.code)} signal ${String(exit.signal)}`);
     assert.equal(readRemoteRunnerRecord({ configDir: fx.configDir, env: fx.env }), null, "SIGTERM must clear the record via onDie");
+    assert.equal(existsSync(remoteRunnerSocketPath(fx)), false, "SIGTERM must unlink the control socket");
   } finally {
     if (child?.pid !== undefined && alive(child.pid)) {
       try { process.kill(child.pid, "SIGKILL"); } catch {}
     }
     fx.dispose();
+  }
+});
+
+for (const [scenario, name] of [
+  ["disconnect", "C5-WORK-06: ready then immediate disconnect exits at hardExpiresAt"],
+  ["syncing", "C5-WORK-07: hard-expired during sync exits immediately"],
+  ["early", "C5-WORK-08: hard-expired immediately after ready exits"],
+  ["late", "C5-WORK-09: hard-expired interrupts an already armed deadline"],
+  ["recover", "detached-worker-survives-authority-expired-before-hard-expiry"],
+  ["hard", "C5-WORK-10: worker exits when authority expires at hardExpiresAt"]
+]) {
+  test(name, { timeout: 35_000 }, async () => {
+    const fx = spawnFixture();
+    let child;
+    try {
+      assert.equal(generateDefaultKey({ env: fx.env }).ok, true);
+      const entry = fileURLToPath(new URL("./helpers/remote-worker-expiry.js", import.meta.url));
+      child = spawn(process.execPath, [entry, fx.configDir, scenario], {
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        env: { ...fx.env, H2A_TEST_FAKES: "1" },
+        killSignal: "SIGKILL",
+        timeout: 30_000
+      });
+      let stderr = "";
+      let stdout = "";
+      let verdict;
+      child.stdout.on("data", (chunk) => { stdout += chunk; });
+      child.stderr.on("data", (chunk) => { stderr += chunk; });
+      child.on("message", (message) => { verdict = message; });
+      const code = await new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", resolve);
+      });
+      assert.equal(verdict?.ok, true, stderr || JSON.stringify(verdict));
+      assert.equal(code, 0, stderr || "worker failed to exit normally");
+      if (scenario === "recover") assert.equal(stdout, "reconnected", "worker exited before reconnecting after authority expiry");
+      if (scenario === "hard" || scenario === "disconnect") assert.equal(stdout, "deadline reached", "premature exit");
+      assert.equal(readRemoteRunnerRecord(fx), null, "worker must clear its record");
+      assert.equal(existsSync(remoteRunnerSocketPath(fx)), false, "worker must unlink its control socket");
+    } finally {
+      if (child?.exitCode === null) child.kill();
+      fx.dispose();
+    }
+  });
+}
+
+test("C5-WORK-11: long hard deadlines fit Node timers and remain cancellable", () => {
+  const limit = 2 ** 31 - 1;
+  const delays = [];
+  let cleared;
+  const cancel = installRunnerWorkerLifetimeDeadline({
+    maxLifetimeMs: limit + 600,
+    onDie: () => assert.fail("early expiry"),
+    setTimeout: (fire, delay) => delays.push({ fire, delay }),
+    clearTimeout: (id) => { cleared = id; }
+  });
+  assert.equal(delays[0].delay, limit);
+  delays[0].fire();
+  assert.equal(delays[1].delay, 600);
+  cancel();
+  assert.equal(cleared, 2);
+});
+
+test("C5-WORK-12: server time continues to bound a disconnected client", () => {
+  const link = openWorkLink();
+  try {
+    link.peer.dropConnection(link.peer.liveConnections()[0]);
+    link.clock.advance(100);
+    assert.equal(link.client.getHardExpiryRemainingMs(), 59_900);
+  } finally {
+    link.close();
   }
 });

@@ -648,12 +648,14 @@ export class TrunkClient {
   #pendingStatusPatch: Partial<TrunkLinkStatus> | null = null;
   #instanceManager: TrunkInstanceManager | null = null;
   #activeAuthority: TrunkAuthorityState | null = null;
-  #hardExpiresAtMs: number | null = null;
   /**
    * Q2: the one sampler. Production runs live `chronyc -n tracking`; a caller
    * that injects a sampler (or the older synchronous sources) replaces it.
    */
   readonly #clockSampler: QualifiedClockSampler;
+  #hardDeadlineBootMs: number | null = null;
+  #workerLifetime?: { onReady: () => void; onEnd: (cause: TrunkLinkTerminationCause) => void };
+  #workerEndCause?: TrunkLinkTerminationCause;
 
   constructor(options: TrunkClientOptions) {
     this.#opts = options;
@@ -686,9 +688,16 @@ export class TrunkClient {
   }
 
   getHardExpiryRemainingMs(): number | null {
-    if (this.#hardExpiresAtMs === null || this.#activeConn === null) return null;
-    const s = this.#serverClock(this.#activeConn);
-    return s === null ? null : Math.max(0, this.#hardExpiresAtMs - s.serverNowMs);
+    if (this.#hardDeadlineBootMs === null) return null;
+    const bootMs = readBootMs(this.#authorityStoreOptions());
+    return bootMs === null ? 0 : Math.max(0, this.#hardDeadlineBootMs - bootMs);
+  }
+
+  /** Replay a handshake that completed before the worker installed its handlers. */
+  watchWorkerLifetime(onReady: () => void, onEnd: (cause: TrunkLinkTerminationCause) => void): void {
+    this.#workerLifetime = { onReady, onEnd };
+    if (this.#workerEndCause) onEnd(this.#workerEndCause);
+    else if (this.#hardDeadlineBootMs !== null) onReady();
   }
 
   /**
@@ -739,6 +748,7 @@ export class TrunkClient {
       return { ok: false, reason: "attempt-already-in-flight" };
     }
     this.#terminalStopped = false;
+    this.#workerEndCause = undefined;
     this.#clearReconnectTimer();
     // A new link has flushed nothing: the latch describes THIS connection.
     this.#byeFlushed = false;
@@ -793,6 +803,7 @@ export class TrunkClient {
     this.#instanceManager?.dispose();
     this.#clearStatusRetryTimer();
     this.#emitLinkEvent({ kind: "stopped", at, reason });
+    // The local drain owns exit and must flush the control reply first.
     this.#notifyLinkTerminated("stopped", at);
     return { byeSent };
   }
@@ -906,9 +917,14 @@ export class TrunkClient {
     conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
+      if (delayMs > 2_147_483_647) return this.#armAuthorityDeadline(conn, expiresAtMs);
+      // A rolling lease fences this link. Only the hard deadline ends the worker.
+      if (this.getHardExpiryRemainingMs() === 0) {
+        return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+      }
       this.#fenceRunnerAuthority();
       this.#handleConnectionLoss(conn, "authority-expired", true);
-    }, delayMs);
+    }, Math.min(delayMs, 2_147_483_647));
   }
 
   #clearAuthorityDeadline(conn: ActiveConnectionState): void {
@@ -933,7 +949,7 @@ export class TrunkClient {
       // Remote control is off: nothing local may keep authorizing effects.
       this.#fenceRunnerAuthority();
       this.#state = "disabled";
-      this.#notifyLinkTerminated("disabled", this.#opts.clock.now());
+      this.#notifyTermination("disabled", this.#opts.clock.now());
       return { ok: false, reason: "remote-control-disabled" };
     }
     if (isRemoteControlKilledByEnv(env)) {
@@ -946,7 +962,7 @@ export class TrunkClient {
       this.#emitAudit({ kind: "kill-switch-env", reason: "killed-by-env" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed-by-env" });
       this.#fenceRunnerAuthority();
-      this.#notifyLinkTerminated("killed", at);
+      this.#notifyTermination("killed", at);
       return { ok: false, reason: "killed-by-env" };
     }
     if (readRemoteControlKillFlag(this.#opts.root).kill) {
@@ -958,7 +974,7 @@ export class TrunkClient {
       this.#emitAudit({ kind: "kill-switch-file", reason: "killed" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed" });
       this.#fenceRunnerAuthority();
-      this.#notifyLinkTerminated("killed", at);
+      this.#notifyTermination("killed", at);
       return { ok: false, reason: "killed" };
     }
     if (!this.#opts.contract) {
@@ -1196,6 +1212,10 @@ export class TrunkClient {
       return;
     }
 
+    if (rec.t === "enrol.lifecycle") {
+      if (rec.kind !== "hard-expired") return this.#closeProtocolError(conn, "invalid-record");
+      return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+    }
     if (conn.phase === "syncing") {
       this.#dispatchSyncingRecord(conn, rec);
       return;
@@ -1283,7 +1303,7 @@ export class TrunkClient {
         updatedAt: at
       });
       this.#emitAudit({ kind: "auth-refused", reason: code });
-      this.#notifyLinkTerminated("auth-refused", at);
+      this.#notifyTermination("auth-refused", at);
       return;
     }
     this.#scheduleReconnectBackoff();
@@ -1317,11 +1337,12 @@ export class TrunkClient {
     }
     conn.authority = parse.authority;
     conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
-    this.#hardExpiresAtMs = parse.hardExpiresAtMs;
     const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
     void this.#qualifyClock(conn, boundExpiresAtMs, true).catch(() => undefined);
-    // The link may not outlive the authority it was bound to: the deadline the
-    // broker stamped is a bound on serving, not a hint.
+    // Keep the earliest accepted hard ceiling across transport loss and reconnect.
+    const deadline = server.bootMs + (parse.hardExpiresAtMs - server.serverNowMs);
+    this.#hardDeadlineBootMs = Math.min(this.#hardDeadlineBootMs ?? deadline, deadline);
+    this.#workerLifetime?.onReady();
     this.#armAuthorityDeadline(conn, boundExpiresAtMs);
     conn.credit = new TrunkCreditManager({
       maxWindowRecords: MAX_CREDIT_WINDOW_RECORDS,
@@ -1486,13 +1507,6 @@ export class TrunkClient {
         return;
       case "kill":
         this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
-        return;
-      case "enrol.lifecycle":
-        if (rec.kind === "hard-expired") {
-          this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
-        } else {
-          this.#closeProtocolError(conn, "invalid-record");
-        }
         return;
       case "bye":
         this.#handleTerminalCause(conn, "stopped", "bye");
@@ -1717,13 +1731,6 @@ export class TrunkClient {
           return;
         case "kill":
           this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
-          return;
-        case "enrol.lifecycle":
-          if (rec.kind === "hard-expired") {
-            this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
-          } else {
-            this.#closeProtocolError(conn, "invalid-record");
-          }
           return;
         case "bye":
           this.#handleTerminalCause(conn, "stopped", "bye");
@@ -2126,7 +2133,7 @@ export class TrunkClient {
           this.#clearReconnectTimer();
           this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
           this.#state = "disabled";
-          this.#notifyLinkTerminated("disabled", this.#opts.clock.now());
+          this.#notifyTermination("disabled", this.#opts.clock.now());
           return;
         }
         scheduleKillWatchdog();
@@ -2189,6 +2196,17 @@ export class TrunkClient {
     this.#stopIdleLiveness(conn);
   }
 
+  #notifyTermination(cause: TrunkLinkTerminationCause, at: number): void {
+    this.#workerEndCause = cause;
+    this.#workerLifetime?.onEnd(cause);
+    this.#notifyLinkTerminated(cause, at);
+  }
+
+  #notifyLinkTerminated(cause: TrunkLinkTerminationCause, at: number): void {
+    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause, at });
+    this.#opts.onLinkTerminated?.({ cause, at });
+  }
+
   #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
@@ -2240,18 +2258,7 @@ export class TrunkClient {
     });
     this.#emitAudit({ kind: `link-${state}`, reason, linkGeneration: conn.linkGeneration });
     this.#emitLinkEvent({ kind: state, at, reason, linkGeneration: conn.linkGeneration });
-    this.#notifyLinkTerminated(state, at);
-  }
-
-  /**
-   * H9 (review amendment 11): one notification, two listeners. The terminal
-   * consumer releases the leases it held; the runner-side listener is what the
-   * detached worker uses to LEAVE, which is the half a killed worker used to
-   * miss while staying resident on a link the broker had already dropped.
-   */
-  #notifyLinkTerminated(cause: TrunkLinkTerminationCause, at: number): void {
-    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause, at });
-    this.#opts.onLinkTerminated?.({ cause, at });
+    this.#notifyTermination(state, at);
   }
 
   #closeSyncFault(conn: ActiveConnectionState): void {
