@@ -917,26 +917,27 @@ test("Point 3b (NB-a & NB-b): git plugin.json RC bumps, shallow failure, RC->sta
     rmSync(shallow, { recursive: true, force: true });
   });
 
-  const packages = ["track", "h2a-runtime", "h2a", "h2a-cli", "focus"];
+  const packages = ["track", "h2a-runtime", "h2a", "h2a-cli", "focus", "cli"];
   const initVer = "0.98.11";
   const writeRepoVersions = (ver) => {
     writeFileSync(join(lab, "package.json"), JSON.stringify({ name: "h2a-root", version: ver, private: true }, null, 2) + "\n");
     for (const pkgName of packages) {
       mkdirSync(join(lab, "packages", pkgName), { recursive: true });
-      const effectiveVer = pkgName === "focus" ? "0.6.1" : ver;
+      const effectiveVer = pkgName === "focus" ? "0.6.1" : pkgName === "cli" ? "0.6.0" : ver;
       writeFileSync(
         join(lab, "packages", pkgName, "package.json"),
         JSON.stringify({
           name: `@sentropic/${pkgName}`,
           version: effectiveVer,
           ...(pkgName === "h2a" ? { dependencies: { "@sentropic/track": ver, "@sentropic/h2a-runtime": ver, "@sentropic/focus": "0.6.1" } } : {}),
-          ...(pkgName === "h2a-cli" ? { dependencies: { "@sentropic/h2a": ver } } : {})
+          ...(pkgName === "h2a-cli" ? { dependencies: { "@sentropic/h2a": ver } } : {}),
+          ...(pkgName === "cli" ? { peerDependencies: { "@sentropic/h2a": ver } } : {})
         }, null, 2) + "\n"
       );
     }
     writeFileSync(join(lab, "packages/h2a/.claude-plugin/plugin.json"), JSON.stringify({ name: "h2a", version: ver }, null, 2) + "\n");
     writeFileSync(join(lab, "packages/h2a/.codex-plugin/plugin.json"), JSON.stringify({ name: "h2a", version: ver }, null, 2) + "\n");
-    writeFileSync(join(lab, "scripts/smoke-artifact.mjs"), `const PINNED_RUNTIME_VERSION = '${ver}'\nconst PINNED_FOCUS_VERSION = '0.6.1'\n`);
+    writeFileSync(join(lab, "scripts/smoke-artifact.mjs"), `const PINNED_RUNTIME_VERSION = '${ver}'\nconst PINNED_FOCUS_VERSION = '0.6.1'\nconst PINNED_CLI_VERSION = '0.6.0'\n`);
   };
 
   mkdirSync(join(lab, "packages/h2a/.claude-plugin"), { recursive: true });
