@@ -51,7 +51,7 @@ function fixture(overrides = {}) {
 
 test("the workspace exposes both historical bins from the public umbrella package", () => {
   assert.equal(cliManifest.name, "@sentropic/cli");
-  assert.equal(cliManifest.version, "0.6.0-pre.1");
+  assert.equal(cliManifest.version, "0.6.0");
   assert.notEqual(cliManifest.private, true);
   assert.equal(cliManifest.publishConfig?.access, "public");
   assert.deepEqual(cliManifest.bin, { stp: "./bin/stp.mjs", sentropic: "./bin/stp.mjs" });

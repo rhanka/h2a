@@ -25,6 +25,7 @@ test("h2a-cli exposes the canonical MCP tool names", () => {
   assert.ok(H2A_CLI_MCP_TOOL_NAMES.includes("h2a_loop_status"));
   assert.ok(H2A_CLI_MCP_TOOL_NAMES.includes("h2a_conductor_launch"));
   assert.ok(H2A_CLI_MCP_TOOL_NAMES.includes("h2a_conductor_launch_check"));
+  assert.ok(H2A_CLI_MCP_TOOL_NAMES.includes("h2a_agent_switch"));
   assert.ok(H2A_CLI_MCP_TOOL_NAMES.includes("h2a_conductor"));
   assert.ok(H2A_CLI_MCP_TOOL_NAMES.includes("h2a_conductor_claim"));
   assert.ok(H2A_CLI_MCP_TOOL_NAMES.includes("h2a_conductor_release"));

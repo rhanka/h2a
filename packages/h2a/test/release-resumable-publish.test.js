@@ -10,14 +10,14 @@ const at = (predicate) => steps.findIndex(predicate);
 
 // #821: dependency order (focus, track, runtime, h2a, cli); a failed step ends the job.
 test("#821: lockstep packages publish in dependency order, focus first", () => {
-  const order = ["focus", "track", "h2a-runtime", "h2a", "h2a-cli"].map((n) => at((s) => String(s.name).startsWith(`Publish @sentropic/${n} (`)));
+  const order = ["focus", "track", "h2a-runtime", "h2a", "h2a-cli", "cli"].map((n) => at((s) => String(s.name).startsWith(`Publish @sentropic/${n} (`)));
   assert.ok(order.every((i) => i !== -1));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
 
 test("#821: no publish step can be skipped past a failure, and every publish keeps its provenance/tag/tarball gates", () => {
   const pubs = steps.filter((s) => String(s.name).startsWith("Publish @sentropic/"));
-  assert.equal(pubs.length, 5);
+  assert.equal(pubs.length, 6);
   for (const s of pubs) {
     assert.equal(s["continue-on-error"], undefined);
     assert.equal(s.if, undefined);
@@ -26,6 +26,7 @@ test("#821: no publish step can be skipped past a failure, and every publish kee
     assert.ok(s.run.includes('tagArgs="--tag next"'), "RC tag next is unchanged");
   }
   assert.match(pubs.find((s) => s.name.includes("focus")).run, /--provenance/);
+  assert.match(pubs.find((s) => s.name.includes("@sentropic/cli ")).run, /--provenance/);
 });
 
 test("#821: the retry shim is installed before the first publish", () => {

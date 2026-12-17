@@ -56,6 +56,55 @@
         "packages/h2a-runtime/src/desktop-github/agent-launch.ts",
         "packages/h2a-runtime/src/desktop-github/incident.ts"
       ]
+    },
+    {
+      "pr": 1015,
+      "lot": "AGY-CAGE C5 lifecycle",
+      "headSha": "6a6095b12bd8aebbccb51f2327d133fcaa75d9de",
+      "ceiling": 600,
+      "review": "review-1015-r3 Astra split ruling cap 600; review-1015-r4 Muse GO",
+      "paths": [
+        "packages/h2a-runtime/src/agy-cage-lifecycle.ts",
+        "packages/h2a-runtime/src/index.ts"
+      ]
+    },
+    {
+      "pr": 1050,
+      "lot": "cond5 PR1 H1a+H1b+H8",
+      "headSha": "88f0ee31716595e9a82570794faa497357b3a92d",
+      "ceiling": 260,
+      "review": "ARCH-neon cond5 binding ruling PR1; architect estimate ~250 lines",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/types.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-control.ts",
+        "packages/h2a/src/runtime/remote-agent/generation-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-worker.ts",
+        "packages/h2a/src/runtime/remote-agent/ready-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-contract.ts",
+        "packages/h2a/src/runtime/remote-agent/authority-ids.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority-store.ts",
+        "packages/h2a/src/runtime/remote-agent/lease-deadline.ts",
+        "packages/h2a/src/runtime/remote-agent/service.ts"
+      ]
+    },
+    {
+      "pr": 1058,
+      "lot": "cond5 PR2 H2 + H3 + H4",
+      "headSha": "e76d8731e43705ebc612c1f8949a9d946c14ee1e",
+      "ceiling": 700,
+      "review": "ARCH-neon.md section 4 sizes cond5 PR2 at ~310 production lines; REVIEW-amendments #7/#8/#9 (Q2/Q3/Q4) fold into the same lot, measured 628 at this head after the review fix",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/index.ts",
+        "packages/h2a/src/runtime/remote-agent/native-effect-gate.ts",
+        "packages/h2a/src/runtime/remote-agent/qualified-clock-anchor.ts",
+        "packages/h2a/src/runtime/remote-agent/qualified-native-clock.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/status.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/up-native-effects.ts",
+        "packages/h2a/src/runtime/remote-agent/up-runner.ts"
+      ]
     }
   ]
 }

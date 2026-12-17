@@ -49,7 +49,7 @@ const collect = () => {
   return { lines, log: (...args) => lines.push(args.join(" ")) };
 };
 
-/** One coherent package set: the lockstep train plus the independent focus version. */
+/** One coherent package set: the lockstep train plus independent focus and cli versions. */
 function packageSet(version = "0.98.6") {
   return [
     { name: "@sentropic/track", version },
@@ -57,6 +57,7 @@ function packageSet(version = "0.98.6") {
     { name: "@sentropic/h2a", version },
     { name: "@sentropic/h2a-cli", version },
     { name: "@sentropic/focus", version: "0.5.0" },
+    { name: "@sentropic/cli", version: "0.6.0" },
   ];
 }
 
@@ -68,7 +69,7 @@ test("B-6: on an ordinary PR, a version already published under next is ALLOWED 
   const summary = checkPublishVersion({
     mode: "pr",
     packages,
-    viewVersions: (name) => (name === "@sentropic/focus" ? ["0.5.0"] : ["0.98.5", "0.98.6"]),
+    viewVersions: (name) => (name === "@sentropic/focus" ? ["0.5.0"] : name === "@sentropic/cli" ? ["0.5.0", "0.6.0"] : ["0.98.5", "0.98.6"]),
     log,
   });
   assert.equal(summary.failed, false, "an ordinary PR must never fail on equality with the published version");
@@ -86,7 +87,7 @@ test("B-6: on the release path, an existing version at the target dist-tag is RE
   const summary = checkPublishVersion({
     mode: "release",
     packages: packageSet(),
-    viewVersions: (name) => (name === "@sentropic/focus" ? ["0.5.0"] : ["0.98.5", "0.98.6"]),
+    viewVersions: (name) => (name === "@sentropic/focus" ? ["0.5.0"] : name === "@sentropic/cli" ? ["0.5.0", "0.6.0"] : ["0.98.5", "0.98.6"]),
     log,
   });
   assert.equal(summary.failed, true, "a release must fail when it would republish an existing version");
@@ -101,7 +102,7 @@ test("B-6: on the release path, an existing version at the target dist-tag is RE
 test("B-6: a release whose versions are new publishes, a superseded version is STILL REFUSED (backfill)", () => {
   // Focus keeps its own train: in these fixtures it stays on the published
   // head of that train, so the lockstep legs are screened separately.
-  const lockstep = (version) => packageSet(version).filter(({ name }) => name !== "@sentropic/focus");
+  const lockstep = (version) => packageSet(version).filter(({ name }) => name !== "@sentropic/focus" && name !== "@sentropic/cli");
 
   const fresh = collect();
   const published = checkPublishVersion({

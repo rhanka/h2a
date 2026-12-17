@@ -102,7 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           args=()
-          for name in track h2a-runtime h2a h2a-cli focus; do
+          for name in track h2a-runtime h2a h2a-cli focus cli; do
             args+=(--package "@sentropic/${name}@$(node -p "require('./packages/${name}/package.json').version")")
           done
           node scripts/check-publish-version.mjs --mode pr "${args[@]}"
@@ -122,7 +122,7 @@ jobs:
       # Same pack loop and sha256 manifest as the release verify job. Only the
       # SHA source differs: no gated SHA exists on a PR, so the manifest is
       # tied to this checkout and the integrity control re-checks that tie.
-      - name: Pack the five release packages
+      - name: Pack the six release packages
         shell: bash
         run: |
           set -euo pipefail
@@ -303,3 +303,16 @@ jobs:
           fi
           # NO visibility wait here (deliberate): --dry-run never becomes
           # visible on npm; the publish job keeps its 18x10s wait.
+
+      - name: Rehearse @sentropic/cli publish (dry-run)
+        shell: bash
+        run: |
+          v="$(node -p "require('./packages/cli/package.json').version")"
+          tagArgs="--tag rehearsal"
+          latest="$(npm view "@sentropic/cli" dist-tags.latest 2>/dev/null || true)"
+          if [ -n "$latest" ] && [ "$v" != "$latest" ] && [ "$(printf '%s\n%s\n' "$v" "$latest" | sort -V | head -n1)" = "$v" ]; then tagArgs="--tag backfill"; fi
+          [[ "$v" == *-rc.* ]] && tagArgs="--tag next"
+          (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
+          if ! npm publish "./dist-tarballs/sentropic-cli-${v}.tgz" --access public --provenance $tagArgs --dry-run; then
+            echo "::error::@sentropic/cli@$v: npm publish failed." >&2; exit 1
+          fi

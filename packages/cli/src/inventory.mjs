@@ -11,8 +11,8 @@ export const COMMAND_INVENTORY = Object.freeze([
   row("h2a", "implemented", "0.5.0", "CLI1", "Agent-to-agent trust coordination and session management.", "Delegates directly to the pinned installed @sentropic/h2a binary without PATH lookup.", "@sentropic/h2a/cli"),
   row("harness", "removed", "0.5.0-gated", null, "Harness engineering CLI (GATED_D7 placeholder in 0.5.0).", "Never published as a standalone federated CLI; excluded from FEDERATION_MANIFEST (use `h2a harness`)."),
   row("knowledge", "implemented", "0.5.0", "CLI1", "Knowledge graph indexing and retrieval (graphify).", "Federated via @sentropic/graphify/cli when installed; superseded long-term by stp git/memory.", "@sentropic/graphify/cli"),
-  row("login", "planned", "plan", "CLI2", "Authenticate with Sentropic (reuses shared auth package).", "Planned in CLI2; run `h2a sentropic login` until CLI2 ships."),
-  row("logout", "planned", "plan", "CLI2", "Revoke and clear Sentropic session (reuses shared auth package).", "Planned in CLI2; run `h2a sentropic logout` until CLI2 ships."),
+  row("login", "planned", "plan", "CLI2", "Authenticate with Sentropic (reuses shared auth package).", "Planned in CLI2; run `h2a cluster login` until CLI2 ships."),
+  row("logout", "planned", "plan", "CLI2", "Revoke and clear Sentropic session (reuses shared auth package).", "Planned in CLI2; run `h2a cluster logout` until CLI2 ships."),
   row("memory", "planned", "plan", "CLI6", "Search Sentropic memory.", "Planned in CLI6 (requires CLI5 server interfaces)."),
   row("pages", "planned", "plan", "CLI6", "List and open Sentropic Pages.", "Planned in CLI6 (requires CLI5 server interfaces)."),
   row("profile", "planned", "plan", "CLI2", "Manage isolated Sentropic profiles and federations.", "Planned in CLI2."),
@@ -20,6 +20,6 @@ export const COMMAND_INVENTORY = Object.freeze([
   row("report", "implemented", "0.5.0", "CLI1", "Bare-verb alias for `stp track report`.", "Historical 0.5.0 bare-verb alias delegating to track when installed."),
   row("surface", "implemented", "0.5.0", "CLI1", "Build multi-repo analysis surfaces from graphify graph.json files.", "Deprecated, replaced by stp git in CLI3/CLI4. Preserved as implemented from 0.5.0 until its replacement ships.", null, { deprecated: true }),
   row("track", "implemented", "0.5.0", "CLI1", "Acceptance tracking, realization, decisions, and status reporting.", "Federated via @sentropic/track/cli when installed.", "@sentropic/track/cli"),
-  row("whoami", "planned", "plan", "CLI2", "Show active Sentropic identity and workspace binding.", "Planned in CLI2; run `h2a sentropic status` until CLI2 ships."),
+  row("whoami", "planned", "plan", "CLI2", "Show active Sentropic identity and workspace binding.", "Planned in CLI2; run `h2a cluster status` until CLI2 ships."),
 ]);
 export const FEDERATION_MANIFEST = Object.freeze(COMMAND_INVENTORY.filter((e) => e.importSpecifier).map(({ name, summary, importSpecifier }) => Object.freeze({ name, summary, importSpecifier })));

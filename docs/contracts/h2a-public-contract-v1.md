@@ -1,4 +1,4 @@
-# h2a — Contrat public GELÉ v1 (baseline migration)
+# h2a — Contrat public GELÉ v1.1.0 (baseline migration)
 
 Status: CONTRAT GELÉ (P1 de la migration track+remote). Date: 2026-06-29.
 Toute évolution de ce contrat = **décision irréversible-produit** (réservée à Fabien). Tout diff sur ces surfaces doit échouer la CI sans bump de version explicite.
@@ -13,7 +13,7 @@ Toute évolution de ce contrat = **décision irréversible-produit** (réservée
 - Ping : envelope `h2a.ping`.
 
 ## 3. Surface CLI (contrat figé)
-- Contrat machine : `packages/h2a-cli/src/cli-contract.ts` (`H2A_CLI_VERB_CONTRACTS`, 90 verbes dispatchables).
+- Contrat machine : `packages/h2a/src/cli-contract.ts` (`H2A_CLI_VERB_CONTRACTS`, 111 verbes dispatchables, dont `agent switch` et son équivalent MCP `h2a_agent_switch`).
 - Mapping cible figé **255 → h2a** : `docs/focus/h2a-mapping.html` + `docs/specs/2026-06-28-h2a-command-mapping-v6.md` (généré par `docs/focus/gen-mapping.mjs` : `node docs/focus/gen-mapping.mjs <md_out> <html_out>`).
 - Modèle : 5 finalités (Coordinate/Run/Track/Admin/Extend) ; 3 packages (`@sentropic/h2a`, `@sentropic/h2a-cli`, `@sentropic/track`) + libs consommées.
 - Grammaire actée : pas de namespaces fourre-tout (`host`/`sub` dissous → verbes globaux + options) ; lancement `h2a run <cli> [--options]` ; agent natif `h2a` (bare, interactif) ; `h2a --resume`.
