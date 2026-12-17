@@ -198,6 +198,17 @@ describe("lane-scope-placement.red", () => {
     });
     expect(unverifiable).toMatchObject({ ok: false, code: "lane-isolation-unavailable" });
 
+    // A central in the root cgroup has no bounded scope to escape and no user manager to place into:
+    // placement is declined (the caller spawns directly), never silently attempted and failed.
+    const unbounded = await launchLaneInScope({ ...lane, centralCgroup: undefined }, {
+      ...deps({ cgroupPath: SCOPE_CG }),
+      readProcCgroup: () => "0::/\n",
+      spawn: () => {
+        throw new Error("must never spawn when the central cgroup is unbounded");
+      },
+    });
+    expect(unbounded).toMatchObject({ ok: false, code: "lane-scope-unbounded" });
+
     const darwin = await launchLaneInScope(lane, {
       ...deps({ cgroupPath: SCOPE_CG }),
       platform: "darwin",
@@ -225,7 +236,10 @@ describe("lane-scope-placement.red", () => {
     });
     expect(spec).toMatchObject({ unit: UNIT, slice: LANE_SCOPE_SLICE, centralCgroup: CENTRAL, command: lane.command, cwd: "/work" });
     expect(readLaneCentralCgroup({ readProcCgroup: () => `0::${CENTRAL}\n` })).toBe(CENTRAL);
-    expect(() => readLaneCentralCgroup({ readProcCgroup: () => "0::/user.slice\n1:name=systemd:/user.slice\n" })).toThrow();
+    // The root cgroup is the one readable answer that says "no bounded central scope"; anything
+    // unreadable or non-unified stays a refusal rather than a silent unscoped launch.
+    expect(readLaneCentralCgroup({ readProcCgroup: () => "0::/\n" })).toBe("/");
+    expect(() => readLaneCentralCgroup({ readProcCgroup: () => "1:name=systemd:/user.slice\n" })).toThrow();
     expect(laneScopePolicy({})).toBe("required");
     expect(laneScopePolicy({ H2A_RUN_LANE_SCOPE: "off" })).toBe("off");
     expect(laneScopePolicy({ H2A_RUN_LANE_SCOPE: "nonsense" })).toBe("required");
