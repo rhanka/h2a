@@ -469,6 +469,30 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
     }
   }
 
+  it("RECOVERY_ATTACH_TO_LIVE_NATIVE_BACKGROUND_NEVER_PROMOTES_OR_REARMS", async () => {
+    const slug = "recovery-native";
+    writeRegistry([nativeRow(slug, { cwd: scratch, restorePolicy: "manual" })]);
+    const resume = ["node", "h2a", "resume", slug];
+
+    expect(await main(resume)).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "background" });
+    const recovered = loadEntries().find((e) => e.id === slug);
+    expect(recovered).toMatchObject({ sessionClass: "background", restorePolicy: "manual" });
+
+    hostWith(shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }));
+    registryBoundary.enrollFromRun.mockClear();
+    registryBoundary.captureLaunchConfig.mockClear();
+    const code = await withResumeEnv(undefined, () => main([...resume, "--claude", CONV_ID, "--attach"]));
+    expect(code, stderrLines.join("")).toBe(0);
+
+    expect(attachNativeSession).toHaveBeenCalledExactlyOnceWith("h2a-" + slug);
+    expect(loadEntries().find((e) => e.id === slug)).toEqual(recovered);
+    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(registryBoundary.enrollFromRun).not.toHaveBeenCalled();
+    expect(registryBoundary.captureLaunchConfig).not.toHaveBeenCalled();
+  });
+
   it("D2_NATIVE_TTY_ATTACH_NO_INHERITED_IS_HUMAN_AND_ENROLLS_HUMAN", async () => {
     const slug = `d2-native-human-${process.pid}`;
     writeRegistry([nativeRow(slug, { cwd: scratch })]);
