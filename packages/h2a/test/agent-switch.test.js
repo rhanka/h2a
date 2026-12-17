@@ -280,3 +280,75 @@ test("rivalOrLostReplyStopsWorkWithoutClearing", async () => {
     assert.equal(f.writes.filter(w => w.type === "release" && w.args.instance !== source).length, 0);
   }
 });
+
+test("switch requires the same live result for the initiator and incumbent", async () => {
+  const f = governanceFixture();
+  f.registry[0].id = "graphlm-local";
+  const opening = await f.mcp(swarm, launch);
+  const id = opening.id, request = f.last();
+  f.doc.text = f.handover(source, f.claims[0].at, id);
+  const offer = await f.mcp(source, { agent: source, to: muse, handover: id });
+  assert.equal(offer.phase, "OFFER", offer.error);
+  assert.equal(JSON.parse(f.messages.at(-1).body.text).previous, request);
+  await f.turn(muse, "ready");
+  const ready = f.last();
+  const forbidden = await f.turn(swarm, "release", ready);
+  assert.equal(forbidden.phase, "RECOVERY_REQUIRED");
+  assert.equal(f.writes.length, 0);
+  assert.equal((await f.turn(source, "release", ready)).phase, "RELEASED");
+  const released = f.last();
+  assert.equal((await f.turn(muse, "claim")).phase, "CLAIMED");
+  assert.equal((await f.turn(muse, "claim", released)).phase, "CLAIMED");
+  assert.equal((await f.turn(source, "release", ready)).phase, "ACK");
+  const previous = f.last(), confirm = { phase: "CONFIRMED", id, previous, address: muse,
+    evidence: "CI 505 succeeded", decision: "accept lane A", go: "NONE" };
+  assert.equal((await f.turn(source, "release", ready)).phase, "ACK");
+  assert.equal(f.last(), previous);
+  f.reply(muse, source, confirm);
+  assert.equal((await f.turn(muse, "claim", released)).phase, "ACK");
+  f.reply(muse, swarm, confirm);
+  const final = await f.turn(muse, "claim", released);
+  assert.equal(final.phase, "CONFIRMED", final.error);
+  assert.ok(final.evidence.includes(confirm.evidence));
+  assert.match(final.next, /h2a stop graphlm-local --reason agent-switch/);
+  f.registry.push({ ...f.registry[0], kind: "remote" });
+  const ambiguous = await f.turn(muse, "claim", released);
+  assert.ok(ambiguous.next.includes("STOP_PENDING"));
+  assert.doesNotMatch(ambiguous.next, /h2a stop/);
+  assert.equal(f.writes.length, 2);
+});
+
+test("switch rejects a different release event, failed read or ineligible central identity", async () => {
+  const f = governanceFixture();
+  const central = { participant: { callAsync: fn => fn() } };
+  f.env.H2A_SESSION_CLASS = "background";
+  // The pre-append checks must reject before a workspace lookup. No path or id is supplied here.
+  const denied = await f.server(muse, central).callTool("h2a_conductor_claim", { instance: muse });
+  assert.match(denied.error, /background/);
+  f.env.H2A_SESSION_CLASS = "human";
+  const mismatch = await f.server(source, central).callTool("h2a_conductor_claim", { instance: muse });
+  assert.match(mismatch.error, /does not match/);
+  await f.offer();
+  await f.ready();
+  const ready = f.last();
+  const read = f.deps.lookup;
+  f.deps.lookup = () => ({ error: "unknown" });
+  assert.equal((await f.turn(source, "release")).phase, "RECOVERY_REQUIRED");
+  assert.equal(f.writes.length, 0);
+  f.deps.lookup = read;
+  const released = await f.cli(source, { agent: source, release: ready });
+  assert.equal(released.value.phase, "RELEASED");
+  f.events.at(-1).at = f.events[0].at;
+  assert.equal((await f.turn(muse, "claim")).phase, "RECOVERY_REQUIRED");
+  assert.equal(f.writes.length, 1);
+});
+
+test("switch refuses handback to an unrelated registered Claude", async () => {
+  const f = governanceFixture();
+  f.election.conductor = f.election.claimedBy = muse;
+  f.claims[0].instance = muse;
+  f.doc.text = f.handover(muse, f.claims[0].at, f.id, "claude", "opus");
+  assert.ok((await f.mcp(muse, { agent: muse, to: source, handover: f.id })).error);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.messages.length, 0);
+});
