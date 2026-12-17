@@ -1661,6 +1661,12 @@ async function happySubcontractorWebjob() {
 
 /** Async happy paths keyed by verb; the sync loop below skips these. */
 const ASYNC_HAPPY_PATHS = new Map([
+  ["agent switch", async () => {
+    const { fixture, source, launch } = await import("./helpers/agent-switch.js");
+    const result = await fixture().cli(source, launch);
+    assert.equal(result.code, 0);
+    assert.equal(result.value.phase, "PREPARE");
+  }],
   ["loop tick", happyLoopTick],
   ["loop watch", happyLoopWatch],
   ["mcp-serve", happyMcpServe],
@@ -1833,6 +1839,7 @@ test("H2A_CLI_VERB_CONTRACTS covers every dispatchable verb (smoke)", () => {
     "subagent revoke",
     "subcontractor",
     "subcontractor webjob",
+    "agent switch",
     "thread",
     "keepalive",
     "conductor",
