@@ -12,7 +12,7 @@ export type LaneScopeRequest = Pick<TransientScopeSpec, "command" | "args" | "cw
   runId: string; incarnation: string; centralCgroup?: string; stdio?: SpawnOptions["stdio"]; budget?: LaneScopeBudget;
 };
 export type LaneScopePlacement = { ok: true; child: ChildProcess; unit: string; slice: string; cgroupPath: string; invocationId: string } |
-  { ok: false; code: "lane-isolation-unavailable"; reason: string };
+  { ok: false; code: "lane-isolation-unavailable" | "lane-scope-unbounded"; reason: string };
 type Verified = { ok: true; cgroupPath: string; invocationId: string } | { ok: false; reason: string };
 
 const fail = (reason: string): LaneScopePlacement => ({ ok: false, code: "lane-isolation-unavailable", reason });
@@ -32,12 +32,13 @@ export function resolveLaneScopeBudget(env: NodeJS.ProcessEnv = process.env): La
 /** `required` is the production contract; `off` only simulates a launch (CB01-02 removes the opt-out). */
 export const laneScopePolicy = (env: NodeJS.ProcessEnv = process.env): "required" | "off" =>
   (env.H2A_RUN_LANE_SCOPE?.trim().toLowerCase() === "off" ? "off" : "required");
-/** The central's own cgroup: the one place a lane must never run. */
+/** The central's own cgroup: the one place a lane must never run. `"/"` means it has no bounded scope. */
 export function readLaneCentralCgroup(deps: LaneScopeDeps = {}): string {
   const read = deps.readProcCgroup ?? ((pid: number | "self") => readFileSync(`/proc/${pid}/cgroup`, "utf8"));
-  const line = read("self").split(/\r?\n/).find((entry) => entry.startsWith("0::")) ?? "";
-  const path = norm(line.slice(3));
-  if (!path.startsWith("/") || path === "/") throw new Error("cannot resolve the central cgroup");
+  const raw = read("self").split(/\r?\n/).find((entry) => entry.startsWith("0::"))?.slice(3) ?? "unresolved";
+  const path = norm(raw);
+  if (raw.trim() === "/") return "/";
+  if (!path.startsWith("/")) throw new Error("cannot resolve the central cgroup");
   return path;
 }
 export function buildLaneScopeSpec(request: LaneScopeRequest, deps: LaneScopeDeps = {}): TransientScopeSpec {
@@ -81,6 +82,7 @@ export async function launchLaneInScope(request: LaneScopeRequest, deps: LaneSco
   if ((deps.platform ?? process.platform) !== "linux") return fail("transient systemd scopes require Linux");
   let spec: TransientScopeSpec, argv: string[];
   try {
+    if ((request.centralCgroup ?? readLaneCentralCgroup(deps)) === "/") return { ok: false, code: "lane-scope-unbounded", reason: "the central has no bounded scope" };
     spec = buildLaneScopeSpec(request, deps);
     argv = buildTransientScopeArgs(spec);
   } catch (error) {
