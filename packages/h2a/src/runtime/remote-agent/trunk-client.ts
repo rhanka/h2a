@@ -2388,25 +2388,20 @@ export class TrunkClient {
     const until = this.#resumeHoldOffUntilBootMs;
     if (until === null) return 0;
     const bootMs = this.#bootNowMs();
-    if (bootMs === null) return 0;
+    if (bootMs === null) return RESUME_HOLD_OFF_POLL_MS;
     return Math.max(0, until - bootMs);
   }
 
   /**
-   * H7: what a link loss owes the broker. A close frame from the peer, a refusal
-   * that already says the broker dropped us, a decided local close (our frame
-   * reaches it) and an OS-level transport error (the peer's stack sees that too)
-   * all leave no link to collide with. A loss the workstation merely observed —
-   * a bare `transport-closed`, `1006`, or a liveness timeout — cannot prove the
-   * broker let go, so it leaves the broker holding the link until its own pong
-   * window closes, and dialling inside that window is what gets this workstation
-   * durably quarantined.
+   * A socket error can precede close 1006. The first event tears down the
+   * connection, so the error itself must preserve the broker's pong window.
+   * Only a peer close frame or an explicit refusal confirms a transport loss
+   * left no live link at the broker.
    */
   #holdOffAfterLoss(reason: string, origin: "local" | "transport"): void {
     const clean =
-      RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason) ||
+      (origin === "transport" && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) ||
       RESUME_HOLD_OFF_CLEAN_ERR.has(reason) ||
-      reason === "transport-error" ||
       (origin === "local" && !RESUME_HOLD_OFF_LOST_LIVENESS.has(reason));
     const anchor = this.#lastBrokerPongSentBootMs;
     this.#resumeHoldOffUntilBootMs = clean || anchor === null ? null : anchor + RESUME_HOLD_OFF_MS;
