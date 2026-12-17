@@ -35,7 +35,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..', '..');
 const PACK_SCRIPT = join(REPO, 'scripts', 'pack-candidate.mjs');
 const PRODUCER_FILES = [PACK_SCRIPT, join(REPO, 'scripts', 'package-release.mjs')];
-const PACKED_PACKAGES = ['h2a', 'h2a-runtime', 'track', 'h2a-cli', 'focus'];
+const PACKED_PACKAGES = ['h2a', 'h2a-runtime', 'track', 'h2a-cli', 'focus', 'cli'];
 
 const LOCK_TIMEOUT_MS = 590_000;
 const STALE_LOCK_MS = 600_000;
@@ -60,7 +60,8 @@ export function expectedCandidateTarballs() {
   const h2aVersion = v.h2a;
   return [...['h2a', 'h2a-cli', 'h2a-runtime', 'track']
     .map((name) => `sentropic-${name}-${h2aVersion}.tgz`),
-  `sentropic-focus-${v.focus}.tgz`].sort();
+  `sentropic-focus-${v.focus}.tgz`,
+  `sentropic-cli-${v.cli}.tgz`].sort();
 }
 
 export function keyInputs() {

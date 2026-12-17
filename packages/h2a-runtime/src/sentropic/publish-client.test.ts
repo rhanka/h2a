@@ -640,15 +640,16 @@ describe("PKCE S256", () => {
 });
 
 describe("h2a cluster login", () => {
-  it("refuses built-in prod login before discovery while its public client registration is pending", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>();
+  it("lets built-in prod login proceed to discovery on auth.sent-tech.ca once its public client registration is confirmed", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      throw new Error("offline in test");
+    });
     const openBrowser = vi.fn(() => false);
     const run = await runCli(["login", "--federation", "prod"], { env: {}, fetch, openBrowser });
 
-    expect(run.code).toBe(1);
-    expect(run.err).toMatch(/sentropic prod.*public OAuth client registration is pending/i);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(openBrowser).not.toHaveBeenCalled();
+    expect(run.err).not.toMatch(/registration is pending/i);
+    expect(fetch).toHaveBeenCalled();
+    expect(String(fetch.mock.calls[0]?.[0])).toMatch(/^https:\/\/auth\.sent-tech\.ca\//);
   });
 
   it("signs in through the 127.0.0.1 loopback redirect and stores the token 0600 with its expiry", async () => {
@@ -1742,7 +1743,7 @@ describe("configurable OAuth/MCP federations", () => {
         server: "https://pages.sent-tech.ca",
         clientId: "h2a-cli",
         redirectPort: 0,
-        scopes: ["openid", "pages:artifacts:read", "pages:artifacts:write"],
+        scopes: ["openid", "offline_access", "pages:artifacts:read", "pages:artifacts:write"],
         label: undefined,
         builtIn: true,
       },

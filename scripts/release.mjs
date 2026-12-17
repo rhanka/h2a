@@ -473,7 +473,7 @@ export function formatNextSteps({
     "  - full-history checkout (fetch-depth: 0) + plugin content bump verification (scripts/check-plugin-version.mjs)",
     "  - typecheck + tests",
     "  - stable publication requires a successful RC attestation (same tree or version-manifest-only promotion commit)",
-    "  - npm publish --access public via npm Trusted Publishing (five packages; focus version is independent; RC uses next)",
+    "  - npm publish --access public via npm Trusted Publishing (six packages; focus and cli versions are independent; RC uses next)",
     "  - post-publish install/doctor smoke; RC attestation after registry verification",
     "  - gh release create --generate-notes",
     ""
@@ -504,7 +504,7 @@ function printHelp() {
       "Usage: npm run release -- --version <X.Y.Z> [--dry-run]",
       "",
       "Runs typecheck + tests, bumps the four lockstep packages to X.Y.Z and",
-      "keeps focus at its independent version. Commits `release: vX.Y.Z` on a branch (release/vX.Y.Z when run from",
+      "keeps focus and cli at their independent versions. Commits `release: vX.Y.Z` on a branch (release/vX.Y.Z when run from",
       "main; never on main). No tag is created: cut an RC on the merged commit,",
       "qualify it with an owner reboot, then tag stable on the same commit.",
       "Install stable explicitly after publication. Publish happens in CI on tag push",

@@ -428,7 +428,7 @@ describe('exemption allowlist and matching', () => {
 
   it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry and approved entries', () => {
     const exemptions = loadExemptions(DEFAULT_EXEMPTIONS_PATH);
-    assert.equal(exemptions.length, 4);
+    assert.equal(exemptions.length, 5);
     const seed = exemptions.find((e) => e.pr === 1019 && e.lot === 'CLI1');
     assert.ok(seed);
     assert.equal(seed.pr, 1019);
@@ -463,5 +463,14 @@ describe('exemption allowlist and matching', () => {
     assert.equal(pr1000.lot, 'CM-VAULT V02+V03 grouped');
     assert.equal(pr1000.headSha, '62f482c39076fffa9e4e42f084f16d5dfb7f31b0');
     assert.equal(pr1000.ceiling, 365);
+    const pr1015 = exemptions.find((e) => e.pr === 1015);
+    assert.ok(pr1015);
+    assert.equal(pr1015.lot, 'AGY-CAGE C5 lifecycle');
+    assert.equal(pr1015.headSha, '6a6095b12bd8aebbccb51f2327d133fcaa75d9de');
+    assert.equal(pr1015.ceiling, 600);
+    assert.deepEqual([...pr1015.paths].sort(), [
+      'packages/h2a-runtime/src/agy-cage-lifecycle.ts',
+      'packages/h2a-runtime/src/index.ts',
+    ]);
   });
 });

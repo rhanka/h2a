@@ -23,11 +23,13 @@ test("release publishes lockstep packages in installable dependency order", () =
   const runtime = workflow.indexOf("- name: Publish @sentropic/h2a-runtime");
   const h2a = workflow.indexOf("- name: Publish @sentropic/h2a (");
   const cli = workflow.indexOf("- name: Publish @sentropic/h2a-cli");
+  const stpCli = workflow.indexOf("- name: Publish @sentropic/cli");
 
   assert.ok(focus < track, "focus must be available before track and its dependents (#821)");
   assert.ok(track < runtime, "Track must be available before @sentropic/h2a");
   assert.ok(runtime < h2a, "runtime must be available before its @sentropic/h2a peer consumer");
   assert.ok(h2a < cli, "@sentropic/h2a must be available before @sentropic/h2a-cli");
+  assert.ok(h2a < stpCli, "@sentropic/h2a must be available before @sentropic/cli");
 });
 
 for (const packageName of [
@@ -36,6 +38,7 @@ for (const packageName of [
   "@sentropic/h2a",
   "@sentropic/h2a-cli",
   "@sentropic/focus",
+  "@sentropic/cli",
 ]) {
   test(`release publication of ${packageName} is retry-safe and waits for registry visibility`, () => {
     const step = publishStep(packageName);
@@ -55,7 +58,8 @@ test("release publishes are backfill-safe: a version below latest gets --tag bac
     "@sentropic/h2a-runtime",
     "@sentropic/h2a",
     "@sentropic/h2a-cli",
-  "@sentropic/focus",
+    "@sentropic/focus",
+    "@sentropic/cli",
   ]) {
     const step = publishStep(packageName);
     assert.match(step, /dist-tags\.latest/, `${packageName}: publish must read the current latest dist-tag`);
@@ -74,6 +78,7 @@ test("release publishes the VERIFIED tarball bytes for all four packages (no wor
     ["@sentropic/h2a", "sentropic-h2a-"],
     ["@sentropic/h2a-cli", "sentropic-h2a-cli-"],
     ["@sentropic/focus", "sentropic-focus-"],
+    ["@sentropic/cli", "sentropic-cli-"],
   ]) {
     const step = publishStep(packageName);
     assert.match(step, new RegExp(`npm publish "\\./dist-tarballs/${tarball}\\$\\{v\\}\\.tgz"`), `${packageName}: publish must ship the verify-built tarball bytes via an unambiguous ./ file spec (0.98.6: the bare form parsed as git shorthand)`);
