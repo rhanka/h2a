@@ -5,6 +5,23 @@ export const DEFAULT_WATCHDOG_INTERVAL_MS = 2_000;
 export const DEFAULT_WATCHDOG_TIMEOUT_MS = 1_000;
 export const DEFAULT_WATCHDOG_MAX_FAILURES = 3;
 
+export function watchdogThresholds(env) {
+  const ignored = [];
+  const bounded = (key, min, max, fallback) => {
+    const raw = env[key];
+    if (raw === undefined || raw === '') return fallback;
+    const value = /^[0-9]{1,5}$/.test(raw) ? Number(raw) : NaN;
+    if (value >= min && value <= max) return value;
+    ignored.push(key);
+    return fallback;
+  };
+  return {
+    timeoutMs: bounded('H2A_CENTRAL_WATCHDOG_TIMEOUT_MS', 1_000, 30_000, DEFAULT_WATCHDOG_TIMEOUT_MS),
+    maxFailures: bounded('H2A_CENTRAL_WATCHDOG_MAX_FAILURES', 3, 20, DEFAULT_WATCHDOG_MAX_FAILURES),
+    ignored
+  };
+}
+
 const WATCHDOG_MESSAGE = 'h2a mcp-central-serve: event_loop_unresponsive (watchdog), exiting 1 for supervisor restart\n';
 
 if (!isMainThread && workerData && workerData.__h2aSupervisorWatchdog === true) {
@@ -41,7 +58,7 @@ if (!isMainThread && workerData && workerData.__h2aSupervisorWatchdog === true) 
     // Give a responsive main thread a brief window to call process.exit(1) cleanly;
     // if the main thread is synchronously frozen (Atomics.wait / CPU spin), Node's
     // Worker process.exit(1) only exits the worker thread, so escalate to SIGKILL
-    // on the process so systemd Restart=on-failure restarts the unit within < 7s.
+    // on the process so systemd Restart=on-failure restarts the unit (< 7s at default thresholds).
     setTimeout(() => {
       try { process.kill(process.pid, 'SIGKILL'); } catch { /* ignore */ }
       process.exit(1);
