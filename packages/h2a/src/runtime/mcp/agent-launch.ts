@@ -10,7 +10,7 @@ import {
 import { LockTimeoutError, withLocksAsync } from "../local-files/locks.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { interactiveTerminalReceipt, stoppedReceiptFacts } from "../handover/launch-receipt.js";
-import type { LaneScopePlacement, LaneScopeRequest } from "@sentropic/h2a-runtime/lane-scope-adapter";
+import type { LaneScopeRequest } from "@sentropic/h2a-runtime/lane-scope-adapter";
 import { spawn, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
@@ -770,9 +770,15 @@ const durableLaunchReceipt = (workspace: string, name: string, token?: string) =
   try { const receipt = JSON.parse(readFileSync(join(workspace, ".h2a", "runs", name, "launch.json"), "utf8")); if (!token || receipt.token === token) return receipt; } catch { /* Absent or foreign receipt. */ } };
 
 /** Lazy: the published @sentropic/h2a artifact must not resolve the runtime package at startup. */
-const placeLaneInOwnScope = (lane: LaneScopeRequest): Promise<LaneScopePlacement> =>
-  import("@sentropic/h2a-runtime/lane-scope-adapter").then((adapter) => adapter.launchLaneInScope(lane),
-    (error: Error) => ({ ok: false, code: "lane-isolation-unavailable", reason: `lane scope adapter unavailable: ${error.message}` }));
+async function placeLaneInOwnScope(lane: LaneScopeRequest) {
+  const placement = await import("@sentropic/h2a-runtime/lane-scope-adapter")
+    .then(adapter => adapter.launchLaneInScope(lane))
+    .catch(error => ({ ok: false as const, reason: `lane scope adapter unavailable: ${error.message}` }));
+  if (!placement.ok) throw Object.assign(new Error(`h2a_run: lane isolation unavailable (${placement.reason})`), {
+    code: "lane-isolation-unavailable",
+  });
+  return placement.child;
+}
 
 export async function executeH2aRunWithAsyncSpawn(
   request: H2aRunRequest,
@@ -784,16 +790,13 @@ export async function executeH2aRunWithAsyncSpawn(
   const launchToken = request.launchAuthority?.token ?? randomUUID();
   const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
   const laneEnv = { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken };
-  // A real launch is placed in its own transient scope or refused, never inside the central scope;
-  // a central with no bounded scope at all (root cgroup, containerised runner) is launched as before.
-  const placement = spawnRuntime === spawn && environment.H2A_RUN_LANE_SCOPE?.trim().toLowerCase() !== "off"
-    ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command, args: invocation.args, cwd: invocation.cwd, env: laneEnv })
-    : undefined;
-  if (placement && !placement.ok && placement.code !== "lane-scope-unbounded") throw Object.assign(new Error(`h2a_run: lane isolation unavailable (${placement.reason})`), { code: placement.code });
+  const child = spawnRuntime === spawn
+    ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command,
+        args: invocation.args, cwd: invocation.cwd, env: laneEnv })
+    : spawnRuntime(invocation.command, invocation.args, {
+        cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: laneEnv,
+      });
   const result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
-    const child = placement?.ok ? placement.child : spawnRuntime(invocation.command, invocation.args, {
-      cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: laneEnv,
-    });
     let stdout = "", stderr = "", timedOut = false, overflow = false;
     let escalation: ReturnType<typeof setTimeout> | undefined;
     let closeDeadline: ReturnType<typeof setTimeout> | undefined;
