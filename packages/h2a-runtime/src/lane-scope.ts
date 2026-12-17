@@ -131,6 +131,7 @@ function validateBudget(s: BudgetSpec): Record<ScopePropertyKey, number> {
   checkText(s.slice, "slice", SLICE_RE);
   checkText(s.unit, "unit", UNIT_RE);
   failIf(!checkText(s.centralCgroup, "centralCgroup").startsWith("/"), "centralCgroup must be absolute");
+  failIf(!normCg(s.centralCgroup), "central is in the root cgroup, cannot prove a sibling scope");
   failIf(!Number.isSafeInteger(s.runtimeLimitMs) || s.runtimeLimitMs <= 0, "invalid runtimeLimitMs");
   failIf(s.nice !== undefined && (!Number.isInteger(s.nice) || s.nice < -20 || s.nice > 19), "invalid nice");
   if (s.description !== undefined) {
@@ -309,8 +310,14 @@ function track(ch: ChildProcess): Tracked {
   });
   return t;
 }
-/** Launch a command in a transient scope, verify isolation+budget before GO, and supervise with bounded wait. */
-export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneScopeDeps = {}): Promise<ScopeRunResult> {
+type ScopeStart =
+  | { ok: true; proc: Tracked; verifiedPath: string; invId: string }
+  | Extract<ScopeRunResult, { ok: false }>;
+
+/** Release the gate only after placement is verified. The caller owns stdin and supervision. */
+export async function startVerifiedScope(
+  spec: TransientScopeSpec, deps: LaneScopeDeps = {}, stdio: SpawnOptions["stdio"] = ["pipe", "pipe", "pipe"],
+): Promise<ScopeStart> {
   if ((deps.platform ?? process.platform) !== "linux") {
     return { ok: false, code: "lane-isolation-unavailable", reason: "transient systemd scopes require Linux" };
   }
@@ -318,7 +325,7 @@ export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneSc
   const gateArgs = ["-e", GATE_JS, "--", spec.command, ...spec.args];
   const sysArgs = buildTransientScopeArgs({ ...spec, command: process.execPath, args: gateArgs });
   const spawner = deps.spawn ?? spawn;
-  const sOpts: SpawnOptions = { cwd: spec.cwd, env: spec.env, shell: false, stdio: ["pipe", "inherit", "inherit"] };
+  const sOpts: SpawnOptions = { cwd: spec.cwd, env: spec.env, shell: false, stdio };
   const waitPid = async (p: Tracked): Promise<void> => {
     const t = Date.now() + (deps.verifyTimeoutMs ?? 1_500);
     while (!p.err && !p.closed && p.ch.pid === undefined && Date.now() < t) {
@@ -330,7 +337,7 @@ export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneSc
   if (proc.err && ((proc.err as NodeJS.ErrnoException).code === "ENOENT" || /\bENOENT\b/.test(proc.err.message))) {
     proc = track(spawner(process.execPath, gateArgs, sOpts));
     await waitPid(proc);
-    if (proc.err || !proc.ch.pid) {
+    if (proc.closed || !proc.ch.pid) {
       return { ok: false, code: "lane-isolation-unavailable", reason: proc.err?.message ?? "gate spawn failed" };
     }
     const req: StartTransientUnitReq = {
@@ -346,8 +353,6 @@ export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneSc
         reason: db.error?.message ?? (db.stderr.trim() || "StartTransientUnit failed"),
       };
     }
-  } else if (proc.err) {
-    return { ok: false, code: "lane-isolation-unavailable", reason: proc.err.message };
   }
   const vEnd = Date.now() + (deps.verifyTimeoutMs ?? 1_500);
   let verifiedPath: string | undefined;
@@ -355,7 +360,7 @@ export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneSc
   let lastCg: string | undefined;
   let lastInv: string | undefined;
   let lastReason = "verification timed out";
-  while (!proc.err) {
+  while (!proc.closed) {
     if (proc.ch.pid && proc.ch.pid > 0) {
       try {
         const raw = deps.readProcCgroup
@@ -390,7 +395,8 @@ export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneSc
     }
     await delay(deps.pollIntervalMs ?? 10);
   }
-  if (!verifiedPath || !invId) {
+  if (proc.closed) lastReason = proc.err?.message ?? "scope launcher exited before placement was verified";
+  if (!verifiedPath || !invId || proc.closed) {
     if (!proc.closed) {
       proc.ch.kill("SIGKILL");
     }
@@ -407,7 +413,16 @@ export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneSc
       ...(lastCg ? { cgroupPath: lastCg } : {}),
     };
   }
+  proc.ch.stdin?.on("error", () => {}); // The gate may exit before consuming the release.
   proc.ch.stdin?.write("GO\n");
+  return { ok: true, proc, verifiedPath, invId };
+}
+
+/** Run a gated command to completion and verify teardown with a bounded wait. */
+export async function runInTransientScope(spec: TransientScopeSpec, deps: LaneScopeDeps = {}): Promise<ScopeRunResult> {
+  const started = await startVerifiedScope(spec, deps, ["pipe", "inherit", "inherit"]);
+  if (!started.ok) return started;
+  const { proc, verifiedPath, invId } = started;
   proc.ch.stdin?.end();
   let timedOut = false;
   await new Promise<void>((res) => {
