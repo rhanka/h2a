@@ -14,6 +14,11 @@
   "types": "./dist/index.d.ts",
   "exports": {
     "./package.json": "./package.json",
+    "./composition": {
+      "types": "./dist/composition.d.ts",
+      "import": "./dist/composition.js"
+    },
+    "./schemas/focus-composition.v1": "./schemas/generated/focus-composition.v1.schema.json",
     "./editing": {
       "types": "./dist/editing/index.d.ts",
       "import": "./dist/editing/index.js"
@@ -64,7 +69,7 @@
   },
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node --import tsx scripts/build-composition.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "prepack": "npm run build",
@@ -78,6 +83,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.19.19",
+    "tsx": "^4.22.4",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11"
   }
