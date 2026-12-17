@@ -98,12 +98,16 @@ describe("AGY-CAGE-01 C2 admission", () => {
     const nonLane = [
       ...Array.from({ length: 20 }, (_, index) => lane(`h2a-native-${4_000 + index}-a1b2c3.scope`)),
       ...Array.from({ length: 20 }, (_, index) => lane(`h2a-session-${index}.scope`)),
+      // MCP central in the canonical forms `CENTRAL_SYSTEMD_UNIT` and its generation
+      // unit take on the host (packages/h2a/src/runtime/handover/central-scope.js:8,41).
+      lane("h2a-mcp-central.scope"),
+      lane("h2a-mcp-central-4242-b7c1d9e0.scope"),
       lane("h2a-mcp-central-1.scope"),
       lane("h2a-h-cond--stopped-010101.scope", "inactive"),
       lane("h2a-h-cond--failed-010101.scope", "failed"),
     ];
 
-    // Seven real lanes plus forty-two non-lane scopes stay under the eight-lane cap.
+    // Seven real lanes plus every non-lane and inactive scope stay under the eight-lane cap.
     expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
       scopeUnits: () => [...lanes, ...nonLane],
     }))).toMatchObject({ admitted: true });
