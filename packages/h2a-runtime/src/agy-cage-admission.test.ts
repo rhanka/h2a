@@ -65,17 +65,17 @@ describe("AGY-CAGE-01 C2 admission", () => {
 
     // Seven active lanes, three of them ours: admitted.
     expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
-      scopeUnits: () => [...lanesOf("h-cond", 3), ...lanesOf("i-cond", 4)],
+      scopeUnits: () => [...lanesOf("h-cond", 3), ...lanesOf("fixture-cond", 4)],
     }))).toMatchObject({ admitted: true });
 
     // Eighth active lane on the machine: resource refusal.
     expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
-      scopeUnits: () => [...lanesOf("h-cond", 3), ...lanesOf("i-cond", 5)],
+      scopeUnits: () => [...lanesOf("h-cond", 3), ...lanesOf("fixture-cond", 5)],
     }))).toMatchObject({ admitted: false, outcome: "refuse", code: "lanes-total", exitCode: 75 });
 
     // Fifth lane for our conductor, below the machine cap: resource refusal.
     expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
-      scopeUnits: () => [...lanesOf("h-cond", 4), ...lanesOf("i-cond", 3)],
+      scopeUnits: () => [...lanesOf("h-cond", 4), ...lanesOf("fixture-cond", 3)],
     }))).toMatchObject({ admitted: false, outcome: "refuse", code: "lanes-conductor", exitCode: 75 });
 
     // Legacy wrapper units carry no conductor in their name: counted once in the
@@ -90,7 +90,11 @@ describe("AGY-CAGE-01 C2 admission", () => {
   });
 
   it("nonlane-scopes-excluded: native terminal hosts, interactive sessions and MCP central are not lanes", () => {
-    const lanes = Array.from({ length: 7 }, (_, index) => lane(`h2a-h-cond--lane${index}-010101.scope`));
+    // Spread across conductors so the per-conductor cap is never the constraint here.
+    const lanes = [
+      ...Array.from({ length: 3 }, (_, index) => lane(`h2a-h-cond--lane${index}-010101.scope`)),
+      ...Array.from({ length: 4 }, (_, index) => lane(`h2a-fixture-cond--lane${index}-010101.scope`)),
+    ];
     const nonLane = [
       ...Array.from({ length: 20 }, (_, index) => lane(`h2a-native-${4_000 + index}-a1b2c3.scope`)),
       ...Array.from({ length: 20 }, (_, index) => lane(`h2a-session-${index}.scope`)),
@@ -106,7 +110,7 @@ describe("AGY-CAGE-01 C2 admission", () => {
 
     // The eighth real lane trips the cap although no non-lane scope changed.
     expect(evaluateAgyCageAdmission(REQUEST, hostDeps({
-      scopeUnits: () => [...lanes, lane("h2a-h-cond--lane7-010101.scope"), ...nonLane],
+      scopeUnits: () => [...lanes, lane("h2a-fixture-cond--lane4-010101.scope"), ...nonLane],
     }))).toMatchObject({ admitted: false, code: "lanes-total" });
   });
 
