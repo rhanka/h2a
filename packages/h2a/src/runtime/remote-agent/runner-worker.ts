@@ -51,7 +51,7 @@ import {
   stopRemoteUpRunnerForCli,
   type CliUpRunnerOptions
 } from "./cli-up-runner.js";
-import { REMOTE_DRAIN_MAX_MS } from "./up-runner.js";
+import { REMOTE_DRAIN_MAX_MS, REMOTE_KILL_DRAIN_MAX_MS } from "./up-runner.js";
 
 export interface RemoteRunnerWorkerOptions extends RemoteRunnerRecordOptions {
   readonly root: string;
@@ -112,12 +112,14 @@ export async function startRemoteRunnerWorker(
   };
 
   /**
-   * H9 (ruling Q7): the one exit a serving worker takes, bounded by
-   * `REMOTE_DRAIN_MAX_MS` and reported before it leaves.
+   * H9 (ruling Q7): the one exit a serving worker takes, bounded and reported
+   * before it leaves. The budget is a parameter because the KILL path has the
+   * tighter one (amendment 11): the broker is waiting 1 500 ms for the `bye` the
+   * kill itself triggered, and spending that on releases would miss it.
    */
-  const drainThenLeave = async (reason: string): Promise<void> => {
+  const drainThenLeave = async (reason: string, budgetMs: number): Promise<void> => {
     try {
-      await drainRemoteUpRunnerForCli(reason, { deadlineMs: REMOTE_DRAIN_MAX_MS });
+      await drainRemoteUpRunnerForCli(reason, { deadlineMs: budgetMs });
     } catch {
       // A drain that threw is still a drain that must not keep the worker alive.
     } finally {
@@ -164,15 +166,25 @@ export async function startRemoteRunnerWorker(
       ...options,
       runnerId,
       socketPath,
-      handle: (request: RemoteRunnerControlRequest): RemoteRunnerControlResponse =>
-        handleWorkerControl(request, runnerId),
-      // H9 (ruling Q7): the drain runs AFTER the reply has left the socket and
-      // BEFORE the process leaves, which is the order audit G18 found broken --
-      // `process.exit(0)` used to follow the stop directly, so the releases the
-      // broker needed were started and abandoned.
+      handle: async (
+        request: RemoteRunnerControlRequest
+      ): Promise<RemoteRunnerControlResponse> => {
+        if (request.op !== "stop") return handleWorkerControl(request, runnerId);
+        // H9 (review amendment 11): drain BEFORE answering, so the answer is
+        // only sent once the runner lock is released and the record is cleared.
+        // A `down` that answered while the old worker still held either would
+        // let the next `up` be told a runner is active -- or be refused the lock
+        // -- for a worker that is already leaving.
+        await drainRemoteUpRunnerForCli("down", { deadlineMs: REMOTE_DRAIN_MAX_MS });
+        clearRemoteRunnerRecord(options, runnerId);
+        return { ok: true, op: "stop", running: false, runnerId, pid: process.pid };
+      },
+      // The process leaves only AFTER its answer is flushed: a worker that exits
+      // first makes `down` report a stop it never heard back from (audit G18).
       onAnswered: (response: RemoteRunnerControlResponse): void => {
         if (response.op !== "stop" || response.ok !== true) return;
-        void drainThenLeave("down");
+        cleanup();
+        process.exit(0);
       }
     });
     if (!started.ok) {
@@ -215,6 +227,20 @@ export async function startRemoteRunnerWorker(
         ...(runner.message !== undefined ? { message: runner.message } : {})
       };
     }
+    // H9 (review amendment 11): a link the broker ends for good also ends the
+    // worker. `kill` gets the tight budget because its `bye` is already on the
+    // wire and the broker is counting; the other terminal causes have nobody
+    // waiting, but a resident process serving a dropped link is a leak either
+    // way. Deferred out of the client's own teardown frame so the drain never
+    // re-enters the client that is still closing itself.
+    activeRemoteUpRunner()?.onLinkTerminated((cause) => {
+      if (cause !== "killed" && cause !== "hard-expired" && cause !== "revoked" && cause !== "superseded" && cause !== "disabled") {
+        return;
+      }
+      setTimeout(() => {
+        void drainThenLeave(cause, cause === "killed" ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS);
+      }, 0);
+    });
     return { ok: true, pid: process.pid, runnerId, socketPath };
   } catch (err) {
     // The catch is the last step of the hand-off, so it is the one place that
@@ -352,11 +378,18 @@ export async function runRemoteRunnerWorkerCli(
   // worker -- and routed through the same bounded drain, so there is exactly one
   // exit path whether the worker had begun serving or not.
   process.once("SIGTERM", () => drainThenDie("SIGTERM"));
+  // `SIGHUP` is how a logged-out shell or a supervisor's reload ends a detached
+  // child; the default action would drop every lease the broker still counts.
+  process.once("SIGHUP", () => drainThenDie("SIGHUP"));
   process.once("SIGINT", () => drainThenDie("SIGINT"));
   const injectedLifetime = options.maxLifetimeMs !== undefined;
+  // H9 (review amendment 11): the lifetime ceiling ends in the SAME bounded
+  // drain as every other exit path. A timer that left synchronously abandoned
+  // the releases it had already started.
+  const drainThenDieWithLifetime = (): void => drainThenDie("lifetime");
   const disarmLifetime = installRunnerWorkerLifetimeDeadline({
     ...(options.maxLifetimeMs !== undefined ? { maxLifetimeMs: options.maxLifetimeMs } : {}),
-    onDie
+    onDie: drainThenDieWithLifetime
   });
   const watchReady = setInterval(() => {
     const r = activeRemoteUpRunner(), s = r?.status().state ?? "idle", h = r?.client?.getHardExpiryRemainingMs() ?? null;
@@ -365,7 +398,7 @@ export async function runRemoteRunnerWorkerCli(
     clearInterval(watchReady);
     if (d.action === "clear") return;
     disarmLifetime();
-    installRunnerWorkerLifetimeDeadline({ maxLifetimeMs: d.delayMs, onDie });
+    installRunnerWorkerLifetimeDeadline({ maxLifetimeMs: d.delayMs, onDie: drainThenDieWithLifetime });
   }, 1_000);
   watchReady.unref?.();
   await new Promise<void>((resolve) => {

@@ -32,6 +32,7 @@ import {
   type TrunkContractProvider,
   type TrunkCatalogueSource,
   type TrunkLinkStatus,
+  type TrunkLinkTerminationCause,
   type TrunkTerminalConsumer
 } from "./trunk-client.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
@@ -328,6 +329,14 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
  * (`trunk-v1-static.ts:142`).
  */
 export const REMOTE_DRAIN_MAX_MS = 1_500 as const;
+/**
+ * Q7 (REVIEW amendment 11): the KILL path is the tight one. The broker waits
+ * 1 500 ms for the answering `bye` (`trunk-v1-static.ts:142`), so a workstation
+ * that spent 1 000 ms releasing leases first would miss that window under load;
+ * 1 000 ms total, with the `bye` flushed inside it, matches FASTLANE's kill exit
+ * budget and leaves the broker's wait untouched.
+ */
+export const REMOTE_KILL_DRAIN_MAX_MS = 1_000 as const;
 /** Q7.2: the share of the budget the lease releases may take. */
 const REMOTE_DRAIN_RELEASE_BUDGET_MS = 1_000 as const;
 
@@ -364,6 +373,14 @@ export interface RemoteUpRunner {
    * given a bounded chance to travel before the process leaves.
    */
   drain(reason?: string, options?: { readonly deadlineMs?: number }): Promise<RemoteDrainReport>;
+  /**
+   * H9 (review amendment 11): be told when the link ends for good.
+   *
+   * The terminal bridge releases leases on these causes, but nothing told the
+   * WORKER, so a killed or superseded link left a resident process attached to
+   * a link the broker had already dropped. `null` deregisters.
+   */
+  onLinkTerminated(listener: ((cause: TrunkLinkTerminationCause) => void) | null): void;
   readonly client: TrunkClient | null;
   /** The exclusive runner lock, absent until a successful `start`. */
   readonly lock: RunnerLockHandle | null;
@@ -392,6 +409,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   let lock: RunnerLockHandle | null = null;
   let revokedOnStart = 0;
   let runnerIncarnation: string | null = null;
+  /** H9 (amendment 11): who to tell when the link ends for good. */
+  let linkTerminationListener: ((cause: TrunkLinkTerminationCause) => void) | null = null;
   let ackController: ShareRevocationController | null = null;
   /**
    * Who the acknowledgement controller must close and report: the bridge owns
@@ -520,7 +539,9 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       ...(options.qualifiedClockSources !== undefined
         ? { qualifiedClockSources: options.qualifiedClockSources }
         : {}),
-      runnerIncarnation
+      runnerIncarnation,
+      // H9 (review amendment 11): the worker's way to learn the link is over.
+      onLinkTerminated: (info) => linkTerminationListener?.(info.cause)
     });
     // H7 (ruling Q6): the terminal input detects the discontinuity — it is the
     // module with the clock and the leases — and THIS client recovers: fence,
@@ -637,6 +658,9 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     status,
     stop,
     drain,
+    onLinkTerminated(listener): void {
+      linkTerminationListener = listener;
+    },
     get client() {
       return client;
     },
