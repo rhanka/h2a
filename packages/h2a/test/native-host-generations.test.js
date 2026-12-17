@@ -306,8 +306,13 @@ let text=''; process.stdin.on('data', bytes=>{
   writeFileSync(join(fixture.home, ".bash_profile"), `export PATH='${bin}:/usr/bin:/bin'\n`, { mode: 0o600 });
   const request = { name: "qualification-mcp", profile: "codex", workspace: fixture.workspace,
     prompt: "one qualification brief", background: true, gateway: "off", headless: false, h2aSidecar: false };
+  // Run the fixture CLI through the async executor without requiring a host systemd session.
   const source = `import {runMcpStdio} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/index.js")).href)};
-    await runMcpStdio({root:${JSON.stringify(fixture.env.H2A_ROOT)},workspaceRoot:${JSON.stringify(fixture.workspace)},
+    import {spawn} from "node:child_process";
+    import {executeH2aRunWithAsyncSpawn} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/mcp/agent-launch.js")).href)};
+    await runMcpStdio({
+      runExecutor: request => executeH2aRunWithAsyncSpawn(request, (...args) => spawn(...args)),
+      root:${JSON.stringify(fixture.env.H2A_ROOT)},workspaceRoot:${JSON.stringify(fixture.workspace)},
       stdin:process.stdin,stdout:process.stdout,stderr:process.stderr});`;
   const mcp = start(process.execPath, ["--input-type=module", "-e", source], { ...fixture.env, PATH: `${bin}:/usr/bin:/bin`, H2A_NATIVE_SOCKET: "" });
   fixture.children.push(mcp);
