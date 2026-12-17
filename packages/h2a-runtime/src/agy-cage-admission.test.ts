@@ -150,4 +150,41 @@ describe("AGY-CAGE-01 C2 admission", () => {
       ...hostDeps(), loadGating: true, load1: () => 2, cores: () => 2,
     })).toMatchObject({ admitted: true });
   });
+
+  it("probe-failure-closed: an unavailable required measurement refuses instead of admitting", () => {
+    const failures: Partial<AgyCageAdmissionDeps>[] = [
+      { diskFreeBytes: () => { throw new Error("statfs(/) failed"); } },
+      { diskFreeBytes: () => undefined },
+      { diskFreeBytes: () => Number.NaN },
+      { diskFreeBytes: () => -1 },
+      { memAvailableKiB: () => { throw new Error("/proc/meminfo unreadable"); } },
+      { memAvailableKiB: () => undefined },
+      { memAvailableKiB: () => Number.POSITIVE_INFINITY },
+      { scopeUnits: () => { throw new Error("systemctl --user unavailable"); } },
+      { scopeUnits: () => undefined },
+      { scopeUnits: () => null as unknown as undefined },
+      { composeProjects: () => { throw new Error("docker compose ls failed"); } },
+      { composeProjects: () => undefined },
+    ];
+
+    for (const failure of failures) {
+      expect(evaluateAgyCageAdmission(REQUEST, hostDeps(failure))).toMatchObject({
+        admitted: false,
+        outcome: "refuse",
+        code: "probe-unavailable",
+        exitCode: 75,
+      });
+    }
+
+    // Enabled load gating cannot degrade into an admission without its probes.
+    expect(evaluateAgyCageAdmission(REQUEST, {
+      ...hostDeps(), loadGating: true, load1: () => undefined,
+    })).toMatchObject({ admitted: false, code: "probe-unavailable" });
+    expect(evaluateAgyCageAdmission(REQUEST, {
+      ...hostDeps(), loadGating: true, cores: () => { throw new Error("os.availableParallelism failed"); },
+    })).toMatchObject({ admitted: false, code: "probe-unavailable" });
+
+    // The same benign host admits once every required measurement is available.
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps())).toMatchObject({ admitted: true });
+  });
 });
