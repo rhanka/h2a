@@ -360,14 +360,23 @@ async function startServingWorker(fx, releaseMode) {
   );
   const first = JSON.parse(readFileSync(evidencePath, "utf8"));
   assert.equal(first.granted, true, `the worker never took a lease: ${JSON.stringify(first)}`);
-  return { child, evidencePath };
+  // The worker can exit before the parent processes the control reply.
+  const exited = new Promise((done) => child.once("exit", (code, signal) => done({ code, signal, at: Date.now() })));
+  return { child, evidencePath, exited };
 }
 
-async function waitExit(child, timeoutMs) {
-  const exited = new Promise((done) => child.once("exit", (code, signal) => done({ code, signal, at: Date.now() })));
-  const race = await Promise.race([exited, delay(timeoutMs).then(() => null)]);
-  assert.notEqual(race, null, `the worker was still alive after ${timeoutMs} ms`);
-  return race;
+async function waitExit(exited, timeoutMs) {
+  let timer;
+  const timeout = new Promise((done) => {
+    timer = setTimeout(() => done(null), timeoutMs);
+  });
+  try {
+    const exit = await Promise.race([exited, timeout]);
+    assert.notEqual(exit, null, `the worker was still alive after ${timeoutMs} ms`);
+    return exit;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 test("C5-DRN-02: down records release and bye before peer close even on immediate exit", { timeout: 60_000 }, async () => {
@@ -382,7 +391,7 @@ test("C5-DRN-02: down records release and bye before peer close even on immediat
       { op: "stop", reason: "down" }
     );
     assert.equal(answer.ok, true, JSON.stringify(answer));
-    const exit = await waitExit(child, 5_000);
+    const exit = await waitExit(worker.exited, 5_000);
     const evidence = JSON.parse(readFileSync(worker.evidencePath, "utf8"));
     assert.deepEqual(evidence.order, ["release", "bye", "close"], "bye must be observed before peer close");
     assert.equal(evidence.released >= 1, true, `the lease was released: ${JSON.stringify(evidence)}`);
@@ -409,7 +418,7 @@ test("C5-DRN-02: a lease release that never settles still cannot hold the proces
     // The answer is still delivered: the drain is bounded, so a hung release is
     // a reason the worker reports, never a reason it stays resident.
     assert.equal(answer.ok, true, JSON.stringify(answer));
-    const exit = await waitExit(child, 5_000);
+    const exit = await waitExit(worker.exited, 5_000);
     assert.equal(exit.code, 0, `clean exit: ${JSON.stringify(exit)}`);
     assert.ok(exit.at - askedAt < 3_000, `the bound held: ${exit.at - askedAt} ms`);
     const evidence = JSON.parse(readFileSync(worker.evidencePath, "utf8"));
@@ -428,7 +437,7 @@ test("C5-DRN-03: SIGTERM on a serving worker releases the lease and flushes `bye
     child = worker.child;
     const askedAt = Date.now();
     process.kill(child.pid, "SIGTERM");
-    const exit = await waitExit(child, 5_000);
+    const exit = await waitExit(worker.exited, 5_000);
     assert.ok(exit.at - askedAt < 3_000, `the worker left inside the bound: ${exit.at - askedAt} ms`);
     const evidence = JSON.parse(readFileSync(worker.evidencePath, "utf8"));
     assert.equal(evidence.released >= 1, true, `no lease left behind: ${JSON.stringify(evidence)}`);
@@ -449,7 +458,7 @@ test("C5-DRN-04: a broker `kill` leaves the worker inside 1 000 ms, kill `bye` f
     // The child's peer sends the kill on ch 0: the real record the broker
     // emits at `trunk-v1-static.ts:998-1145`, not a local stop dressed up.
     process.kill(child.pid, "SIGUSR2");
-    const exit = await waitExit(child, 5_000);
+    const exit = await waitExit(worker.exited, 5_000);
     // REVIEW amendment 11: the kill path is the tight one. The broker waits
     // 1 500 ms for the `bye` (`trunk-v1-static.ts:142`), so a workstation cap of
     // 1 500 ms that spent 1 000 ms on releases first would miss it under load.
@@ -481,7 +490,7 @@ test("C5-DRN-05: `down` answers only after the record and lock are cleared", { t
     // told a runner is active -- or be refused the lock -- for a worker that is
     // already leaving.
     assert.equal(readRemoteRunnerRecord(fx.options), null, "the record was cleared before the answer");
-    const exit = await waitExit(child, 5_000);
+    const exit = await waitExit(worker.exited, 5_000);
     assert.equal(exit.code, 0, `clean exit: ${JSON.stringify(exit)}`);
   } finally {
     if (child !== undefined && child.exitCode === null) child.kill("SIGKILL");

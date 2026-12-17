@@ -90,11 +90,17 @@ const contract = createSimulatedTrunkContractProvider();
 const clock = new FakeClock(Date.now());
 const key = generateNodeKey({ configDir, env });
 if (key.state !== "present") throw new Error(`no node key: ${JSON.stringify(key)}`);
-// Mark the peer's synchronous close so the parent can detect evidence
-// recorded too late, even if the worker gets another turn before exit.
+// The peer closes synchronously when it decodes bye. Capture the actual
+// frame here, since the worker may exit before another timer runs.
 class DrainPeer extends FakeBinaryTrunkPeer {
   dropConnection(conn, reason) {
-    if (!conn.closed) order.push("close");
+    if (conn.closed) return;
+    const last = conn.decodedClientRecords.at(-1);
+    if (last?.t === "bye" && last.ch === 0) {
+      evidence.bye = true;
+      order.push("bye");
+    }
+    order.push("close");
     super.dropConnection(conn, reason);
   }
 }
@@ -282,19 +288,6 @@ async function serveOneLease() {
     await new Promise((r) => setTimeout(r, 10));
   }
 }
-
-// The `bye` is written by the trunk client during the drain; recording it at the
-// moment the peer decodes it is what lets the evidence state the ORDER.
-const byeWatcher = setInterval(() => {
-  for (const conn of peer.allConnections()) {
-    if (conn.decodedClientRecords.some((r) => r.t === "bye") && !evidence.bye) {
-      evidence.bye = true;
-      order.push("bye");
-      writeEvidence();
-    }
-  }
-}, 5);
-byeWatcher.unref();
 
 void serveOneLease().catch((err) => {
   evidence.error = err instanceof Error ? err.message : String(err);
