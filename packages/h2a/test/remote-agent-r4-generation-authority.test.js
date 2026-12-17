@@ -31,7 +31,7 @@ function ready(overrides = {}) {
     stateGeneration: "9",
     trunkId: "42",
     authorityExpiresAtMs: SERVER_NOW + 900_000,
-    hardExpiresAt: SERVER_NOW + 7_200_000,
+    hardExpiresAt: new Date(SERVER_NOW + 7_200_000).toISOString(),
     ...overrides
   };
 }
@@ -63,7 +63,7 @@ test("a missing or non-canonical authority field is a refusal, never a permissiv
     ["brokerGeneration", "017"],
     ["bootId", "7 "],
     ["stateGeneration", "-9"],
-    ["trunkId", "4e2"],
+    ["trunkId", "4 e2"],
     ["authorityExpiresAtMs", "1700000000000"],
     ["authorityExpiresAtMs", 0]
   ]) {
@@ -87,7 +87,12 @@ test("the hard deadline is required and cannot already have passed", () => {
     reason: "hard-deadline-malformed",
     field: "hardExpiresAt"
   });
-  assert.deepEqual(parseReadyGenerationAuthority(ready({ hardExpiresAt: SERVER_NOW - 1 }), SERVER_NOW), {
+  assert.deepEqual(parseReadyGenerationAuthority(ready({ hardExpiresAt: SERVER_NOW + 7_200_000 }), SERVER_NOW), {
+    ok: false,
+    reason: "hard-deadline-malformed",
+    field: "hardExpiresAt"
+  });
+  assert.deepEqual(parseReadyGenerationAuthority(ready({ hardExpiresAt: new Date(SERVER_NOW - 1).toISOString() }), SERVER_NOW), {
     ok: false,
     reason: "hard-deadline-passed",
     field: "hardExpiresAt"
@@ -104,7 +109,7 @@ test("a three-second handshake delay only makes the deadline nearer", () => {
   const authorityExpiresAtMs = SERVER_NOW + 5_000;
   const parseAt = (delayMs) =>
     parseReadyGenerationAuthority(
-      ready({ authorityExpiresAtMs, hardExpiresAt: SERVER_NOW + 600_000 }),
+      ready({ authorityExpiresAtMs, hardExpiresAt: new Date(SERVER_NOW + 600_000).toISOString() }),
       SERVER_NOW + delayMs
     );
   assert.equal(parseAt(0).ok, true);

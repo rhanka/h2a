@@ -42,6 +42,7 @@ const CENTRAL_START_POLL_MS = 100;
 
 type CentralMarker = Readonly<{
   endpoint: string;
+  discovered?: true;
   generation: string;
   pid: number;
   startedAt: string;
@@ -171,9 +172,9 @@ export function readCentralMcpMarker(paths: CentralMcpPaths = {}): CentralMarker
   if (!info.isFile()) throw new Error(`central MCP marker is not a regular file: ${path}`);
   if (info.uid !== currentUid()) throw new Error(`central MCP marker is not owned by the current user: ${path}`);
   if ((info.mode & 0o777) !== 0o600) throw new Error(`central MCP marker must have mode 0600: ${path}`);
-  let value: Partial<CentralMarker & { token: string }>;
+  let value: Partial<CentralMarker & { token: string; schemaVersion: number; protocol: number; state: string; endpointMode: string }>;
   try {
-    value = JSON.parse(readFileSync(path, "utf8")) as Partial<CentralMarker & { token: string }>;
+    value = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     throw new Error(`central MCP marker is malformed: ${path}`);
   }
@@ -191,6 +192,8 @@ export function readCentralMcpMarker(paths: CentralMcpPaths = {}): CentralMarker
   try {
     return {
       endpoint: parseCentralMcpEndpoint(value.endpoint),
+      ...(value.schemaVersion === 2 && value.protocol === 2 && value.state === "ready" && value.endpointMode === "discovered"
+        ? { discovered: true } : {}),
       generation: value.generation,
       pid: value.pid,
       startedAt: value.startedAt,
@@ -301,11 +304,13 @@ async function waitForCentralStart(
       appendCrashLog("mcp-server", { event: "startupError", reason: "spawn-failed", detail: failure.message });
       throw failure;
     }
-    const ping = await centralMcpPing(endpoint, CENTRAL_START_POLL_MS);
+    const published = readCentralMcpMarker(paths);
+    const candidate = published?.discovered ? published.endpoint : endpoint;
+    const ping = await centralMcpPing(candidate, CENTRAL_START_POLL_MS);
     if (ping.kind === "generation") {
       const marker = readCentralMcpMarker(paths);
-      if (marker?.endpoint === endpoint && marker.generation === ping.generation) {
-        return { endpoint, generation: ping.generation };
+      if (marker?.endpoint === candidate && (marker.discovered || candidate === endpoint) && marker.generation === ping.generation) {
+        return { endpoint: candidate, generation: ping.generation };
       }
     }
     await delay(CENTRAL_START_POLL_MS);
@@ -335,8 +340,10 @@ export async function ensureCentralMcp(
       throw new Error(`central MCP liveness at ${marker.endpoint} is ambiguous; refusing to start another server`);
     }
     if (ping.kind === "generation") {
-      if (marker.endpoint === endpoint && ping.generation === marker.generation) {
-        return { endpoint, generation: marker.generation };
+      // A supervised restart can move a discovered listener. Keep the saved
+      // address for startup and fixed bindings, never as a pin on discovery.
+      if ((marker.discovered || marker.endpoint === endpoint) && ping.generation === marker.generation) {
+        return { endpoint: marker.endpoint, generation: marker.generation };
       }
       appendCrashLog("mcp-server", { event: "refusal", instanceId: marker.generation, reason: "marker-listener-mismatch", detail: marker.endpoint });
       throw new Error(

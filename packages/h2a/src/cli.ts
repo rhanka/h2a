@@ -43,6 +43,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readAgyClaudeQuotaStatus } from "./runtime/agy-claude.js";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
+import { appendFile } from "node:fs/promises";
 import {
   chmodSync,
   copyFileSync,
@@ -2902,7 +2903,7 @@ export async function runCentralMcpServe(
     }
 
     // Supervised closed state machine: ACQUIRING -> STANDBY | SERVING -> STOPPING (L3 §3.3, B-10).
-    const { startSupervisorWatchdog } = await import("./runtime/handover/supervisor-watchdog.js");
+    const { startSupervisorWatchdog, watchdogThresholds, DEFAULT_WATCHDOG_INTERVAL_MS } = await import("./runtime/handover/supervisor-watchdog.js");
     const {
       currentIdentity,
       observeProcess,
@@ -2952,12 +2953,15 @@ export async function runCentralMcpServe(
         );
         let watchdog: ReturnType<typeof startSupervisorWatchdog> | undefined;
         try {
-          watchdog = startSupervisorWatchdog({
-            endpoint: started.endpoint,
-            ...(io.watchdogIntervalMs !== undefined ? { intervalMs: io.watchdogIntervalMs } : {}),
-            ...(io.watchdogTimeoutMs !== undefined ? { timeoutMs: io.watchdogTimeoutMs } : {}),
-            ...(io.watchdogMaxFailures !== undefined ? { maxFailures: io.watchdogMaxFailures } : {})
-          });
+          const thresholds = watchdogThresholds(env);
+          const intervalMs = io.watchdogIntervalMs ?? DEFAULT_WATCHDOG_INTERVAL_MS;
+          const timeoutMs = io.watchdogTimeoutMs ?? thresholds.timeoutMs;
+          const maxFailures = io.watchdogMaxFailures ?? thresholds.maxFailures;
+          watchdog = startSupervisorWatchdog({ endpoint: started.endpoint, intervalMs, timeoutMs, maxFailures });
+          const ignored = thresholds.ignored.length ? ` (ignored ${thresholds.ignored.join(", ")})` : "";
+          const line = `h2a mcp-central: watchdog intervalMs=${intervalMs} timeoutMs=${timeoutMs} maxFailures=${maxFailures}${ignored}\n`;
+          await appendFile(join(dirname(started.markerPath), "mcp-central.log"), line, { mode: 0o600 })
+            .catch(() => io.stderr.write(line));
           if (!io.signal) await started.closed;
           else if (!io.signal.aborted) await Promise.race([once(io.signal, "abort"), started.closed]);
         } finally {
@@ -8649,7 +8653,9 @@ function delegateToTrackNative(
  */
 const REGISTRY_BRIDGE_SERVE_DELEGATES = {
   delegateServe: (serveFlags: Record<string, string>, registry?: Parameters<BridgeServeDeps["delegateServe"]>[1]) =>
-    runCentralShim(serveFlags, canonicalCentralRoot(), registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined)
+    runCentralShim(serveFlags, canonicalCentralRoot(),
+      registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
+      registry?.startup)
 } as const;
 
 export function runCli(
@@ -8663,7 +8669,7 @@ export function runCli(
   if (argv[0] === "agent" && argv[1] === "switch") return import("./runtime/agent-switch.js").then(async ({ switchAgent }) => {
     const out = await switchAgent(argv.slice(2), resolveRoot({}, process.cwd), options.agentSwitch, options.env);
     streams.stdout.write(JSON.stringify(out) + "\n");
-    return "error" in out ? out.exit : 0;
+    return "exit" in out ? out.exit ?? 0 : 0;
   });
   const { command, flags } = parseFlags(argv);
 

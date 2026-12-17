@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/h2a-runtime",
-  "version": "0.98.13-rc.3",
+  "version": "0.98.13-rc.6",
   "type": "module",
   "exports": {
     ".": {
@@ -10,6 +10,10 @@
     "./scoped-temp": {
       "types": "./dist/scoped-temp.d.mts",
       "import": "./dist/scoped-temp.mjs"
+    },
+    "./lane-scope-adapter": {
+      "types": "./dist/lane-scope-adapter.d.ts",
+      "import": "./dist/lane-scope-adapter.js"
     },
     "./status": {
       "types": "./dist/status-projection.d.ts",
@@ -68,7 +72,7 @@
     "@sentropic/engram-live": "0.2.0-pre.1",
     "@sentropic/llm-gateway": "0.23.2",
     "@sentropic/llm-mesh": "0.38.18",
-    "@sentropic/track": "0.98.13-rc.3",
+    "@sentropic/track": "0.98.13-rc.6",
     "@xterm/headless": "^6.0.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",

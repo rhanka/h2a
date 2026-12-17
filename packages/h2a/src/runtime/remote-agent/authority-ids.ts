@@ -21,6 +21,9 @@ export const AUTHORITY_IDS_VERSION = 1 as const;
 /** Canonical decimal string: `0` or `[1-9][0-9]*`, no sign, no padding. */
 const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]*)$/;
 
+/** Opaque ASCII broker ids: 32-hex bootId, 22-base64url trunkId. */
+export const OPAQUE_ASCII_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
 /** The five identity fields that scope one remote authority. */
 export interface RemoteAuthorityIds {
   /** Broker generation that issued the authority (decimal string). */
@@ -48,6 +51,10 @@ export function isCanonicalDecimalString(value: unknown): value is string {
   return typeof value === "string" && CANONICAL_DECIMAL.test(value);
 }
 
+export function isOpaqueAsciiId(value: unknown): value is string {
+  return typeof value === "string" && OPAQUE_ASCII_ID.test(value);
+}
+
 export function isShareRevision(value: unknown): value is string {
   return typeof value === "string" && SHARE_REVISION.test(value);
 }
@@ -65,11 +72,11 @@ export function serializeAuthorityIds(ids: RemoteAuthorityIds): Record<string, s
   if (!isCanonicalDecimalString(ids.brokerGeneration)) {
     throw new Error("authority-ids: brokerGeneration must be a canonical decimal string");
   }
-  if (!isCanonicalDecimalString(ids.bootId)) {
-    throw new Error("authority-ids: bootId must be a canonical decimal string");
+  if (!isOpaqueAsciiId(ids.bootId)) {
+    throw new Error("authority-ids: bootId must be an opaque ASCII id");
   }
-  if (!isCanonicalDecimalString(ids.trunkId)) {
-    throw new Error("authority-ids: trunkId must be a canonical decimal string");
+  if (!isOpaqueAsciiId(ids.trunkId)) {
+    throw new Error("authority-ids: trunkId must be an opaque ASCII id");
   }
   if (!isShareRevision(ids.shareRevision)) {
     throw new Error("authority-ids: shareRevision must be a 128-bit base64url string");
@@ -125,10 +132,10 @@ export function parseAuthorityIds(raw: unknown): AuthorityIdsParseResult {
   if (!isCanonicalDecimalString(obj["brokerGeneration"])) {
     return { ok: false, reason: "authority-ids-malformed", field: "brokerGeneration" };
   }
-  if (!isCanonicalDecimalString(obj["bootId"])) {
+  if (!isOpaqueAsciiId(obj["bootId"])) {
     return { ok: false, reason: "authority-ids-malformed", field: "bootId" };
   }
-  if (!isCanonicalDecimalString(obj["trunkId"])) {
+  if (!isOpaqueAsciiId(obj["trunkId"])) {
     return { ok: false, reason: "authority-ids-malformed", field: "trunkId" };
   }
   if (!isShareRevision(obj["shareRevision"])) {

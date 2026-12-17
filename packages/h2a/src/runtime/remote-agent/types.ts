@@ -94,8 +94,8 @@ export interface TrunkReadyRecord extends TrunkEnvelope {
   readonly stateGeneration?: string;
   readonly trunkId?: string;
   readonly authorityExpiresAtMs?: number;
-  /** v1 hard deadline of the session, epoch milliseconds. */
-  readonly hardExpiresAt?: number;
+  /** v1 hard deadline of the session: ISO 8601 UTC string on the wire. */
+  readonly hardExpiresAt?: string;
 }
 
 export interface AuthorityRenewRecord extends TrunkEnvelope {
@@ -195,12 +195,13 @@ export type TrunkLinkRecord =
   | TrunkAuthRecord
   | TrunkReadyRecord
   | AuthorityRenewRecord
-  | (TrunkEnvelope & { readonly t: "ping"; readonly at: number })
-  | (TrunkEnvelope & { readonly t: "pong"; readonly at: number })
+  | (TrunkEnvelope & { readonly t: "ping"; readonly at: number; readonly probeId?: string })
+  | (TrunkEnvelope & { readonly t: "pong"; readonly at: number; readonly probeId?: string })
   | (TrunkEnvelope & { readonly t: "revoked"; readonly reason?: string })
   | (TrunkEnvelope & { readonly t: "superseded"; readonly reason?: string })
-  | (TrunkEnvelope & { readonly t: "kill"; readonly reason?: string })
-  | (TrunkEnvelope & { readonly t: "bye" })
+  | (TrunkEnvelope & { readonly t: "kill"; readonly reason?: string; readonly killId?: string })
+  | (TrunkEnvelope & { readonly t: "bye"; readonly reason?: string; readonly killId?: string })
+  | (TrunkEnvelope & { readonly t: "enrol.lifecycle"; readonly kind: string; readonly hardExpiresAt?: string })
   | (TrunkEnvelope & { readonly t: "err"; readonly code: string; readonly retryable: boolean; readonly retryAfterMs?: number });
 
 export type InventoryHostKind = "native" | "tmux" | "unknown";
@@ -591,9 +592,19 @@ function isGenerationField(v: unknown): v is string {
   return typeof v === "string" && CANONICAL_DECIMAL.test(v);
 }
 
+/** Opaque ASCII broker ids (32-hex bootId, 22-base64url trunkId, killId, probeId). */
+function isOpaqueAsciiId(v: unknown): v is string {
+  return typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v);
+}
+
 /** Absolute deadlines are epoch milliseconds; `0` is never a deadline. */
 function isDeadlineMs(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+}
+
+/** `hardExpiresAt` is the canonical R2 ISO 8601 UTC string, never epoch-ms. */
+function isHardExpiresAt(v: unknown): boolean {
+  return isIsoUtc24(v);
 }
 
 function isStringArray(v: unknown): v is readonly string[] {
@@ -684,19 +695,19 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         isSafePosInt(rec["syncGeneration"]) &&
         rec["stateSync"] === "full" &&
         isGenerationField(rec["brokerGeneration"]) &&
-        isGenerationField(rec["bootId"]) &&
+        isOpaqueAsciiId(rec["bootId"]) &&
         isGenerationField(rec["stateGeneration"]) &&
-        isGenerationField(rec["trunkId"]) &&
+        isOpaqueAsciiId(rec["trunkId"]) &&
         isDeadlineMs(rec["authorityExpiresAtMs"]) &&
-        isDeadlineMs(rec["hardExpiresAt"])
+        isHardExpiresAt(rec["hardExpiresAt"])
       );
     case "authority.renew":
       return (
         ch === 0 &&
         isGenerationField(rec["brokerGeneration"]) &&
-        isGenerationField(rec["bootId"]) &&
+        isOpaqueAsciiId(rec["bootId"]) &&
         isGenerationField(rec["stateGeneration"]) &&
-        isGenerationField(rec["trunkId"]) &&
+        isOpaqueAsciiId(rec["trunkId"]) &&
         isDeadlineMs(rec["authorityExpiresAtMs"])
       );
     case "state.begin":
@@ -736,13 +747,27 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
       return ch === 0 && isSafeNonNegInt(rec["stateRevision"]);
     case "ping":
     case "pong":
-      return ch === 0 && isFiniteNumber(rec["at"]);
+      return (
+        ch === 0 &&
+        isFiniteNumber(rec["at"]) &&
+        (rec["probeId"] === undefined || typeof rec["probeId"] === "string")
+      );
     case "revoked":
     case "superseded":
-    case "kill":
       return ch === 0 && (rec["reason"] === undefined || typeof rec["reason"] === "string");
+    case "kill":
     case "bye":
-      return ch === 0;
+      return (
+        ch === 0 &&
+        (rec["reason"] === undefined || typeof rec["reason"] === "string") &&
+        (rec["killId"] === undefined || typeof rec["killId"] === "string")
+      );
+    case "enrol.lifecycle":
+      return (
+        ch === 0 &&
+        typeof rec["kind"] === "string" &&
+        (rec["hardExpiresAt"] === undefined || isHardExpiresAt(rec["hardExpiresAt"]))
+      );
     case "err":
       return (
         isNonEmptyString(rec["code"]) &&

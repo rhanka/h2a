@@ -1327,10 +1327,12 @@ export async function handleConductorAsync(root: string, args: { workspaceId?: s
  * h2a_conductor_claim — append a conductor claim for (workspaceId, instance)
  * and return the post-claim conductorFor resolution (WP-G1b).
  */
-export function handleConductorClaim(
+type ClaimArgs = Parameters<typeof checkConductorClaim>;
+export function handleConductorClaim(root: string, args: ClaimArgs[1], options?: ClaimArgs[2]) { return checkConductorClaim(root, args, options, true); }
+export function checkConductorClaim(
   root: string,
   args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined,
-  options?: { identity?: { state?: string; instance?: string; sessionId?: string }; env?: Readonly<Record<string, string | undefined>> }
+  options?: { identity?: { state?: string; instance?: string; sessionId?: string }; env?: Readonly<Record<string, string | undefined>> }, append = false
 ): McpToolResult | McpErrorResult {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
     return { error: "h2a_conductor_claim: missing 'instance'" };
@@ -1367,6 +1369,7 @@ export function handleConductorClaim(
     if (binding && (!presence || presence.pid === undefined || canonicalAddress(presence.workspace!.id!) !== canonicalAddress(binding.workspaceId))) return { error: "h2a_conductor_claim: trust-presence-not-live: no live main-root presence for this instance" };
     if (binding && presence && identity?.sessionId !== undefined && presence.sessionId !== identity.sessionId) return { error: "h2a_conductor_claim: trust-caller-unverified: caller sessionId does not match the live presence" };
     if (!binding && (atRoot.length > 1 || /^ws:[a-f0-9]{64}$/i.test(workspaceId) || (claimPath !== undefined && durableWorkspaceId(claimPath) !== undefined))) return { error: "h2a_conductor_claim: trust-presence-not-live: no live main-root presence for this instance" };
+    if (!append) return { ok: true };
     const gitCommonDir = binding?.gitCommonDir;
 
     appendConductorClaim(root, {
@@ -1383,7 +1386,10 @@ export function handleConductorClaim(
   }
 }
 
-export async function handleConductorClaimAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_claim: missing 'instance'" } : conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
+export async function handleConductorClaimAsync(root: string, args: ClaimArgs[1], options?: ClaimArgs[2]): Promise<McpToolResult | McpErrorResult> {
+  if (!args?.instance || typeof args.instance !== "string") return { error: "h2a_conductor_claim: missing 'instance'" };
+  return conductorResult(async () => handleConductorClaim(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) }, options));
+}
 
 /**
  * h2a_conductor_release — append a conductor release for (workspaceId, instance)
