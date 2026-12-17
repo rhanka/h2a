@@ -149,6 +149,15 @@ export interface TerminalInputOptions {
    * refused once the conservative server-time estimate reaches it.
    */
   readonly deadlineClock?: LeaseDeadlineClock;
+  /**
+   * H6 (ruling Q4): where the LIVE deadline clock is read. `ready` publishes the
+   * authority record and the qualified anchor the clock is built from, and a
+   * fenced link removes the record, so a caller must ASK for the clock rather
+   * than hand over the one it had at construction — which, before `ready`, is
+   * `undefined` for the life of the process. The reader wins over
+   * `deadlineClock`; `undefined` means no deadline is judged.
+   */
+  readonly readDeadlineClock?: () => LeaseDeadlineClock | undefined;
 }
 
 export interface TerminalInputChannelAttachment {
@@ -175,6 +184,8 @@ export interface TerminalInputModule {
   releaseAll(cause?: string): void;
   /** RA-3b §7.4: release every lease if the clocks jumped. */
   checkClockContinuity(): void;
+  /** H6: how many leases this module still holds, for the drain and for tests. */
+  heldLeaseCount(): number;
   getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined;
   dispose(): void;
 }
@@ -332,6 +343,23 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   const acquireInFlight = new Set<string>();
   let disposed = false;
 
+  /**
+   * H6: the clock to judge with RIGHT NOW. The reader answers the binding the
+   * live link published and `undefined` while the link is fenced, so no effect
+   * is ever judged on the clock of a link that is gone.
+   */
+  function liveDeadlineClock(): LeaseDeadlineClock | undefined {
+    return options.readDeadlineClock?.() ?? options.deadlineClock;
+  }
+
+  function heldLeaseCount(): number {
+    let held = 0;
+    for (const lease of leasesBySid.values()) {
+      if (!lease.closing && !lease.incarnationEnded) held += 1;
+    }
+    return held;
+  }
+
   function incKey(sid: string, generation: string, incarnation: string): string {
     return `${sid}\0${generation}\0${incarnation}`;
   }
@@ -416,7 +444,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    */
   function leaseExpired(lease: ActiveLeaseState): boolean {
     if (lease.leaseExpiresAtMs === null) return false;
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return false;
     return deadlineClock.expired(lease.leaseExpiresAtMs);
   }
@@ -428,7 +456,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    * clock the workstation cannot vouch for counts as expired.
    */
   function authorityExpired(): boolean {
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return false;
     return deadlineClock.earliestExpired() !== null;
   }
@@ -440,7 +468,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    * remaining budget is measured with the conservative mapping.
    */
   function validateLeaseDeadline(leaseExpiresAtMs: number | undefined): string | null {
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return null;
     if (leaseExpiresAtMs === undefined || !Number.isFinite(leaseExpiresAtMs)) {
       return "lease-deadline-missing";
@@ -477,7 +505,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       lease.deadlineTimer = null;
     }
     if (lease.leaseExpiresAtMs === null) return;
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return;
     const remaining = lease.leaseExpiresAtMs - deadlineClock.estServerNow();
     if (!(remaining > 0)) {
@@ -495,10 +523,27 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    * BRIEF §7.4: a divergence above the threshold is a suspend or a clock
    * step. Every remote lease is released at once and the caller re-handshakes,
    * because no deadline computed across the discontinuity is trustworthy.
+   *
+   * H6 (ruling Q4): the clock is re-read every tick, and a binding that CHANGED
+   * — a fresh `ready` published a fresh authority — is not a discontinuity of
+   * the machine: the new clock starts its own baseline. What it does change is
+   * what the leases still held may do. They are re-judged against the new clock
+   * before the next tick, so a lease whose deadline the new clock already shows
+   * as spent is closed rather than revived across the gap the rebind happened
+   * in, which is exactly the grace the ruling refuses to extend.
    */
   function checkClockContinuity(): void {
-    const deadlineClock = options.deadlineClock;
-    if (deadlineClock === undefined || disposed) return;
+    if (disposed) return;
+    const deadlineClock = liveDeadlineClock();
+    if (deadlineClock === undefined) {
+      lastDeadlineClock = undefined;
+      return;
+    }
+    if (deadlineClock !== lastDeadlineClock) {
+      lastDeadlineClock = deadlineClock;
+      rejudgeHeldLeases(deadlineClock);
+      return;
+    }
     const continuity = deadlineClock.observeContinuity();
     if (continuity.ok) return;
     deadlineClock.invalidate(continuity.reason ?? "clock-uncertain");
@@ -509,14 +554,33 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     audit("control-clock-continuity", 0, "", { reason: continuity.reason });
   }
 
+  /** H6: judge every lease still held against the clock that now judges. */
+  function rejudgeHeldLeases(deadlineClock: LeaseDeadlineClock): void {
+    for (const lease of [...leasesBySid.values()]) {
+      if (lease.closing || lease.incarnationEnded) continue;
+      if (leaseExpired(lease)) {
+        closeLeaseAtDeadline(lease, "lease-expired");
+        continue;
+      }
+      armDeadlineTimer(lease);
+    }
+  }
+
   // RA-3b (BRIEF §7.4): the 1 s tick that detects a suspend or clock step.
-  // Only a module that was given a deadline clock runs it, and `unref` keeps a
-  // short-lived process from being held open by it.
+  // Only a module that was given a way to read a deadline clock runs it, and
+  // `unref` keeps a short-lived process from being held open by it. H6: the
+  // tick runs whenever a clock COULD exist, because the binding is created by a
+  // `ready` that arrives after this module is built.
   let continuityTimer: unknown = null;
+  let lastDeadlineClock: LeaseDeadlineClock | undefined;
   scheduleContinuityTick();
 
+  function hasDeadlineClockSource(): boolean {
+    return options.readDeadlineClock !== undefined || options.deadlineClock !== undefined;
+  }
+
   function scheduleContinuityTick(): void {
-    if (disposed || options.deadlineClock === undefined) return;
+    if (disposed || !hasDeadlineClockSource()) return;
     continuityTimer = clock.setTimeout(() => {
       continuityTimer = null;
       if (disposed) return;
@@ -1731,6 +1795,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     /** RA-3b: run the continuity check now (the tick does it every second). */
     checkClockContinuity(): void {
       checkClockContinuity();
+    },
+
+    heldLeaseCount(): number {
+      return heldLeaseCount();
     },
 
     dispose(): void {
