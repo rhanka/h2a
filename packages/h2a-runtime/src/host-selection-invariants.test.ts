@@ -422,11 +422,13 @@ describe("F1 — resume host precedence", () => {
     const code = await main(["node", "h2a", "resume", slug, "--tmux"]);
 
     expect(code).toBe(0);
-    expect(startNativeSession).toHaveBeenCalledTimes(1);
+    expect(startNativeSession).not.toHaveBeenCalled();
+    expect(attachNativeSession).not.toHaveBeenCalled();
     expect(startLocalSession).not.toHaveBeenCalled();
     expect(killLocalSession).not.toHaveBeenCalled();
     expect(killNativeSessionTree).not.toHaveBeenCalled();
     expect(stderrLines.join("")).toContain(`--tmux ignored for ${slug}`);
+    expect(stderrLines.join("")).toContain(`attach: h2a attach ${slug}`);
     // The registry row keeps its recorded host after the act.
     const row = loadEntries().find((e) => e.id === slug);
     expect(row?.kind).toBe("local-native");
@@ -485,12 +487,46 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
     const code = await withResumeEnv(undefined, () => main([...resume, "--claude", CONV_ID, "--attach"]));
     expect(code, stderrLines.join("")).toBe(0);
 
-    expect(attachNativeSession).toHaveBeenCalledExactlyOnceWith("h2a-" + slug);
+    expect(attachNativeSession).toHaveBeenCalledExactlyOnceWith(`h2a-${slug}`);
     expect(loadEntries().find((e) => e.id === slug)).toEqual(recovered);
     expect(startNativeSession).toHaveBeenCalledTimes(1);
     expect(startLocalSession).not.toHaveBeenCalled();
     expect(registryBoundary.enrollFromRun).not.toHaveBeenCalled();
     expect(registryBoundary.captureLaunchConfig).not.toHaveBeenCalled();
+  });
+
+  it("reconnects by slug to the exact live background host and returns its exit code", async () => {
+    const slug = "recovery-alias";
+    const name = `remote-${slug}`;
+    writeRegistry([nativeRow(slug, { sessionClass: "background", tmuxSession: name })]);
+    hostWith(shellOnly(slug, { id: name, applicationFacet: "cli", applicationIncarnation: "app-1" }));
+    attachNativeSession.mockReturnValue(7);
+
+    expect(await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug, "--attach"]))).toBe(7);
+    expect(attachNativeSession).toHaveBeenCalledExactlyOnceWith(name);
+    expect(startNativeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["native", "tmux"])("refuses a late %s collision before enrollment or capture", async (host) => {
+    const slug = "recovery-collision";
+    const native = host === "native";
+    writeRegistry([(native ? nativeRow : tmuxRow)(slug, { cwd: scratch, restorePolicy: "manual" })]);
+    const before = loadEntries();
+    const start = native ? startNativeSession : startLocalSession;
+    start.mockImplementationOnce((...args) => {
+      if (args.at(-1).refuseExisting) throw new Error("session already exists");
+      return { name: `h2a-${slug}`, slug };
+    });
+    registryBoundary.enrollFromRun.mockClear();
+    registryBoundary.captureLaunchConfig.mockClear();
+
+    await expect(withResumeEnv(undefined, () =>
+      main(["node", "h2a", "resume", slug, "--attach"]))).rejects.toThrow("session already exists");
+    expect(loadEntries()).toEqual(before);
+    expect(registryBoundary.enrollFromRun).not.toHaveBeenCalled();
+    expect(registryBoundary.captureLaunchConfig).not.toHaveBeenCalled();
+    expect(attachNativeSession).not.toHaveBeenCalled();
+    expect(attachLocalSession).not.toHaveBeenCalled();
   });
 
   it("D2_NATIVE_TTY_ATTACH_NO_INHERITED_IS_HUMAN_AND_ENROLLS_HUMAN", async () => {
@@ -504,6 +540,19 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
     expect(loadEntries().find((e) => e.id === slug)?.sessionClass).toBe("human");
   });
 
+  it("rearms automatic restore on a fresh attached launch after the background agent exits", async () => {
+    const slug = "recovery-fresh";
+    writeRegistry([nativeRow(slug, { cwd: process.cwd(), sessionClass: "background", restorePolicy: "manual" })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv(undefined, () =>
+      main(["node", "h2a", "resume", slug, "--claude", CONV_ID, "--attach"]));
+    expect(code).toBe(0);
+    expect(startNativeSession).toHaveBeenCalledOnce();
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "human", refuseExisting: true });
+    expect(attachNativeSession).toHaveBeenCalledExactlyOnceWith(`h2a-${slug}`);
+    expect(loadEntries().find((e) => e.id === slug)).toMatchObject({ sessionClass: "human", restorePolicy: "auto" });
+  });
+
   it("D2_NATIVE_TTY_WITHOUT_ATTACH_IS_BACKGROUND_AND_ENROLLS_BACKGROUND", async () => {
     const slug = `d2-native-noattach-${process.pid}`;
     writeRegistry([nativeRow(slug, { cwd: scratch })]);
@@ -515,6 +564,7 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
     expect(loadEntries().find((e) => e.id === slug)?.sessionClass).toBe("background");
     expect(stderrLines.join("")).toContain(`h2a resume ${slug} --attach`);
     expect(stderrLines.join("")).toContain("cannot approve trust");
+    expect(stderrLines.join("")).toContain("safely stop this session, verify its writer has exited");
   });
 
   it.each([
