@@ -218,4 +218,24 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
     expect(smuggledMounts.code).toBe("agy-cage-mount-request-invalid");
   });
 
+  it("private-tmp-pid: each execution gets its own /tmp and its own PID namespace", () => {
+    const { argv } = plan();
+    expect(bindPairs(argv)[0]).toEqual({ index: 6, source: RUN_TMP, target: "/tmp" });
+    expect(setenvPairs(argv)).toEqual([
+      ["TMPDIR", "/tmp"],
+      ["TMP", "/tmp"],
+      ["TEMP", "/tmp"],
+    ]);
+    expect(argv.filter((arg) => arg === "--unshare-pid")).toHaveLength(1);
+    // The host /tmp is never a mount source, and the private tmp is never shared.
+    expect(bindPairs(argv).map((bind) => bind.source)).not.toContain("/tmp");
+    expect(refusal({ runTmp: "/tmp/run-c4" }).code).toBe("agy-cage-private-tmp-refused");
+    expect(refusal({ runTmp: `${HOME}/shared-run` }).code).toBe("agy-cage-private-tmp-refused");
+    const loose = fixture();
+    loose.dirs.push(`${HOME}/shared-run`);
+    loose.modes = { [`${HOME}/shared-run`]: 0o040755 };
+    expect(refusal({ runTmp: `${HOME}/shared-run` }, loose).code).toBe("agy-cage-private-tmp-refused");
+    expect(refusal({ runTmp: HOME }).code).toBe("agy-cage-private-tmp-refused");
+  });
+
 });
