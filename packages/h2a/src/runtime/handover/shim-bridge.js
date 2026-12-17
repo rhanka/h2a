@@ -575,8 +575,20 @@ export async function bridgeCentralMcpStdio(options) {
     }).finally(() => { connecting = undefined; });
     return connecting;
   };
+  // The backoff belongs to the generation we tried. A new publication can
+  // wake recovery once, even during the passive watch after a failed relaunch.
+  // Leave authentication, handover evidence and owner replacement to connect().
+  const successorPublished = () => {
+    if (!current || connecting) return false;
+    try {
+      const marker = readCentralClientMarker(markerPath);
+      return marker.schemaVersion === 2 && marker.protocol === 2 && marker.state === 'ready' &&
+        marker.generation !== current.generation && marker.generation !== relaunch.generation;
+    } catch { return false; }
+  };
   const available = async () => {
     if (connecting) return connecting;
+    if (successorPublished()) return connect();
     if (current && transportState === 'READY') return current;
     if (transportState !== 'LAZY' && clock.now() < nextRecovery) throw new Error(unavailableReason);
     return connect();
@@ -792,7 +804,7 @@ export async function bridgeCentralMcpStdio(options) {
     if (stopped || !initialized || leasing || transportState === 'LAZY') return; leasing = true;
     return track((async () => {
       if (transportState !== 'READY') {
-        if (clock.now() < nextRecovery) return;
+        if (clock.now() < nextRecovery && !successorPublished()) return;
         try { await connect(); } catch { /* connect retains the bounded recovery schedule */ }
         return;
       }
@@ -800,8 +812,8 @@ export async function bridgeCentralMcpStdio(options) {
       if (!view.upstream) await ensureCatalogue(current).catch(() => { view.state = 'DEGRADED_CATALOGUE'; });
       const observed = readCentralClientMarker(markerPath);
       if (observed.schemaVersion !== 2 || observed.protocol !== 2) { recover(observed); return; }
-      await pollOffer(current);
       if (observed.generation !== current.marker.generation) { recover(observed); return; }
+      await pollOffer(current);
       if (clock.now() - (current.lastLease ?? 0) >= 5000) {
         let response;
         try { response = await request(current, `/_h2a-central/lease/${current.sessionId}`, { headers: headers(current) }); }
