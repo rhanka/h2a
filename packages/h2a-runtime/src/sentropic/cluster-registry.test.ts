@@ -156,7 +156,7 @@ describe("local cluster registry", () => {
       expect(resolvePublishConfig({}, dir, { federation: alias, userConfig: {} })).toMatchObject({ issuer, mcpUrl });
     }
     expect(requireClientId(resolvePublishConfig({}, dir, { userConfig: {} }))).toBe("h2a-cli");
-    expect(() => requireClientId(resolvePublishConfig({}, dir, { federation: "prod", userConfig: {} }))).toThrow(/registration/);
+    expect(requireClientId(resolvePublishConfig({}, dir, { federation: "prod", userConfig: {} }))).toBe("h2a-cli");
     expect(run("use", "preprod").code).toBe(0);
     const before = statSync(path);
     expect(loadClusterRegistry(path)).toEqual({ ...registry, defaultAlias: "preprod" });

@@ -420,7 +420,7 @@
   "packages/h2a/test/bridge-nhi.test.js": [],
   "packages/h2a/test/candidate-artifacts.test.js": [
     "verify, rehearsal and cross-platform smoke consume the same closed candidate producer",
-    "candidate tarballs include both verified payloads and the exact five-package release cohort"
+    "candidate tarballs include both verified payloads and the exact six-package release cohort"
   ],
   "packages/h2a/test/canevas.test.js": [],
   "packages/h2a/test/canonical.test.js": [],
@@ -1017,17 +1017,17 @@
     "rehearsal triggers on every PR to main, plus dispatch",
     "the rehearsal stamps a unique CI version after build and before packing",
     "the rehearsal job carries its required-style check name",
-    "the rehearsal publishes the five release packages in installable dependency order",
+    "the rehearsal publishes the six release packages in installable dependency order",
     "each rehearsal shares the release publish body except dry-run and the default prerelease tag",
     "every rehearsal npm publish is a dry-run — nothing here may ever publish",
     "the rehearsal uses the same npm version and Node floor as the publish job",
-    "the rehearsal packs the five release tarballs exactly like verify, then smokes them",
+    "the rehearsal packs the six release tarballs exactly like verify, then smokes them",
     "the rehearsal builds before packing, like verify needs before pack",
     "the rehearsal re-checks the tarball sha256 tie before any dry-run publish",
     "the rehearsal always dry-runs the verified bytes: ./ file spec and backfill kept, skip and wait dropped",
     "the rehearsal drops node_modules before the dry-run publishes",
     "the rehearsal carries no registry credentials",
-    "rehearsal executes all five online dry-runs and propagates failures"
+    "rehearsal executes all six online dry-runs and propagates failures"
   ],
   "packages/h2a/test/publish-version-guard.test.js": [
     "B-6: on an ordinary PR, a version already published under next is ALLOWED (info, exit 0)",
