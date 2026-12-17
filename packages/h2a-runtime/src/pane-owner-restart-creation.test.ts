@@ -480,6 +480,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
               cwd: "/fictitious/project",
               launchConfigCapturedAt: STAMP,
               remoteControlName: "custom-rc",
+              memoryMaxBytes: null,
             },
           },
         },
@@ -507,6 +508,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
               cwd: "/fictitious/project",
               launchConfigCapturedAt: STAMP,
               remoteControlName: "custom-rc",
+              memoryMaxBytes: null,
             },
           },
         },
@@ -599,7 +601,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
       "--json",
     ]);
     expect(postRace.code).not.toBe(0);
-    expect(postRace.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-revision-stale" });
+    expect(postRace.json).toMatchObject({ kind: "h2a.resume.result", ok: false, code: "stop-operation-mismatch" });
     expect(killNativeSessionTree).toHaveBeenCalledWith(MANAGED_NAME);
     const afterPostRace = registry.loadRegistry(registryPath());
     expect(afterPostRace.state).toBe("ok");
