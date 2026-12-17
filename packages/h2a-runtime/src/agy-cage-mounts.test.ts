@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   AGY_CAGE_MASK_REFUSAL_EXIT,
   agyCageEnv,
+  compileAgyCageSecretMasks,
   type AgyCageMaskFacts,
 } from "./agy-cage-masks.js";
 import {
@@ -52,6 +53,7 @@ const ENV: Readonly<Record<string, string>> = {
 interface FakeFs {
   dirs: string[];
   files: Record<string, string>;
+  links?: Record<string, string>;
   modes?: Record<string, number>;
 }
 
@@ -66,7 +68,7 @@ function facts(fake: FakeFs): AgyCageMaskFacts {
     listDirectory: (path: string) =>
       [...dirs, ...files.keys()].filter((child) => dirname(child) === path).map((child) => basename(child)),
     sha256: (path: string) => files.get(path),
-    realpath: (path: string) => (exists(path) ? path : undefined),
+    realpath: (path: string) => fake.links?.[path] ?? (exists(path) ? path : undefined),
     mode: (path: string) => fake.modes?.[path] ?? (dirs.has(path) ? 0o040700 : 0o100600),
   };
 }
@@ -105,6 +107,9 @@ function fixture(): FakeFs {
       WORKTREE,
     ],
     files: {
+      [AGY_BIN]: "agy",
+      [`${STATE_MASKS[3]}/h2a/bin/agy`]: "agy",
+      [`${REPO}/.env.repo`]: "fixture",
       [`${HOME}/.env`]: "b".repeat(64),
       [`${WORKTREE}/.env.local`]: "c".repeat(64),
       [`${WORKTREE}/hooks.json`]: HOOKS_SHA,
@@ -259,8 +264,8 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
   it("secret-masks-last: every secret mask is emitted after all other mounts, immediately before the command", () => {
     const { argv } = plan();
     const dash = argv.indexOf("--");
-    expect(dash).toBeGreaterThan(12);
-    expect(argv.slice(dash - 12, dash)).toEqual([
+    expect(dash).toBeGreaterThan(15);
+    expect(argv.slice(dash - 15, dash)).toEqual([
       "--tmpfs",
       `${HOME}/.ssh`,
       "--tmpfs",
@@ -272,10 +277,13 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
       `${HOME}/.env`,
       "--ro-bind",
       "/dev/null",
+      `${REPO}/.env.repo`,
+      "--ro-bind",
+      "/dev/null",
       `${WORKTREE}/.env.local`,
     ]);
     expect(argv.slice(dash)).toEqual(["--", AGY_BIN, "--print-timeout", "0", "-p", "brief"]);
-    expect(argv.slice(dash - 12).some((arg) => arg === "--bind")).toBe(false);
+    expect(argv.slice(dash - 15).some((arg) => arg === "--bind")).toBe(false);
     // The lane's own secret files are masked, and the environment starts from an allowlist.
     expect(argv).toContain(`${WORKTREE}/.env.local`);
     expect(agyCageEnv(ENV)).toEqual({
@@ -317,9 +325,96 @@ describe("AGY-CAGE-01 C4 cage mounts", () => {
     // A mask policy that cannot be resolved is fail-closed, never silently empty.
     const bare: FakeFs = {
       dirs: [HOME, `${HOME}/trusted`, REPO, WORKTREE, RUN_TMP],
-      files: { [HOOKS]: HOOKS_SHA },
+      files: { [HOOKS]: HOOKS_SHA, [AGY_BIN]: "agy" },
     };
     expect(refusal({}, bare).code).toBe("agy-cage-mask-policy-missing");
     expect(refusal({ readMasks: [`${HOME}/mask-missing`] }).code).toBe("agy-cage-mask-policy-missing");
+  });
+});
+
+describe("AGY-CAGE-01 C4 review regressions", () => {
+  const maskRefusal = { ok: false, code: "agy-cage-mask-policy-missing", exitCode: 97 };
+  const conflict = { ok: false, code: "agy-cage-alias-conflict", exitCode: 97 };
+  const hooksTarget = `${HOME}/.gemini/config/hooks.json`;
+
+  it.each([HOME, REPO, WORKTREE])("incomplete discovery at %s refuses even with other masks", (failed) => {
+    const fs = facts(fixture());
+    const broken = { ...fs, listDirectory(path: string) {
+      if (path === failed) throw new Error("EIO");
+      return fs.listDirectory!(path);
+    } };
+    expect(compileAgyCageSecretMasks({ ...request(), home: HOME }, broken)).toMatchObject(maskRefusal);
+    expect(buildAgyCageMountPlan(request(), broken)).toMatchObject(maskRefusal);
+  });
+
+  it.each([".ssh", ".gnupg", ".config/gh"])("failed directory probe for %s refuses", (name) => {
+    const fs = facts(fixture());
+    const broken = { ...fs, isDirectory(path: string) {
+      if (path === join(HOME, name)) throw new Error("EACCES");
+      return fs.isDirectory!(path);
+    } };
+    expect(buildAgyCageMountPlan(request(), broken)).toMatchObject(maskRefusal);
+  });
+
+  it("state-overlays checks both the executable link and its destination", () => {
+    const fake = fixture();
+    fake.links = { [AGY_BIN]: `${STATE_MASKS[3]}/h2a/bin/agy` };
+    expect(buildAgyCageMountPlan(request(), facts(fake))).toMatchObject(conflict);
+    fake.links = { [AGY_BIN]: "/opt/agy/dist/cli.js" };
+    expect(plan({}, fake).argv.slice(-5)[0]).toBe(AGY_BIN);
+    expect(refusal({ stateMasks: [dirname(AGY_BIN)] }, fake)).toMatchObject(conflict);
+    delete fake.links;
+    delete fake.files[AGY_BIN];
+    expect(refusal({}, fake).exitCode).toBe(97);
+  });
+
+  it.each(["/", "/home", HOME, "/var/tmp/lane", `${HOME}/.env`])("root-readonly refuses worktree %s", (worktree) => {
+    const fake = fixture();
+    if (!fake.files[worktree]) fake.dirs.push(worktree);
+    const path = "/opt/trusted/hooks.json";
+    fake.files[path] = HOOKS_SHA;
+    expect(refusal({ worktree, hooks: { path, sha256: HOOKS_SHA } }, fake)).toMatchObject({
+      code: "agy-cage-mount-request-invalid", exitCode: 97,
+    });
+  });
+
+  it.each(["/home", `${HOME}/.env`])("private-tmp refuses a home ancestor or 0600 file at %s", (runTmp) => {
+    const fake = fixture();
+    fake.dirs.push("/home");
+    expect(refusal({ runTmp }, fake)).toMatchObject({ code: "agy-cage-private-tmp-refused", exitCode: 97 });
+  });
+
+  it.each([RUN_TMP, ...AGY_CAGE_WRITABLE_CACHES.map((name) => join(HOME, name))])("rejects hooks writable via %s", (root) => {
+    const fake = fixture(), path = join(root, "hooks.json");
+    fake.files[path] = HOOKS_SHA;
+    expect(refusal({ repositoryRoots: [], hooks: { path, sha256: HOOKS_SHA } }, fake)).toMatchObject({
+      code: "agy-cage-hooks-unqualified", exitCode: 97,
+    });
+  });
+
+  it.each(["/", hooksTarget, dirname(hooksTarget), `${HOME}/.gemini`])("rejects conflicting mask target %s", (target) => {
+    const fake = fixture();
+    if (target === hooksTarget) fake.files[target] = "config";
+    else fake.dirs.push(target);
+    expect(refusal({ stateMasks: [target] }, fake)).toMatchObject(conflict);
+    expect(refusal({ readMasks: [target] }, fake)).toMatchObject(conflict);
+  });
+
+  it.each([HOME, `${HOME}/.ssh`, `${HOME}/.gnupg`, `${HOME}/.config/gh`, `${HOME}/.codex`, `${REPO}/.env.repo`])(
+    "rejects noncanonical home or secret path %s", (path) => {
+      const fake = fixture();
+      fake.links = { [path]: "/elsewhere" };
+      expect(refusal({ readMasks: [`${HOME}/.codex`] }, fake).exitCode).toBe(97);
+    },
+  );
+
+  it("allows absent optional directories and masks additional directories and files", () => {
+    const fake = fixture();
+    fake.dirs = fake.dirs.filter((path) => path !== `${HOME}/.ssh`);
+    fake.files[`${HOME}/extra`] = "fixture";
+    const { argv } = plan({ readMasks: [`${HOME}/.codex`, `${HOME}/extra`] }, fake);
+    expect(argv.slice(argv.indexOf("--") - 5, argv.indexOf("--"))).toEqual([
+      "--tmpfs", `${HOME}/.codex`, "--ro-bind", "/dev/null", `${HOME}/extra`,
+    ]);
   });
 });
