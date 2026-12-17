@@ -287,6 +287,13 @@ function startViaDbus(
     "StartTransientUnit", "ssa(sv)a(sa(sv))", req.unit, "fail", String(entries.length), ...entries.flat(), "0",
   ]);
 }
+/** Move an already started lane pid into its requested transient scope (the D-Bus backend, reused as-is). */
+export function startLaneScopeUnit(spec: TransientScopeSpec, pid: number, deps: LaneScopeDeps = {}): CommandOutput {
+  return startViaDbus({
+    unit: spec.unit, slice: spec.slice, properties: spec.properties, runtimeLimitMs: spec.runtimeLimitMs,
+    ...(spec.nice !== undefined ? { nice: spec.nice } : {}), pid,
+  }, validateBudget(spec), deps);
+}
 type Tracked = {
   ch: ChildProcess; err?: Error; closed: boolean; code: number | null; sig: NodeJS.Signals | null; done: Promise<void>;
 };
