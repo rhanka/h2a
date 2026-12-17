@@ -20,20 +20,25 @@ export async function observeSmoke(source, scriptPath, options = {}) {
   const focusPinned = /^const PINNED_FOCUS_VERSION = '([^']+)'$/m.exec(source)?.[1]
   assert.ok(focusPinned, 'the smoke must declare exactly one `const PINNED_FOCUS_VERSION = X.Y.Z` literal')
   assert.match(focusPinned, releaseTrainRe, 'the focus pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train')
-  const tarballVersion = (pkg) => pkg === '@sentropic/focus' ? focusPinned : pinned
+  const cliPinned = /^const PINNED_CLI_VERSION = '([^']+)'$/m.exec(source)?.[1]
+  assert.ok(cliPinned, 'the smoke must declare exactly one `const PINNED_CLI_VERSION = X.Y.Z` literal')
+  assert.match(cliPinned, releaseTrainRe, 'the cli pinned literal must be a strict X.Y.Z or X.Y.Z-rc.N train')
+  const tarballVersion = (pkg) => pkg === '@sentropic/focus' ? focusPinned : pkg === '@sentropic/cli' ? cliPinned : pinned
   const root = fs.mkdtempSync(join(tmpdir(), 'smoke-observation-'))
-  const observations = { packed: [], installed: [], seeded: false, faults: [], closed: false, ptys: [], pruned: false, pings: [], versions: [] }
+  const observations = { packed: [], installed: [], seeded: false, faults: [], closed: false, ptys: [], pruned: false, pings: [], versions: [], cliVersions: [] }
   const children = new Map()
   const prebuilt = join(root, 'candidate-tarballs')
   if (options.prebuilt) {
     fs.mkdirSync(prebuilt)
     for (const name of ['h2a', 'h2a-runtime', 'h2a-cli', 'track']) fs.writeFileSync(join(prebuilt, `sentropic-${name}-${pinned}.tgz`), `prebuilt candidate ${name}`)
     fs.writeFileSync(join(prebuilt, `sentropic-focus-${focusPinned}.tgz`), 'prebuilt candidate focus')
+    fs.writeFileSync(join(prebuilt, `sentropic-cli-${cliPinned}.tgz`), 'prebuilt candidate cli')
   }
   const nodeRequire = createRequire(import.meta.url)
   let resolvedManifest
   let resolvedTrackManifest
   let resolvedFocusManifest
+  let resolvedCliManifest
   let resolvedNestedFocusManifest = null
   let polls = 0
   const fakeProcess = { ...process, argv: ['node', scriptPath, ...(options.prebuilt ? ['--tarballs', prebuilt] : [])], execPath: process.execPath, cwd: () => root,
@@ -49,6 +54,8 @@ export async function observeSmoke(source, scriptPath, options = {}) {
       // workspaces after the two verified payloads).
       observations.packed.push("@sentropic/focus");
       fs.writeFileSync(join(args[1], `sentropic-focus-${focusPinned}.tgz`), "focus");
+      observations.packed.push("@sentropic/cli");
+      fs.writeFileSync(join(args[1], `sentropic-cli-${cliPinned}.tgz`), "cli");
     } else if (command === 'npm' && args[0] === 'pack') {
       const pkg = args[2], staging = args[4]
       observations.packed.push(pkg)
@@ -71,6 +78,18 @@ export async function observeSmoke(source, scriptPath, options = {}) {
       fs.mkdirSync(focusDir, { recursive: true })
       resolvedFocusManifest = join(focusDir, 'package.json')
       fs.writeFileSync(resolvedFocusManifest, JSON.stringify({ version: options.loadedFocusVersion ?? focusPinned }))
+      const cliDir = join(prefix, 'node_modules/@sentropic/cli')
+      fs.mkdirSync(cliDir, { recursive: true })
+      fs.mkdirSync(join(prefix, 'node_modules/.bin'), { recursive: true })
+      fs.writeFileSync(join(prefix, 'node_modules/.bin/stp'), '')
+      fs.writeFileSync(join(prefix, 'node_modules/.bin/sentropic'), '')
+      resolvedCliManifest = join(cliDir, 'package.json')
+      fs.writeFileSync(resolvedCliManifest, JSON.stringify({
+        name: '@sentropic/cli',
+        version: options.loadedCliVersion ?? cliPinned,
+        dependencies: options.cliDeps ?? { '@sentropic/build-cli': '0.2.0' },
+        peerDependencies: { '@sentropic/h2a': options.cliH2aDep ?? pinned },
+      }))
       // The installed h2a the focus gate resolves FROM: its dist entry is
       // what `require.resolve('@sentropic/h2a')` returns, and its package
       // directory anchors the createRequire focus resolution. With
@@ -98,7 +117,7 @@ export async function observeSmoke(source, scriptPath, options = {}) {
       if (query.includes('createRequire') && query.includes('@sentropic/focus')) {
         return { status: 0, stdout: resolvedNestedFocusManifest ?? resolvedFocusManifest, stderr: '' }
       }
-      const target = query.includes('@sentropic/track') ? resolvedTrackManifest : resolvedManifest
+      const target = query.includes('@sentropic/track') ? resolvedTrackManifest : query.includes('@sentropic/cli') ? resolvedCliManifest : resolvedManifest
       return { status: 0, stdout: target, stderr: '' }
     } else if (typeof args[0] === 'string' && args[0].endsWith('/dist/bin.js') && ['version', '--version', '-v'].includes(args[1])) {
       // Emulate the packaged binary's version probe (gate 4b): record the
@@ -106,6 +125,9 @@ export async function observeSmoke(source, scriptPath, options = {}) {
       // caller-supplied wrong version to prove the gate fails closed.
       observations.versions.push(args[1])
       return { status: 0, stdout: options.binVersion ?? pinned, stderr: '' }
+    } else if (typeof args[0] === 'string' && (args[0].endsWith('/.bin/stp') || args[0].endsWith('/.bin/sentropic')) && args[1] === '--version') {
+      observations.cliVersions.push(args[0].split('/').at(-1))
+      return { status: 0, stdout: `stp ${options.cliBinVersion ?? cliPinned}\n`, stderr: '' }
     }
     else if (args[1] === 'host-stop') {
       const child = children.get(args[3])
@@ -209,10 +231,11 @@ export async function observeSmoke(source, scriptPath, options = {}) {
     process: fakeProcess, loadModule, setTimeout: timer, clearTimeout, console: { log: () => {} } }
   try {
     await new AsyncFunction(...Object.keys(deps), code)(...Object.values(deps))
-    assert.deepEqual(observations.packed.sort(), options.prebuilt ? [] : ['@sentropic/focus', '@sentropic/h2a', '@sentropic/h2a-cli', '@sentropic/h2a-runtime', '@sentropic/track'])
-    assert.equal(observations.installed.length, 5)
+    assert.deepEqual(observations.packed.sort(), options.prebuilt ? [] : ['@sentropic/cli', '@sentropic/focus', '@sentropic/h2a', '@sentropic/h2a-cli', '@sentropic/h2a-runtime', '@sentropic/track'])
+    assert.equal(observations.installed.length, 6)
     for (const name of ['h2a', 'h2a-runtime', 'h2a-cli', 'track']) assert.ok(observations.installed.some((path) => path.startsWith(root + '/') && path.endsWith(`sentropic-${name}-${pinned}.tgz`)), `candidate ${name} must be installed from its local tarball`)
     assert.ok(observations.installed.some((path) => path.startsWith(root + '/') && path.endsWith(`sentropic-focus-${focusPinned}.tgz`)), 'candidate focus must be installed from its local tarball')
+    assert.ok(observations.installed.some((path) => path.startsWith(root + '/') && path.endsWith(`sentropic-cli-${cliPinned}.tgz`)), 'candidate cli must be installed from its local tarball')
     if (options.prebuilt) for (const name of ['h2a', 'h2a-runtime', 'h2a-cli', 'track']) {
       const path = join(prebuilt, `sentropic-${name}-${pinned}.tgz`)
       assert.ok(observations.installed.includes(path), 'smoke must install the workflow-built bytes')
@@ -222,6 +245,9 @@ export async function observeSmoke(source, scriptPath, options = {}) {
       const path = join(prebuilt, `sentropic-focus-${focusPinned}.tgz`)
       assert.ok(observations.installed.includes(path), 'smoke must install the workflow-built focus bytes')
       assert.equal(fs.readFileSync(path, 'utf8'), 'prebuilt candidate focus', 'the provided focus tarball must be preserved')
+      const cliPath = join(prebuilt, `sentropic-cli-${cliPinned}.tgz`)
+      assert.ok(observations.installed.includes(cliPath), 'smoke must install the workflow-built cli bytes')
+      assert.equal(fs.readFileSync(cliPath, 'utf8'), 'prebuilt candidate cli', 'the provided cli tarball must be preserved')
     }
     assert.equal(observations.seeded, true, 'cold-boot previous-boot row was not observed')
     assert.deepEqual(observations.faults.slice(0, 2), ['this is not a frame at all\n', '\x00\x01\x02garbage'], 'faulty client bytes were not injected')
@@ -230,6 +256,7 @@ export async function observeSmoke(source, scriptPath, options = {}) {
     assert.equal(observations.closed, true, 'stderr reader was not closed')
     assert.equal(observations.pruned, true, 'post-close prune was not observed')
     assert.deepEqual(observations.versions, ['version', '--version', '-v'], 'the smoke must probe the packaged binary version/--version/-v')
+    assert.deepEqual(observations.cliVersions, ['stp', 'sentropic'], 'the smoke must probe both stp and sentropic --version')
     assert.deepEqual(observations.ptys, ['smoke-pty', 'smoke-pty-after-fault', 'smoke-exit', 'smoke-pty-after-stderr-fault'])
     assert.deepEqual(observations.pings, ['smoke-cold', 'smoke-cold', 'smoke-stderr', 'smoke-stderr'])
     return observations
