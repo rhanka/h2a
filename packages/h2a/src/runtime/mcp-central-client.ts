@@ -2,9 +2,13 @@
 import type { Readable, Writable } from "node:stream";
 import type { CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import type { CentralMcpAttachment } from "./mcp-central-context.js";
+import type { CentralSweepClock } from "./mcp-central.js";
+export type BridgeStartup = () => Promise<void>;
 export interface CentralMcpStdioBridgeOptions extends CentralMcpPathsOptions {
   endpoint?: string; stdin: Readable; stdout: Writable; signal?: AbortSignal;
   workspaceRoot?: string; attachment?: CentralMcpAttachment; ensure?: () => Promise<void>;
+  clock?: CentralSweepClock;
+  startup?: BridgeStartup;
   registryTools?: ReadonlyArray<unknown>;
   pluginVersion?: string;
   warnedVersionPair?: string;

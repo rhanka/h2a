@@ -52,12 +52,13 @@ import {
 import { normalizeConfiguration, RegistryError, validateRegistryEntry, type RegistryEntry } from "./descriptors.js";
 import { activateHostedLock, draftHostedLock, verifyHostedLock } from "./hosted.js";
 import { registryPackageManifest } from "./manifest.js";
-import { readCentralMcpMarker } from "../runtime/mcp-central-discovery.js";
+import { centralStateDirectory, readCentralMcpMarker } from "../runtime/mcp-central-discovery.js";
 import { comparePluginAndCentralVersions } from "../runtime/mcp-version-alignment.js";
 import { canonicalCentralRoot, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
 import { listPresence } from "../runtime/local-files/presence.js";
 import { MEMORY_PROVIDER_ID, resolveHostMemoryRegistration, type MemoryProviderRegistration } from "./memory-provider.js";
 import type { ComposeDaemonOptions } from "./sentropic-daemon.js";
+import type { BridgeStartup } from "../runtime/mcp-central-client.js";
 import type { McpServer } from "../runtime/mcp/server.js";
 
 function quoteShellPath(p: string): string {
@@ -578,6 +579,7 @@ export interface BridgeServeDeps {
   delegateServe: (
     flags: Record<string, string>,
     registry?: Pick<ComposeDaemonOptions, "lock" | "memory"> & {
+      startup?: BridgeStartup;
       tools: ReturnType<McpServer["listTools"]>;
       pluginVersion?: string;
       warnedVersionPair?: string;
@@ -829,77 +831,12 @@ export async function cmdRegistryBridge(
   if (modes.includes("hosted-read-only")) {
     return refuse("invalid_parameters", "a CLI bridge never serves hosted-read-only mode; that composition belongs to the hosted service");
   }
+  let startup: BridgeStartup | undefined;
   if (modes.includes("shared-central") && flags["instance"] === undefined) {
-    // Central attachment admission lives in the central policy file: a
-    // qualified host session and an enabled central with a local
-    // protocol-2 marker. Anything else is refused here — a missing lock is
-    // never an inferred server. Instance (sidecar) requests skip this
-    // refusal and stay on stdio through the plain shim; the lane policy
-    // admits them per connection, if at all.
-    let centralDiagnosis = diagnoseBridgeCentralAttachment({ host, ...flags });
-    const allowAutoEnsure = flags["auto-open"] === "true" || flags["auto-upgrade"] === "true";
-    const runEnsureCentral = async (paths: { runtimeBase?: string }): Promise<void> => {
-      if (deps.ensureCentral) {
-        await deps.ensureCentral(paths);
-      } else {
-        const { ensureCentralForShim } = await import("../runtime/mcp-central-start.js");
-        await ensureCentralForShim(true, paths);
-      }
-    };
-    if (
-      !centralDiagnosis.admitted &&
-      centralDiagnosis.condition === 4 &&
-      centralDiagnosis.markerMissing &&
-      !centralDiagnosis.paused &&
-      allowAutoEnsure
-    ) {
-      // An idle-stopped or mid-restart central leaves marker.json temporarily
-      // absent. Auto-start (or reuse via preclaim) instead of closing stdio
-      // with CONNECTION_CLOSED, while still refusing operator-paused centrals.
-      const paths = flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {};
-      try {
-        await runEnsureCentral(paths);
-        centralDiagnosis = diagnoseBridgeCentralAttachment({ host, ...flags });
-      } catch (autoStartError) {
-        centralDiagnosis = {
-          ...centralDiagnosis,
-          reason: `${centralDiagnosis.reason ?? "central admission failed"}; auto-start failed: ${(autoStartError as Error).message}`
-        };
-      }
-    } else if (centralDiagnosis.admitted && allowAutoEnsure) {
-      // If marker.json is present (protocol-2 schema) but fails HTTP ping
-      // (e.g. frozen or crashed owner), trigger ensureCentralForShim (unless
-      // operator-paused) so preclaim eviction/restart runs before delegation.
-      const paths = flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {};
-      const { centralStateDirectory, readCentralMcpMarker } = await import("../runtime/mcp-central-discovery.js");
-      const { centralMcpPing } = await import("../runtime/handover/admission.js");
-      const { readState } = await import("../runtime/handover/state.js");
-      let observedMarker: ReturnType<typeof readCentralMcpMarker>;
-      try { observedMarker = readCentralMcpMarker(paths); } catch { observedMarker = undefined; }
-      if (observedMarker && observedMarker.schemaVersion === 2) {
-        let operatorPaused = false;
-        try {
-          operatorPaused = readState(join(centralStateDirectory(paths), "operator-stop.json"), "pause")?.value.paused === true;
-        } catch { operatorPaused = false; }
-        if (!operatorPaused) {
-          const ping = await centralMcpPing(observedMarker.endpoint, 500);
-          if (ping.kind !== "generation" || ping.generation !== observedMarker.generation) {
-            try {
-              await runEnsureCentral(paths);
-              centralDiagnosis = diagnoseBridgeCentralAttachment({ host, ...flags });
-            } catch (autoStartError) {
-              centralDiagnosis = {
-                admitted: false,
-                condition: 4,
-                reason: `central marker at ${observedMarker.endpoint} failed ping (${ping.kind}); auto-start failed: ${(autoStartError as Error).message}`,
-                remediation: centralDiagnosis.remediation
-              };
-            }
-          }
-        }
-      }
-    }
-    if (!centralDiagnosis.admitted) {
+    const diagnose = () => diagnoseBridgeCentralAttachment({ host, ...flags });
+    const centralDiagnosis = diagnose();
+    const missing = (d: typeof centralDiagnosis) => d.condition === 4 && d.markerMissing === true && !d.paused;
+    if (!centralDiagnosis.admitted && !missing(centralDiagnosis)) {
       const why = centralDiagnosis.reason ?? "central admission failed";
       const remedyText = centralDiagnosis.remediation ?? "run: h2a mcp-central-serve (or h2a central status)";
       return refuse(
@@ -908,6 +845,44 @@ export async function cmdRegistryBridge(
         `(needs: [1] linux + --host claude or a managed Codex launch + non-sidecar, [2] the matching native session binding, [3] central enabled, [4] protocol-2 marker matching H2A_ROOT); ` +
         `${remedyText}; refusing instead of substituting a server`
       );
+    }
+    const paths = flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {};
+    const allowAutoEnsure = flags["auto-open"] === "true" || flags["auto-upgrade"] === "true";
+    const failedPing = async () => {
+      const marker = readCentralMcpMarker(paths);
+      if (!marker) return true;
+      if (marker.schemaVersion !== 2) return false;
+      const { centralMcpPing } = await import("../runtime/handover/admission.js");
+      const ping = await centralMcpPing(marker.endpoint, 500);
+      return ping.kind !== "generation" || ping.generation !== marker.generation;
+    };
+    let unavailable: boolean;
+    try { unavailable = missing(centralDiagnosis) || await failedPing(); }
+    catch (error) { return refuse("central_unavailable", (error as Error).message); }
+    if (unavailable) {
+      const { readState } = await import("../runtime/handover/state.js");
+      const pausePath = join(centralStateDirectory(paths), "operator-stop.json");
+      const paused = () => {
+        try { return existsSync(pausePath) && readState(pausePath, "pause")?.value.paused === true; }
+        catch { return true; }
+      };
+      if (paused()) return refuse("central_unavailable", `operator pause active or unreadable at ${pausePath}`);
+      streams.stderr.write(`h2a registry-bridge serve: central_unavailable: ${centralDiagnosis.reason ?? "central failed ping"}; retrying attachment. ${centralDiagnosis.remediation ?? ""}\n`);
+      // Run slow launch/election inside the shim's supervised connect(), after
+      // answering initialize. Recheck admission on each new publication.
+      startup = async () => {
+        const diagnosis = diagnose();
+        if (paused() || (!diagnosis.admitted && !missing(diagnosis))) throw new Error("central_unavailable");
+        if (diagnosis.admitted && !(await failedPing())) return;
+        if (!allowAutoEnsure) throw new Error("central_unavailable");
+        if (deps.ensureCentral) await deps.ensureCentral(paths);
+        else {
+          const { ensureCentralForShim } = await import("../runtime/mcp-central-start.js");
+          await ensureCentralForShim(true, paths);
+        }
+        const after = diagnose();
+        if (!after.admitted) throw new Error(after.reason);
+      };
     }
   }
   // Prove the selection against the published Sentropic registry with REAL
@@ -1039,6 +1014,7 @@ export async function cmdRegistryBridge(
     lock,
     memory: deps.memory,
     tools: selectedTools!,
+    ...(startup ? { startup } : {}),
     ...(pluginVersion ? { pluginVersion } : {}),
     ...(warnedVersionPair ? { warnedVersionPair } : {})
   });
