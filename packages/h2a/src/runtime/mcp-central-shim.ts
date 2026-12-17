@@ -1,13 +1,14 @@
 /** Lightweight CLI shim. Identity resolution and signing belong to the central. */
 import { isAbsolute } from "node:path";
-import { bridgeCentralMcpStdio } from "./mcp-central-client.js";
+import { bridgeCentralMcpStdio, type BridgeStartup } from "./mcp-central-client.js";
 import { captureCentralAttachment } from "./mcp-central-context.js";
 import { ensureCentralForShim } from "./mcp-central-start.js";
 import { isSupportedCentralHost } from "./mcp-central-qualification.js";
 import type { BridgeLock } from "../registry/bridge-lock.js";
 
 export async function runCentralShim(flags: Record<string, string>, root: string,
-  registry?: { lock?: BridgeLock; tools: ReadonlyArray<unknown>; pluginVersion?: string; warnedVersionPair?: string }): Promise<number> {
+  registry?: { lock?: BridgeLock; tools: ReadonlyArray<unknown>; pluginVersion?: string; warnedVersionPair?: string },
+  startup?: BridgeStartup): Promise<number> {
   if (flags["runtime-base"] && !isAbsolute(flags["runtime-base"])) throw new Error("--runtime-base must be an absolute path");
   const controller = new AbortController();
   const signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
@@ -28,6 +29,7 @@ export async function runCentralShim(flags: Record<string, string>, root: string
     await bridgeCentralMcpStdio({
       ...paths, stdin: process.stdin, stdout: process.stdout, signal: controller.signal,
       workspaceRoot: process.cwd(),
+      ...(startup ? { startup } : {}),
       ...(registry ? { registryTools: registry.tools } : {}),
       ...(pluginVersion ? { pluginVersion } : {}),
       ...(registry?.warnedVersionPair ? { warnedVersionPair: registry.warnedVersionPair } : {}),
