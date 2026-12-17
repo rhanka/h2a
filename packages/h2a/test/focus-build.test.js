@@ -1463,3 +1463,104 @@ test('hardens inline dossier images: SVG refused, raster dimension and frame cap
   } finally { rmSync(outsideDir, { recursive: true, force: true }) }
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+test('composition-v1-from-dossier-is-valid-and-pinned', async () => {
+  const focus = await import('@sentropic/focus')
+  const { buildFocusDossier, buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+  const doc = withEcosystemDiagram(fixture())
+  const original = structuredClone(doc)
+  const composition = focus.composeDecisionDossier(doc)
+  assert.deepEqual(doc, original)
+  assert.deepEqual(focus.composeDecisionDossier(doc), composition)
+  assert.deepEqual(Object.keys(composition), ['pages'])
+  assert.deepEqual(composition.pages.map(p => p.role), ['title', 'stakes', 'stakes', 'diagram', 'question', 'question', 'stakes'])
+  assert.equal(new Set(composition.pages.map(p => p.id)).size, composition.pages.length)
+  const blocks = composition.pages.flatMap(p => p.blocks)
+  assert.deepEqual([...new Set(blocks.map(b => b.sectionId))], doc.sections.map(s => s.id))
+  assert.deepEqual(blocks.find(b => b.kind === 'diagram'), {
+    kind: 'diagram', sectionId: doc.sections[1].id, frame: 'column-992',
+  })
+  assert.ok(blocks.some(b => b.kind === 'paragraph' && b.runs.some(r => r.kind === 'strong')))
+
+  const { validateComposition } = await import('@sentropic/focus/composition')
+  const schema = JSON.parse(readFileSync(new URL(import.meta.resolve('@sentropic/focus/schemas/focus-composition.v1')), 'utf8'))
+  const { default: Ajv } = await import('ajv/dist/2020.js')
+  const accepts = new Ajv().compile(schema)
+  const { createHash } = await import('node:crypto')
+  const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+  assert.equal(focus.FOCUS_COMPOSITION_PIN.contentDigest, 'sha256:6d31c008d7919f52383456f03ab8770f79daa2a5c215a9378522d3cc4871f4a4')
+  assert.deepEqual(focus.FOCUS_COMPOSITION_PIN, {
+    id: 'focus-composition', version: 1, contentDigest: digest(focus.canonicalJsonString(schema)),
+  })
+  for (const validate of [validateComposition, accepts]) {
+    assert.equal(validate(composition), true)
+    for (const mutate of [
+      p => { p.role = 'unknown' },
+      p => { p.blocks[0].kind = 'unknown' },
+      p => { delete p.blocks[0].sectionId },
+      p => { p.blocks[0].splitPoints = [-1] },
+      p => { p.blocks[0].extra = 'unexpected' },
+    ]) {
+      const invalid = structuredClone(composition)
+      mutate(invalid.pages[0])
+      assert.equal(validate(invalid), false)
+    }
+  }
+  const { html, artifact } = buildFocusReleaseBundle(doc, { includeArtifact: true })
+  assert.equal(html, buildFocusDossier(doc))
+  assert.equal(artifact.compositionJson, focus.canonicalJsonString(composition))
+  assert.deepEqual(JSON.parse(artifact.manifestJson).derived.find(f => f.path === 'composition.json'), {
+    path: 'composition.json', mimeType: 'application/json', bytes: Buffer.byteLength(artifact.compositionJson),
+    digest: digest(artifact.compositionJson),
+  })
+})
+
+test('composition v1 preserves evidence anchors, inline runs and the requested frame', async () => {
+  const { composeDecisionDossier, validateComposition } = await import('@sentropic/focus')
+  const doc = withEcosystemDiagram(JSON.parse(readFileSync(join(kit, 'dossier.evidence.template.json'), 'utf8')))
+  doc.sections[0].markdown = 'See **A** *now* [here](#a) test_case_name.\n\n- Alpha\n- Beta'
+  doc.sections.push({ kind: 'outcome', id: 'chosen', targetRef: 'chosen', statement: 'Alpha', modality: 'decision' })
+  doc.amendmentTrace.push({ at: '2026-01-01', author: 'Example', summary: 'Chose Alpha' })
+  const composition = composeDecisionDossier(doc, 'free')
+  const { pages } = composition
+  assert.ok(validateComposition(composition))
+  assert.deepEqual(pages.slice(-4).map(p => p.role), ['outcome', 'trace', 'references', 'references'])
+  assert.equal(pages.find(p => p.role === 'diagram').blocks[0].frame, 'free')
+  assert.ok(pages.at(-2).blocks.every(b => b.sectionId === 'context'))
+  assert.ok(pages.at(-2).blocks.some(b => b.kind === 'table'))
+  assert.deepEqual(pages.at(-1).blocks[0].citationRefs, doc.citations.map(c => c.id))
+  const [prose, list] = pages[2].blocks
+  assert.deepEqual(prose.runs, [
+    { kind: 'plain', text: 'See ' }, { kind: 'strong', text: 'A' },
+    { kind: 'plain', text: ' ' }, { kind: 'emphasis', text: 'now' },
+    { kind: 'plain', text: ' ' }, { kind: 'link', text: 'here', href: '#a' },
+    { kind: 'plain', text: ' test_case_name.' },
+  ])
+  assert.deepEqual(list.items, ['Alpha', 'Beta'])
+  list.splitPoints = [1]
+  assert.ok(validateComposition(composition))
+  delete prose.runs[5].href
+  assert.equal(validateComposition(composition), false)
+})
+
+test('composition v1 keeps Markdown delimiters in annex code literal', async () => {
+  const { composeDecisionDossier } = await import('@sentropic/focus')
+  const doc = evidenceFixture()
+  const text = '*literal* **bold** _name_ [link](#target)'
+  doc.annexes[0].blocks = [{ kind: 'code', text }]
+  const annex = composeDecisionDossier(doc).pages.find(p => p.id === 'annex:detail')
+  assert.deepEqual(annex.blocks.at(-1).runs, [{ kind: 'plain', text }])
+})
+
+test('composition v1 rejects whitespace-only diagram frames', async () => {
+  const { composeDecisionDossier } = await import('@sentropic/focus')
+  assert.throws(() => composeDecisionDossier(withEcosystemDiagram(fixture()), '  \t'), /nonempty diagram frame/)
+})
+
+test('report release bundles omit composition from the artifact and manifest', async () => {
+  const { buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+  const doc = JSON.parse(readFileSync(new URL('../../focus/tests/fixtures/benchmark-report.json', import.meta.url), 'utf8'))
+  const { artifact } = buildFocusReleaseBundle(doc, { includeArtifact: true })
+  assert.equal(Object.hasOwn(artifact, 'compositionJson'), false)
+  assert.equal(JSON.parse(artifact.manifestJson).derived.some(f => f.path === 'composition.json'), false)
+})

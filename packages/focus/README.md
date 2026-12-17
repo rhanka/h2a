@@ -18,6 +18,21 @@ This package is **private** (`"private": true`) and **app-local-first**: it is n
 It is extracted to `@sentropic/focus` on npm only once a real external consumer wires it
 (repo real-consumption rule).
 
+## Decision composition v1
+
+`composeDecisionDossier(document, frame?)` projects a validated decision dossier
+into a `Composition` in reading order. The default diagram frame is `column-992`.
+The release bundle stores this projection as `composition.json`. Each block
+points back to a dossier section. The projection declares no split points,
+so consumers must keep each block intact.
+
+Import `validateComposition` and `FOCUS_COMPOSITION_PIN` from `@sentropic/focus`.
+The validator checks the closed structure. The frozen pin identifies
+`focus-composition/1` and supplies the SHA-256 digest of the canonical JSON
+Schema. The schema is available at `@sentropic/focus/schemas/focus-composition.v1`.
+The build regenerates the schema and pin together from
+`scripts/build-composition.mjs`. Contract changes require a new version.
+
 ## Scope — Focus-M1 L1 (`feat/focus-render-core`)
 
 - The **concrete `DecisionDossierDocument` model** — the decision-dossier is the *first* focus

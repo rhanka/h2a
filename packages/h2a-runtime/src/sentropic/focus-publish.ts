@@ -19,6 +19,7 @@ export interface FocusPublishRequest {
   readonly documentJson: string;
   readonly manifestJson: string;
   readonly viewsJson?: string;
+  readonly compositionJson?: string;
   readonly idempotencyKey: string;
   readonly federation?: string;
   readonly workspaceRef?: string;
@@ -90,7 +91,7 @@ function optionalStringField(obj: Record<string, unknown> | undefined, key: stri
 
 /**
  * Ensure the binding-scoped artifact on the bound Sentropic workspace and publish the
- * canonical Focus release files (`dossier.json`, `focus.manifest.json`, and optional `views.json`).
+ * canonical Focus release files including decision composition and optional diagram views.
  * Never alters visibility to public; artifacts stay `restricted`.
  */
 export async function publishFocusRelease(request: FocusPublishRequest): Promise<FocusPublishOutcome> {
@@ -143,6 +144,9 @@ export async function publishFocusRelease(request: FocusPublishRequest): Promise
   ];
   if (request.viewsJson !== undefined) {
     files.push({ path: "views.json", mimeType: "application/json", text: request.viewsJson });
+  }
+  if (request.compositionJson !== undefined) {
+    files.push({ path: "composition.json", mimeType: "application/json", text: request.compositionJson });
   }
 
   const publishArgs: Record<string, unknown> = {

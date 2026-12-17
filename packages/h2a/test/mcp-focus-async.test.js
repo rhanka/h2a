@@ -765,7 +765,7 @@ test("async submit/result supports publish-only and dual (output + publish) flow
         assert.equal(resPub.publish?.restricted, true);
         assert.equal(resPub.publish?.workspaceRef, "ws-bound-1");
         assert.equal(resPub.publish?.bindingName, "focus:dec-publish-3x30");
-        assert.deepEqual(resPub.publish?.files, ["dossier.json", "focus.manifest.json", "views.json"]);
+        assert.deepEqual(resPub.publish?.files, ["dossier.json", "focus.manifest.json", "views.json", "composition.json"]);
         assert.match(resPub.publish?.stableUrl ?? "", /^https:\/\/artifacts\.local\.test\//);
 
         const pubCall = fakeSentropic.calls.find((c) => c.name === "artifacts_publish");
@@ -774,6 +774,9 @@ test("async submit/result supports publish-only and dual (output + publish) flow
         assert.equal(pubCall.args.isPublic, undefined, "publication must keep restricted access");
         const manifestFile = pubCall.args.files.find((f) => f.path === "focus.manifest.json");
         const viewsFile = pubCall.args.files.find((f) => f.path === "views.json");
+        const compositionFile = pubCall.args.files.find((f) => f.path === "composition.json");
+        assert.equal(JSON.parse(compositionFile.text).pages.filter(p => p.role === "diagram").length, 3);
+        assert.equal(resPub.bytes, pubCall.args.files.reduce((sum, f) => sum + Buffer.byteLength(f.text), 0));
         const manifestObj = JSON.parse(manifestFile.text);
         const viewsObj = JSON.parse(viewsFile.text);
         assert.equal(validateFocusArtifactManifest(manifestObj).ok, true);
