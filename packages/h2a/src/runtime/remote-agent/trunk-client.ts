@@ -577,6 +577,7 @@ export class TrunkClient {
   #pendingStatusPatch: Partial<TrunkLinkStatus> | null = null;
   #instanceManager: TrunkInstanceManager | null = null;
   #activeAuthority: TrunkAuthorityState | null = null;
+  #hardExpiresAtMs: number | null = null;
 
   constructor(options: TrunkClientOptions) {
     this.#opts = options;
@@ -592,6 +593,12 @@ export class TrunkClient {
 
   getLinkGeneration(): number | undefined {
     return this.#linkGeneration;
+  }
+
+  getHardExpiryRemainingMs(): number | null {
+    if (this.#hardExpiresAtMs === null || this.#activeConn === null) return null;
+    const s = this.#serverClock(this.#activeConn);
+    return s === null ? null : Math.max(0, this.#hardExpiresAtMs - s.serverNowMs);
   }
 
   /**
@@ -1194,6 +1201,7 @@ export class TrunkClient {
     }
     conn.authority = parse.authority;
     conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
+    this.#hardExpiresAtMs = parse.hardExpiresAtMs;
     // The durable authority lane A checks at the native boundary must speak the
     // same identity this link was just bound to. A record the boundary cannot
     // read is a refusal, not a link that merely logs and runs on.
@@ -1871,12 +1879,9 @@ export class TrunkClient {
 
         if (plan.kind === "snapshot") {
           const snapId = randomUUID();
-          const metrics = contract.planCatalogueSnapshot({
-            nodeId: this.#opts.enrolment.nodeId,
-            snapId,
-            rows: conn.latest.rows,
-            truncatedRows: conn.latest.truncatedRows
-          });
+          let metrics: { partCount: number; totalEncodedBytes: number };
+          try { metrics = contract.planCatalogueSnapshot({ nodeId: this.#opts.enrolment.nodeId, snapId, rows: conn.latest.rows, truncatedRows: conn.latest.truncatedRows }); }
+          catch { metrics = { partCount: CATALOGUE_SNAPSHOT_MAX_PARTS + 1, totalEncodedBytes: CATALOGUE_SNAPSHOT_MAX_BYTES + 1 }; }
           if (
             metrics.partCount > CATALOGUE_SNAPSHOT_MAX_PARTS ||
             metrics.totalEncodedBytes > CATALOGUE_SNAPSHOT_MAX_BYTES

@@ -18,9 +18,8 @@
  * 2. In production it outlives `up`: the startup IPC is disconnected after
  *    the acknowledged verdict, so a parent exit never takes a serving worker
  *    down. The parent-death guard is test-only (`testOnly: true`).
- * 3. It keeps a finite pre-`ready` ceiling (`REMOTE_RUNNER_MAX_LIFETIME_MS`),
- *    disarmed once the link is ready: serving is then bounded by the broker's
- *    `hardExpiresAt` via the trunk client's authority deadline.
+ * 3. It keeps a finite pre-`ready` ceiling, then re-arms a ceiling tied to
+ *    `hardExpiresAt` once ready (never disarms to unbounded).
  * 4. Every exit runs the same cleanup: control socket closed, record removed,
  *    runner stopped.
  */
@@ -288,6 +287,13 @@ export function exitRefusedRunnerWorker(options: RefusedRunnerWorkerExit): numbe
   return 1;
 }
 
+export type RunnerWorkerLifetimeDecision = { readonly action: "keep" } | { readonly action: "clear" } | { readonly action: "arm-hard"; readonly delayMs: number };
+export function decideRunnerWorkerLifetime(o: { readonly injected: boolean; readonly state: string; readonly hardRemainingMs: number | null }): RunnerWorkerLifetimeDecision {
+  if (o.state !== "ready" || (!o.injected && o.hardRemainingMs === null)) return { action: "keep" };
+  if (o.injected) return { action: "clear" };
+  return { action: "arm-hard", delayMs: o.hardRemainingMs! };
+}
+
 /**
  * The CLI entry for `h2a remote __runner-worker`.
  *
@@ -342,39 +348,35 @@ export async function runRemoteRunnerWorkerCli(
   if (options.parentPid !== undefined) {
     installRunnerWorkerParentDeathHandler({ parentPid: options.parentPid, onDie, testOnly: true });
   }
+  // Armed BEFORE the verdict so a signal in the startup window still ends the
+  // worker -- and routed through the same bounded drain, so there is exactly one
+  // exit path whether the worker had begun serving or not.
+  process.once("SIGTERM", () => drainThenDie("SIGTERM"));
+  process.once("SIGINT", () => drainThenDie("SIGINT"));
+  const injectedLifetime = options.maxLifetimeMs !== undefined;
   const disarmLifetime = installRunnerWorkerLifetimeDeadline({
     ...(options.maxLifetimeMs !== undefined ? { maxLifetimeMs: options.maxLifetimeMs } : {}),
     onDie
   });
   const watchReady = setInterval(() => {
-    if (activeRemoteUpRunner()?.status().state === "ready") {
-      disarmLifetime();
-      clearInterval(watchReady);
-    }
+    const r = activeRemoteUpRunner(), s = r?.status().state ?? "idle", h = r?.client?.getHardExpiryRemainingMs() ?? null;
+    const d = decideRunnerWorkerLifetime({ injected: injectedLifetime, state: s, hardRemainingMs: h });
+    if (d.action === "keep") return;
+    clearInterval(watchReady);
+    if (d.action === "clear") return;
+    disarmLifetime();
+    installRunnerWorkerLifetimeDeadline({ maxLifetimeMs: d.delayMs, onDie });
   }, 1_000);
   watchReady.unref?.();
-  reportRemoteRunnerStartup(
-    result.ok
-      ? { ok: true, pid: result.pid, runnerId: result.runnerId }
-      : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) },
-    () => {
-      try {
-        process.disconnect?.();
-      } catch {
-        // no IPC channel (in-process test): nothing to sever
-      }
-    }
-  );
+  await new Promise<void>((resolve) => {
+    const verdict = result.ok ? { ok: true, pid: result.pid, runnerId: result.runnerId } : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) };
+    reportRemoteRunnerStartup(verdict, () => { try { process.disconnect?.(); } catch {} resolve(); });
+  });
   if (!result.ok) {
     // The verdict is out, so the hand-off is over: leave immediately rather than
     // leave an exit code for a process that was never going to reach an exit.
     return exitRefusedRunnerWorker({ cleanup: () => clearRemoteRunnerRecord(options) });
   }
-
-  // H9 (ruling Q7): both signals end in the same bounded drain, because a
-  // supervisor's `SIGTERM` must not leave the broker holding leases either.
-  process.once("SIGTERM", () => drainThenDie("SIGTERM"));
-  process.once("SIGINT", () => drainThenDie("SIGINT"));
 
   // Keep the process alive: the control server and the trunk timer do not by
   // themselves hold the event loop open, and a worker that exits here would be
