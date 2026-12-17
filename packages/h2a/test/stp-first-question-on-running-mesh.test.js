@@ -28,7 +28,7 @@ function makeTempHome(prefix = "stp-a1-") {
   return { dir, home };
 }
 
-function invokeCli(argv, home, { input = undefined, envExtra = {}, cwd = undefined } = {}) {
+async function invokeCli(argv, home, { input = undefined, envExtra = {}, cwd = undefined } = {}) {
   const env = {
     ...process.env,
     HOME: home,
@@ -37,15 +37,14 @@ function invokeCli(argv, home, { input = undefined, envExtra = {}, cwd = undefin
     XDG_STATE_HOME: join(home, ".local/state"),
     ...envExtra,
   };
-  const result = spawnSync(process.execPath, [stpBin, ...argv], {
-    encoding: "utf8",
-    env,
-    cwd: cwd ?? home,
-    input,
-    timeout: 15000,
-  });
-  assert.ifError(result.error);
-  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  const child = spawn(process.execPath, [stpBin, ...argv], { env, cwd: cwd ?? home });
+  let out = "", err = "";
+  child.stdout.on("data", (d) => { out += d; });
+  child.stderr.on("data", (d) => { err += d; });
+  if (input !== undefined) child.stdin.write(input);
+  child.stdin.end();
+  const [code] = await once(child, "close");
+  return { status: code, stdout: out, stderr: err };
 }
 
 async function startFakeGateway({ home, answer = "mesh answer", empty = false, delayMs = 0 } = {}) {
@@ -133,7 +132,7 @@ test("stp-first-question-on-running-mesh", async (t) => {
   const gw = await startFakeGateway({ home, answer: "mesh answer" });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
-  const { status, stdout, stderr } = invokeCli(["-p", "Explain the difference between a branch and a worktree"], home);
+  const { status, stdout, stderr } = await invokeCli(["-p", "Explain the difference between a branch and a worktree"], home);
   assert.equal(status, 0, `stderr: ${stderr}`);
   assert.equal(stdout.trim(), "mesh answer");
   assert.equal(stderr, "");
@@ -146,7 +145,7 @@ test("stp-first-question-on-running-mesh", async (t) => {
   assert.doesNotMatch(stdout + stderr, /gw-v2-/);
 
   // sentropic alias shares the same bin and must behave identically.
-  const second = invokeCli(["-p", "ping"], home);
+  const second = await invokeCli(["-p", "ping"], home);
   assert.equal(second.status, 0);
   assert.equal(second.stdout.trim(), "mesh answer");
 });
@@ -155,7 +154,7 @@ test("stopped daemon exits 1 with h2a llm-mesh start hint and no prompt sent", a
   const { dir, home } = makeTempHome("stp-a1-stopped-");
   t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: "http://127.0.0.1:1", pid: 999999 }));
-  const { status, stdout, stderr } = invokeCli(["-p", "hello"], home);
+  const { status, stdout, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /h2a llm-mesh start/);
@@ -168,7 +167,7 @@ test("stale daemon (pid mismatch) exits 1 with h2a llm-mesh start", async (t) =>
   const gw = await startFakeGateway({ home, answer: "mesh answer" });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: 999999 }));
-  const { status, stderr } = invokeCli(["-p", "hello"], home);
+  const { status, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
   assert.match(stderr, /h2a llm-mesh start/);
   assert.doesNotMatch(stderr, /gw-v2-/);
@@ -177,7 +176,7 @@ test("stale daemon (pid mismatch) exits 1 with h2a llm-mesh start", async (t) =>
 test("missing h2a metadata exits 1 with h2a llm-mesh start and no network leak", async (t) => {
   const { dir, home } = makeTempHome("stp-a1-missing-");
   t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
-  const { status, stdout, stderr } = invokeCli(["-p", "hello"], home);
+  const { status, stdout, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /h2a llm-mesh start/);
@@ -190,7 +189,7 @@ test("empty models exits 1 with enrollment guidance before any turn", async (t) 
   const gw = await startFakeGateway({ home, empty: true });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
-  const { status, stdout, stderr } = invokeCli(["-p", "hello"], home);
+  const { status, stdout, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /enroll|no models/i);
@@ -205,7 +204,7 @@ test("refusal (unknown model) exits 1 without silent substitution", async (t) =>
   const gw = await startFakeGateway({ home, answer: "mesh answer" });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
-  const { status, stdout, stderr } = invokeCli(["-p", "hello", "--model", "unknown-model-xyz"], home);
+  const { status, stdout, stderr } = await invokeCli(["-p", "hello", "--model", "unknown-model-xyz"], home);
   assert.equal(status, 1);
   assert.equal(stdout, "");
   assert.match(stderr, /unknown model|refus|not_found|not found/i);
@@ -219,7 +218,7 @@ test("secrets never leak on error surfaces", async (t) => {
   const gw = await startFakeGateway({ home, empty: true });
   t.after(async () => { await gw.stop(); });
   writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify({ baseUrl: gw.baseUrl, pid: gw.pid }));
-  const { status, stderr } = invokeCli(["-p", "hello"], home);
+  const { status, stderr } = await invokeCli(["-p", "hello"], home);
   assert.equal(status, 1);
   assert.match(stderr, /enroll|no models/i);
   assert.doesNotMatch(stderr, /gw-v2-|x-api-key|Authorization/i);
@@ -248,19 +247,19 @@ test("dispatch and help stay on the umbrella path", async (t) => {
   const { dir, home } = makeTempHome("stp-a1-help-");
   t.after(() => { rmSync(dir, { recursive: true, force: true }); resetSessions(); resetSessionLedger(); });
   for (const argv of [["--help"], ["-h"]]) {
-    const { status, stdout } = invokeCli(argv, home);
+    const { status, stdout } = await invokeCli(argv, home);
     assert.equal(status, 0, argv.join(" "));
     assert.match(stdout, /Usage:/);
   }
   for (const argv of [["--version"], ["-v"]]) {
-    const { status, stdout } = invokeCli(argv, home);
+    const { status, stdout } = await invokeCli(argv, home);
     assert.equal(status, 0, argv.join(" "));
     assert.match(stdout, /stp 0\.6\.0/);
   }
-  const unknown = invokeCli(["hello world"], home);
+  const unknown = await invokeCli(["hello world"], home);
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /Unknown subcommand/i);
-  const empty = invokeCli(["-p", ""], home);
+  const empty = await invokeCli(["-p", ""], home);
   assert.equal(empty.status, 1);
   assert.match(empty.stderr, /empty|requires/i);
 });

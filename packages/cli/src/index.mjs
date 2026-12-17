@@ -242,6 +242,7 @@ export async function runCli(argv, registry, deps = {}) {
       "  stp commands [--json]     Show historical and planned command inventory",
       "  stp --version | -v        Print the CLI version and registered subcommand versions",
       "  stp --help | -h           Show this help",
+      "  stp -p \"question\" [--model ID]   Ask one question to the local gateway",
       "",
       "Subcommands:",
       ...(subs.length ? subs.map((s) => `  ${s.name.padEnd(w)}  ${s.summary}`) : ["  (none registered)"]),
@@ -254,6 +255,10 @@ export async function runCli(argv, registry, deps = {}) {
   if (first === "--version" || first === "-v") {
     log([`stp ${version}`, ...registry.list().map((s) => `  ${s.name} ${s.version}`)].join("\n"));
     return 0;
+  }
+  if (first === "-p" || first === "--prompt" || first === "--model" || (first?.startsWith("--prompt=") || first?.startsWith("--model="))) {
+    const { runPrompt } = await import("./agent/prompt.mjs");
+    return runPrompt(argv, { log, error, env: deps.env ?? process.env, fetchImpl: deps.fetchImpl, stdin: deps.stdin, signal: deps.signal });
   }
   if (registry.has(first)) return registry.get(first).run(rest);
   const b = deps.verbRegistry?.get(first);
