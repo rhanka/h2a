@@ -10,6 +10,7 @@ const requestLockBudget = new AsyncLocalStorage();
 export const withRequestLockBudget = (budget, fn) => requestLockBudget.run(budget, fn);
 export const currentRequestLockBudget = () => requestLockBudget.getStore();
 const localQueues = new Map();
+const attachmentWrites = new Set();
 // #917 RC-2 item 4: a sync flock wait entered while an async turn is queued
 // on this process can self-deadlock (the async holder's flock child cannot
 // release until this loop runs). Warn, throttled per lock path, instead of
@@ -171,7 +172,7 @@ export function mutationLock(directory, fn, options = {}) {
   if (queued) {
     // A nonBlocking caller never waits and never warns: refuse in memory
     // through the FIFO diagnosis instead of spawning flock on this loop.
-    if (nonBlocking) throw localQueueUnavailable(path, queued);
+    if (nonBlocking || attachmentWrites.has(path)) throw localQueueUnavailable(path, queued);
     warnSyncWaitBehindAsyncTurn(lockFile, path);
   }
   const fd = openPrivateLockFd(path);
@@ -376,14 +377,29 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
   }
 }
 
-export async function mutationLockAsync(directory, fn, options = {}) {
-  const { timeoutMs = 5000, nonBlocking = false, waitMs = 0, lockFile = '.mutation.lock', bothLocks = false, onLockAttempt, label } = options;
+function lockAcquirer(directory, options) {
+  const { timeoutMs = 5000, nonBlocking = false, waitMs = 0, onLockAttempt, label } = options;
   const request = currentRequestLockBudget();
   const signal = options.signal ?? request?.signal;
   const requestDeadline = options.deadline ?? request?.deadline ?? Infinity;
   if (performance.now() >= requestDeadline) throw new MutationLockUnavailableError({ source: 'request-budget' });
   const deadline = Math.min(requestDeadline, performance.now() + (waitMs > 0 ? waitMs : timeoutMs));
-  const acquire = lock => acquireFlockFdAsync(directory, lock, { nonBlocking, waitMs, deadline, requestDeadline, onLockAttempt, label, signal });
+  return lock => acquireFlockFdAsync(directory, lock, { nonBlocking, waitMs, deadline, requestDeadline, onLockAttempt, label, signal });
+}
+
+// Keep the FIFO turn and flock across durable attachment writes without
+// granting reentrant ALS ownership. A synchronous waiter cannot block the
+// loop that must complete the flush and release this turn.
+export async function acquireAttachmentLock(directory, options = {}) {
+  const h = await lockAcquirer(directory, options)('.mutation.lock');
+  if (h.alreadyHeld) throw new Error('async_store_critical_section');
+  attachmentWrites.add(h.path);
+  return () => { attachmentWrites.delete(h.path); h.release(); };
+}
+
+export async function mutationLockAsync(directory, fn, options = {}) {
+  const { bothLocks = false, lockFile = '.mutation.lock' } = options;
+  const acquire = lockAcquirer(directory, options);
   if (bothLocks) {
     const h1 = await acquire('.mutation.lock');
     try {

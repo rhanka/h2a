@@ -1139,6 +1139,7 @@ test("central attachment keeps the loop responsive through slow ownership and re
       await delay(40);
       ticks.push(ticked);
       assert.equal(participants.attachments.size, 0, "no early admission");
+      assert.throws(() => participants.registry.withLock(() => {}), { code: "mutation_lock_unavailable", source: "local-queue" });
       await assert.rejects(participants.registry.withLockAsync(() => {}, { nonBlocking: true }),
         { code: "mutation_lock_unavailable" });
       await flush();
@@ -1150,6 +1151,36 @@ test("central attachment keeps the loop responsive through slow ownership and re
   assert.equal(participants.registry.revision(), before + 1);
   assert.equal(participants.registry.assertOwner(token).value.attachmentId, "fixture-attach");
   await assert.rejects(participants.attachAsync("fixture-attach"), /ownership_exists/);
+});
+
+test("central attachment fences admission on indeterminate directory sync and allows retry before publication", linux, async t => {
+  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const f = mkFixture("central-attach-error-");
+  t.after(() => f.cleanup());
+  const participants = await Participants.createAsync({
+    root: f.root, directory: f.stateDir,
+    marker: { generation: randomUUID(), processIdentity: admission.currentIdentity() }
+  });
+  const open = fs.promises.open;
+  let failAt = 1;
+  t.mock.method(fs.promises, "open", async (...args) => {
+    const handle = await open(...args);
+    const flush = handle.sync.bind(handle);
+    handle.sync = async () => {
+      if (--failAt === 0) throw new Error("slow disk failed");
+      await flush();
+    };
+    return handle;
+  });
+  await assert.rejects(participants.attachAsync("retry"), /slow disk failed/);
+  assert.equal(participants.registry.indeterminate, false);
+  assert.equal(existsSync(participants.registry.ownerPath("retry")), false);
+  assert.equal(fs.readdirSync(f.stateDir).some(name => name.endsWith(".tmp")), false);
+  failAt = 4;
+  await assert.rejects(participants.attachAsync("retry"), /persistence_indeterminate/);
+  assert.equal(participants.attachments.size, 0);
+  assert.equal(participants.registry.indeterminate, true);
+  await assert.rejects(participants.attachAsync("next"), /reconciliation_required/);
 });
 
 test("T3.3b: --supervised Worker watchdog detects Atomics.wait freeze of main thread with 0 clients and terminates in < 7s", { ...linux, timeout: 30_000 }, async () => {
