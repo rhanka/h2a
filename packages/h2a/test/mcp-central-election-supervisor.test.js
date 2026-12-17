@@ -1042,6 +1042,211 @@ test("T3.3a: --supervised state machine enters STANDBY on healthy central, takes
   }
 });
 
+test("watchdog-thresholds-honour-bounded-env", { ...linux, timeout: 30_000 }, async () => {
+  const timeoutKey = "H2A_CENTRAL_WATCHDOG_TIMEOUT_MS";
+  const failuresKey = "H2A_CENTRAL_WATCHDOG_MAX_FAILURES";
+  const threads = (await import("node:worker_threads")).default;
+  const OriginalWorker = threads.Worker;
+  const observed = [];
+  threads.Worker = class extends OriginalWorker {
+    constructor(url, options) {
+      super(url, options);
+      if (options?.workerData?.__h2aSupervisorWatchdog) observed.push(options.workerData);
+    }
+  };
+  syncBuiltinESMExports();
+  try {
+    for (const [timeout, failures, timeoutMs, maxFailures, ignored, overrides] of [
+      ["4500", "8", 4500, 8, []],
+      ["999", "21", 1000, 3, [timeoutKey, failuresKey]],
+      ["5000", "7", 100, 2, [], { watchdogTimeoutMs: 100, watchdogMaxFailures: 2 }]
+    ]) {
+      const f = mkFixture("central-watchdog-");
+      const ac = new AbortController();
+      let stderr = "";
+      try {
+        const code = await runCentralMcpServe(
+          { supervised: "true", root: f.root, "runtime-base": f.runtimeBase },
+          {
+            env: { ...f.env, [timeoutKey]: timeout, [failuresKey]: failures },
+            stderr: { write(chunk) { stderr += String(chunk); return true; } },
+            signal: ac.signal,
+            onStateChange(state) { if (state === "SERVING") ac.abort(); },
+            ...overrides
+          }
+        );
+        assert.equal(code, 0, stderr);
+        assert.equal(observed.length, 1, stderr);
+        const data = observed.pop();
+        assert.deepEqual([data.intervalMs, data.timeoutMs, data.maxFailures], [2000, timeoutMs, maxFailures]);
+        const lines = readFileSync(join(f.stateDir, "mcp-central.log"), "utf8").trim().split("\n");
+        assert.equal(lines.length, 1);
+        assert.match(lines[0], new RegExp(`watchdog .*timeoutMs=${timeoutMs} maxFailures=${maxFailures}\\b`));
+        assert.equal(lines[0].includes("ignored"), ignored.length > 0);
+        for (const key of [timeoutKey, failuresKey]) assert.equal(lines[0].includes(key), ignored.includes(key));
+      } finally { f.cleanup(); }
+    }
+  } finally {
+    threads.Worker = OriginalWorker;
+    syncBuiltinESMExports();
+  }
+});
+
+test("watchdog thresholds accept only bounded decimal integers independently", async () => {
+  const { watchdogThresholds } = await import("../dist/runtime/handover/supervisor-watchdog.js");
+  const timeoutKey = "H2A_CENTRAL_WATCHDOG_TIMEOUT_MS";
+  const failuresKey = "H2A_CENTRAL_WATCHDOG_MAX_FAILURES";
+  assert.deepEqual(watchdogThresholds(undefined), { timeoutMs: 1000, maxFailures: 3, ignored: [] });
+  for (const [timeout, failures, timeoutMs, maxFailures, ignored] of [
+    ["", "", 1000, 3, []],
+    [" 1000 ", "-3", 1000, 3, [timeoutKey, failuresKey]],
+    ["-1000", " 3 ", 1000, 3, [timeoutKey, failuresKey]],
+    ["4500", "8", 4500, 8, []],
+    [undefined, undefined, 1000, 3, []],
+    ["1000", "3", 1000, 3, []],
+    ["30000", "20", 30000, 20, []],
+    ["999", "21", 1000, 3, [timeoutKey, failuresKey]],
+    ["30001", "2", 1000, 3, [timeoutKey, failuresKey]],
+    ["1e4", "9", 1000, 9, [timeoutKey]],
+    ["2500", "4.5\nextra", 2500, 3, [failuresKey]],
+  ]) {
+    assert.deepEqual(watchdogThresholds({ [timeoutKey]: timeout, [failuresKey]: failures }),
+      { timeoutMs, maxFailures, ignored });
+  }
+});
+
+test("central attachment keeps the loop responsive through slow ownership and revision fsyncs", linux, async t => {
+  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const f = mkFixture("central-attach-");
+  t.after(() => f.cleanup());
+  const participants = await Participants.createAsync({
+    root: f.root, directory: f.stateDir,
+    marker: { generation: randomUUID(), processIdentity: admission.currentIdentity() }
+  });
+  const before = participants.registry.revision();
+  const ticks = [];
+  const sync = fs.fsyncSync;
+  t.mock.method(fs, "fsyncSync", fd => {
+    let ticked = false;
+    setImmediate(() => { ticked = true; });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+    ticks.push(ticked);
+    sync(fd);
+  });
+  const open = fs.promises.open;
+  t.mock.method(fs.promises, "open", async (...args) => {
+    const handle = await open(...args);
+    const flush = handle.sync.bind(handle);
+    handle.sync = async () => {
+      let ticked = false;
+      setImmediate(() => { ticked = true; });
+      await delay(40);
+      ticks.push(ticked);
+      assert.equal(participants.attachments.size, 0, "no early admission");
+      assert.throws(() => participants.registry.withLock(() => {}), { code: "mutation_lock_unavailable", source: "local-queue" });
+      await assert.rejects(participants.registry.withLockAsync(() => {}, { nonBlocking: true }),
+        { code: "mutation_lock_unavailable" });
+      await flush();
+    };
+    return handle;
+  });
+  const { token } = await participants.attachAsync("fixture-attach");
+  assert.deepEqual(ticks, [true, true, true, true], "loop must advance during each file and directory flush");
+  assert.equal(participants.registry.revision(), before + 1);
+  assert.equal(participants.registry.assertOwner(token).value.attachmentId, "fixture-attach");
+  await assert.rejects(participants.attachAsync("fixture-attach"), /ownership_exists/);
+});
+
+for (const exit of ["timeout", "abort"]) {
+  test(`central attachment retains the local lock after waiter ${exit} during fsync`, linux, async t => {
+    const { Participants } = await import("../dist/runtime/handover/participants.js");
+    const f = mkFixture("central-attach-waiter-");
+    t.after(() => f.cleanup());
+    const participants = await Participants.createAsync({
+      root: f.root, directory: f.stateDir,
+      marker: { generation: randomUUID(), processIdentity: admission.currentIdentity() }
+    });
+    const { registry } = participants;
+    const open = fs.promises.open;
+    let checked = false;
+    t.mock.method(fs.promises, "open", async (...args) => {
+      const handle = await open(...args);
+      const flush = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if (!checked) {
+          const controller = new AbortController();
+          const waiter = registry.withLockAsync(() => {}, exit === "timeout"
+            ? { timeoutMs: 20 } : { signal: controller.signal });
+          if (exit === "abort") controller.abort();
+          const busy = { code: "mutation_lock_unavailable", source: "local-queue" };
+          await assert.rejects(waiter, exit === "timeout" ? busy : { code: "mutation_lock_aborted" });
+          assert.throws(() => registry.withLock(() => {}, { timeoutMs: 100 }), busy);
+          await assert.rejects(registry.withLockAsync(() => {}, { nonBlocking: true }), busy);
+          checked = true;
+        }
+        await flush();
+      };
+      return handle;
+    });
+    await participants.attachAsync("fixture-attach");
+    assert.ok(checked);
+    assert.equal(registry.withLock(() => "released", { nonBlocking: true }), "released");
+  });
+}
+
+test("central attachment fences admission on indeterminate directory sync and allows retry before publication", linux, async t => {
+  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const f = mkFixture("central-attach-error-");
+  t.after(() => f.cleanup());
+  const participants = await Participants.createAsync({
+    root: f.root, directory: f.stateDir,
+    marker: { generation: randomUUID(), processIdentity: admission.currentIdentity() }
+  });
+  const open = fs.promises.open;
+  let failAt = 1;
+  t.mock.method(fs.promises, "open", async (...args) => {
+    const handle = await open(...args);
+    const flush = handle.sync.bind(handle);
+    handle.sync = async () => {
+      if (--failAt === 0) throw new Error("slow disk failed");
+      await flush();
+    };
+    return handle;
+  });
+  await assert.rejects(participants.attachAsync("retry"), /slow disk failed/);
+  assert.equal(participants.registry.indeterminate, false);
+  assert.equal(existsSync(participants.registry.ownerPath("retry")), false);
+  assert.equal(fs.readdirSync(f.stateDir).some(name => name.endsWith(".tmp")), false);
+  failAt = 3;
+  await assert.rejects(participants.attachAsync("revision-failure"), /slow disk failed/);
+  assert.equal(existsSync(participants.registry.ownerPath("revision-failure")), true);
+  assert.equal(participants.registry.indeterminate, true);
+  await assert.rejects(participants.attachAsync("retry"), /reconciliation_required/);
+  participants.registry.reconcile();
+  assert.equal(participants.registry.indeterminate, false);
+  failAt = 4;
+  await assert.rejects(participants.attachAsync("retry"), /persistence_indeterminate/);
+  assert.equal(participants.attachments.size, 0);
+  assert.equal(participants.registry.indeterminate, true);
+  await assert.rejects(participants.attachAsync("next"), /reconciliation_required/);
+});
+
+test("central attachment resumes a dead generation with a new ownership epoch", linux, async t => {
+  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const f = mkFixture("central-attach-resume-");
+  t.after(() => f.cleanup());
+  const create = processIdentity => Participants.createAsync({
+    root: f.root, directory: f.stateDir, marker: { generation: randomUUID(), processIdentity }
+  });
+  const identity = admission.currentIdentity();
+  const previous = await create({ ...identity, bootId: randomUUID() });
+  const prior = await previous.attachAsync("resume");
+  const current = await create(identity);
+  const { token } = await current.attachAsync("resume", { attachment: { resume: true } });
+  assert.equal(token.ownershipEpoch, prior.token.ownershipEpoch + 1);
+  assert.equal(current.registry.assertOwner(token).value.ownerGeneration, current.marker.generation);
+});
+
 test("T3.3b: --supervised Worker watchdog detects Atomics.wait freeze of main thread with 0 clients and terminates in < 7s", { ...linux, timeout: 30_000 }, async () => {
   const f = mkFixture("h2a-l3-t33b-");
   const spawnedPids = new Set();
