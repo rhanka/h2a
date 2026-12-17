@@ -134,7 +134,7 @@ test("r4r: the r4 envelope rules are strict, with no legacy permissive mode", ()
     bindNonce: "AAAAAAAAAAAAAAAAAAAAAA",
     syncGeneration: 1,
     stateSync: "full",
-    hardExpiresAt: 1_700_000_600_000
+    hardExpiresAt: new Date(1_700_000_600_000).toISOString()
   };
   assert.equal(isTrunkRecord(readyWithoutAuthority), false);
   assert.deepEqual(provider.decodeFrame(encode(readyWithoutAuthority)), {

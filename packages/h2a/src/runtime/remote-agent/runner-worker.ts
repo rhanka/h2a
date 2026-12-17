@@ -16,10 +16,11 @@
  * 1. It refuses to start at all if it was not started by `up` (no IPC pipe) or
  *    if it carries another worker's marker -- a worker never spawns a worker.
  * 2. In production it outlives `up`: the startup IPC is disconnected after
- *    the verdict, so a parent exit never takes a serving worker down. The
- *    parent-death guard is test-only (`testOnly: true`).
- * 3. It has no production hard ceiling: lifetime follows the broker's
- *    `hardExpiresAt` and explicit `down`/`kill` (`maxLifetimeMs` is test-only).
+ *    the acknowledged verdict, so a parent exit never takes a serving worker
+ *    down. The parent-death guard is test-only (`testOnly: true`).
+ * 3. It keeps a finite pre-`ready` ceiling (`REMOTE_RUNNER_MAX_LIFETIME_MS`),
+ *    disarmed once the link is ready: serving is then bounded by the broker's
+ *    `hardExpiresAt` via the trunk client's authority deadline.
  * 4. Every exit runs the same cleanup: control socket closed, record removed,
  *    runner stopped.
  */
@@ -268,24 +269,35 @@ export async function runRemoteRunnerWorkerCli(
     if (result.ok) clearRemoteRunnerRecord(options, result.runnerId);
   };
   // Production detached workers outlive `up`: the startup IPC is severed
-  // after the verdict, so no parent-death or lifetime guard is armed. Both
-  // arm only for an explicit test injection (`parentPid`/`maxLifetimeMs`).
+  // after the acknowledged verdict, so the parent-death guard never arms.
+  // The lifetime deadline is a finite pre-`ready` ceiling: it is disarmed
+  // once the link is ready (serving is then bounded by `hardExpiresAt`).
   if (options.parentPid !== undefined) {
     installRunnerWorkerParentDeathHandler({ parentPid: options.parentPid, onDie, testOnly: true });
   }
-  if (options.maxLifetimeMs !== undefined) {
-    installRunnerWorkerLifetimeDeadline({ maxLifetimeMs: options.maxLifetimeMs, onDie });
-  }
+  const disarmLifetime = installRunnerWorkerLifetimeDeadline({
+    ...(options.maxLifetimeMs !== undefined ? { maxLifetimeMs: options.maxLifetimeMs } : {}),
+    onDie
+  });
+  const watchReady = setInterval(() => {
+    if (activeRemoteUpRunner()?.status().state === "ready") {
+      disarmLifetime();
+      clearInterval(watchReady);
+    }
+  }, 1_000);
+  watchReady.unref?.();
   reportRemoteRunnerStartup(
     result.ok
       ? { ok: true, pid: result.pid, runnerId: result.runnerId }
-      : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) }
+      : { ok: false, reason: result.reason, ...(result.message !== undefined ? { message: result.message } : {}) },
+    () => {
+      try {
+        process.disconnect?.();
+      } catch {
+        // no IPC channel (in-process test): nothing to sever
+      }
+    }
   );
-  try {
-    process.disconnect?.();
-  } catch {
-    // no IPC channel (in-process test): nothing to sever
-  }
   if (!result.ok) {
     // The verdict is out, so the hand-off is over: leave immediately rather than
     // leave an exit code for a process that was never going to reach an exit.

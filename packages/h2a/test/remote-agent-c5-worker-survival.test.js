@@ -33,11 +33,18 @@ test("C5-WORK-01b: parent-death handler arms with explicit test-only opt-in", ()
   assert.equal(process.listenerCount("disconnect"), before);
 });
 
-test("C5-WORK-02: lifetime deadline is inert without an explicit maxLifetimeMs", () => {
-  // Production passes no maxLifetimeMs: no timer must be armed.
-  const disarm = installRunnerWorkerLifetimeDeadline({ onDie: () => {} });
+test("C5-WORK-02: lifetime deadline arms a finite pre-ready ceiling without maxLifetimeMs", () => {
+  // Amendment 12: unbounded lifetime is not approved. Production passes no
+  // maxLifetimeMs and must still arm a finite default ceiling.
+  let armedMs = null;
+  const disarm = installRunnerWorkerLifetimeDeadline({
+    onDie: () => {},
+    setTimeout: (_fn, ms) => { armedMs = ms; return 1; },
+    clearTimeout: () => {}
+  });
   try {
     assert.equal(typeof disarm, "function");
+    assert.equal(armedMs, 2 * 60 * 60 * 1000, "finite default ceiling");
   } finally {
     disarm();
   }

@@ -191,9 +191,7 @@ export function readTrunkReadyAuthority(
   }
   const hardRaw = rec["hardExpiresAt"];
   const hardExpiresAt =
-    typeof hardRaw === "string" && ISO_UTC_24_RE.test(hardRaw)
-      ? Date.parse(hardRaw)
-      : hardRaw;
+    typeof hardRaw === "string" && ISO_UTC_24_RE.test(hardRaw) ? Date.parse(hardRaw) : null;
   if (!isAbsoluteDeadlineMs(hardExpiresAt)) {
     return { ok: false, reason: "ready-malformed", field: "hardExpiresAt" };
   }
