@@ -177,6 +177,7 @@ function makeClientFixture(overrides = {}) {
     env,
     enrolment,
     nodeKeyOptions: { configDir: dirs.configDir },
+    ...(overrides.readBootMs ? { authorityStore: { configDir: dirs.configDir, env, readBootMs: overrides.readBootMs } } : {}),
     connector: overrides.connector ?? peer.createConnector(overrides.clientTag ?? "client-1"),
     ...(contract !== undefined ? { contract } : {}),
     clock,
@@ -1009,7 +1010,8 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
 
   // 5c. Transient drop -> new challenge, new generation, new snapshot under watch
   {
-    const fx = makeClientFixture();
+    const clock = new FakeClock();
+    const fx = makeClientFixture({ clock, readBootMs: () => clock.now() });
     try {
       fx.client.start();
       const conn1 = fx.peer.allConnections()[0];
@@ -1019,7 +1021,9 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
       assert.equal(conn1.receivedCatalogue.length, 2);
 
       fx.peer.deliverErrorAndClose(conn1, "net-reset");
-      fx.clock.advance(1_000);
+      fx.clock.advance(46_999);
+      assert.equal(fx.peer.attemptsFor("client-1"), 1, "a local reset leaves the broker's link uncertain");
+      fx.clock.advance(1);
       assert.equal(fx.client.getState(), "ready");
       assert.equal(fx.client.getLinkGeneration(), 2);
       const conn2 = fx.peer.allConnections()[1];

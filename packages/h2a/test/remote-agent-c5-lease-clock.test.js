@@ -523,6 +523,31 @@ test("C5-HB-02: a reconnect after an unclean loss waits out the broker's pong wi
   }
 });
 
+test("C5-HB-02g: error before close 1006 waits 47 boot seconds from the last pong", async () => {
+  const fx = makeFixture();
+  let up;
+  try {
+    up = await startUp(fx);
+    const first = await eventually(() => up.peer.allConnections()[0], Boolean, "first link");
+    await eventually(() => first.phase, (p) => p === "ready", "ready");
+    up.boot.ms += 15_000;
+    up.peer.sendPing(first);
+    assert.ok(first.decodedClientRecords.some((r) => r.t === "pong"));
+    up.peer.deliverErrorAndClose(first, "ws-close-1006");
+
+    // Timer time alone cannot prove that the broker's pong window elapsed.
+    up.boot.ms += 46_999;
+    up.trunkClock.advance(60_000);
+    assert.equal(up.peer.attemptsFor("c5"), 1, "transport-error is not a peer acknowledgement");
+    up.boot.ms += 1;
+    up.trunkClock.advance(1_000);
+    assert.equal(up.peer.attemptsFor("c5"), 2, "dial once the boot deadline is reached");
+  } finally {
+    up?.runner.stop("test-done");
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
 test("C5-HB-02: a clean peer close reconnects with no hold-off", { timeout: 40_000 }, async () => {
   const fx = makeFixture();
   let up;
