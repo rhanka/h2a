@@ -185,4 +185,25 @@ describe("AGY-CAGE-01 C3 shared fleet gate", () => {
     expect(gate.pending.size).toBe(0);
     expect(gate.held.size).toBe(6);
   });
+
+  it("dead-holder-reconciled: a confirmed-dead waiter is reclaimed, a live one keeps its place", async () => {
+    const dead: AgyCageGateReservation = { id: "9001-dead", pid: 9001, lane: "orphan", queuedAtMs: 1 };
+    const live: AgyCageGateReservation = { id: "9002-live", pid: 9002, lane: "busy", queuedAtMs: 2 };
+    const gate = makeGateFixture({ wrapper: [1, 2, 3, 4, 5], queued: [dead, live], alive: [9002] });
+    expect(reconcileAgyCageGate(gate.deps)).toEqual(["9001-dead"]);
+    expect([...gate.pending.keys()]).toEqual(["9002-live"]);
+    expect(reconcileAgyCageGate(gate.deps)).toEqual([]);
+    const behindLive = track(admitAgyCageRun(gate.deps));
+    await flush();
+    await flush();
+    expect(behindLive.done).toBe(false);
+    expect(gate.held.has(6)).toBe(false);
+    gate.pending.delete("9002-live");
+    gate.pending.set("9003-dead", { id: "9003-dead", pid: 9003, lane: "orphan-again", queuedAtMs: 3 });
+    gate.tick();
+    await flush();
+    expect(behindLive.value?.ok && behindLive.value.lease.slot.index).toBe(6);
+    expect(gate.pending.size).toBe(0);
+    expect(gate.held.size).toBe(6);
+  });
 });
