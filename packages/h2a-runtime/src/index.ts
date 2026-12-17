@@ -13188,3 +13188,4 @@ export { AGY_CAGE_BACKEND, AGY_CAGE_MODELS, evaluateAgyCagePolicy, resolveAgyCag
 export { AGY_CAGE_ADMISSION_EXIT_CODE, AGY_CAGE_ADMISSION_LIMITS, evaluateAgyCageAdmission, type AgyCageAdmissionDecision, type AgyCageAdmissionDeps, type AgyCageAdmissionLimits, type AgyCageAdmissionMeasurement, type AgyCageAdmissionRefusalCode, type AgyCageAdmissionRequest, type AgyCageScopeUnit } from "./agy-cage-admission.js";
 export * from "./lane-scope.js";
 export * from "./lane-scope-adapter.js";
+export * from "./agy-cage-gate.js";
