@@ -227,6 +227,36 @@ test("C5-EXP-05 term.in remains authorized while renewal waits for its sample", 
   }
 });
 
+test("C5-EXP-05 a superseded sample cannot replace the latest pair or revive a stopped link", async () => {
+  const fx = fixture();
+  const late = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  const samples = [late, null, stopped];
+  const link = openLink(fx, (clock) => {
+    const live = liveSampler(clock);
+    return { sample: () => samples.shift()?.promise ?? live.sample() };
+  });
+  try {
+    link.clock.advance(2_000);
+    const deadline = link.renew();
+    await link.settled();
+    late.resolve({ ok: false, reason: "clock-uncertain" });
+    await tick();
+    assert.equal(link.anchor().anchor.boundExpiresAtMs, deadline);
+    assert.equal(readRunnerAuthority(link.store).record.authorityExpiresAtMs, deadline);
+    link.clock.advance(2_000);
+    link.renew();
+    link.client.stop("test-teardown");
+    stopped.resolve(await liveSampler(link.clock).sample());
+    await tick();
+    assert.equal(readRunnerAuthority(link.store).reason, "authority-absent");
+    assert.notEqual(link.anchor().anchor?.boundExpiresAtMs, link.clock.now() + WINDOW_MS);
+  } finally {
+    link.client.stop("test-teardown");
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
 test("C5-EXP-01 an unqualified ready removes the old anchor", async () => {
   const fx = fixture();
   try {
@@ -272,10 +302,40 @@ test("C5-EXP-01 an unqualified renewal removes the anchor too", async () => {
       link.renew();
       assert.equal(await link.settle(() => link.anchor().state === "absent"), true, "the anchor is gone");
       assert.equal(link.status().clockRefusalReason, "clock-uncertain");
+      assert.equal(readRunnerAuthority(link.store).reason, "authority-absent");
+      assert.equal(link.client.getState(), "ready", "observation continues");
     } finally {
       link.client.stop("test-teardown");
     }
   } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-05 a rejected sample fences the pair until the deadline advances", async () => {
+  const fx = fixture();
+  const link = openLink(fx, (clock) => {
+    const live = liveSampler(clock);
+    let calls = 0;
+    return { sample: () => ++calls === 2 ? Promise.reject(new Error("sample failed")) : live.sample() };
+  });
+  try {
+    await link.settled();
+    link.clock.advance(2_000);
+    const rejected = link.renew();
+    await tick();
+    assert.equal(link.status().clockRefusalReason, "clock-invalid");
+    link.renew(rejected);
+    await tick();
+    assert.equal(link.anchor().state, "absent");
+    assert.equal(readRunnerAuthority(link.store).reason, "authority-absent");
+    link.clock.advance(2_000);
+    const recovered = link.renew();
+    await tick();
+    assert.equal(link.anchor().anchor.boundExpiresAtMs, recovered);
+    assert.equal(readRunnerAuthority(link.store).record.authorityExpiresAtMs, recovered);
+  } finally {
+    link.client.stop("test-teardown");
     rmSync(fx.base, { recursive: true, force: true });
   }
 });

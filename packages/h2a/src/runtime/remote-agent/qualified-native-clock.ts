@@ -305,7 +305,7 @@ export function createChronyClockSampler(options: ChronyClockSamplerOptions = {}
     sample(sampleOptions = {}): Promise<QualifiedClockSampleResult> {
       if (inFlight !== null) return inFlight;
       const at = utcMs();
-      if (sampleOptions.fresh !== true && cached !== null && at - cached.at <= cacheMs) return cached.value;
+      if (sampleOptions.fresh !== true && cached !== null && at >= cached.at && at - cached.at <= cacheMs) return cached.value;
       const value = readQualification(options, readTracking, utcMs);
       inFlight = value;
       cached = { at, value };
