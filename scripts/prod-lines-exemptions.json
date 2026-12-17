@@ -69,11 +69,31 @@
       ]
     },
     {
+      "pr": 1050,
+      "lot": "cond5 PR1 H1a+H1b+H8",
+      "headSha": "88f0ee31716595e9a82570794faa497357b3a92d",
+      "ceiling": 260,
+      "review": "ARCH-neon cond5 binding ruling PR1; architect estimate ~250 lines",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/types.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-control.ts",
+        "packages/h2a/src/runtime/remote-agent/generation-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-worker.ts",
+        "packages/h2a/src/runtime/remote-agent/ready-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-contract.ts",
+        "packages/h2a/src/runtime/remote-agent/authority-ids.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority-store.ts",
+        "packages/h2a/src/runtime/remote-agent/lease-deadline.ts",
+        "packages/h2a/src/runtime/remote-agent/service.ts"
+      ]
+    },
+    {
       "pr": 1058,
       "lot": "cond5 PR2 H2 + H3 + H4",
       "headSha": "de98e8097f4b58484209e113ea77191af5516a62",
       "ceiling": 700,
-      "review": "ARCH-neon.md section 4 sizes cond5 PR2 at ~310 production lines; owner instruction 2026-12-17 to record the sized lot rather than split it; REVIEW-amendments #7/#8/#9 (Q2/Q3/Q4) fold into the same lot, measured 694 at this head",
+      "review": "ARCH-neon.md section 4 sizes cond5 PR2 at ~310 production lines; REVIEW-amendments #7/#8/#9 (Q2/Q3/Q4) fold into the same lot, measured 694 at this head",
       "paths": [
         "packages/h2a/src/runtime/remote-agent/index.ts",
         "packages/h2a/src/runtime/remote-agent/native-effect-gate.ts",
