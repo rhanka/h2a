@@ -8,7 +8,7 @@ export const DEFAULT_WATCHDOG_MAX_FAILURES = 3;
 export function watchdogThresholds(env) {
   const ignored = [];
   const bounded = (key, min, max, fallback) => {
-    const raw = env[key];
+    const raw = env?.[key];
     if (raw === undefined || raw === '') return fallback;
     const value = /^[0-9]{1,5}$/.test(raw) ? Number(raw) : NaN;
     if (value >= min && value <= max) return value;
