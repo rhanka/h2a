@@ -8,6 +8,7 @@ import {
   createRemoteUpRunner,
   generateNodeKey,
   nativeCatalogueSid,
+  readPublishedQualifiedClock,
   readRunnerAuthority,
   setShareOptIn,
   writeCatalogueIdsIndex
@@ -188,7 +189,7 @@ function alwaysAllowedCatalogue() {
  * (backoff, ping, hold-off re-checks) and the terminal input's one-second
  * continuity tick.
  */
-async function startUp(fx) {
+async function startUp(fx, ready) {
   const contract = createSimulatedTrunkContractProvider();
   const key = generateNodeKey({ configDir: fx.configDir, env: fx.env });
   assert.equal(key.state, "present", JSON.stringify(key));
@@ -203,6 +204,7 @@ async function startUp(fx) {
     clock: peerClock,
     env: fx.env
   });
+  if (ready) peer.setReadyGeneration({ ...ready, authorityExpiresAtMs: peerClock.now() + 5_800 });
   peer.registerEnrolment({
     nodeId: key.nodeId,
     enrolmentRef: "c5-enrolment",
@@ -434,6 +436,53 @@ test("C5-HB-01: resume forces a new handshake before any effect", { timeout: 40_
     const fresh = up.effects.deadlineClock;
     assert.notEqual(fresh, undefined, "the fresh `ready` bound a fresh clock");
     assert.equal(fresh.certain(), true);
+  } finally {
+    up?.runner.stop("test-done");
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-HB-01b: a buffered renewal cannot hide a 100 ms suspend", { timeout: 40_000 }, async (t) => {
+  const fx = makeFixture();
+  const ids = { brokerGeneration: "7", bootId: "boot-a", stateGeneration: "9", trunkId: "link-a" };
+  let up;
+  try {
+    up = await startUp(fx, ids);
+    const first = await eventually(() => up.peer.allConnections()[0], Boolean, "first link");
+    await eventually(() => first.phase, (p) => p === "ready", "ready");
+    t.mock.method(performance, "now", () => up.inputClock.now());
+    await openAndAcquire(up, fx, 60_000);
+    const clock = up.effects.deadlineClock;
+
+    // The renewal arrives just before each even tick. The first interval is
+    // healthy, the second includes a short sleep while monotonic time stops.
+    for (const sleepMs of [0, 100]) {
+      up.boot.ms += 1_000;
+      up.inputClock.advance(1_000);
+      up.boot.ms += 1_000 + sleepMs;
+      up.peerClock.advance(2_000 + sleepMs);
+      up.trunkClock.advance(2_000);
+      const authorityExpiresAtMs = up.peerClock.now() + 5_800;
+      up.peer.sendRecord(first, { t: "authority.renew", ch: 0, ...ids, authorityExpiresAtMs });
+      await eventually(
+        () => readRunnerAuthority(fx.options).record?.authorityExpiresAtMs,
+        (deadline) => deadline === authorityExpiresAtMs,
+        "the renewed authority was published before the continuity tick"
+      );
+      assert.equal(readPublishedQualifiedClock(fx.options).anchor.sample.bootTimeMs, up.boot.ms);
+      up.inputClock.advance(1_000);
+      if (!sleepMs) assert.equal(up.effects.heldLeaseCount(), 1, "a steady renewal keeps the lease");
+    }
+
+    assert.equal(up.effects.heldLeaseCount(), 0, "the renewal did not erase the pre-sleep baseline");
+    assert.deepEqual(up.host.calls.released, [NATIVE_ID]);
+    assert.equal(clock.releasedOnClockJump(), 1);
+    assert.equal(readRunnerAuthority(fx.options).state, "invalid");
+    assert.equal(readPublishedQualifiedClock(fx.options).state, "absent");
+    assert.ok(first.decodedClientRecords.some((r) => r.t === "bye" && r.ch === 0));
+    assert.equal(first.closed, true);
+    up.trunkClock.advance(60_000);
+    assert.equal(up.peer.attemptsFor("c5"), 1, "the short sleep leaves a hold-off");
   } finally {
     up?.runner.stop("test-done");
     rmSync(fx.base, { recursive: true, force: true });
