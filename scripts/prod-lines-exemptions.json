@@ -67,6 +67,71 @@
         "packages/h2a-runtime/src/agy-cage-lifecycle.ts",
         "packages/h2a-runtime/src/index.ts"
       ]
+    },
+    {
+      "pr": 1050,
+      "lot": "cond5 PR1 H1a+H1b+H8",
+      "headSha": "ef9c3d659d5262489be2dc5a77f90e5d0fd66839",
+      "ceiling": 260,
+      "review": "ARCH-neon cond5 binding ruling PR1; architect estimate ~250 lines",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/types.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-control.ts",
+        "packages/h2a/src/runtime/remote-agent/generation-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-worker.ts",
+        "packages/h2a/src/runtime/remote-agent/ready-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-contract.ts",
+        "packages/h2a/src/runtime/remote-agent/authority-ids.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority-store.ts",
+        "packages/h2a/src/runtime/remote-agent/lease-deadline.ts",
+        "packages/h2a/src/runtime/remote-agent/service.ts"
+      ]
+    },
+    {
+      "pr": 1058,
+      "lot": "cond5 PR2 H2 + H3 + H4",
+      "headSha": "e76d8731e43705ebc612c1f8949a9d946c14ee1e",
+      "ceiling": 700,
+      "review": "ARCH-neon.md section 4 sizes cond5 PR2 at ~310 production lines; REVIEW-amendments #7/#8/#9 (Q2/Q3/Q4) fold into the same lot, measured 628 at this head after the review fix",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/index.ts",
+        "packages/h2a/src/runtime/remote-agent/native-effect-gate.ts",
+        "packages/h2a/src/runtime/remote-agent/qualified-clock-anchor.ts",
+        "packages/h2a/src/runtime/remote-agent/qualified-native-clock.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/status.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/up-native-effects.ts",
+        "packages/h2a/src/runtime/remote-agent/up-runner.ts"
+      ]
+    },
+    {
+      "pr": 1051,
+      "lot": "cond5 PR3 H5 + H6 + H7 + H9 (single landing carrying PR1 #1050)",
+      "headSha": "96a4f962b02b4f7ee8a926df53b4d72aec553d5d",
+      "ceiling": 1206,
+      "review": "Architect sizing ruling 2026-12-17 (RULING: approve-single-landing CEILING=1206): one merge commit of #1051 carries the reviewed #1050 tip ef9c3d6 (PR1 256 lines) plus the PR3 increment of about 950 lines within cond5 H5, H6, H7 and H9 (ARCH-neon sections 4-5 and REVIEW-amendments 6, 10, 11); measured 1206 at this head across exactly these 18 remote-agent paths. Cross-family review GO (r3) at this head.",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/authority-ids.ts",
+        "packages/h2a/src/runtime/remote-agent/cli-up-runner.ts",
+        "packages/h2a/src/runtime/remote-agent/generation-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/index.ts",
+        "packages/h2a/src/runtime/remote-agent/lease-deadline.ts",
+        "packages/h2a/src/runtime/remote-agent/ready-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority-store.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-control.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-worker.ts",
+        "packages/h2a/src/runtime/remote-agent/service.ts",
+        "packages/h2a/src/runtime/remote-agent/terminal-bridge.ts",
+        "packages/h2a/src/runtime/remote-agent/terminal-input.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-contract.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-pong-anchor.ts",
+        "packages/h2a/src/runtime/remote-agent/types.ts",
+        "packages/h2a/src/runtime/remote-agent/up-native-effects.ts",
+        "packages/h2a/src/runtime/remote-agent/up-runner.ts"
+      ]
     }
   ]
 }

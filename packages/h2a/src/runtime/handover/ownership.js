@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { digest, canonicalBytes } from './wire.js';
 import { validate, safeRelative } from './formats.js';
-import { privateDirectory, readState, publishState, replaceState, StateIncarnationChangedError } from './state.js';
+import { privateDirectory, readState, publishState, replaceState, writeAttachmentState, StateIncarnationChangedError } from './state.js';
 import { mutationLock, mutationLockAsync, readWriterGate, currentExecution } from './mutation.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
 import { WAKE_ATTEMPTS_EXHAUSTED } from './wake.js';
@@ -437,10 +437,36 @@ export class OwnershipRegistry {
     return [...this.ownersById.values()];
   }
 
+  _ownerValue(input, epoch) {
+    return { schemaVersion: 1, ...input, ownerGeneration: this.generation, ownershipEpoch: epoch,
+      ownerProcessIdentity: this.processIdentity, state: 'ACTIVE', handoverId: null, checkpointVersion: 1, checkpointHash: null };
+  }
+
+  async publishAttachmentLocked(input, previous, proveEnded) {
+    if (previous && (previous.value.ownerGeneration === this.generation || !proveEnded?.(previous.value))) throw new Error('ownership_exists');
+    const value = this._ownerValue(input, (previous?.value.ownershipEpoch ?? 0) + 1);
+    const clean = this.isRevisionClean();
+    const old = readState(this.revisionPath, 'participantRevision');
+    let ownerPublished = false;
+    try {
+      await writeAttachmentState(this.ownerPath(input.attachmentId), value, 'ownership', previous);
+      ownerPublished = true;
+      await writeAttachmentState(this.revisionPath, { ...old.value, revision: old.value.revision + 1 }, 'participantRevision', old);
+      this.recordOwner(value);
+      if (clean) this.lastRevisionStamp = tryFileStamp(this.revisionPath);
+      return this.token(value);
+    } catch (error) {
+      if (ownerPublished || error.message.startsWith('persistence_indeterminate')) {
+        this.indeterminate = true;
+        this.onIndeterminate?.();
+      }
+      throw error;
+    }
+  }
+
   _claimLocked(input) {
     if (readState(this.ownerPath(input.attachmentId), 'ownership')) throw new Error('ownership_exists');
-    const value = { schemaVersion: 1, ...input, ownerGeneration: this.generation, ownershipEpoch: 1,
-      ownerProcessIdentity: this.processIdentity, state: 'ACTIVE', handoverId: null, checkpointVersion: 1, checkpointHash: null };
+    const value = this._ownerValue(input, 1);
     publishState(this.ownerPath(input.attachmentId), value, 'ownership');
     this.recordOwner(value);
     this.bump();
