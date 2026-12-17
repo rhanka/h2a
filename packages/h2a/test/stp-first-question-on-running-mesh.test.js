@@ -374,3 +374,38 @@ test("refused, malformed, oversized or incomplete answers never print partial te
     assert.match(result.stderr, /refus|invalid|incomplete|large|limit/i);
   }
 });
+
+test("only the newly minted key authenticates discovery and the single turn", async (t) => {
+  const { runCli } = await import("../../cli/src/index.mjs");
+  const home = cliHome(t);
+  const metadata = { baseUrl: "http://localhost:3100/", pid: 37, gatewayToken: "stale" };
+  writeFileSync(join(home, ".sentropic", "llm-mesh-token.json"), JSON.stringify(metadata));
+  const key = "synthetic-mint";
+  const calls = [], stdout = [], stderr = [];
+  const result = await runCli(["-p", "question"], null, {
+    env: { HOME: home, ANTHROPIC_API_KEY: "unused" },
+    stdin: { isTTY: false },
+    log: (line) => stdout.push(line), error: (line) => stderr.push(line),
+    fetchImpl: async (url, init) => {
+      const path = new URL(url).pathname;
+      calls.push([url, init.method, init.headers["x-api-key"], init.headers.authorization]);
+      if (path === "/readyz") return Response.json({ ready: true }, { headers: { "x-h2a-gateway-pid": "37" } });
+      if (path === "/v1/session") return Response.json({ gatewayToken: key }, { status: 201 });
+      if (path === "/v1/models") return Response.json({ data: [null, {}, { id: " " }, { id: "chosen" }] });
+      assert.equal(JSON.parse(init.body).model, "chosen");
+      return Response.json({
+        type: "message", role: "assistant", stop_reason: "end_turn",
+        content: [{ type: "text", text: "\x1b[31mHi " }, { type: "text", text: key }],
+      });
+    },
+  });
+  assert.deepEqual(calls, [
+    ["http://127.0.0.1:3100/readyz", "GET", undefined, undefined],
+    ["http://127.0.0.1:3100/v1/session", "POST", undefined, undefined],
+    ["http://127.0.0.1:3100/v1/models", "GET", key, undefined],
+    ["http://127.0.0.1:3100/v1/messages", "POST", key, undefined],
+  ]);
+  assert.equal(result, 0);
+  assert.deepEqual(stdout, ["Hi [REDACTED]"]);
+  assert.deepEqual(stderr, []);
+});
