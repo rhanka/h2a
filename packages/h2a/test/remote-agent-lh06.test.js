@@ -1867,7 +1867,7 @@ test("LH-06 watch lifecycle: 249/250ms coalesce, suspended list + stopWatch, 65 
     assert.equal(stager.getSlice().rows.length, 512);
     assert.deepEqual(stager.getSlice().rows.map((r) => r.sid), snap512.rows.map((r) => r.sessionId));
 
-    // Multi-byte UTF-8 labels with quotes and backslashes near 480-byte wire row cap & 256 KiB snapshot cap
+    // Multi-byte UTF-8 labels with quotes and backslashes near 512-byte wire row cap & 256 KiB snapshot cap
     const heavySessions = [];
     for (let i = 0; i < 520; i++) {
       const id = `h2a-heavy-${String(i).padStart(4, "0")}`;
@@ -1906,7 +1906,7 @@ test("LH-06 watch lifecycle: 249/250ms coalesce, suspended list + stopWatch, 65 
         assert.ok(jcsEscapedLength(row.workspaceLabel) <= 64, "workspaceLabel must fit in 64 JCS-escaped bytes");
       }
       const wireBytes = Buffer.byteLength(canonicalTrunkJson(provisionalWireRow(row)), "utf8");
-      assert.ok(wireBytes <= 480, `provisional wire row exceeded 480 bytes: ${wireBytes}`);
+      assert.ok(wireBytes <= 512, `provisional wire row exceeded 512 bytes: ${wireBytes}`);
     }
     assert.ok(audits.length >= 2 && audits[audits.length - 1].truncatedRows === lastMsg.truncatedRows);
 

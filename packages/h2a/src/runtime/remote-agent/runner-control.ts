@@ -535,6 +535,15 @@ export interface RemoteRunnerControlServerOptions extends RemoteRunnerRecordOpti
   readonly handle: (
     request: RemoteRunnerControlRequest
   ) => RemoteRunnerControlResponse | Promise<RemoteRunnerControlResponse>;
+  /**
+   * H9 (ruling Q7): called once a reply has actually left the socket.
+   *
+   * The exit has to follow the answer, not race it: a worker that leaves while
+   * its `{ ok: true, op: 'stop' }` is still in the socket buffer makes `down`
+   * report a stop it never heard back from. This is the hook that orders the
+   * two without the handler having to know about sockets.
+   */
+  readonly onAnswered?: (response: RemoteRunnerControlResponse) => void;
 }
 
 export interface RemoteRunnerControlServer {
@@ -580,12 +589,20 @@ export async function startRemoteRunnerControlServer(
     socket.setEncoding("utf8");
     let buffered = "";
     const answer = (response: RemoteRunnerControlResponse): void => {
+      const answered = (): void => {
+        try {
+          options.onAnswered?.(response);
+        } catch {
+          // A caller's hook that throws must not keep the socket open.
+        }
+      };
       try {
-        socket.write(encodeControl(response));
+        // `end(chunk, cb)`: the callback runs once the reply has been flushed,
+        // which is the only moment at which handing the process to `exit` is
+        // safe (H9, ruling Q7).
+        socket.end(encodeControl(response), answered);
       } catch {
-        // peer gone; nothing to report
-      } finally {
-        socket.end();
+        answered();
       }
     };
     socket.on("data", (chunk: string) => {
@@ -748,11 +765,9 @@ export interface RemoteRunnerWorkerStartup {
  *
  * The worker is `detached`, its stdout ignored and its stderr captured
  * (bounded) for the exit report, so the CLI's IPC channel is the only thing
- * that ties the two processes together. That channel
- * is KEPT: `reportRemoteRunnerStartup` sends one verdict and the pipe stays
- * open, because it is the worker's liveness link to `up` (see
- * `installRunnerWorkerParentDeathHandler`). The CLI exits while the runner keeps
- * serving; a worker whose `up` died still goes with it.
+ * that ties the two processes together. That channel is SEVERED after the
+ * flushed verdict: the worker outlives `up`, and the parent-death guard stays
+ * test-only. The CLI exits while the runner keeps serving.
  *
  * Every way this can end is a named result rather than a hang or a throw: the
  * spawn itself failed, the child exited before reporting, or the bound
@@ -981,12 +996,16 @@ export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
 }
 
 /** The worker's half of the startup pipe: one verdict, then stop talking. */
-export function reportRemoteRunnerStartup(message: Record<string, unknown>): void {
+export function reportRemoteRunnerStartup(message: Record<string, unknown>, onFlushed?: () => void): void {
   if (typeof process.send !== "function") return;
   try {
-    process.send({ kind: "startup", ...message });
+    // `onFlushed` fires once the parent has received the verdict, so the
+    // caller severs the pipe only after an acknowledged handoff.
+    if (onFlushed !== undefined) process.send({ kind: "startup", ...message }, onFlushed);
+    else process.send({ kind: "startup", ...message });
   } catch {
     // no parent listening: this worker was not started by `up`
+    onFlushed?.();
   }
 }
 
@@ -1046,43 +1065,14 @@ export function describeLastWorkerVerdict(): string {
   );
 }
 
-/**
- * THE IPC PIPE *IS* THE LIVENESS SIGNAL. Do not disconnect it.
- *
- * A `detachRemoteRunnerWorker()` used to live here and had no caller in `src`.
- * Calling it -- which the next lane would naturally do, since the name says
- * "detach" and the worker is spawned `detached` -- severs the worker's only link
- * to its parent: the `disconnect` handler in
- * `installRunnerWorkerParentDeathHandler` can then never fire, so the worker goes
- * DEAF to its parent's death while the parent-death poll keeps watching a pipe
- * nobody holds. Leaking a worker per run is the failure this branch opened on.
- *
- * `detached: true` gives the child its own process group so a `SIGTERM` to the
- * CLI does not take the runner down; the pipe is what still lets a worker whose
- * `up` ended die with it. Both are needed, and they are not in tension.
- */
-
-/**
- * The worker dies with its parent, before AND after readiness.
- *
- * `detached` + `disconnect()` sever the only liveness link a child process has,
- * so a worker whose `up` ended (test process exited, lane killed, terminal
- * closed) used to keep serving with nobody able to name it. Three independent
- * signals, because each one can be missed on its own:
- *
- * - `disconnect`: the IPC channel the parent owned is gone.
- * - `SIGHUP`: the controlling terminal went away.
- * - a parent-pid poll: the parent died without either of the above.
- *
- * `onDie` runs the worker's OWN cleanup and must not throw; the exit is
- * unconditional, because a cleanup that half-succeeds still must not leave a
- * serving process behind.
- */
+/** Test-only guard. Production workers disconnect after startup and outlive their parent. */
 export function installRunnerWorkerParentDeathHandler(options: {
   readonly parentPid?: number;
   readonly onDie: (reason: string) => void;
   readonly pollMs?: number;
+  readonly testOnly?: boolean;
 }): () => void {
+  if (options.testOnly !== true) return () => {};
   const parentPid = options.parentPid ?? process.ppid;
   let armed = true;
   const die = (reason: string): void => {
@@ -1119,20 +1109,35 @@ export function installRunnerWorkerParentDeathHandler(options: {
  * A worker may not outlive `maxLifetimeMs`. The timer is NOT unref'd: a worker
  * that has parked on an empty promise must be woken by something, and this is
  * the last line of defence between a leak and an OOM.
+ * Ready replaces the default ceiling with hardExpiresAt and preserves injected test bounds.
  */
 export function installRunnerWorkerLifetimeDeadline(options: {
-  readonly onDie: (reason: string) => void;
+  readonly onDie: (reason: string) => void | Promise<void>;
   readonly maxLifetimeMs?: number;
+  readonly setTimeout?: (fn: () => void, ms: number) => unknown;
+  readonly clearTimeout?: (handle: unknown) => void;
 }): () => void {
-  const bound = options.maxLifetimeMs ?? REMOTE_RUNNER_MAX_LIFETIME_MS;
-  const timer = setTimeout(() => {
-    try {
-      options.onDie("lifetime-exceeded");
-    } finally {
-      process.exit(0);
+  const set = options.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clear = options.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const maxDelay = 2_147_483_647;
+  let remaining = options.maxLifetimeMs ?? REMOTE_RUNNER_MAX_LIFETIME_MS;
+  const fire = (): void => {
+    if (remaining > maxDelay) {
+      remaining -= maxDelay;
+      timer = set(fire, Math.min(remaining, maxDelay));
+      return;
     }
-  }, bound);
-  return () => clearTimeout(timer);
+    // A serving worker must finish its bounded drain before exiting.
+    let pending: Promise<void> | void = undefined;
+    try {
+      pending = options.onDie("lifetime-exceeded");
+    } finally {
+      if (pending) void pending.finally(() => process.exit(0));
+      else process.exit(0);
+    }
+  };
+  let timer = set(fire, Math.min(remaining, maxDelay));
+  return () => clear(timer);
 }
 
 /** Host identity, for the record's operator-facing message only. */

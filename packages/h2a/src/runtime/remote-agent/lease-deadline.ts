@@ -32,6 +32,7 @@ import { readFileSync } from "node:fs";
 import {
   isAbsoluteDeadlineMs,
   isCanonicalDecimalString,
+  isOpaqueAsciiId,
   type AuthorityDeadlines,
   type TrunkReadyAuthority
 } from "./authority-ids.js";
@@ -341,18 +342,22 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       }
       if (
         !isCanonicalDecimalString(authority?.brokerGeneration) ||
-        !isCanonicalDecimalString(authority?.bootId) ||
-        !isCanonicalDecimalString(authority?.trunkId) ||
+        !isOpaqueAsciiId(authority?.bootId) ||
+        !isOpaqueAsciiId(authority?.trunkId) ||
         !isCanonicalDecimalString(authority?.stateGeneration) ||
         !isAbsoluteDeadlineMs(authority?.authorityExpiresAtMs) ||
         !isAbsoluteDeadlineMs(authority?.stateExpiresAtMs)
       ) {
         return refuse("authority-deadline-malformed");
       }
-      // A real renewal always moves its generation forward: an unchanged one is
-      // a replay, so a record that also re-states the current bounds is not a
-      // shortened renewal and must not be read as one.
-      if (BigInt(authority.stateGeneration) <= BigInt(initial.stateGeneration)) {
+      // A REGRESSION is a rollback, so it is refused. An EQUAL generation is
+      // the steady renewal: the broker's heartbeats never increment
+      // `state_generation` (`broker-generation.ts:54`), and ruling Q1 row 18
+      // makes `authority.renew.stateGeneration === ready.stateGeneration` the
+      // valid value for the life of a link. Refusing it -- as this check used to
+      // -- latched every real link closed on its first 2 s heartbeat
+      // (REVIEW amendment 6).
+      if (BigInt(authority.stateGeneration) < BigInt(initial.stateGeneration)) {
         return refuse("authority-generation-stale");
       }
       if (
@@ -413,25 +418,32 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       //
       // The wall clock is not evidence: a step moves it in either direction at
       // no cost to any deadline computed on boottime, so it is reported and
-      // otherwise ignored. A boottime that advanced LESS than the monotonic
-      // clock is a broken source, which is an uncertainty, not a jump.
+      // otherwise ignored.
       const wallDelta = (readSafely(options.wallNow) ?? previous.wall) - previous.wall;
-      if (bootDelta < monoDelta) {
+      // The comparison is SYMMETRIC, and its tolerance grows with the interval:
+      // `CLOCK_READ_GUARD_MS + monoDelta * CLOCK_RATE_GUARD`. `/proc/uptime` is
+      // published at 10 ms resolution and truncated, so on a healthy host the
+      // boot delta routinely lands BELOW the monotonic one by up to a
+      // quantization step; the flat read guard absorbs that, and the rate term
+      // absorbs the clocks' relative drift over a long interval. Past the
+      // allowance the direction decides: boottime ahead is slept time the lease
+      // never accounted for, so it is a jump; boottime behind cannot buy time
+      // but is not evidence of sleep either, so it is an uncertainty.
+      const lead = bootDelta - monoDelta;
+      const allowance = CLOCK_READ_GUARD_MS + monoDelta * CLOCK_RATE_GUARD;
+      if (lead > allowance) {
         return {
           ok: false,
-          reason: "clock-uncertain",
+          reason: "clock-jump",
           wallDeltaMs: wallDelta,
           monoDeltaMs: monoDelta,
           bootDeltaMs: bootDelta
         };
       }
-      // The two clocks are sampled in sequence, not at the same instant, so a
-      // boot reading may lead the monotonic one by the read guard. Past that
-      // slack the excess is real slept time the lease never accounted for.
-      if (bootDelta - monoDelta > CLOCK_READ_GUARD_MS) {
+      if (-lead > allowance) {
         return {
           ok: false,
-          reason: "clock-jump",
+          reason: "clock-uncertain",
           wallDeltaMs: wallDelta,
           monoDeltaMs: monoDelta,
           bootDeltaMs: bootDelta

@@ -80,7 +80,7 @@ function openLink(sampler) {
     ...IDS,
     serverTime: new Date(NOW).toISOString(),
     authorityExpiresAtMs: NOW + WINDOW_MS,
-    hardExpiresAt: NOW + 7_200_000
+    hardExpiresAt: new Date(NOW + 7_200_000).toISOString()
   });
   const audits = [];
   const client = new TrunkClient({
@@ -101,6 +101,8 @@ function openLink(sampler) {
     onAudit: (event) => audits.push(event)
   });
   client.start();
+  const ready = peer.allConnections()[0].decodedServerRecords.find((record) => record.t === "ready");
+  assert.equal(ready?.hardExpiresAt, new Date(NOW + 7_200_000).toISOString(), "R2 ready carries an ISO hard deadline");
   assert.equal(client.getState(), "ready", "the link is ready");
   const report = async (predicate = (status) => status?.clockQualified !== undefined) => {
     const deadline = Date.now() + 5_000;
