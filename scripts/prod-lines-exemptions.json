@@ -91,9 +91,9 @@
     {
       "pr": 1058,
       "lot": "cond5 PR2 H2 + H3 + H4",
-      "headSha": "de98e8097f4b58484209e113ea77191af5516a62",
+      "headSha": "e76d8731e43705ebc612c1f8949a9d946c14ee1e",
       "ceiling": 700,
-      "review": "ARCH-neon.md section 4 sizes cond5 PR2 at ~310 production lines; REVIEW-amendments #7/#8/#9 (Q2/Q3/Q4) fold into the same lot, measured 694 at this head",
+      "review": "ARCH-neon.md section 4 sizes cond5 PR2 at ~310 production lines; REVIEW-amendments #7/#8/#9 (Q2/Q3/Q4) fold into the same lot, measured 628 at this head after the review fix",
       "paths": [
         "packages/h2a/src/runtime/remote-agent/index.ts",
         "packages/h2a/src/runtime/remote-agent/native-effect-gate.ts",
