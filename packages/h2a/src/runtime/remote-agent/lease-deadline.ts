@@ -350,10 +350,14 @@ export function createLeaseDeadlineClock(options: LeaseDeadlineClockOptions): Le
       ) {
         return refuse("authority-deadline-malformed");
       }
-      // A real renewal always moves its generation forward: an unchanged one is
-      // a replay, so a record that also re-states the current bounds is not a
-      // shortened renewal and must not be read as one.
-      if (BigInt(authority.stateGeneration) <= BigInt(initial.stateGeneration)) {
+      // A REGRESSION is a rollback, so it is refused. An EQUAL generation is
+      // the steady renewal: the broker's heartbeats never increment
+      // `state_generation` (`broker-generation.ts:54`), and ruling Q1 row 18
+      // makes `authority.renew.stateGeneration === ready.stateGeneration` the
+      // valid value for the life of a link. Refusing it -- as this check used to
+      // -- latched every real link closed on its first 2 s heartbeat
+      // (REVIEW amendment 6).
+      if (BigInt(authority.stateGeneration) < BigInt(initial.stateGeneration)) {
         return refuse("authority-generation-stale");
       }
       if (
