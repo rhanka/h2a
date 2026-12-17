@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cli",
-  "version": "0.6.0-pre.1",
+  "version": "0.6.0",
   "description": "The Sentropic umbrella CLI: binaries stp and sentropic federating ecosystem subcommands.",
   "type": "module",
   "license": "MIT",
@@ -16,7 +16,8 @@
   "main": "./src/index.mjs",
   "exports": {
     ".": "./src/index.mjs",
-    "./inventory": "./src/inventory.mjs"
+    "./inventory": "./src/inventory.mjs",
+    "./package.json": "./package.json"
   },
   "files": [
     "bin",

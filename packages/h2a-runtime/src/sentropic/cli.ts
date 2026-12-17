@@ -1,21 +1,11 @@
 /**
- * `h2a sentropic …` — the CLI surface of the sentropic publish client.
+ * `h2a cluster` — the CLI surface of the sentropic publish client.
  *
- *   h2a sentropic login [--federation <name>] [--no-browser] [--tenant <id>] [--timeout <s>] [--no-refresh]
- *   h2a sentropic status [--federation <name>] [--json]
- *   h2a sentropic workspaces [--federation <name>] [--json]
- *   h2a sentropic bind <workspace-id> [--federation <name>]
- *   h2a sentropic unbind [--federation <name>]
- *   h2a sentropic logout [--federation <name>] [--local-only]
- *   h2a sentropic tools --federation <name> | --preprod
+ * `h2a sentropic` was removed (owner order, 16/12): only the hidden tombstone is left.
  *
- * Room is left on the returned `Command("sentropic")` (and via {@link runSentropicSubcommand} /
- * {@link FEDERATION_OPTION_FLAGS}) for `h2a sentropic artifact appscript push|get|status --federation <name>`.
- *
- * Named after the enrollment plan's `h2a sentropic enroll|bind|status` group
- * (docs/specs/2026-07-11-sentropic-h2a-enrollment-PLAN.md, Lot 1). `login`, not `enroll`: this
- * verb only authenticates — the runtime's top-level `enroll` is the live-session registry, and
- * the plan's enroll also covers transcript upload consent, which is not part of publishing.
+ * Named after the enrollment plan's sentropic group (docs/specs/2026-07-11-sentropic-h2a-enrollment-PLAN.md, Lot 1):
+ * `login`, not `enroll`: this verb only authenticates — the runtime's top-level `enroll` is the live-session
+ * registry, and the plan's enroll also covers transcript upload consent, which is not part of publishing.
  *
  * Every action runs inside one error boundary that prints a single safe line (publicErrorMessage)
  * and sets exit code 1; no stack, cause or lower-level message is ever printed.
@@ -43,6 +33,7 @@ import {
 import { PUBLISH_SCOPES } from "./oauth-pkce.js";
 import {
   SENTROPIC_ENV_VARS,
+  readSentropicUserConfig,
   resolveAllPublishConfigs,
   resolvePublishConfig,
   type ResolvePublishConfigOptions,
@@ -52,10 +43,10 @@ import { SentropicPublishError, publicErrorMessage } from "./publish-errors.js";
 import { REFRESH_LOCK_WAIT_MS } from "./refresh-lock.js";
 import { resolveLocalWorkspaceId } from "./workspace-binding.js";
 
-/** Shared `--federation <name>` option signature for every `h2a sentropic` sub-verb (including future `artifact appscript`). */
+/** The deprecated `--federation <name>` spelling of `--cluster <alias>`, kept on every publish sub-verb. */
 export const FEDERATION_OPTION_FLAGS = "--federation <name>";
 export const FEDERATION_OPTION_DESCRIPTION =
-  "the declared OAuth/MCP federation to target (precedence: flag > env > config default > built-in preprod)";
+  "deprecated spelling of --cluster <alias>: the declared OAuth/MCP federation to target (precedence: flag > cluster default > env > config default > built-in preprod)";
 
 export interface SentropicCliDeps {
   env: Readonly<Record<string, string | undefined>>;
@@ -78,7 +69,7 @@ export interface SentropicCliDeps {
   refreshLockWaitMs: number;
 }
 
-const PREFIX = "[h2a] sentropic:";
+const PREFIX = "[h2a] cluster:";
 
 function runtimeVersion(): string {
   try {
@@ -89,7 +80,7 @@ function runtimeVersion(): string {
   }
 }
 
-function defaultDeps(): SentropicCliDeps {
+export function sentropicCliDeps(overrides: Partial<SentropicCliDeps> = {}): SentropicCliDeps {
   return {
     env: process.env,
     fetch: globalThis.fetch,
@@ -111,6 +102,7 @@ function defaultDeps(): SentropicCliDeps {
     // Resolved on first use (guarded), not at registration: registration runs on every h2a start.
     clientVersion: "",
     refreshLockWaitMs: REFRESH_LOCK_WAIT_MS,
+    ...overrides,
   };
 }
 
@@ -125,11 +117,7 @@ function makeRuntime(deps: SentropicCliDeps, config: SentropicPublishConfig): Pu
   };
 }
 
-/**
- * Guarded execution boundary for any `h2a sentropic` subcommand (including future subtrees such
- * as `h2a sentropic artifact appscript push|get|status`). Resolves the target federation from
- * `options` (`--federation`), environment variables, user config default, or built-in `preprod`.
- */
+/** Guarded boundary for every publish sub-verb under `h2a cluster`: resolves the target from `--cluster` / `--federation`, env, config default, or `preprod`. */
 export async function runSentropicSubcommand(
   deps: SentropicCliDeps,
   options: ResolvePublishConfigOptions,
@@ -174,8 +162,7 @@ function statusForFederation(
     row("resource server", config.mcpUrl),
     row("client id", config.clientId ?? `not configured (set ${SENTROPIC_ENV_VARS.clientId})`),
   ];
-  const loginCmd =
-    config.federation === "preprod" ? "h2a sentropic login" : `h2a sentropic login --federation ${config.federation}`;
+  const loginCmd = config.federation === "preprod" ? "h2a cluster login" : `h2a cluster login --cluster ${config.federation}`;
   if (!session.loggedIn) {
     lines.push(row("account", `not logged in — run \`${loginCmd}\``));
   } else {
@@ -202,7 +189,7 @@ function statusForFederation(
     lines.push(row("workspace", `${shortWorkspace(local)}: ${bindingProblem}`));
   } else if (binding === undefined) {
     lines.push(
-      row("workspace", `${shortWorkspace(local)} not bound — run \`h2a sentropic workspaces\`, then \`h2a sentropic bind <workspace-id>\``),
+      row("workspace", `${shortWorkspace(local)} not bound — run \`h2a cluster workspaces\`, then \`h2a cluster bind <workspace-id>\``),
     );
   } else {
     lines.push(
@@ -269,23 +256,33 @@ function workspaceTable(entries: readonly WorkspaceEntry[], bound: string | unde
   return `${lines.join("\n")}\n`;
 }
 
-/** Register `h2a sentropic` on `program`. `overrides` replace the process-bound defaults (tests). */
-export function registerSentropicCommand(program: Command, overrides: Partial<SentropicCliDeps> = {}): Command {
-  const deps: SentropicCliDeps = { ...defaultDeps(), ...overrides };
-  const sentropic = program
-    .command("sentropic")
-    .description("Sign in to sentropic (preprod), bind this workspace, and check the publish path");
+/** One redacted authentication line for a federation: subject and tenant, never a token. */
+export function authStateLine(deps: SentropicCliDeps, federation: string): string {
+  try {
+    const session = readSession(makeRuntime(deps, resolvePublishConfig(deps.env, deps.homeDir(), { federation })));
+    const tenant = session.tenantId !== undefined ? ` (tenant ${session.tenantId})` : "";
+    return !session.loggedIn ? "not signed in" : `signed in as ${session.subject ?? "unknown subject"}${tenant}${session.expired ? ", token expired" : ""}`;
+  } catch {
+    return "authentication unavailable";
+  }
+}
 
-  sentropic
-    .command("login")
+/** Register the publish verbs on the registry's `cluster` command: one OAuth implementation, one token store. */
+export function registerClusterAuthVerbs(
+  cluster: Command,
+  deps: SentropicCliDeps,
+  resolveAlias: (explicit?: string) => string | null,
+  registryLines: (explicit?: string) => string[] = () => [],
+): void {
+  cluster.command("login")
     .description("Sign in through the browser (OAuth authorization code + PKCE, 127.0.0.1 loopback redirect)")
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
     .option("--no-browser", "print the sign-in URL instead of opening a browser")
     .option("--tenant <id>", "the sentropic organization (tid) to sign in to, for an account in several")
     .option("--timeout <seconds>", "how long to wait for the browser sign-in (default 300)")
     .option("--no-refresh", "do not ask for a refresh token even when the server offers one")
-    .action((opts: { federation?: string; browser: boolean; tenant?: string; timeout?: string; refresh: boolean }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation }, async (rt) => {
+    .action((opts: { cluster?: string; federation?: string; browser: boolean; tenant?: string; timeout?: string; refresh: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
         const timeoutSeconds = parseTimeout(opts.timeout);
         const browser = opts.browser && deps.env.H2A_NO_BROWSER !== "1" ? deps.openBrowser : undefined;
         const result = await login(rt, {
@@ -300,12 +297,12 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
           `${PREFIX} token valid until ${result.expiresAt}; ` +
             (result.refreshable
               ? "a refresh token is stored and rotated on every refresh"
-              : "no refresh token: run `h2a sentropic login` again when it expires"),
+              : "no refresh token: run `h2a cluster login` again when it expires"),
         );
         if (result.tenantId === undefined) {
           rt.log(
             `${PREFIX} warning: the token carries no tenant (tid), and the MCP resource server refuses such a token; ` +
-              "an account in several organizations must pick one: `h2a sentropic login --tenant <id>`",
+              "an account in several organizations must pick one: `h2a cluster login --tenant <id>`",
           );
         }
         if (result.grantedScope !== undefined) {
@@ -321,14 +318,19 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
       }),
     );
 
-  sentropic
-    .command("status")
-    .description("Show the sentropic account, tenant, token expiry and this workspace's binding (never the token)")
+  cluster.command("status")
+    .description("Show the cluster trust, then the account, tenant, token expiry and this workspace's binding (never the token)")
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
     .option("--json", "machine-readable output")
-    .action(async (opts: { federation?: string; json?: boolean }) => {
+    .action(async (opts: { cluster?: string; federation?: string; json?: boolean }) => {
       try {
-        const resolved = resolveAllPublishConfigs(deps.env, deps.homeDir(), { federation: opts.federation });
+        const target = (opts.cluster !== undefined ? resolveAlias(opts.cluster) : opts.federation ?? resolveAlias()) ?? undefined;
+        const clusters = registryLines(target);
+        const declared = target === undefined || readSentropicUserConfig(deps.env, deps.homeDir()).federations.some((entry) => entry.name === target);
+        if (!declared && opts.json) throw new SentropicPublishError("usage", `cluster "${target}" is not declared in the publish config; see h2a cluster list`);
+        if (!declared) return deps.out(`${clusters.join("\n")}\n`);
+        const resolved = resolveAllPublishConfigs(deps.env, deps.homeDir(), target === undefined ? {} : { federation: target });
         const local = deps.resolveWorkspace(deps.cwd());
         const activeView = statusForFederation(makeRuntime(deps, resolved.active), local);
         const allViews = resolved.federations.map((cfg) =>
@@ -341,10 +343,10 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
             federations: allViews.map((v) => v.json),
           };
           deps.out(`${JSON.stringify(payload, null, 2)}\n`);
-        } else if (opts.federation !== undefined || allViews.length === 1) {
-          deps.out(`${activeView.lines.join("\n")}\n`);
+        } else if (target !== undefined || allViews.length === 1) {
+          deps.out(`${[...clusters, ...activeView.lines].join("\n")}\n`);
         } else {
-          deps.out(`${allViews.map((v) => v.lines.join("\n")).join("\n\n")}\n`);
+          deps.out(`${[clusters.join("\n"), ...allViews.map((v) => v.lines.join("\n"))].join("\n\n")}\n`);
         }
       } catch (error) {
         deps.err(`${PREFIX} ${publicErrorMessage(error)}\n`);
@@ -352,13 +354,12 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
       }
     });
 
-  sentropic
-    .command("workspaces")
+  cluster.command("workspaces")
     .description("List the sentropic workspaces this account can read: id, role, publishable, name (never the token)")
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
     .option("--json", "machine-readable output")
-    .action((opts: { federation?: string; json?: boolean }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation }, async (rt) => {
+    .action((opts: { cluster?: string; federation?: string; json?: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
         const listing = await listWorkspaces(rt, deps.resolveWorkspace(deps.cwd()));
         const bound = listing.boundWorkspaceRef;
         if (opts.json) {
@@ -375,14 +376,14 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
           listing.workspaces.length === 0
             ? `${PREFIX} no workspace is readable by this account${where}`
             : `${PREFIX} ${listing.workspaces.length} workspace${listing.workspaces.length === 1 ? "" : "s"} readable by this account${where}` +
-                `${marked ? " (* = bound here)" : ""}; bind one with \`h2a sentropic bind <workspace-id>\`. ` +
+                `${marked ? " (* = bound here)" : ""}; bind one with \`h2a cluster bind <workspace-id>\`. ` +
                 "publishable is a hint: the server re-checks at each publish",
         );
         if (listing.ignored > 0) rt.log(`${PREFIX} warning: ${listing.ignored} malformed entr${listing.ignored === 1 ? "y was" : "ies were"} ignored`);
         if (listing.staleBinding && bound !== undefined) {
           rt.log(
             `${PREFIX} warning: the workspace bound here (${bound}) is no longer accessible to this account: ` +
-              "bind another one, or `h2a sentropic unbind`",
+              "bind another one, or `h2a cluster unbind`",
           );
         }
         if (listing.foreignBinding) {
@@ -391,12 +392,11 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
       }),
     );
 
-  sentropic
-    .command("bind <workspace-id>")
+  cluster.command("bind <workspace-id>")
     .description("Bind this local workspace to one sentropic workspace you can publish to (checked against workspaces_list)")
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
-    .action((workspaceId: string, opts: { federation?: string }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation }, async (rt) => {
+    .action((workspaceId: string, opts: { cluster?: string; federation?: string }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
         const { binding, checked, listFailed } = await bindWorkspace(rt, { localWorkspace: deps.resolveWorkspace(deps.cwd()), workspaceId });
         if (checked === undefined) {
           rt.log(
@@ -408,7 +408,7 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
           rt.log(
             `${PREFIX} warning: tools/list for workspace ${binding.workspaceId} answered JSON-RPC -32603: this account may not ` +
               `read it${binding.tenantId !== undefined ? ` in tenant ${binding.tenantId}` : ""}; every call carries its workspaceRef, ` +
-              `and \`h2a sentropic tools --federation ${rt.config.federation}\` probes it`,
+              `and \`h2a cluster tools --cluster ${rt.config.federation}\` probes it`,
           );
         }
         rt.log(
@@ -418,24 +418,22 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
       }),
     );
 
-  sentropic
-    .command("unbind")
+  cluster.command("unbind")
     .description("Remove this local workspace's sentropic binding")
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
-    .action((opts: { federation?: string }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation }, async (rt) => {
+    .action((opts: { cluster?: string; federation?: string }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
         const removed = unbindWorkspace(rt, deps.resolveWorkspace(deps.cwd()));
         rt.log(removed ? `${PREFIX} binding removed` : `${PREFIX} this workspace was not bound`);
       }),
     );
 
-  sentropic
-    .command("logout")
+  cluster.command("logout")
     .description("Revoke the token on the authorization server when it offers revocation, then remove it locally")
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, FEDERATION_OPTION_DESCRIPTION)
     .option("--local-only", "only remove the local token; do not call the authorization server")
-    .action((opts: { federation?: string; localOnly?: boolean }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation }, async (rt) => {
+    .action((opts: { cluster?: string; federation?: string; localOnly?: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
         const result = await logout(rt, { localOnly: opts.localOnly === true });
         if (!result.wasLoggedIn) {
           rt.log(`${PREFIX} not logged in`);
@@ -446,19 +444,13 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
       }),
     );
 
-  sentropic
-    .command("tools")
+  cluster.command("tools")
     .description("Probe the publish path: MCP tools/list on a declared federation's resource server with the stored token")
+    .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, "confirm the call to the named declared federation's MCP resource server")
-    .option("--preprod", "alias for --federation preprod")
-    .action((opts: { federation?: string; preprod?: boolean }) =>
-      runSentropicSubcommand(deps, { federation: opts.federation, preprod: opts.preprod }, async (rt) => {
-        if (opts.federation === undefined && opts.preprod !== true) {
-          throw new SentropicPublishError(
-            "usage",
-            "this probe calls the live MCP resource server; pass --federation <name> (or --preprod) to confirm",
-          );
-        }
+    .option("--preprod", "alias for --cluster preprod")
+    .action((opts: { cluster?: string; federation?: string; preprod?: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
+        if (opts.cluster === undefined && opts.federation === undefined && opts.preprod !== true) throw new SentropicPublishError("usage", "this probe calls the live MCP resource server; pass --cluster <alias> (or --federation <name>, or --preprod) to confirm");
         // Anti-exfiltration: the call goes only to a declared federation's resource server (or loopback test server for preprod).
         assertFederationTokenGuard(rt.config);
         const { tools, workspaceId } = await listPublishTools(rt, deps.resolveWorkspace(deps.cwd()));
@@ -469,6 +461,36 @@ export function registerSentropicCommand(program: Command, overrides: Partial<Se
         );
       }),
     );
+}
 
-  return sentropic;
+/** `--cluster` > `--federation`/`--preprod` > the default cluster; nothing selected keeps the historical chain (env > config > preprod). */
+function runClusterVerb(
+  deps: SentropicCliDeps,
+  resolveAlias: (explicit?: string) => string | null,
+  opts: { cluster?: string; federation?: string; preprod?: boolean },
+  action: (rt: PublishRuntime) => Promise<void>,
+): Promise<void> | undefined {
+  try {
+    const target = (opts.cluster !== undefined ? resolveAlias(opts.cluster) : opts.federation ?? (opts.preprod === true ? "preprod" : resolveAlias())) ?? undefined;
+    return runSentropicSubcommand(deps, { ...(target !== undefined ? { federation: target } : {}), ...(opts.preprod === true ? { preprod: true } : {}) }, action);
+  } catch (error) {
+    deps.err(`${PREFIX} ${publicErrorMessage(error)}\n`);
+    deps.setExitCode(1);
+    return undefined;
+  }
+}
+
+/** `h2a sentropic` is gone (owner order, 16/12): every sub-verb, known or not, prints one line on stderr and exits 2. */
+export function registerRemovedSentropicCommand(
+  program: Command,
+  deps: Pick<SentropicCliDeps, "err" | "setExitCode"> = sentropicCliDeps(),
+): void {
+  program
+    .command("sentropic [args...]", { hidden: true })
+    // A removed verb has no help of its own: `--help` prints the same one line.
+    .allowUnknownOption().helpOption(false)
+    .action(() => {
+      deps.err("h2a sentropic was removed; use h2a cluster <verb>\n");
+      deps.setExitCode(2);
+    });
 }

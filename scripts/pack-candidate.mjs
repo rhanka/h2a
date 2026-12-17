@@ -26,12 +26,9 @@ export async function packCandidate(output, { buildId } = {}) {
     for (const result of packed) {
       fs.copyFileSync(result.filename, join(output, result.filename.split('/').at(-1)), fs.constants.COPYFILE_EXCL);
     }
-    // Focus joins the release wave at its own manifest version. It must use
-    // the same artifact/sha proof as the four lockstep packages. Workspace
-    // packs share the loaded-progress-tolerant npm backstop: on a contended
-    // CI runner even a small pack can outlast a 120 s deadline while the
-    // 600 s file-level backstops above still usefully wait.
-    for (const name of ['track', 'h2a-cli', 'focus']) {
+    // Focus and cli join the release wave at their own manifest versions.
+    // They must use the same artifact/sha proof as the four lockstep packages.
+    for (const name of ['track', 'h2a-cli', 'focus', 'cli']) {
       await npmStep(`npm pack --workspace @sentropic/${name}`, ['pack', '--workspace', '@sentropic/' + name, '--pack-destination', output], {
         cwd: repo, timeout: NPM_STEP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
       });

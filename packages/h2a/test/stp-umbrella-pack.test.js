@@ -60,7 +60,7 @@ function installSyntheticPlugin(projectDir, pkgName, pkgJson, cliSource) {
 test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "win32", timeout: 120_000 }, async (t) => {
   const manifest = JSON.parse(readFileSync(cliManifestPath, "utf8"));
   assert.equal(manifest.name, "@sentropic/cli");
-  assert.equal(manifest.version, "0.6.0-pre.1");
+  assert.equal(manifest.version, "0.6.0");
   assert.notEqual(manifest.private, true, "@sentropic/cli must not be marked private");
   assert.equal(manifest.publishConfig?.access, "public");
   assert.equal(manifest.engines?.node, ">=22.15.0");
@@ -82,7 +82,7 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   assert.equal(packed.status, 0, `npm pack failed: ${packed.stderr}`);
   const receipt = JSON.parse(packed.stdout)[0];
   assert.equal(receipt.name, "@sentropic/cli");
-  assert.equal(receipt.version, "0.6.0-pre.1");
+  assert.equal(receipt.version, "0.6.0");
   const tarballPath = join(packDir, receipt.filename);
   assert.ok(existsSync(tarballPath), `tarball must exist at ${tarballPath}`);
 
@@ -152,9 +152,9 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.equal(a.stderr, "");
     assert.equal(b.stderr, "");
     assert.equal(a.stdout, b.stdout);
-    assert.equal(a.stdout.split("\n")[0], "stp 0.6.0-pre.1");
+    assert.equal(a.stdout.split("\n")[0], "stp 0.6.0");
     assert.match(a.stdout, /\bapp 0\.2\.0\b/);
-    assert.match(a.stdout, /\bsurface 0\.6\.0-pre\.1\b/);
+    assert.match(a.stdout, /\bsurface 0\.6\.0\b/);
   }
 
   // 4b. Built-in / runtime-dependency subcommands (`app` and restored `surface`) work after clean install.
@@ -204,7 +204,7 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   assert.equal(invJsonB.status, 0, invJsonB.stderr);
   assert.equal(invJsonA.stdout, invJsonB.stdout);
   const inventory = JSON.parse(invJsonA.stdout);
-  assert.equal(inventory.cliVersion, "0.6.0-pre.1");
+  assert.equal(inventory.cliVersion, "0.6.0");
   const byName = new Map(inventory.commands.map((c) => [c.name, c]));
 
   for (const name of ["commands", "app", "focus", "surface", "agent-stats", "design", "h2a", "knowledge", "remote", "track", "report"]) {
@@ -253,7 +253,9 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     assert.equal(b.stdout, "");
     assert.equal(normalizeOutput(a.stderr), normalizeOutput(b.stderr));
     assert.match(a.stderr, /CLI2/);
-    assert.match(a.stderr, /h2a sentropic login/);
+    // `h2a sentropic` was removed: the hint names the verb that exists.
+    assert.match(a.stderr, /h2a cluster login/);
+    assert.doesNotMatch(a.stderr, /h2a sentropic/);
   }
   {
     const a = runBinary(stpBin, ["harness"], isolatedProject, env);
@@ -371,7 +373,7 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
     rmSync(badH2aDir, { recursive: true, force: true });
   }
 
-  // 8. Existing h2a binary still works unchanged (including h2a sentropic login path).
+  // 8. Existing h2a binary still works unchanged, including the `h2a cluster login` path.
   const h2aVer = spawnSync(process.execPath, [h2aBin, "--version"], { encoding: "utf8", env });
   assert.ifError(h2aVer.error);
   assert.equal(h2aVer.status, 0, h2aVer.stderr);
@@ -382,12 +384,18 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
   assert.equal(h2aHelp.status, 0, h2aHelp.stderr);
   assert.ok(h2aHelp.stdout.length > 0);
 
+  // `h2a sentropic` was removed (owner order, 16/12): its verbs live under `h2a cluster`.
   const h2aSentropicHelp = spawnSync(process.execPath, [h2aBin, "sentropic", "--help"], { encoding: "utf8", env });
   assert.ifError(h2aSentropicHelp.error);
-  assert.equal(h2aSentropicHelp.status, 0, h2aSentropicHelp.stderr);
-  assert.match(h2aSentropicHelp.stdout, /\blogin\b/);
-  assert.match(h2aSentropicHelp.stdout, /\blogout\b/);
-  assert.match(h2aSentropicHelp.stdout, /\bstatus\b/);
+  assert.equal(h2aSentropicHelp.status, 2, h2aSentropicHelp.stderr);
+  assert.equal(h2aSentropicHelp.stdout, "");
+  assert.equal(h2aSentropicHelp.stderr, "h2a sentropic was removed; use h2a cluster <verb>\n");
+  const h2aClusterHelp = spawnSync(process.execPath, [h2aBin, "cluster", "--help"], { encoding: "utf8", env });
+  assert.ifError(h2aClusterHelp.error);
+  assert.equal(h2aClusterHelp.status, 0, h2aClusterHelp.stderr);
+  assert.match(h2aClusterHelp.stdout, /\blogin\b/);
+  assert.match(h2aClusterHelp.stdout, /\blogout\b/);
+  assert.match(h2aClusterHelp.stdout, /\bstatus\b/);
 
   const h2aStpVer = spawnSync(process.execPath, [h2aBin, "stp", "--version"], { encoding: "utf8", env });
   assert.ifError(h2aStpVer.error);
@@ -397,7 +405,7 @@ test("packed-stp-and-sentropic-share-contract", { skip: process.platform === "wi
 
 test("@sentropic/cli library exports preserve 0.5.0 registry, verb, and federation semantics", async () => {
   const cli = await import("../../cli/src/index.mjs");
-  assert.equal(cli.CLI_VERSION, "0.6.0-pre.1");
+  assert.equal(cli.CLI_VERSION, "0.6.0");
   assert.equal(cli.FEDERATION_MANIFEST.length, 6);
   assert.deepEqual(
     cli.FEDERATION_MANIFEST.map((e) => e.name),
