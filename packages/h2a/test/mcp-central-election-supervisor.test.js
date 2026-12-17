@@ -1096,7 +1096,11 @@ test("watchdog thresholds accept only bounded decimal integers independently", a
   const { watchdogThresholds } = await import("../dist/runtime/handover/supervisor-watchdog.js");
   const timeoutKey = "H2A_CENTRAL_WATCHDOG_TIMEOUT_MS";
   const failuresKey = "H2A_CENTRAL_WATCHDOG_MAX_FAILURES";
+  assert.deepEqual(watchdogThresholds(undefined), { timeoutMs: 1000, maxFailures: 3, ignored: [] });
   for (const [timeout, failures, timeoutMs, maxFailures, ignored] of [
+    ["", "", 1000, 3, []],
+    [" 1000 ", "-3", 1000, 3, [timeoutKey, failuresKey]],
+    ["-1000", " 3 ", 1000, 3, [timeoutKey, failuresKey]],
     ["4500", "8", 4500, 8, []],
     [undefined, undefined, 1000, 3, []],
     ["1000", "3", 1000, 3, []],
@@ -1213,11 +1217,34 @@ test("central attachment fences admission on indeterminate directory sync and al
   assert.equal(participants.registry.indeterminate, false);
   assert.equal(existsSync(participants.registry.ownerPath("retry")), false);
   assert.equal(fs.readdirSync(f.stateDir).some(name => name.endsWith(".tmp")), false);
+  failAt = 3;
+  await assert.rejects(participants.attachAsync("revision-failure"), /slow disk failed/);
+  assert.equal(existsSync(participants.registry.ownerPath("revision-failure")), true);
+  assert.equal(participants.registry.indeterminate, true);
+  await assert.rejects(participants.attachAsync("retry"), /reconciliation_required/);
+  participants.registry.reconcile();
+  assert.equal(participants.registry.indeterminate, false);
   failAt = 4;
   await assert.rejects(participants.attachAsync("retry"), /persistence_indeterminate/);
   assert.equal(participants.attachments.size, 0);
   assert.equal(participants.registry.indeterminate, true);
   await assert.rejects(participants.attachAsync("next"), /reconciliation_required/);
+});
+
+test("central attachment resumes a dead generation with a new ownership epoch", linux, async t => {
+  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const f = mkFixture("central-attach-resume-");
+  t.after(() => f.cleanup());
+  const create = processIdentity => Participants.createAsync({
+    root: f.root, directory: f.stateDir, marker: { generation: randomUUID(), processIdentity }
+  });
+  const identity = admission.currentIdentity();
+  const previous = await create({ ...identity, bootId: randomUUID() });
+  const prior = await previous.attachAsync("resume");
+  const current = await create(identity);
+  const { token } = await current.attachAsync("resume", { attachment: { resume: true } });
+  assert.equal(token.ownershipEpoch, prior.token.ownershipEpoch + 1);
+  assert.equal(current.registry.assertOwner(token).value.ownerGeneration, current.marker.generation);
 });
 
 test("T3.3b: --supervised Worker watchdog detects Atomics.wait freeze of main thread with 0 clients and terminates in < 7s", { ...linux, timeout: 30_000 }, async () => {
