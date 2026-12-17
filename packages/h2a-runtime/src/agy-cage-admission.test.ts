@@ -132,4 +132,22 @@ describe("AGY-CAGE-01 C2 admission", () => {
       composeProjects: () => ["e2e-web", "api-test", "test-db", "web-e2e"],
     }))).toMatchObject({ admitted: false, code: "docker" });
   });
+
+  it("load-off-default: load never gates unless the owner enables it, and then it queues", () => {
+    const loadedHost = hostDeps({ load1: () => 40, cores: () => 2 });
+
+    // Owner decision 09/12 is preserved: a heavily loaded host still admits.
+    expect(evaluateAgyCageAdmission(REQUEST, loadedHost)).toMatchObject({ admitted: true });
+    expect(evaluateAgyCageAdmission(REQUEST, { ...loadedHost, loadGating: false })).toMatchObject({ admitted: true });
+
+    // Optional gating queues FIFO for C3 instead of refusing with 75.
+    const queued = evaluateAgyCageAdmission(REQUEST, { ...loadedHost, loadGating: true });
+    expect(queued).toMatchObject({ admitted: false, outcome: "queue", code: "load" });
+    expect(Object.hasOwn(queued, "exitCode")).toBe(false);
+
+    // Load equal to the core count is saturated but not above it.
+    expect(evaluateAgyCageAdmission(REQUEST, {
+      ...hostDeps(), loadGating: true, load1: () => 2, cores: () => 2,
+    })).toMatchObject({ admitted: true });
+  });
 });
