@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -20,10 +20,9 @@ import {
 // Two things are pinned here:
 //
 // 1. The ADAPTER. The qualified sample is read at the native host from
-//    `CLOCK_BOOTTIME`, and `utcErrorBoundMs` is EVIDENCE the operating system
-//    publishes (chrony's own `System time` skew), never a constant this build
-//    chose. A host with no published evidence has no qualified sample, and an
-//    unqualified clock authorizes nothing.
+//    `CLOCK_BOOTTIME`, and `utcErrorBoundMs` is EVIDENCE the time daemon
+//    publishes, never a constant this build chose. A host with no evidence has
+//    no qualified sample, and an unqualified clock authorizes nothing.
 // 2. The EFFECT boundary. A lease deadline and an authority deadline are
 //    absolute server stamps: they are matched to the UTC upper bound of the
 //    anchor sample, projected onto the boot clock once, and both bounds must
@@ -52,38 +51,6 @@ function fixture() {
   const sid = nativeCatalogueSid("r4n-session");
   writeCatalogueIdsIndex([sid], options);
   return { base, root, env, options, sid };
-}
-
-/** A chrony tracking file: the source of the UTC error bound. */
-function chronyTracking({ skewSeconds }) {
-  return [
-    "Reference ID    : 1A2B3C4D (ntp.example)",
-    "Stratum         : 2",
-    `System time     : ${skewSeconds.toFixed(9)} seconds fast of NTP time`,
-    "Last offset     : +0.000000000 seconds",
-    "RMS offset      : 0.000123456 seconds",
-    "Frequency       : 3.721 ppm slow",
-    "Residual freq   : +0.000 ppm",
-    "Skew            : 0.004 ppm",
-    "Root delay      : 0.012345678 seconds",
-    "Root dispersion : 0.000234567 seconds",
-    "Update interval : 1045.2 seconds",
-    "Leap status     : Normal",
-    ""
-  ].join("\n");
-}
-
-function writeClockDir(base, { skewSeconds = 0.0005, missing = false } = {}) {
-  const clockDir = join(base, "clock");
-  mkdirSync(clockDir, { recursive: true });
-  if (!missing) {
-    writeFileSync(join(clockDir, "tracking"), chronyTracking({ skewSeconds }), { mode: 0o644 });
-    // `refclock_sources` is optional evidence; the adapter must not need it.
-    writeFileSync(join(clockDir, "sources"), "MS Name/IP address Stratum Poll Reach LastRx Last sample\n", {
-      mode: 0o644
-    });
-  }
-  return clockDir;
 }
 
 function makeClocks(start) {
@@ -296,93 +263,50 @@ function makeSetup(fx, { leaseAfterMs = 10_000, bootSource, anchor } = {}) {
 
 // --- the adapter ---------------------------------------------------------
 
-test("RA-R4-08: the clock adapter reads its UTC uncertainty from the OS, not from a constant", () => {
-  const base = mkdtempSync(join(process.env.TMPDIR, "r4nc-"));
-  try {
-    const clockDir = writeClockDir(base, { skewSeconds: 0.0125 });
-    const read = readQualifiedNativeClock({
-      clockDir,
-      bootTimeMs: () => 1_234_567,
-      utcMs: () => READY
-    });
-    assert.equal(read.ok, true, "a published skew is a qualified sample");
-    assert.equal(read.sample.bootTimeMs, 1_234_567);
-    assert.equal(read.sample.utcMs, READY);
-    // 0.0125 s fast => 12.5 ms of uncertainty, rounded UP: an upper bound that
-    // rounds down is an extension.
-    assert.equal(read.sample.utcErrorBoundMs, 13);
-    assert.notEqual(read.sample.utcErrorBoundMs, MAX_UTC_ERROR_MS);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
+test("RA-R4-08: the injected sources are the only way a sample is qualified", () => {
+  // Production reads `chronyc -n tracking` (the C5-UTC cases). This seam
+  // exists for tests and for `up`, which hands the client its own readings.
+  const read = readQualifiedNativeClock({
+    bootTimeMs: () => 1_234_567,
+    utcMs: () => READY,
+    utcErrorBoundMs: () => 13
+  });
+  assert.equal(read.ok, true);
+  assert.equal(read.sample.bootTimeMs, 1_234_567);
+  assert.equal(read.sample.utcMs, READY);
+  assert.equal(read.sample.utcErrorBoundMs, 13);
 
-test("RA-R4-08: no published uncertainty means no qualified sample", () => {
-  const base = mkdtempSync(join(process.env.TMPDIR, "r4nc-"));
-  try {
-    const clockDir = writeClockDir(base, { missing: true });
-    const read = readQualifiedNativeClock({
-      clockDir,
-      bootTimeMs: () => 1_234_567,
-      utcMs: () => READY
-    });
-    assert.equal(read.ok, false);
-    // No published bound: the source throws, and a source that cannot state
-    // its own accuracy produces no valid reading at all.
-    assert.equal(read.reason, "clock-invalid");
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
+  // No injected bound is no evidence: the sample is refused, never given a
+  // constant this build chose.
+  const unbounded = readQualifiedNativeClock({ bootTimeMs: () => 1_234_567, utcMs: () => READY });
+  assert.equal(unbounded.ok, false);
+  assert.equal(unbounded.reason, "clock-unqualified");
 
-test("RA-R4-08: an uncertainty above the qualification limit refuses the sample", () => {
-  const base = mkdtempSync(join(process.env.TMPDIR, "r4nc-"));
-  try {
-    const clockDir = writeClockDir(base, { skewSeconds: 0.4 });
-    const read = readQualifiedNativeClock({
-      clockDir,
-      bootTimeMs: () => 1_234_567,
-      utcMs: () => READY
-    });
-    assert.equal(read.ok, false);
-    assert.equal(read.reason, "clock-uncertain");
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
+  // An unreadable boot source is an invalid sample, never zero elapsed time.
+  const unreadable = readQualifiedNativeClock({
+    bootTimeMs: () => {
+      throw new Error("boottime-unavailable");
+    },
+    utcMs: () => READY,
+    utcErrorBoundMs: () => 13
+  });
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.reason, "clock-invalid");
 
-test("RA-R4-08: an unreadable boot source is an invalid sample, never zero elapsed time", () => {
-  const base = mkdtempSync(join(process.env.TMPDIR, "r4nc-"));
-  try {
-    const clockDir = writeClockDir(base);
-    const read = readQualifiedNativeClock({
-      clockDir,
-      bootTimeMs: () => {
-        throw new Error("boottime-unavailable");
-      },
-      utcMs: () => READY
-    });
-    assert.equal(read.ok, false);
-    assert.equal(read.reason, "clock-invalid");
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
+  // A bound above the qualification limit refuses the sample.
+  const uncertain = readQualifiedNativeClock({
+    bootTimeMs: () => 1_234_567,
+    utcMs: () => READY,
+    utcErrorBoundMs: () => MAX_UTC_ERROR_MS + 1
+  });
+  assert.equal(uncertain.ok, false);
+  assert.equal(uncertain.reason, "clock-uncertain");
 
-test("RA-R4-08: the default sources publish the real boot clock and wall clock", () => {
-  const base = mkdtempSync(join(process.env.TMPDIR, "r4nc-"));
-  try {
-    const clockDir = writeClockDir(base);
-    const sources = qualifiedNativeClockSources({ clockDir });
-    const boot = sources.bootTimeMs();
-    const utc = sources.utcMs();
-    assert.equal(Number.isFinite(boot), true, "the boot clock is readable");
-    assert.equal(boot >= 0, true);
-    assert.equal(Math.abs(utc - Date.now()) < 60_000, true, "utc is the wall clock");
-    assert.equal(Number.isFinite(sources.utcErrorBoundMs()), true);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
+  // The default sources still publish the real boot and wall clocks.
+  const sources = qualifiedNativeClockSources({});
+  const boot = sources.bootTimeMs();
+  assert.equal(Number.isFinite(boot) && boot >= 0, true, "the boot clock is readable");
+  assert.equal(Math.abs(sources.utcMs() - Date.now()) < 60_000, true, "utc is the wall clock");
 });
 
 // --- the effect boundary -------------------------------------------------
