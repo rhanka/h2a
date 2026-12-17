@@ -357,6 +357,19 @@ export interface TrunkClientOptions {
    */
   readonly qualifiedClockSources?: QualifiedNativeClockOptions;
   readonly onEnrolmentRevoked?: (enrolment: TrunkEnrolment) => void;
+  /**
+   * H9 (review amendment 11): every terminal end of the link, to a listener that
+   * is NOT the terminal consumer.
+   *
+   * The consumer releases leases; this is what the runner (and through it the
+   * detached worker) needs in order to leave. One callback, both consumers:
+   * without it a killed worker kept a whole process resident on a link the
+   * broker had already dropped.
+   */
+  readonly onLinkTerminated?: (info: {
+    readonly cause: TrunkLinkTerminationCause;
+    readonly at: number;
+  }) => void;
   readonly onAudit?: (event: TrunkAuditEvent) => void;
   readonly onLinkEvent?: (event: {
     readonly kind: string;
@@ -578,6 +591,13 @@ export class TrunkClient {
   #lastBrokerPongSentBootMs: number | null = null;
   /** H7: no dial before this boot reading; `null` when nothing holds us back. */
   #resumeHoldOffUntilBootMs: number | null = null;
+  /**
+   * H9 (review amendment 11): a `bye` left on this link, whichever path sent it.
+   * The kill path writes its own acknowledged `bye` before the drain is asked to
+   * stop the link, so a drain that only reported what `stop` itself managed to
+   * write would under-report the one `bye` the broker actually waits for.
+   */
+  #byeFlushed = false;
   #statusRetryTimer: unknown = null;
   #pendingStatusPatch: Partial<TrunkLinkStatus> | null = null;
   #instanceManager: TrunkInstanceManager | null = null;
@@ -664,6 +684,8 @@ export class TrunkClient {
     }
     this.#terminalStopped = false;
     this.#clearReconnectTimer();
+    // A new link has flushed nothing: the latch describes THIS connection.
+    this.#byeFlushed = false;
     return this.#attemptConnect();
   }
 
@@ -700,9 +722,14 @@ export class TrunkClient {
           ...(bye?.reason !== undefined ? { reason: bye.reason } : {}),
           ...(bye?.killId !== undefined ? { killId: bye.killId } : {})
         });
+        if (byeSent) this.#byeFlushed = true;
       }
       this.#teardownConnection(conn, reason, { notifyLoss: false });
     }
+    // A `bye` this client already flushed on this link counts: on the kill path
+    // it is the one the broker is waiting for, and it was written before the
+    // drain arrived.
+    byeSent = byeSent || this.#byeFlushed;
     const at = this.#opts.clock.now();
     this.#activeAuthority = null;
     this.#state = "stopped";
@@ -710,7 +737,7 @@ export class TrunkClient {
     this.#instanceManager?.dispose();
     this.#clearStatusRetryTimer();
     this.#emitLinkEvent({ kind: "stopped", at, reason });
-    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "stopped", at });
+    this.#notifyLinkTerminated("stopped", at);
     return { byeSent };
   }
 
@@ -850,7 +877,7 @@ export class TrunkClient {
       // Remote control is off: nothing local may keep authorizing effects.
       this.#fenceRunnerAuthority();
       this.#state = "disabled";
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
+      this.#notifyLinkTerminated("disabled", this.#opts.clock.now());
       return { ok: false, reason: "remote-control-disabled" };
     }
     if (isRemoteControlKilledByEnv(env)) {
@@ -863,7 +890,7 @@ export class TrunkClient {
       this.#emitAudit({ kind: "kill-switch-env", reason: "killed-by-env" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed-by-env" });
       this.#fenceRunnerAuthority();
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
+      this.#notifyLinkTerminated("killed", at);
       return { ok: false, reason: "killed-by-env" };
     }
     if (readRemoteControlKillFlag(this.#opts.root).kill) {
@@ -875,7 +902,7 @@ export class TrunkClient {
       this.#emitAudit({ kind: "kill-switch-file", reason: "killed" });
       this.#emitLinkEvent({ kind: "killed", at, reason: "killed" });
       this.#fenceRunnerAuthority();
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "killed", at });
+      this.#notifyLinkTerminated("killed", at);
       return { ok: false, reason: "killed" };
     }
     if (!this.#opts.contract) {
@@ -1199,7 +1226,7 @@ export class TrunkClient {
         updatedAt: at
       });
       this.#emitAudit({ kind: "auth-refused", reason: code });
-      this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "auth-refused", at });
+      this.#notifyLinkTerminated("auth-refused", at);
       return;
     }
     this.#scheduleReconnectBackoff();
@@ -2025,7 +2052,7 @@ export class TrunkClient {
           this.#clearReconnectTimer();
           this.#teardownConnection(conn, "remote-control-disabled", { notifyLoss: false });
           this.#state = "disabled";
-          this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: "disabled", at: this.#opts.clock.now() });
+          this.#notifyLinkTerminated("disabled", this.#opts.clock.now());
           return;
         }
         scheduleKillWatchdog();
@@ -2112,7 +2139,7 @@ export class TrunkClient {
     if (state === "killed") {
       kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), killId === undefined ? {} : { killId });
       if (kill.ok && !conn.closed) {
-        this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye });
+        if (this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye })) this.#byeFlushed = true;
         this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });
       } else if (!kill.ok) {
         this.#emitAudit({
@@ -2139,7 +2166,18 @@ export class TrunkClient {
     });
     this.#emitAudit({ kind: `link-${state}`, reason, linkGeneration: conn.linkGeneration });
     this.#emitLinkEvent({ kind: state, at, reason, linkGeneration: conn.linkGeneration });
-    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause: state, at });
+    this.#notifyLinkTerminated(state, at);
+  }
+
+  /**
+   * H9 (review amendment 11): one notification, two listeners. The terminal
+   * consumer releases the leases it held; the runner-side listener is what the
+   * detached worker uses to LEAVE, which is the half a killed worker used to
+   * miss while staying resident on a link the broker had already dropped.
+   */
+  #notifyLinkTerminated(cause: TrunkLinkTerminationCause, at: number): void {
+    this.#opts.terminalConsumer?.onLinkTerminated?.({ cause, at });
+    this.#opts.onLinkTerminated?.({ cause, at });
   }
 
   #closeSyncFault(conn: ActiveConnectionState): void {

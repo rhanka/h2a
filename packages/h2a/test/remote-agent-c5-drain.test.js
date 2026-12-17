@@ -473,7 +473,7 @@ test("C5-DRN-05: `down` answers only after the record and lock are cleared", { t
     // old worker still held the record or the lock would let the next `up` be
     // told a runner is active -- or be refused the lock -- for a worker that is
     // already leaving.
-    assert.equal(readRemoteRunnerRecord(fx.options), undefined, "the record was cleared before the answer");
+    assert.equal(readRemoteRunnerRecord(fx.options), null, "the record was cleared before the answer");
     const exit = await waitExit(child, 5_000);
     assert.equal(exit.code, 0, `clean exit: ${JSON.stringify(exit)}`);
   } finally {
