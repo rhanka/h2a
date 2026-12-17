@@ -1463,3 +1463,53 @@ test('hardens inline dossier images: SVG refused, raster dimension and frame cap
   } finally { rmSync(outsideDir, { recursive: true, force: true }) }
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+test('composition-v1-from-dossier-is-valid-and-pinned', async () => {
+  const focus = await import('@sentropic/focus')
+  const { buildFocusDossier, buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+  const doc = withEcosystemDiagram(fixture())
+  const original = structuredClone(doc)
+  const composition = focus.composeDecisionDossier(doc)
+  assert.deepEqual(doc, original)
+  assert.deepEqual(focus.composeDecisionDossier(doc), composition)
+  assert.deepEqual(Object.keys(composition), ['pages'])
+  assert.deepEqual(composition.pages.map(p => p.role), ['title', 'stakes', 'stakes', 'diagram', 'question', 'question', 'stakes'])
+  assert.equal(new Set(composition.pages.map(p => p.id)).size, composition.pages.length)
+  const blocks = composition.pages.flatMap(p => p.blocks)
+  assert.deepEqual([...new Set(blocks.map(b => b.sectionId))], doc.sections.map(s => s.id))
+  assert.deepEqual(blocks.find(b => b.kind === 'diagram'), {
+    kind: 'diagram', sectionId: doc.sections[1].id, frame: 'column-992',
+  })
+  assert.ok(blocks.some(b => b.kind === 'paragraph' && b.runs.some(r => r.kind === 'strong')))
+
+  const { validateComposition } = await import('@sentropic/focus/composition')
+  const schema = JSON.parse(readFileSync(new URL(import.meta.resolve('@sentropic/focus/schemas/focus-composition.v1')), 'utf8'))
+  const { default: Ajv } = await import('ajv/dist/2020.js')
+  const accepts = new Ajv().compile(schema)
+  const { createHash } = await import('node:crypto')
+  const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+  assert.deepEqual(focus.FOCUS_COMPOSITION_PIN, {
+    id: 'focus-composition', version: 1, contentDigest: digest(focus.canonicalJsonString(schema)),
+  })
+  for (const validate of [validateComposition, accepts]) {
+    assert.equal(validate(composition), true)
+    for (const mutate of [
+      p => { p.role = 'unknown' },
+      p => { p.blocks[0].kind = 'unknown' },
+      p => { delete p.blocks[0].sectionId },
+      p => { p.blocks[0].splitPoints = [-1] },
+      p => { p.blocks[0].extra = 'unexpected' },
+    ]) {
+      const invalid = structuredClone(composition)
+      mutate(invalid.pages[0])
+      assert.equal(validate(invalid), false)
+    }
+  }
+  const { html, artifact } = buildFocusReleaseBundle(doc, { includeArtifact: true })
+  assert.equal(html, buildFocusDossier(doc))
+  assert.equal(artifact.compositionJson, focus.canonicalJsonString(composition))
+  assert.deepEqual(JSON.parse(artifact.manifestJson).derived.find(f => f.path === 'composition.json'), {
+    path: 'composition.json', mimeType: 'application/json', bytes: Buffer.byteLength(artifact.compositionJson),
+    digest: digest(artifact.compositionJson),
+  })
+})
