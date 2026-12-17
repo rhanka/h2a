@@ -60,7 +60,7 @@
     {
       "pr": 1050,
       "lot": "cond5 PR1 H1a+H1b+H8",
-      "headSha": "672bb85fb327348cccd01cc57b6b5d378daa0c35",
+      "headSha": "88f0ee31716595e9a82570794faa497357b3a92d",
       "ceiling": 260,
       "review": "ARCH-neon cond5 binding ruling PR1; architect estimate ~250 lines",
       "paths": [
