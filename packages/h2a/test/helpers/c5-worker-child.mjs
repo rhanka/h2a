@@ -90,7 +90,16 @@ const contract = createSimulatedTrunkContractProvider();
 const clock = new FakeClock(Date.now());
 const key = generateNodeKey({ configDir, env });
 if (key.state !== "present") throw new Error(`no node key: ${JSON.stringify(key)}`);
-const peer = new FakeBinaryTrunkPeer({
+// Mark the peer's synchronous close so the parent can detect evidence
+// recorded too late, even if the worker gets another turn before exit.
+class DrainPeer extends FakeBinaryTrunkPeer {
+  dropConnection(conn, reason) {
+    if (!conn.closed) order.push("close");
+    super.dropConnection(conn, reason);
+  }
+}
+
+const peer = new DrainPeer({
   meshId: MESH,
   tenantId: TENANT,
   endpoint: ENDPOINT,
