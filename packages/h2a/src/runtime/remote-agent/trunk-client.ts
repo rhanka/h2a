@@ -2428,9 +2428,15 @@ export class TrunkClient {
   resumeRecovery(reason = "clock-jump"): { readonly ok: boolean; readonly holdOffMs: number } {
     if (this.#terminalStopped) return { ok: false, holdOffMs: 0 };
     this.#fenceRunnerAuthority();
+    clearQualifiedClockAnchor({ root: this.#opts.root });
     const conn = this.#activeConn;
     const at = this.#opts.clock.now();
-    if (conn !== null) this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
+    if (conn !== null) {
+      if (conn.phase === "ready" || conn.phase === "syncing") this.#sendRecord(conn, { t: "bye", ch: 0 });
+      this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
+      // A synchronous close or send failure may have scheduled normal backoff.
+      this.#clearReconnectTimer();
+    }
     this.#state = "disconnected";
     this.#persistStatus({ state: "disconnected", reason: `resume-recovery:${reason}`, updatedAt: at });
     this.#emitLinkEvent({ kind: "resume-recovery", at, reason });
