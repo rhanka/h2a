@@ -13,6 +13,7 @@ import {
   publishRunnerAuthority,
   runRemoteControlVerb,
   setShareOptIn,
+  localBootDeadline,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
 import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
@@ -92,9 +93,17 @@ function makeAuthoritative(fx) {
     serverNowMs: NOW
   });
   assert.equal(published.state, "valid", JSON.stringify(published));
+  const anchorSample = { bootTimeMs: liveBootMs(), utcMs: NOW, utcErrorBoundMs: 5 };
+  // REVUE Q4: one atomic record pairing the sample with the deadline it was
+  // taken for, the boot bound projected from it, and the identity it belongs to.
   publishQualifiedClockAnchor({
     root: fx.root,
-    sample: { bootTimeMs: liveBootMs(), utcMs: NOW, utcErrorBoundMs: 5 },
+    anchor: {
+      sample: anchorSample,
+      boundExpiresAtMs: NOW + 600_000,
+      bootDeadlineMs: localBootDeadline(anchorSample, NOW + 600_000),
+      ...IDS
+    },
     replace: true
   });
   const opted = setShareOptIn({

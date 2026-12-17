@@ -7,6 +7,7 @@ import {
   TrunkClient,
   acquireRunnerLock,
   checkQualifiedClock,
+  clearQualifiedClockAnchor,
   createEmptyCatalogueSource,
   createNativeEffectGate,
   generateNodeKey,
@@ -32,14 +33,17 @@ import {
 //    clock removes the anchor a previous authority left behind, so the gate
 //    cannot keep authorizing on a sample taken for another boot reading.
 // 2. FRESH PROJECTION (G11/Q4): each strictly newer `authority.renew` takes its
-//    own sample and projects its own boot deadline, which is what lets a
-//    multi-hour session survive: one fixed anchor spends the 0.2 % rate guard
-//    and stops authorizing within seconds of the handshake.
+//    own sample and publishes its own anchor, which is what lets a multi-hour
+//    session survive: one fixed anchor spends the 0.2 % rate guard and stops
+//    authorizing within seconds of the handshake.
 // 3. NO EXTENSION (Q4.1): a renewal whose deadline does NOT advance keeps the
-//    sample its deadline was already matched to.
+//    anchor its deadline was already matched to.
 //
-// The gate itself (G9) now judges the deadline instead of only asking that an
-// anchor exists.
+// The anchor these tests publish is the version 2 record: ONE file pairing the
+// sample with the deadline it was taken for, the boot bound projected from it,
+// and the broker identity that deadline belongs to (REVUE Q4). The gate (G9)
+// judges that stored pair, and refuses when either half names something other
+// than the authority it is asked about.
 
 const NOW = 1_700_000_000_000;
 const BOOT_AT_NOW = 1_000_000;
@@ -51,6 +55,7 @@ const ENROLMENT = {
   enrolmentRef: "enr-c5exp"
 };
 const IDS = { brokerGeneration: "7", bootId: "7", stateGeneration: "9", trunkId: "42" };
+const ANCHOR_IDS = { brokerGeneration: "7", bootId: "7", trunkId: "42" };
 
 /** Let a settled promise chain run; cheap and deterministic. */
 const tick = () => new Promise((r) => setImmediate(r));
@@ -172,7 +177,12 @@ test("C5-EXP-01 an unqualified ready removes the old anchor", async () => {
     assert.equal(
       publishQualifiedClockAnchor({
         root: fx.root,
-        sample: { bootTimeMs: BOOT_AT_NOW - 100_000, utcMs: NOW - 3_600_000, utcErrorBoundMs: 40 }
+        anchor: {
+          sample: { bootTimeMs: BOOT_AT_NOW - 100_000, utcMs: NOW - 3_600_000, utcErrorBoundMs: 40 },
+          boundExpiresAtMs: NOW - 3_000_000,
+          bootDeadlineMs: BOOT_AT_NOW - 100_000,
+          ...ANCHOR_IDS
+        }
       }).ok,
       true
     );
@@ -233,11 +243,22 @@ test("C5-EXP-03 renewals still authorize after 60 minutes", async () => {
       assert.equal(record.state, "valid", "the durable authority is still being renewed");
       const anchor = link.anchor();
       assert.equal(anchor.state, "valid", "the anchor is still readable");
-      assert.equal(anchor.sample.utcMs, link.clock.now(), "the anchor is the LAST renewal's own sample");
+      assert.equal(anchor.anchor.sample.utcMs, link.clock.now(), "the anchor is the LAST renewal's own sample");
+      // The stored projection is the one this deadline was matched to, and the
+      // gate judges that stored pair rather than recomputing a bound.
+      assert.equal(anchor.anchor.boundExpiresAtMs, record.record.authorityExpiresAtMs);
+      assert.equal(
+        anchor.anchor.bootDeadlineMs,
+        localBootDeadline(anchor.anchor.sample, record.record.authorityExpiresAtMs)
+      );
       const bootNow = BOOT_AT_NOW + (link.clock.now() - NOW);
-      const projected = localBootDeadline(anchor.sample, record.record.authorityExpiresAtMs);
       assert.deepEqual(
-        checkQualifiedClock(anchor.sample, record.record.authorityExpiresAtMs, projected, bootNow),
+        checkQualifiedClock(
+          anchor.anchor.sample,
+          record.record.authorityExpiresAtMs,
+          anchor.anchor.bootDeadlineMs,
+          bootNow
+        ),
         { state: "valid" },
         "an hour in, the qualified clock still authorizes the current window"
       );
@@ -258,12 +279,13 @@ test("C5-EXP-04 a renewal never extends an earlier deadline", async () => {
       await link.settled();
       const first = link.anchor();
       assert.equal(first.state, "valid");
-      assert.equal(first.sample.utcMs, NOW);
+      assert.equal(first.anchor.sample.utcMs, NOW);
+      assert.equal(first.anchor.boundExpiresAtMs, NOW + WINDOW_MS);
 
       // The same deadline again. The client accepts it (only a shrinking
-      // deadline is malformed), takes a fresh sample, and must KEEP the sample
-      // the deadline was matched to: re-projecting the same deadline from a
-      // later sample could move the boot deadline later.
+      // deadline is malformed) and takes a fresh sample, but must KEEP the
+      // anchor the deadline was matched to: re-publishing the same deadline
+      // from a later sample could move the boot deadline later.
       link.clock.advance(2_000);
       link.renew(NOW + WINDOW_MS);
       assert.equal(
@@ -271,7 +293,7 @@ test("C5-EXP-04 a renewal never extends an earlier deadline", async () => {
         true,
         "a fresh sample was taken"
       );
-      assert.deepEqual(link.anchor().sample, first.sample, "the anchor still carries the original sample");
+      assert.deepEqual(link.anchor(), first, "the entire anchor, deadline included, is unchanged");
     } finally {
       link.client.stop("test-teardown");
     }
@@ -299,12 +321,20 @@ function gateFixture() {
   return { ...fx, options, sid, shareRevision: opted.entry.shareRevision, runner: claim.handle.owner.token };
 }
 
-function publishGate(fx, { deadlineMs = NOW + 60_000, boundMs = 50 } = {}) {
+function publishGate(fx, { deadlineMs = NOW + 60_000, boundMs = 50, anchorDeadlineMs, ids = {}, sample } = {}) {
+  const read = sample ?? { bootTimeMs: BOOT_AT_NOW, utcMs: NOW, utcErrorBoundMs: boundMs };
+  const anchorDeadline = anchorDeadlineMs ?? deadlineMs;
   assert.equal(
     publishQualifiedClockAnchor({
       root: fx.root,
-      sample: { bootTimeMs: BOOT_AT_NOW, utcMs: NOW, utcErrorBoundMs: boundMs },
-      replace: true
+      replace: true,
+      anchor: {
+        sample: read,
+        boundExpiresAtMs: anchorDeadline,
+        bootDeadlineMs: localBootDeadline(read, anchorDeadline),
+        ...ANCHOR_IDS,
+        ...ids
+      }
     }).ok,
     true
   );
@@ -344,6 +374,8 @@ test("C5-EXP-02 the gate refuses past the qualified deadline", () => {
     // what the gate judges, not the raw deadline.
     const projection = localBootDeadline({ bootTimeMs: BOOT_AT_NOW, utcMs: NOW, utcErrorBoundMs: 50 }, NOW + 60_000);
     assert.equal(projection, BOOT_AT_NOW + 59_810);
+    const stored = readPublishedQualifiedClock({ root: fx.root });
+    assert.equal(stored.anchor.bootDeadlineMs, projection, "the projection is what was stored");
     assert.equal(ask(fx, { readBootMs: () => projection }).reason, "clock-anchor-expired");
     assert.equal(ask(fx, { readBootMs: () => projection - 1 }).allowed, true);
 
@@ -376,11 +408,43 @@ test("C5-EXP-02 the gate refuses on the UTC bound alone", () => {
   }
 });
 
+test("C5-EXP-02 the gate refuses an anchor published for another identity", () => {
+  const fx = gateFixture();
+  try {
+    publishGate(fx, { ids: { brokerGeneration: "8" } });
+    assert.equal(ask(fx).reason, "clock-anchor-identity", "another broker generation is another authority");
+    publishGate(fx, { ids: { bootId: "8" } });
+    assert.equal(ask(fx).reason, "clock-anchor-identity", "another broker boot is another authority");
+    publishGate(fx, { ids: { trunkId: "43" } });
+    assert.equal(ask(fx).reason, "clock-anchor-identity", "another trunk is another link");
+    publishGate(fx);
+    assert.deepEqual(ask(fx), { allowed: true }, "the matching identity authorizes");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C5-EXP-02 the gate refuses an anchor published for another deadline", () => {
+  const fx = gateFixture();
+  try {
+    // A sample taken for a LATER deadline says nothing about this one, and
+    // re-projecting it here is exactly the extension the ruling forbids. This
+    // is also the crash window: an anchor written without its record must fail
+    // closed rather than pair a sample with a deadline it was not taken for.
+    publishGate(fx, { anchorDeadlineMs: NOW + 120_000 });
+    assert.equal(ask(fx).reason, "clock-anchor-deadline");
+    publishGate(fx, { anchorDeadlineMs: NOW + 60_000 });
+    assert.deepEqual(ask(fx), { allowed: true });
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
 test("C5-EXP-02 an absent anchor still refuses before the deadline is even read", () => {
   const fx = gateFixture();
   try {
     publishGate(fx);
-    rmSync(join(fx.root, "remote-control", "qualified-clock.json"), { force: true });
+    clearQualifiedClockAnchor({ root: fx.root });
     assert.equal(ask(fx).reason, "clock-anchor-absent");
   } finally {
     rmSync(fx.base, { recursive: true, force: true });

@@ -14,6 +14,7 @@ import {
   readShareOptIn,
   runRemoteControlVerb,
   setShareOptIn,
+  localBootDeadline,
   withShareGateDecision,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
@@ -104,9 +105,17 @@ function makeAuthoritative(fx, ids = IDS, clock = { bootTimeMs: liveBootMs() }) 
     serverNowMs: NOW
   });
   assert.equal(published.state, "valid", JSON.stringify(published));
+  const anchorSample = { bootTimeMs: clock.bootTimeMs, utcMs: NOW, utcErrorBoundMs: 5 };
+  // REVUE Q4: one atomic record pairing the sample with the deadline it was
+  // taken for, the boot bound projected from it, and the identity it belongs to.
   publishQualifiedClockAnchor({
     root: fx.root,
-    sample: { bootTimeMs: clock.bootTimeMs, utcMs: NOW, utcErrorBoundMs: 5 },
+    anchor: {
+      sample: anchorSample,
+      boundExpiresAtMs: NOW + 600_000,
+      bootDeadlineMs: localBootDeadline(anchorSample, NOW + 600_000),
+      ...ids
+    },
     replace: true
   });
   const opted = setShareOptIn({

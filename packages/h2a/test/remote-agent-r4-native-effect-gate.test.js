@@ -8,11 +8,13 @@ import {
   createNativeEffectGate,
   createRunnerEffectGate,
   disableRemoteControlServing,
+  localBootDeadline,
   publishQualifiedClockAnchor,
   publishRunnerAuthority,
   revokeAllShareOptIns,
   setShareOptIn
 } from "../dist/runtime/remote-agent/index.js";
+import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
 
 // H2A-RA r4 (BRIEF §8 "The native host independently requires: … current share
 // revision … no local deny or kill state", §5.6 "A new share revision
@@ -49,6 +51,13 @@ function fixture() {
 }
 
 const IDS = { brokerGeneration: "11", bootId: "12", trunkId: "13" };
+
+/** The boot reading this host actually holds: the gate projects onto it. */
+function liveBootMs() {
+  const bootMs = readBootMs({});
+  assert.ok(bootMs !== null, "publishRunnerAuthority needs CLOCK_BOOTTIME too");
+  return bootMs;
+}
 const SID = "n-0123456789abcdef0123456789abcdef";
 
 /**
@@ -90,10 +99,21 @@ function optIn(options, extra = {}) {
  * can be judged on this host, so the gate refuses everything (§8 "qualified
  * clock").
  */
-function publishAnchor(options) {
+function publishAnchor(options, overrides = {}) {
+  const bootTimeMs = options.readBootMs !== undefined ? options.readBootMs() : liveBootMs();
+  const anchorSample = { bootTimeMs, utcMs: NOW, utcErrorBoundMs: 50 };
+  const boundExpiresAtMs = overrides.boundExpiresAtMs ?? NOW + 60_000;
   const published = publishQualifiedClockAnchor({
     root: options.root,
-    sample: { bootTimeMs: 1_000_000, utcMs: NOW, utcErrorBoundMs: 50 }
+    // REVUE Q4: one record, one rename, so the boundary can compare the sample,
+    // the deadline and the identity instead of trusting an unpaired file.
+    anchor: {
+      sample: anchorSample,
+      boundExpiresAtMs,
+      bootDeadlineMs: overrides.bootDeadlineMs ?? localBootDeadline(anchorSample, boundExpiresAtMs),
+      ...(overrides.identity ?? IDS)
+    },
+    replace: true
   });
   assert.equal(published.ok, true, "the fixture must publish a qualified clock anchor");
 }
