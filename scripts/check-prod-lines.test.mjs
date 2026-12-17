@@ -428,7 +428,7 @@ describe('exemption allowlist and matching', () => {
 
   it('checked-in scripts/prod-lines-exemptions.json seeds the PR 1019 CLI1 entry and approved entries', () => {
     const exemptions = loadExemptions(DEFAULT_EXEMPTIONS_PATH);
-    assert.equal(exemptions.length, 4);
+    assert.equal(exemptions.length, 5);
     const seed = exemptions.find((e) => e.pr === 1019 && e.lot === 'CLI1');
     assert.ok(seed);
     assert.equal(seed.pr, 1019);
@@ -463,5 +463,10 @@ describe('exemption allowlist and matching', () => {
     assert.equal(pr1000.lot, 'CM-VAULT V02+V03 grouped');
     assert.equal(pr1000.headSha, '62f482c39076fffa9e4e42f084f16d5dfb7f31b0');
     assert.equal(pr1000.ceiling, 365);
+    const pr1050 = exemptions.find((e) => e.pr === 1050);
+    assert.ok(pr1050);
+    assert.equal(pr1050.lot, 'cond5 PR1 H1a+H1b+H8');
+    assert.equal(pr1050.headSha, '0e97702708314632abef2a8286f297d9df3f3a92');
+    assert.equal(pr1050.ceiling, 260);
   });
 });
