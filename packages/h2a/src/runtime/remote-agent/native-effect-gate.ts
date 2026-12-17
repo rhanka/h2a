@@ -21,7 +21,7 @@
  */
 
 import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
-import { checkQualifiedClock, localBootDeadline } from "./qualified-clock.js";
+import { checkQualifiedClock } from "./qualified-clock.js";
 import {
   readShareOptIn,
   withShareGateDecision,
@@ -55,6 +55,8 @@ export type NativeEffectGateRefusal =
   | "clock-anchor-invalid"
   | "clock-anchor-expired"
   | "clock-anchor-uncertain"
+  | "clock-anchor-identity"
+  | "clock-anchor-deadline"
   | ShareGateFailureReason;
 
 /**
@@ -123,20 +125,33 @@ export function createNativeEffectGate(options: NativeEffectGateOptions): Runner
     }
 
     // 3. The qualified clock the deadlines were matched to (Q4/G9). Having an
-    // anchor is not the question: the anchor's sample is projected onto the
-    // live boot clock for THIS authority's deadline, and both the UTC upper
-    // bound and that projection must still hold at the instant of the effect.
-    // A boot clock the host cannot read refuses, never "zero elapsed".
+    // anchor is not the question: the anchor is ONE record pairing a sample with
+    // the deadline it was taken for and the identity that deadline belongs to,
+    // and all three must be the ones this effect runs under. A boot clock the
+    // host cannot read refuses, never "zero elapsed".
     const anchor = readPublishedQualifiedClock({ root: options.root });
     if (anchor.state === "absent") return { allowed: false, reason: "clock-anchor-absent" };
     if (anchor.state === "invalid") return { allowed: false, reason: "clock-anchor-invalid" };
+    const record0 = record.record;
+    if (
+      anchor.anchor.brokerGeneration !== record0.brokerGeneration ||
+      anchor.anchor.bootId !== record0.bootId ||
+      anchor.anchor.trunkId !== record0.trunkId
+    ) {
+      return { allowed: false, reason: "clock-anchor-identity" };
+    }
+    // A sample published for a DIFFERENT deadline says nothing about this one.
+    // Reprojecting it here is exactly the extension §7 forbids, and refusing
+    // makes a crash between the two files fail closed rather than open.
+    if (anchor.anchor.boundExpiresAtMs !== record0.authorityExpiresAtMs) {
+      return { allowed: false, reason: "clock-anchor-deadline" };
+    }
     const bootNowMs = readBootMs(options);
     if (bootNowMs === null) return { allowed: false, reason: "clock-anchor-invalid" };
-    const bootDeadlineMs = localBootDeadline(anchor.sample, record.record.authorityExpiresAtMs);
     const clock = checkQualifiedClock(
-      anchor.sample,
-      record.record.authorityExpiresAtMs,
-      bootDeadlineMs ?? undefined,
+      anchor.anchor.sample,
+      anchor.anchor.boundExpiresAtMs,
+      anchor.anchor.bootDeadlineMs,
       bootNowMs
     );
     if (clock.state === "expired") return { allowed: false, reason: "clock-anchor-expired" };

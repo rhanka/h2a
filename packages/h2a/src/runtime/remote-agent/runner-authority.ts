@@ -44,6 +44,10 @@ export type RunnerAuthorityRefusal =
   | "clock-anchor-expired"
   /** The anchor's own bound is beyond the qualification limit. */
   | "clock-anchor-uncertain"
+  /** The anchor was published for another broker identity (REVUE Q4). */
+  | "clock-anchor-identity"
+  /** The anchor was published for another deadline (REVUE Q4). */
+  | "clock-anchor-deadline"
   | "excluded"
   | "stale-incarnation"
   | "stale-share-revision"

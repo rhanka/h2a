@@ -57,7 +57,15 @@ export type ChronyBoundRead =
  * outcome is a reportable refusal a caller can log and act on.
  */
 export interface QualifiedClockSampler {
-  sample(): Promise<QualifiedClockSampleResult>;
+  /**
+   * Take a reading. Concurrent callers share ONE read: the ruling requires
+   * samples to be serialized, and two renewals that arrive together must not
+   * spawn two commands whose answers could then be published out of order.
+   *
+   * `fresh` bypasses a settled cache. A NEW `ready` establishes a new authority,
+   * so it must never be qualified by a bound read for the previous one.
+   */
+  sample(options?: { readonly fresh?: boolean }): Promise<QualifiedClockSampleResult>;
 }
 
 export interface QualifiedNativeClockOptions {
@@ -163,6 +171,11 @@ export function readChronyUtcErrorBoundMs(text: string, nowMs: number): ChronyBo
   if (dispersion < 0 || delay < 0) return { ok: false, reason: "clock-invalid" };
   const refTimeMs = refTimeOf(fields.get("Ref time (UTC)"));
   if (refTimeMs === null || !Number.isFinite(nowMs)) return { ok: false, reason: "clock-unqualified" };
+  // A reference reading AHEAD of this host's own UTC reading is an impossible
+  // report, not a good one: one of the two clocks is wrong and the report
+  // cannot say which. The second of slack is chrony's own print granularity
+  // (`Ref time` is truncated to whole seconds), nothing more.
+  if (refTimeMs > nowMs + 1_000) return { ok: false, reason: "clock-invalid" };
   // Standard chrony polls at up to 1 024 s, so an hour tolerates missed polls
   // and still refuses a clock that has been offline for longer.
   if (nowMs - refTimeMs > CHRONY_TRACKING_MAX_REF_AGE_MS) return { ok: false, reason: "clock-unqualified" };
@@ -273,9 +286,13 @@ async function readQualification(
 }
 
 /**
- * The sampler `up` uses at `ready` and on every `authority.renew`. A settled
+ * The sampler `up` uses at `ready` and on every `authority.renew`.
+ *
+ * One read is in flight at a time — a second caller receives that same promise,
+ * so samples are serialized and cannot be published out of order. A settled
  * qualified result serves later calls for at most `cacheMs`; a refusal is
- * dropped immediately so a recovering clock is seen on the next renewal.
+ * dropped immediately, so a clock that failed or timed out can never be
+ * qualified by a bound that was read before it did.
  */
 export function createChronyClockSampler(options: ChronyClockSamplerOptions = {}): QualifiedClockSampler {
   const utcMs = options.utcMs ?? (() => Date.now());
@@ -283,15 +300,20 @@ export function createChronyClockSampler(options: ChronyClockSamplerOptions = {}
     options.readTracking ?? (() => runChronyTracking(options.timeoutMs ?? CHRONY_TRACKING_TIMEOUT_MS));
   const cacheMs = options.cacheMs ?? CLOCK_SAMPLE_MAX_CACHE_MS;
   let cached: { readonly at: number; readonly value: Promise<QualifiedClockSampleResult> } | null = null;
+  let inFlight: Promise<QualifiedClockSampleResult> | null = null;
   return {
-    sample(): Promise<QualifiedClockSampleResult> {
+    sample(sampleOptions = {}): Promise<QualifiedClockSampleResult> {
+      if (inFlight !== null) return inFlight;
       const at = utcMs();
-      if (cached !== null && at - cached.at <= cacheMs) return cached.value;
+      if (sampleOptions.fresh !== true && cached !== null && at - cached.at <= cacheMs) return cached.value;
       const value = readQualification(options, readTracking, utcMs);
+      inFlight = value;
       cached = { at, value };
-      void value.then((result) => {
+      const settle = (result: QualifiedClockSampleResult): void => {
+        if (inFlight === value) inFlight = null;
         if (!result.ok && cached?.value === value) cached = null;
-      });
+      };
+      void value.then(settle, () => settle({ ok: false, reason: "clock-invalid" }));
       return value;
     }
   };
