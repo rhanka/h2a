@@ -35,7 +35,7 @@ export class SentropicPublishError extends Error {
 /** The sentropic session is over (absent, expired, refused refresh, revoked): log in again. */
 export class SentropicLoginRequiredError extends SentropicPublishError {
   constructor(reason: string) {
-    super("login_required", `${reason}; run \`h2a sentropic login\``);
+    super("login_required", `${reason}; run \`h2a cluster login\``);
     this.name = "SentropicLoginRequiredError";
   }
 }
@@ -56,8 +56,8 @@ export class SentropicWorkspaceAccessError extends SentropicPublishError {
     super(
       "workspace_access",
       `${head}: this account cannot use it now (the server re-checks at every call, whatever the bind recorded); ` +
-        "run `h2a sentropic workspaces` to list the workspaces it can publish to, then `h2a sentropic bind <workspace-id>`, " +
-        "or `h2a sentropic unbind`",
+        "run `h2a cluster workspaces` to list the workspaces it can publish to, then `h2a cluster bind <workspace-id>`, " +
+        "or `h2a cluster unbind`",
     );
     this.name = "SentropicWorkspaceAccessError";
   }

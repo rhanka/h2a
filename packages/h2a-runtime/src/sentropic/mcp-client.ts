@@ -188,7 +188,7 @@ function refusal(answer: RpcAnswer, workspaceRef: string | undefined, step: stri
       return new SentropicPublishError(
         "workspace_access",
         "the resource server finds no workspace for this account (access_denied without a workspaceRef): " +
-          "join one, or `h2a sentropic bind <workspace-id>`",
+          "join one, or `h2a cluster bind <workspace-id>`",
       );
     }
     if (code === "access_denied") {
@@ -278,7 +278,7 @@ export async function openMcpSession(opts: McpConnectOptions): Promise<McpSessio
       if (!host && call.workspaceRef === undefined) {
         throw new SentropicPublishError(
           "binding",
-          `${printableToolName(call.name)} acts on a workspace and this workspace is not bound: run \`h2a sentropic bind <workspace-id>\` ` +
+          `${printableToolName(call.name)} acts on a workspace and this workspace is not bound: run \`h2a cluster bind <workspace-id>\` ` +
             "first; nothing was sent",
         );
       }

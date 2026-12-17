@@ -625,7 +625,7 @@ function boundByAnotherAccount(): SentropicPublishError {
   return new SentropicPublishError(
     "binding",
     "this workspace was bound by another account or in another tenant, or under another federation than the one logged in: bind it again " +
-      "(`h2a sentropic workspaces` lists the candidates, then `h2a sentropic bind <workspace-id>`)",
+      "(`h2a cluster workspaces` lists the candidates, then `h2a cluster bind <workspace-id>`)",
   );
 }
 
@@ -675,7 +675,7 @@ export async function listWorkspaces(rt: PublishRuntime, localWorkspace: string 
       "mcp",
       "the resource server does not offer workspaces_list yet" +
         (directory.listFailed ? " (its tools/list answered JSON-RPC -32603)" : "") +
-        ": bind with the explicit sentropic workspace id (`h2a sentropic bind <workspace-id>`); the server checks it at publish",
+        ": bind with the explicit sentropic workspace id (`h2a cluster bind <workspace-id>`); the server checks it at publish",
     );
   }
   return {
@@ -726,7 +726,7 @@ export async function bindWorkspace(
       throw new SentropicPublishError(
         "binding",
         `workspace ${workspaceId} is not one this account can read${claims.tenantId !== undefined ? ` in tenant ${claims.tenantId}` : ""}: ` +
-          "run `h2a sentropic workspaces` to list them; nothing was bound",
+          "run `h2a cluster workspaces` to list them; nothing was bound",
       );
     }
     if (!checked.publishable) {
@@ -794,7 +794,7 @@ export async function preparePublishSession(
   if (binding === undefined) {
     throw new SentropicPublishError(
       "binding",
-      "this workspace is not bound to a sentropic workspace: run `h2a sentropic workspaces`, then `h2a sentropic bind <workspace-id>`",
+      "this workspace is not bound to a sentropic workspace: run `h2a cluster workspaces`, then `h2a cluster bind <workspace-id>`",
     );
   }
   if (!bindingBelongsTo(binding, token, rt.config.federation)) throw boundByAnotherAccount();
@@ -826,7 +826,7 @@ export async function listPublishTools(
     throw new SentropicPublishError(
       "mcp",
       "tools/list failed on the resource server (JSON-RPC -32603): without a bound workspace it lists for a default one " +
-        "and could not bind it (no workspace, or one in another tenant than the token's); bind one: `h2a sentropic bind <workspace-id>`",
+        "and could not bind it (no workspace, or one in another tenant than the token's); bind one: `h2a cluster bind <workspace-id>`",
     );
   }
   if (binding !== undefined && tools.every((name) => HOST_TOOLS.has(name))) {
