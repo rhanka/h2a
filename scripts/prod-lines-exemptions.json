@@ -56,6 +56,37 @@
         "packages/h2a-runtime/src/desktop-github/agent-launch.ts",
         "packages/h2a-runtime/src/desktop-github/incident.ts"
       ]
+    },
+    {
+      "pr": 1015,
+      "lot": "AGY-CAGE C5 lifecycle",
+      "headSha": "6a6095b12bd8aebbccb51f2327d133fcaa75d9de",
+      "ceiling": 600,
+      "review": "review-1015-r3 Astra split ruling cap 600; review-1015-r4 Muse GO",
+      "paths": [
+        "packages/h2a-runtime/src/agy-cage-lifecycle.ts",
+        "packages/h2a-runtime/src/index.ts"
+      ]
+    },
+    {
+      "pr": 1050,
+      "lot": "cond5 PR1 H1a+H1b+H8",
+      "headSha": "88f0ee31716595e9a82570794faa497357b3a92d",
+      "ceiling": 260,
+      "review": "ARCH-neon cond5 binding ruling PR1; architect estimate ~250 lines",
+      "paths": [
+        "packages/h2a/src/runtime/remote-agent/types.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-client.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-control.ts",
+        "packages/h2a/src/runtime/remote-agent/generation-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-worker.ts",
+        "packages/h2a/src/runtime/remote-agent/ready-authority.ts",
+        "packages/h2a/src/runtime/remote-agent/trunk-contract.ts",
+        "packages/h2a/src/runtime/remote-agent/authority-ids.ts",
+        "packages/h2a/src/runtime/remote-agent/runner-authority-store.ts",
+        "packages/h2a/src/runtime/remote-agent/lease-deadline.ts",
+        "packages/h2a/src/runtime/remote-agent/service.ts"
+      ]
     }
   ]
 }

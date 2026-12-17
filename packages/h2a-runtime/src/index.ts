@@ -288,7 +288,8 @@ import {
 import { humanOutputText } from "./human-output.js";
 import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
-import { resolveStrictOwnerStopResume, type StrictOwnerStopResumeOptions } from "./owner-stop-resume.js";
+import { executeStrictOwnerStopLaunch, resolveStrictOwnerStopResume, type StrictOwnerStopResumeOptions }
+  from "./owner-stop-resume.js";
 import {
   defaultListClaudeSessions,
   defaultListProcProcesses,
@@ -6229,34 +6230,33 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (!native.ok) return failStrict("native-host-unavailable", native.reason);
           const { entry: se, convId, managedName, launch, opId, revision } = strictRes;
           const remoteUrl = getConfiguredRemoteOptional();
-          if (!(await guardConvWriters({ convId, cwd: launch.cwd, excludeId: se.id,
-            ...(remoteUrl ? { fetchRemoteSessions: () => listRemoteSessions(remoteUrl) } : {}) }))) {
-            return failStrict("competing-writer", `conversation ${convId} already has a live writer.`);
-          }
           const gwMode = resolveResumedGatewayMode(launch.tool, "auto", launch.gatewayMode, launch.gatewayProvenance);
           const useBare = resolveClaudeBare(launch.tool, launch.bare, gwMode === "gateway");
           const args = localResumeArgs(launch.tool, convId, {
             bare: useBare, manual: isD2ProxiedClaude(launch.tool, gwMode), cwd: launch.cwd,
             ...(launch.remoteControlName ? { remoteControlName: launch.remoteControlName } : {}),
           });
-          let resumeCwd = launch.cwd;
-          let resumeArgs = args;
-          try {
-            await injectLlmMeshGatewayEnv(gwMode, true, managedName, launch.tool);
-            const pf = checkProfileTrustPreflightSync({ profile: launch.tool, cwd: resumeCwd });
-            resumeCwd = pf?.realCwd ?? resumeCwd;
-            resumeArgs = pf ? [...args, ...trustPreflightArgs(pf)] : args;
-          } catch (err) {
-            return failStrict(reportTrustRefusal(err, {}, resumeCwd) ? "trust-refused" : "gateway-unavailable",
-              (err as Error).message);
-          }
-          const started = startNativeSession(launch.tool, localCliCommand(launch.tool), resumeCwd, resumeArgs,
-            se.id, { sessionClass: "background", resumeId: convId });
-          enrollFromRun({
-            profile: launch.tool, slug: se.id, tmuxSession: started.name, hostKind: "local-native", cwd: launch.cwd,
-            sessionClass: "background", convId, bare: useBare, rearmRestorePolicy: false,
-            ...(started.agentPid !== undefined ? { pid: started.agentPid } : {}),
-          });
+          const launched = await executeStrictOwnerStopLaunch({ res: strictRes, registryPath: resolveRegistryPath(),
+            probeNativeSession, nativeSessionState, killSession: killNativeSessionTree,
+            enroll: (started) => enrollFromRun({ profile: launch.tool, slug: se.id, tmuxSession: started.name,
+              hostKind: "local-native", cwd: launch.cwd, convId, sessionClass: "background", bare: useBare,
+              rearmRestorePolicy: false, ...(started.agentPid !== undefined ? { pid: started.agentPid } : {}) }),
+            ...(remoteUrl ? { fetchRemoteSessions: () => listRemoteSessions(remoteUrl) } : {}),
+            prepareLaunch: async () => {
+              try {
+                await injectLlmMeshGatewayEnv(gwMode, true, managedName, launch.tool);
+                const pf = checkProfileTrustPreflightSync({ profile: launch.tool, cwd: launch.cwd });
+                return { cwd: pf?.realCwd ?? launch.cwd, args: pf ? [...args, ...trustPreflightArgs(pf)] : args };
+              } catch (err) {
+                const code = reportTrustRefusal(err, {}, launch.cwd) ? "trust-refused" : "gateway-unavailable";
+                return { ok: false, code, message: (err as Error).message };
+              }
+            },
+            startSession: (cwd, argv, slug, beforeCreate) => startNativeSession(launch.tool,
+              localCliCommand(launch.tool), cwd, argv, slug,
+              { sessionClass: "background", resumeId: convId, refuseExisting: true, beforeCreate }) });
+          if (!launched.ok) return failStrict(launched.code, launched.message);
+          const { started } = launched;
           emitJson({ ok: true, state: "resumed", id: se.id, managedName: started.name, convId, opId, revision });
           return;
         }
