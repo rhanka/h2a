@@ -915,6 +915,13 @@ export class FakeBinaryTrunkPeer {
     return this.sendRecord(conn, { t: "ping", ch: 0, at: this.#clock.now() });
   }
 
+  /**
+   * Close the link from the broker side. The broker cannot drop a link without
+   * telling the client: a real one closes the socket with a close frame, so the
+   * client sees `ws-close-<code>` (`trunk-websocket.ts:89`). `reason` stays the
+   * peer-side label; pass `transport-closed` (or an explicit `ws-close-1006`) to
+   * simulate the case the hold-off exists for, a socket that died with no frame.
+   */
   dropConnection(conn, reason = "network-drop") {
     if (conn.closed) return;
     conn.closed = true;
@@ -925,7 +932,8 @@ export class FakeBinaryTrunkPeer {
     if (conn.linkGeneration !== undefined && typeof this.#trunk.closeLink === "function") {
       this.#trunk.closeLink(conn.linkGeneration);
     }
-    conn.handlers.onClose(reason);
+    const silent = reason === "transport-closed" || reason === "transport-error" || /^ws-close-\d{4}$/.test(reason);
+    conn.handlers.onClose(silent ? reason : "ws-close-1000");
   }
 
   deliverErrorAndClose(conn, errorMessage = "socket-reset") {

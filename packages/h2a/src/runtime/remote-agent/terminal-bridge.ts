@@ -137,6 +137,15 @@ export interface TerminalBridge extends TrunkTerminalConsumer {
   openChannels(sid: string): readonly number[];
   /** The `sid`s this agent serves: those with at least one open channel. */
   servedSids(): readonly string[];
+  /**
+   * H7 (ruling Q6): where the trunk client registers the recovery it runs when
+   * the terminal input detects a clock discontinuity. The bridge is the object
+   * both sides already share, so the callback travels through it rather than
+   * through a second wiring path that could be forgotten.
+   */
+  onClockDiscontinuity(
+    listener: ((info: { readonly reason: "clock-jump" | "clock-uncertain" }) => void) | null
+  ): void;
   dispose(): void;
 }
 
@@ -882,6 +891,10 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         if (!chState.closed) served.add(chState.sid);
       }
       return [...served];
+    },
+
+    onClockDiscontinuity(listener): void {
+      input?.setClockDiscontinuityListener(listener);
     },
 
     onOpen(open: TermOpen, ctx: TrunkChannelContext) {

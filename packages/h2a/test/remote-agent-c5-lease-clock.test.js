@@ -449,10 +449,11 @@ test("C5-HB-02: a reconnect after an unclean loss waits out the broker's pong wi
     await eventually(() => first.phase, (p) => p === "ready", "the runner reached ready");
     assert.equal(up.peer.attemptsFor("c5"), 1);
 
-    // A silent network loss: no close code reached us, so the broker may still
+    // A silent network loss: `transport-closed` is the reason the connector
+    // reports when the socket dies without a close frame, so the broker may still
     // hold this link until its 45 s pong timeout. Dialling now is what gets the
     // workstation durably quarantined (G16).
-    up.peer.dropConnection(first, "network-drop");
+    up.peer.dropConnection(first, "transport-closed");
     const sleepMs = 5_000;
     up.boot.ms += sleepMs;
     up.trunkClock.advance(120_000);
