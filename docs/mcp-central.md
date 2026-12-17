@@ -85,6 +85,23 @@ idle auto-exit (`idleTimeoutMs = 0`), resolves the default root via
 probing `/_h2a-central/ping` in `SERVING`, and maps exits to `0` (normal/paused),
 `1` (transient/watchdog), `2` (config/qualification), and `3` (disk/permissions).
 
+The supervised watchdog probes every 2 seconds when healthy. Each failed
+probe schedules a retry after 500 ms. A successful probe resets the failure
+count. To tolerate short disk stalls, set either or both of these decimal
+integers in `central.env` and restart the unit.
+
+| Setting | Default | Inclusive range |
+| --- | ---: | ---: |
+| `H2A_CENTRAL_WATCHDOG_TIMEOUT_MS` (per probe) | 1000 | 1000–30000 |
+| `H2A_CENTRAL_WATCHDOG_MAX_FAILURES` (consecutive failures) | 3 | 3–20 |
+
+For example, a timeout of `3000` and a failure limit of `5` allow about
+17 seconds from the first probe until restart is triggered if every probe
+times out. Higher settings delay recovery from a genuine freeze. Each time
+the supervised server enters `SERVING`, it writes one line to
+`mcp-central.log` with the effective settings and the names of any invalid
+overrides. Invalid or empty settings fall back independently to their defaults.
+
 The auto-started central runs with a V8 old-space cap of 1024 MB
 (`--max-old-space-size`). Set `H2A_CENTRAL_MAX_OLD_SPACE_MB` (integer within
 `256..4096`) in the environment of the process that starts it to override the

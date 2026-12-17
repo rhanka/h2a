@@ -17,7 +17,7 @@ import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '../../dist/runtime/mcp/tools.js';
 export const descriptor = describeCatalogue(JSON.parse(JSON.stringify(H2A_CLI_MCP_TOOL_DESCRIPTORS)));
 export const json = (value, session) => new Response(JSON.stringify(value), { headers: {
   'content-type': 'application/json', ...(session ? { 'mcp-session-id': session } : {}) } });
-export async function fixture(handler, bridgeOptions = () => ({}), { centralDown = false } = {}) {
+export async function fixture(handler, bridgeOptions = () => ({}), { centralDown = false, startBridge = bridgeCentralMcpStdio } = {}) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-net-'));
   const runtimeBase = join(dir, 'run'), root = join(dir, 'store'), directory = join(runtimeBase, 'h2a-mcp-central');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 }); fs.mkdirSync(root, { mode: 0o700 });
@@ -47,7 +47,7 @@ export async function fixture(handler, bridgeOptions = () => ({}), { centralDown
   const frames = [], input = new PassThrough(), output = new PassThrough(), abort = new AbortController();
   const reader = createInterface({ input: output }); reader.on('line', line => frames.push(JSON.parse(line)));
   const endpoint = port ? `http://127.0.0.1:${port}/mcp` : 'http://127.0.0.1:1/mcp';
-  const running = bridgeCentralMcpStdio({ endpoint, runtimeBase, stdin: input, stdout: output, signal: abort.signal, workspaceRoot: dir,
+  const running = startBridge({ endpoint, runtimeBase, stdin: input, stdout: output, signal: abort.signal, workspaceRoot: dir,
     ...bridgeOptions({ dir, root, runtimeBase }) });
   let failure; void running.catch(e => { failure = e; });
   const wait = async predicate => {
