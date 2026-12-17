@@ -177,6 +177,7 @@ function makeClientFixture(overrides = {}) {
     env,
     enrolment,
     nodeKeyOptions: { configDir: dirs.configDir },
+    ...(overrides.readBootMs ? { authorityStore: { configDir: dirs.configDir, env, readBootMs: overrides.readBootMs } } : {}),
     connector: overrides.connector ?? peer.createConnector(overrides.clientTag ?? "client-1"),
     ...(contract !== undefined ? { contract } : {}),
     clock,
@@ -1009,7 +1010,8 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
 
   // 5c. Transient drop -> new challenge, new generation, new snapshot under watch
   {
-    const fx = makeClientFixture();
+    const clock = new FakeClock();
+    const fx = makeClientFixture({ clock, readBootMs: () => clock.now() });
     try {
       fx.client.start();
       const conn1 = fx.peer.allConnections()[0];
@@ -1019,7 +1021,9 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
       assert.equal(conn1.receivedCatalogue.length, 2);
 
       fx.peer.deliverErrorAndClose(conn1, "net-reset");
-      fx.clock.advance(1_000);
+      fx.clock.advance(46_999);
+      assert.equal(fx.peer.attemptsFor("client-1"), 1, "a local reset leaves the broker's link uncertain");
+      fx.clock.advance(1);
       assert.equal(fx.client.getState(), "ready");
       assert.equal(fx.client.getLinkGeneration(), 2);
       const conn2 = fx.peer.allConnections()[1];
@@ -1441,6 +1445,12 @@ test("instance lifecycle on live link: ready.revokedInstances before snapshot, i
       const fpA = formatWET2Fingerprint(Buffer.from(rawPubA, "base64"));
       assert.match(fpA, /^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/);
       {
+        // C5-HB-02d: the live `fx.client` above has published a pong anchor, so a
+        // client constructed on that root owes the resume hold-off and would come up
+        // `disconnected` instead of `ready`. This sub-block is not testing the
+        // hold-off (lh09 does), it borrows the same root for a second peer, so forget
+        // the anchor first -- the durable wait it stands for is proved in lh09.
+        rmSync(join(fx.dirs.root, "remote-control", "trunk-pong-anchor.json"), { force: true });
         const peerBad = new FakeBinaryTrunkPeer({ meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clock: fx.clock, env: TEST_ENV });
         peerBad.registerEnrolment({ nodeId: fx.key.nodeId, enrolmentRef: "enr-badbind", publicKeyPem: fx.key.publicKeyPem });
         const cBad = new TrunkClient({

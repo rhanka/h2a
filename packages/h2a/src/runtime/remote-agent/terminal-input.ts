@@ -74,6 +74,31 @@ function frameRevision(fromFrame?: string, fromChannel?: string): string | undef
 }
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
+/**
+ * H9: resolve with the work's value, or with `null` once `ms` has passed.
+ *
+ * The timer is REAL (`globalThis.setTimeout`, unref'd) because this is only used
+ * on the exit path, where the injected clock is about to stop being driven: a
+ * budget that only fires when a test advances the clock would not bound a
+ * process that is leaving.
+ */
+function settlesWithin<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), Math.max(0, ms));
+    (timer as { unref?: () => void }).unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    );
+  });
+}
+
 export interface TerminalControlLease {
   readonly role: "controller";
   readonly id: string;
@@ -110,6 +135,16 @@ export interface TerminalInputClock {
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
+}
+
+/**
+ * H9: what a bounded `releaseAllAsync` achieved. `timedOut` means the budget
+ * expired before every host answered; the leases are closed locally either way,
+ * because a drain that waits for a silent host is a drain that does not end.
+ */
+export interface TerminalLeaseReleaseReport {
+  readonly released: number;
+  readonly timedOut: boolean;
 }
 
 export interface TerminalInputAuditEvent {
@@ -149,6 +184,24 @@ export interface TerminalInputOptions {
    * refused once the conservative server-time estimate reaches it.
    */
   readonly deadlineClock?: LeaseDeadlineClock;
+  /**
+   * H7 (ruling Q6): asked once, in the same turn as the leases are released, when
+   * the continuity check fails. The recovery — fence the durable authority, close
+   * the old link, hold off, re-handshake — belongs to the link and not to the
+   * terminal input, so this is a notification and not an action.
+   */
+  readonly onClockDiscontinuity?: (
+    info: { readonly reason: "clock-jump" | "clock-uncertain" }
+  ) => void;
+  /**
+   * H6 (ruling Q4): where the LIVE deadline clock is read. `ready` publishes the
+   * authority record and the qualified anchor the clock is built from, and a
+   * fenced link removes the record, so a caller must ASK for the clock rather
+   * than hand over the one it had at construction — which, before `ready`, is
+   * `undefined` for the life of the process. The reader wins over
+   * `deadlineClock`; `undefined` means no deadline is judged.
+   */
+  readonly readDeadlineClock?: () => LeaseDeadlineClock | undefined;
 }
 
 export interface TerminalInputChannelAttachment {
@@ -173,8 +226,24 @@ export interface TerminalInputModule {
     readonly at: number;
   }): void;
   releaseAll(cause?: string): void;
+  /**
+   * H9 (ruling Q7 step 2): release every lease and WAIT for the host to confirm,
+   * while the channels are still open so the final `term.ctl.state` is written
+   * on a live trunk. Bounded: a host that never answers is reported, not
+   * waited on.
+   */
+  releaseAllAsync(budgetMs: number): Promise<TerminalLeaseReleaseReport>;
   /** RA-3b §7.4: release every lease if the clocks jumped. */
   checkClockContinuity(): void;
+  /** H6: how many leases this module still holds, for the drain and for tests. */
+  heldLeaseCount(): number;
+  /**
+   * H7: where the link registers its recovery. The consumer is built before the
+   * trunk client exists, so the callback is installed rather than passed.
+   */
+  setClockDiscontinuityListener(
+    listener: ((info: { readonly reason: "clock-jump" | "clock-uncertain" }) => void) | null
+  ): void;
   getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined;
   dispose(): void;
 }
@@ -332,6 +401,25 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   const acquireInFlight = new Set<string>();
   let disposed = false;
 
+  /**
+   * H6: the clock to judge with RIGHT NOW. The reader answers the binding the
+   * live link published and `undefined` while the link is fenced, so no effect
+   * is ever judged on the clock of a link that is gone.
+   */
+  let clockDiscontinuityListener = options.onClockDiscontinuity ?? null;
+
+  function liveDeadlineClock(): LeaseDeadlineClock | undefined {
+    return options.readDeadlineClock?.() ?? options.deadlineClock;
+  }
+
+  function heldLeaseCount(): number {
+    let held = 0;
+    for (const lease of leasesBySid.values()) {
+      if (!lease.closing && !lease.incarnationEnded) held += 1;
+    }
+    return held;
+  }
+
   function incKey(sid: string, generation: string, incarnation: string): string {
     return `${sid}\0${generation}\0${incarnation}`;
   }
@@ -416,7 +504,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    */
   function leaseExpired(lease: ActiveLeaseState): boolean {
     if (lease.leaseExpiresAtMs === null) return false;
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return false;
     return deadlineClock.expired(lease.leaseExpiresAtMs);
   }
@@ -428,7 +516,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    * clock the workstation cannot vouch for counts as expired.
    */
   function authorityExpired(): boolean {
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return false;
     return deadlineClock.earliestExpired() !== null;
   }
@@ -440,7 +528,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    * remaining budget is measured with the conservative mapping.
    */
   function validateLeaseDeadline(leaseExpiresAtMs: number | undefined): string | null {
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return null;
     if (leaseExpiresAtMs === undefined || !Number.isFinite(leaseExpiresAtMs)) {
       return "lease-deadline-missing";
@@ -477,7 +565,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       lease.deadlineTimer = null;
     }
     if (lease.leaseExpiresAtMs === null) return;
-    const deadlineClock = options.deadlineClock;
+    const deadlineClock = liveDeadlineClock();
     if (deadlineClock === undefined) return;
     const remaining = lease.leaseExpiresAtMs - deadlineClock.estServerNow();
     if (!(remaining > 0)) {
@@ -495,10 +583,30 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
    * BRIEF §7.4: a divergence above the threshold is a suspend or a clock
    * step. Every remote lease is released at once and the caller re-handshakes,
    * because no deadline computed across the discontinuity is trustworthy.
+   *
+   * H6 (ruling Q4): the clock is re-read every tick, and a binding that CHANGED
+   * — a fresh `ready` published a fresh authority — is not a discontinuity of
+   * the machine: the new clock starts its own baseline. What it does change is
+   * what the leases still held may do. They are re-judged against the new clock
+   * before the next tick, so a lease whose deadline the new clock already shows
+   * as spent is closed rather than revived across the gap the rebind happened
+   * in, which is exactly the grace the ruling refuses to extend.
    */
   function checkClockContinuity(): void {
-    const deadlineClock = options.deadlineClock;
-    if (deadlineClock === undefined || disposed) return;
+    if (disposed) return;
+    const deadlineClock = liveDeadlineClock();
+    if (deadlineClock === undefined) {
+      lastDeadlineClock = undefined;
+      return;
+    }
+    if (deadlineClock !== lastDeadlineClock) {
+      lastDeadlineClock = deadlineClock;
+      // The new clock takes its baseline now, so the very next tick measures the
+      // interval since the binding instead of spending a tick establishing it.
+      deadlineClock.observeContinuity();
+      rejudgeHeldLeases(deadlineClock);
+      return;
+    }
     const continuity = deadlineClock.observeContinuity();
     if (continuity.ok) return;
     deadlineClock.invalidate(continuity.reason ?? "clock-uncertain");
@@ -507,16 +615,38 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       closeLeaseAtDeadline(lease, "clock-jump");
     }
     audit("control-clock-continuity", 0, "", { reason: continuity.reason });
+    // H7: the leases are gone and the clock is invalid; the link has to be
+    // re-established before anything can be authorized again.
+    clockDiscontinuityListener?.({ reason: continuity.reason ?? "clock-uncertain" });
+  }
+
+  /** H6: judge every lease still held against the clock that now judges. */
+  function rejudgeHeldLeases(deadlineClock: LeaseDeadlineClock): void {
+    for (const lease of [...leasesBySid.values()]) {
+      if (lease.closing || lease.incarnationEnded) continue;
+      if (leaseExpired(lease)) {
+        closeLeaseAtDeadline(lease, "lease-expired");
+        continue;
+      }
+      armDeadlineTimer(lease);
+    }
   }
 
   // RA-3b (BRIEF §7.4): the 1 s tick that detects a suspend or clock step.
-  // Only a module that was given a deadline clock runs it, and `unref` keeps a
-  // short-lived process from being held open by it.
+  // Only a module that was given a way to read a deadline clock runs it, and
+  // `unref` keeps a short-lived process from being held open by it. H6: the
+  // tick runs whenever a clock COULD exist, because the binding is created by a
+  // `ready` that arrives after this module is built.
   let continuityTimer: unknown = null;
+  let lastDeadlineClock: LeaseDeadlineClock | undefined;
   scheduleContinuityTick();
 
+  function hasDeadlineClockSource(): boolean {
+    return options.readDeadlineClock !== undefined || options.deadlineClock !== undefined;
+  }
+
   function scheduleContinuityTick(): void {
-    if (disposed || options.deadlineClock === undefined) return;
+    if (disposed || !hasDeadlineClockSource()) return;
     continuityTimer = clock.setTimeout(() => {
       continuityTimer = null;
       if (disposed) return;
@@ -1592,6 +1722,38 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
   }
 
+  /**
+   * H9 (ruling Q7 step 2): the same release, awaited.
+   *
+   * The bound is REAL time, not the injected clock: this runs on the exit path,
+   * where the process is about to leave and a `setTimeout` on a test clock would
+   * never fire. `closeEpoch` still runs for a lease whose host never answered,
+   * so the port is closed and the epoch logged even when `timedOut` is set --
+   * what the caller loses in that case is the host's confirmation, not the
+   * release.
+   */
+  async function releaseAllAsync(budgetMs: number): Promise<TerminalLeaseReleaseReport> {
+    const held = [...leasesBySid.values()].filter((lease) => !lease.closing && !lease.incarnationEnded);
+    if (held.length === 0) return { released: 0, timedOut: false };
+    let released = 0;
+    let timedOut = false;
+    await Promise.all(
+      held.map(async (lease) => {
+        const answered = await settlesWithin(
+          (async (): Promise<boolean> => {
+            await lease.port.release(lease.lease);
+            return true;
+          })(),
+          budgetMs
+        );
+        if (answered) released += 1;
+        else timedOut = true;
+        closeEpoch(lease, "released");
+      })
+    );
+    return { released, timedOut };
+  }
+
   return {
     attachChannel(attachment: TerminalInputChannelAttachment): void {
       if (disposed) return;
@@ -1724,6 +1886,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       releaseAll(cause);
     },
 
+    releaseAllAsync(budgetMs: number): Promise<TerminalLeaseReleaseReport> {
+      return releaseAllAsync(budgetMs);
+    },
+
     getLog(sid: string, generation: string, incarnation: string): TerminalInputLog | undefined {
       return logsByIncarnation.get(incKey(sid, generation, incarnation));
     },
@@ -1731,6 +1897,14 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     /** RA-3b: run the continuity check now (the tick does it every second). */
     checkClockContinuity(): void {
       checkClockContinuity();
+    },
+
+    heldLeaseCount(): number {
+      return heldLeaseCount();
+    },
+
+    setClockDiscontinuityListener(listener): void {
+      clockDiscontinuityListener = listener;
     },
 
     dispose(): void {

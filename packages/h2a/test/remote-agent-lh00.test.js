@@ -436,7 +436,8 @@ test("catalogue parse rejects keys outside the whitelist", () => {
     const wire = provisionalWireRow(row);
     const ALLOWED_WIRE_KEYS = new Set([
       "sid", "instanceId", "instanceStatus", "cliHost", "name", "workspaceLabel",
-      "startedAt", "heartbeatAt", "workStatus", "terminalHost", "operable", "excluded"
+      "startedAt", "lastHeartbeat", "workStatus", "terminalHost", "operable", "excluded",
+      "generation", "incarnation", "shareRevision"
     ]);
     for (const k of Object.keys(wire)) {
       assert.ok(ALLOWED_WIRE_KEYS.has(k), `provisional wire row emitted unexpected key ${k}`);

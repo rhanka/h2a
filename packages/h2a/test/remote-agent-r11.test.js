@@ -132,7 +132,7 @@ test("R11 inc-3 sibling fields: host regex, closed workStatus, strict 24B ISO ti
   assert.equal(rowHugeYear.startedAt, undefined);
 });
 
-test("R11 inc-3 provisional wire row fits within 480 JCS bytes with max fields", () => {
+test("R11 inc-3 provisional wire row fits within 512 JCS bytes with max fields", () => {
   assert.equal(typeof peerHelpers.provisionalWireRow, "function");
   const maxRow = {
     sessionId: "n-" + "a".repeat(32),
@@ -152,7 +152,7 @@ test("R11 inc-3 provisional wire row fits within 480 JCS bytes with max fields",
   };
   const wireRow = peerHelpers.provisionalWireRow(maxRow);
   const jcsBytes = Buffer.byteLength(remote.canonicalTrunkJson(wireRow), "utf8");
-  assert.ok(jcsBytes <= 480, `expected <= 480 bytes, got ${jcsBytes}`);
+  assert.ok(jcsBytes <= 512, `expected <= 512 bytes, got ${jcsBytes}`);
   assert.equal("state" in wireRow, false);
   assert.equal("operabilityReason" in wireRow, false);
   assert.equal("instance" in wireRow, false);

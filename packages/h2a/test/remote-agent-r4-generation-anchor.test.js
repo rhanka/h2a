@@ -83,7 +83,7 @@ test("RA-R4-09: ready installs the qualified anchor, and down drops it with the 
       stateGeneration: "9",
       serverTime: new Date(NOW).toISOString(),
       authorityExpiresAtMs: NOW + 60_000,
-      hardExpiresAt: NOW + 120_000
+      hardExpiresAt: new Date(NOW + 120_000).toISOString()
     });
 
     assert.equal(readPublishedQualifiedClock({ root: fx.root }).state, "absent", "nothing is anchored before up");
