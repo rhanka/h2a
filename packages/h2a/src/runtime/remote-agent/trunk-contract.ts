@@ -365,8 +365,10 @@ export function createStaticTrunkContractProvider(
       const cursor = (request.cursor ?? null) as Cursor | null;
       if (cursor?.phase === "done") return null;
       const wireRows = [...(cursor?.wireRows ?? request.rows.map(toWireRow))];
-      assertUniqueWireSid(wireRows);
-      wireRows.sort(compareWireSid);
+      if (cursor?.pages === undefined) {
+        assertUniqueWireSid(wireRows);
+        wireRows.sort(compareWireSid);
+      }
       const pages = cursor?.pages ?? buildSnapshotPages(wireRows, nodeId, request.snapId);
       const partIndex = cursor?.partIndex ?? 0;
 
