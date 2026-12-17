@@ -1153,6 +1153,43 @@ test("central attachment keeps the loop responsive through slow ownership and re
   await assert.rejects(participants.attachAsync("fixture-attach"), /ownership_exists/);
 });
 
+for (const exit of ["timeout", "abort"]) {
+  test(`central attachment retains the local lock after waiter ${exit} during fsync`, linux, async t => {
+    const { Participants } = await import("../dist/runtime/handover/participants.js");
+    const f = mkFixture("central-attach-waiter-");
+    t.after(() => f.cleanup());
+    const participants = await Participants.createAsync({
+      root: f.root, directory: f.stateDir,
+      marker: { generation: randomUUID(), processIdentity: admission.currentIdentity() }
+    });
+    const { registry } = participants;
+    const open = fs.promises.open;
+    let checked = false;
+    t.mock.method(fs.promises, "open", async (...args) => {
+      const handle = await open(...args);
+      const flush = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if (!checked) {
+          const controller = new AbortController();
+          const waiter = registry.withLockAsync(() => {}, exit === "timeout"
+            ? { timeoutMs: 20 } : { signal: controller.signal });
+          if (exit === "abort") controller.abort();
+          const busy = { code: "mutation_lock_unavailable", source: "local-queue" };
+          await assert.rejects(waiter, exit === "timeout" ? busy : { code: "mutation_lock_aborted" });
+          assert.throws(() => registry.withLock(() => {}, { timeoutMs: 100 }), busy);
+          await assert.rejects(registry.withLockAsync(() => {}, { nonBlocking: true }), busy);
+          checked = true;
+        }
+        await flush();
+      };
+      return handle;
+    });
+    await participants.attachAsync("fixture-attach");
+    assert.ok(checked);
+    assert.equal(registry.withLock(() => "released", { nonBlocking: true }), "released");
+  });
+}
+
 test("central attachment fences admission on indeterminate directory sync and allows retry before publication", linux, async t => {
   const { Participants } = await import("../dist/runtime/handover/participants.js");
   const f = mkFixture("central-attach-error-");
