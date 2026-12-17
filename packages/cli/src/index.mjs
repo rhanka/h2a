@@ -231,6 +231,14 @@ export async function runCli(argv, registry, deps = {}) {
   const error = deps.error ?? console.error;
   const version = deps.version ?? CLI_VERSION;
   const [first, ...rest] = argv;
+  if (first === "chat" || (first === undefined && (deps.stdin ?? process.stdin).isTTY)) {
+    if (rest.length === 1 && ["--help", "-h"].includes(rest[0])) {
+      log("Usage: stp chat [--model ID]\nEnter one prompt per line. Use /help, /clear or /exit.");
+      return 0;
+    }
+    const { runChat } = await import("./agent/chat.mjs");
+    return runChat(rest, { ...deps, log, error });
+  }
   if (first === undefined || first === "--help" || first === "-h") {
     const subs = registry.list();
     const w = subs.length ? Math.max(...subs.map((s) => s.name.length)) : 0;
@@ -242,6 +250,7 @@ export async function runCli(argv, registry, deps = {}) {
       "  stp commands [--json]     Show historical and planned command inventory",
       "  stp --version | -v        Print the CLI version and registered subcommand versions",
       "  stp --help | -h           Show this help",
+      "  stp chat [--model ID]    Chat one line at a time (default on a terminal)",
       "  stp -p TEXT [--model ID]  Ask the local gateway once (--prompt TEXT or -p - for stdin)",
       "",
       "Subcommands:",
