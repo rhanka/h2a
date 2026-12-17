@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { baseDigest } from '../src/editing/digest.ts';
 import { array, id, object, text } from '../src/editing/structure.ts';
 
@@ -20,7 +20,10 @@ const schema = {
   ...object({ pages: array(object({ id, role: { enum: roles }, blocks })) }),
 };
 const pin = { id: 'focus-composition', version: 1, contentDigest: baseDigest(schema) };
+function writeIfChanged(file, content) {
+  if (!existsSync(file) || readFileSync(file, 'utf8') !== content) writeFileSync(file, content);
+}
 const json = JSON.stringify(schema, null, 2);
-writeFileSync(new URL('../schemas/generated/focus-composition.v1.schema.json', import.meta.url), json + '\n');
-writeFileSync(new URL('../src/composition.generated.ts', import.meta.url),
+writeIfChanged(new URL('../schemas/generated/focus-composition.v1.schema.json', import.meta.url), json + '\n');
+writeIfChanged(new URL('../src/composition.generated.ts', import.meta.url),
   `import type { Schema } from './editing/structure.js';\nexport const schema: Schema = ${json};\nexport const FOCUS_COMPOSITION_PIN = Object.freeze(${JSON.stringify(pin)} as const);\n`);

@@ -334,7 +334,9 @@ describe("publish builds dist first (rev352-F6, rev352r2-F5)", SUBPROCESS_SUITE,
     expect(packageJson.exports["./schemas/focus-composition.v1"]).toBe(
       "./schemas/generated/focus-composition.v1.schema.json",
     );
-    expect(packageJson.scripts["build"]).toBe("tsc -p tsconfig.json");
+    expect(packageJson.scripts["build"]).toBe(
+      "node --import tsx scripts/build-composition.mjs && tsc -p tsconfig.json",
+    );
   });
 
   const generated = ["src/composition.generated.ts", "schemas/generated/focus-composition.v1.schema.json"];
