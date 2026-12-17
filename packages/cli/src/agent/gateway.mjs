@@ -22,7 +22,7 @@ function readJson(path) {
   catch { return null; }
 }
 
-export async function gatewayTurn({ prompt, model, home, env, signal, onModel, fetchImpl = fetch }) {
+export async function gatewayTurn({ sessionId = randomUUID(), prompt, model, home, env, signal, onModel, fetchImpl = fetch }) {
   const { baseUrl, pid } = readJson(join(home, ".sentropic", "llm-mesh-token.json")) ?? {};
   if (!Number.isSafeInteger(pid) || pid < 1 || typeof baseUrl !== "string" ||
       !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?\/?$/.test(baseUrl)) {
@@ -57,7 +57,6 @@ export async function gatewayTurn({ prompt, model, home, env, signal, onModel, f
   }
 
   await request("/readyz");
-  const sessionId = randomUUID();
   const session = await request("/v1/session", {
     sessionId, clientSessionId: sessionId, workspaceId: realpathSync(process.cwd()),
   }, 201);
