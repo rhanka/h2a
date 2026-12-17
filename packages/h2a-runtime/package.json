@@ -11,6 +11,10 @@
       "types": "./dist/scoped-temp.d.mts",
       "import": "./dist/scoped-temp.mjs"
     },
+    "./lane-scope-adapter": {
+      "types": "./dist/lane-scope-adapter.d.ts",
+      "import": "./dist/lane-scope-adapter.js"
+    },
     "./status": {
       "types": "./dist/status-projection.d.ts",
       "import": "./dist/status-projection.js"

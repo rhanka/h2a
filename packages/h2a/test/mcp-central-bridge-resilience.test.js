@@ -435,6 +435,98 @@ test("registry-bridge serve --auto-upgrade refreshes a verified prior-version pl
   }
 });
 
+test("bridge-survives-central-down-at-startup-and-attaches-when-it-returns", async (t) => {
+  const { fixture, json, descriptor } = await import("./helpers/mh-l3-network.js");
+  const { bridgeCentralMcpStdio } = await import("../dist/runtime/mcp-central-client.js");
+  const { captureCentralAttachment } = await import("../dist/runtime/mcp-central-context.js");
+  for (const scenario of ["missing marker", "auto-start failure", "failed ping"]) {
+    await t.test(scenario, async () => {
+      const clock = createManualClock();
+      const calls = [], attempts = [];
+      const auto = scenario !== "missing marker";
+      let published, markerPath, exit;
+      const delegated = Promise.withResolvers();
+      const f = await fixture(async request => {
+        if (request.method === "DELETE") return new Response(null, { status: 204 });
+        if (request.method === "GET") return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+        if (new URL(request.url).pathname.endsWith("/register")) return json({});
+        const m = await request.json();
+        if (m.method === "initialize") {
+          calls.push(m.method);
+          return json({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18" } }, "fixture-session");
+        }
+        if (m.method === "notifications/initialized") return new Response(null, { status: 202 });
+        calls.push(m.params.name);
+        return json({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "fixture response" }] } });
+      }, () => ({}), {
+        centralDown: true,
+        async startBridge(options) {
+          const { runtimeBase, workspaceRoot: dir } = options;
+          const root = join(dir, "store");
+          markerPath = join(runtimeBase, "h2a-mcp-central", "marker.json");
+          published = readFileSync(markerPath);
+          if (scenario !== "failed ping") rmSync(markerPath);
+          const lock = join(dir, "fixture.lock.json");
+          provisionBridgeLock(lock);
+          const io = streams();
+          await withProcessEnv({
+            HOME: dir, XDG_CONFIG_HOME: join(dir, ".config"), XDG_RUNTIME_DIR: runtimeBase,
+            H2A_ROOT: root, H2A_MCP_CENTRAL: "1", CLAUDE_CODE_SESSION_ID: "fixture-session",
+            CLAUDE_PLUGIN_ROOT: undefined, CLAUDE_CONFIG_DIR: undefined
+          }, async () => {
+            exit = await cmdRegistryBridge([
+              "serve", "--host", "claude", "--lock", lock, "--runtime-base", runtimeBase,
+              ...(auto ? ["--auto-open"] : [])
+            ], io, {
+              ensureCentral: async () => {
+                attempts.push(clock.now());
+                throw new Error("fixture auto-start failed");
+              },
+              delegateServe: async (flags, registry) => {
+                assert.equal(flags["runtime-base"], runtimeBase);
+                const attachment = captureCentralAttachment(root, dir, flags, process.env);
+                delegated.resolve();
+                await bridgeCentralMcpStdio({ ...options, clock, attachment, startup: registry.startup });
+                return 0;
+              }
+            });
+            assert.equal(exit, 0, io.text().stderr);
+          });
+        }
+      });
+      try {
+        await Promise.race([delegated.promise, f.running]);
+        f.send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+        assert.equal((await f.wait(m => m.id === 1)).result.capabilities.tools.listChanged, true);
+        f.send({ method: "notifications/initialized" });
+        const params = { name: "h2a_identity_status", arguments: {} };
+        f.send({ id: 2, method: "tools/call", params });
+        assert.deepEqual((await f.wait(m => m.id === 2)).error.data, { code: "central_unavailable", retrySafe: true });
+        await clock.advance(120_000);
+        assert.equal(exit, undefined);
+        assert.deepEqual(calls, []);
+        if (auto) {
+          assert.ok(attempts.length > 4 && attempts.length < 24, JSON.stringify(attempts));
+          assert.ok(attempts.every((at, i) => !i || at - attempts[i - 1] >= 1000));
+        } else assert.deepEqual(attempts, []);
+        await f.heal();
+        if (!existsSync(markerPath)) writeFileSync(markerPath, published, { mode: 0o600 });
+        // No host requests while supervision discovers and attaches to the new publication.
+        for (let i = 0; i < 37 && !calls.length; i++) await clock.advance(1000);
+        assert.deepEqual(calls, ["initialize"]);
+        f.send({ id: 3, method: "tools/list" });
+        assert.deepEqual((await f.wait(m => m.id === 3)).result.tools, descriptor.tools);
+        f.send({ id: 4, method: "tools/call", params });
+        const reply = await f.wait(m => m.id === 4);
+        assert.equal(reply.result?.content[0].text, "fixture response", JSON.stringify(reply));
+        assert.deepEqual(calls, ["initialize", params.name]);
+        assert.equal(f.frames.filter(m => m.id === 1).length, 1);
+      } finally { await f.close(); }
+      assert.equal(exit, 0);
+    });
+  }
+});
+
 test("registry-bridge serve --auto-open auto-starts an absent central while still refusing an operator-paused central", async (t) => {
   const iso = createIsolatedEnv(t);
   try {
@@ -451,7 +543,7 @@ test("registry-bridge serve --auto-open auto-starts an absent central while stil
       const lockPath = defaultPluginBridgeLockPath("claude", "default");
       provisionBridgeLock({ lockPath, host: "claude", profile: "default" });
 
-      // Absent marker + --auto-open: invokes ensureCentral and delegates once marker is published
+      // Absent marker + --auto-open: the shim can start the central after local initialization
       let ensured = 0;
       let delegated = 0;
       const io = streams();
@@ -464,8 +556,9 @@ test("registry-bridge serve --auto-open auto-starts an absent central while stil
           ensured++;
           writeFakeProtocol2Marker(paths.runtimeBase ?? iso.xdgRuntime, iso.root);
         },
-        delegateServe: async () => {
+        delegateServe: async (_, registry) => {
           delegated++;
+          await registry.startup();
           return 0;
         }
       });

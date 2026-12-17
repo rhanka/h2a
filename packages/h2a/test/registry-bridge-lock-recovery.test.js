@@ -1342,7 +1342,7 @@ test("2d: central_unavailable and prefix_owner_mismatch report exact failing con
         const code4 = await cmdRegistryBridge([
           "serve", "--host", "claude", "--profile", "default", "--runtime-base", noMarkerBase
         ], io4, { delegateServe: async () => 0 });
-        assert.equal(code4, 2);
+        assert.equal(code4, 0, "a missing marker delegates to the recovering shim");
         assert.match(io4.text().stderr, /marker\.json/);
         assert.match(io4.text().stderr, /h2a mcp-central-serve/);
         assert.ok(io4.text().stderr.includes(`--runtime-base ${noMarkerBase}`), `expected --runtime-base in ${io4.text().stderr}`);
@@ -1408,7 +1408,7 @@ test("2d: central_unavailable and prefix_owner_mismatch report exact failing con
         const ioUnpausedNoMarker = streams();
         assert.equal(await cmdRegistryBridge([
           "serve", "--host", "claude", "--profile", "default", "--runtime-base", pausedBase
-        ], ioUnpausedNoMarker, { delegateServe: async () => 0 }), 2);
+        ], ioUnpausedNoMarker, { delegateServe: async () => 0 }), 0);
         assert.doesNotMatch(
           ioUnpausedNoMarker.text().stderr,
           /paused by operator/,

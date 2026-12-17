@@ -78,14 +78,15 @@ async function follow(t, idle) {
   assert.equal((await launch()).endpoint, one.publication.endpoint);
 
   let now = Date.now(), id = 0, tick, attempts = 0;
-  t.mock.method(Date, 'now', () => now);
-  // Drive demand independently of the real one-second supervision interval.
-  const interval = globalThis.setInterval;
-  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
-    if (ms !== 1000) return interval(fn, ms, ...args);
-    tick = fn;
-    return interval(() => {}, 60000);
-  });
+  const clock = {
+    now: () => now,
+    setInterval(fn, ms) {
+      assert.equal(ms, 1000);
+      tick = fn;
+      return { unref() {} };
+    },
+    clearInterval() { tick = undefined; }
+  };
   const reader = createInterface({ input: stdout });
   const rpc = async (method, params) => {
     stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
@@ -95,7 +96,7 @@ async function follow(t, idle) {
     }
   };
   const tool = (name = 'h2a_identity_status', args = {}) => rpc('tools/call', { name, arguments: args });
-  running = bridgeCentralMcpStdio({ runtimeBase, stdin, stdout, workspaceRoot: dir,
+  running = bridgeCentralMcpStdio({ runtimeBase, stdin, stdout, workspaceRoot: dir, clock,
     ensure: async () => { attempts++; throw new Error('fixture relaunch failed'); } });
   await rpc('initialize', { protocolVersion: '2025-06-18' });
   assert.equal((await tool()).generation, 1);
@@ -125,7 +126,7 @@ async function follow(t, idle) {
   now += 1000;
   if (idle) {
     const gap = once(reader, 'line', { signal: AbortSignal.timeout(5000) });
-    tick();
+    await tick();
     assert.equal(JSON.parse((await gap)[0]).params.reason, 'generation_replaced');
   }
   const status = await tool();
