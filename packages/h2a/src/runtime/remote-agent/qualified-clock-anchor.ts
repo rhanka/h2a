@@ -1,24 +1,42 @@
 /**
  * H2A-RA r4 (BRIEF §7 "For each received absolute deadline `D` … The native
  * host requires both its qualified UTC upper bound and boot-time sample to
- * remain before their respective deadline bounds"): the durable ANCHOR sample.
+ * remain before their respective deadline bounds"; REVUE Q4): the durable
+ * ANCHOR, one atomic record pairing the sample with the deadline it was taken
+ * for.
  *
- * The sample is taken once, when the authority is established, and every
- * absolute deadline learned afterwards is matched to THAT sample. Two
- * consequences shape this file:
+ * The record says five things at once, and they are only useful together:
+ *
+ * - the `sample` (boot reading, UTC reading, and the UTC reading's own error
+ *   bound),
+ * - `boundExpiresAtMs`, the authority deadline that sample was matched to,
+ * - `bootDeadlineMs`, the last boot reading that is provably before that
+ *   deadline on that sample — computed once, at publication time, because
+ *   recomputing it later from a newer sample is exactly the extension the
+ *   ruling forbids,
+ * - the broker identity (`brokerGeneration`, `bootId`, `trunkId`) the record
+ *   belongs to.
+ *
+ * Writing them as ONE file, through one rename, is what makes a crash between
+ * the two halves of a publication impossible to observe: the boundary compares
+ * the anchor against the runner-authority record and refuses on any identity or
+ * deadline mismatch, so a half-written state fails closed instead of pairing a
+ * sample with a deadline that was never matched to it.
+ *
+ * Two consequences shape the rest of this file:
  *
  * 1. It has to be durable and machine-global. The process enforcing the
  *    deadline is the native host, which did not hold the handshake; it reads
  *    the anchor rather than sampling its own clock, because its own clock says
  *    nothing about when the deadline was matched to a UTC reading.
  * 2. It must not move. `publishQualifiedClockAnchor` refuses to overwrite an
- *    anchor unless the caller explicitly says this is a NEW authority
- *    (`replace`), because silently re-anchoring is exactly how a later sample
- *    buys a later bound out of the same stale deadline.
+ *    anchor unless the caller explicitly says this is a NEW authority and a
+ *    strictly advancing deadline, because silently re-anchoring is exactly how
+ *    a later sample buys a later bound out of the same stale deadline.
  *
- * An anchor that cannot be read, or that claims an uncertainty beyond the
- * qualification limit, is not repaired and not clamped: it is `invalid`, and an
- * invalid anchor authorizes nothing.
+ * An anchor that cannot be read, that claims an uncertainty beyond the
+ * qualification limit, or that names no deadline is not repaired and not
+ * clamped: it is `invalid`, and an invalid anchor authorizes nothing.
  */
 
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -28,16 +46,37 @@ import { dirname, join } from "node:path";
 import { MAX_UTC_ERROR_MS, type QualifiedClockSample } from "./qualified-clock.js";
 
 export const REMOTE_QUALIFIED_CLOCK_FILENAME = "qualified-clock.json" as const;
+/** The record this build writes and the only shape it accepts. */
+export const QUALIFIED_CLOCK_ANCHOR_VERSION = 2 as const;
 
 export interface QualifiedClockAnchorOptions {
   readonly root: string;
 }
 
-export interface PublishQualifiedClockAnchorOptions extends QualifiedClockAnchorOptions {
+/** The broker identity an anchor is only valid under (BRIEF §8). */
+export interface QualifiedClockAnchorIdentity {
+  readonly brokerGeneration: string;
+  readonly bootId: string;
+  readonly trunkId: string;
+}
+
+export interface QualifiedClockAnchor {
   readonly sample: QualifiedClockSample;
+  /** The authority deadline this sample was matched to. */
+  readonly boundExpiresAtMs: number;
+  /** The last boot reading provably before `boundExpiresAtMs` on this sample. */
+  readonly bootDeadlineMs: number;
+  readonly brokerGeneration: string;
+  readonly bootId: string;
+  readonly trunkId: string;
+}
+
+export interface PublishQualifiedClockAnchorOptions extends QualifiedClockAnchorOptions {
+  readonly anchor: QualifiedClockAnchor;
   /**
-   * Replace an existing anchor. Only a FRESH authority does this: re-anchoring
-   * under a live deadline would move that deadline's bound later.
+   * Replace an existing anchor. Only a FRESH authority, or a strictly advancing
+   * deadline, does this: re-anchoring under a live deadline would move that
+   * deadline's bound later.
    */
   readonly replace?: boolean;
 }
@@ -50,7 +89,7 @@ export type PublishQualifiedClockAnchorResult =
     };
 
 export type PublishedQualifiedClockRead =
-  | { readonly state: "valid"; readonly sample: QualifiedClockSample }
+  | { readonly state: "valid"; readonly anchor: QualifiedClockAnchor }
   | { readonly state: "absent" }
   | { readonly state: "invalid"; readonly reason: "anchor-invalid" | "anchor-unavailable" };
 
@@ -76,7 +115,30 @@ function isSample(value: unknown): value is QualifiedClockSample {
   return true;
 }
 
-function writeAnchor(path: string, sample: QualifiedClockSample): void {
+function isDeadline(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isIdentityPart(value: unknown): value is string {
+  return typeof value === "string" && /^\d+$/u.test(value) && value === String(BigInt(value));
+}
+
+function isIdentity(value: QualifiedClockAnchorIdentity): boolean {
+  return isIdentityPart(value.brokerGeneration) && isIdentityPart(value.bootId) && isIdentityPart(value.trunkId);
+}
+
+/** The exact key set this build writes: an extra field is another shape. */
+const ANCHOR_KEYS = [
+  "version",
+  "sample",
+  "boundExpiresAtMs",
+  "bootDeadlineMs",
+  "brokerGeneration",
+  "bootId",
+  "trunkId"
+] as const;
+
+function writeAnchor(path: string, anchor: QualifiedClockAnchor): void {
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
@@ -85,11 +147,23 @@ function writeAnchor(path: string, sample: QualifiedClockSample): void {
     // mode already requested on creation
   }
   const staging = `${path}.tmp-${process.pid}-${randomUUID()}`;
+  const record = {
+    version: QUALIFIED_CLOCK_ANCHOR_VERSION,
+    sample: {
+      bootTimeMs: anchor.sample.bootTimeMs,
+      utcMs: anchor.sample.utcMs,
+      utcErrorBoundMs: anchor.sample.utcErrorBoundMs
+    },
+    boundExpiresAtMs: anchor.boundExpiresAtMs,
+    bootDeadlineMs: anchor.bootDeadlineMs,
+    brokerGeneration: anchor.brokerGeneration,
+    bootId: anchor.bootId,
+    trunkId: anchor.trunkId
+  };
   try {
-    writeFileSync(staging, `${JSON.stringify({ version: 1, ...sample })}\n`, {
-      encoding: "utf8",
-      mode: 0o600
-    });
+    writeFileSync(staging, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+    // ONE rename publishes every field at once: a reader sees the whole pair or
+    // nothing, never a sample with a deadline it was not taken for.
     renameSync(staging, path);
   } catch (err) {
     try {
@@ -102,20 +176,26 @@ function writeAnchor(path: string, sample: QualifiedClockSample): void {
 }
 
 /**
- * Record the anchor for the authority being established. A sample that does
- * not carry a usable, in-limit uncertainty is refused before anything is
- * written: there is no point storing an anchor no checker may use.
+ * Record the anchor for the authority being established or advanced. A sample
+ * that does not carry a usable, in-limit uncertainty, or an anchor that names no
+ * deadline, is refused before anything is written: there is no point storing an
+ * anchor no checker may use.
  */
 export function publishQualifiedClockAnchor(
   options: PublishQualifiedClockAnchorOptions
 ): PublishQualifiedClockAnchorResult {
-  if (!isSample(options.sample)) return { ok: false, reason: "anchor-invalid" };
+  const anchor = options.anchor;
+  if (!anchor || !isSample(anchor.sample)) return { ok: false, reason: "anchor-invalid" };
+  if (!isDeadline(anchor.boundExpiresAtMs) || !isDeadline(anchor.bootDeadlineMs)) {
+    return { ok: false, reason: "anchor-invalid" };
+  }
+  if (!isIdentity(anchor)) return { ok: false, reason: "anchor-invalid" };
   const path = resolveQualifiedClockPath(options.root);
   if (options.replace !== true && existsSync(path)) {
     return { ok: false, reason: "anchor-already-published" };
   }
   try {
-    writeAnchor(path, options.sample);
+    writeAnchor(path, anchor);
     return { ok: true };
   } catch {
     return { ok: false, reason: "anchor-unavailable" };
@@ -125,7 +205,9 @@ export function publishQualifiedClockAnchor(
 /**
  * Read the anchor. A missing file is `absent` — which a caller must treat as
  * "no qualified clock", never as an accurate one. A file that does not parse,
- * carries an extra field, or states an out-of-limit uncertainty is `invalid`.
+ * carries an unexpected field (including the retired version 1 shape, which
+ * pairs a sample with no deadline), or states an out-of-limit uncertainty is
+ * `invalid`.
  */
 export function readPublishedQualifiedClock(
   options: QualifiedClockAnchorOptions
@@ -148,15 +230,29 @@ export function readPublishedQualifiedClock(
     return { state: "invalid", reason: "anchor-invalid" };
   }
   const rec = parsed as Record<string, unknown>;
-  if (rec["version"] !== 1) return { state: "invalid", reason: "anchor-invalid" };
+  if (rec["version"] !== QUALIFIED_CLOCK_ANCHOR_VERSION) return { state: "invalid", reason: "anchor-invalid" };
   // An unknown field is a shape this build cannot reason about: refuse rather
   // than ignore something another writer added.
-  if (Object.keys(rec).some((key) => !["version", "bootTimeMs", "utcMs", "utcErrorBoundMs"].includes(key))) {
+  if (Object.keys(rec).some((key) => !ANCHOR_KEYS.includes(key as (typeof ANCHOR_KEYS)[number]))) {
     return { state: "invalid", reason: "anchor-invalid" };
   }
-  const sample = { bootTimeMs: rec["bootTimeMs"], utcMs: rec["utcMs"], utcErrorBoundMs: rec["utcErrorBoundMs"] };
+  const sample = rec["sample"];
   if (!isSample(sample)) return { state: "invalid", reason: "anchor-invalid" };
-  return { state: "valid", sample };
+  const boundExpiresAtMs = rec["boundExpiresAtMs"];
+  const bootDeadlineMs = rec["bootDeadlineMs"];
+  if (!isDeadline(boundExpiresAtMs) || !isDeadline(bootDeadlineMs)) {
+    return { state: "invalid", reason: "anchor-invalid" };
+  }
+  const anchor: QualifiedClockAnchor = {
+    sample,
+    boundExpiresAtMs,
+    bootDeadlineMs,
+    brokerGeneration: String(rec["brokerGeneration"] ?? ""),
+    bootId: String(rec["bootId"] ?? ""),
+    trunkId: String(rec["trunkId"] ?? "")
+  };
+  if (!isIdentity(anchor)) return { state: "invalid", reason: "anchor-invalid" };
+  return { state: "valid", anchor };
 }
 
 /** Drop the anchor: `down`, a kill, or a fence of the whole authority. */

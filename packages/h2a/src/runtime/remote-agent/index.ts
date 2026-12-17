@@ -447,6 +447,7 @@ export {
 } from "./lease-deadline.js";
 export {
   REMOTE_QUALIFIED_CLOCK_FILENAME,
+  QUALIFIED_CLOCK_ANCHOR_VERSION,
   resolveQualifiedClockPath,
   publishQualifiedClockAnchor,
   readPublishedQualifiedClock,
