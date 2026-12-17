@@ -370,7 +370,7 @@ async function waitExit(child, timeoutMs) {
   return race;
 }
 
-test("C5-DRN-02: the worker answers `down` and exits after the `bye`, inside the bound", { timeout: 60_000 }, async () => {
+test("C5-DRN-02: down records release and bye before peer close even on immediate exit", { timeout: 60_000 }, async () => {
   const fx = makeFixture("c5d2");
   let child;
   try {
@@ -384,6 +384,7 @@ test("C5-DRN-02: the worker answers `down` and exits after the `bye`, inside the
     assert.equal(answer.ok, true, JSON.stringify(answer));
     const exit = await waitExit(child, 5_000);
     const evidence = JSON.parse(readFileSync(worker.evidencePath, "utf8"));
+    assert.deepEqual(evidence.order, ["release", "bye", "close"], "bye must be observed before peer close");
     assert.equal(evidence.released >= 1, true, `the lease was released: ${JSON.stringify(evidence)}`);
     assert.equal(evidence.bye, true, `the bye was flushed: ${JSON.stringify(evidence)}`);
     assert.equal(exit.code, 0, `clean exit: ${JSON.stringify(exit)}`);
