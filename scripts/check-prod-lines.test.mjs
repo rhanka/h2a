@@ -480,7 +480,7 @@ describe('exemption allowlist and matching', () => {
     const pr1058 = exemptions.find((e) => e.pr === 1058);
     assert.ok(pr1058);
     assert.equal(pr1058.lot, 'cond5 PR2 H2 + H3 + H4');
-    assert.equal(pr1058.headSha, 'de98e8097f4b58484209e113ea77191af5516a62');
+    assert.equal(pr1058.headSha, 'e76d8731e43705ebc612c1f8949a9d946c14ee1e');
     assert.equal(pr1058.ceiling, 700);
     assert.deepEqual([...pr1058.paths].sort(), [
       'packages/h2a/src/runtime/remote-agent/index.ts',
