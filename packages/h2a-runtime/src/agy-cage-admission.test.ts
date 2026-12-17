@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   evaluateAgyCageAdmission,
+  parseComposeProjects,
+  parseMemAvailableKiB,
+  parseScopeUnits,
+  statfsFreeBytes,
   type AgyCageAdmissionDeps,
   type AgyCageAdmissionRequest,
   type AgyCageScopeUnit,
@@ -157,6 +161,69 @@ describe("AGY-CAGE-01 C2 admission", () => {
     expect(evaluateAgyCageAdmission(REQUEST, {
       ...hostDeps(), loadGating: true, load1: () => 2, cores: () => 2,
     })).toMatchObject({ admitted: true });
+  });
+
+  it("request-conductor: an invalid conductor is refused instead of counted", () => {
+    // CONDUCTOR_RE, as agy-cage-policy.ts validates it: the caller cannot smuggle a unit name,
+    // a path or a separator in and charge lanes to something that is not a conductor.
+    for (const conductor of ["", "..", "a/b", " space", "x".repeat(65)]) {
+      expect(evaluateAgyCageAdmission({ conductor }, hostDeps())).toMatchObject({
+        admitted: false,
+        outcome: "refuse",
+        code: "invalid-request",
+        exitCode: 75,
+      });
+    }
+
+    expect(evaluateAgyCageAdmission({ conductor: "fixture-cond.2" }, hostDeps())).toMatchObject({ admitted: true });
+  });
+
+  it("self-unit-excluded: only trusted deps state can exclude the unit we run in", () => {
+    const own = "h2a-h-cond--lane0-010101.scope";
+    const ours = Array.from({ length: 4 }, (_, index) => lane(`h2a-h-cond--lane${index}-010101.scope`));
+
+    // Four of our own lanes trip the per-conductor cap.
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({ scopeUnits: () => ours }))).toMatchObject({
+      admitted: false,
+      code: "lanes-conductor",
+    });
+
+    // The unit this very execution runs in is not a lane against its own cap.
+    expect(evaluateAgyCageAdmission(REQUEST, hostDeps({ scopeUnits: () => ours, selfUnit: own }))).toMatchObject({
+      admitted: true,
+      measurements: { totalLanes: 3, conductorLanes: 3 },
+    });
+  });
+
+  it("default-probes: every default parser reads an injected host output, none guesses", () => {
+    expect(parseMemAvailableKiB("MemTotal: 32768000 kB\nMemAvailable:  16384000 kB\n")).toBe(16_384_000);
+    expect(parseMemAvailableKiB("MemFree: 1024 kB\n")).toBeUndefined();
+    expect(parseMemAvailableKiB("MemAvailable: 16384000 MB\n")).toBeUndefined();
+    expect(statfsFreeBytes({ bavail: 3, bsize: 4096 })).toBe(12_288);
+
+    const laneLine = "h2a-h-cond--lane0-010101.scope loaded active running H2A lane";
+    const sessionLine = "h2a-session-7.scope loaded active running Terminal session";
+    expect(parseScopeUnits({ status: 0, stdout: `${laneLine}\n${sessionLine}\n` })).toEqual([
+      { unit: "h2a-h-cond--lane0-010101.scope", active: "active" },
+      { unit: "h2a-session-7.scope", active: "active" },
+    ]);
+    expect(parseScopeUnits({ status: 0, stdout: "" })).toEqual([]);
+    expect(parseScopeUnits({ error: new Error("systemctl missing"), status: null })).toBeUndefined();
+    expect(parseScopeUnits({ status: 1, stdout: laneLine })).toBeUndefined();
+    // Fail closed: a line the expected UNIT LOAD ACTIVE SUB DESCRIPTION shape does not fit
+    // leaves every scope unmeasured instead of being dropped from the count.
+    expect(parseScopeUnits({ status: 0, stdout: "warning: user manager is degraded\n" })).toBeUndefined();
+    expect(parseScopeUnits({ status: 0, stdout: `${laneLine}\nsystemd-1.slice loaded active active\n` })).toBeUndefined();
+
+    expect(parseComposeProjects({ status: 0, stdout: '[{"Name":"app-test-1","Status":"running(2)"}]' })).toEqual(["app-test-1"]);
+    expect(parseComposeProjects({ status: 0, stdout: "[]" })).toEqual([]);
+    // An absent binary means no Docker test stack exists, exactly as `command -v docker` did.
+    expect(parseComposeProjects({ error: Object.assign(new Error("spawn docker ENOENT"), { code: "ENOENT" }), status: null }))
+      .toEqual([]);
+    expect(parseComposeProjects({ error: new Error("Cannot connect to the Docker daemon"), status: null })).toBeUndefined();
+    expect(parseComposeProjects({ status: 1, stdout: "" })).toBeUndefined();
+    expect(parseComposeProjects({ status: 0, stdout: '[{"name":"app-test-1"}]' })).toBeUndefined();
+    expect(parseComposeProjects({ status: 0, stdout: "compose is not a docker command" })).toBeUndefined();
   });
 
   it("probe-failure-closed: an unavailable required measurement refuses instead of admitting", () => {
