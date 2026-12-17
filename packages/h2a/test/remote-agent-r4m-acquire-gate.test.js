@@ -14,6 +14,7 @@ import {
   setShareOptIn,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
+import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
 
 // REVUE PR #691, P1-1:
 //
@@ -31,6 +32,18 @@ const NOW = 1_700_000_000_000;
 const NATIVE_ID = "r4m-session";
 const IDS = { brokerGeneration: "11", bootId: "12", trunkId: "13" };
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The boot reading this host actually holds. The qualified anchor is projected
+ * onto the LIVE boot clock at the effect boundary now (Q4/G9), so a fixture
+ * sample taken at an invented uptime would read as an expired anchor instead of
+ * the current one it means to describe.
+ */
+function liveBootMs() {
+  const bootMs = readBootMs({});
+  assert.ok(bootMs !== null, "publishRunnerAuthority needs CLOCK_BOOTTIME too");
+  return bootMs;
+}
 
 function fixture() {
   assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
@@ -71,7 +84,7 @@ function makeAuthoritative(fx) {
   assert.equal(published.state, "valid", JSON.stringify(published));
   publishQualifiedClockAnchor({
     root: fx.root,
-    sample: { bootTimeMs: 1_000_000, utcMs: NOW, utcErrorBoundMs: 5 },
+    sample: { bootTimeMs: liveBootMs(), utcMs: NOW, utcErrorBoundMs: 5 },
     replace: true
   });
   const opted = setShareOptIn({

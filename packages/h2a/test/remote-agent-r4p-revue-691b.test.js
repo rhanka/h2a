@@ -17,6 +17,7 @@ import {
   withShareGateDecision,
   writeCatalogueIdsIndex
 } from "../dist/runtime/remote-agent/index.js";
+import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
 
 // REVUE DELTA PR #691 (REVIEW-q-691b.md), NO-GO. Six findings, closed here in
 // the order the reviewer wrote them, each through a PRODUCTION entry point:
@@ -43,6 +44,18 @@ const NATIVE_ID = "r4p-session";
 const IDS = { brokerGeneration: "11", bootId: "12", trunkId: "13" };
 const FOREIGN_IDS = { brokerGeneration: "666", bootId: "12", trunkId: "13" };
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The boot reading this host actually holds. The qualified anchor is projected
+ * onto the LIVE boot clock at the effect boundary now (Q4/G9), so a fixture
+ * sample taken at an invented uptime would read as an expired anchor instead of
+ * the current one it means to describe.
+ */
+function liveBootMs() {
+  const bootMs = readBootMs({});
+  assert.ok(bootMs !== null, "publishRunnerAuthority needs CLOCK_BOOTTIME too");
+  return bootMs;
+}
 
 function fixture() {
   assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
@@ -79,7 +92,7 @@ function fixture() {
  * (BRIEF §3: a runner crash invalidates its authority), so an authority whose
  * incarnation owns no slot describes a runner that is already gone.
  */
-function makeAuthoritative(fx, ids = IDS, clock = { bootTimeMs: 1_000_000 }) {
+function makeAuthoritative(fx, ids = IDS, clock = { bootTimeMs: liveBootMs() }) {
   const claim = acquireRunnerLock({ ...fx.options, waitMs: 0 });
   assert.equal(claim.ok, true, JSON.stringify(claim));
   fx.lock = claim.handle;

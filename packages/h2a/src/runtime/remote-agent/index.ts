@@ -457,10 +457,17 @@ export {
   type PublishedQualifiedClockRead
 } from "./qualified-clock-anchor.js";
 export {
-  CHRONY_TRACKING_FILENAMES,
-  readSystemClockErrorBoundMs,
+  CHRONY_TRACKING_COMMAND,
+  CHRONY_TRACKING_MAX_REF_AGE_MS,
+  CHRONY_TRACKING_TIMEOUT_MS,
+  CLOCK_SAMPLE_MAX_CACHE_MS,
+  createChronyClockSampler,
+  readChronyUtcErrorBoundMs,
   qualifiedNativeClockSources,
   readQualifiedNativeClock,
+  type ChronyBoundRead,
+  type ChronyClockSamplerOptions,
+  type QualifiedClockSampler,
   type QualifiedNativeClockOptions
 } from "./qualified-native-clock.js";
 export {
