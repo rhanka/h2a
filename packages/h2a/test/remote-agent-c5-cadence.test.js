@@ -141,9 +141,10 @@ test("C5-HB-04b: broker-fence-pending recovery ends in ready within the 7 s barr
   const link = openLink({ windowMs: 86_400_000 });
   try {
     const conn = link.peer.allConnections().at(-1);
-    // broker-fence-pending is retryable: the link drops and reconnects.
+    // broker-fence-pending is retryable: the link drops and reconnects. The
+    // client closes on ch 0 err in ready regardless of retryable, so no
+    // extra dropConnection is needed.
     link.peer.sendRecord(conn, { t: "err", ch: 0, code: "broker-fence-pending", retryable: true });
-    link.peer.dropConnection(conn, "broker-fence-pending");
     assert.notEqual(link.client.getState(), "ready", "fence-pending leaves ready");
     // Reconnect backoff is ~1 s; the 7 s predecessor barrier is met well inside it.
     link.clock.advance(7_000);

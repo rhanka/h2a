@@ -765,11 +765,9 @@ export interface RemoteRunnerWorkerStartup {
  *
  * The worker is `detached`, its stdout ignored and its stderr captured
  * (bounded) for the exit report, so the CLI's IPC channel is the only thing
- * that ties the two processes together. That channel
- * is KEPT: `reportRemoteRunnerStartup` sends one verdict and the pipe stays
- * open, because it is the worker's liveness link to `up` (see
- * `installRunnerWorkerParentDeathHandler`). The CLI exits while the runner keeps
- * serving; a worker whose `up` died still goes with it.
+ * that ties the two processes together. That channel is SEVERED after the
+ * flushed verdict: the worker outlives `up`, and the parent-death guard stays
+ * test-only. The CLI exits while the runner keeps serving.
  *
  * Every way this can end is a named result rather than a hang or a throw: the
  * spawn itself failed, the child exited before reporting, or the bound
@@ -1127,10 +1125,9 @@ export function installRunnerWorkerParentDeathHandler(options: {
  * that has parked on an empty promise must be woken by something, and this is
  * the last line of defence between a leak and an OOM.
  *
- * Production detached workers keep a finite pre-`ready` ceiling (default
- * `REMOTE_RUNNER_MAX_LIFETIME_MS`): the worker disarms it once the link is
- * ready, and serving is then bounded by the broker's `hardExpiresAt` via the
- * trunk client's authority deadline. A test may inject a shorter bound.
+ * Production workers keep a finite pre-`ready` ceiling, then a ceiling tied
+ * to `hardExpiresAt` once ready (re-armed, never disarmed to unbounded).
+ * A test may inject a shorter bound, which ready never disarms.
  */
 export function installRunnerWorkerLifetimeDeadline(options: {
   readonly onDie: (reason: string) => void;

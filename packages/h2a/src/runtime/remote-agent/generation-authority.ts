@@ -94,10 +94,10 @@ export function parseReadyGenerationAuthority(
   if (!isAbsoluteDeadlineMs(rec["authorityExpiresAtMs"])) {
     return { ok: false, reason: "generation-field-malformed", field: "authorityExpiresAtMs" };
   }
-  if (!("hardExpiresAt" in rec) && !("hardExpiresAtMs" in rec)) {
+  if (!("hardExpiresAt" in rec)) {
     return { ok: false, reason: "hard-deadline-missing", field: "hardExpiresAt" };
   }
-  const hardRaw = parseHardExpiresAtMs(rec["hardExpiresAt"] ?? rec["hardExpiresAtMs"]);
+  const hardRaw = parseHardExpiresAtMs(rec["hardExpiresAt"]);
   if (hardRaw === null) {
     return { ok: false, reason: "hard-deadline-malformed", field: "hardExpiresAt" };
   }
