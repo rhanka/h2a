@@ -59,6 +59,7 @@ const packageJson = require("../package.json") as {
   version: string;
   dependencies: Record<string, string>;
   exports: Record<string, unknown>;
+  scripts: Record<string, string>;
   files: string[];
 };
 
@@ -145,6 +146,9 @@ describe("packed tarball clean consumer (R4-AC10)", SUBPROCESS_SUITE, () => {
         "schemas/decision-dossier-document.v2.0.schema.json",
         "schemas/decision-dossier-document.v2.schema.json",
         "skills/focus/SKILL.md",
+        "dist/composition.js",
+        "dist/composition.d.ts",
+        "schemas/generated/focus-composition.v1.schema.json",
         "dist/validation/index.js",
         "dist/registry/definitions.js",
       ]) {
@@ -319,9 +323,18 @@ describe("archive round-trips every node family (R4-AC13)", () => {
 
 describe("publish builds dist first (rev352-F6, rev352r2-F5)", SUBPROCESS_SUITE, () => {
   it("prepack rebuilds dist so a manual publish never ships a dist-less tarball", () => {
-    const scripts = (packageJson as { scripts?: Record<string, string> }).scripts ?? {};
-    expect(scripts["prepack"]).toBe("npm run build");
-    expect(scripts["build"]).toBe("tsc -p tsconfig.json");
+    expect(packageJson.scripts["prepack"]).toBe("npm run build");
+  });
+
+  it("build generates the composition schema before compiling the public exports", () => {
+    expect(packageJson.exports["./composition"]).toEqual({
+      types: "./dist/composition.d.ts",
+      import: "./dist/composition.js",
+    });
+    expect(packageJson.exports["./schemas/focus-composition.v1"]).toBe(
+      "./schemas/generated/focus-composition.v1.schema.json",
+    );
+    expect(packageJson.scripts["build"]).toBe("tsc -p tsconfig.json");
   });
 
   it("a tree without dist rebuilds it through the prepack chain", () => {
