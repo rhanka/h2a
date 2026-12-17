@@ -115,4 +115,28 @@ describe("AGY-CAGE-01 C3 shared fleet gate", () => {
     expect(gate.held.size).toBe(6);
     expect(gate.pending.size).toBe(0);
   });
+
+  it("mixed-wrapper-native-cap-six: wrapper-held slots and h2a leases share one cap of six", async () => {
+    const gate = makeGateFixture({ wrapper: [1, 2, 3, 4] });
+    const fifth = await admitAgyCageRun(gate.deps);
+    expect(fifth.ok && fifth.lease.slot.index).toBe(5);
+    expect(gate.heldBy("wrapper")).toBe(4);
+    expect(gate.heldBy("native")).toBe(1);
+    const sixth = await admitAgyCageRun(gate.deps);
+    expect(sixth.ok && sixth.lease.slot.index).toBe(6);
+    expect(gate.held.size).toBe(6);
+    const seventh = track(admitAgyCageRun(gate.deps));
+    await flush();
+    await flush();
+    expect(seventh.done).toBe(false);
+    expect(gate.held.size).toBe(6);
+    expect(gate.pending.size).toBe(1);
+    if (sixth.ok) releaseAgyCageRun(gate.deps, sixth.lease);
+    expect(gate.held.size).toBe(5);
+    gate.tick();
+    await flush();
+    expect(seventh.value?.ok && seventh.value.lease.slot.index).toBe(6);
+    expect(gate.held.size).toBe(6);
+    expect(gate.heldBy("native")).toBe(2);
+  });
 });
