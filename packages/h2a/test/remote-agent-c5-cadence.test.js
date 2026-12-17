@@ -78,7 +78,7 @@ function openLink(options = {}) {
     contract,
     clock,
     catalogue: createEmptyCatalogueSource(),
-    authorityStore: { configDir, env, readBootMs: () => 1_000_000 + (clock.now() - NOW) },
+    authorityStore: { configDir, env, readBootMs: options.readBootMs ?? (() => 1_000_000 + (clock.now() - NOW)) },
     random: () => 0.5
   });
   client.start();
@@ -190,6 +190,22 @@ test("C5-HB-02d: a worker restarted after a crash waits out the anchor it persis
     link.clock.advance(2_000);
     assert.equal(link.peer.attemptsFor("c5hb"), 1, "the window closed, the fresh handshake goes out");
     assert.equal(link.client.getState(), "ready", "and it completes");
+  } finally {
+    link.close();
+  }
+});
+
+test("C5-HB-02h: an unreadable boot clock cannot waive a restored hold-off", () => {
+  let bootMs = null;
+  const link = openLink({
+    windowMs: 86_400_000, anchorBootMs: 1_000_000, expectDeferred: true, readBootMs: () => bootMs
+  });
+  try {
+    link.clock.advance(60_000);
+    assert.equal(link.peer.attemptsFor("c5hb"), 0, "no evidence that the window elapsed");
+    bootMs = 1_047_000;
+    link.clock.advance(1_000);
+    assert.equal(link.peer.attemptsFor("c5hb"), 1, "retry after the boot clock recovers");
   } finally {
     link.close();
   }
