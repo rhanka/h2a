@@ -448,6 +448,7 @@ export interface H2ACliStreams {
 
 /** Injectable only for embedders that need hermetic host-installation checks. */
 export interface H2ACliOptions {
+  agentSwitch?: import("./runtime/agent-switch.js").SwitchDeps;
   readonly doctorHostInstallations?: (
     options: HostInstallationDoctorOptions
   ) => HostInstallationDoctorReport;
@@ -603,6 +604,8 @@ export function renderCliHelp(
     "",
     "High-level coordination (DEC-054):",
     "  h2a connect --host <codex|claude|gemini|agy|hermes|opencode|muse|vibe|remote> [--root <path>] [--instance <id>] [--name <display>]",
+    "  h2a agent switch <instance> (--cli muse --model muse-ember-1.1 --effort xhigh | --to <instance>) [--handover <uuid>]",
+    "  h2a agent switch <self> (--ready | --release | --claim) <envelope-id>",
     "  h2a subcontractor --help  (workspace trust, hooks, seats, launch and audit)",
     "  h2a conductor [--workspace <id|path>] [--root <path>]   (who is the live conductor/owner of a workspace — derived from presence; conductor=role CONDUCTOR if set, else null; candidates=in-workspace live agents)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
@@ -8661,6 +8664,11 @@ export function runCli(
   },
   options: H2ACliOptions = {}
 ): number | Promise<number> {
+  if (argv[0] === "agent" && argv[1] === "switch") return import("./runtime/agent-switch.js").then(async ({ switchAgent }) => {
+    const out = await switchAgent(argv.slice(2), resolveRoot({}, process.cwd), options.agentSwitch, options.env);
+    streams.stdout.write(JSON.stringify(out) + "\n");
+    return "error" in out ? out.exit : 0;
+  });
   const { command, flags } = parseFlags(argv);
 
   if (streams.stderr === process.stderr && process.stderr.isTTY) {
