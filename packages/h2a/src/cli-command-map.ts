@@ -191,6 +191,7 @@ const CORE_GROUP_BY_FIRST_WORD: Readonly<Record<string, H2ACommandGroupId>> = {
   thread: "COORDINATE",
   drive: "COORDINATE",
   drumbeat: "COORDINATE",
+  agent: "COORDINATE",
   conductor: "COORDINATE",
   subcontractor: "COORDINATE",
   "conductor-launch": "COORDINATE",
