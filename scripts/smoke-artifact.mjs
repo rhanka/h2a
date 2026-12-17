@@ -55,8 +55,9 @@ import { verifyPublishablePayload } from './check-publish-payload.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..')
-const PACKAGES = ['@sentropic/h2a', '@sentropic/h2a-runtime', '@sentropic/h2a-cli', '@sentropic/track', '@sentropic/focus']
+const PACKAGES = ['@sentropic/h2a', '@sentropic/h2a-runtime', '@sentropic/h2a-cli', '@sentropic/track', '@sentropic/focus', '@sentropic/cli']
 const FOCUS_PACKAGE = '@sentropic/focus'
+const CLI_PACKAGE = '@sentropic/cli'
 
 function fail(message) {
   throw new Error(`smoke-artifact: FAIL — ${message}`)
@@ -90,6 +91,7 @@ function runSync(command, args, options = {}) {
 // tarball, never the registry.
 const PINNED_RUNTIME_VERSION = '0.98.13-rc.3'
 const PINNED_FOCUS_VERSION = '0.6.2'
+const PINNED_CLI_VERSION = '0.6.0'
 const runtimeVersion = JSON.parse(
   readFileSync(join(REPO_ROOT, 'packages', 'h2a-runtime', 'package.json'), 'utf8'),
 ).version
@@ -108,6 +110,8 @@ if (focusVersion !== PINNED_FOCUS_VERSION) {
       `publish the matching focus release before depending on it exactly`,
   )
 }
+const cliVersion = JSON.parse(readFileSync(join(REPO_ROOT, 'packages', 'cli', 'package.json'), 'utf8')).version
+if (cliVersion !== PINNED_CLI_VERSION) fail(`the candidate tree is @sentropic/cli@${cliVersion}, expected ${PINNED_CLI_VERSION}`)
 const providedTarballs = process.argv[2] === '--tarballs' ? resolve(process.argv[3]) : null
 if (process.argv.length > 2 && (!providedTarballs || process.argv.length !== 4)) fail('expected --tarballs <candidate directory>')
 const staging = providedTarballs ?? scopedMkdtemp('h2a-smoke-staging-', process.cwd(), "tools")
@@ -116,7 +120,7 @@ const prefix = scopedMkdtemp('h2a-smoke-prefix-', process.cwd(), "tools")
 const sandbox = scopedMkdtemp('s-', process.cwd(), "smoke")
 const ownedHosts = new Set()
 const tarballName = (name) =>
-  `${name.replace(/^@/, '').replace(/\//, '-')}-${name === FOCUS_PACKAGE ? focusVersion : runtimeVersion}.tgz`
+  `${name.replace(/^@/, '').replace(/\//, '-')}-${name === FOCUS_PACKAGE ? focusVersion : name === CLI_PACKAGE ? cliVersion : runtimeVersion}.tgz`
 
 try {
   if (!providedTarballs) runSync(process.execPath, [join(REPO_ROOT, "scripts/pack-candidate.mjs"), staging])
@@ -266,6 +270,21 @@ try {
     }
   }
   console.log(`smoke-artifact: packaged h2a version/--version/-v print ${PINNED_RUNTIME_VERSION}`)
+  const resolvedCli = runSync(process.execPath, ['-p', "require.resolve('@sentropic/cli/package.json')"], { cwd: prefix }).trim()
+  if (!resolve(resolvedCli).startsWith(prefix + '/')) fail(`@sentropic/cli resolved OUTSIDE the candidate prefix: ${resolvedCli}`)
+  const cliManifest = JSON.parse(readFileSync(resolvedCli, 'utf8'))
+  if (cliManifest.version !== PINNED_CLI_VERSION) fail(`packaged cli version is ${cliManifest.version}, expected ${PINNED_CLI_VERSION}`)
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+    for (const [dep, spec] of Object.entries(cliManifest[field] ?? {})) if (typeof spec === 'string' && /^(?:workspace|file):/i.test(spec)) fail(`packaged cli ${field}.${dep} has forbidden spec ${spec}`)
+  }
+  const cliH2aDep = cliManifest.peerDependencies?.['@sentropic/h2a'] ?? cliManifest.dependencies?.['@sentropic/h2a']
+  if (cliH2aDep !== PINNED_RUNTIME_VERSION) fail(`packaged cli @sentropic/h2a dep is ${cliH2aDep}, expected ${PINNED_RUNTIME_VERSION}`)
+  for (const binName of ['stp', 'sentropic']) {
+    const cliBin = join(prefix, 'node_modules', '.bin', binName)
+    if (!existsSync(cliBin)) fail(`packaged cli missing bin ${cliBin}`)
+    const cliOut = runSync(process.execPath, [cliBin, '--version'], { env: versionLab.env, cwd: versionLab.root }).trim()
+    if (cliOut.split('\n')[0] !== `stp ${PINNED_CLI_VERSION}`) fail(`packaged ${binName} --version printed ${JSON.stringify(cliOut)}`)
+  }
 
   // -------------------------------------------------------------------------
   // (5) drive the PACKAGED host binary
