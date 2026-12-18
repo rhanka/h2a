@@ -195,6 +195,10 @@ describe("central MCP auto-start", () => {
       await expect(ensureCentralMcp(options)).rejects.toThrow(/mismatch/);
     } finally { await server.close(); }
     setH2aConfig({ central: { enabled: true, autoStart: false } });
+    // Use a fresh port so a pooled connection to the prior listener cannot reset.
+    const closed = await startPingServer(null);
+    await closed.close();
+    writeMarker(runtimeBase, { ...marker, endpoint: closed.url });
     for (const missing of [false, true]) {
       if (missing) rmSync(join(runtimeBase, "h2a-mcp-central", "marker.json"));
       await expect(ensureCentralMcp(options)).rejects.toThrow(/central_unavailable/);
