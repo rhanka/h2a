@@ -78,7 +78,7 @@
   "dependencies": {
     "@lezer/markdown": "1.8.0",
     "@noble/hashes": "2.0.1",
-    "@sentropic/track": "^0.98.13-rc.7",
+    "@sentropic/track": "^0.98.13-rc.8",
     "yaml": "2.9.0"
   },
   "devDependencies": {
