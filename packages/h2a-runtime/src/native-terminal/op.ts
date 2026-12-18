@@ -57,6 +57,7 @@ import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./clien
 import { coreSpawnTarget } from "../identity-operator-break.js";
 import { loadRegistry, registryEntriesForNativeTarget } from "../registry.js";
 import {
+  NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
   NATIVE_TERMINAL_HEALTH_TIMEOUT_MS,
   NATIVE_TERMINAL_PROTOCOL_VERSION,
@@ -367,17 +368,6 @@ async function withController<T>(
 async function readAll(client: NativeTerminalClient, id: string): Promise<string> {
   const replay = await client.readOutput(id, 0);
   return replay.chunks.map((chunk) => chunk.data).join("");
-}
-
-const NATIVE_DRIVE_ACTIVITY_WINDOW_MS = 4_000;
-
-function nativeDriveActivityWindowMs(): number {
-  const raw = process.env["H2A_WAKE_DEFER_ACTIVITY_MS"];
-  if (raw !== undefined) {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  }
-  return NATIVE_DRIVE_ACTIVITY_WINDOW_MS;
 }
 
 /**
@@ -3262,7 +3252,7 @@ export async function runNativeTerminalOp(
           lease = await client.acquireAutomationControllerIfNoRecentHuman(
             target.id,
             `h2a-drive-${process.pid}`,
-            nativeDriveActivityWindowMs(),
+            NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
           );
         } catch {
           emit({ outcome: "deferred" });
