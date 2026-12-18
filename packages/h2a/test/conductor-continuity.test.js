@@ -1,3 +1,4 @@
+import { fixtureCommit } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
 import { appendConductorClaim, conductorFor, createLocalStore, listConductorClaims, reassertHeldConductorClaim, runCli, writePresence } from "../dist/index.js";
+import { deletePresence } from "../dist/runtime/local-files/presence.js";
 import { observeProcess } from "../dist/runtime/handover/admission.js";
 import { establishWriterControl, updateWriterControl } from "../dist/runtime/handover/mutation.js";
 import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
@@ -20,11 +22,7 @@ function fixture(t) {
   const root = join(dir, "store"), path = join(dir, "main"), clone = join(dir, "clone");
   const git = (args, input) => execFileSync("git", args, { cwd: dir, input, encoding: "utf8" }).trim();
   git(["init", "-q", path]);
-  const tree = git(["-C", path, "mktree"], "");
-  const person = "Fixture <fixture@example.invalid> 1700000000 +0000";
-  const commit = git(["-C", path, "hash-object", "-t", "commit", "-w", "--stdin"],
-    `tree ${tree}\nauthor ${person}\ncommitter ${person}\n\nfixture\n`);
-  git(["-C", path, "update-ref", "HEAD", commit]);
+  fixtureCommit(path);
   git(["clone", "-q", "--local", path, clone]);
   const workspaceId = durableWorkspaceId(path), gitCommonDir = join(path, ".git");
   assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
@@ -152,4 +150,77 @@ test("managed admission and journal revisions fence decisions", t => {
   appendFileSync(f.file, line);
   assert.throws(() => listConductorClaims(f.root), "replayed decision has a stale revision");
   assert.equal(f.elect().conductor, null);
+});
+
+test("attended release rechecks both participants and reserves the vacancy", async t => {
+  const { runtimeFixture, source, muse, scope } = await import("./helpers/agent-switch.js");
+  const { switchAgent } = await import("../dist/runtime/agent-switch.js");
+  const f = fixture(t), exchange = runtimeFixture();
+  const store = createLocalStore({ root: f.root });
+  for (const s of exchange.sessions) {
+    s.launchContext.cwd = f.path;
+    Object.assign(s, { workspace: { id: f.workspaceId, path: f.path, host: s.host, label: "fixture" },
+      startedAt: at, heartbeatAt: new Date().toISOString(), interests: { scopes: [], negotiations: [] },
+      subscribedTopics: [], pid: process.pid, ...observeProcess(process.pid) });
+    store.registerInstance({ id: s.instance, instance: s.instance, scopes: [f.workspaceId], roles: ["AGENTS"],
+      publicKeys: [exchange.keys[s.instance].publicKey], endpoints: [], capabilities: [], acceptedPolicies: [], createdAt: at });
+    writePresence(f.root, s);
+  }
+  const [sender, , receiver] = exchange.sessions;
+  const claim = s => handleConductorClaim(f.root, { instance: s.instance, workspacePath: f.path },
+    { env: exchange.env, identity: { state: "identity_ready", instance: s.instance, sessionId: s.sessionId } });
+  assert.equal(claim(sender).claimedBy, source);
+  const ref = f.elect().standing[0].at;
+  exchange.clock.now = Date.now();
+  const document = exchange.handover(source, ref, exchange.id).replace(scope, f.workspaceId);
+  const deps = { store, file: () => Buffer.from(document), registry: () => ({ state: "ok",
+    entries: exchange.registry.map(row => ({ ...row, cwd: f.path })) }), inbox: exchange.deps.inbox, send: exchange.deps.send };
+  const turn = (s, action) => switchAgent({ agent: s.instance, ...action }, f.root, deps, exchange.env,
+    () => ({ sessionId: s.sessionId, signer: { instance: s.instance, privateKeyPem: exchange.keys[s.instance].privateKey } }));
+  const last = () => exchange.messages.at(-1).id;
+  const offer = await turn(sender, { to: muse, handover: exchange.id });
+  assert.equal(offer.phase, "OFFER", offer.error);
+  const ready = await turn(receiver, { ready: last() });
+  assert.equal(ready.phase, "READY", ready.error);
+  const released = await turn(sender, { release: last() });
+  assert.equal(released.phase, "RELEASED", released.error);
+  assert.equal(f.elect().claimedBy, null);
+  assert.match(claim(sender).error, /reserved/);
+  assert.match(claim(receiver).error, /reserved/);
+  const claimed = await turn(receiver, { claim: last() });
+  assert.equal(claimed.phase, "CLAIMED", claimed.error);
+  assert.equal(f.elect().claimedBy, muse);
+  assert.deepEqual(listConductorClaims(f.root).map(e => e.type), ["claim", "release", "claim"]);
+});
+
+test("a replacement session cannot exercise or duplicate the standing assignment", t => {
+  const f = fixture(t);
+  f.live(first);
+  const claimed = handleConductorClaim(...f.args(first));
+  assert.equal(claimed.claimedBy, first);
+  deletePresence(f.root, "sess:" + first);
+  const { root, workspaceId, path } = f;
+  const now = new Date().toISOString();
+  writePresence(root, { instance: first, state: "live", sessionId: "sess:replacement",
+    startedAt: now, heartbeatAt: now, interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+    pid: process.pid, ...observeProcess(process.pid), workspace: { id: workspaceId, path, host: "claude", label: "fixture" } });
+  assert.equal(f.elect().claimedBy, null);
+  const args = f.args(first);
+  args[2].identity.sessionId = "sess:replacement";
+  assert.match(handleConductorClaim(...args).error, /dormant/);
+  assert.equal(f.elect().revision, claimed.revision);
+});
+
+test("contested governance and registry locks leave the journal untouched", async t => {
+  const { withLockSync } = await import("../dist/runtime/local-files/locks.js");
+  const f = fixture(t);
+  f.live(first);
+  for (const dir of ["governance", "registry"]) {
+    withLockSync(join(f.root, dir, ".lock"), () => {
+      assert.equal(handleConductorClaim(...f.args(first)).code, "lock_timeout");
+      assert.deepEqual(listConductorClaims(f.root), []);
+      if (dir === "governance") assert.throws(() => deletePresence(f.root, "sess:" + first), /LockTimeoutError/);
+    });
+  }
+  assert.equal(handleConductorClaim(...f.args(first)).claimedBy, first);
 });

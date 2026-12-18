@@ -1015,25 +1015,25 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
     requiredFlags: [],
     optionalFlags: ["workspace", "root"],
     description:
-      "Resolve the live conductor/owner of a workspace (read-only, derived from presence + claims): conductor = earliest live active-claimant (WP-G1b), or a live in-workspace agent registered with role CONDUCTOR (back-compat, WP-G1a), or null; candidates = all in-workspace live agents."
+      "Show standing claims, live candidates, journal revision and any reason the clone cannot elect a conductor."
   },
   {
     verb: "conductor claim",
     outputShape: "resource",
-    exitCodes: [0, 1],
+    exitCodes: [0, 1, 2],
     requiredFlags: ["instance"],
     optionalFlags: ["workspace", "root"],
     description:
-      "Claim the conductor role for a workspace (WP-G1b, additive/reversible). Appends a claim event; returns the post-claim conductorFor resolution. The caller should be itself if it won (earliest live claimant wins). Exit 1 if --instance is missing."
+      "Refuse unverified CLI writes with exit 2. A missing instance returns 1."
   },
   {
     verb: "conductor release",
     outputShape: "resource",
-    exitCodes: [0, 1],
+    exitCodes: [0, 1, 2],
     requiredFlags: ["instance"],
     optionalFlags: ["workspace", "root"],
     description:
-      "Release the conductor claim for a workspace (WP-G1b, additive/reversible). Appends a release event; returns the post-release conductorFor resolution (null if sole claimant releases). Exit 1 if --instance is missing."
+      "Refuse unverified CLI writes with exit 2. A missing instance returns 1."
   },
   {
     verb: "conductor-launch-check",

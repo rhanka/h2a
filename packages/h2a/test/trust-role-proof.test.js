@@ -13,6 +13,7 @@
  * Fictitious instances/repos only; live pids are short-lived node children
  * spawned by this file and always reaped.
  */
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -23,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { createLocalStore, createMcpServer } from "../dist/index.js";
 import { observeProcess } from "../dist/runtime/handover/admission.js";
 import { readBootId } from "../dist/runtime/handover/proc-identity.js";
-import { appendConductorClaim, listConductorClaims } from "../dist/runtime/governance/claims.js";
+import { listConductorClaims } from "../dist/runtime/governance/claims.js";
 import { conductorFor } from "../dist/runtime/governance/conductor.js";
 import { hasCloserConductor } from "../dist/runtime/governance/vibe-delegation.js";
 import { legacyPathWorkspaceId, resolveLocalRepoBinding } from "../dist/runtime/identity/workspace-id.js";
@@ -60,10 +61,10 @@ function git(cwd, ...args) {
 function initRepo(dir) {
   mkdirSync(dir, { recursive: true });
   git(dir, "init", "--quiet");
-  git(dir, "-c", "user.name=Fixture Author", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+  fixtureCommit(dir, "fixture");
   writeFileSync(join(dir, "seed.txt"), "fixture\n");
   git(dir, "add", "seed.txt");
-  git(dir, "-c", "user.name=Fixture Author", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "seed");
+  fixtureCommit(dir, "seed");
   return realpathSync(dir);
 }
 
@@ -134,7 +135,7 @@ function liveMainRow(fx, alive, overrides = {}) {
 }
 
 function seedClaim(fx, instance = INSTANCE) {
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim",
     workspaceId: fx.binding.workspaceId,
     instance,
@@ -146,7 +147,7 @@ function seedClaim(fx, instance = INSTANCE) {
 /** The handler falls back to the ambient env; this suite may itself run inside a
  * background h2a session, so pin an empty env unless a case supplies one. */
 function claim(root, args, options = {}) {
-  return handleConductorClaim(root, args, { env: {}, ...options });
+  return handleConductorClaim(root, args, { env: { H2A_SESSION_CLASS: "human" }, identity: { state: "identity_ready", instance: args.instance, sessionId: "sess:main" }, ...options });
 }
 
 function mcpInput(fx, overrides = {}) {
@@ -385,7 +386,7 @@ test("verifier rejects a worktree presence as not main-root", (t) => {
     bootId: REAL_BOOT,
     workspace: { id: wtBinding.workspaceId, path: wt, host: "claude", label: "wt" },
   }));
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim", workspaceId: wtBinding.workspaceId, instance: INSTANCE,
     at: new Date().toISOString(), gitCommonDir: wtBinding.gitCommonDir,
   });
@@ -426,7 +427,7 @@ test("verifier blocks another instance elected at the same main root under a leg
     instance: OTHER,
     workspace: { id: legacyId, path: fx.repo, host: "codex", label: "main" },
   }));
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim", workspaceId: legacyId, instance: OTHER, at: new Date().toISOString(),
   });
   writeRow(fx.root, liveMainRow(fx, alive));
@@ -685,13 +686,13 @@ test("B3: a second local clone that claimed earlier cannot refuse this clone's c
     bootId: REAL_BOOT,
     workspace: { id: fx.bindingB.workspaceId, path: fx.repoB, host: "codex", label: "clone-b" },
   }));
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: OTHER,
     at: "2026-01-01T00:00:00.000Z", gitCommonDir: fx.bindingB.gitCommonDir,
   });
   const aliveA = spawnAlive(t);
   writeRow(fx.root, liveMainRow(fx, aliveA));
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: INSTANCE,
     at: "2026-01-01T00:01:00.000Z", gitCommonDir: fx.binding.gitCommonDir,
   });
@@ -752,7 +753,8 @@ test("B5: the MCP server hands the attachment env to the claim gate", (t) => {
     const refused = attached.callTool("h2a_conductor_claim", { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
     assert.match(String(refused.error), /trust-caller-subagent-forbidden/);
     process.env.H2A_SESSION_CLASS = "background";
-    const human = createMcpServer({ root: fx.root, focusEnv: {} });
+    const human = createMcpServer({ root: fx.root, focusEnv: { H2A_SESSION_CLASS: "human" },
+      identity: { status: () => ({ state: "identity_ready", instance: INSTANCE, sessionId: "sess:main" }) } });
     const allowed = human.callTool("h2a_conductor_claim", { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
     assert.ok(!("error" in allowed), JSON.stringify(allowed));
   } finally {
@@ -769,7 +771,7 @@ test("B6: field case #936 stop then resume — the stopped CLI blocks neither th
     sessionId: "sess:main",
     launchContext: { cwd: fx.repo, command: "h2a run fixture", nativePty: { session: "h2a-fixture", cliPid: cli.pid } },
   }));
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: INSTANCE,
     at: "2026-01-01T00:00:00.000Z", gitCommonDir: fx.binding.gitCommonDir,
   });
@@ -796,9 +798,8 @@ test("B6: field case #936 stop then resume — the stopped CLI blocks neither th
   assert.equal(written.liveConflict, undefined, "the lingering wrapper no longer refuses the resume");
   assert.deepEqual(written.superseded, ["sess:main"]);
   const claimed = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
-  assert.ok(!("error" in claimed), JSON.stringify(claimed));
-  assert.equal(claimed.conductor, INSTANCE);
-  assert.equal(claimed.claimedBy, INSTANCE);
+  assert.match(claimed.error, /trust-caller-unverified|conflict/);
+  assert.equal(listConductorClaims(fx.root).length, 1);
   assert.equal(verifyConductorRoleProofSync(mcpInput(fx, { sessionId: "sess:resumed" })).ok, true);
 });
 
@@ -807,20 +808,20 @@ test("B6: a lingering dead presence never outranks the live replacement", async 
   const dead = await deadProcess();
   const alive = spawnAlive(t);
   writeRow(fx.root, liveMainRow(fx, dead, { sessionId: "sess:stopped" }));
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: INSTANCE,
     at: "2026-01-01T00:00:00.000Z", gitCommonDir: fx.binding.gitCommonDir,
   });
   writeRow(fx.root, liveMainRow(fx, alive, { sessionId: "sess:live", instance: RESUMED }));
-  appendConductorClaim(fx.root, {
+  seedClaimHistory(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: RESUMED,
     at: "2026-01-01T00:01:00.000Z", gitCommonDir: fx.binding.gitCommonDir,
   });
   const elected = conductorFor({ root: fx.root, workspaceId: fx.binding.workspaceId, gitCommonDir: fx.binding.gitCommonDir });
-  assert.equal(elected.conductor, RESUMED, "the stopped session must not keep the role");
-  assert.equal(elected.claimedBy, RESUMED);
+  assert.equal(elected.conductor, null, "two claims require reconciliation even after a stop");
+  assert.equal(elected.claimedBy, null);
   const proof = verifyConductorRoleProofSync(mcpInput(fx, { instance: RESUMED, sessionId: "sess:live" }));
-  assert.equal(proof.ok, true, JSON.stringify(proof));
+  assert.equal(proof.code, "trust-not-conductor");
 });
 
 test("M1: a same-pid row with another startTime is still a live foreign owner", (t) => {
@@ -1146,7 +1147,8 @@ test("R3 (B2): a valid main-root workspacePath claim is accepted next to a sibli
     bootId: REAL_BOOT,
     workspace: { id: fx.bindingB.workspaceId, path: fx.repoB, host: "claude", label: "clone-b" },
   }));
-  const result = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo });
+  const result = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo },
+    { identity: { state: "identity_ready", instance: INSTANCE, sessionId: "sess:a" } });
   assert.ok(!("error" in result), JSON.stringify(result));
   assert.equal(result.conductor, INSTANCE);
   const claims = listConductorClaims(fx.root).filter((c) => c.type === "claim");
