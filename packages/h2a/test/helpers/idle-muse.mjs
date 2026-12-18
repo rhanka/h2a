@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { createLocalStore, verifyEnvelopeSignature } from "../../dist/index.js";
+import { createLocalStore, parseSignedDriveInstruction, verifyEnvelopeSignature } from "../../dist/index.js";
 import { waitForIdentity } from "./identity-readiness.js";
 
 if (process.argv.includes("--version")) {
@@ -56,6 +56,7 @@ while (!input.includes("\r") || !existsSync("verified")) {
   await delay(20);
 }
 if (input.includes("\r") && existsSync("verified")) {
+  assert.equal(parseSignedDriveInstruction(input.slice(0, -1))?.payload.instruction, "h2a inbox has pending mail.");
   const { envelopes } = await call("h2a_inbox", { instance, action: "read" });
   assert.equal(envelopes.length, 1);
   const [mail] = envelopes;

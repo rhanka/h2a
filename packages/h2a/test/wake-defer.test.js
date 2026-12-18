@@ -3,15 +3,19 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { runAttach } from "../../h2a-runtime/dist/native-terminal/op.js";
 import {
   chainDriver,
   createInboxWakeHandler,
   createMcpServer,
+  createReplayGuard,
   detectTmuxLaunchContext,
   localTmuxDriver,
-  paneHasRecentHumanActivity
+  paneHasRecentHumanActivity,
+  verifySignedDriveInstruction
 } from "../dist/index.js";
 import { paneHasRecentHumanActivityAsync } from "../dist/runtime/drumbeat/relaunchers.js";
 
@@ -236,6 +240,75 @@ test("NotificationDispatcher: re-fires onInboxArrival every tick while inbox non
     assert.equal(wakeCalls, 3, "a still-pending inbox re-triggers the wake each tick (so a deferral retries)");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("constant_signed_line_and_detach_warning_stay_separate", async t => {
+  await t.test("writable attach warns only on operator stderr", async () => {
+    const stdout = new PassThrough();
+    const writes = [];
+    let warning = "", clock = 0;
+    const id = "h2a-orchard";
+    const client = {
+      async state() { return { id, status: clock >= 1000 ? "exited" : "running", exit: null }; },
+      async acquireController() { return { id, role: "controller", epoch: 1 }; },
+      async releaseController() {},
+      async readOutput() { return { id, chunks: [], latestSeq: 0, truncated: false }; },
+      async write(_, bytes) { writes.push(bytes); },
+      async resize() {}, close() {},
+    };
+    await runAttach(id, {
+      connect: async () => client, stdin: new PassThrough(), stdout,
+      stderr: { write: line => { warning += line; } },
+      now: () => clock, delay: async ms => { clock += ms; },
+      onResize() {}, offResize() {},
+    }, { statusBar: false, rightPanel: false });
+    assert.deepEqual(writes, []);
+    assert.equal(stdout.read(), null);
+    assert.match(warning, /writable attach.*pauses automatic inbox wakes/i);
+    assert.match(warning, /detach.*draft.*submit/i);
+    assert.doesNotMatch(warning, /h2a inbox has pending mail/);
+  });
+
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const screens = {
+    muse: "❯\n  muse-spark-1.3 · high · ~/orchard",
+    codex: "›\n  gpt-5 · ~/orchard",
+    claude: "❯\n  claude · ~/orchard",
+    agy: ">\n  ? for shortcuts",
+    vibe: ">\n  shift+tab to cycle",
+    gemini: ">\n  ? for shortcuts",
+    agent: "❯\n  muse-spark-1.3 · high · ~/orchard",
+  };
+  for (const [host, screen] of Object.entries(screens)) {
+    await t.test(host, async () => {
+      const runtime = driverRuntime(120);
+      const capture = runtime.capture;
+      runtime.capture = (file, args) => args[0] === "capture-pane" ? screen : capture(file, args);
+      const instance = host + ":orchard:aaaaaaaaaaaa";
+      const inbox = [envelope("env:fruit")];
+      inbox[0].body.topic = "Saffron ]\r\nsecond line";
+      const wake = createInboxWakeHandler({
+        instance, host, restoredSeen: [], readInbox: () => inbox,
+        privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }),
+        resolveLaunchContext: () => ({ ...REQ.launchContext, command: host }),
+        driver: localTmuxDriver({ runtime }),
+      });
+      assert.equal(await wake(), true);
+      assert.equal(await wake(), false);
+      const literals = runtime.calls.filter(args => args.includes("-l"));
+      assert.equal(literals.length, 1);
+      assert.equal(runtime.calls.length, 3);
+      assert.equal(runtime.calls.at(-1).at(-1), "Enter");
+      const verified = verifySignedDriveInstruction(literals[0].at(-1), {
+        resolvePublicKeys: () => [publicKey.export({ format: "pem", type: "spki" })],
+        guard: createReplayGuard(),
+      });
+      assert.equal(verified.ok, true);
+      assert.equal(verified.payload.from, instance);
+      assert.equal(verified.payload.to, instance);
+      assert.equal(verified.payload.instruction, "h2a inbox has pending mail.");
+    });
   }
 });
 

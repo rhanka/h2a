@@ -197,13 +197,13 @@ test("inbox-wake handler injects a signed wake on a NEW envelope, dedups, and ig
   assert.equal(await handler(), false);
   assert.equal(calls.length, 0, "boot backlog must not trigger a wake");
 
-  // 2. A new envelope arrives → wake injected, signed, carrying the wake tag.
+  // 2. A new envelope arrives → wake injected, signed, carrying only the hint.
   inbox.push(env("new1", "codex:peer:2", "RELANCE"));
   assert.equal(await handler(), true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].to, INSTANCE);
   assert.match(calls[0].instructionLine, /^\[h2a from=claude:proj:aaaaaaaaaaaa to=claude:proj:aaaaaaaaaaaa nonce=\S+ at=\S+ sig=\S+\] /);
-  assert.match(calls[0].instructionLine, /\[h2a-wake reason=inbox from=codex:peer:2 topic=RELANCE/);
+  assert.equal(parseSignedDriveInstruction(calls[0].instructionLine).payload.instruction, "h2a inbox has pending mail.");
 
   // 3. No new envelope → no second wake (seen dedup).
   assert.equal(await handler(), false);

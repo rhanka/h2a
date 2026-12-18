@@ -500,7 +500,8 @@ function recordingDriver(base, { loseReceipt = false } = {}) {
     requests,
     driver: {
       async drive(request) {
-        requests.push(structuredClone(request));
+        // The guard callback is local to the driver and cannot be cloned.
+        requests.push({ instructionLine: request.instructionLine });
         const acted = await base.drive(request);
         return loseReceipt && acted ? false : acted;
       },
@@ -802,6 +803,7 @@ test("signed send reaches inbox-wake through native-to-real-tmux chain fallback"
       now: NOW,
     });
     assert.equal(verifiedWake.ok, true, "wake line is separately signed by the receiver");
+    assert.equal(verifiedWake.payload.instruction, "h2a inbox has pending mail.");
     assert.deepEqual(captured.subarray(-2), Buffer.from("\r\r"));
   } finally {
     await target.close();
@@ -921,19 +923,18 @@ test("should fail closed without native wake mutation for controls, oversized in
   const target = await startNativeTarget();
   try {
     const { privateKeyPem } = keyPair();
-    for (const [scenario, topic] of [
+    for (const [scenario, instructionLine] of [
       ["escape control", "RELANCE\u001b[31m"],
       ["buffer overflow", "x".repeat(256 * 1024)],
     ]) {
-      const inbox = [];
       const recorded = recordingDriver(nativeOperationDriver(target));
-      const handler = wakeHandler({ inbox, privateKeyPem, driver: recorded.driver });
-      inbox.push(envelope(`m04-${scenario.replaceAll(" ", "-")}`, { topic }));
+      // Exercise the transport directly. Inbox topics never reach the terminal.
+      const handler = () => recorded.driver.drive({ to: INSTANCE, host: "codex", instructionLine });
       const result = await runTwinTargetScenario({
         scenario: `M04 native ${scenario}`,
         phase: "pre-admission-refusal",
         hostKind: "local-native",
-        input: { topicBytes: Buffer.byteLength(topic, "utf8") },
+        input: { instructionBytes: Buffer.byteLength(instructionLine, "utf8") },
         native: terminalAdapter(target, handler, recorded.requests),
       });
       assertScenarioPhase(result);

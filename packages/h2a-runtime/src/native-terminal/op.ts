@@ -2324,7 +2324,10 @@ export async function runAttach(
     rightPanel?: boolean | NativeAttachRightPanelOptions;
   } = {},
 ): Promise<number> {
-  runtime.stderr?.write("[h2a] A writable attachment pauses automatic inbox wakes, even while idle. Use /h2a receive to check mail.\n");
+  runtime.stderr?.write(
+    "[h2a] A writable attachment pauses automatic inbox wakes, even while idle. Use /h2a receive to check mail.\n" +
+    "[h2a] Save and clear any draft before detaching. After detach, a wake may append to your draft and submit it.\n",
+  );
   const stdin = runtime.stdin;
   const stdout = runtime.stdout;
   const statusBar = new NativeStatusBarController(
