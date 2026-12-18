@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,6 +11,11 @@ import {
   paneHasRecentHumanActivity
 } from "../dist/index.js";
 import { paneHasRecentHumanActivityAsync } from "../dist/runtime/drumbeat/relaunchers.js";
+
+test("the core and standalone wake-request use the same tmux activity guard", () => {
+  const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  assert.equal(source("../src/runtime/drumbeat/tmux-activity.ts"), source("../../h2a-runtime/src/tmux-activity.ts"));
+});
 
 // ── paneHasRecentHumanActivity (pure-ish, injected capture) ──────────────────
 

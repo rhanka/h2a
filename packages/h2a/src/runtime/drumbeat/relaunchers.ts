@@ -15,7 +15,6 @@
  * with no real tmux or child processes. The remote adapter is D4.
  */
 
-import { deferTmuxActivity, H2A_WAKE_DEFER_ACTIVITY_DEFAULT_MS } from "@sentropic/h2a-runtime/tmux-activity";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -45,6 +44,7 @@ import {
 import type { H2ADrumbeatFinding } from "./scan.js";
 import type { H2ARelauncher } from "./watch.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
+import { deferTmuxActivity, H2A_WAKE_DEFER_ACTIVITY_DEFAULT_MS } from "./tmux-activity.js";
 
 /** Process I/O the adapters need — injected so tests supply a fake. */
 export interface RelauncherRuntime {

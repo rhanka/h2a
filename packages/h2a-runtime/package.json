@@ -7,10 +7,6 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./tmux-activity": {
-      "types": "./dist/tmux-activity.d.ts",
-      "import": "./dist/tmux-activity.js"
-    },
     "./scoped-temp": {
       "types": "./dist/scoped-temp.d.mts",
       "import": "./dist/scoped-temp.mjs"
