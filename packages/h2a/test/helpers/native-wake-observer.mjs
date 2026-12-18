@@ -18,6 +18,7 @@ ChildProcess.prototype.spawn = function (options) {
 };
 const role = process.argv.includes("native") ? "reader" : "provider";
 if (role === "reader") {
+  if (existsSync("wake-auto")) process.argv[process.argv.indexOf("native")] = "auto";
   process.stdin.once("end", () => writeFileSync("reader.eof", ""));
   const deadline = Date.now() + 25_000;
   while (!existsSync("start-reader")) {

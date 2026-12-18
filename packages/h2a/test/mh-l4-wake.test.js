@@ -111,6 +111,34 @@ test('should bound a wake inject with a deadline, settle the intent unknown and 
  } finally {clearTimeout(keepAlive);fs.rmSync(directory,{recursive:true,force:true});}
 });
 
+test('native wake journal retries only proven no-write deferrals and preserves uncertainty', async t => {
+ const directory = fs.mkdtempSync(join(tmpdir(), 'mh-l4-native-'));
+ t.after(() => fs.rmSync(directory, {recursive:true, force:true}));
+ const registry = new OwnershipRegistry({directory, generation:marker().generation, processIdentity:identity});
+ const token = registry.claim({attachmentId:'a', presenceSessionId:'s', expectedInstance:'i'});
+ const ledger = new OperationLedger(registry);
+ const journal = new WakeJournal({registry, token, ledger});
+ const intent = id => journal.intents().find(item => item.envelopeIds.includes(id));
+ for (const reason of ['controller-held', 'unavailable', 'deferred']) {
+  assert.equal(await journal.perform([reason], 'line', () => reason), false);
+  assert.equal(intent(reason).state, 'deferred');
+  assert.equal(intent(reason).reason, reason);
+  assert.equal(await journal.perform([reason], 'line', () => 'accepted'), true);
+  assert.equal(intent(reason).state, 'delivered');
+ }
+ for (const reason of ['unknown', 'refused']) {
+  assert.equal(await journal.perform([reason], 'line', () => reason), false);
+  assert.equal(intent(reason).state, reason === 'unknown' ? 'unknown' : 'undeliverable');
+  assert.equal(intent(reason).nextAttemptAt, 0);
+  assert.deepEqual(journal.eligibleEnvelopeIds([reason, 'fresh']), ['fresh']);
+ }
+ assert.equal(ledger.hasPendingForAttachment('a'), false);
+ assert.equal(ledger.drain().complete, true);
+ const reopened = new OperationLedger(new OwnershipRegistry({directory, generation:marker().generation, processIdentity:currentIdentity()}));
+ assert.equal(reopened.hasPendingForAttachment('a'), false);
+ assert.equal(reopened.drain().complete, true);
+});
+
 test('should retry a proven deferred wake but never inject from a frozen owner',async()=>{
  const directory=fs.mkdtempSync(join(tmpdir(),'mh-l4-wake-'));
  try {
