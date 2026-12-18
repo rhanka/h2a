@@ -33,7 +33,7 @@ const MAX_DURATION_MS = 180 * 60_000;
  */
 const KILL_GRACE_MS = 2_000;
 const FAILURE_CODE = "vibe-headless-refused";
-const VIBE_KEY_VAR = "MISTRAL_API_KEY";
+export const VIBE_KEY_VAR = "MISTRAL_API_KEY";
 /** Bound on proving a SIGKILLed Vibe process group is gone before teardown. */
 const GROUP_REAP_MS = 5_000;
 
@@ -156,7 +156,7 @@ export function scrubSecret(text: string, secret: string | undefined): string {
 }
 
 /** Refuse malformed credentials by name only, before spawn can echo a NUL-containing value. */
-function validApiKey(value: string): string {
+export function validApiKey(value: string): string {
   const key = value.trim();
   if (!key || /[\0\r\n]/.test(key)) throw new Error(`${VIBE_KEY_VAR} is malformed`);
   return key;
@@ -185,7 +185,7 @@ const KEY_ASSIGNMENT = new RegExp(`^(?:\\s*export\\s+)?${VIBE_KEY_VAR}\\s*=(.*)$
  * lives on one line, so a value that opens a quote without closing it on the
  * same line can only be a broken file, whatever dotenv makes of the rest.
  */
-function assertApiKeySyntax(text: string): void {
+export function assertApiKeySyntax(text: string): void {
   for (const line of text.split("\n")) {
     const value = KEY_ASSIGNMENT.exec(line.replace(/\r$/, ""))?.[1];
     if (value !== undefined && !ENV_VALUE_SHAPES.some(shape => shape.test(value))) {
