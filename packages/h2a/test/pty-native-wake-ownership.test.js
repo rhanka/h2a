@@ -13,6 +13,7 @@ import {
   createLocalStore, createMcpServer, createReplayGuard, listPresence,
   parseSignedDriveInstruction, verifySignedDriveInstruction,
 } from "../dist/index.js";
+import { sendLocalMessage } from "../dist/runtime/send.js";
 import { NativeTerminalClient } from "../../h2a-runtime/dist/native-terminal/client.js";
 
 setupNativeTestEnvironment(test.after);
@@ -89,7 +90,8 @@ async function launch(t, mode) {
     return all[0];
   };
   const open = async role => {
-    const row = JSON.parse(await until(role + " open", () => read(role + ".open")));
+    // The identity worker has its own 20s activation deadline.
+    const row = JSON.parse(await until(role + " open", () => read(role + ".open"), 25_000));
     if (role === "reader") await wait("reader.arms");
     else assert.equal(await until("signer", () => read("signer")), row.instance);
     sole(row.sessionId);
@@ -116,8 +118,8 @@ async function launch(t, mode) {
     capabilities: [], endpoints: [], acceptedPolicies: [], createdAt: new Date().toISOString(),
     publicKeys: [publicKey.export({ format: "pem", type: "spki" }).toString()],
   });
-  const server = createMcpServer({ root, store, sendContext: { instance: sender,
-    privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }).toString() } });
+  const signer = { instance: sender, privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }).toString() };
+  const server = createMcpServer({ root, store, sendContext: signer });
   const send = async () => {
     const sent = await server.callTool("h2a_send", { to: instance, message: "Saffron petals." });
     assert.equal(sent.recipient, instance, JSON.stringify(sent));
@@ -128,6 +130,7 @@ async function launch(t, mode) {
     assert.ok(!existsSync(file("reader.retired")));
     mail = await send();
     await rounds();
+    assert.equal(read("reader.attempts"), "", "ordinary hook must wait for proof");
     rmSync(file("hold-repair"));
   }
   await wait(first + ".retired");
@@ -144,12 +147,12 @@ async function launch(t, mode) {
     mark("close-reader");
     await wait("closed");
   }
-  const lease = ["human", "stop-provider", "shell"].includes(mode)
-    ? await client.acquireController(terminal, "fixture-human") : undefined;
-  mail ??= await send();
+  if (mode === "changed") {
+    mark("change-target");
+    await wait("changed");
+  }
   const input = () => read("input");
   const intact = () => assert.deepEqual(store.readInbox(instance), [mail]);
-  intact();
   if (mode === "stop-provider" || mode === "shell") {
     if (mode === "shell") {
       process.kill(cli, "SIGTERM");
@@ -157,7 +160,9 @@ async function launch(t, mode) {
       await wait("reader.eof");
     } else mark("stop-provider");
     await until("provider withdrawal", () => rows().length === 0);
-    await client.releaseController(lease);
+    // Deposit only after withdrawal. A drive already dispatched before close
+    // cannot be recalled by cancellation of future polls.
+    mail = sendLocalMessage({ store, signer, to: instance, message: "Late petals." }).envelope;
     if (mode === "shell") {
       await delay(1000);
       const output = await client.readOutput(terminal, 0);
@@ -168,9 +173,14 @@ async function launch(t, mode) {
     intact();
     return;
   }
-  if (mode === "human" || mode === "closed") {
+  if (mode === "human") await client.acquireController(terminal, "fixture-human");
+  mail ??= await send();
+  intact();
+  if (mode === "human" || mode === "closed" || mode === "changed") {
+    if (mode === "human") await until("controller deferral", () => read("reader.outcomes").includes("deferred"));
     await rounds("reader", 25);
     assert.equal(input(), "");
+    if (mode !== "human") assert.equal(read("reader.attempts"), "");
     intact();
     current();
     return;
@@ -198,6 +208,8 @@ async function launch(t, mode) {
   await rounds();
   assert.deepEqual(store.readInbox(instance), []);
   assert.equal(input(), bytes);
+  assert.equal(read("reader.attempts"), "1");
+  assert.equal(read("provider.attempts"), "");
   assert.equal(read("reader.arms"), "1");
   assert.equal(read("provider.arms"), "");
   current();
@@ -208,6 +220,7 @@ test("provider first leaves the ordinary reader as sole owner", t => launch(t, "
 test("arrival between row loss and retirement wakes once", t => launch(t, "boundary"));
 test("explicit reader close leaves late mail alone", t => launch(t, "closed"));
 test("a held human controller keeps mail and receives no bytes", t => launch(t, "human"));
+test("a changed target cancels the reader", t => launch(t, "changed"));
 test("provider close permanently cancels polling", t => launch(t, "stop-provider"));
 test("CLI exit delivers EOF and leaves the fallback shell untouched", t => launch(t, "shell"));
 

@@ -6,12 +6,13 @@ import {
   withWriterMutationAsync
 } from '../handover/mutation.js';
 import { execFileSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   closeSync,
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   renameSync,
   unlinkSync,
@@ -703,18 +704,79 @@ export function sameInstanceWorkspace(left: H2ASession, right: H2ASession): bool
 
 export interface SupersedingWriteResult extends PresenceWriteResult {
   readonly superseded: readonly string[];
+  readonly winner?: { row: H2ASession; birth: number };
   /** SessionId of a competing row owned by another LIVE process: nothing was written or deleted. */
   readonly liveConflict?: string;
 }
 
 /** `{ ppid, startTime }` of a live pid, or undefined when /proc cannot answer. */
-function readProcFrame(pid: number): { ppid: number; startTime: number } | undefined {
+function readProcFrame(pid: number, strict = false): { ppid: number; startTime: number } | undefined {
   try {
     const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
     const fields = raw.slice(raw.lastIndexOf(")") + 2).trim().split(/\s+/); // [0]=state, [1]=ppid, [19]=starttime
     const [ppid, startTime] = [Number(fields[1]), Number(fields[19])];
+    if (strict && (!/^[RSDTtI]$/.test(fields[0]) || startTime <= 0)) return undefined;
     return Number.isInteger(ppid) && ppid > 0 && Number.isSafeInteger(startTime) ? { ppid, startTime } : undefined;
   } catch { return undefined; }
+}
+
+/** Pin the wrapper topology at arm time. Only the locked refusal can confirm a replacement. */
+export function nativeReaderProof(root: string, reader: H2ASession, expiryMs: number) {
+  const pty = reader.launchContext?.nativePty;
+  const cliPid = pty?.cliPid;
+  const boot = readKernelBootId();
+  const self = readProcFrame(process.pid, true);
+  const cli = cliPid && readProcFrame(cliPid, true);
+  const wrapper = self && readProcFrame(self.ppid, true);
+  if (!self || !cli || !wrapper || !cliPid || !pty || !isWellFormedBootId(boot) ||
+      reader.pid !== process.pid || cliPid === reader.pid || cli.ppid !== self.ppid || self.ppid <= 1 ||
+      !reader.host || !reader.workspace?.id.trim() || !reader.workspace.path || !isAbsolute(reader.workspace.path) ||
+      (reader.startTime !== undefined && reader.startTime !== self.startTime)) return;
+  const workspace = reader.workspace.path;
+  const path = realpathSync(workspace);
+  const host = reader.host.toLowerCase();
+  const valid = (row: H2ASession, birth: number) => {
+    const terminal = row.launchContext?.nativePty;
+    const age = Date.now() - Date.parse(row.heartbeatAt);
+    return row.mirroredAt === undefined && row.state === "live" && row.bootId === boot &&
+      age >= 0 && age <= Math.min(expiryMs, H2A_SESSION_DEFAULT_EXPIRY_MS) && row.host?.toLowerCase() === host &&
+      row.workspace?.path && isAbsolute(row.workspace.path) && realpathSync(row.workspace.path) === path &&
+      terminal?.session === pty.session && terminal.cliPid === cliPid && hasLivePresenceOwner(row) &&
+      (row.startTime === undefined || row.startTime === birth);
+  };
+  let observed: SupersedingWriteResult["winner"];
+  let confirmed = false;
+  return (winner?: SupersedingWriteResult["winner"]) => {
+    const agent = readProcFrame(cliPid, true);
+    const me = readProcFrame(process.pid, true);
+    if (agent?.ppid !== self.ppid || agent.startTime !== cli.startTime || me?.ppid !== self.ppid ||
+        me.startTime !== self.startTime || readProcFrame(self.ppid, true)?.startTime !== wrapper.startTime ||
+        readKernelBootId() !== boot || realpathSync(workspace) !== path) return false;
+    if (winner && !confirmed) {
+      if (!valid(winner.row, winner.birth)) return false;
+      confirmed = true;
+    }
+    const { sessions, warnings } = listPresenceWithDiagnostics(root, { includeExpired: true, sweep: false });
+    const rows = sessions.filter(row => sameInstanceWorkspace(row, reader));
+    if (warnings.length || rows.length !== 1) return false;
+    const [candidate] = rows;
+    const row = readPresence(root, candidate.sessionId);
+    if (!row || row.sessionId !== candidate.sessionId || !sameInstanceWorkspace(row, reader)) return false;
+    const pid = row.pid;
+    const frame = pid && readProcFrame(pid, true);
+    if (!pid || !frame || !valid(row, frame.startTime)) return false;
+    if (row.sessionId === reader.sessionId) return !winner && !observed && pid === reader.pid;
+    let ancestor = frame.ppid;
+    for (let hop = 1; ancestor > 1 && ancestor !== cliPid && hop < 32; hop++)
+      ancestor = readProcFrame(ancestor, true)?.ppid ?? 0;
+    if (ancestor !== cliPid || pid === cliPid) return false;
+    // Row loss can precede retirement. Pin what we saw but wait for the locked result.
+    observed ??= { row, birth: frame.startTime };
+    const matches = (pin: NonNullable<typeof observed>) => pin.row.sessionId === row.sessionId &&
+      pin.row.pid === pid && pin.birth === frame.startTime && pin.row.startedAt === row.startedAt;
+    if (!matches(observed)) return false;
+    return winner ? matches(winner) : "waiting" as const;
+  };
 }
 
 /** A `/proc/<pid>/<name>` field, or "" when unreadable (fail closed upstream). */
@@ -803,15 +865,18 @@ function liveForeignOwner(row: H2ASession, session: H2ASession): boolean {
  * workspace, under ONE presence lock; `ifCurrent` refuses instead of superseding.
  */
 function publishLocked(root: string, session: H2ASession, ifCurrent: boolean): SupersedingWriteResult {
-  const rows = listPresence(root, { includeExpired: true, sweep: false })
-    .filter((row) => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session));
+  const { sessions, warnings } = listPresenceWithDiagnostics(root, { includeExpired: true, sweep: false });
+  const rows = sessions.filter(row => row.sessionId !== session.sessionId && sameInstanceWorkspace(row, session));
   const conflict = rows.find((row) => liveForeignOwner(row, session));
   if (conflict) {
     return { path: presenceFile(localStorePaths(root), conflict.sessionId), superseded: [], liveConflict: conflict.sessionId };
   }
   const superseded = rows.map((row) => row.sessionId);
   if (ifCurrent && superseded.length > 0) {
-    return { path: presenceFile(localStorePaths(root), session.sessionId), superseded };
+    const [row] = rows;
+    const birth = rows.length === 1 && !warnings.length && row.pid && readProcFrame(row.pid, true)?.startTime;
+    return { path: presenceFile(localStorePaths(root), session.sessionId), superseded,
+      ...(birth ? { winner: { row, birth } } : {}) };
   }
   const written = writePresenceUnfenced(root, session);
   for (const sessionId of superseded) deletePresenceUnfenced(root, sessionId);
