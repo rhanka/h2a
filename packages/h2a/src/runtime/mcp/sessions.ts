@@ -18,6 +18,7 @@ import {
   deletePresence,
   deletePresenceAsync,
   listPresence,
+  nativeReaderProof,
   readPresence,
   updatePresence,
   updatePresenceAsync,
@@ -292,6 +293,13 @@ function normalizeTopics(
  */
 export class SessionRegistry {
   private readonly entries = new Map<string, SessionEntry>();
+  private nativeReader?: {
+    id: string;
+    instance: string;
+    check: () => boolean;
+    winner?: SupersedingWriteResult["winner"];
+  };
+
   private readonly openingSessionIds = new Set<string>();
   private readonly heartbeatIntervalMs: number;
   private readonly expiryMs: number;
@@ -320,6 +328,35 @@ export class SessionRegistry {
     this.defaultPid = options.defaultPid;
     this.requireExplicitPid = options.requireExplicitPid ?? false;
     this.probe = options.probe ?? probeProcess;
+  }
+
+  /** One signer-bound registration. Closing the session explicitly is irreversible. */
+  armNativeReader(id: string, active: () => boolean): () => boolean {
+    const entry = this.entries.get(id);
+    if (!entry || entry.closed || !active()) return () => false;
+    let prove: ReturnType<typeof nativeReaderProof>;
+    try { prove = nativeReaderProof(this.root, entry.session, this.expiryMs); } catch { return () => false; }
+    if (!prove) return () => false;
+    const check = (): boolean => {
+      const reader = this.nativeReader;
+      if (reader?.check !== check) return false;
+      try {
+        if (active() && Boolean(entry.closed) === Boolean(reader.winner)) {
+          const result = prove(reader.winner);
+          if (result === "waiting") return false;
+          if (result) return true;
+        }
+      } catch { /* lost proof */ }
+      this.nativeReader = undefined;
+      return false;
+    };
+    this.nativeReader = { id, instance: entry.session.instance, check };
+    return check;
+  }
+
+  retainedInbox(): string | undefined {
+    const reader = this.nativeReader;
+    return reader?.winner && reader.check() ? reader.instance : undefined;
   }
 
   /**
@@ -383,7 +420,7 @@ export class SessionRegistry {
   private republish(sessionId: string, entry: SessionEntry, row: H2ASession): boolean {
     const result = writePresenceIfCurrent(this.root, row);
     if (!result.liveConflict && result.superseded.length === 0) return true;
-    this.retireDead(sessionId, entry);
+    this.retireDead(sessionId, entry, result);
     return false;
   }
 
@@ -391,13 +428,19 @@ export class SessionRegistry {
     options?: { timeoutMs?: number; nonBlocking?: boolean; waitMs?: number }): Promise<boolean> {
     const result = await writePresenceIfCurrentAsync(this.root, row, options);
     if (!result.liveConflict && result.superseded.length === 0) return true;
-    this.retireDead(sessionId, entry);
+    this.retireDead(sessionId, entry, result);
     return false;
   }
 
   /** Stop a dead or superseded entry: drop its timer, mark it, delete its row. */
-  private retireDead(sessionId: string, entry: SessionEntry): void {
+  private retireDead(sessionId: string, entry: SessionEntry, result?: SupersedingWriteResult): void {
+    const reader = this.nativeReader;
+    if (reader?.id === sessionId && !entry.closed) {
+      if (result?.winner && !result.liveConflict && result.superseded.length === 1) reader.winner = result.winner;
+      else this.nativeReader = undefined;
+    }
     this.extinguishLocal([sessionId]);
+    if (reader?.id === sessionId) reader.check();
     try { deletePresence(this.root, sessionId); } catch { /* best-effort */ }
   }
 
@@ -842,6 +885,7 @@ export class SessionRegistry {
   }
 
   close(sessionId: string, finalState: H2ASessionState = "closed"): H2ASession | undefined {
+    if (this.nativeReader?.id === sessionId) this.nativeReader = undefined;
     const entry = this.entries.get(sessionId);
     if (entry?.heartbeatHandle) {
       clearInterval(entry.heartbeatHandle);
@@ -866,6 +910,7 @@ export class SessionRegistry {
     finalState: H2ASessionState = "closed",
     options?: { timeoutMs?: number; nonBlocking?: boolean }
   ): Promise<H2ASession | undefined> {
+    if (this.nativeReader?.id === sessionId) this.nativeReader = undefined;
     const entry = this.entries.get(sessionId);
     if (entry?.heartbeatHandle) {
       clearInterval(entry.heartbeatHandle);

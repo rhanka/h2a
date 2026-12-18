@@ -194,6 +194,7 @@ export interface RunMcpStdioOptions {
     readonly nativeSessionId?: string;
     /** Wake a fresh launch for arrivals between publishing presence and arming wake. */
     readonly wakePendingInbox?: boolean;
+    readonly nativeReader?: boolean;
     /** #939: this driver can only deliver into this process's own local target. */
     readonly selfWakeTargetRequired?: boolean;
   };
@@ -801,6 +802,11 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // pushed presence/inbox/negotiation notifications. A1: a LAZY bridge owns
   // no session yet, so it starts the scan with its registration instead.
   const lazyAutoOpen = options.lazyAutoOpen === true;
+  const connectionAbort = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) connectionAbort.abort();
+    else options.signal.addEventListener("abort", () => connectionAbort.abort(), { once: true });
+  }
   let didShutdown = false;
   let lazyStarted: Promise<unknown> | undefined;
   const startLazyActivation = (): Promise<unknown> => {
@@ -1063,12 +1069,19 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
         options.workspaceRoot ?? process.cwd(),
         `h2a mcp-serve --host ${cfg.host ?? ""}`.trim()
       );
+    if (wakeCfg.nativeReader && !autoOpenedSessionId) return;
+    const allowed = wakeCfg.nativeReader && autoOpenedSessionId && !options.centralAttachment && !options.participant
+      ? server.sessions.armNativeReader(autoOpenedSessionId, () =>
+          !didShutdown && !connectionAbort.signal.aborted && stdin.readable &&
+          sessionEnv.H2A_NATIVE_TARGET_SESSION === wakeCfg.nativeSessionId &&
+          sessionEnv.H2A_NATIVE_PTY_SESSION === wakeCfg.nativeSessionId)
+      : undefined;
     const wake = createInboxWakeHandler({
       wakeTrace,
       instance: wakeInstance,
       readInbox: () => wakeStore.readInbox(wakeInstance),
       privateKeyPem: wakeCfg.privateKeyPem,
-      driver: wakeCfg.driver,
+      driver: allowed ? { drive: request => allowed() && wakeCfg.driver.drive(request) } : wakeCfg.driver,
       ...(wakeCfg.wakePendingInbox ? { restoredSeen: [] } : {}),
       ...(options.participant ? { journal: options.participant.wake } : {}),
       ...(cfg.host !== undefined ? { host: cfg.host } : {}),
@@ -1089,7 +1102,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       options.participant.delegationReferences = delegation ? [delegation] : [];
     }
     server.notifications.setOnInboxArrival((instance) => {
-      if (instance === wakeInstance) void wake().catch(error => stderr.write(`h2a mcp-serve: wake blocked: ${String(error)}\n`));
+      if (instance !== wakeInstance || (allowed && !allowed())) return;
+      void wake().catch(error => stderr.write(`h2a mcp-serve: wake blocked: ${String(error)}\n`));
     });
     wakeTrace?.("arm");
     stderr.write(`h2a mcp-serve: inbox-wake armed for ${wakeInstance}\n`);
@@ -1353,11 +1367,6 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // L3: per-connection SEP-1865 negotiation state (written by initialize).
   // A gone client (transport close, or the shutdown signal from bin.ts) aborts
   // the connection signal so queued mutation waiters are released at once.
-  const connectionAbort = new AbortController();
-  if (options.signal) {
-    if (options.signal.aborted) connectionAbort.abort();
-    else options.signal.addEventListener("abort", () => connectionAbort.abort(), { once: true });
-  }
   const connection: StdioConnectionState = options.host !== undefined
     ? { host: options.host, signal: connectionAbort.signal }
     : { signal: connectionAbort.signal };

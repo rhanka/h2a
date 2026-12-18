@@ -2683,6 +2683,8 @@ export async function runMcpServe(
         driver,
         privateKeyPem,
         ...(nativePresence ? { wakePendingInbox: true } : {}),
+        nativeReader: Boolean(nativePresence && wakeKind === "native" && readinessEnv.H2A_MCP_CENTRAL === "0" &&
+          nativeSessionId && nativeSessionId === readinessEnv.H2A_NATIVE_PTY_SESSION),
         // #939: only these drivers need this process's own local target.
         ...(wakeKind === "auto" || wakeKind === "native" || wakeKind === "local-tmux"
           ? { selfWakeTargetRequired: true } : {}),

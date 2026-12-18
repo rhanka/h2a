@@ -338,6 +338,8 @@ export class NotificationDispatcher {
     // Ask for the central's one shared scan; the poller drives this tick back.
     if (this.shared && !this.shared.publishing) { this.shared.poll(cadenceMs ?? this.intervalMs); return; }
     const snapshot = this.shared?.publishing ? this.shared.current : undefined;
+    const retained = !this.shared && this.registry.retainedInbox?.();
+    if (retained && readInboxIds(this.store, retained).length) this.onInboxArrival?.(retained);
     const ownSessions = this.registry.list();
     if (ownSessions.length === 0) return;
 
