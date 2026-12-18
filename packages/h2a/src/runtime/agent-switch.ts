@@ -33,21 +33,6 @@ export interface SwitchDeps {
 type PanePlan = { sourceConvId: string; receiverConvId: string };
 type PaneStatus = { status: "noop" | "updated" } | { status: "warning"; warning: string };
 
-// Read-only until the locked replacement writer is available.
-function inspectSourcePin(configPath: string, convId: string): PaneStatus {
-  let text: string;
-  try {
-    text = readFileSync(configPath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "noop" };
-    throw error;
-  }
-  const groups = JSON.parse(text).layout?.groups ?? [];
-  const pinned = groups.some((g: { pinned?: { convId: string }[] }) => g.pinned?.some(p => p.convId === convId));
-  return pinned ? { status: "warning", warning: "Pin unchanged. Check the layout and move the conductor pin manually." }
-    : { status: "noop" };
-}
-
 async function updatePane(d: SwitchDeps, env: NodeJS.ProcessEnv, released: Record<string, string>,
   participantPlan: () => PanePlan | undefined): Promise<PaneStatus> {
   try {
@@ -59,8 +44,8 @@ async function updatePane(d: SwitchDeps, env: NodeJS.ProcessEnv, released: Recor
     if (convId === replacement) return { status: "noop" };
     const resolve = d.resolveConfigPath ?? (await import("@sentropic/h2a-runtime")).resolveConfigPath;
     const configPath = resolve(env);
-    if (!d.writePortfolioPin) return inspectSourcePin(configPath, convId);
-    const result = await d.writePortfolioPin({ configPath, action: "replace", convId, replacement });
+    const write = d.writePortfolioPin ?? (await import("@sentropic/h2a-runtime")).writePortfolioPin;
+    const result = await write({ configPath, action: "replace", convId, replacement });
     if (result.ok) return { status: result.changed ? "updated" : "noop" };
     if (result.status === "not-found") return { status: "noop" };
   } catch {
