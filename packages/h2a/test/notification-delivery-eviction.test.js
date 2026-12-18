@@ -25,7 +25,7 @@ function harness(topics, negotiations = []) {
   let inbox = [];
   let tail = { count: 0, last: { seq: 0 } };
   const store = {
-    readInbox: () => inbox.map((id) => ({ id })),
+    scanInboxGroups: () => new Map(inbox.map(id => [id, []])),
     readNegotiationJournalTail: () => tail
   };
   const registry = { list: () => [session], scanFresh: () => [session] };

@@ -1888,7 +1888,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
       );
       tmuxSession = launched.name;
       workerPid = nativeWorkerPid(launched.name);
-      const h2a = getH2aConfig();
+      const h2a = getH2aConfig(job.tool);
       startNativeH2aSidecar(tmuxSession, runCwd, h2a.command);
     } else {
       const launched = startLocalSession(
@@ -7579,7 +7579,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           return;
         }
         let activeGateway: string | undefined;
-        const h2a = getH2aConfig();
+        const h2a = getH2aConfig(sessionHost === "native" ? profile : undefined);
         const h2aSidecar = opts.h2a ?? h2a.enabled;
         if (opts.headless && h2aSidecar) {
           process.stderr.write(
@@ -7763,6 +7763,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             // Name admission above has completed. Retire the previous result
             // before returning a path or starting the new run-once supervisor.
             if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
+            const agyReview = profile === "agy" && opts.role === "review";
             const headlessPromptInput =
               structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchStdin({
@@ -7793,6 +7794,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 opts.outputFile ? resolve(cwd, opts.outputFile) : undefined,
                 undefined,
                 launchBudgetMs,
+                agyReview,
               ));
             } else {
               ({ name, slug, agentPane, promptFile } = startHeadlessSession(
@@ -7810,6 +7812,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 onCreateAttempt,
                 opts.outputFile ? resolve(cwd, opts.outputFile) : undefined,
                 launchBudgetMs,
+                agyReview,
               ));
             }
           } else if (sessionHost === "native") {
@@ -7947,6 +7950,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               h2aSidecarStarted = sessionHost === "native" ? startNativeSidecar() : startH2aWindow(name, cwd, h2a.command);
             }
             if (h2aSidecarStarted) {
+              if (h2a.stockMuseCompanion) {
+                process.stderr.write(
+                  `[h2a] The companion has a separate agent:… inbox. Run h2a sessions --muse ${name} for both addresses. ` +
+                  "Use the verified Muse sendTo address with h2a send. If split/unbound, check the provider's --host muse --auto-open and inherited launch binding.\n",
+                );
+              }
               process.stderr.write(sessionHost === "native"
                 ? `[h2a] h2a sidecar session started for ${slug} (${h2a.command})\n`
                 : `[h2a] h2a window started in ${slug} (${h2a.command})\n`);
@@ -13106,7 +13115,7 @@ if (isEntryPoint()) {
   });
 }
 
-export { main as dispatchH2a, launchVibeHeadless, queryLanes };
+export { main as dispatchH2a, launchVibeHeadless, queryLanes, OnboardingLaunchError };
 export { dedicatedRunWorktree } from "./vibe-headless.js";
 export { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
 export { getH2aConfig, resolveConfigPath } from "./config.js";

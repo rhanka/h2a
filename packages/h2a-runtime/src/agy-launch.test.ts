@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -20,6 +20,11 @@ vi.mock("node:fs", async original => {
     path === 0 ? "review witness" : (fs.readFileSync as Function)(path,...args)};
 });
 vi.mock("./central-mcp.js", () => ({ prepareCentralMcpForLaunch: fake.central }));
+vi.mock("./onboarding-core.js", async original => ({
+  ...await original<object>(),
+  inspectAgyAgentsSliceSync: () => ({ ok: true }),
+  withAgyStartQueueSync: (start: () => { result: unknown }) => start().result,
+}));
 vi.mock("./launch-guard.js", () => ({ startLaunchGuard: () => ({ stop: fake.stop, complete: fake.complete }) }));
 vi.mock("./registry.js", async original => ({...await original<object>(), enrollFromRun: vi.fn()}));
 vi.mock("./prompt-delivery.js", async original => ({...await original<object>(), deliverInitialPrompt: fake.delivery}));
@@ -304,13 +309,63 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
   });
 });
 
-async function launch(host: string, headless = false, model = "claude-opus-5-5-high") {
+async function launch(host: string, headless = false, model = "claude-opus-5-5-high", role?: string) {
   vi.stubEnv("H2A_SESSION_HOST",host);
   await main([process.execPath,"h2a","run","agy",ws,"--name","agy-review","--model",model,
-    "--prompt-stdin","--background","--no-attach","--no-h2a","--no-gw","--json",...(headless?["--headless"]:[])]);
+    "--prompt-stdin","--background","--no-attach","--no-h2a","--no-gw","--json",...(headless?["--headless"]:[]),
+    ...(role ? ["--role", role] : [])]);
   return JSON.parse(stdout.mock.calls.map(call=>String(call[0])).join(""));
 }
 describe.each(["native","tmux"])("AGY launch on a fake %s host", host => {
+  it.each(["review", "challenge"])("hydrogenReviewPublishesFinalAnswerOnBothHosts (%s)", async role => {
+    const model = "gemini-4-hydrogen-high";
+    const finalAnswer = "  Vérifié 🧭\nSee sample.ts line 8.\n";
+    const frames = [
+      { event: "init", conversation_id: "sample" },
+      { event: "step_update", step_update: { text_delta: "draft" } },
+      { event: "result", result: { conversation_id: "sample", status: "SUCCESS", response: finalAnswer } },
+    ].map(frame => JSON.stringify(frame)).join("\n");
+    const provider = join(dir, "provider.mjs");
+    writeFileSync(provider, `
+      process.stdin.resume();
+      process.stdin.on("end", () => {
+        console.error("irrelevant diagnostic");
+        process.stdout.write(${JSON.stringify(frames)});
+      });
+    `);
+    // Exercise each host's real argv construction, intercepting the create operation.
+    // Run only the compiled supervisor with a local Node fixture, never the host wrappers.
+    const native = await vi.importActual<typeof import("./native-host.js")>("./native-host.js");
+    fake.headless.mockImplementation(host === "native" ? native.startNativeHeadlessSession : readiness.startHeadlessSession);
+    const { spawnSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const supervisor = fileURLToPath(new URL("../dist/agy-headless.js", import.meta.url));
+    let providerArgs: string[] | undefined;
+    fake.hostCommand.mockImplementation((command: string, argv: string[]) => {
+      if (argv[0] === "new-session" || argv[1] === "create") {
+        const index = argv.findIndex(arg => arg.endsWith("/agy-headless.js"));
+        const cli = argv.indexOf("agy", index + 1);
+        if (index < 0 || cli < 0) throw new Error("expected supervised agy launch");
+        providerArgs = argv.slice(cli + 1);
+        const child = spawnSync(process.execPath, [supervisor, ...argv.slice(index + 1, cli),
+          process.execPath, provider, ...providerArgs], { cwd: ws, encoding: "utf8", timeout: 8_000 });
+        if (child.status !== 0) throw new Error(child.stderr || "fixture supervisor failed");
+        return { status: 0, stdout: host === "native" ? JSON.stringify({ pid: process.pid }) : "%1\n" };
+      }
+      if (command === "tmux") return { status: 0, stdout: "" };
+      const payload = { verdict: "dead", admitted: true, launchFence: true, hostPid: process.pid,
+        generation: "fixture", socketPath: join(dir, "fixture.sock") };
+      return { status: 0, stdout: JSON.stringify(payload) };
+    });
+    const result = await launch(host, true, model, role);
+    expect(result).toMatchObject({ kind: "h2a.run.completion", state: "done", model, exitCode: 0 });
+    expect(providerArgs).toEqual(["--model", model, "--input-format", "stream-json", "--output-format", "stream-json"]);
+    expect(statSync(result.result.path).mode & 0o777).toBe(0o600);
+    for (const receipt of [result, JSON.parse(readFileSync(result.result.path, "utf8"))]) {
+      if (role === "review") expect(receipt.finalAnswer).toBe(finalAnswer);
+      else expect(receipt).not.toHaveProperty("finalAnswer");
+    }
+    expect(fake.sidecar).not.toHaveBeenCalled();
+  });
   it("returns the interactive quota and persists its absolute reset", async () => {
     const result=await launch(host);
     expect(result.code).toBe("agy-claude-quota-exhausted");

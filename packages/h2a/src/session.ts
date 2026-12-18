@@ -71,6 +71,8 @@ export interface H2ALaunchContext {
   readonly command: string;
   /** How to resume it (e.g. `codex resume`, `claude -r <id>`). */
   readonly resumeCommand?: string;
+  /** Linux process birth for a targetless Muse MCP that reclaimed a native binding. Diagnostic only. */
+  readonly museProviderStart?: number;
   readonly tty?: string;
   readonly tmux?: {
     readonly session: string;
@@ -172,6 +174,7 @@ function isLaunchContext(value: unknown): value is H2ALaunchContext {
   const v = value as Record<string, unknown>;
   if (typeof v.cwd !== "string" || typeof v.command !== "string") return false;
   if (v.resumeCommand !== undefined && typeof v.resumeCommand !== "string") return false;
+  if (v.museProviderStart !== undefined && !Number.isSafeInteger(v.museProviderStart)) return false;
   if (v.tty !== undefined && typeof v.tty !== "string") return false;
   if (v.tmux !== undefined) {
     if (!v.tmux || typeof v.tmux !== "object") return false;

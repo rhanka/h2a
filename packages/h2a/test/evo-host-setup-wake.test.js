@@ -13,11 +13,6 @@ function healthyHostInstallations() {
   };
 }
 
-// Wake is essential to coordination → `h2a host setup` renders a coordination-ready
-// snippet by default: mcp-serve --auto-open --auto-upgrade --wake auto.
-// For self-wake, auto is deliberately bounded to native then local-tmux; it
-// never includes the headless driver. Opt out with --no-wake.
-
 function cap() {
   let stdout = "";
   let stderr = "";
@@ -34,7 +29,7 @@ function cap() {
   };
 }
 
-test("host setup: coordination-ready by default (--auto-open --auto-upgrade --wake auto)", () => {
+test("host setup: auto-open and auto-upgrade for both hosts, wake only for Codex", () => {
   for (const host of ["claude", "codex"]) {
     const s = cap();
     const rc = runCli(["host", "setup", "--host", host, "--print"], s, {
@@ -44,7 +39,8 @@ test("host setup: coordination-ready by default (--auto-open --auto-upgrade --wa
     const out = s.stdoutText;
     assert.ok(out.includes("--auto-open"), `${host}: --auto-open by default`);
     assert.ok(out.includes("--auto-upgrade"), `${host}: --auto-upgrade by default`);
-    assert.ok(out.includes("--wake") && out.includes("auto"), `${host}: --wake auto by default`);
+    assert.equal(out.includes("--wake"), host === "codex");
+    assert.doesNotMatch(s.stderrText, /--no-wake/);
     assert.ok(out.includes(`"--host"`) && out.includes(`"${host}"`), `${host}: --host ${host}`);
   }
 });

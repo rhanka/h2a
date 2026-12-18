@@ -262,7 +262,8 @@ export function centralResidueReport(
               return false;
             }
           })();
-          const incoming = { command: "h2a", args: ["mcp-serve", "--auto-open", "--host", host, ...(hadAutoUpgrade ? ["--auto-upgrade"] : []), "--wake", "auto"] };
+          const incoming = { command: "h2a", args: ["mcp-serve", "--auto-open", "--host", host, ...(hadAutoUpgrade ? ["--auto-upgrade"] : []),
+            ...(host === "claude" ? [] : ["--wake", "auto"])] };
           const { backupPath } = writeHostMcpEntry(path, incoming, Boolean(options.allowTracked));
           findings.push({ path, kind: "v1-central-config", tracked: isTrk, action: "repaired", ...(backupPath ? { backupPath } : {}) });
           repairedCount++;

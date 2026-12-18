@@ -70,8 +70,8 @@ async function fixture(t, mode = "ok") {
   const handles = [];
   const launch = (extra = {}) => {
     const h = spawnMcp({ root, trace: true,
-      args: ["--auto-open", "--host", "claude", "--backend", "cluster-mesh", "--wake", "logging", ...(extra.args ?? [])],
-      env: { CLAUDE_CODE_SESSION_ID: "mesh-activation", H2A_CLUSTER_MESH_MODULE: module,
+      args: ["--auto-open", "--host", extra.host ?? "claude", "--backend", "cluster-mesh", "--wake", "logging", ...(extra.args ?? [])],
+      env: { ...(extra.host === "codex" ? {} : { CLAUDE_CODE_SESSION_ID: "mesh-activation" }), H2A_CLUSTER_MESH_MODULE: module,
         H2A_MCP_READY_FILE: ready, H2A_MCP_READY_NONCE: nonce, ...extra.env } });
     handles.push(h); return h;
   };
@@ -103,7 +103,7 @@ async function pending(f, h) {
   assert.deepEqual(f.calls, []);
 }
 
-for (const reclaim of [false, true]) test(`mesh activation: ${reclaim ? "reclaim" : "mint"} final signer, delayed ACK and signed round trip`, { timeout: 45000 }, async (t) => {
+for (const [host, reclaim] of [["claude", false], ["claude", true], ["codex", false]]) test(`mesh activation: ${host} ${reclaim ? "reclaim" : "mint"} final signer, delayed ACK and signed round trip`, { timeout: 45000 }, async (t) => {
   const f = await fixture(t);
   let previous;
   if (reclaim) {
@@ -115,7 +115,7 @@ for (const reclaim of [false, true]) test(`mesh activation: ${reclaim ? "reclaim
   const holder = startLiveHolder({ root: f.root, lock: "registry" });
   await holder.ready;
   t.after(() => holder.stop());
-  const h = f.launch();
+  const h = f.launch({ host });
   await handshake(h);
   assert.equal((await readIdentityStatus(h)).state, "identity_pending");
   assert.equal(f.bound.length, 0);
@@ -154,8 +154,9 @@ for (const reclaim of [false, true]) test(`mesh activation: ${reclaim ? "reclaim
   assert.deepEqual((await mesh.drain()).accepted, [sent.messageId]);
   await sendMessage({store:local, signer:peer, to:ready.instance, message:"inbound", backend:"cluster-mesh", clusterMesh:mesh});
   await wait(() => local.readInbox(ready.instance).some((e) => e.body.text === "inbound"));
-  await wait(() => h.stderr.includes("inbox-wake: 1 new envelope(s)"));
-  assert.ok(f.calls.some((c) => c.method === "ack"));
+  if (host === "codex") await wait(() => h.stderr.includes("inbox-wake: 1 new envelope(s)"));
+  else assert.doesNotMatch(h.stderr, /inbox-wake armed|inbox-wake:|drive\[/);
+  await wait(() => f.calls.some((c) => c.method === "ack"));
   assert.ok(f.calls.every((c) => c.ackPresent), "no transport activity before readiness ACK");
   deletePresence(f.root, "sess:mesh-peer");
   const puts = f.calls.filter((c) => c.method === "put").length;

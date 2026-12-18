@@ -83,7 +83,7 @@ import { renderCommandMap } from "./cli-command-map.js";
 import { HostConfigConflict, writeHostMcpEntry } from "./hosts/config-writer.js";
 import { cmdHostedLock, cmdRegistry, cmdRegistryBridge, type BridgeServeDeps } from "./registry/cli-registry.js";
 import { runCentralShim } from "./runtime/mcp-central-shim.js";
-import { canonicalCentralRoot } from "./runtime/mcp-central-policy.js";
+import { canonicalCentralRoot, centralAttachOnly } from "./runtime/mcp-central-policy.js";
 import { centralStateDirectory } from "./runtime/mcp-central-discovery.js";
 import { readState as readHandoverState } from "./runtime/handover/state.js";
 import { readInstallReceipt } from "./registry/host-bootstrap.js";
@@ -333,6 +333,7 @@ import {
   identityKeyPaths,
   resolveLiveIdentity
 } from "./runtime/identity/index.js";
+import { museAddresses, museProviderStart } from "./runtime/identity/muse-addresses.js";
 import { readNativeLaunchPresence } from "./runtime/identity/resolver.js";
 import {
   buildEnrollmentProof,
@@ -628,6 +629,7 @@ export function renderCliHelp(
     "  h2a status [--root <path>] [--scope <s>] [--instance <i>]",
     "  h2a status --human [--watch] [--tmux-session <exact>] [--interval <duration>]   (read-only tmux/work/gateway/inbox/loop status; --bar is the terse tmux segment)",
     "  h2a sessions [--root <path>] [--scope <s>] [--instance <i>]",
+    "  h2a sessions --muse <native-session> [--root <path>]   (check separate inboxes and the verified send destination)",
     "  h2a thread --id <threadId> --instance <self> [--root <path>]   (the ordered conversation for a thread, from your inbox+outbox)",
     "  h2a keys generate --instance <id> [--out <dir>] [--root <path>]",
     "  h2a keys add --instance <id> --public-key <pem-file> [--root <path>]",
@@ -2647,7 +2649,11 @@ export async function runMcpServe(
     // The worker sends the real workspace object over IPC (typed `unknown` there
     // because IPC carries no nominal types); it is an H2AWorkspaceRef at runtime.
     const workspace = identity.workspace as H2AWorkspaceRef | undefined;
+    const providerStart = host === "muse" && flags["auto-open"] !== undefined && nativePresence &&
+      !io.centralAttachment && nativeSessionId === undefined && flags.instance === undefined &&
+      identity.action === "reclaim" && identity.privateKeyPath ? museProviderStart(readinessEnv) : undefined;
     return {
+      ...(providerStart ? { museProviderStart: providerStart } : {}),
       instance: identity.instance,
       ...(host ? { host } : {}),
       ...(workspace !== undefined ? { workspace } : {}),
@@ -2664,13 +2670,14 @@ export async function runMcpServe(
     _instance: string,
     host: string | undefined
   ): NonNullable<RunMcpStdioOptions["wake"]> | undefined => {
+    // A stale launch can still request wake and supply real terminal targets.
+    if (host === "claude" || flags.host === "claude") return undefined;
     // The MCP reader started by the native wrapper owns wake delivery. A
     // provider-started MCP can share its signing identity without firing a second wake.
     if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined)) return undefined;
     try {
       const log = (line: string) => io.stderr.write(`${line}\n`);
       const driver = buildInboxWakeDriver(wakeKind as H2ADriverKind, nativeSessionId, log, readinessEnv);
-      void host;
       return {
         driver,
         privateKeyPem,
@@ -3052,15 +3059,20 @@ export async function runCentralMcpConnect(
     return 1;
   }
   try {
+    const env = io.env ?? process.env;
+    const paths = { env, ...(flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {}) };
+    const workspaceRoot = io.cwd?.() ?? process.cwd();
     await bridgeCentralMcpStdio({
-      endpoint: flags.endpoint,
+      ...paths, endpoint: flags.endpoint,
       stdin: io.stdin as never,
       stdout: io.stdout as never,
-      workspaceRoot: io.cwd?.() ?? process.cwd(),
-      ...(flags.host === "claude" ? { attachment: captureCentralAttachment(
-        resolveRoot(flags, io.cwd ?? (() => process.cwd())), io.cwd?.() ?? process.cwd(), flags, io.env ?? process.env
-      ), ensure: async () => { await ensureCentralForShim(false, flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {}); } } : {}),
-      ...(flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {}),
+      workspaceRoot,
+      ...(flags.host === "claude" ? {
+        attachment: captureCentralAttachment(flags.root || canonicalCentralRoot(env), workspaceRoot, flags, env),
+        ...(centralAttachOnly(env) ? { attachOnly: true } : {
+          ensure: async () => { await ensureCentralForShim(false, paths); }
+        })
+      } : {}),
       ...(io.signal ? { signal: io.signal } : {})
     });
     return 0;
@@ -5387,7 +5399,7 @@ function cmdHostSetup(
     return 1;
   }
 
-  // The local stdio endpoint joins the bus, stays current, and is wakeable.
+  // The local stdio endpoint joins the bus and stays current.
   // A remote endpoint owns those concerns itself, so the rendered config is a
   // URL only; local and remote fields are never mixed.
   const wakeEnabled = endpoint === "local" && flags["no-wake"] !== "true";
@@ -5397,7 +5409,7 @@ function cmdHostSetup(
     "--host",
     host,
     "--auto-upgrade",
-    ...(wakeEnabled ? ["--wake", "auto"] : [])
+    ...(wakeEnabled && host !== "claude" ? ["--wake", "auto"] : [])
   ];
   if (endpoint === "local" && !wakeEnabled) {
     streams.stderr.write(
@@ -6126,6 +6138,14 @@ function cmdSessions(
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
   try {
+    if (flags.muse !== undefined) {
+      if (!flags.muse.startsWith("h2a-") || flags.scope || flags.instance || flags.name) {
+        streams.stderr.write("h2a sessions: use --muse <h2a-session> without presence filters\n");
+        return 1;
+      }
+      streams.stdout.write(JSON.stringify(museAddresses(root, flags.muse), null, 2) + "\n");
+      return 0;
+    }
     let sessions = listPresence(root);
     if (flags.scope) {
       const wanted = flags.scope;
@@ -8697,7 +8717,7 @@ const REGISTRY_BRIDGE_SERVE_DELEGATES = {
   delegateServe: (serveFlags: Record<string, string>, registry?: Parameters<BridgeServeDeps["delegateServe"]>[1]) =>
     runCentralShim(serveFlags, canonicalCentralRoot(),
       registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
-      registry?.startup)
+      registry?.startup, registry?.attachOnly)
 } as const;
 
 export function runCli(
