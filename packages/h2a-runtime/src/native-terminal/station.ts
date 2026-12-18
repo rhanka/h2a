@@ -207,6 +207,7 @@ import {
   type RemoteCliConfig,
   type SetLayoutGroupOpenResult,
 } from "../config.js";
+import { tryAcquireFileLock, releaseFileLock } from "../file-lock.js";
 import { writePortfolioOpen } from "./portfolio-open-writer.js";
 import { humanOutputText, resolveHumanOutputLocale } from "../human-output.js";
 
@@ -2287,6 +2288,27 @@ class Station {
     if (this.#rawSnapshot) this.#applySnapshot(this.#rawSnapshot);
   }
 
+  // A switch can commit after the last snapshot or during the active-writer probe.
+  // Hold the layout lock through dispatch only, never while waiting for the child.
+  #dispatchRelaunch(entry: RelaunchEntry, run: () => Promise<StationCliResult>): Promise<StationCliResult> | RelaunchIssue {
+    if (entry.pinnedConvId === undefined) return run();
+    const refused = { ok: false, code: "plan-refused", stdout: "", stderr: "" } as const;
+    const config = this.#effectiveSnapshotConfig();
+    const path = config ? undefined : resolveConfigPath();
+    const fd = path === undefined ? undefined : tryAcquireFileLock(path);
+    if (path !== undefined && fd === undefined) return refused;
+    try {
+      const groups = normalizeLayoutConfig((config ?? readRemoteConfig()).layout).groups;
+      const matches = groups.flatMap(g => (g.pinned ?? []).filter(p => p.convId === entry.pinnedConvId).map(() => g));
+      const group = matches[0];
+      if (!group || matches.length !== 1 || group.readOnlyReason || group.remote ||
+          !isLayoutGroupOpen(group) || layoutGroupKey(group) !== entry.groupKey) return refused;
+      return run();
+    } finally {
+      if (fd !== undefined && path !== undefined) releaseFileLock(fd, path);
+    }
+  }
+
   // --- S2 relaunch file -------------------------------------------------------
 
   /**
@@ -2294,15 +2316,11 @@ class Station {
    * throw. The port output travels with every outcome so a JSON issue stays
    * readable on `exit-nonzero` too (r4 §5).
    */
-  async #execRelaunch(entry: {
-    args: readonly string[];
-    cwd: string;
-    env: Readonly<Record<string, string>>;
-  }): Promise<RelaunchIssue> {
+  async #execRelaunch(entry: RelaunchEntry): Promise<RelaunchIssue> {
     const exec = this.#runtime.execH2a;
     if (!exec) return { ok: false, code: "relaunch-unavailable", stdout: "", stderr: "" };
     try {
-      const result = await exec({ args: entry.args, cwd: entry.cwd, env: entry.env });
+      const result = await this.#dispatchRelaunch(entry, () => exec({ args: entry.args, cwd: entry.cwd, env: entry.env }));
       return result.ok
         ? { ok: true, stdout: result.stdout }
         : { ok: false, code: result.code, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };

@@ -24,6 +24,7 @@ if (process.argv[2] === "mcp-serve") writeFileSync(role + ".launch", JSON.string
   target: process.env.H2A_NATIVE_TARGET_SESSION,
 }));
 if (role === "reader") {
+  if (existsSync("wake-auto")) process.argv[process.argv.indexOf("native")] = "auto";
   process.stdin.once("end", () => writeFileSync("reader.eof", ""));
   const deadline = Date.now() + 25_000;
   while (!existsSync("start-reader")) {

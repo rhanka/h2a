@@ -290,6 +290,8 @@ import {
   type H2ADriver,
   type H2ADriverKind
 } from "./runtime/drive/index.js";
+import type { InboxWakeDriver } from "./runtime/drive/inbox-wake.js";
+import type { WakeDriveResult } from "./runtime/handover/wake.js";
 import { verifyEnvelopeSysmlRef } from "./runtime/sysml/index.js";
 import {
   checkUpgrade,
@@ -2673,17 +2675,7 @@ export async function runMcpServe(
     if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined)) return undefined;
     try {
       const log = (line: string) => io.stderr.write(`${line}\n`);
-      const driver =
-        wakeKind === "auto"
-          ? chainDriver(nativePtyBackchannelDriver(log, readinessEnv, { async: true }), localTmuxDriver({ log, runtime: createAsyncRelauncherRuntime(readinessEnv) }))
-          : buildDriveDriver(
-              nativeSessionId !== undefined && wakeKind === "local-tmux"
-                ? "native"
-                : (wakeKind as H2ADriverKind),
-              log,
-              readinessEnv,
-              { async: true }
-            );
+      const driver = buildInboxWakeDriver(wakeKind as H2ADriverKind, nativeSessionId, log, readinessEnv);
       void host;
       return {
         driver,
@@ -4669,6 +4661,51 @@ function nativeTerminalOpPath(): string | undefined {
   }
   const operation = join(dirname(entry), "native-terminal", "op.js");
   return existsSync(operation) ? operation : undefined;
+}
+
+type NativeWakeReceipt = Exclude<WakeDriveResult, boolean>;
+
+function nativeWakeReceipt(status: number | null, stdout: string): NativeWakeReceipt {
+  if (status !== 0) return "unknown";
+  try {
+    const { outcome, code } = JSON.parse(stdout);
+    switch (outcome) {
+      case "driven": return "accepted";
+      case "unresolved":
+      case "unavailable": return "unavailable";
+      case "failed": return "refused";
+      case "deferred": return code === "controller-held" ? "controller-held" : "deferred";
+    }
+  } catch { /* A missing or malformed acknowledgement cannot prove zero writes. */ }
+  return "unknown";
+}
+
+export function buildInboxWakeDriver(
+  kind: H2ADriverKind, nativeSessionId: string | undefined, log: (line: string) => void,
+  env: NodeJS.ProcessEnv, run = runCommandAsync
+): InboxWakeDriver {
+  if (kind === "logging") return loggingDriver(log);
+  if (kind === "headless") throw new Error("headless wake is unsafe");
+  if (!nativeSessionId) {
+    return kind === "auto"
+      ? chainDriver(nativePtyBackchannelDriver(log, env, { async: true }), localTmuxDriver({ log, runtime: createAsyncRelauncherRuntime(env) }))
+      : buildDriveDriver(kind, log, env, { async: true });
+  }
+  // An assigned PTY is exclusive, even when the helper is missing or refuses.
+  return {
+    async drive({ to, instructionLine }) {
+      if (to !== nativeSessionId) return "refused";
+      const operation = nativeTerminalOpPath();
+      if (!operation) return "unavailable";
+      const args = [operation, "drive", "--target", to, "--b64", Buffer.from(instructionLine).toString("base64"), "--wake", "true"];
+      try {
+        const { status, stdout, timedOut } = await run(process.execPath, args, { env, captureStdout: true });
+        return timedOut ? "unknown" : nativeWakeReceipt(status, stdout);
+      } catch {
+        return "unknown";
+      }
+    }
+  };
 }
 
 export function nativePtyBackchannelDriver(log: (line: string) => void, env: NodeJS.ProcessEnv = process.env, options: DriveDriverOptions = {}): H2ADriver {
