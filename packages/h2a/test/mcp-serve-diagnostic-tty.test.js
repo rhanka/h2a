@@ -13,6 +13,9 @@
  */
 
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import fs from "node:fs";
+import { createLocalStore } from "../dist/index.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -217,4 +220,233 @@ const POLLUTED_CAPTURE = [
 test("paneIsReady(muse): true on the clean capture, false when diagnostics overwrote the status line", () => {
   assert.equal(paneIsReady(CLEAN_CAPTURE, "muse"), true);
   assert.equal(paneIsReady(POLLUTED_CAPTURE, "muse"), false);
+});
+
+// Model a private state volume outside the checkout. All actual I/O stays
+// inside the disposable worktree fixture, including rotation and links.
+function traceVolume(t) {
+  const dir = scratch();
+  const volume = "/fictitious-state";
+  const map = p => typeof p === "string" && (p === volume || p.startsWith(volume + "/"))
+    ? dir + p.slice(volume.length) : p;
+  for (const name of ["lstatSync", "mkdirSync", "openSync", "renameSync", "unlinkSync", "rmdirSync", "existsSync"]) {
+    const original = fs[name];
+    t.mock.method(fs, name, (path, ...args) => {
+      if (name === "renameSync") args[0] = map(args[0]);
+      return original(map(path), ...args);
+    });
+  }
+  const previous = process.env.H2A_WAKE_TRACE_DIR;
+  process.env.H2A_WAKE_TRACE_DIR = join(volume, "trace");
+  t.after(() => {
+    if (previous === undefined) delete process.env.H2A_WAKE_TRACE_DIR;
+    else process.env.H2A_WAKE_TRACE_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, volume, trace: join(dir, "trace"), file: join(dir, "trace", "wake.jsonl") };
+}
+
+// The dispatcher scans grouped IDs and the wake handler reads full envelopes.
+function useWakeInbox(store) {
+  store.scanInboxGroups = instance => new Map(store.readInbox(instance).map(({ id }) => [id, []]));
+}
+
+test("wrapper_wake_trace_survives_inherited_tty_without_payload", async (t) => {
+  const { dir, trace, file } = traceVolume(t);
+  const root = join(dir, "store");
+  const store = createLocalStore({ root });
+  const stdin = new PassThrough();
+  const tty = fakeTTY();
+  const instance = "muse:fictitious-reader";
+  const workspace = { id: "ws:fictitious", host: "muse", label: "fictitious", path: dir };
+  const target = "h2a-fictitious-pty";
+  const privateKeyPem = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });
+  const calls = [];
+  let server;
+  const done = runMcpStdio({
+    root, store, stdin, stderr: tty.stream, stdout: new PassThrough(), workspaceRoot: dir,
+    sessionEnv: {
+      H2A_NATIVE_PTY_SESSION: target, H2A_NATIVE_TARGET_SESSION: target,
+      H2A_NATIVE_PRESENCE_BINDING: "muse:00000000-0000-4000-8000-000000000001",
+      H2A_NATIVE_PRESENCE_NAME: "fictitious", H2A_MCP_CENTRAL: "0", SECRET: "env-canary"
+    },
+    autoOpen: { instance, workspace, host: "muse" },
+    wake: {
+      privateKeyPem, nativeSessionId: target, wakePendingInbox: true, selfWakeTargetRequired: true,
+      driver: { drive(request) { calls.push(request); return calls.length > 1; } }
+    },
+    notifyIntervalMs: 60_000,
+    onServer(s) { server = s; }
+  });
+  try {
+    const [row] = server.sessions.list();
+    assert.equal(row.instance, instance);
+    useWakeInbox(store);
+    store.readInbox = () => { throw new Error("read-error-canary"); };
+    server.notifications.tick();
+    assert.equal(calls.length, 0);
+    store.readInbox = () => [{
+      id: "envelope-canary", actor: { instance: "peer:sender-canary" },
+      body: { topic: "topic-canary", text: "message-canary" }
+    }];
+    for (let i = 0; i < 3; i++) {
+      server.notifications.tick();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(calls.map(c => c.to), [target, target], "one retry, then deduplicated");
+    server.sessions.open({ instance, workspace, host: "muse", pid: process.pid });
+    assert.equal(server.sessions.holds(row.sessionId), false);
+    assert.equal(tty.captured(), "");
+    assert.ok(existsSync(file), "opted-in wrapper wake trace missing under inherited TTY");
+    assert.equal(fs.statSync(trace).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const raw = fs.readFileSync(file, "utf8");
+    for (const secret of ["canary", "fictitious", "PRIVATE KEY", privateKeyPem.split("\n")[1],
+      row.sessionId, dir, calls[0].instructionLine, "mcp-serve", "H2A_", "00000000-0000"]) {
+      assert.ok(!raw.includes(secret));
+    }
+    const events = raw.trim().split("\n").map(line => JSON.parse(line));
+    for (const event of events) {
+      assert.ok(Number.isFinite(event.time));
+      assert.equal(event.route, "standalone");
+      assert.equal(event.role, "wrapper");
+      assert.equal(event.targetPresent, true);
+      for (const field of ["launch", "instance", "workspace", "row"]) {
+        assert.match(event[field], /^[a-f0-9]{24}$/);
+        assert.equal(event[field], events[0][field]);
+      }
+    }
+    for (const stage of ["route", "arm", "read-failed", "poll", "decision", "retired"]) {
+      assert.ok(events.some(e => e.stage === stage), stage);
+    }
+    const receipts = events.filter(e => e.stage === "receipt");
+    assert.deepEqual(receipts.map(e => e.result), ["failed", "ok"]);
+    assert.match(receipts[0].ids, /^[a-f0-9]{24}$/);
+    assert.equal(receipts[0].ids, events.find(e => e.stage === "decision").ids);
+  } finally {
+    stdin.end();
+    await done;
+  }
+});
+
+test("wake trace is server opt-in only and rotates a single private generation", async t => {
+  const { trace, file } = traceVolume(t);
+  const { createWakeTrace } = await import("../dist/runtime/mcp/wake-trace.js");
+  const row = { instance: "agent:fictitious", sessionId: "sess:fictitious" };
+  const env = { H2A_NATIVE_TARGET_SESSION: "h2a-fictitious", H2A_WAKE_TRACE_DIR: process.env.H2A_WAKE_TRACE_DIR };
+  delete process.env.H2A_WAKE_TRACE_DIR;
+  createWakeTrace(env, true, row)?.("route");
+  assert.equal(existsSync(trace), false, "attachment cannot opt the daemon in");
+  process.env.H2A_WAKE_TRACE_DIR = env.H2A_WAKE_TRACE_DIR;
+  const emit = createWakeTrace(env, false, row);
+  emit("route");
+  const first = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(first.role, "companion");
+  for (let generation = 0; generation < 2; generation++) {
+    const full = String(generation).repeat(64 * 1024);
+    fs.writeFileSync(file, full);
+    emit("poll", undefined, Array.from({ length: 5000 }, (_, i) => "envelope-" + i));
+    assert.equal(fs.readFileSync(file + ".1", "utf8"), full);
+    assert.equal(fs.statSync(file + ".1").mode & 0o777, 0o600);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.ok(fs.statSync(file).size < 512);
+    assert.match(JSON.parse(fs.readFileSync(file, "utf8")).ids, /^[a-f0-9]{24}$/);
+  }
+  assert.deepEqual(fs.readdirSync(trace).sort(), ["wake.jsonl", "wake.jsonl.1"]);
+});
+
+test("wake trace rejects temporary, checkout, linked and non-private destinations", async t => {
+  const { dir, trace, file, volume } = traceVolume(t);
+  const { createWakeTrace } = await import("../dist/runtime/mcp/wake-trace.js");
+  const emit = (path = join(volume, "trace")) => {
+    process.env.H2A_WAKE_TRACE_DIR = path;
+    createWakeTrace({}, false, { instance: "muse:fictitious", sessionId: "sess:fictitious" })?.("route");
+  };
+  const temp = process.env.TMPDIR;
+  try {
+    process.env.TMPDIR = volume;
+    emit();
+    assert.equal(existsSync(trace), false);
+  } finally {
+    if (temp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = temp;
+  }
+  fs.writeFileSync(join(dir, ".git"), "gitdir: fictitious");
+  emit();
+  assert.equal(existsSync(trace), false);
+  fs.unlinkSync(join(dir, ".git"));
+  const destination = join(dir, "destination");
+  mkdirSync(destination, { mode: 0o700 });
+  fs.symlinkSync(destination, trace);
+  emit();
+  emit(join(volume, "trace", "child"));
+  assert.deepEqual(fs.readdirSync(destination), []);
+  fs.unlinkSync(trace);
+  mkdirSync(trace);
+  fs.chmodSync(trace, 0o750);
+  emit();
+  assert.equal(existsSync(file), false);
+  fs.chmodSync(trace, 0o700);
+  const victim = join(dir, "unrelated");
+  fs.writeFileSync(victim, "untouched", { mode: 0o600 });
+  for (const link of [fs.symlinkSync, fs.linkSync]) {
+    for (const path of [file, file + ".1"]) {
+      link(victim, path);
+      emit();
+      assert.equal(fs.readFileSync(victim, "utf8"), "untouched");
+      fs.unlinkSync(path);
+      assert.equal(existsSync(file), false);
+    }
+  }
+  fs.writeFileSync(file, "untouched");
+  fs.chmodSync(file, 0o640);
+  emit();
+  assert.equal(fs.readFileSync(file, "utf8"), "untouched");
+});
+
+test("central wake trace distinguishes failed reads, empty polls and targetless refusal", async t => {
+  const { dir, file } = traceVolume(t);
+  const root = join(dir, "store");
+  const store = createLocalStore({ root });
+  const stdin = new PassThrough();
+  const tty = fakeTTY();
+  let server, drives = 0;
+  const done = runMcpStdio({
+    root, store, stdin, stdout: new PassThrough(), stderr: tty.stream, workspaceRoot: dir,
+    sessionEnv: {}, centralAttachment: true, agentPid: process.pid, notifyIntervalMs: 60_000,
+    autoOpen: { instance: "claude:fictitious", host: "claude" },
+    wake: {
+      privateKeyPem: generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }),
+      driver: { drive() { drives++; return true; } }, selfWakeTargetRequired: true, wakePendingInbox: true
+    },
+    onServer(s) { server = s; }
+  });
+  try {
+    const deadline = Date.now() + 3000;
+    while (!server.sessions.list().length && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.equal(server.sessions.list().length, 1);
+    useWakeInbox(store);
+    store.readInbox = () => { throw new Error("raw-error-canary"); };
+    server.notifications.tick(0);
+    store.readInbox = () => [];
+    server.notifications.tick(0);
+    store.readInbox = () => [{ id: "id-canary", body: { topic: "topic-canary" }, actor: { instance: "canary" } }];
+    server.notifications.tick(0);
+    await new Promise(resolve => setImmediate(resolve));
+    server.notifications.tick(0);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(tty.captured(), "");
+    assert.equal(drives, 0);
+    const raw = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(raw, /canary/);
+    const events = raw.trim().split("\n").map(line => JSON.parse(line));
+    assert.ok(events.every(e => e.route === "central" && e.role === "provider" && e.targetPresent === false));
+    assert.deepEqual(events.filter(e => e.stage === "decision").map(e => e.result), ["refused", "idle"]);
+    assert.ok(events.some(e => e.stage === "read-failed"));
+    assert.ok(events.some(e => e.stage === "poll" && !e.ids));
+    assert.ok(!events.some(e => e.stage === "receipt"));
+  } finally {
+    stdin.end();
+    await done;
+  }
 });

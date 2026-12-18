@@ -266,6 +266,8 @@ export class NotificationDispatcher {
     this.sink = sink;
   }
 
+  onInboxPoll?: (id: string, ids: readonly string[], failed: boolean) => void;
+
   /**
    * EVO-1 wake hook (bug #3): invoked once per tick, per own session that saw
    * new inbox envelopes. mcp-serve wires this to the inbox-wake handler so an
@@ -435,8 +437,9 @@ export class NotificationDispatcher {
       }
 
       // 2. Inbox arrivals
-      const inboxIds = isInterestedIn(session, "inbox.envelope_arrived")
-        ? inboxes.get(session.instance) : [];
+      const interested = isInterestedIn(session, "inbox.envelope_arrived");
+      const inboxIds = interested ? inboxes.get(session.instance) : [];
+      if (interested) this.onInboxPoll?.(session.sessionId, inboxIds ?? [], inboxIds === undefined);
       if (inboxIds?.length) {
         for (const envelopeId of inboxIds) {
           if (!prev.inbox.envelopeIds.has(envelopeId)) {
