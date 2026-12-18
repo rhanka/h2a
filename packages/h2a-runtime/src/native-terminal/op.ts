@@ -435,6 +435,7 @@ const interactiveDelay = (ms: number): Promise<void> =>
 
 export type NativeTerminalAttachRuntime = {
   connect(): Promise<NativeTerminalAttachClient>;
+  stderr?: { write(line: string): unknown };
   stdin: NodeJS.ReadStream;
   stdout: NodeJS.WriteStream;
   now(): number;
@@ -489,6 +490,7 @@ function defaultTerminalRuntime(): Omit<NativeTerminalAttachRuntime, "connect"> 
 function defaultAttachRuntime(socketPath: string): NativeTerminalAttachRuntime {
   return {
     ...defaultTerminalRuntime(),
+    stderr: process.stderr,
     // runAttach owns and closes every reconnecting client. Keeping these
     // long-lived clients in the one-shot op registry would retain each closed
     // connection until the user eventually detaches.
@@ -2330,6 +2332,7 @@ export async function runAttach(
     rightPanel?: boolean | NativeAttachRightPanelOptions;
   } = {},
 ): Promise<number> {
+  runtime.stderr?.write("[h2a] A writable attachment pauses automatic inbox wakes, even while idle. Use /h2a receive to check mail.\n");
   const stdin = runtime.stdin;
   const stdout = runtime.stdout;
   const statusBar = new NativeStatusBarController(
@@ -3253,7 +3256,14 @@ export async function runNativeTerminalOp(
         });
         return 0;
       }
-      const { client } = await owningClient(parsed, target.id);
+      let client: NativeTerminalClient;
+      try {
+        ({ client } = await owningClient(parsed, target.id));
+      } catch (error) {
+        if (!parsed.flags.has("wake")) throw error;
+        emit({ outcome: "unavailable" });
+        return 0;
+      }
       try {
         let lease: NativeTerminalControllerLease;
         try {
@@ -3264,8 +3274,11 @@ export async function runNativeTerminalOp(
             `h2a-drive-${process.pid}`,
             nativeDriveActivityWindowMs(),
           );
-        } catch {
-          emit({ outcome: "deferred" });
+        } catch (error) {
+          // Older hosts expose the lease conflict only as an operation error.
+          const held = parsed.flags.has("wake") && error instanceof NativeTerminalRemoteError &&
+            error.message === `terminal session already has a controller: ${target.id}`;
+          emit({ outcome: "deferred", ...(held ? { code: "controller-held" } : {}) });
           return 0;
         }
         try {
