@@ -487,8 +487,8 @@ function writtenByAnotherBoot(
 
 type RegistryOpts = LivenessOpts & { path?: string };
 
-export function resolveRegistryPath(): string {
-  return join(dirname(resolveConfigPath()), "registry.json");
+export function resolveRegistryPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(dirname(resolveConfigPath(env)), "registry.json");
 }
 
 /**
