@@ -13105,7 +13105,7 @@ if (isEntryPoint()) {
   });
 }
 
-export { main as dispatchH2a, launchVibeHeadless, queryLanes };
+export { main as dispatchH2a, launchVibeHeadless, queryLanes, OnboardingLaunchError };
 export { dedicatedRunWorktree } from "./vibe-headless.js";
 export { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
 export { getH2aConfig, resolveConfigPath } from "./config.js";

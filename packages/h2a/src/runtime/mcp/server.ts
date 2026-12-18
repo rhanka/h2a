@@ -411,10 +411,11 @@ export function createMcpRunExecutor(
   delegationEnv: Readonly<NodeJS.ProcessEnv> = process.env,
 ): H2aRunExecutor {
   return async request => {
-    // #913 increment 5: the five-profile preflight refuses BEFORE admission on both MCP surfaces;
-    // a runtime too old to answer it fails closed instead of launching unvetted.
+    // The journal may already hold child and brief admissions. Only a refusal
+    // from this preflight proves that neither launcher could have started.
     const runtimePackage: string = "@sentropic/h2a-runtime";
     const runtime = await import(runtimePackage) as {
+      OnboardingLaunchError?: typeof import("@sentropic/h2a-runtime").OnboardingLaunchError;
       checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string; env?: Readonly<NodeJS.ProcessEnv>; actor?: { instance?: string } }) => unknown;
       launchVibeHeadless?: (
         run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] },
@@ -423,7 +424,16 @@ export function createMcpRunExecutor(
       ) => Promise<unknown>;
     };
     if (typeof runtime.checkProfileTrustPreflightSync !== "function") throw new Error("h2a_run: runtime does not support the trust preflight");
-    runtime.checkProfileTrustPreflightSync({ profile: request.profile, cwd: request.workspace, env: delegationEnv, ...(request.delegation?.delegatorInstance ? { actor: { instance: request.delegation.delegatorInstance } } : {}) });
+    const preflight = { profile: request.profile, cwd: request.workspace, env: delegationEnv,
+      ...(request.delegation?.delegatorInstance ? { actor: { instance: request.delegation.delegatorInstance } } : {}) };
+    try {
+      runtime.checkProfileTrustPreflightSync(preflight);
+    } catch (error) {
+      if (runtime.OnboardingLaunchError && error instanceof runtime.OnboardingLaunchError) {
+        return error.toRunFailure(request.name);
+      }
+      throw error;
+    }
     if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
     if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
     return runtime.launchVibeHeadless({

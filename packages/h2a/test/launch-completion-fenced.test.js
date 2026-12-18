@@ -6,7 +6,8 @@ import test from 'node:test';
 import { marker } from './helpers/mh-l0-fixtures.js';
 import { AttachmentParticipant, Participants } from '../dist/runtime/handover/participants.js';
 import { createH2aRunLauncher } from '../dist/runtime/mcp/agent-launch.js';
-import { createMcpServer } from '../dist/runtime/mcp/server.js';
+import { createMcpRunExecutor, createMcpServer } from '../dist/runtime/mcp/server.js';
+import { OnboardingLaunchError } from '../../h2a-runtime/dist/onboarding-core.js';
 import { currentIdentity } from '../dist/runtime/handover/admission.js';
 import { MutationLockUnavailableError } from '../dist/runtime/handover/mutation.js';
 
@@ -60,6 +61,63 @@ function centralFixture(t, name) {
   // recorded identity is this process's own (a complete frame, pid included).
   const launchedGuest = () => ({ ...currentIdentity(), startTime: currentIdentity().startTime ?? 0 });
   return { root, state, participants, attachment, fence, request, launchedGuest };
+}
+
+for (const method of ['executeLaunch', 'executeLaunchAsync']) {
+  test(`typedTrustRefusalSettlesBothAdmissionsWithoutSpawn (${method})`, async t => {
+    const { root, attachment, participants } = centralFixture(t, 'untrusted');
+    const workspace = join(root, 'workspace');
+    const env = { HOME: join(root, 'home'), XDG_CONFIG_HOME: join(root, 'config'), XDG_STATE_HOME: join(root, 'data') };
+    for (const dir of [workspace, ...Object.values(env)]) fs.mkdirSync(dir, { mode: 0o700 });
+    const request = { name: 'fixture-agy', profile: 'agy', workspace, prompt: 'fixture brief', headless: true };
+    const execute = createMcpRunExecutor(root, env);
+    const onSpawn = t.mock.fn();
+    const result = await attachment[method](request, enriched =>
+      execute({ ...enriched, launchAuthority: { ...enriched.launchAuthority, onSpawn } }));
+    assert.equal(onSpawn.mock.callCount(), 0);
+    assert.equal(result.state, 'not-started', result.error);
+    const { hint, ...failure } = result;
+    assert.match(hint, /owner terminal/);
+    assert.deepEqual(failure, {
+      kind: 'h2a.run.failure', version: 1, state: 'not-started', phase: 'onboarding',
+      code: 'cli-workspace-not-trusted', error: `agy does not trust workspace ${fs.realpathSync(workspace)}`,
+      launchId: request.name, creationAttempted: false, retrySafe: true, prompt: { delivered: false },
+    });
+    const [memo] = attachment.launches.memos();
+    assert.equal(memo.state, 'completed');
+    assert.equal(memo.retrySafe, true);
+    assert.equal(memo.childProcessIdentity, null);
+    assert.equal(memo.briefReceipt, null);
+    for (const kind of ['child', 'brief']) {
+      const op = attachment.launches.operation(memo, kind);
+      assert.equal(op.state, 'completed');
+      assert.deepEqual(op.result, result);
+    }
+    assert.deepEqual(participants.ledger.drainBlockers(), []);
+    assert.deepEqual(await attachment[method](request, () => assert.fail('replayed refusal')), result);
+  });
+
+  test(`lookalikeErrorAfterPossibleSpawnRemainsUnknown (${method})`, async t => {
+    const { root, attachment, participants } = centralFixture(t, 'possible-spawn');
+    const request = { name: 'fixture-agy', profile: 'agy', workspace: root, prompt: 'fixture brief' };
+    const error = new OnboardingLaunchError({ code: 'cli-workspace-not-trusted', phase: 'onboarding',
+      message: 'agy does not trust workspace fixture' });
+    const lookalike = Object.assign(new Error(error.message), error, { toRunFailure: error.toRunFailure });
+    // The same shape must escape even when it comes from inside preflight.
+    const execute = createMcpRunExecutor(root, { get HOME() { throw lookalike; } });
+    await assert.rejects(execute(request), cause => cause === lookalike);
+    const result = await attachment[method](request, async ({ launchAuthority }) => {
+      await launchAuthority.onSpawn(currentIdentity(), true);
+      throw lookalike;
+    });
+    const [memo] = attachment.launches.memos();
+    assert.deepEqual(result, { state: 'unknown', launchId: memo.launchId, retrySafe: false, error: String(error) });
+    assert.equal(memo.state, 'unknown');
+    assert.equal(memo.retrySafe, false);
+    assert.deepEqual(memo.childProcessIdentity, currentIdentity());
+    for (const kind of ['child', 'brief']) assert.equal(attachment.launches.operation(memo, kind).state, 'unknown');
+    assert.equal(participants.ledger.drainBlockers().length, 2);
+  });
 }
 
 for (const stage of ['launch completion', 'call finish']) {
