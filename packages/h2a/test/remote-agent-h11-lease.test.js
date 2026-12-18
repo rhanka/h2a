@@ -119,3 +119,49 @@ test("H11 validates input and all three decisions on the same controller without
     assert.equal(r.shareRevision, f.checks[0].shareRevision);
   }
 });
+
+test("H11 rejects an old control port, old host, missing verdict or unsupported operation without PTY fallback", async t => {
+  const f = await fixture(t);
+  for (const validate of [undefined, async () => { throw Error("unknown terminal operation"); }, async () => null]) {
+    f.port.validateRemoteOperation = validate;
+    assert.equal(await f.run(send), false);
+  }
+  f.port.validateRemoteOperation = async () => true;
+  for (const cmd of [answer("allow"), answer("always"), answer(undefined), { operation: "term.in" },
+    { ...send, decision: "deny" }, { ...send, epoch: 14 }, { ...send, grantExpiresAtMs: undefined }]) {
+    assert.equal(await f.run(cmd), false);
+  }
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(f.writes, []);
+});
+
+test("H11 receiving host requires the owning connection, an exact current remote lease and closed operation", async t => {
+  const f = await fixture(t);
+  assert.equal(await f.run(send), true);
+  const lease = f.lease;
+  await assert.rejects(f.local.validateRemoteOperation(lease, "sx.input"), /not owned/);
+  await assert.rejects(f.port.validateRemoteOperation({ ...lease, epoch: lease.epoch + 1 }, "sx.input"), /not owned/);
+  for (const [op, decision] of [["sx.permission", "allow"], ["sx.permission"], ["sx.input", "deny"], ["write"]]) {
+    await assert.rejects(f.port.validateRemoteOperation(lease, op, decision), /invalid remote operation/);
+  }
+  const human = await f.local.acquireController("fixture", "local", "human", { takeover: true });
+  await assert.rejects(f.port.validateRemoteOperation(lease, "sx.input"), /stale/);
+  assert.equal(await f.local.validateRemoteOperation(human, "sx.permission", "allow-once"), false);
+  assert.deepEqual(f.writes, []);
+});
+
+test("H11 checks the captured allocation in the terminal queue before IPC", async t => {
+  const f = await fixture(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let probes = 0;
+  f.race = () => { probes++; started.resolve(); return resume.promise; };
+  const first = f.run(send);
+  await started.promise;
+  const next = f.run(answer("allow-once"));
+  await new Promise(resolve => setImmediate(resolve));
+  f.reuse();
+  resume.resolve();
+  assert.deepEqual(await Promise.all([first, next]), [false, false]);
+  assert.equal(probes, 1);
+  assert.deepEqual(f.effects, []);
+});
