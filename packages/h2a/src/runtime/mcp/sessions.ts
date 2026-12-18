@@ -891,10 +891,13 @@ export class SessionRegistry {
     if (request.subscribedTopics !== undefined) {
       patch.subscribedTopics = normalizeTopics(request.subscribedTopics);
     }
-    const next = { ...session, ...patch, ...this.provider?.({ ...session, ...request }) } as Record<string, unknown>;
-    // Absent proof clears the row field: checkpoints canonicalize sessions and refuse undefined.
-    for (const key of ["providerEvidence", "providerTransport"]) if (next[key] === undefined) delete next[key];
-    return next as unknown as H2ASession;
+    const next = { ...session, ...patch } as Record<string, unknown>;
+    if (!this.provider) return next as unknown as H2ASession;
+    // Proof is re-observed on every refresh: an omitted or undefined field clears the
+    // stale one, and the row never holds an undefined key (canonical checkpoints refuse it).
+    delete next.providerEvidence;
+    delete next.providerTransport;
+    return { ...next, ...this.providerFields({ ...session, ...request } as OpenSessionRequest) } as unknown as H2ASession;
   }
 
   close(sessionId: string, finalState: H2ASessionState = "closed"): H2ASession | undefined {
