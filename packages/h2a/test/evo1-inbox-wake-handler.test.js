@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
+import { buildInboxWakeDriver } from "../dist/cli.js";
 import { createInboxWakeHandler, parseSignedDriveInstruction } from "../dist/index.js";
 
 const INSTANCE = "claude:proj:aaaaaaaaaaaa";
@@ -22,6 +23,79 @@ function env(id, from, topic) {
     body: { kind: "message", topic, text: "hi" },
     createdAt: "2026-06-03T09:00:00.000Z"
   };
+}
+
+test("assigned native wake targets keep typed helper receipts even with a provider and pane available", async () => {
+  const to = "h2a-saffron";
+  const request = { to, host: "codex", instructionLine: "fictitious line",
+    launchContext: { cwd: "/work", command: "codex resume saffron", tmux: { session: "decoy", pane: "%7" } } };
+  const responses = [
+    [{ outcome: "deferred", code: "controller-held" }, "controller-held"],
+    [{ outcome: "deferred" }, "deferred"],
+    [{ outcome: "unresolved" }, "unavailable"],
+    [{ outcome: "unavailable" }, "unavailable"],
+    [{ outcome: "failed", reason: "private detail" }, "refused"],
+    [{ outcome: "driven" }, "accepted"],
+    [{ outcome: "unexpected" }, "unknown"],
+    [{ outcome: "driven" }, "unknown", 1],
+    [{ outcome: "driven" }, "unknown", null, true],
+    [undefined, "unknown"]
+  ];
+  for (const kind of ["auto", "native", "local-tmux"]) {
+    for (const [result, expected, status = 0, timedOut = false] of responses) {
+      const calls = [];
+      const driver = buildInboxWakeDriver(kind, to, assert.fail, {}, async (file, args) => {
+        calls.push([file, ...args]);
+        return { status, stdout: JSON.stringify(result) ?? "{", timedOut };
+      });
+      assert.equal(await driver.drive(request), expected);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], process.execPath);
+      assert.deepEqual(calls[0].slice(2, 5), ["drive", "--target", to]);
+      assert.equal(await driver.drive({ ...request, to: "decoy" }), "refused");
+      assert.equal(calls.length, 1);
+    }
+  }
+});
+
+test("typed native wake receipts leave controller deferrals pending and only accept a confirmed write", async () => {
+  const inbox = [env("held", "codex:peer:2", "MESSAGE")];
+  const receipts = ["controller-held", "unavailable", "deferred", "accepted"];
+  const logs = [];
+  const handler = createInboxWakeHandler({
+    instance: INSTANCE, readInbox: () => inbox, restoredSeen: [], privateKeyPem: priv(), now,
+    resolveNativeSessionId: () => "h2a-saffron",
+    driver: { drive: async () => receipts.shift() },
+    log: line => logs.push(line)
+  });
+  for (const status of ["controller-held", "unavailable", "deferred"]) {
+    assert.equal(await handler(), false);
+    assert.deepEqual(handler.checkpointState().seen, []);
+    assert.match(logs.at(-1), new RegExp(status));
+  }
+  assert.equal(await handler(), true);
+  assert.deepEqual(handler.checkpointState().seen, ["held"]);
+  assert.equal(await handler(), false);
+  assert.equal(logs.length, 4);
+});
+
+for (const receipt of ["unknown", "refused"]) {
+  test("native " + receipt + " never counts as success or triggers a blind retry", async () => {
+    let attempts = 0;
+    const logs = [];
+    const handler = createInboxWakeHandler({
+      instance: INSTANCE, restoredSeen: [], privateKeyPem: priv(), now,
+      readInbox: () => [env("mail", "codex:peer:2", "MESSAGE")],
+      resolveNativeSessionId: () => "h2a-saffron",
+      driver: { drive: () => { attempts++; return receipt; } },
+      log: line => logs.push(line)
+    });
+    assert.equal(await handler(), false);
+    assert.equal(await handler(), false);
+    assert.deepEqual(handler.checkpointState().seen, []);
+    assert.equal(attempts, 1);
+    assert.match(logs[0], new RegExp(receipt));
+  });
 }
 
 test("inbox-wake handler threads launchContext from resolveLaunchContext into the drive request", async () => {
