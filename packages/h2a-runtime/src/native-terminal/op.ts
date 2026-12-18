@@ -55,7 +55,7 @@ import {
 } from "../onboarding-core.js";
 import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./client.js";
 import { coreSpawnTarget } from "../identity-operator-break.js";
-import { loadRegistry, registryEntriesForNativeTarget } from "../registry.js";
+import { loadRegistry, registryEntriesForNativeTarget, unreadableRowsForTarget } from "../registry.js";
 import {
   NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
@@ -393,6 +393,7 @@ function nativeDriveSessionId(target: string): NativeDriveSessionResolution {
   let matches = 0;
   let hasUnknownSessionId = false;
   for (const label of labels) {
+    if (unreadableRowsForTarget(label, registry.unreadable).length) return { state: "unknown" };
     for (const entry of registryEntriesForNativeTarget(label, registry.entries)) {
       matches += 1;
       if (entry.tmuxSession === undefined) hasUnknownSessionId = true;
@@ -3230,7 +3231,7 @@ export async function runNativeTerminalOp(
         return 0;
       }
       if (target.state === "unknown") {
-        emit({ outcome: "deferred" });
+        emit({ outcome: "deferred", guard: "registry" });
         return 0;
       }
       const text = nativeDriveInstruction(
@@ -3243,7 +3244,11 @@ export async function runNativeTerminalOp(
         });
         return 0;
       }
-      const { client } = await owningClient(parsed, target.id);
+      const client = await owningClient(parsed, target.id).then(owner => owner.client, () => undefined);
+      if (!client) {
+        emit({ outcome: "deferred", guard: "unavailable" });
+        return 0;
+      }
       try {
         let lease: NativeTerminalControllerLease;
         try {
@@ -3254,8 +3259,12 @@ export async function runNativeTerminalOp(
             `h2a-drive-${process.pid}`,
             NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
           );
-        } catch {
-          emit({ outcome: "deferred" });
+        } catch (error) {
+          const message = error instanceof NativeTerminalRemoteError ? error.message : "";
+          const guard = message === `terminal session already has a controller: ${target.id}` ? "controller-held"
+            : message === `terminal session has recent human activity: ${target.id}` ? "recent-activity"
+            : "acquisition";
+          emit({ outcome: "deferred", guard });
           return 0;
         }
         try {
@@ -3279,6 +3288,7 @@ export async function runNativeTerminalOp(
             if (!guard.ok) {
               emit({
                 outcome: guard.outcome === "blocked" ? "failed" : "deferred",
+                guard: guard.modal ? "modal" : capture === undefined ? "capture-unavailable" : "pane-not-ready",
                 reason: guard.reason,
                 ...(guard.modal?.code ? { code: guard.modal.code } : {}),
               });

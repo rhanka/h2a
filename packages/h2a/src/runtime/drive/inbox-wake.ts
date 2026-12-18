@@ -11,7 +11,7 @@
  */
 import { decideInboxWake, type H2AEnvelope, type H2ALaunchContext } from "@sentropic/h2a";
 
-import { formatSignedDriveInstruction, type H2ADriver } from "./index.js";
+import { formatSignedDriveInstruction, type DriveGuard, type H2ADriver } from "./index.js";
 import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS, WAKE_SELF_UNREACHABLE } from "../handover/wake.js";
 import type { WakeJournal } from "../handover/wake.js";
 
@@ -88,14 +88,16 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     });
     const launchContext = deps.resolveLaunchContext?.();
     const nativeSessionId = deps.resolveNativeSessionId?.();
-    const inject = (line: string) => deps.driver.drive({
+    let guard: DriveGuard | undefined;
+    const inject = (line: string) => Promise.resolve(deps.driver.drive({
+      onGuard: reason => { guard = reason; },
       to: nativeSessionId && nativeSessionId.length > 0
         ? nativeSessionId
         : deps.instance,
       instructionLine: line,
       ...(deps.host ? { host: deps.host } : {}),
       ...(launchContext ? { launchContext } : {})
-    });
+    })).then(ok => guard === "helper-expired" || guard === "helper-unknown" ? guard : ok);
     let ok: boolean;
     let failureDetail = "";
     if (deps.selfTargetReachable?.() === false) {
@@ -116,6 +118,7 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
       // attachment (#938).
       const outcome = await injectWithinDeadline(inject, instructionLine, injectDeadlineMs);
       ok = outcome.delivered;
+      if (guard === "helper-expired" || guard === "helper-unknown") decision.fresh.forEach(e => refused.add(e.id));
       if (!ok) {
         failureDetail = outcome.outcome.state === "expired"
           ? ` (deadline ${injectDeadlineMs}ms exceeded)`
@@ -126,7 +129,7 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     // tmux hiccup) must leave the envelope fresh so the next tick retries it,
     // instead of marking it seen and never waking on it again.
     if (ok) seen = decision.seen;
-    deps.wakeTrace?.("receipt", ok ? "ok" : "failed", ids);
+    deps.wakeTrace?.("receipt", ok ? "ok" : guard ?? "failed", ids);
     deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → drive ${ok ? "ok" : `failed${failureDetail}`}`);
     return ok;
   };

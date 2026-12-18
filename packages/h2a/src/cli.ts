@@ -284,6 +284,8 @@ import {
   localTmuxDriver,
   loggingDriver,
   nativeBackchannelDriver,
+  nativeGuards,
+  type DriveGuard,
   remoteDriveServerForStore,
   verifyDriveOnReceive,
   type H2ADriveInstructionPayload,
@@ -4631,7 +4633,7 @@ export function buildDriveDriver(kind: H2ADriverKind, log: (line: string) => voi
       return headlessDriver({ log, runtime });
     case "auto": {
       const drivers = [nativePtyBackchannelDriver(log, env, options), localTmuxDriver({ log, runtime }), headlessDriver({ log, runtime })];
-      return options.async ? chainDriver(...drivers) : { drive(request) { for (const driver of drivers) if (driver.drive(request) === true) return true; return false; } };
+      return chainDriver(...drivers);
     }
   }
 }
@@ -4666,23 +4668,40 @@ function nativeTerminalOpPath(): string | undefined {
 }
 
 export function nativePtyBackchannelDriver(log: (line: string) => void, env: NodeJS.ProcessEnv = process.env, options: DriveDriverOptions = {}): H2ADriver {
-  const parse = (status: number | null, stdout: string, to: string): boolean | undefined => {
-    let outcome: string | undefined;
-    if (status === 0) try { const p = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as { outcome?: unknown }; outcome = typeof p.outcome === "string" ? p.outcome : undefined; } catch { outcome = undefined; }
-    const ok = outcome === "driven";
-    log(`drive[native-pty]: ${to} (${ok ? "ok" : "failed"})`);
-    return outcome === "unresolved" ? undefined : ok;
-  };
   return nativeBackchannelDriver({
     log,
     runtime: options.async ? createAsyncRelauncherRuntime(env, options) : createRelauncherRuntime(env),
     send(request) {
+      const stop = (guard: DriveGuard) => {
+        request.onGuard?.(guard);
+        log(`drive[native-pty]: ${request.to} (${guard})`);
+        return false;
+      };
+      const unassigned = env.H2A_NATIVE_TARGET_SESSION === undefined && env.H2A_NATIVE_PTY_SESSION === undefined &&
+        !request.launchContext?.nativePty;
+      const parse = (status: number | null, stdout: string, expired: boolean) => {
+        if (expired) return stop("helper-expired");
+        if (status !== 0) return stop("helper-unknown");
+        let receipt: { outcome?: unknown; guard?: unknown };
+        try { receipt = JSON.parse(stdout); } catch { return stop("helper-unknown"); }
+        const outcome = receipt?.outcome;
+        if (outcome === "deferred" || outcome === "failed") return stop(nativeGuards.find(g => g === receipt.guard) ?? outcome);
+        if (!receipt || Object.keys(receipt).length !== 1) return stop("helper-unknown");
+        if (outcome === "unresolved") return unassigned ? undefined : stop("registry");
+        if (outcome !== "driven") return stop("helper-unknown");
+        log(`drive[native-pty]: ${request.to} (ok)`);
+        return true;
+      };
       const operation = options.opPath ?? nativeTerminalOpPath();
-      if (operation === undefined) { log(`drive[native-pty]: runtime unavailable for ${request.to}`); return undefined; }
+      if (operation === undefined) {
+        const pane = request.launchContext?.tmux;
+        if (unassigned && env.TMUX && env.TMUX_PANE && pane?.pane === env.TMUX_PANE && pane.window === undefined) return undefined;
+        return stop("unavailable");
+      }
       const args = [operation, "drive", "--target", request.to, "--b64", Buffer.from(request.instructionLine, "utf8").toString("base64")];
-      if (options.async) return runCommandAsync(process.execPath, args, { env, captureStdout: true, timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs }).then((r) => parse(r.status, r.stdout, request.to));
-      const res = spawnSync(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
-      return parse(res.status, res.stdout, request.to);
+      if (options.async) return runCommandAsync(process.execPath, args, { env, captureStdout: true, timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs }).then((r) => parse(r.status, r.stdout, r.timedOut));
+      const res = spawnSync(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env, timeout: options.timeoutMs });
+      return parse(res.status, res.stdout, (res.error as NodeJS.ErrnoException)?.code === "ETIMEDOUT");
     },
   });
 }
