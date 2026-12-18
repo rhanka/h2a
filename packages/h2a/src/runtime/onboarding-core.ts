@@ -167,8 +167,17 @@ export function isClaudeLongContextConfirm(capture: string): boolean {
 export const AGY_LOGIN_MENU =
   /Select\s+login\s+method:\s*(?:[>›❯]\s*)?1\.\s+Google\s+OAuth[\s\S]{0,160}2\.\s+Use\s+a\s+Google\s+Cloud\s+project[\s\S]{0,160}↑\/↓\s+Navigate\s*·\s*enter\s+Select/i;
 
+export const VIBE_SIGNIN_DEPRECATION_DIALOG =
+  /Switch\s+to\s+Mistral\s+account\s+sign-?in[\s\S]{0,1200}Personal\s+Vibe\s+API\s+keys?\s+are\s+being\s+deprecated[\s\S]{0,1200}(?:\besc\b[^\n]{0,40}\b(?:later|dismiss|skip|close)\b|\b(?:later|dismiss)\b[^\n]{0,20}\besc\b)/i;
+
+export function isVibeSignInDeprecationDialog(capture: string): boolean {
+  const activeRegion = capture.length > 4096 ? captureTailLines(capture, 50) : capture;
+  return testNamedModal(activeRegion, VIBE_SIGNIN_DEPRECATION_DIALOG, "vibe");
+}
+
 export const MODAL_CHOICE = /(^|\n)\s*[›>❯]?\s*1\.\s+\S/;
-export const MODAL_CONFIRM = /(?:press\s+)?(?:enter|return)(?:\s+to\s+(?:continue|confirm|select)|\s+(?:continue|confirm))/i;
+export const MODAL_CONFIRM = /(?:press\s+)?(?:enter|return)(?:\s+to\s+(?:continue|confirm|select)|\s+(?:continue|confirm|select))/i;
+const MODAL_DIALOG_CONTROL = /(?:(?:←\s*\/?\s*→|↑\s*\/?\s*↓)\s*(?:to\s+)?navigate|\besc\b(?:\s*(?:=|to|:))?\s+(?:cancel|back|exit|quit|later|dismiss|close))/i;
 export const BLOCKING_ACTIVITY =
   /\b(?:compacting conversation|summarizing conversation|generating summary)\b|\besc to interrupt\b|\bctrl\+c to cancel\b|press up to edit queued messages/i;
 
@@ -227,6 +236,11 @@ function activeComposerAfterMatch(capture: string, matchEndIndex: number, profil
   if (profile === "muse") {
     return hasBottomComposerWithoutModalFooter(tail, /^\s*❯(?:\s+(?!\d+\.)|\s*$)/, {
       requireChrome: /·\s*(?:~|\/)/,
+    });
+  }
+  if (profile === "vibe") {
+    return hasBottomComposerWithoutModalFooter(tail, /^\s*(?:│\s*)?>/, {
+      requireChrome: /(?:shift\+tab|\?\s*for\s+shortcuts|ctrl\+[a-z]|(?:^|\s)\/(?:help|model|config)\b)/i,
     });
   }
   if (
@@ -389,6 +403,15 @@ export const NAMED_HOST_MODALS: ReadonlyArray<{
     },
   },
   {
+    profiles: ["vibe"],
+    match: VIBE_SIGNIN_DEPRECATION_DIALOG,
+    modal: {
+      code: "cli-auth-required",
+      reason: 'Vibe is showing its "Switch to Mistral account sign-in" deprecation dialog (Personal Vibe API keys are being deprecated)',
+      hint: "dismiss the dialog with Esc (later) or complete Mistral account sign-in interactively, then relaunch",
+    },
+  },
+  {
     // Vibe draws this BEFORE its composer exists, with "Update now" selected:
     // no composer is ever drawn until a human answers it. Vibe documents no
     // non-interactive answer, so h2a never sends a key into it (Enter would
@@ -445,7 +468,7 @@ export function detectHostModal(capture: string, profile?: string): HostModal | 
   const named = detectNamedHostModal(capture, profile);
   if (named !== undefined) return named;
   const activeRegion = captureTailLines(capture.length > 4096 ? captureTailLines(capture, 50) : capture, 25);
-  const choiceMatch = MODAL_CHOICE.exec(activeRegion);
+  const choiceMatch = MODAL_CHOICE.exec(activeRegion) ?? MODAL_DIALOG_CONTROL.exec(activeRegion);
   const confirmMatch = MODAL_CONFIRM.exec(activeRegion);
   if (!choiceMatch || !confirmMatch) {
     return undefined;

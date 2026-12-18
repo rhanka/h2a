@@ -36,6 +36,7 @@ import {
   detectHostModal,
   guardPaneBeforeAutomatedInput,
   isClaudeLongContextConfirm,
+  isVibeSignInDeprecationDialog,
   paneHasBlockingActivity,
   paneIsReady,
   type HostModal,
@@ -49,6 +50,7 @@ export {
   detectHostModal,
   guardPaneBeforeAutomatedInput,
   isClaudeLongContextConfirm,
+  isVibeSignInDeprecationDialog,
   paneHasBlockingActivity,
   paneIsReady,
   type HostModal,
@@ -105,8 +107,9 @@ export type CollapsedPaste =
 export function detectCollapsedPaste(
   capture: string,
 ): CollapsedPaste | undefined {
-  const chars = /\[pasted\s+content\s+(\d+)\s+chars?\]/i.exec(capture);
-  if (chars) return { kind: "chars", value: Number.parseInt(chars[1]!, 10) };
+  // Codex: "[Pasted Content N chars]". Vibe (mistral-vibe, Python str len = Unicode code points): "[Pasted N characters]".
+  const chars = /\[pasted\s+(?:content\s+(\d+)\s+chars?|(\d+)\s+characters?)\]/i.exec(capture);
+  if (chars) return { kind: "chars", value: Number.parseInt((chars[1] ?? chars[2])!, 10) };
   const lines = /\[pasted\s+text[^\]]*?\+(\d+)\s+lines?\]/i.exec(capture);
   if (lines) return { kind: "lines", value: Number.parseInt(lines[1]!, 10) };
   return undefined;
@@ -184,6 +187,8 @@ export type PromptDeliveryDeps = {
   readonly pasteBlock: (pane: string, text: string) => boolean;
   /** Send the single Enter that submits the composed block. */
   readonly submit: (pane: string) => boolean;
+  /** Send one Escape key event to dismiss an allowlisted startup dialog. */
+  readonly sendEscape?: (pane: string) => boolean;
   /** CPU time consumed by the pane's process tree, in ms. */
   readonly cpuMs: (pane: string) => number | undefined;
   readonly sleep: (ms: number) => void;
@@ -382,11 +387,28 @@ function waitUntilReady(
   const deadline = deps.now() + options.timeoutMs;
   let unreadable = 0;
   let previousRate: number | undefined;
+  let dismissedVibeSignIn = false;
+  let dismissDeadline: number | undefined;
   for (;;) {
     const capture = deps.capturePane(pane);
     // A blocking host decision is actionable immediately, even while its
     // MCP startup is consuming CPU. Never wait for it to become quiet.
-    if (capture !== undefined && detectHostModal(capture, options.profile)) return { ok: true, idleRate: 0 };
+    if (capture !== undefined) {
+      if (options.profile === "vibe" && isVibeSignInDeprecationDialog(capture)) {
+        if (!dismissedVibeSignIn && deps.sendEscape) {
+          dismissedVibeSignIn = true;
+          if (deps.sendEscape(pane)) {
+            dismissDeadline = Math.min(deadline, deps.now() + Math.min(options.timeoutMs, 5_000));
+            deps.sleep(options.pollMs);
+            continue;
+          }
+        } else if (dismissDeadline !== undefined && deps.now() < dismissDeadline) {
+          deps.sleep(options.pollMs);
+          continue;
+        }
+      }
+      if (detectHostModal(capture, options.profile)) return { ok: true, idleRate: 0 };
+    }
     if (capture === undefined) {
       unreadable += 1;
       const alive = deps.sessionAlive?.(pane);

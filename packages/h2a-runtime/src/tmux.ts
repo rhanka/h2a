@@ -2954,6 +2954,11 @@ export function submitPane(name: string): boolean {
   return r.status === 0;
 }
 
+/** Send one Escape key event (dismissing an allowlisted startup dialog). */
+export function sendEscapePane(name: string): boolean {
+  return tmuxSync(["send-keys", "-t", name, "Escape"], { stdio: "ignore" }).status === 0;
+}
+
 /**
  * Best-effort composer wipe. Ctrl-U only kills to the start of the CURRENT
  * line, so a multi-line composer needs several — measured: one C-u left a
