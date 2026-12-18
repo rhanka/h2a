@@ -16,6 +16,7 @@ import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS, WAKE_SELF_UNREACHABLE } 
 import type { WakeJournal } from "../handover/wake.js";
 
 export interface InboxWakeHandlerDeps {
+  readonly wakeTrace?: import("../mcp/wake-trace.js").WakeTrace;
   readonly journal?: WakeJournal;
   readonly restoredSeen?: readonly string[];
   /** This agent's instance id (signer + drive target — it wakes itself). */
@@ -60,19 +61,24 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
   const injectDeadlineMs = Number.isFinite(deps.injectDeadlineMs) && Number(deps.injectDeadlineMs) > 0
     ? Number(deps.injectDeadlineMs)
     : WAKE_INJECT_DEADLINE_MS;
+  const read = () => {
+    try { return deps.readInbox(); }
+    catch (error) { deps.wakeTrace?.("read-failed"); throw error; }
+  };
   // Seed from the current inbox: boot backlog must not trigger a wake.
-  let seen: string[] = deps.restoredSeen ? [...deps.restoredSeen] : deps.readInbox().map((e) => e.id);
+  let seen: string[] = deps.restoredSeen ? [...deps.restoredSeen] : read().map((e) => e.id);
   const refused = new Set<string>();
   let pending: Promise<boolean> | undefined;
   const perform = async () => {
-    const inbox = deps.readInbox().filter(e => !refused.has(e.id));
+    const inbox = read().filter(e => !refused.has(e.id));
     const eligible = deps.journal ? new Set(deps.journal.eligibleEnvelopeIds(inbox.map(e => e.id))) : undefined;
     const decision = decideInboxWake({
       seen,
       inbox: eligible ? inbox.filter(e => eligible.has(e.id)) : inbox,
       nowIso: new Date(now()).toISOString()
     });
-    if (!decision) return false;
+    if (!decision) { deps.wakeTrace?.("decision", "idle"); return false; }
+    const ids = deps.wakeTrace && decision.fresh.map(e => e.id);
     const instructionLine = formatSignedDriveInstruction({
       from: deps.instance,
       to: deps.instance,
@@ -93,12 +99,14 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     let ok: boolean;
     let failureDetail = "";
     if (deps.selfTargetReachable?.() === false) {
+      deps.wakeTrace?.("decision", "refused", ids);
       // #939: no local target to prove a self-wake in, so refuse it with a code, never drive it. Without a journal, remember it in memory (kept out of `seen`).
       if (deps.journal) await deps.journal.refuse(decision.fresh.map(e => e.id), instructionLine, WAKE_SELF_UNREACHABLE);
       else decision.fresh.forEach(e => refused.add(e.id));
       deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → refused (${WAKE_SELF_UNREACHABLE})`);
       return false;
     }
+    deps.wakeTrace?.("decision", "drive", ids);
     if (deps.journal) {
       ok = await deps.journal.perform(decision.fresh.map(e => e.id), instructionLine, inject);
     } else {
@@ -118,6 +126,7 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     // tmux hiccup) must leave the envelope fresh so the next tick retries it,
     // instead of marking it seen and never waking on it again.
     if (ok) seen = decision.seen;
+    deps.wakeTrace?.("receipt", ok ? "ok" : "failed", ids);
     deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → drive ${ok ? "ok" : `failed${failureDetail}`}`);
     return ok;
   };
