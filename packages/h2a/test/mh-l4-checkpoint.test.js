@@ -12,7 +12,7 @@ test('should preserve notification dedup and separate production, delivery and C
  try {
   const session={sessionId:'s',instance:'i',interests:{scopes:[],negotiations:[]},subscribedTopics:['inbox.envelope_arrived']};
   const registry={list:()=>[session],scanFresh:()=>[session]};
-  const inbox=[{id:'e'}], store={readInbox:()=>inbox}; let seq;
+  const store={scanInboxGroups:()=>new Map([['e', []]])}; let seq;
   const dispatcher=new NotificationDispatcher(registry,store,root,(_,sequence)=>{seq=sequence;return {accepted:false};},1000);
   dispatcher.tick(); dispatcher.tick();
   assert.equal(seq,1);

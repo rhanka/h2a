@@ -349,7 +349,7 @@ test("#917 RC-1: central runMcpStdio wake path (centralAttachment + buildDriveDr
   const store = createLocalStore({ root: f.root });
   const receiverKeys = generateKeyPairSync("ed25519");
   const senderKeys = generateKeyPairSync("ed25519");
-  const instanceId = "claude:fictitious-central-917";
+  const instanceId = "codex:fictitious-central-917";
   store.registerInstance({
     id: instanceId,
     instance: instanceId,
@@ -405,7 +405,7 @@ test("#917 RC-1: central runMcpStdio wake path (centralAttachment + buildDriveDr
     stdout,
     stderr,
     signal: ac.signal,
-    autoOpen: { instance: instanceId, host: "claude" },
+    autoOpen: { instance: instanceId, host: "codex" },
     wake: {
       driver: wakeDriver,
       privateKeyPem: receiverKeys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),

@@ -36,6 +36,7 @@ import { nativeQualificationRoot, nativeTestEnvironment } from './helpers/native
 // Exact fixture clients exercise routing without qualifying any release Claude.
 const testManifest = { ...fixtureQualification, clients: [
   ...fixtureQualification.clients,
+  { ...fixtureQualification.clients[0], host: "codex", name: "fixture-codex" },
   ...[["r6-default-gate", "1"], ["real-sdk-client", "1.0.0"], ["test-client", "1"]]
     .map(([name, version]) => ({ ...fixtureQualification.clients[0], name, version, protocolVersions: ["2025-06-18", "2025-11-25"] }))
 ] };
@@ -228,6 +229,16 @@ const jsonResponse = (body, session) => new Response(JSON.stringify(body),
   { headers: { "content-type": "application/json", ...(session ? { "mcp-session-id": session } : {}) } });
 const sseResponse = () => new Response(": connected\n\n", { headers: { "content-type": "text/event-stream" } });
 
+const codexInitialize = { ...fixtureInitialize.params, clientInfo: { ...fixtureInitialize.params.clientInfo, name: "fixture-codex" } };
+function seedCodexThreads(f) {
+  const sessions = join(f.env.CODEX_HOME, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  for (const repo of ["repo-a", "repo-b"]) {
+    const payload = { cwd: join(f.dir, repo), id: "fixture-" + repo };
+    writeFileSync(join(sessions, repo + ".jsonl"), JSON.stringify({ payload }));
+  }
+}
+
 async function startWakeDaemon(f, env, children, onStderr) {
   let stderr = '';
   const daemon = spawn(process.execPath, [bin, "mcp-central-serve", "--root", f.root], {
@@ -272,6 +283,7 @@ async function nativeWakeSocket(socketPath, session) {
 for (const wake of ["auto", "local-tmux"])
   test(`R20 ${wake} wake probes and submits only on the client tmux socket with identical pane IDs`, async () => {
     const f = fixture({ native: true });
+    seedCodexThreads(f);
     const children = [];
     const tmuxSockets = [];
     let channel;
@@ -292,13 +304,13 @@ for (const wake of ["auto", "local-tmux"])
       const pane = tmux(clientSocket, "display-message", "-p", "-t", "wake", "#{pane_id}").trim();
       assert.equal(tmux(daemonSocket, "display-message", "-p", "-t", "wake", "#{pane_id}").trim(), pane);
       await startWakeDaemon(f, { PATH: tools + ":" + f.env.PATH, TMUX: daemonSocket + ",123,0", TMUX_PANE: pane }, children, text => { stderr += text; });
-      const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "claude", "--auto-open", "--wake", wake], {
-        env: { ...f.env, CLAUDE_CODE_SESSION_ID: `r20-${wake}`, TMUX: clientSocket + ",456,0", TMUX_PANE: pane, H2A_NOTIFY_INTERVAL_MS: "25" },
+      const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open", "--wake", wake], {
+        env: { ...f.env, TMUX: clientSocket + ",456,0", TMUX_PANE: pane, H2A_NOTIFY_INTERVAL_MS: "25" },
         cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
       });
       children.push(shim);
       channel = rpcChannel(shim.stdin, shim.stdout);
-      assert.ok((await channel.call("initialize")).result);
+      assert.ok((await channel.call("initialize", codexInitialize)).result);
       const status = await ready(channel);
       const sent = await channel.call("tools/call", { name: "h2a_send", arguments: { to: status.instance, message: "r20-socket-probe" } });
       assert.equal(sent.error, undefined, JSON.stringify(sent));
@@ -326,6 +338,7 @@ for (const wake of ["auto", "local-tmux"])
 for (const wake of ["auto", "native", "local-tmux"])
   test(`R21 ${wake} wake inventories and writes only the client native socket with identical session names`, async () => {
     const f = fixture({ native: true });
+    seedCodexThreads(f);
     const children = [];
     const hosts = [];
     let channel;
@@ -334,17 +347,17 @@ for (const wake of ["auto", "native", "local-tmux"])
     const clientSocket = join(f.dir, "c.sock");
     const session = "same-session";
     try {
-      enroll({ id: session, tool: "claude", kind: "local-native", cwd: f.dir, tmuxSession: session, source: "run", sessionClass: "human" }, join(f.env.REMOTE_CLI_CONFIG_HOME, ".config", "sentropic", "h2a", "registry.json"));
+      enroll({ id: session, tool: "codex", kind: "local-native", cwd: f.dir, tmuxSession: session, source: "run", sessionClass: "human" }, join(f.env.REMOTE_CLI_CONFIG_HOME, ".config", "sentropic", "h2a", "registry.json"));
       const daemonHost = await nativeWakeSocket(daemonSocket, session); hosts.push(daemonHost);
       const clientHost = await nativeWakeSocket(clientSocket, session); hosts.push(clientHost);
       await startWakeDaemon(f, { H2A_NATIVE_SOCKET: daemonSocket, H2A_NATIVE_TARGET_SESSION: session, H2A_NATIVE_PTY_SESSION: session }, children, text => { stderr += text; });
-      const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "claude", "--auto-open", "--wake", wake], {
-        env: { ...f.env, CLAUDE_CODE_SESSION_ID: `r21-${wake}`, H2A_NATIVE_SOCKET: clientSocket, H2A_NATIVE_TARGET_SESSION: session, H2A_NATIVE_PTY_SESSION: session, H2A_NOTIFY_INTERVAL_MS: "25" },
+      const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open", "--wake", wake], {
+        env: { ...f.env, H2A_NATIVE_SOCKET: clientSocket, H2A_NATIVE_TARGET_SESSION: session, H2A_NATIVE_PTY_SESSION: session, H2A_NOTIFY_INTERVAL_MS: "25" },
         cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
       });
       children.push(shim);
       channel = rpcChannel(shim.stdin, shim.stdout);
-      assert.ok((await channel.call("initialize")).result);
+      assert.ok((await channel.call("initialize", codexInitialize)).result);
       const status = await ready(channel);
       const sent = await channel.call("tools/call", { name: "h2a_send", arguments: { to: status.instance, message: "r21-socket-probe" } });
       assert.equal(sent.error, undefined, JSON.stringify(sent));
@@ -478,6 +491,7 @@ for (const terminal of ["native", "tmux"])
   test(`R19 manual daemon ${terminal} launcher context never becomes the target of a client without terminal context`, async () => {
     // A short socket path exercises unresolved native delivery on every host.
     const f = fixture({ native: true });
+    seedCodexThreads(f);
     const children = [];
     let channel;
     let stderr = "";
@@ -499,12 +513,12 @@ for (const terminal of ["native", "tmux"])
       assert.ok(existsSync(markerPath), stderr);
       const marker = JSON.parse(readFileSync(markerPath, "utf8"));
       assert.equal(marker.pid, daemon.pid, "only the daemon started by this fixture may be used");
-      const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "claude", "--auto-open", "--wake", "auto"], {
-        env: { ...f.env, CLAUDE_CODE_SESSION_ID: `r19-client-${terminal}`, H2A_NOTIFY_INTERVAL_MS: "25" }, cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
+      const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open", "--wake", "auto"], {
+        env: { ...f.env, H2A_NOTIFY_INTERVAL_MS: "25" }, cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
       });
       children.push(shim);
       channel = rpcChannel(shim.stdin, shim.stdout);
-      assert.ok((await channel.call("initialize")).result);
+      assert.ok((await channel.call("initialize", codexInitialize)).result);
       const status = await ready(channel);
       const presence = readdirSync(join(f.root, "presence")).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(join(f.root, "presence", name), "utf8")));
       assert.equal(presence.length, 1);
@@ -520,14 +534,14 @@ for (const terminal of ["native", "tmux"])
       assert.doesNotMatch(stderr, /drive\[native-pty\]/, "a refused wake is never driven, so the daemon launcher context is never used");
       assert.doesNotMatch(stderr, /daemon-launcher|%42/);
 
-      const ownedShim = spawn(process.execPath, [bin, "mcp-serve", "--host", "claude", "--auto-open"], {
-        env: { ...f.env, CLAUDE_CODE_SESSION_ID: `r19-owned-${terminal}`, ...(terminal === "native" ? { H2A_NATIVE_PTY_SESSION: "client-owned" } : { TMUX: launcherContext.TMUX, TMUX_PANE: "%84" }) },
+      const ownedShim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open"], {
+        env: { ...f.env, ...(terminal === "native" ? { H2A_NATIVE_PTY_SESSION: "client-owned" } : { TMUX: launcherContext.TMUX, TMUX_PANE: "%84" }) },
         cwd: join(f.dir, "repo-b"), stdio: ["pipe", "pipe", "pipe"]
       });
       children.push(ownedShim);
       const ownedChannel = rpcChannel(ownedShim.stdin, ownedShim.stdout);
       try {
-        assert.ok((await ownedChannel.call("initialize")).result);
+        assert.ok((await ownedChannel.call("initialize", codexInitialize)).result);
         const owned = await ready(ownedChannel);
         const record = readdirSync(join(f.root, "presence")).map(name => JSON.parse(readFileSync(join(f.root, "presence", name), "utf8"))).find(record => record.instance === owned.instance);
         assert.deepEqual(terminal === "native" ? record.launchContext.nativePty : record.launchContext.tmux, terminal === "native" ? { session: "client-owned" } : { session: "", pane: "%84" }, "client's own terminal context is preserved");
@@ -1090,7 +1104,7 @@ test("v1 residual configurations without --host route to stdio on missing marker
     assert.equal(repairReport.repairedCount, 3);
 
     const updatedClaude = JSON.parse(readFileSync(configPath, "utf8"));
-    const expectedClaudeArgs = ["mcp-serve", "--auto-open", "--host", "claude", "--wake", "auto"];
+    const expectedClaudeArgs = ["mcp-serve", "--auto-open", "--host", "claude"];
     assert.deepEqual(updatedClaude.mcpServers.h2a.args, expectedClaudeArgs, "Claude repair without prior opt-in must not add --auto-upgrade (spec v7 P9)");
 
     // Verify repository containing "codex" in directory path receives Claude host args, not codex (R17)
@@ -1116,7 +1130,7 @@ test("v1 residual configurations without --host route to stdio on missing marker
       { repair: true, codexConfig: join(f.env.HOME, "missing-codex.json") });
     assert.equal(optinReport.repairedCount, 1);
     assert.deepEqual(JSON.parse(readFileSync(optinConfigPath, "utf8")).mcpServers.h2a.args,
-      ["mcp-serve", "--auto-open", "--host", "claude", "--auto-upgrade", "--wake", "auto"],
+      ["mcp-serve", "--auto-open", "--host", "claude", "--auto-upgrade"],
       "repair preserves a prior --auto-upgrade opt-in");
 
     // 5. Exercise each repaired configuration and reread its signed inbox envelope.
@@ -1136,7 +1150,8 @@ test("v1 residual configurations without --host route to stdio on missing marker
         const idStatus = await ready(repairedChannel);
         assert.equal(idStatus.state, "identity_ready", `${host} repaired server achieves identity_ready`);
         assert.equal(idStatus.signingAvailable, true, `${host} repaired server enables signing`);
-        assert.match(stderrText, /inbox-wake armed for/, `${host} repaired server enables wake`);
+        if (host === "claude") assert.doesNotMatch(stderrText, /inbox-wake armed for/);
+        else assert.match(stderrText, /inbox-wake armed for/, `${host} repaired server enables wake`);
 
         const sendRes = await repairedChannel.call("tools/call", { name: "h2a_send", arguments: { to: idStatus.instance, message: `ping-${host}` } });
         assert.ok(!sendRes.error, "h2a_send call succeeds with active signer");

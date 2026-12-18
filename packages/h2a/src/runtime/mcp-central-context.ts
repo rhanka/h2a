@@ -66,7 +66,7 @@ export function captureCentralAttachment(root: string, workspace: string, flags:
   return {
     version: 2, id: randomUUID(), root, workspace, host: flags.host, shimProcessIdentity: currentIdentity(),
     ...(isEphemeralAutoOpen(flags, env) ? { lazy: true } : {}),
-    flags: Object.fromEntries(Object.entries(flags).filter(([key]) => FLAGS.has(key))),
+    flags: Object.fromEntries(Object.entries(flags).filter(([key]) => FLAGS.has(key) && !(flags.host === "claude" && key === "wake"))),
     env: Object.fromEntries(CENTRAL_ATTACHMENT_ENV.flatMap(key => env[key] === undefined ? [] : [[key, env[key]!]]))
   };
 }

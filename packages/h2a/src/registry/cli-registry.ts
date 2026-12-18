@@ -1023,6 +1023,11 @@ export async function cmdRegistryBridge(
     }
   }
   const passthrough: Record<string, string> = { ...flags, host };
+  if (host === "claude") {
+    for (const key of Object.keys(passthrough)) {
+      if (key === "wake" || key.startsWith("wake=")) delete passthrough[key];
+    }
+  }
   delete passthrough["lock"];
   delete passthrough["profile"];
   delete passthrough["config"];

@@ -371,21 +371,25 @@ test('#854: reads stay available and a mutation waits during identity reconnects
     worker?.send({ kind: 'resolve_identity', v: 1, budgetMs: 5_000,
       request: { root: f.root, host: 'claude', cwd: f.dir,
         reclaimOnly: true, expectedInstance: priorInstances[0] } });
+    const initialDepth = mutationModule.readLockQueueSnapshot(wdir).depth;
     const started = performance.now();
     const mutation = call(sessionId, 'h2a_blockage_raise', {
       instance: 'claude:lock-starve', scope: 'scope:default', reason: `lock-starve-${round}`
     });
     void mutation.catch(() => {}); // Observed after releasing the lock, including on assertion failure.
-    try {
-      // Event wait, not a dispatch-latency guess: on a loaded runner the
-      // mutation can take seconds to reach the server queue behind the
-      // reconnect storm. The 2 s bound charged that latency as a failure.
+    // Run the fan-out while waiting for admission. Serializing those waits
+    // can exhaust the 5 s local lock limit inside the 8 s request budget.
+    // Still prove a fresh status read completes with a writer queued.
+    const readWhileQueued = async () => {
       const deadline = performance.now() + 10_000;
-      while (mutationModule.readLockQueueSnapshot(wdir).depth === 0 && performance.now() < deadline) {
+      while (mutationModule.readLockQueueSnapshot(wdir).depth <= initialDepth && performance.now() < deadline) {
         await delay(10);
       }
-      assert.ok(mutationModule.readLockQueueSnapshot(wdir).depth > 0, 'mutation must queue for the writer lock');
-      const [reads, message, focus, identity, blockages, recovered] = await Promise.race([
+      assert.ok(mutationModule.readLockQueueSnapshot(wdir).depth > initialDepth, 'mutation must queue for the writer lock');
+      assert.equal(typeof (await status()).running, 'boolean');
+    };
+    try {
+      const probes = Promise.race([
         Promise.all([
           Promise.all(connections.map(({ id, auth }) => call(id, 'h2a_central_status', {}, auth))),
           reclaim,
@@ -396,6 +400,7 @@ test('#854: reads stay available and a mutation waits during identity reconnects
         ]),
         delay(3_500).then(() => assert.fail('a read or reclaim waited on .mutation.lock'))
       ]);
+      const [[reads, message, focus, identity, blockages, recovered]] = await Promise.all([probes, readWhileQueued()]);
       for (const result of reads) assert.equal(typeof result.running, 'boolean');
       assert.equal(focus.ok, true);
       assert.equal(typeof identity.state, 'string');

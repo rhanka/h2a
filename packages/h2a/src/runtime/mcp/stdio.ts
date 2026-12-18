@@ -1061,6 +1061,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
 
   // EVO-1 wake (bug #3): wake the idle host when a new inbox envelope arrives.
   function armInboxWake(cfg: AutoOpenConfig, wakeCfg: NonNullable<RunMcpStdioOptions["wake"]>): void {
+    if (options.host === "claude" || cfg.host === "claude") return;
     const wakeInstance = cfg.instance;
     const wakeStore = options.store ?? createLocalStore({ root });
     // Self-wake targets THIS process's OWN tmux pane (inherited $TMUX_PANE).
