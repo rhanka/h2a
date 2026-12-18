@@ -293,6 +293,85 @@ test("verifier fails closed on missing pid/startTime/bootId on Linux", (t) => {
   }
 });
 
+test("TRUST_NOT_MAIN_ROOT_NAMES_TOPLEVEL_AND_CORE_WORKTREE_SOURCE", (t) => {
+  const fx = fixture(t);
+  writeRow(fx.root, liveMainRow(fx, spawnAlive(t)));
+  const redirected = join(fx.dir, "other checkout");
+  mkdirSync(redirected);
+  // Relative to .git, so the configured value differs from the resolved toplevel.
+  const value = "../../other checkout";
+  git(fx.repo, "config", "--local", "core.worktree", value);
+  assert.equal(git(fx.repo, "rev-parse", "--show-toplevel"), redirected);
+  const proof = verifyConductorRoleProofSync(mcpInput(fx));
+  assert.deepEqual([proof.ok, proof.code], [false, "trust-not-main-root"]);
+  const refused = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo, workspaceId: fx.binding.workspaceId });
+  assert.match(refused.error, /trust-not-main-root/);
+  assert.deepEqual(listConductorClaims(fx.root), []);
+  for (const message of [proof.message, refused.error]) {
+    for (const detail of [
+      `repoMainRoot=${redirected}`, `presencePath=${fx.repo}`, `cwd=${process.cwd()}`,
+      "isLinkedWorktree=false", `toplevel=${redirected}`, `core.worktree=${value}`,
+      `source=${join(fx.repo, ".git", "config")}`,
+    ]) assert.ok(message.includes(detail), `missing ${detail} in ${message}`);
+  }
+  assert.ok(refused.error.includes(`claimPath=${fx.repo}`));
+});
+
+test("a deleted core.worktree still names the setting when Git cannot resolve the root", (t) => {
+  const fx = fixture(t);
+  writeRow(fx.root, liveMainRow(fx, spawnAlive(t)));
+  const missing = join(fx.dir, "deleted");
+  git(fx.repo, "config", "--local", "core.worktree", missing);
+  const proof = verifyConductorRoleProofSync(mcpInput(fx));
+  assert.deepEqual([proof.ok, proof.code], [false, "trust-not-main-root"]);
+  assert.ok(proof.message.includes(`core.worktree=${missing}`));
+  assert.ok(proof.message.includes(`source=${join(fx.repo, ".git", "config")}`));
+});
+
+test("main-root diagnostics name the included config that supplied core.worktree", (t) => {
+  const fx = fixture(t);
+  // Git can report an included value without using it during repository discovery.
+  // A subdirectory presence ensures refusal independently of that behavior.
+  const subdir = join(fx.repo, "subdir");
+  mkdirSync(subdir);
+  writeRow(fx.root, liveMainRow(fx, spawnAlive(t), {
+    workspace: { id: fx.binding.workspaceId, path: subdir, host: "claude", label: "subdir" },
+  }));
+  const source = join(fx.dir, "checkout settings");
+  const target = join(fx.dir, "redirected");
+  mkdirSync(target);
+  git(fx.repo, "config", "--file", source, "core.worktree", target);
+  git(fx.repo, "config", "--local", "include.path", source);
+  const proof = verifyConductorRoleProofSync(mcpInput(fx));
+  assert.equal(proof.code, "trust-not-main-root");
+  assert.ok(proof.message.includes(`source=${source}`));
+  assert.ok(proof.message.includes(`core.worktree=${target}`));
+});
+
+test("main-root diagnostics keep path ends on one line and omit unrelated config and environment", (t) => {
+  const fx = fixture(t);
+  writeRow(fx.root, liveMainRow(fx, spawnAlive(t)));
+  const missing = join("..", "start\n", "x".repeat(200), "y".repeat(200), "end");
+  git(fx.repo, "config", "--local", "fixture.unrelated", "config-sentinel");
+  git(fx.repo, "config", "--local", "core.worktree", missing);
+  const proof = verifyConductorRoleProofSync(mcpInput(fx, { env: { UNRELATED: "env-sentinel" } }));
+  assert.equal(proof.code, "trust-not-main-root");
+  assert.ok(proof.message.includes("core.worktree=../start?"));
+  assert.match(proof.message, /….*end/);
+  assert.doesNotMatch(proof.message, /[\r\n]|sentinel|x{200}/);
+  assert.ok(proof.message.length <= 2048);
+});
+
+test("a main-root presence still claims and proves its role without refusal diagnostics", (t) => {
+  const fx = fixture(t);
+  writeRow(fx.root, liveMainRow(fx, spawnAlive(t)));
+  const accepted = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo });
+  assert.equal(accepted.claimedBy, INSTANCE);
+  const proof = verifyConductorRoleProofSync(mcpInput(fx));
+  assert.equal(proof.ok, true);
+  assert.deepEqual(proof.binding, fx.binding);
+});
+
 test("verifier rejects a worktree presence as not main-root", (t) => {
   const fx = fixture(t);
   const wt = join(fx.repo, "tmp-wt");
@@ -312,6 +391,10 @@ test("verifier rejects a worktree presence as not main-root", (t) => {
   });
   const result = verifyConductorRoleProofSync(mcpInput(fx));
   assert.deepEqual([result.ok, result.code], [false, "trust-not-main-root"]);
+  assert.ok(result.message.includes(`repoMainRoot=${fx.repo}`));
+  assert.ok(result.message.includes(`toplevel=${wt}`));
+  assert.match(result.message, /isLinkedWorktree=true/);
+  assert.doesNotMatch(result.message, /core\.worktree/);
 });
 
 test("verifier rejects unclaimed and rival-claimed conductors, and duplicate names", (t) => {
@@ -480,6 +563,13 @@ test("handleConductorClaim gate: ~, background, caller mismatch, missing presenc
   git(fx.repo, "worktree", "add", "--quiet", wt, "HEAD");
   const wtClaim = claim(fx.root, { instance: INSTANCE, workspacePath: wt });
   assert.match(wtClaim.error, /trust-not-main-root/);
+  assert.ok(wtClaim.error.includes(`presencePath=${fx.repo}`));
+  assert.ok(wtClaim.error.includes(`claimPath=${wt}`));
+  const explicit = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId, workspacePath: wt });
+  assert.match(explicit.error, /trust-not-main-root/);
+  assert.ok(explicit.error.includes(`presencePath=${fx.repo}`));
+  assert.ok(explicit.error.includes(`claimPath=${wt}`));
+  assert.match(explicit.error, /isLinkedWorktree=true/);
   const fx2 = fixture(t);
   const ghost = claim(fx2.root, { instance: INSTANCE, workspacePath: fx2.repo });
   assert.match(ghost.error, /trust-presence-not-live/);

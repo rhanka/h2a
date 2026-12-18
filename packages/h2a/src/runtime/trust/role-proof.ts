@@ -11,6 +11,7 @@ import { readBootId } from "../handover/proc-identity.js";
 import { canonicalAddress } from "../local-files/paths.js";
 import { hasLivePresenceOwner, listPresence, localSessionOwner } from "../local-files/presence.js";
 import { readTrustMachineId, resolveLocalRepoBinding, type LocalRepoBinding } from "../onboarding-core.js";
+import { mainRootMessage } from "./main-root-message.js";
 import { isOsTemporaryPath } from "../path-safety.js";
 
 export type ConductorRoleProofCode = "trust-caller-subagent-forbidden" | "trust-caller-unverified" | "trust-presence-not-live" | "trust-presence-unproven" | "trust-presence-duplicate" | "trust-not-main-root" | "trust-not-conductor";
@@ -56,12 +57,12 @@ export function verifyConductorRoleProofSync(input: ConductorRoleProofInput): Co
   if (presence.pid !== undefined && presence.startTime !== undefined && (input.observeProcess ?? observeProcess)(presence.pid).startTime !== presence.startTime) return fail("trust-presence-not-live", "presence pid was recycled or its owner is gone");
   if (!hasLivePresenceOwner(presence, epoch)) return fail("trust-presence-not-live", "presence owner process is not live");
   const wsPath = presence.workspace?.path, wsId = presence.workspace?.id;
-  if (!wsPath || !wsId) return fail("trust-not-main-root", "presence carries no workspace");
+  if (!wsPath || !wsId) return fail("trust-not-main-root", mainRootMessage("presence carries no workspace", env, wsPath));
   const machineId = input.machineId ?? readTrustMachineId();
   if (!machineId) return fail("trust-presence-unproven", "machine id unavailable");
   const binding = resolveLocalRepoBinding(wsPath, machineId, env);
-  if (!binding) return fail("trust-not-main-root", "presence workspace is not a bound git repository");
-  if (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot || canonicalAddress(wsId) !== canonicalAddress(binding.workspaceId)) return fail("trust-not-main-root", "presence is not at the repository main root");
+  if (!binding) return fail("trust-not-main-root", mainRootMessage("presence workspace is not a bound git repository", env, wsPath));
+  if (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot || canonicalAddress(wsId) !== canonicalAddress(binding.workspaceId)) return fail("trust-not-main-root", mainRootMessage("presence is not at the repository main root", env, wsPath, binding));
   const name = presence.name?.trim();
   const twin = name && fresh.find((s) => s.sessionId !== presence.sessionId && s.mirroredAt === undefined && s.name?.trim() === name && s.workspace?.path !== undefined && resolveLocalRepoBinding(s.workspace.path, machineId, env)?.gitCommonDir === binding.gitCommonDir);
   if (twin) return fail("trust-presence-duplicate", `duplicate live presence name: ${name}`);
