@@ -23,6 +23,7 @@ frames.on('line', line => {
       : stdio.server.callTool(params.name, params.arguments)
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n', err => {
     if (err) process.exitCode = 1
+    else if (method === 'initialize') process.send('initialize_written')
     if (method === 'tools/call') {
       frames.close()
       process.stdin.pause()

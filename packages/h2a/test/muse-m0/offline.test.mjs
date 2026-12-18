@@ -1,4 +1,4 @@
-import { test as nodeTest } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { fork } from 'node:child_process'
@@ -14,11 +14,6 @@ import { begin, binding, campaign, cases, controller, denial, effect, erase, evi
 import { canonical, committed } from './oracle.mjs'
 import { resolve } from './resolve.mjs'
 import { createTap, validateLaunch, verifyGraph } from './tap.mjs'
-
-// Registration must happen in the discovered file for the repository's
-// per-file execution report. The suite also runs directly in the lab.
-export const offlineTests = []
-function test(...definition) { offlineTests.push(definition) }
 
 const kit = fileURLToPath(new URL('.', import.meta.url))
 const bin = join(kit, 'synthetic/dist/bin.js')
@@ -82,27 +77,26 @@ test('only the pinned synthetic stdio import is redirected and the worker inheri
     const child = fork(bin, args, { cwd, execArgv, env, silent: true, timeout: 8000 })
     const messages = []
     child.on('message', message => {
+      // This ephemeral fixture row tests IPC and signing only. The pin
+      // mismatch test below supplies an independent expected digest.
       if (message.spki) {
         child.send({ ...message, pin: sha(Buffer.from(message.spki, 'base64')) })
         return
       }
       messages.push(message)
       if (message === 'pinned') child.stdin.write(line({ id: 1, method: 'initialize' }))
+      if (message === 'initialize_written') child.stdin.write(
+        line({ method: 'notifications/initialized' }) + line({ id: 2, method: 'tools/list' }))
       if (message === 'discovered') child.stdin.write(line({ id: 3, method: 'tools/call',
         params: { name: 'h2a_identity_status', arguments: {} } }))
     })
     child.stderr.resume()
-    let sent = false
-    child.stdout.on('data', () => {
-      if (sent) return
-      sent = true
-      child.stdin.write(line({ method: 'notifications/initialized' }) +
-        line({ id: 2, method: 'tools/list' }))
-    })
+    child.stdout.resume()
     const exit = once(child, 'close')
     child.send(config)
     assert.deepEqual(await exit, [0, null])
-    assert.deepEqual(messages, ['worker_clean', 'pinned', 'initialized', 'discovered', 'signer_ready'])
+    assert.deepEqual(messages, ['worker_clean', 'pinned', 'initialize_written',
+      'initialized', 'discovered', 'signer_ready'])
   })
 
 test('canonical URL, manifest, entire argv and distinct sibling profile are mandatory', async t => {
@@ -116,6 +110,7 @@ test('canonical URL, manifest, entire argv and distinct sibling profile are mand
   const actual = { cwd, argv: [config.node, bin, ...args], node: config.node, execArgv, env }
   validateLaunch(actual, config)
   for (const changes of [{ cwd: kit }, { execArgv: [...execArgv, '--trace-warnings'] },
+    { execArgv: ['--import=fixture', ...execArgv] }, { env: { ...env, H2A_TEST_STATE_ROOT: cwd } },
     { argv: [...actual.argv, '--wake'] }, { env: { ...env, NODE_OPTIONS: '' } },
     { env: { ...env, H2A_NATIVE_TARGET_SESSION: 'fixture' } }]) {
     assert.throws(() => validateLaunch({ ...actual, ...changes }, config))
@@ -197,6 +192,26 @@ async function pipe(overrides = {}) {
   return { tap, input, output, server, status, options, signer, binding, events, install,
     handshake, call, result, outgoing, incoming, challenge, counts: () => [calls, callbacks] }
 }
+
+test('a readiness sibling rejects inbound frames, outbound notifications and direct tool calls', async () => {
+  for (const [attempt, reason] of [
+    [p => p.incoming({ id: 1, method: 'initialize' }), 'stdio_missing'],
+    [p => p.outgoing({ method: 'notifications/h2a', params: { data: {} } }), 'stdio_missing'],
+    [p => p.server.callTool('h2a_identity_status', {}), 'tool_scope_unproved']
+  ]) {
+    const p = await pipe({ policy: { sibling: true } })
+    assert.throws(() => attempt(p), { message: reason })
+    assert.deepEqual(p.events, [reason])
+    assert.deepEqual(p.counts(), [0, 0])
+  }
+})
+
+test('an independent pin mismatch blocks an otherwise valid status proof', async () => {
+  const p = await pipe({ binding: { pin: keys().pin } })
+  p.challenge()()
+  assert.equal(p.tap.proved(), false)
+  assert.equal(p.events.at(-1), 'signer_missing')
+})
 
 test('late getter, same signer, real write callback, scoped poll and retirement composition', async () => {
   const p = await pipe()
@@ -430,7 +445,7 @@ test('exact independent preview, revocation, role, expiry, arm, prompt and one-u
     assert.throws(f.arm)
   }
   for (const reason of ['prearm', 'consume', 'changed', 'alias', 'pop', 'early', 'promptS',
-    'promptR', 'expired', 'withdrawn', 'busy', 'missingEvent', 'owner', 'short']) {
+    'promptR', 'expired', 'withdrawn', 'owner', 'short']) {
     const f = setup()
     f.status()
     if (reason === 'short') f.grants.R.expires = 21000
@@ -449,7 +464,7 @@ test('exact independent preview, revocation, role, expiry, arm, prompt and one-u
       if (reason === 'promptR') f.use('R', { prompt: true })
       if (reason === 'expired') f.clock.advance(300000)
       if (reason === 'withdrawn') f.grants.R.uses--
-      f.use('R', { busy: reason === 'busy', eventMatched: reason !== 'missingEvent' })
+      f.use('R')
     }, undefined, reason)
     assert.equal(f.failures.length, 1)
     assert.throws(() => f.use('S'))
@@ -849,7 +864,7 @@ test('overlapping issuance permanently holds even if the first receipt subsequen
 })
 
 test('an R read needs the issued attempt, authenticated event and separate turn on the same child', () => {
-  for (const reason of ['unissued', 'late', 'wrongChild', 'otherEvent', 'otherAttempt', 'busy', 'forged']) {
+  for (const reason of ['unissued', 'late', 'wrongChild', 'otherEvent', 'otherAttempt', 'busy', 'missingEvent', 'forged']) {
     const f = setup()
     f.status()
     f.stage()
@@ -864,7 +879,9 @@ test('an R read needs the issued attempt, authenticated event and separate turn 
     const turn = { id: randomUUID(), cause: reason === 'otherEvent' ? randomUUID() : event.id,
       autonomous: true, child: reason === 'wrongChild' ? 0 : f.pair.R.processes.child.birth,
       start: f.clock.now() }
-    assert.throws(() => f.use('R', { turn, event, busy: reason === 'busy' }))
+    assert.throws(() => f.use('R', {
+      turn, event: reason === 'missingEvent' ? undefined : event, busy: reason === 'busy'
+    }), { message: reason === 'late' ? 'late_effect' : 'diff_woke' }, reason)
     assert.equal(f.failures.length, 1)
   }
 })
@@ -917,7 +934,3 @@ test('D rename is explicit and a fresh profile is required before each new launc
   fresh.snapshot(encode({ sessions: [rows[0]] }))
   assert.throws(() => fresh.expect(rows[1]))
 })
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  for (const definition of offlineTests) nodeTest(...definition)
-}

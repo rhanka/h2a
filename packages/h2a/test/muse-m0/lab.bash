@@ -17,6 +17,8 @@ cleanup() {
 }
 mkdir -m 700 -- "$base"/{home,config,data,state,cache,run,scratch,store}
 trap cleanup EXIT
+# Keep the selected Node executable when clearing the CI toolchain PATH.
+node_bin=$(realpath -e -- "$(type -P node)")
 env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$base/home" \
   XDG_CONFIG_HOME="$base/config" XDG_DATA_HOME="$base/data" \
   XDG_STATE_HOME="$base/state" XDG_CACHE_HOME="$base/cache" XDG_RUNTIME_DIR="$base/run" \
@@ -24,4 +26,4 @@ env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$base/home" \
   H2A_MCP_CENTRAL=0 H2A_MESSAGE_BACKEND=local H2A_ROOT="$base/store" \
   H2A_NATIVE_SOCKET="$base/run/absent.sock" CARGO_BUILD_JOBS=2 \
   nice -n 19 timeout 120 prlimit --core=0 --cpu=110 -- \
-  node --test --test-concurrency=2 offline.test.mjs
+  "$node_bin" --test --test-concurrency=2 offline.test.mjs
