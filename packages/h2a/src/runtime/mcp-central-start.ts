@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralPausePath } from "./mcp-central-operator.js";
-import { canonicalCentralRoot, centralRoutingEnabled, centralSettings } from "./mcp-central-policy.js";
+import { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, centralSettings } from "./mcp-central-policy.js";
 import type { CentralEvictionOptions, CentralProbeOptions } from "./mcp-central.js";
 
 export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -51,6 +51,8 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   return result.marker;
 }
 export async function ensureCentralForShim(defaultEnabled = false, paths: CentralMcpPathsOptions = {}): Promise<CentralMcpMarker> {
-  if (!centralRoutingEnabled(process.env, defaultEnabled)) throw new Error("central MCP is disabled; the live shim remains open until its host disconnects");
-  return ensureCentralForRoot(canonicalCentralRoot(), paths);
+  const env = paths.env ?? process.env;
+  if (!centralRoutingEnabled(env, defaultEnabled)) throw new Error("central MCP is disabled; the live shim remains open until its host disconnects");
+  if (centralAttachOnly(env)) throw new Error("central_unavailable: attach-only, waiting for central");
+  return ensureCentralForRoot(canonicalCentralRoot(env), paths);
 }

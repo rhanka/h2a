@@ -937,19 +937,38 @@ test("attach-only registry startup keeps the veto with selected memory and repor
     const io = streams();
     let ensures = 0;
     const result = await withProcessEnv(f.environment, () => cmdRegistryBridge(
-      [...f.args, "--lock", lockPath, "--auto-upgrade"], io, {
+      [...f.args, "--lock", lockPath, "--auto-open", "--auto-upgrade"], io, {
         memory: fixture().memory,
         ensureCentral: async () => { ensures++; },
-        delegateServe: async (_, registry) => {
+        delegateServe: async (flags, registry) => {
           assert.equal(registry.attachOnly, true);
           assert.ok(registry.tools.some(tool => tool.name.startsWith("engram_memory_")));
           await assert.rejects(registry.startup(), /central_unavailable/);
           const directory = join(f.xdgRuntime, "h2a-mcp-central");
           mkdirSync(directory, { mode: 0o700 });
           publishState(join(directory, "operator-stop.json"), { schemaVersion: 1, revision: 1,
-            paused: true, requestedAt: Date.now(), generation: "fixture" }, "pause");
+            paused: true, requestedAt: Date.now(), generation: null }, "pause");
           await assert.rejects(registry.startup(), /deferred_paused/);
-          return 0;
+          const { runCentralShim } = await import("../dist/runtime/mcp-central-shim.js");
+          const { fixture: network } = await import("./helpers/mh-l3-network.js");
+          const bridge = await network(null, undefined, {
+            async startBridge({ stdin, stdout }) {
+              const input = t.mock.getter(process, "stdin", () => stdin);
+              const output = t.mock.getter(process, "stdout", () => stdout);
+              try { return await runCentralShim(flags, f.root, registry, registry.startup, registry.attachOnly); }
+              finally { input.mock.restore(); output.mock.restore(); }
+            }
+          });
+          try {
+            bridge.send({ id: 1, method: "initialize" });
+            assert.ok((await bridge.wait(m => m.id === 1)).result);
+            bridge.send({ id: 2, method: "tools/list" });
+            const pending = await bridge.wait(m => m.id === 2);
+            assert.equal(pending.result, undefined, "withhold unadmitted memory tools");
+            assert.equal(pending.error.message, "deferred_paused");
+            assert.deepEqual(pending.error.data, { code: "central_unavailable", retrySafe: true });
+          } finally { await bridge.close(); }
+          return bridge.running;
         }
       }));
     assert.equal(result, 0, io.text().stderr);
@@ -986,6 +1005,7 @@ test("three attach-only bridges wait through boot and owner loss", { timeout: 60
   const preload = "data:text/javascript," + encodeURIComponent("await (" + installBridgeClock + ")((" + createManualClock + ")())");
   const open = async flags => {
     const client = spawnBridge(f, "fixture-session-" + clients.length, {}, ["--import", preload, BIN, "registry-bridge", ...f.args, ...flags]);
+    client.autoOpen = flags.includes("--auto-open");
     clients.push(client);
     assert.ok((await client.call("initialize", { protocolVersion: "2025-06-18" })).result);
     client.notify("notifications/initialized");
@@ -1000,6 +1020,12 @@ test("three attach-only bridges wait through boot and owner loss", { timeout: 60
   };
   const advance = ms => Promise.all(clients.map(c => tick(c, ms)));
   const status = async client => client.call("tools/call", { name: "h2a_identity_status", arguments: {} });
+  const identity = async client => {
+    if (client.autoOpen) return (await client.waitIdentityReady()).instance;
+    const response = await status(client);
+    assert.equal(JSON.parse(response.result.content[0].text).state, "identity_disabled");
+    return "identity_disabled";
+  };
   let supervisor;
   const serve = async () => {
     supervisor = spawn(process.execPath, [BIN, "mcp-central-serve", "--supervised", "--root", f.root, "--runtime-base", f.xdgRuntime],
@@ -1030,7 +1056,7 @@ test("three attach-only bridges wait through boot and owner loss", { timeout: 60
     await advance(37_000);
     await waitForCentralStatus(f.xdgRuntime, s => s.generation === first.generation && s.attachments === 3);
     await open(["--auto-upgrade", "--auto-open"]); // healthy first ping, no startup callback
-    const identities = await Promise.all(clients.map(c => c.waitIdentityReady()));
+    const identities = await Promise.all(clients.map(identity));
     await advance(6000);
     await stop();
     // A policy edit cannot grant these already-running sessions permission.
@@ -1041,6 +1067,7 @@ test("three attach-only bridges wait through boot and owner loss", { timeout: 60
     });
     const before = snapshot();
     await advance(5000);
+    assert.deepEqual(snapshot(), before);
     const original = readFileSync(markerPath);
     const requests = [];
     const imitation = { ...JSON.parse(original), generation: randomUUID(), root: f.repo };
@@ -1073,7 +1100,7 @@ test("three attach-only bridges wait through boot and owner loss", { timeout: 60
     await advance(3000);
     await waitForCentralStatus(f.xdgRuntime, s => s.generation === next.generation && s.attachments === clients.length);
     for (const [i, client] of clients.entries()) {
-      assert.equal((await client.waitIdentityReady()).instance, identities[i].instance);
+      assert.equal(await identity(client), identities[i]);
       assert.equal(client.frames.filter(m => m.id === 1).length, 1);
     }
   } finally {

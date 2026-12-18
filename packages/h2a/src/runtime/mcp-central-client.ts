@@ -9,6 +9,7 @@ export interface CentralMcpStdioBridgeOptions extends CentralMcpPathsOptions {
   workspaceRoot?: string; attachment?: CentralMcpAttachment; ensure?: () => Promise<void>;
   clock?: CentralSweepClock;
   startup?: BridgeStartup;
+  attachOnly?: boolean;
   registryTools?: ReadonlyArray<unknown>;
   pluginVersion?: string;
   warnedVersionPair?: string;

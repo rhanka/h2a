@@ -54,7 +54,7 @@ import { activateHostedLock, draftHostedLock, verifyHostedLock } from "./hosted.
 import { registryPackageManifest } from "./manifest.js";
 import { centralStateDirectory, readCentralMcpMarker } from "../runtime/mcp-central-discovery.js";
 import { comparePluginAndCentralVersions } from "../runtime/mcp-version-alignment.js";
-import { canonicalCentralRoot, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
+import { canonicalCentralRoot, centralAttachOnly, centralConfigPath, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
 import { listPresence } from "../runtime/local-files/presence.js";
 import { MEMORY_PROVIDER_ID, resolveHostMemoryRegistration, type MemoryProviderRegistration } from "./memory-provider.js";
 import type { ComposeDaemonOptions } from "./sentropic-daemon.js";
@@ -580,6 +580,7 @@ export interface BridgeServeDeps {
     flags: Record<string, string>,
     registry?: Pick<ComposeDaemonOptions, "lock" | "memory"> & {
       startup?: BridgeStartup;
+      attachOnly?: boolean;
       tools: ReturnType<McpServer["listTools"]>;
       pluginVersion?: string;
       warnedVersionPair?: string;
@@ -832,10 +833,18 @@ export async function cmdRegistryBridge(
     return refuse("invalid_parameters", "a CLI bridge never serves hosted-read-only mode; that composition belongs to the hosted service");
   }
   let startup: BridgeStartup | undefined;
+  let attachOnly = false;
   if (modes.includes("shared-central") && flags["instance"] === undefined) {
     const diagnose = () => diagnoseBridgeCentralAttachment({ host, ...flags });
-    const centralDiagnosis = diagnose();
-    const missing = (d: typeof centralDiagnosis) => d.condition === 4 && d.markerMissing === true && !d.paused;
+    const missing = (d: ReturnType<typeof diagnose>) => d.condition === 4 && d.markerMissing === true && !d.paused;
+    let centralDiagnosis: ReturnType<typeof diagnose>, allowAutoEnsure: boolean;
+    try {
+      centralDiagnosis = diagnose();
+      if (centralDiagnosis.admitted || missing(centralDiagnosis)) attachOnly = centralAttachOnly();
+      allowAutoEnsure = !attachOnly && (flags["auto-open"] === "true" || flags["auto-upgrade"] === "true");
+    } catch {
+      return refuse("central_unavailable", `check read access and JSON in ${centralConfigPath()}. Set h2a.central.autoStart to a JSON boolean`);
+    }
     if (!centralDiagnosis.admitted && !missing(centralDiagnosis)) {
       const why = centralDiagnosis.reason ?? "central admission failed";
       const remedyText = centralDiagnosis.remediation ?? "run: h2a mcp-central-serve (or h2a central status)";
@@ -847,7 +856,6 @@ export async function cmdRegistryBridge(
       );
     }
     const paths = flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {};
-    const allowAutoEnsure = flags["auto-open"] === "true" || flags["auto-upgrade"] === "true";
     const failedPing = async () => {
       const marker = readCentralMcpMarker(paths);
       if (!marker) return true;
@@ -861,20 +869,30 @@ export async function cmdRegistryBridge(
     catch (error) { return refuse("central_unavailable", (error as Error).message); }
     if (unavailable) {
       const { readState } = await import("../runtime/handover/state.js");
-      const pausePath = join(centralStateDirectory(paths), "operator-stop.json");
-      const paused = () => {
-        try { return existsSync(pausePath) && readState(pausePath, "pause")?.value.paused === true; }
-        catch { return true; }
+      const pauseRecord = () => {
+        const path = join(centralStateDirectory(paths), "operator-stop.json");
+        try { return readState(path, "pause")?.value.paused ? path : undefined; }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+          throw new Error(`operator pause unreadable at ${path}`);
+        }
       };
-      if (paused()) return refuse("central_unavailable", `operator pause active or unreadable at ${pausePath}`);
-      streams.stderr.write(`h2a registry-bridge serve: central_unavailable: ${centralDiagnosis.reason ?? "central failed ping"}; retrying attachment. ${centralDiagnosis.remediation ?? ""}\n`);
+      try {
+        const pausePath = pauseRecord();
+        if (pausePath) return refuse("central_unavailable", `operator pause active at ${pausePath}`);
+      } catch (error) { return refuse("central_unavailable", (error as Error).message); }
+      const hint = attachOnly
+        ? "attach-only, waiting for central. Run h2a central status" + (paths.runtimeBase ? " --runtime-base " + quoteShellPath(paths.runtimeBase) : "")
+        : centralDiagnosis.remediation ?? "";
+      streams.stderr.write(`h2a registry-bridge serve: central_unavailable: ${centralDiagnosis.reason ?? "central failed ping"}; retrying attachment. ${hint}\n`);
       // Run slow launch/election inside the shim's supervised connect(), after
       // answering initialize. Recheck admission on each new publication.
       startup = async () => {
         const diagnosis = diagnose();
-        if (paused() || (!diagnosis.admitted && !missing(diagnosis))) throw new Error("central_unavailable");
+        if (pauseRecord() || diagnosis.paused) throw new Error("deferred_paused");
+        if (!diagnosis.admitted && !missing(diagnosis)) throw new Error("central_unavailable");
         if (diagnosis.admitted && !(await failedPing())) return;
-        if (!allowAutoEnsure) throw new Error("central_unavailable");
+        if (!allowAutoEnsure || centralAttachOnly()) throw new Error("central_unavailable");
         if (deps.ensureCentral) await deps.ensureCentral(paths);
         else {
           const { ensureCentralForShim } = await import("../runtime/mcp-central-start.js");
@@ -1013,6 +1031,7 @@ export async function cmdRegistryBridge(
   return deps.delegateServe(passthrough, {
     lock,
     memory: deps.memory,
+    attachOnly,
     tools: selectedTools!,
     ...(startup ? { startup } : {}),
     ...(pluginVersion ? { pluginVersion } : {}),

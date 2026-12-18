@@ -8660,7 +8660,7 @@ const REGISTRY_BRIDGE_SERVE_DELEGATES = {
   delegateServe: (serveFlags: Record<string, string>, registry?: Parameters<BridgeServeDeps["delegateServe"]>[1]) =>
     runCentralShim(serveFlags, canonicalCentralRoot(),
       registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
-      registry?.startup)
+      registry?.startup, registry?.attachOnly)
 } as const;
 
 export function runCli(
