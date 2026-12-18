@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { isValidUlid } from "./config.js";
+import { isValidUlid, normalizeLayoutConfig, type LayoutGroup } from "./config.js";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
 
 export type PinWriteAction = "pin" | "unpin";
@@ -120,22 +120,87 @@ function resolveGroupIndex(
   return { indices: byTitle };
 }
 
+// The caller holds the layout lock. Keep the original records intact for the journal.
+function replacePin(groups: LayoutGroup[], group: LayoutGroup, from: string, to: string) {
+  const affected = (id?: string) => id === from || id === to;
+  const normalized = () => normalizeLayoutConfig({ groups: [group] }).groups[0];
+  const original = normalized();
+  const pins = group.pinned;
+  if (!pins || !original || original.readOnlyReason || original.remote || original.pinned?.length !== pins.length) {
+    return "invalid-source-group";
+  }
+  for (const g of groups) {
+    if (g !== group && (group.id ? g?.id === group.id : !g?.id && g?.title === group.title)) {
+      return "ambiguous-group-key";
+    }
+    const refs = Array.isArray(g?.managers)
+      ? g.managers.filter(m => affected(m?.agentRef) || affected(m?.assignmentRef)) : [];
+    if (affected(g?.managerConvId) || affected(g?.supervisorAssignmentRef) ||
+        refs.some(m => m.assignmentRef === g.supervisorAssignmentRef)) {
+      return "supervisor-pin-cannot-be-removed";
+    }
+    if (g !== group && refs.length) return "cross-group-manager";
+  }
+
+  const managers = group.managers ?? [];
+  const before = {
+    pins: pins.flatMap((pin, index) => affected(pin.convId) ? [{ index, pin }] : []),
+    managers: managers.flatMap((manager, index) => affected(manager.agentRef) ? [{ index, manager }] : []),
+  };
+  const at = pins.findIndex(p => p.convId === from);
+  const existing = pins.findIndex(p => p.convId === to);
+  if (group.schemaVersion === 1) {
+    // Only agentRef can move. An assignment alias cannot prove a conversation binding.
+    const sources = managers.filter(m => m.agentRef === from);
+    const targets = managers.filter(m => m.agentRef === to);
+    const source = sources[0], target = targets[0];
+    if (!source || sources.length !== 1 || targets.length > 1 ||
+        managers.some(m => affected(m.assignmentRef)) ||
+        before.managers.some(({ manager }) => managers.some(m =>
+          m !== manager && (m.assignmentRef === manager.assignmentRef || m.agentRef === manager.assignmentRef)))) {
+      return "ambiguous-manager-transfer";
+    }
+    const restore = source.restoreTarget;
+    if (!source.pinned || !restore || source.roleRef !== "conductor" ||
+        source.targetWorkspaceId !== restore.workspaceId ||
+        !group.members?.some(m => m.home && m.status === "active" && m.tenantId === source.tenantId &&
+          m.workspaceId === restore.workspaceId)) return "invalid-conductor-manager";
+    if (target) {
+      if (target.pinned !== (existing >= 0) || target.tenantId !== source.tenantId ||
+          target.roleRef !== source.roleRef || target.targetWorkspaceId !== source.targetWorkspaceId ||
+          (target.restoreTarget && (target.restoreTarget.workspaceId !== restore.workspaceId ||
+            target.restoreTarget.scopeRef !== restore.scopeRef))) return "incompatible-manager";
+      const { restoreTarget: _, ...prior } = source;
+      managers[managers.indexOf(source)] = { ...prior, pinned: false };
+      managers[managers.indexOf(target)] = { ...target, pinned: true, restoreTarget: restore };
+    } else {
+      managers[managers.indexOf(source)] = { ...source, agentRef: to };
+    }
+  }
+  pins[at] = { ...pins[at]!, convId: to };
+  if (existing >= 0) pins.splice(existing, 1);
+  const result = normalized();
+  if (!result || result.readOnlyReason || result.pinned?.length !== pins.length) return "invalid-result-group";
+  return { replacement: to, before };
+}
+
 /**
- * Pin or unpin a conversation in a portfolio group, atomically.
+ * Pin, unpin or replace a conversation in a portfolio group, atomically.
  * Rejects deletion of the pin pointed by `managerConvId` /
  * `supervisorAssignmentRef`, duplicate `convId` across groups, and missing
  * supervisor targets. Never lifts a manual owner stop.
  */
 export function writePortfolioPin(args: {
   configPath: string;
-  target: string;
-  action: PinWriteAction;
   convId: string;
   label?: string;
   restoreTarget?: { workspaceId: string; scopeRef: string };
   expectedRevision?: number;
   opId?: string;
-}): PinWriteResult {
+} & (
+  | { action: PinWriteAction; target: string }
+  | { action: "replace"; replacement: string }
+)): PinWriteResult {
   const opId = args.opId ?? `pin-${randomBytes(8).toString("hex")}`;
   const fail = (
     status: "not-found" | "ambiguous" | "permanent" | "error",
@@ -184,10 +249,17 @@ export function writePortfolioPin(args: {
       return fail("not-found", "no-layout-groups");
     }
     const rawGroups = layout.groups as unknown[];
-    const { indices, reason } = resolveGroupIndex(rawGroups, args.target);
+    const pinGroups = (id: string) => rawGroups.flatMap((raw, i) => {
+      const pins = (raw as LayoutGroup | null)?.pinned;
+      return Array.isArray(pins) ? pins.flatMap(pin => pin?.convId === id ? [i] : []) : [];
+    });
+    const { indices, reason } = args.action === "replace"
+      ? { indices: pinGroups(args.convId), reason: undefined }
+      : resolveGroupIndex(rawGroups, args.target);
     if (reason) return fail("not-found", reason);
     if (indices.length === 0) return fail("not-found", "group-not-found");
-    if (indices.length > 1) return fail("ambiguous", `multiple groups match "${args.target}"`);
+    if (indices.length > 1) return fail("ambiguous", args.action === "replace"
+      ? `duplicate-convId:${args.convId}` : `multiple groups match "${args.target}"`);
     const idx = indices[0]!;
     const group = rawGroups[idx] as Record<string, unknown>;
     if (typeof group.title !== "string" || group.title.length === 0) {
@@ -200,21 +272,14 @@ export function writePortfolioPin(args: {
     if (sv !== undefined && sv !== 1) {
       return fail("error", `invalid-schema-version:${String(sv)}`);
     }
-    // Duplicate convId across groups (ambiguous target => 0 autonomous starts).
-    for (let i = 0; i < rawGroups.length; i += 1) {
-      if (i === idx) continue;
-      const other = rawGroups[i] as Record<string, unknown>;
-      const pins = Array.isArray(other.pinned) ? other.pinned : [];
-      for (const p of pins) {
-        if (
-          p !== null &&
-          typeof p === "object" &&
-          (p as Record<string, unknown>).convId === args.convId
-        ) {
-          if (args.action === "pin") {
-            return fail("error", `duplicate-convId:${String(args.convId)}`);
-          }
-        }
+    if (args.action !== "unpin") {
+      const id = args.action === "replace" ? args.replacement : args.convId;
+      if (typeof id !== "string" || !id || /\s/.test(id) || (args.action === "replace" && id === args.convId)) {
+        return fail("error", "invalid-replacement");
+      }
+      const matches = pinGroups(id);
+      if (matches.some(i => i !== idx) || (args.action === "replace" && matches.length > 1)) {
+        return fail(args.action === "pin" ? "error" : "ambiguous", `duplicate-convId:${id}`);
       }
     }
     const pins = Array.isArray(group.pinned) ? [...(group.pinned as unknown[])] : [];
@@ -249,7 +314,14 @@ export function writePortfolioPin(args: {
       }
     }
     let changed = false;
-    if (args.action === "pin") {
+    let transfer;
+    if (args.action === "replace") {
+      transfer = replacePin(rawGroups as LayoutGroup[], group as LayoutGroup, args.convId, args.replacement);
+      if (typeof transfer === "string") {
+        return fail(transfer === "supervisor-pin-cannot-be-removed" ? "permanent" : "error", transfer);
+      }
+      changed = true;
+    } else if (args.action === "pin") {
       if (at >= 0) {
         const existing = pins[at] as Record<string, unknown>;
         if (existing.label !== args.label) {
@@ -310,7 +382,7 @@ export function writePortfolioPin(args: {
         return fail("error", `revision-mismatch: expected ${String(args.expectedRevision)}, got ${String(current)}`);
       }
     }
-    group.pinned = pins;
+    if (args.action !== "replace") group.pinned = pins;
     // Atomic replace in the same directory (tmp + fsync + rename).
     const nextText = JSON.stringify(root, null, 2) + "\n";
     // Validate the mutated JSON parses and preserves the group count.
@@ -342,6 +414,7 @@ export function writePortfolioPin(args: {
       opId,
       detail: "portfolio.pin.changed",
       action: args.action,
+      ...(transfer && { ...transfer, groupKey: groupKeyOf(group, idx) }),
       group: group.title,
       convId: args.convId,
       ...(args.label ? { label: args.label } : {}),
