@@ -976,6 +976,12 @@ export function nativeSendEnter(name: string, socketPath?: string): boolean {
   return status === 0;
 }
 
+/** Escape key twin: raw 0x1b, without recording a prompt injection. */
+export function nativeSendEscape(name: string, socketPath?: string): boolean {
+  const { status } = runOp(["write", "--id", name, "--b64", Buffer.from("\u001b", "utf8").toString("base64")], { allowFailure: true, socketPath });
+  return status === 0;
+}
+
 /**
  * capturePane twin: returns the rendered current screen, including cursor
  * positioning and erasures, just like tmux capture-pane.
@@ -1753,6 +1759,7 @@ export function nativePromptDeliveryDeps(sleep: (ms: number) => void): PromptDel
     clearComposer: (name) => nativeSendKeysLiteral(name, "\u0015", owner(name)),
     pasteBlock: (name, text) => nativePasteBlock(name, text, owner(name)),
     submit: (name) => nativeSendEnter(name, owner(name)),
+    sendEscape: (name) => nativeSendEscape(name, owner(name)),
     cpuMs: (name) => {
       const probe = nativeSessionState(name, owner(name));
       return probe.state === "found" ? readProcessTreeCpuMs(probe.session.pid, procReaderDeps()) : undefined;
