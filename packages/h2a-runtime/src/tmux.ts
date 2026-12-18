@@ -74,6 +74,7 @@ import {
   withAgyStartQueueSync,
 } from "./onboarding-core.js";
 import { guardPaneBeforeAutomatedInput, type PaneGuardDecision, type PaneGuardMode } from "./prompt-delivery.js";
+import { detectComposerDraft } from "./composer-draft.js";
 import type { TunnelConfig } from "./config.js";
 import {
   statusFromSpawnResult,
@@ -2826,13 +2827,23 @@ export function guardTmuxPaneBeforeInput(
   target: string,
   mode: PaneGuardMode,
   explicitProfile?: string,
+  draftHolds?: Set<string>,
 ): PaneGuardDecision {
   const sessionName = resolveTmuxSessionNameForLedger(target) ?? tmuxSessionNameFromTarget(target);
   const profile =
     explicitProfile ??
     (sessionName ? readSessionOption(sessionName, "@profile") : undefined);
   const capture = capturePaneVisible(target);
-  return guardPaneBeforeAutomatedInput(capture, profile, mode);
+  const guard = guardPaneBeforeAutomatedInput(capture, profile, mode);
+  if (draftHolds && capture !== undefined && (guard.ok || !guard.modal)) {
+    const draft = detectComposerDraft(capture, profile === "agent" ? undefined : profile);
+    if (draft === "occupied" || (draft !== "clear" && draftHolds.has(target))) {
+      draftHolds.add(target);
+      return { ok: false, outcome: "deferred", reason: "draft" };
+    }
+    if (guard.ok) draftHolds.delete(target);
+  }
+  return guard;
 }
 
 export function relaunchInSession(

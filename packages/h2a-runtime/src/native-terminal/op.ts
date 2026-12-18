@@ -73,6 +73,7 @@ import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalScreen } from "./screen.js";
+import { detectComposerDraft } from "../composer-draft.js";
 import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
 import { openLinkTarget } from "./link-opener.js";
 import {
@@ -3277,11 +3278,21 @@ export async function runNativeTerminalOp(
           const ping = hostPings.get(client);
           const hostSupportsReadOutput =
             ping?.softRespawn === true || ping?.applicationFacetVersion !== undefined;
-          if (hostSupportsReadOutput || profile === "agy") {
+          const requireClear = parsed.flags.has("require-clear");
+          if (hostSupportsReadOutput || profile === "agy" || requireClear) {
             let capture: string | undefined;
             try {
-              const raw = await readAll(client, target.id);
-              capture = (await renderTerminalScreen(raw)).slice(-16384);
+              // Rendering yields. Retry one redraw and defer if output keeps changing.
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const replay = await client.readOutput(target.id, 0);
+                const raw = replay.chunks.map(chunk => chunk.data).join("");
+                const screen = (await renderTerminalScreen(raw)).slice(-16384);
+                const latest = await client.readOutput(target.id, replay.latestSeq);
+                if (latest.incarnation !== replay.incarnation || latest.generation !== replay.generation) break;
+                if (latest.latestSeq !== replay.latestSeq) continue;
+                capture = screen;
+                break;
+              }
             } catch {
               capture = undefined;
             }
@@ -3290,6 +3301,12 @@ export async function runNativeTerminalOp(
               profile,
               "cli-input",
             );
+            const draft = detectComposerDraft(capture, profile === "agent" ? undefined : profile);
+            if (capture !== undefined && (guard.ok || !guard.modal) &&
+                (draft === "occupied" || (requireClear && draft !== "clear"))) {
+              emit({ outcome: "deferred", guard: "draft" });
+              return 0;
+            }
             if (!guard.ok) {
               emit({
                 outcome: guard.outcome === "blocked" ? "failed" : "deferred",

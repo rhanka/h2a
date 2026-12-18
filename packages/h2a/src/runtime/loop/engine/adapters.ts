@@ -723,6 +723,7 @@ export function localTmuxLoopWakeDriver(options: {
   log?: (line: string) => void;
 } = {}): LoopWakeDriver {
   const runtime = options.runtime ?? defaultRelauncherRuntime;
+  const draftHolds = new Set<string>();
   return {
     drive(request) {
       const tmux = request.launchContext?.tmux;
@@ -735,7 +736,10 @@ export function localTmuxLoopWakeDriver(options: {
       const ok = tmuxSendSubmit(runtime, target, request.instructionLine, {
         ...(request.host ? { profile: request.host } : {}),
         mode: "cli-input",
+        draftHolds,
+        onGuard: request.onGuard,
       });
+      if (draftHolds.has(target)) return "deferred-human";
       options.log?.(`loop-wake[local-tmux]: ${request.to} -> ${target} ${ok ? "done" : "failed"}`);
       return ok ? "done" : "failed";
     }

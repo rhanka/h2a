@@ -45,6 +45,7 @@ import type { H2ADrumbeatFinding } from "./scan.js";
 import type { H2ARelauncher } from "./watch.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
 import { deferTmuxActivity, H2A_WAKE_DEFER_ACTIVITY_DEFAULT_MS } from "./tmux-activity.js";
+import { detectComposerDraft } from "../composer-draft.js";
 
 /** Process I/O the adapters need — injected so tests supply a fake. */
 export interface RelauncherRuntime {
@@ -233,11 +234,9 @@ function resolveTmuxSessionNameForSubmit(runtime: Partial<Pick<RelauncherRuntime
  */
 function resolveTmuxProfileForSubmit(
   runtime: Partial<Pick<RelauncherRuntime, "capture">>,
-  target: string,
+  sessionName: string | undefined,
 ): string | undefined {
-  if (!runtime.capture) return undefined;
-  const sessionName = resolveTmuxSessionNameForSubmit(runtime, target);
-  if (!sessionName) return undefined;
+  if (!runtime.capture || !sessionName) return undefined;
   const raw = runtime.capture("tmux", ["show-options", "-t", sessionName, "-v", "@profile"]);
   const profile = raw?.trim();
   return profile ? profile : undefined;
@@ -246,13 +245,24 @@ function resolveTmuxProfileForSubmit(
 type SubmitOptions = {
   readonly profile?: string;
   readonly mode?: PaneGuardMode;
-  readonly onGuard?: ((guard: "modal" | "capture-unavailable" | "pane-not-ready") => void) | undefined;
+  readonly onGuard?: ((guard: "modal" | "capture-unavailable" | "pane-not-ready" | "draft") => void) | undefined;
+  readonly draftHolds?: Set<string>;
 };
 
-function paneAllowsSubmit(capture: string | undefined, profile: string | undefined, options?: SubmitOptions) {
+function paneAllowsSubmit(target: string, capture: string | undefined, profile: string | undefined, options?: SubmitOptions) {
   const guard = guardPaneBeforeAutomatedInput(capture, profile, options?.mode ?? "cli-input");
-  if (!guard.ok) options?.onGuard?.(guard.modal ? "modal" : capture === undefined ? "capture-unavailable" : "pane-not-ready");
-  return guard.ok;
+  const draft = detectComposerDraft(capture, profile === "agent" ? undefined : profile);
+  const veto = options?.mode !== "shell-relaunch" && capture !== undefined && (guard.ok || !guard.modal)
+    && (draft === "occupied" || (draft !== "clear" && options?.draftHolds?.has(target)));
+  if (veto) {
+    options?.draftHolds?.add(target);
+    options?.onGuard?.("draft");
+  } else if (!guard.ok) {
+    options?.onGuard?.(guard.modal ? "modal" : capture === undefined ? "capture-unavailable" : "pane-not-ready");
+  } else {
+    options?.draftHolds?.delete(target);
+  }
+  return guard.ok && !veto;
 }
 
 export function tmuxSendSubmit(
@@ -261,22 +271,22 @@ export function tmuxSendSubmit(
   text: string,
   options?: SubmitOptions,
 ): boolean {
+  const sessionName = resolveTmuxSessionNameForSubmit(runtime, target);
+  const profile = options?.profile ?? resolveTmuxProfileForSubmit(runtime, sessionName);
   if (typeof runtime.capture === "function") {
     const capture = runtime.capture("tmux", ["capture-pane", "-p", "-t", target]);
-    const profile = options?.profile ?? resolveTmuxProfileForSubmit(runtime, target);
-    if (!paneAllowsSubmit(capture, profile, options)) return false;
-  } else if (options?.profile === "agy") {
-    options.onGuard?.("capture-unavailable");
+    if (!paneAllowsSubmit(target, capture, profile, options)) return false;
+  } else if (profile === "agy" || options?.draftHolds?.has(target)) {
+    options?.onGuard?.("capture-unavailable");
     return false;
   }
-  const sessionName = resolveTmuxSessionNameForSubmit(runtime, target);
   if (sessionName) {
     recordInjectionBestEffort(`tmux:${sessionName}`, text);
   }
-  const typed = runtime.run("tmux", ["send-keys", "-t", target, "-l", text]);
+  if (!runtime.run("tmux", ["send-keys", "-t", target, "-l", text])) return false;
   const enter1 = runtime.run("tmux", ["send-keys", "-t", target, "Enter"]);
   const enter2 = runtime.run("tmux", ["send-keys", "-t", target, "Enter"]);
-  return typed && enter1 && enter2;
+  return enter1 && enter2;
 }
 
 const asyncCapture = (rt: Partial<Pick<RelauncherRuntime, "capture" | "captureAsync">>) =>
@@ -289,13 +299,17 @@ export async function tmuxSendSubmitAsync(
 ): Promise<boolean> {
   const cap = asyncCapture(runtime), run = runtime.runAsync ?? ((f: string, a: readonly string[]) => Promise.resolve(runtime.run(f, a)));
   const resolveSession = async () => parseTmuxSessionTarget(target) ?? (cap ? (await cap("tmux", ["display-message", "-p", "-t", target, "#{session_name}"]))?.trim() || undefined : undefined);
-  let sessionName: string | undefined;
+  const sessionName = await resolveSession();
+  const profile = options?.profile ?? (sessionName && cap
+    ? (await cap("tmux", ["show-options", "-t", sessionName, "-v", "@profile"]))?.trim() || undefined
+    : undefined);
   if (cap) {
     const capture = await cap("tmux", ["capture-pane", "-p", "-t", target]);
-    const profile = options?.profile ?? ((sessionName = await resolveSession()) ? (await cap("tmux", ["show-options", "-t", sessionName, "-v", "@profile"]))?.trim() || undefined : undefined);
-    if (!paneAllowsSubmit(capture, profile, options)) return false;
-  } else if (options?.profile === "agy") return paneAllowsSubmit(undefined, options.profile, options);
-  if ((sessionName ??= await resolveSession())) recordInjectionBestEffort(`tmux:${sessionName}`, text);
+    if (!paneAllowsSubmit(target, capture, profile, options)) return false;
+  } else if (profile === "agy" || options?.draftHolds?.has(target)) {
+    return paneAllowsSubmit(target, undefined, profile, options);
+  }
+  if (sessionName) recordInjectionBestEffort(`tmux:${sessionName}`, text);
   if (!(await run("tmux", ["send-keys", "-t", target, "-l", text]))) return false;
   const enter1 = await run("tmux", ["send-keys", "-t", target, "Enter"]);
   const enter2 = await run("tmux", ["send-keys", "-t", target, "Enter"]);
