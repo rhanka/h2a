@@ -67,6 +67,34 @@ describe("AGY review completion", () => {
     expect(result).not.toHaveProperty("finalAnswer");
   });
 
+  it.each([
+    ["a single result", init + terminal, 0],
+    ["duplicate results", init + terminal + "\n" + terminal, 1],
+  ] as const)("runs the compiled Claude review supervisor with %s", (_label, frames, status) => {
+    const dir = mkdtempSync(join(tmpdir(), "agy-review-"));
+    try {
+      const result = join(dir, "result.json");
+      const provider = `if (process.argv.includes("--review")) process.exit(2);
+        process.stdout.write(${JSON.stringify(frames)});`;
+      const [command, ...args] = headlessCommand("agy", process.execPath,
+        ["-e", provider, "--", "--model", claude], result, join(dir, "output.log"), "", undefined, true);
+      expect(command).toBe(process.execPath);
+      const child = spawnSync(command!, args, {
+        cwd: dir, timeout: 8_000, encoding: "utf8",
+        env: { ...process.env, HOME: dir, XDG_STATE_HOME: dir, XDG_RUNTIME_DIR: dir },
+      });
+      expect(child.status, child.stderr).toBe(status);
+      const receipt = JSON.parse(readFileSync(result, "utf8"));
+      expect(receipt).toMatchObject({ model: claude, exitCode: 0 });
+      if (status === 0) {
+        expect(receipt).toMatchObject({ kind: "h2a.run.completion", finalAnswer: "sample verdict" });
+      } else {
+        expect(receipt).toMatchObject({ kind: "h2a.run.failure", code: "agy-review-answer-invalid" });
+        expect(receipt).not.toHaveProperty("finalAnswer");
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("publishes a Claude review and leaves ordinary completions unchanged", async () => {
     const chunks: typeof fakeOutput.chunks = [["stdout", init + terminal]];
     expect(await supervise(claude, chunks)).toMatchObject({
