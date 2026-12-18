@@ -1,5 +1,6 @@
 // Mirrored in h2a and h2a-runtime so each package can load independently.
 const shortcuts = /^(?:· *)?\? for shortcuts(?: +⏵⏵ auto mode on)?$/i;
+const partial = /^(?:(?:muse|gpt|codex|o\d|model|claude)(?=[.\d-]|$| .*·)|shift?(?:\+|$)|(?:· *)?\? fo|⏵⏵|auto mode|bypass permissions|plan mode|\[Pasted (?:text|Content)\b)/i;
 const layouts = [
   ["muse", /^ ?❯/, /^muse[\w.-]*(?: [\w.-]+)*(?: · [\w.-]+)* · [~/]\S*$/i],
   ["codex", /^ ?›/, /^(?:gpt[\w.-]*|codex|model|o\d[\w.-]*)(?: [\w.-]+)*(?: · [\w.-]+)* · [~/]\S*$/i],
@@ -7,39 +8,38 @@ const layouts = [
   ["agy", /^ ?(?:│ *)?>/, shortcuts],
   ["vibe", /^ ?(?:│ *)?>/, /^shift\+tab to cycle(?: · \? for shortcuts)?(?: · [\w.-]+)?$/i],
 ] as const;
-
 export type ComposerDraft = "occupied" | "clear" | "unsupported";
-
-/** Rendered viewport only. A positive broker observation overrides screen evidence. */
 export function detectComposerDraft(capture: string | undefined, profile?: string, occupied = false): ComposerDraft {
   if (occupied) return "occupied";
-  const rows = (capture ?? "").split(/\r?\n/).map(row => row.replace(/ +$/, ""));
-  while (rows.at(-1) === "") rows.pop();
-  rows.reverse(); // Footer first, then the nearest prompt across eligible profiles.
-  const footer = rows[0]?.trimStart() ?? "";
   const eligible = layouts.filter(([host]) => profile === undefined || host === profile);
+  if (!eligible.length) return "unsupported";
+  const rows = (capture ?? "").trimEnd().split(/\r?\n/).reverse().map(row => row.replace(/ +$/, ""));
   const start = rows.findIndex(row => eligible.some(([, prompt]) => prompt.test(row)));
-  const line = rows[start] ?? "";
-  const frames = eligible.filter(([host, , status]) =>
-    status.test(footer) || (host !== "muse" && shortcuts.test(footer)));
-  const layout = frames.find(([, prompt]) => prompt.test(line));
+  const line = rows[start] ?? "", above = rows[start + 1] ?? "";
+  const footer = rows[0]?.trimStart() ?? "", bottom = rows[1] ?? "";
+  const ruled = /^ *─+$/.test(above);
+  if (eligible.some(([host]) => host === "agy") && footer === "(Google AI Ultra)"
+    && /^ *\? for shortcuts +auto +· Gemini [\w. -]+ · \w+$/.test(bottom)) {
+    return start === 3 && /^ ?>$/.test(line) && ruled && rows[2] === above ? "clear" : "occupied";
+  }
+  const layout = eligible.find(([host, prompt, status]) =>
+    prompt.test(line) && (status.test(footer) || (host !== "muse" && shortcuts.test(footer))));
   if (!layout) {
-    const partial = /^(?:muse|gpt|codex|claude|shift\+tab|\? for shortcuts)\b/i.test(footer);
-    return frames.length > 0 || (start >= 0 && (profile || partial)) ? "occupied" : "unsupported";
+    // A displaced or clipped status can identify an editor but never prove it empty.
+    const hint = rows.slice(0, Math.max(2, start)).some(row =>
+      partial.test(row.trimStart()) || eligible.some(([, , status]) => status.test(row.trimStart())));
+    const clipped = start >= 0 && (profile || /^ ?│/.test(line) || (start === 0 && line.trim().length > 1));
+    return hint || clipped || /^(?:  | *─+$)/.test(rows[start - 1] ?? "") ? "occupied" : "unsupported";
   }
   const [host, prompt, status] = layout;
-  const above = rows[start + 1] ?? "";
-  // Only complete empty shapes qualify. Any other row, including a paste chip, vetoes.
   if (line.includes("│")) {
-    const bottom = rows[1] ?? "";
     return start === 2 && /^ *│ *> *│$/.test(line) && /^ *╭─+╮$/.test(above) && /^ *╰─+╯$/.test(bottom)
       && line.length === above.length && line.length === bottom.length ? "clear" : "occupied";
   }
   if (line.replace(prompt, "") !== "") return "occupied";
-  if (host === "claude" && /^─+$/.test(above)) return start === 2 && rows[1] === above ? "clear" : "occupied";
-  // A prompt-shaped continuation after indented input cannot reset the editor.
+  if (host === "claude" && ruled) return start === 2 && bottom === above ? "clear" : "occupied";
   const prior = rows.slice(start + 1).find(row =>
-    !/^(?:  |$)/.test(row) || status.test(row.trimStart()) || shortcuts.test(row.trimStart()));
-  if (prompt.test(prior ?? "")) return "occupied";
+    prompt.test(row) || /^◆/.test(row) || status.test(row.trimStart()) || shortcuts.test(row.trimStart()));
+  if (prior ? prompt.test(prior) : /^  /.test(above)) return "occupied";
   return start === 1 || (start === 2 && rows[1] === "") ? "clear" : "occupied";
 }

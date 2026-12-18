@@ -62,6 +62,7 @@ for (const [profile, prompt, footer, paste] of [
 test("unlabelled frames and clipped status lines still identify a composer", async () => {
   const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
   for (const screen of [
+    `${rule}\n❯ unfinished\n${rule}`, `❯\n${muse}\n❯`,
     box("│ > unfinished   │"), "❯\n  ⏵⏵ a", ">\n  ? fo", ">\n  shif",
     "❯ unfinished\n· ? for", "❯\n  [Pasted text #1 +12 lines]",
     "›\no3 ·", "›\nmodel ·", "❯\nauto mode", "❯\nbypass permissions", "❯\nplan mode",
@@ -94,6 +95,7 @@ test("agy requires matching rules and a complete two-line status", async () => {
   const clean = ` ${rule}\n >\n ${rule}\n${footer}`;
   for (const profile of ["agy", undefined]) {
     assert.equal(detectComposerDraft(clean, profile), "clear");
+    assert.equal(detectComposerDraft(clean.replace(">", ">   Auto mode: edits auto-approved"), profile), "occupied");
     for (const clipped of [clean.replace(">", "> unfinished"), clean.replace(rule, "──"),
       clean.split("\n").slice(0, -1).join("\n"), `${clean}\n  another row`]) {
       assert.equal(detectComposerDraft(clipped, profile), "occupied");
@@ -136,7 +138,8 @@ test("only qualified layouts can return clear", async () => {
   for (const profile of ["shell", "opencode", "gemini", "mistral", "unknown"]) {
     assert.equal(detectComposerDraft(`❯ hello\n${muse}`, profile), "unsupported");
   }
-  for (const screen of ["", "Welcome", "The docs say ❯ means ready", "❯", "› old example\nSome prose"]) {
+  for (const screen of ["", "Welcome", "model training", "museum notes", "shift schedule",
+    "The docs say ❯ means ready", "❯", "› old example\nSome prose"]) {
     assert.equal(detectComposerDraft(screen), "unsupported");
   }
   assert.equal(detectComposerDraft("Welcome to Muse Code", "muse"), "unsupported");
