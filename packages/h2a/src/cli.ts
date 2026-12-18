@@ -4661,10 +4661,11 @@ function nativeTerminalOpPath(): string | undefined {
 
 type NativeWakeReceipt = Exclude<WakeDriveResult, boolean>;
 
-function nativeWakeReceipt(status: number | null, stdout: string): NativeWakeReceipt {
+function nativeWakeReceipt(status: number | null, stdout: string, onDraft: () => void): NativeWakeReceipt {
   if (status !== 0) return "unknown";
   try {
-    const { outcome, code } = JSON.parse(stdout);
+    const { outcome, code, guard } = JSON.parse(stdout);
+    if (outcome === "deferred" && guard === "draft") onDraft();
     switch (outcome) {
       case "driven": return "accepted";
       case "unresolved":
@@ -4688,15 +4689,23 @@ export function buildInboxWakeDriver(
       : buildDriveDriver(kind, log, env, { async: true });
   }
   // An assigned PTY is exclusive, even when the helper is missing or refuses.
+  let requireClear = false;
   return {
-    async drive({ to, instructionLine }) {
+    async drive({ to, instructionLine, onGuard }) {
       if (to !== nativeSessionId) return "refused";
       const operation = nativeTerminalOpPath();
       if (!operation) return "unavailable";
       const args = [operation, "drive", "--target", to, "--b64", Buffer.from(instructionLine).toString("base64"), "--wake", "true"];
+      if (requireClear) args.push("--require-clear", "true");
       try {
         const { status, stdout, timedOut } = await run(process.execPath, args, { env, captureStdout: true });
-        return timedOut ? "unknown" : nativeWakeReceipt(status, stdout);
+        if (timedOut) return "unknown";
+        const receipt = nativeWakeReceipt(status, stdout, () => {
+          requireClear = true;
+          onGuard?.("draft");
+        });
+        if (receipt === "accepted") requireClear = false;
+        return receipt;
       } catch {
         return "unknown";
       }
@@ -4705,16 +4714,18 @@ export function buildInboxWakeDriver(
 }
 
 export function nativePtyBackchannelDriver(log: (line: string) => void, env: NodeJS.ProcessEnv = process.env, options: DriveDriverOptions = {}): H2ADriver {
+  const draftHolds = new Set<string>();
   return nativeBackchannelDriver({
     log,
     runtime: options.async ? createAsyncRelauncherRuntime(env, options) : createRelauncherRuntime(env),
     send(request) {
       const stop = (guard: DriveGuard) => {
+        if (guard === "draft") draftHolds.add(request.to);
         request.onGuard?.(guard);
         log(`drive[native-pty]: ${request.to} (${guard})`);
         return false;
       };
-      const unassigned = env.H2A_NATIVE_TARGET_SESSION === undefined && env.H2A_NATIVE_PTY_SESSION === undefined &&
+      const unassigned = !draftHolds.has(request.to) && env.H2A_NATIVE_TARGET_SESSION === undefined && env.H2A_NATIVE_PTY_SESSION === undefined &&
         !request.launchContext?.nativePty;
       const parse = (status: number | null, stdout: string, expired: boolean) => {
         if (expired) return stop("helper-expired");
@@ -4726,6 +4737,7 @@ export function nativePtyBackchannelDriver(log: (line: string) => void, env: Nod
         if (!receipt || Object.keys(receipt).length !== 1) return stop("helper-unknown");
         if (outcome === "unresolved") return unassigned ? undefined : stop("registry");
         if (outcome !== "driven") return stop("helper-unknown");
+        draftHolds.delete(request.to);
         log(`drive[native-pty]: ${request.to} (ok)`);
         return true;
       };
@@ -4736,6 +4748,7 @@ export function nativePtyBackchannelDriver(log: (line: string) => void, env: Nod
         return stop("unavailable");
       }
       const args = [operation, "drive", "--target", request.to, "--b64", Buffer.from(request.instructionLine, "utf8").toString("base64")];
+      if (draftHolds.has(request.to)) args.push("--require-clear", "true");
       if (options.async) return runCommandAsync(process.execPath, args, { env, captureStdout: true, timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs }).then((r) => parse(r.status, r.stdout, r.timedOut));
       const res = spawnSync(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env, timeout: options.timeoutMs });
       return parse(res.status, res.stdout, (res.error as NodeJS.ErrnoException)?.code === "ETIMEDOUT");

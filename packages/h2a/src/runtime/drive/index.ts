@@ -107,7 +107,7 @@ export interface AcceptDriveInstructionOptions {
 }
 
 export const nativeGuards = ["controller-held", "recent-activity", "registry", "acquisition", "unavailable",
-  "capture-unavailable", "modal", "pane-not-ready"] as const;
+  "capture-unavailable", "modal", "pane-not-ready", "draft"] as const;
 export type DriveGuard = typeof nativeGuards[number] | "helper-expired" | "helper-unknown" | "deferred" | "failed";
 
 export interface H2ADriveRequest {
@@ -524,13 +524,15 @@ export function nativeDriveCommand(
 
 export function localTmuxDriver(options: DriverRuntimeOptions = {}): H2ADriver {
   const runtime = options.runtime ?? defaultRelauncherRuntime;
+  const draftHolds = new Set<string>();
   return {
     drive(request) {
       const tmux = request.launchContext?.tmux;
       if (!tmux) return false;
       const target = tmuxTarget(tmux);
       const profile = request.host ?? (request.launchContext?.command ? classifyCliCommand(request.launchContext.command) : undefined);
-      const submitOpts = { ...(profile && profile !== "unknown" ? { profile } : {}), mode: "cli-input" as const, onGuard: request.onGuard };
+      const submitOpts = { ...(profile && profile !== "unknown" ? { profile } : {}), mode: "cli-input" as const,
+        onGuard: request.onGuard, draftHolds };
       if (runtime.runAsync || runtime.captureAsync) {
         return (async () => {
           if (await paneHasRecentHumanActivityAsync(runtime, target)) {

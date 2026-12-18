@@ -164,11 +164,15 @@ function arrangeSession(
   host: string,
   paneId: string,
   clientActivityEpochSecs?: number | string | null,
+  screen = "",
+  literalStatus = 0,
 ): void {
   spawnSyncMock.mockImplementation((cmd: string, args: unknown[]) => {
     if (cmd !== "tmux") return { status: 0, stdout: "" };
     const sub = Array.isArray(args) ? String(args[0]) : "";
     if (sub === "-V") return { status: 0, stdout: "tmux 3.4\n" };
+    if (sub === "capture-pane") return { status: 0, stdout: screen };
+    if (sub === "send-keys" && args.includes("-l")) return { status: literalStatus, stdout: "" };
     if (sub === "list-sessions") {
       // Format: id\tcreated\tpid\tsocket\tname\tattached\tpath\t@profile\t@display_name
       return {
@@ -211,6 +215,22 @@ describe("remote wake-request", () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it("keeps mail pending on a visible draft and never sends Enter after a failed literal", async () => {
+    const target = "codex:orchard:aaaaaaaaaaaa";
+    writeEnvelope(root, "pending", makeWakeEnvelope(target));
+    const run = () => main(["node", "remote", "wake-request", "--root", root]);
+    const writes = () => spawnSyncMock.mock.calls.filter(c => c[1]?.[0] === "send-keys");
+    arrangeSession("orchard", "codex", "%42", undefined, "› unfinished\n  gpt-5 high · ~/orchard");
+    await run();
+    expect(writes()).toEqual([]);
+    expect(stderrWrite.mock.calls.flat().join("")).toContain("draft");
+    arrangeSession("orchard", "codex", "%42", undefined, "›\n  gpt-5 high · ~/orchard", 1);
+    await run();
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]![1]).toContain("-l");
+    expect(readdirSync(join(root, "inbox", "remote__cli"))).toEqual(["pending.json"]);
   });
 
   it("wakes the agent pane when a wake-request envelope exists and the pane is known", async () => {

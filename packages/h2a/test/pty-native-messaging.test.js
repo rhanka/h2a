@@ -472,6 +472,12 @@ try {
 }
 `);
     }
+    const composer = {
+      codex: "›\r\n  gpt-5 · ~/orchard",
+      muse: "❯\r\n  muse-spark-1.3 · high · ~/orchard",
+      agy: ">\r\n? for shortcuts",
+      vibe: ">\r\nshift+tab to cycle · ? for shortcuts",
+    }[profile];
     writeFileSync(join(bin, profile), `#!${process.execPath}
 const { appendFileSync, writeFileSync } = require("node:fs");
 if (process.argv.includes("--version")) {
@@ -480,7 +486,7 @@ if (process.argv.includes("--version")) {
 }
 process.stdin.setRawMode(true);
 process.stdin.on("data", bytes => appendFileSync("agent.input", bytes));
-process.stdout.write(">\\n? for shortcuts\\n");
+process.stdout.write(${JSON.stringify(composer)});
 writeFileSync("agent.pid", String(process.pid));
 if (process.argv[2] === "resume" && ${JSON.stringify(profile)} === "codex") {
   require("node:child_process").spawn(process.execPath, [${JSON.stringify(readResumedInbox)}], { stdio: "inherit" });

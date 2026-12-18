@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
+  chainDriver,
+  createInboxWakeHandler,
   createMcpServer,
   detectTmuxLaunchContext,
   localTmuxDriver,
@@ -58,7 +61,7 @@ function driverRuntime(activeSecAgo) {
       return true;
     },
     capture(file, args) {
-      if (args.includes("capture-pane")) return "❯ Ready\n";
+      if (args.includes("capture-pane")) return "❯\n  claude · ~/orchard\n";
       if (args.includes("display-message")) return "mysess\n";
       if (args.includes("list-clients")) return `${Math.floor(Date.now() / 1000) - activeSecAgo}\n`;
       return undefined;
@@ -83,7 +86,7 @@ function wakeFixture(asyncMode) {
   function capture(file, args) {
     if (args[0] === "display-message") return args[3] === "%2" ? "decoy" : probe.session;
     if (args[0] === "list-clients") return args[2] === "=decoy" ? "" : probe.clients;
-    if (args[0] === "capture-pane") return "❯ Ready\n";
+    if (args[0] === "capture-pane") return "❯\n  claude · ~/orchard\n";
   }
   function run(file, args) {
     writes.push(args);
@@ -236,9 +239,63 @@ test("NotificationDispatcher: re-fires onInboxArrival every tick while inbox non
   }
 });
 
+test("detached_visible_draft_never_gets_text_cr_or_fallback", async t => {
+  const privateKeyPem = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });
+  for (const mode of ["sync", "async"]) for (const host of ["muse", undefined]) {
+    await t.test(`${mode} ${host ?? "unlabelled"}`, async () => {
+      const runtime = driverRuntime(7200);
+      const inbox = [envelope("env:pending")];
+      const events = [];
+      const clean = "❯\n  muse-spark-1.3 · high · ~/orchard";
+      let screen = clean;
+      let occupied = true;
+      runtime.capture = (_, [cmd]) => {
+        if (cmd === "display-message") return "orchard";
+        if (cmd === "list-clients") return "";
+        if (cmd === "show-options" && occupied) screen = "❯ unfinished\n  muse-spark-1.3 · high · ~/orchard";
+        if (cmd === "capture-pane") return screen;
+      };
+      if (host) screen = "❯ unfinished\n  muse-spark-1.3 · high · ~/orchard";
+      if (mode === "async") runtime.captureAsync = async (...args) => runtime.capture(...args);
+      const handler = createInboxWakeHandler({
+        instance: "muse:orchard:aaaaaaaaaaaa", privateKeyPem, host, restoredSeen: [],
+        readInbox: () => inbox,
+        resolveLaunchContext: () => detectTmuxLaunchContext({ TMUX: "fictional,1,0", TMUX_PANE: "%8" }),
+        driver: chainDriver(localTmuxDriver({ runtime }), { drive: () => assert.fail("fallback") }),
+        wakeTrace: (event, reason) => events.push([event, reason]),
+      });
+      for (const next of ["unrecognized", clean]) {
+        assert.equal(await handler(), false);
+        assert.deepEqual(events.at(-1), ["receipt", "draft"]);
+        assert.deepEqual(runtime.calls, []);
+        assert.deepEqual(handler.checkpointState().seen, []);
+        assert.deepEqual(inbox, [envelope("env:pending")]);
+        occupied = false;
+        screen = next;
+      }
+      assert.equal(await handler(), true);
+      assert.deepEqual(handler.checkpointState().seen, ["env:pending"]);
+      assert.equal(runtime.calls.filter(args => args.includes("-l")).length, 1);
+      assert.ok(runtime.calls.every(args => args.includes("%8")));
+      assert.equal(runtime.calls.at(-1).at(-1), "Enter");
+    });
+  }
+});
+
 for (const mode of ["sync", "async"]) {
+  test(`${mode}: a failed literal never sends Enter`, async () => {
+    const runtime = driverRuntime(60);
+    const calls = [];
+    runtime.run = (_, args) => {
+      calls.push(args);
+      return false;
+    };
+    if (mode === "async") runtime.runAsync = async (...args) => runtime.run(...args);
+    assert.equal(await localTmuxDriver({ runtime }).drive(REQ), false);
+    assert.deepEqual(calls, [["send-keys", "-t", "%1", "-l", REQ.instructionLine]]);
+  });
+
   test(`${mode}: guarded pane never hands input to a decoy driver`, async () => {
-    const { chainDriver } = await import("../dist/index.js");
     for (const [expected, capture, host = "claude"] of [
       ["recent-activity", "ready"],
       ["capture-unavailable", undefined],

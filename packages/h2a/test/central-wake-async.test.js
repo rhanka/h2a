@@ -93,7 +93,7 @@ function writeMockTmux(path, sleepSeconds = "1.5") {
 case "$1" in
   capture-pane)
     sleep ${sleepSeconds}
-    printf '❯ Ready\\n'
+    printf '❯\\n  claude · ~/orchard\\n'
     ;;
   display-message)
     printf 'sess-917\\n'
@@ -524,7 +524,7 @@ for (const async of [false, true]) {
       if (!async) assert.equal(typeof result, "boolean");
       return result;
     };
-    for (const guard of ["controller-held", "recent-activity", "registry", "capture-unavailable", "modal", "pane-not-ready", "acquisition", "unavailable"]) {
+    for (const guard of ["controller-held", "recent-activity", "registry", "capture-unavailable", "modal", "pane-not-ready", "draft", "acquisition", "unavailable"]) {
       assert.equal(await attempt({ outcome: guard === "modal" ? "failed" : "deferred", guard }), false, guard);
       assert.equal(guards.pop(), guard);
     }
@@ -537,6 +537,15 @@ for (const async of [false, true]) {
     assert.equal(await attempt({ outcome: "unresolved" }, { HANG: "1" }), false);
     assert.equal(guards.pop(), "helper-expired");
     assert.equal(await attempt({ outcome: "driven" }), true);
+    // A new helper runs on every poll. Loss of the registry match after a
+    // draft is not permission to use a different transport.
+    const heldEnv = { ...env, RECEIPT: JSON.stringify({ outcome: "deferred", guard: "draft" }) };
+    const held = buildDriveDriver("auto", () => {}, heldEnv, { async, opPath });
+    assert.equal(await held.drive(request), false);
+    assert.equal(guards.pop(), "draft");
+    heldEnv.RECEIPT = JSON.stringify({ outcome: "unresolved" });
+    assert.equal(await held.drive(request), false);
+    assert.equal(guards.pop(), "registry");
     assert.equal(fs.existsSync(trace), false, "no provider, pane probe or headless command");
 
     const ownPane = { ...request, launchContext: { ...request.launchContext, command: "h2a mcp-serve" } };

@@ -58,6 +58,32 @@ test("assigned native wake targets keep typed helper receipts even with a provid
   }
 });
 
+test("assigned draft defers the same signed mail until the helper confirms a clear retry", async () => {
+  const target = "h2a-orchard";
+  const inbox = [env("draft-mail", "codex:peer:2", "MESSAGE")];
+  const results = [{ outcome: "deferred", guard: "draft" }, { outcome: "deferred", guard: "capture-unavailable" },
+    { outcome: "driven" }, { outcome: "driven" }];
+  const retries = [], traces = [];
+  const handler = createInboxWakeHandler({
+    instance: INSTANCE, restoredSeen: [], privateKeyPem: priv(), now,
+    readInbox: () => inbox, resolveNativeSessionId: () => target,
+    wakeTrace: (event, reason) => traces.push([event, reason]),
+    driver: buildInboxWakeDriver("auto", target, assert.fail, {}, async (_, args) => {
+      retries.push(args.includes("--require-clear"));
+      return { status: 0, stdout: JSON.stringify(results.shift()) };
+    }),
+  });
+  assert.equal(await handler(), false);
+  assert.deepEqual(traces.at(-1), ["receipt", "draft"]);
+  assert.equal(await handler(), false);
+  assert.deepEqual(handler.checkpointState().seen, []);
+  assert.equal(await handler(), true);
+  assert.deepEqual(handler.checkpointState().seen, ["draft-mail"]);
+  inbox.push(env("next", "codex:peer:2", "MESSAGE"));
+  assert.equal(await handler(), true);
+  assert.deepEqual(retries, [false, true, true, false]);
+});
+
 test("typed native wake receipts leave controller deferrals pending and only accept a confirmed write", async () => {
   const inbox = [env("held", "codex:peer:2", "MESSAGE")];
   const receipts = ["controller-held", "unavailable", "deferred", "accepted"];
