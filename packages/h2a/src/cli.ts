@@ -576,7 +576,7 @@ export function renderCliHelp(
           "  h2a remote down [--root <path>]   (remote control: stop the per-account agent; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote status [--root <path>]   (remote control: report link, agent and kill-flag state; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; exclusive legacy alias: --session <id>; needs H2A_REMOTE_CONTROL=1)",
-          "  h2a remote on <session> --confirm on [--root <path>]   (remote control: share a session with the site; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
+          "  h2a remote on <session> --confirm on [--live-chat] [--root <path>]   (remote control: share the terminal with the site. --live-chat also shares live prompts, replies, tool arguments and results; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote kill [--root <path>]   (remote control: release remote leases, close the link, stop the agent and set the local kill flag; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote reactivate [--root <path>] [--confirm reactivate]   (remote control: clear the local kill flag and resume serving; reports whether a kill was actually lifted; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote revoke [--root <path>] [--confirm revoke]   (remote control: revoke the node key on the site then delete it locally; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)"
@@ -3111,13 +3111,16 @@ export async function runRemoteSessionVerb(
   const tokens = argv.slice(2);
   let root: string | undefined;
   let confirm: string | undefined;
+  let liveChat = false;
   let session: string | undefined;
   let parseError: string | undefined;
   const positionals: string[] = [];
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i]!;
-    if (tok === "--root" || tok === "--confirm" || tok === "--session") {
+    if (verb === "on" && tok === "--live-chat" && !liveChat) {
+      liveChat = true;
+    } else if (tok === "--root" || tok === "--confirm" || tok === "--session") {
       const value = tokens[i + 1];
       if (value === undefined || value.startsWith("-")) {
         parseError ??= `invalid-session: missing value for ${tok}`;
@@ -3157,6 +3160,7 @@ export async function runRemoteSessionVerb(
     ...(options?.readNativeInventory !== undefined
       ? { readNativeInventory: options.readNativeInventory }
       : {}),
+    liveChat,
     session: target!
   });
   if (!result.ok) {
@@ -8967,6 +8971,7 @@ export function runCli(
           const tokens = argv.slice(2);
           let parsedRoot: string | undefined;
           let parsedConfirm: string | undefined;
+          let liveChat = false;
           let aliasSession: string | undefined;
           let aliasCount = 0;
           const positionals: string[] = [];
@@ -8982,6 +8987,8 @@ export function runCli(
                 parsedRoot = val;
                 i++;
               }
+            } else if (sub === "on" && tok === "--live-chat" && !liveChat) {
+              liveChat = true;
             } else if (sub === "on" && tok === "--confirm") {
               const val = tokens[i + 1];
               if (val === undefined || val.startsWith("-")) {
@@ -9070,6 +9077,7 @@ export function runCli(
             configDir: effectiveConfigDir,
             ...(options?.env !== undefined ? { env: options.env } : {}),
             ...(parsedConfirm !== undefined ? { confirm: parsedConfirm } : {}),
+            liveChat,
             session: sessionTarget
           });
           if (sub === "off") {

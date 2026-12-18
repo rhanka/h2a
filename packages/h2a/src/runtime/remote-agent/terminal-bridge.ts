@@ -103,7 +103,7 @@ export interface TerminalBridgeOptions {
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  >;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -888,15 +888,15 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           target.generation !== channel.generation || target.incarnation !== channel.incarnation ||
           target.pid !== channel.pid || target.startedAt !== channel.startedAt) return null;
       let projection: CaptureProjection | null = null;
-      const gate = catalogue.withShareAllowed(sid, () => {
+      const gate = catalogue.withLiveChatAllowed?.(sid, revision, () => {
         const matches = options.readCaptureEvidence!(target);
         if (matches.length !== 1) return;
         const { threadId, originAgentSessionId } = matches[0].launch;
         if (channel.capture && (channel.capture.threadId !== threadId || channel.capture.originAgentSessionId !== originAgentSessionId)) return;
         projection = projectCapture(target, revision, matches[0], clock.now());
         if (projection) channel.capture = { threadId, originAgentSessionId };
-      }, { shareRevision: revision });
-      return gate.allowed ? projection : null;
+      });
+      return gate?.allowed ? projection : null;
     },
 
     activeChannelCount(): number {

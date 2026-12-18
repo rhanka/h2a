@@ -34,7 +34,7 @@ import {
 } from "./flag.js";
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
-import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn } from "./share-allowlist.js";
+import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeSessionShare } from "./share-revocation.js";
 import {
@@ -337,6 +337,7 @@ export interface RemoteControlRunOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly isInteractive?: boolean;
   readonly confirm?: string;
+  readonly liveChat?: boolean;
   readonly session?: string;
   /** `up`: is the per-account agent already running? */
   readonly isAgentRunning?: () => boolean;
@@ -506,6 +507,16 @@ async function remoteOn(
         "h2a remote on: serving-disabled (a revocation left cleanup unconfirmed; run a fresh interactive `h2a remote up` after verified native denial)"
     };
   }
+  // An off or another confirmation during inventory lookup supersedes this request.
+  const liveChat = options.liveChat === true;
+  let expectedStoreStamp: string | undefined;
+  if (liveChat) {
+    try {
+      expectedStoreStamp = shareStoreStamp(options);
+    } catch {
+      return { ok: false, verb: "on", reason: "share-allowlist-unavailable", message: "Cannot verify the current share." };
+    }
+  }
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
   const identity = await resolveNativeShareIdentity(options.session, readNativeInventory, {
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
@@ -515,6 +526,8 @@ async function remoteOn(
     return { ok: false, verb: "on", reason: identity.reason, message: `h2a remote on: ${identity.message}` };
   }
   const opted = setShareOptIn({
+    liveChat,
+    ...(expectedStoreStamp !== undefined ? { expectedStoreStamp } : {}),
     sid: identity.sid,
     hostGeneration: identity.generation,
     incarnation: identity.incarnation,
@@ -531,6 +544,7 @@ async function remoteOn(
     sessionId: identity.sid,
     generation: identity.generation,
     incarnation: identity.incarnation,
+    ...(liveChat ? { warning: ["Live chat allows sharing prompts, assistant replies, tool arguments and results with the site."] } : {}),
     optedIn: true
   };
 }
@@ -672,6 +686,11 @@ export function runRemoteControlVerb(
       status: report,
       line: remoteControlStatusLine(report)
     };
+  }
+  if (verb === "revoke") {
+    const revoked = revokeAllShareOptIns(options);
+    if (!revoked.ok) return { ...revoked, verb };
+    return { ok: true, verb, state: "stubbed", revokedOptIns: revoked.revoked };
   }
   return { ok: true, verb, state: "stubbed" };
 }

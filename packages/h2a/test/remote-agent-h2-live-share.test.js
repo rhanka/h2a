@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { runRemoteSessionVerb } from "../dist/cli.js";
+import { observeLocks } from "../dist/runtime/local-files/locks.js";
 import { createCatalogueProjector } from "../dist/runtime/remote-agent/catalogue-watch.js";
 import { enableRemoteControlServing } from "../dist/runtime/remote-agent/serving-state.js";
 import { runRemoteControlVerbAsync } from "../dist/runtime/remote-agent/service.js";
@@ -151,4 +152,16 @@ test("H2 removing one of two live shares preserves the other and its revision", 
   assert.ok((await runRemoteControlVerbAsync("off", { ...f.options, session: other })).entryRemoved);
   assert.equal(f.raw().version, 2);
   assert.equal(f.bytes(revision), 7);
+});
+
+test("H2 requires an interactive confirmation and enqueues inside the revocation lock", async t => {
+  const f = await fixture(t);
+  const denied = await runRemoteControlVerbAsync("on", { ...f.options, isInteractive: false, liveChat: true });
+  assert.equal(denied.reason, "terminal-gate");
+  assert.equal(f.entry(), undefined);
+  const revision = await f.on();
+  const events = [];
+  observeLocks(event => events.push(event.lock + ":" + event.event), () =>
+    f.catalogue.withLiveChatAllowed(f.sid, revision, () => events.push("enqueue")));
+  assert.deepEqual(events, ["remote-control:acquired", "enqueue", "remote-control:released"]);
 });
