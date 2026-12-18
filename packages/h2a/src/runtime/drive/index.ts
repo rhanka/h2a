@@ -106,7 +106,13 @@ export interface AcceptDriveInstructionOptions {
   readonly inject: (payload: H2ADriveInstructionPayload) => boolean | Promise<boolean>;
 }
 
+export const nativeGuards = ["controller-held", "recent-activity", "registry", "acquisition", "unavailable",
+  "capture-unavailable", "modal", "pane-not-ready"] as const;
+export type DriveGuard = typeof nativeGuards[number] | "helper-expired" | "helper-unknown" | "deferred" | "failed";
+
 export interface H2ADriveRequest {
+  /** A guarded refusal ends this attempt, even inside a nested chain. */
+  readonly onGuard?: (guard: DriveGuard) => void;
   readonly to: string;
   readonly host?: string;
   readonly instructionLine: string;
@@ -524,10 +530,14 @@ export function localTmuxDriver(options: DriverRuntimeOptions = {}): H2ADriver {
       if (!tmux) return false;
       const target = tmuxTarget(tmux);
       const profile = request.host ?? (request.launchContext?.command ? classifyCliCommand(request.launchContext.command) : undefined);
-      const submitOpts = { ...(profile && profile !== "unknown" ? { profile } : {}), mode: "cli-input" as const };
+      const submitOpts = { ...(profile && profile !== "unknown" ? { profile } : {}), mode: "cli-input" as const, onGuard: request.onGuard };
       if (runtime.runAsync || runtime.captureAsync) {
         return (async () => {
-          if (await paneHasRecentHumanActivityAsync(runtime, target)) { options.log?.(`drive[local-tmux]: ${request.to} -> ${target} DEFERRED (human active in pane)`); return false; }
+          if (await paneHasRecentHumanActivityAsync(runtime, target)) {
+            request.onGuard?.("recent-activity");
+            options.log?.(`drive[local-tmux]: ${request.to} -> ${target} DEFERRED (human active in pane)`);
+            return false;
+          }
           const ok = await tmuxSendSubmitAsync(runtime, target, request.instructionLine, submitOpts);
           options.log?.(`drive[local-tmux]: ${request.to} -> ${target} (${ok ? "ok" : "failed"})`);
           return ok;
@@ -539,6 +549,7 @@ export function localTmuxDriver(options: DriverRuntimeOptions = {}): H2ADriver {
       // so the wake lands as soon as the human pauses/submits — the message is
       // never lost. A failed activity probe preserves any unexpired hold.
       if (paneHasRecentHumanActivity(runtime, target)) {
+        request.onGuard?.("recent-activity");
         options.log?.(
           `drive[local-tmux]: ${request.to} -> ${target} DEFERRED (human active in pane)`
         );
@@ -792,11 +803,20 @@ export function remoteDriveServerForStore(
 
 export function chainDriver(...drivers: readonly H2ADriver[]): H2ADriver {
   return {
-    async drive(request) {
-      for (const driver of drivers) {
-        if (await driver.drive(request)) return true;
-      }
-      return false;
+    drive(request) {
+      let stopped = false;
+      const onGuard = (guard: DriveGuard) => {
+        stopped = true;
+        request.onGuard?.(guard);
+      };
+      const attempt = (index: number): boolean | Promise<boolean> => {
+        const driver = drivers[index];
+        if (!driver || stopped) return false;
+        const result = driver.drive({ ...request, onGuard });
+        const next = (ok: boolean) => ok || attempt(index + 1);
+        return typeof result === "boolean" ? next(result) : result.then(next);
+      };
+      return attempt(0);
     }
   };
 }

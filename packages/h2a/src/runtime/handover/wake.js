@@ -55,7 +55,7 @@ export function settleWithinDeadline(fn, deadlineMs) {
  * Injects one signed wake line under a deadline.
  * `delivered` is true only when the driver answered `true` in time; an expiry
  * and a failure both leave the effect unproven, and the outcome says which.
- * @param {(line: string) => boolean | Promise<boolean>} inject
+ * @param {(line: string) => boolean | Promise<boolean | 'helper-expired' | 'helper-unknown'>} inject
  * @param {string} line
  * @param {number} deadlineMs
  */
@@ -149,13 +149,14 @@ export class WakeJournal {
     });
     if (!ticket) return false;
     const { delivered, outcome } = await injectWithinDeadline(inject, ticket.instructionLine, this.injectDeadlineMs);
-    if (outcome.state === 'expired') {
+    if (outcome.state === 'expired' || (outcome.state === 'settled' && ['helper-expired', 'helper-unknown'].includes(outcome.value))) {
       // Expiry is not a delivery: the intent was committed UNKNOWN before the
       // driver ran and stays UNKNOWN, so the wake is never reported delivered
       // and never replayed on this attachment. Retiring the operation from the
       // active set is what lets a later drain complete instead of waiting
       // forever on a promise that can no longer be settled (#938).
-      await this.ledger.abandonAsync(ticket.operation, { state: 'unknown', reason: 'inject_deadline_exceeded' });
+      const reason = outcome.state === 'expired' ? 'inject_deadline_exceeded' : outcome.value;
+      await this.ledger.abandonAsync(ticket.operation, { state: 'unknown', reason });
       return false;
     }
     if (outcome.state === 'failed') {

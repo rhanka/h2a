@@ -629,7 +629,8 @@ function wakeAbandonedAtDeadline(op) {
   // #938: a wake inject cut at its deadline settles durable state 'unknown'
   // with this reason. It is terminal for the drain: never re-blocks, whatever
   // the execution owner's liveness, on this ledger or a reopened one.
-  return op.kind === 'wake' && op.state === 'unknown' && op.result?.reason === 'inject_deadline_exceeded';
+  return op.kind === 'wake' && op.state === 'unknown' &&
+    ['inject_deadline_exceeded', 'helper-expired', 'helper-unknown'].includes(op.result?.reason);
 }
 
 export function deadOwnerSettled(op) {
