@@ -12,7 +12,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.13-rc.7",
+  "rendererVersion": "0.98.13-rc.8",
   "validatorVersion": "0.6.2",
   "sources": {
     "package.json": "eb1f2f18e1fbd4240982ed19c603cd4f6bb4093ff26a87445e8e0ed0da37ede8",
