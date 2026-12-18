@@ -83,7 +83,7 @@ import { renderCommandMap } from "./cli-command-map.js";
 import { HostConfigConflict, writeHostMcpEntry } from "./hosts/config-writer.js";
 import { cmdHostedLock, cmdRegistry, cmdRegistryBridge, type BridgeServeDeps } from "./registry/cli-registry.js";
 import { runCentralShim } from "./runtime/mcp-central-shim.js";
-import { canonicalCentralRoot } from "./runtime/mcp-central-policy.js";
+import { canonicalCentralRoot, centralAttachOnly } from "./runtime/mcp-central-policy.js";
 import { centralStateDirectory } from "./runtime/mcp-central-discovery.js";
 import { readState as readHandoverState } from "./runtime/handover/state.js";
 import { readInstallReceipt } from "./registry/host-bootstrap.js";
@@ -3060,15 +3060,20 @@ export async function runCentralMcpConnect(
     return 1;
   }
   try {
+    const env = io.env ?? process.env;
+    const paths = { env, ...(flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {}) };
+    const workspaceRoot = io.cwd?.() ?? process.cwd();
     await bridgeCentralMcpStdio({
-      endpoint: flags.endpoint,
+      ...paths, endpoint: flags.endpoint,
       stdin: io.stdin as never,
       stdout: io.stdout as never,
-      workspaceRoot: io.cwd?.() ?? process.cwd(),
-      ...(flags.host === "claude" ? { attachment: captureCentralAttachment(
-        resolveRoot(flags, io.cwd ?? (() => process.cwd())), io.cwd?.() ?? process.cwd(), flags, io.env ?? process.env
-      ), ensure: async () => { await ensureCentralForShim(false, flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {}); } } : {}),
-      ...(flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {}),
+      workspaceRoot,
+      ...(flags.host === "claude" ? {
+        attachment: captureCentralAttachment(flags.root || canonicalCentralRoot(env), workspaceRoot, flags, env),
+        ...(centralAttachOnly(env) ? { attachOnly: true } : {
+          ensure: async () => { await ensureCentralForShim(false, paths); }
+        })
+      } : {}),
       ...(io.signal ? { signal: io.signal } : {})
     });
     return 0;
