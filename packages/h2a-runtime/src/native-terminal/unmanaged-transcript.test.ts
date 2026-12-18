@@ -1,11 +1,11 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { localClaudeChildren } from "./right-panel-snapshot.js";
-import { claudeSubagentEvidence, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
+import { claudeSubagentEvidence, openConsentedTranscript, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
 import { agentCliOfArgv } from "./unmanaged-sessions.js";
 
 const started = Date.UTC(2026, 1, 5, 12);
@@ -292,5 +292,101 @@ describe("unmanaged transcript sources", () => {
   it("recognizes the installed Muse binary and Vibe interpreter wrapper", () => {
     expect(agentCliOfArgv(["/example/muse-bin-1.4.25-R1", "exec"])).toBe("muse");
     expect(agentCliOfArgv(["/example/python3.14", "/example/vibe", "-p"])).toBe("vibe");
+  });
+});
+
+describe("consented transcript tail", () => {
+  const event = { type: "response_item", payload: { type: "message", content: [{ text: "🌱" }] } };
+  function capture(partial = "", tool = "codex") {
+    const f = fixture(tool);
+    const path = tool === "codex" ? join(f.home, ".codex/sessions/rollout-orchard.jsonl")
+      : join(f.home, ".claude/projects", f.slug, "orchard.jsonl");
+    const header = tool === "codex" ? { type: "session_meta", payload: { id: "orchard", cwd: f.cwd } }
+      : { type: "user", sessionId: "orchard", cwd: f.cwd };
+    const history = jsonl(header, event) + partial;
+    write(path, history);
+    mkdirSync(join(f.base, "fd"));
+    function writer(name: string, file: string) {
+      symlinkSync(file, join(f.base, "fd", name));
+      write(join(f.base, "fdinfo", name), "flags:\t0100001\n");
+    }
+    writer("7", path);
+    const records: unknown[] = [];
+    let active = true;
+    const open = (id = "orchard") => openConsentedTranscript(f.row, f, id, () => active,
+      batch => records.push(...batch));
+    const tail = open()!;
+    return { ...f, tail, open, records, history, path, writer, revoke: () => { active = false; } };
+  }
+
+  it("buffers a partial UTF-8 sequence across reads before flattening", () => {
+    const { path, tail, records } = capture();
+    const bytes = Buffer.from(jsonl(event));
+    const split = bytes.indexOf("🌱") + 2;
+    appendFileSync(path, bytes.subarray(0, split));
+    expect(tail.poll()).toBe(true);
+    expect(records).toEqual([]);
+    appendFileSync(path, bytes.subarray(split));
+    expect(tail.poll()).toBe(true);
+    expect(records).toEqual([event]);
+  });
+
+  it("excludes history and the line straddling the pre-consent boundary", () => {
+    const { history, path, tail, records } = capture('{"type":"old","text":"🌱', "claude");
+    expect(tail.offset).toBe(Buffer.byteLength(history));
+    const fresh = { type: "assistant", sessionId: "orchard", message: { content: "fresh" } };
+    appendFileSync(path, '"}\n' + jsonl(fresh));
+    expect(tail.poll()).toBe(true);
+    expect(tail.poll()).toBe(true);
+    expect(records).toEqual([fresh]);
+  });
+
+  it("aborts on a replaced file with matching bytes but changed device/inode", () => {
+    const { path, tail, history, records } = capture();
+    renameSync(path, path + ".old");
+    write(path, history + jsonl(event));
+    expect(tail.poll()).toBe(false);
+    rmSync(path);
+    renameSync(path + ".old", path);
+    appendFileSync(path, jsonl(event));
+    expect(tail.poll()).toBe(false);
+    expect(records).toEqual([]);
+  });
+
+  it.each(["rotation", "truncation", "rewrite", "process change", "revocation"])("aborts on %s", change => {
+    const { tail, path, records, stat, history, revoke } = capture();
+    appendFileSync(path, jsonl(event));
+    if (change === "rotation") renameSync(path, path + ".old");
+    if (change === "truncation") write(path, "");
+    if (change === "rewrite") write(path, history.replace("🌱", "🌻") + jsonl(event));
+    if (change === "process change") stat(101);
+    if (change === "revocation") revoke();
+    expect(tail.poll()).toBe(false);
+    expect(records).toEqual([]);
+  });
+
+  it("aborts on ambiguous association without falling back to discovery", () => {
+    const { path, tail, open, writer, records } = capture();
+    expect(open("other")).toBeUndefined();
+    const other = join(dirname(path), "rollout-other.jsonl");
+    write(other, "");
+    writer("8", other);
+    appendFileSync(path, jsonl(event));
+    expect(open()).toBeUndefined();
+    expect(tail.poll()).toBe(false);
+    expect(records).toEqual([]);
+  });
+
+  it("respects the byte bound across reads and the batch record bound", () => {
+    const { path, tail, records } = capture();
+    appendFileSync(path, '{"type":"large","text":"' + "a".repeat(200_000));
+    expect(tail.poll()).toBe(true);
+    appendFileSync(path, "b".repeat(100_000) + '"}\n');
+    expect(tail.poll()).toBe(false);
+    expect(records).toEqual([]);
+    const burst = capture();
+    appendFileSync(burst.path, jsonl(event).repeat(241));
+    expect(burst.tail.poll()).toBe(false);
+    expect(burst.records).toEqual([]);
   });
 });
