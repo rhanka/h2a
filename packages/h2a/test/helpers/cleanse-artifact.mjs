@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const repo = resolve(import.meta.dirname, '../../../..');
@@ -42,6 +42,61 @@ export function run(bin, args, cwd, env) {
   assert.equal(r.error, undefined, `${bin}: ${r.error?.message}`);
   assert.equal(r.status, 0, `${bin} ${args.join(' ')}: ${r.stdout}\n${r.stderr}`);
   return r.stdout;
+}
+
+// Mirror the release snapshot approach in the private global prefix. Keep the
+// lock's hoisting and nested versions, substituting only the packed workspaces.
+function stageDependencies(lock, prefix) {
+  const seen = new Set();
+  function visit(key) {
+    if (seen.has(key)) return;
+    seen.add(key);
+    const pkg = lock[key];
+    for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies })) {
+      let parent = key;
+      while (parent && !lock[join(parent, 'node_modules', name)]) {
+        const i = parent.lastIndexOf('/node_modules/');
+        parent = i < 0 ? '' : parent.slice(0, i);
+      }
+      const path = join(parent, 'node_modules', name);
+      const dep = lock[path];
+      if (dep?.link) {
+        assert.ok(names.includes(basename(dep.resolved)), 'unpacked workspace: ' + name);
+        continue;
+      }
+      const source = join(repo, path);
+      if (!dep || !existsSync(join(source, 'package.json'))) {
+        assert.ok(pkg.optionalDependencies?.[name] || pkg.peerDependenciesMeta?.[name]?.optional,
+          key + ': missing locked dependency ' + name);
+        continue;
+      }
+      if (seen.has(path)) continue;
+      assert.equal(json(join(source, 'package.json')).version, dep.version, path + ' differs from package-lock.json');
+      const dest = path.replace(/^packages\/([^/]+)\//, 'node_modules/@sentropic/$1/');
+      cpSync(source, join(prefix, 'lib', dest), { recursive: true,
+        filter: file => basename(file) !== 'node_modules' && !file.endsWith('.py') });
+      visit(path);
+    }
+  }
+  for (const name of names) visit('packages/' + name);
+}
+
+function verifyDependencies(dir, lock, parent = '') {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir)) {
+    if (entry.startsWith('.')) continue;
+    const children = entry.startsWith('@') ? readdirSync(join(dir, entry)).map(n => join(entry, n)) : [entry];
+    for (const name of children) {
+      const path = join(dir, name);
+      const key = join(parent, 'node_modules', name);
+      const dep = lock[key];
+      if (!dep?.link) {
+        const { version } = json(join(path, 'package.json'));
+        assert.equal(version, dep?.version, name + '@' + version + ' differs from package-lock.json at ' + key);
+      }
+      verifyDependencies(join(path, 'node_modules'), lock, dep?.link ? dep.resolved : key);
+    }
+  }
 }
 
 export function candidate(t) {
@@ -85,10 +140,20 @@ export function candidate(t) {
   });
   const prefix = env.npm_config_prefix;
   const packages = join(prefix, 'lib/node_modules/@sentropic');
+  const lock = json(join(source, 'package-lock.json')).packages;
   function install() {
-    return run('npm', ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', ...artifacts.map(a => a.path)], root, env);
+    for (const { name, path } of artifacts) {
+      const dest = join(packages, name);
+      mkdirSync(dest, { recursive: true });
+      run('tar', ['-xzf', path, '--strip-components=1', '-C', dest], root, env);
+    }
+    stageDependencies(lock, prefix);
+    // Run npm's bin linking and lifecycle only for the five RCs. Dependencies
+    // (including native addons) were already built by the workspace install.
+    return run('npm', ['rebuild', '-g', '--offline', '--prefix', prefix, ...names.map(n => '@sentropic/' + n)], root, env);
   }
   function verify() {
+    verifyDependencies(dirname(packages), lock);
     for (const { name, path, sha256 } of artifacts) {
       assert.equal(hash(readFileSync(path)), sha256, 'candidate tarball bytes must not change');
       const installed = realpathSync(join(packages, name));
