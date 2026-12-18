@@ -389,4 +389,30 @@ describe("consented transcript tail", () => {
     expect(burst.tail.poll()).toBe(false);
     expect(burst.records).toEqual([]);
   });
+
+  it("rejects a writer whose descriptor flags cannot be verified", () => {
+    const { path, base, writer, tail, records } = capture();
+    const other = join(dirname(path), "rollout-other.jsonl");
+    write(other, "");
+    writer("8", other);
+    rmSync(join(base, "fdinfo", "8"));
+    appendFileSync(path, jsonl(event));
+    expect(tail.poll()).toBe(false);
+    expect(records).toEqual([]);
+  });
+
+  it("withholds the entire batch on a conflicting thread or malformed record", () => {
+    for (const invalid of [jsonl({ type: "session_meta", payload: { id: "other" } }), "invalid\n"]) {
+      const { path, tail, records } = capture();
+      appendFileSync(path, jsonl(event) + invalid);
+      expect(tail.poll()).toBe(false);
+      expect(records).toEqual([]);
+    }
+  });
+
+  it("refuses to open without an active subscription", () => {
+    const { open, revoke } = capture();
+    revoke();
+    expect(open()).toBeUndefined();
+  });
 });
