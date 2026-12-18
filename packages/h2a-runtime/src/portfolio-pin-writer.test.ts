@@ -4,7 +4,7 @@
  * joint `managers[].pinned` / `pinned[]` updates for `H2aGroup`.
  * Never lifts a manual owner stop. Isolated scratch only.
  */
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -43,6 +43,118 @@ function readJournal(root: string): Array<Record<string, unknown>> {
     .filter((l) => l.trim().length > 0)
     .map((l) => JSON.parse(l) as Record<string, unknown>);
 }
+
+describe("confirmed conductor replacement", () => {
+  const lead = { convId: "former", label: "Lead", role: "conductor", profile: "orchard" };
+  const receiver = { convId: "next", label: "Incoming", profile: "seed" };
+  const other = { convId: "other", label: "Other" };
+  const restoreTarget = { workspaceId: "orchard", scopeRef: "branch" };
+  const source = {
+    tenantId: "example", agentRef: lead.convId, assignmentRef: "assignment-former", roleRef: "conductor",
+    profileRef: "fruit", targetWorkspaceId: "orchard", pinned: true, restoreTarget,
+  };
+  const target = { ...source, agentRef: receiver.convId, assignmentRef: "assignment-next" };
+  const group = {
+    schemaVersion: 1, id: "01ARZ3NDEKTSV4RRFFQ69G5FA0", name: "Orchard", title: "Orchard",
+    owner: { iss: "example", sub: "gardener" }, nodeId: "node", revision: "r1", order: 1,
+    open: true, permanent: false, projects: ["orchard"],
+    members: [{ tenantId: "example", workspaceId: "orchard", home: true, status: "active" }],
+    pinned: [lead], managers: [source],
+  };
+  function replace(configPath: string) {
+    return writePortfolioPin({ configPath, action: "replace", convId: lead.convId, replacement: receiver.convId });
+  }
+  function refuses(groups: unknown[], reason?: string) {
+    const { root, configPath } = configWith(groups);
+    const original = readFileSync(configPath, "utf8");
+    expect(replace(configPath)).toMatchObject({ ok: false, ...(reason ? { reason } : {}) });
+    expect(readFileSync(configPath, "utf8")).toBe(original);
+    expect(existsSync(join(root, "cfg", "policy-journal.jsonl"))).toBe(false);
+  }
+
+  it("newReceiverRetargetsV1Manager", () => {
+    const { root, configPath } = configWith([group]);
+    expect(replace(configPath)).toMatchObject({ ok: true, changed: true });
+    expect(readGroups(configPath)).toEqual([{
+      ...group, pinned: [{ ...lead, convId: "next" }], managers: [{ ...source, agentRef: "next" }],
+    }]);
+    expect(readJournal(root)).toMatchObject([{
+      action: "replace", groupKey: "id:" + group.id, convId: "former", replacement: "next",
+      before: { pins: [{ index: 0, pin: lead }], managers: [{ index: 0, manager: source }] },
+    }]);
+    expect(replace(configPath)).toMatchObject({ status: "not-found" });
+    expect(readJournal(root)).toHaveLength(1);
+  });
+
+  it("protectedReplacementNeverCoalesces", () => {
+    for (const pin of [receiver, lead]) {
+      const pinned = [receiver, lead, other];
+      const reason = "supervisor-pin-cannot-be-removed";
+      refuses([{ title: "Garden", pinned, managerConvId: pin.convId }], reason);
+      const supervisor = pin === receiver ? target : source;
+      refuses([{
+        ...group, permanent: true, managerConvId: other.convId, pinned,
+        supervisorAssignmentRef: supervisor.assignmentRef,
+        managers: [source, target].map(m => m === supervisor ? { ...m, targetWorkspaceId: null } : m),
+      }], reason);
+      refuses([group, { title: "Garden", pinned: [pin] }], "duplicate-convId:" + pin.convId);
+      refuses([{ ...group, pinned: [...pinned, pin] }], "duplicate-convId:" + pin.convId);
+    }
+  });
+
+  it("preserves both original slots and manager records when coalescing", () => {
+    const tail = { convId: "tail", label: "Last" };
+    const original = { ...group, pinned: [receiver, other, lead, tail], managers: [target, source] };
+    const { root, configPath } = configWith([original]);
+    expect(replace(configPath)).toMatchObject({ ok: true, changed: true });
+    const { restoreTarget: _, ...prior } = source;
+    expect(readGroups(configPath)).toEqual([{
+      ...original, pinned: [other, { ...lead, convId: "next" }, tail],
+      managers: [target, { ...prior, pinned: false }],
+    }]);
+    expect(readJournal(root)[0]!.before).toEqual({
+      pins: [{ index: 0, pin: receiver }, { index: 2, pin: lead }],
+      managers: [{ index: 0, manager: target }, { index: 1, manager: source }],
+    });
+  });
+
+  it("sets both receiver fields together for an unpinned compatible manager", () => {
+    const { restoreTarget: _, ...prior } = source;
+    const { restoreTarget: __, ...next } = target;
+    const { configPath } = configWith([{ ...group, managers: [source, { ...next, pinned: false }] }]);
+    expect(replace(configPath)).toMatchObject({ ok: true });
+    expect(readGroups(configPath)[0]!.managers).toEqual([{ ...prior, pinned: false }, target]);
+  });
+
+  it("coalesces a later legacy pin without losing custom metadata or sibling order", () => {
+    const incoming = { ...receiver, color: "blue" };
+    const original = { title: "Garden", pinned: [lead, other, incoming] };
+    const { root, configPath } = configWith([original]);
+    expect(replace(configPath)).toMatchObject({ ok: true, groupKey: "title:Garden" });
+    expect(readGroups(configPath)).toEqual([{ ...original, pinned: [{ ...lead, convId: "next" }, other] }]);
+    expect(readJournal(root)[0]!.before).toEqual({
+      pins: [{ index: 0, pin: lead }, { index: 2, pin: incoming }], managers: [],
+    });
+  });
+
+  it("rejects ambiguous joins, invalid schemas and changes of mandate", () => {
+    for (const managers of [
+      [], [source, { ...source, assignmentRef: "another" }],
+      [{ ...source, roleRef: "worker" }], [{ ...source, restoreTarget: { ...restoreTarget, workspaceId: "other" } }],
+      [{ ...source, assignmentRef: "next" }], [{ ...source, agentRef: "unknown", assignmentRef: "former" }],
+      [source, { ...target, assignmentRef: "former" }], [source, { ...target, assignmentRef: source.assignmentRef }],
+      [source, { ...target, tenantId: "different" }], [source, { ...target, targetWorkspaceId: "other" }],
+      [source, { ...target, roleRef: "worker" }], [source, { ...target, pinned: false }],
+      [source, { ...target, restoreTarget: { ...restoreTarget, scopeRef: "other" } }],
+    ]) refuses([{ ...group, pinned: managers.length > 1 ? [lead, receiver] : [lead], managers }]);
+    refuses([{ ...group, managers: [source, target] }]);
+    refuses([{ ...group, managers: [source, { ...source, assignmentRef: "another" }] }]);
+    refuses([{ ...group, managers: [source, { ...target, agentRef: "other", assignmentRef: "next" }] }]);
+    refuses([{ ...group, members: [] }]);
+    refuses([{ ...group, members: [{ ...group.members[0], status: "inactive" }] }]);
+    refuses([{ ...group, order: -1 }]);
+  });
+});
 
 describe("L5 pin writer", () => {
   it("should change only the pin label when renaming an unversioned pin", () => {
