@@ -1,8 +1,21 @@
 # Machine-local MCP central
 
-On Linux, `mcp-serve --host claude` selects the central by default when the host
-provides `CLAUDE_CODE_SESSION_ID`. `H2A_MCP_CENTRAL=0` or
-`h2a.central.enabled=false` selects stdio for new connections.
+On Linux, qualified Claude connections with `CLAUDE_CODE_SESSION_ID` default
+to central routing. The shipped native initialize qualification list is empty.
+Registry bridges apply their own shared-central admission checks.
+`H2A_MCP_CENTRAL=0`, `H2A_MCP_CENTRAL=false` or `h2a.central.enabled=false`
+selects stdio for ordinary connections. A required shared-central route refuses.
+
+To let a supervisor start the central after reboot, set **`h2a.central.autoStart`
+to the JSON boolean `false`** in each client's effective user configuration
+before restoring sessions. Follow the [supervised cutover runbook](runbooks/mcp-central-supervised.md).
+Qualified bridges then wait through startup and owner loss, even with
+`H2A_MCP_CENTRAL=1`, `--auto-open` or `--auto-upgrade`. They can attach to any
+compatible authenticated owner. This setting gives no guarantee of supervision.
+Reopen clients after changes. Omitting the key or setting it to `true` preserves
+normal launch eligibility. Invalid values such as `"false"` or `null` prevent
+admission even if a central is already healthy.
+
 When auto-started via `launchCentral`, the detached central process is attached
 via `busctl --user StartTransientUnit` into a generation-unique
 `systemd --user` transient scope (`h2a-mcp-central-<generation>.scope`, with
@@ -27,21 +40,25 @@ start, before applying each client's captured environment.
 Each attachment owns its MCP server, identity, presence, signer and wake target;
 the file store is shared. The urgent implementation supports one state root.
 
-Run and restore never install or rewrite MCP host/project configurations. Plugin
-manifests still invoke `mcp-serve`. An explicit `host setup --write <file>` edits
+Runtime preparation requires `h2a.central.enabled=true`. After successful
+preparation, run can invoke `host setup --write` for the host. Restore sets
+the environment and a re-entered run can write the host configuration.
+Interactive restore starts without a central probe. If an attach-only client
+finds no live owner, preparation degrades immediately and retains the session's
+sidecar policy. Only bridges retry. The command `host setup --write <file>` edits
 only `mcpServers.h2a`, preserves all surrounding bytes and entries, and backs up
 an existing file. Tracked files require `--allow-tracked`. Invalid/ambiguous JSON
 is refused, including with `--force`; use the host's editor to repair it.
 
-R6 is closed by the zero-project-write invariant and byte-preservation tests
-on the exact pre-incident Graphify file (SHA-256
+Ordinary bridge attachment leaves project files alone. Writer tests verify
+byte preservation on the exact pre-incident Graphify file (SHA-256
 `4cb2e5d3186cb16665c91b69f7e93be1d9bc9eda61b5bab8a7adfcea8eb50f41`).
 The historical cause remains unknown: the published 0.98.0 writer retained
 Graphify in reproduction. See the [qualification report](reviews/mcp-central-default-claude.md).
 
 The protected rendezvous is `h2a-mcp-central/marker.json` beneath the current
 private `XDG_RUNTIME_DIR`, otherwise `/run/user/<uid>`. Without a systemd runtime,
-use the fixed private `/tmp/h2a-mcp-runtime-<uid>` fallback. Ownership, file type
+choose an explicit private `--runtime-base` consistently. Ownership, file type
 and permissions are checked; an insecure existing path is refused. The daemon
 binds an ephemeral numeric loopback port and publishes it with its credential
 and generation in a `0600` marker. No credential appears in a host config.
@@ -66,10 +83,10 @@ transaction and writer-gate guards without reading `operation-*.json`, verifies
 (`500 ms`), and lets the successor settle orphaned prior-generation `pending`
 operations to `unknown` (`execution_owner_dead`) on `drain()` once
 `ledgerMigrationComplete` is `true`. On a stalled initial handshake (`1.5 s`),
-the shim verifies `/_h2a-central/ping` (`500 ms`) and triggers `ensure()`
+a launch-capable shim checks `/_h2a-central/ping` (`500 ms`) and can trigger `ensure()`
 outside active `live-transfer` `PUBLISHED`/`RETIRED` states.
 
-An attached shim also relaunches a crashed owner. When its marker still names
+A launch-capable shim also relaunches a crashed owner. When its marker still names
 its own generation, the recorded process is dead (`ownerLiveness`) and the
 ping fails, the shim calls `ensure()`. The preclaim and the startup reservation
 admit a single launcher: the other shims are refused and attach to the

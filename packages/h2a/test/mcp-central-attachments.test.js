@@ -1451,9 +1451,11 @@ test("direct connect honors io.env and never replaces a failed handshake", async
     assert.equal(await runCentralMcpConnect(flags, { ...io, signal: AbortSignal.abort() }), 1);
     assert.match(stderr.read().toString(), /autoStart.*boolean/);
     writeFileSync(config, '{"h2a":{"central":{"autoStart":false}}}');
+    await assert.rejects(ensureCentralForShim(true, { env: io.env, runtimeBase: f.runtimeBase }), /attach-only/);
+    const directory = join(f.runtimeBase, "h2a-mcp-central");
+    assert.equal(existsSync(directory), false);
     const backend = await signedFixtureBackend(f, () => jsonResponse({}));
     await new Promise(resolve => backend.server.close(resolve));
-    const directory = join(f.runtimeBase, "h2a-mcp-central");
     const snapshot = () => readdirSync(directory, { recursive: true }).sort().flatMap(name => {
       const path = join(directory, name);
       return statSync(path).isFile() ? [[name, readFileSync(path)]] : [];
@@ -1463,7 +1465,7 @@ test("direct connect honors io.env and never replaces a failed handshake", async
     assert.ok((await channel.call("initialize")).result);
     const response = await channel.call("tools/call", { name: "h2a_identity_status", arguments: {} });
     assert.deepEqual(response.error.data, { code: "central_unavailable", retrySafe: true });
-    assert.doesNotMatch(response.error.message, /disabled|foreign_installation|autoStart/);
+    assert.doesNotMatch(response.error.message, /disabled|foreign_installation|autoStart|central_root_mismatch/);
     assert.deepEqual(snapshot(), before);
   } finally {
     channel.close();

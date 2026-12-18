@@ -252,6 +252,12 @@ h2a remote mirror --url <endpoint> --instance <id> --private-key <pem> \
 `TimeoutStopSec=15`, `MemoryMax=1536M`, and an internal `node:worker_threads`
 loopback watchdog probing `/_h2a-central/ping` every 2 s.
 
+**Before installation**, hold client relaunch, run and restore. Follow the
+[supervised cutover runbook](../../docs/runbooks/mcp-central-supervised.md)
+to set and verify `"autoStart": false` under `h2a.central` in each client config
+before drain. The unit's `central.env` cannot set bridge policy. Keep the hold
+until authenticated status confirms that the service owns the generation.
+
 ## Pre-install check (prefix and `H2A_ROOT`)
 
 Before enabling the unit, verify the installed `h2a` prefix and `H2A_ROOT`:
