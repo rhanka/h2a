@@ -13,6 +13,9 @@
  */
 
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import fs from "node:fs";
+import { createLocalStore } from "../dist/index.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -217,4 +220,105 @@ const POLLUTED_CAPTURE = [
 test("paneIsReady(muse): true on the clean capture, false when diagnostics overwrote the status line", () => {
   assert.equal(paneIsReady(CLEAN_CAPTURE, "muse"), true);
   assert.equal(paneIsReady(POLLUTED_CAPTURE, "muse"), false);
+});
+
+// Model a private state volume outside the checkout. All actual I/O stays
+// inside the disposable worktree fixture, including rotation and links.
+function traceVolume(t) {
+  const dir = scratch();
+  const volume = "/fictitious-state";
+  const map = p => typeof p === "string" && (p === volume || p.startsWith(volume + "/"))
+    ? dir + p.slice(volume.length) : p;
+  for (const name of ["lstatSync", "mkdirSync", "openSync", "renameSync", "unlinkSync", "rmdirSync", "existsSync"]) {
+    const original = fs[name];
+    t.mock.method(fs, name, (path, ...args) => {
+      if (name === "renameSync") args[0] = map(args[0]);
+      return original(map(path), ...args);
+    });
+  }
+  const previous = process.env.H2A_WAKE_TRACE_DIR;
+  process.env.H2A_WAKE_TRACE_DIR = join(volume, "trace");
+  t.after(() => {
+    if (previous === undefined) delete process.env.H2A_WAKE_TRACE_DIR;
+    else process.env.H2A_WAKE_TRACE_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { dir, volume, trace: join(dir, "trace"), file: join(dir, "trace", "wake.jsonl") };
+}
+
+test("wrapper_wake_trace_survives_inherited_tty_without_payload", async (t) => {
+  const { dir, trace, file } = traceVolume(t);
+  const root = join(dir, "store");
+  const store = createLocalStore({ root });
+  const stdin = new PassThrough();
+  const tty = fakeTTY();
+  const instance = "muse:fictitious-reader";
+  const workspace = { id: "ws:fictitious", host: "muse", label: "fictitious", path: dir };
+  const target = "h2a-fictitious-pty";
+  const privateKeyPem = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });
+  const calls = [];
+  let server;
+  const done = runMcpStdio({
+    root, store, stdin, stderr: tty.stream, stdout: new PassThrough(), workspaceRoot: dir,
+    sessionEnv: {
+      H2A_NATIVE_PTY_SESSION: target, H2A_NATIVE_TARGET_SESSION: target,
+      H2A_NATIVE_PRESENCE_BINDING: "muse:00000000-0000-4000-8000-000000000001",
+      H2A_NATIVE_PRESENCE_NAME: "fictitious", H2A_MCP_CENTRAL: "0", SECRET: "env-canary"
+    },
+    autoOpen: { instance, workspace, host: "muse" },
+    wake: {
+      privateKeyPem, nativeSessionId: target, wakePendingInbox: true, selfWakeTargetRequired: true,
+      driver: { drive(request) { calls.push(request); return calls.length > 1; } }
+    },
+    notifyIntervalMs: 60_000,
+    onServer(s) { server = s; }
+  });
+  try {
+    const [row] = server.sessions.list();
+    assert.equal(row.instance, instance);
+    store.readInbox = () => { throw new Error("read-error-canary"); };
+    server.notifications.tick();
+    assert.equal(calls.length, 0);
+    store.readInbox = () => [{
+      id: "envelope-canary", actor: { instance: "peer:sender-canary" },
+      body: { topic: "topic-canary", text: "message-canary" }
+    }];
+    for (let i = 0; i < 3; i++) {
+      server.notifications.tick();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(calls.map(c => c.to), [target, target], "one retry, then deduplicated");
+    server.sessions.open({ instance, workspace, host: "muse", pid: process.pid });
+    assert.equal(server.sessions.holds(row.sessionId), false);
+    assert.equal(tty.captured(), "");
+    assert.ok(existsSync(file), "opted-in wrapper wake trace missing under inherited TTY");
+    assert.equal(fs.statSync(trace).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const raw = fs.readFileSync(file, "utf8");
+    for (const secret of ["canary", "fictitious", "PRIVATE KEY", privateKeyPem.split("\n")[1],
+      row.sessionId, dir, calls[0].instructionLine, "mcp-serve", "H2A_", "00000000-0000"]) {
+      assert.ok(!raw.includes(secret));
+    }
+    const events = raw.trim().split("\n").map(line => JSON.parse(line));
+    for (const event of events) {
+      assert.ok(Number.isFinite(event.time));
+      assert.equal(event.route, "standalone");
+      assert.equal(event.role, "wrapper");
+      assert.equal(event.targetPresent, true);
+      for (const field of ["launch", "instance", "workspace", "row"]) {
+        assert.match(event[field], /^[a-f0-9]{24}$/);
+        assert.equal(event[field], events[0][field]);
+      }
+    }
+    for (const stage of ["route", "arm", "read-failed", "poll", "decision", "retired"]) {
+      assert.ok(events.some(e => e.stage === stage), stage);
+    }
+    const receipts = events.filter(e => e.stage === "receipt");
+    assert.deepEqual(receipts.map(e => e.result), ["failed", "ok"]);
+    assert.match(receipts[0].ids, /^[a-f0-9]{24}$/);
+    assert.equal(receipts[0].ids, events.find(e => e.stage === "decision").ids);
+  } finally {
+    stdin.end();
+    await done;
+  }
 });
