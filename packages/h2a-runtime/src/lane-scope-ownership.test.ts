@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as scope from "./lane-scope.js";
@@ -42,9 +42,8 @@ it("manifest-before-spawn", async () => {
   const manifest = { schema: "h2a.lane-ownership.v1", scopeUnit: spec.unit, state: "starting" };
   const allocation = scope.allocateScopeRun(manifestPath, tmpBase, manifest);
   expect(statSync(allocation.tmpDir).mode & 0o777).toBe(0o700);
-  const child = new EventEmitter() as ChildProcess;
-  child.pid = 777;
-  child.stdin = Object.assign(new EventEmitter(), { write: vi.fn() }) as unknown as ChildProcess["stdin"];
+  const stdin = Object.assign(new EventEmitter(), { write: vi.fn() });
+  const child = Object.assign(new EventEmitter(), { pid: 777, stdin }) as unknown as ChildProcess;
   const cgroupPath = "/user.slice/h2a-agents.slice/" + spec.unit;
   const beforeRelease = vi.fn(() => expect(child.stdin?.write).not.toHaveBeenCalled());
   const spawn = vi.fn(() => {
@@ -69,4 +68,7 @@ it("manifest-before-spawn", async () => {
   expect(existsSync(allocation.tmpDir)).toBe(true);
   const other = scope.allocateScopeRun(join(root, "other.lane.json"), tmpBase, manifest);
   expect(other.tmpDir).not.toBe(allocation.tmpDir);
+  const allocations = readdirSync(tmpBase).sort();
+  expect(() => scope.allocateScopeRun(join(root, "missing", "failed.lane.json"), tmpBase, manifest)).toThrow();
+  expect(readdirSync(tmpBase).sort()).toEqual(allocations);
 });
