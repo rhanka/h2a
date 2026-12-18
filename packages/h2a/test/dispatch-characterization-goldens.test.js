@@ -69,7 +69,7 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // Remote identity (increment 1): adds `h2a remote identity [--config-dir <path>] [--json]`
 // (+53 bytes, cli.ts renderCliHelp only).
 // Remote identity --create (increment 2): adds `[--create]` (+11 bytes, cli.ts renderCliHelp only).
-const CORE_HELP_SHA256 = "454e0fa1d43c282fffe41b17e290d682cffac7bbe54e93d3516ad68fc9c0a144";
+const CORE_HELP_SHA256 = "78dcd6d6ede287b0b6fae7206663072919667890f03925437b45b9584700c1a8";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -194,7 +194,8 @@ function assertCoreHelp(result) {
   // `--repair --host [--dry-run] (--backup-and-replace | --preserve)` line (lot B, #976).
   // + 53 for `h2a remote identity [--config-dir <path>] [--json]` (increment 1).
   // + 11 for `[--create]` on `h2a remote identity` (increment 2).
-  assert.equal(Buffer.byteLength(result.stdout), 17697);
+  // - 94 for the claim-based conductor help line (#1098).
+  assert.equal(Buffer.byteLength(result.stdout), 17603);
 }
 
 function assertMissingRuntime(result, firstToken) {

@@ -123,7 +123,8 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const result = { ...empty, candidates, live: candidates.length > 0 };
   try {
     const { events, revision } = claimJournal(root);
-    const aliases = binding && binding.gitCommonDir === common ? [binding.legacyWorkspaceId] : inWorkspace.map(s => legacyPathWorkspaceId(s.workspace!.path!));
+    const aliases = binding && binding.gitCommonDir === common ? [binding.legacyWorkspaceId]
+      : inWorkspace.flatMap(s => s.workspace?.path ? [legacyPathWorkspaceId(s.workspace.path)] : []);
     if (!opts.workspacePath && !opts.gitCommonDir && events.some(e => canonicalAddress(e.workspaceId) === targetId && normalizeGitCommonDir(e.gitCommonDir) !== common))
       return { ...result, reason: "claim-clone-ambiguous" };
     const standing = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common });
