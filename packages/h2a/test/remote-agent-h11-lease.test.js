@@ -23,6 +23,7 @@ async function fixture(t) {
   const host = new NativeTerminalHost({
     generation: "fixture-gen", replayBytesPerSession: 1024, registryPath: join(root, "registry.json"),
     readLeaderStartTime: () => 1, readApplicationForeground: () => undefined,
+    reaper: { isGroupAlive: () => false, killGroup: assert.fail, describeGroup: () => "" },
     spawner: () => ({
       pid: 51000, pgid: 51000, cols: 80, rows: 24, onData: subscribe, onExit: subscribe,
       write: text => writes.push(text), resize() {}, kill() {}
@@ -43,11 +44,12 @@ async function fixture(t) {
   const share = { configDir: root, env: { HOME: root }, sid, hostGeneration: generation, incarnation };
   const { shareRevision } = setShareOptIn({ ...share, liveChat: true }).entry;
   const f = { writes, effects, checks, local, boot: 0, allowed: true, revoke: () => revokeAllShareOptIns(share) };
-  const clock = createLeaseDeadlineClock({
+  let clock = createLeaseDeadlineClock({
     wallNow: () => now + f.boot, monoNow: () => f.boot, bootNow: () => f.boot,
     readyServerTimeMs: now, bootWhenAuthWasSentMs: 0, monoWhenAuthWasSentMs: 0,
     qualifiedClock: { bootTimeMs: 0, utcMs: now, utcErrorBoundMs: 5 }
   });
+  f.replaceClock = () => { clock = { ...clock }; };
   const port = await defaultConnectNativeControlPort(socketPath);
   f.port = port;
   const validate = port.validateRemoteOperation;
@@ -163,5 +165,19 @@ test("H11 checks the captured allocation in the terminal queue before IPC", asyn
   resume.resolve();
   assert.deepEqual(await Promise.all([first, next]), [false, false]);
   assert.equal(probes, 1);
+  assert.deepEqual(f.effects, []);
+});
+
+test("H11 an identical replacement channel cannot inherit the previous allocation's lease", async t => {
+  const f = await fixture(t);
+  f.reuse();
+  assert.equal(await f.run(send), false);
+  assert.deepEqual(f.effects, []);
+});
+
+test("H11 a qualified clock replaced during validation invalidates the queued grant", async t => {
+  const f = await fixture(t);
+  f.race = () => { f.replaceClock(); };
+  assert.equal(await f.run(send), false);
   assert.deepEqual(f.effects, []);
 });
