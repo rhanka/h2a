@@ -23,6 +23,7 @@ import {
   type NativeTerminalOwnerHostProbe,
   type NativeTerminalOwnerHostStatus,
 } from "./host.js";
+import { closeAllNativeTerminalOpClients, runNativeTerminalOp } from "./op.js";
 import { HOST_FAULT_COUNTERS, hostFaultCounters } from "./fault-counters.js";
 import { hostLogSinkDiagnostics } from "./crash-safe-log.js";
 import type { NativeTerminalStopSignal } from "./protocol.js";
@@ -68,6 +69,7 @@ afterEach(async () => {
 async function service(options: { replayBytesPerSession?: number } = {}): Promise<{
   socketPath: string;
   server: NativeTerminalHostServer;
+  host: NativeTerminalHost;
   client: NativeTerminalClient;
   ptys: Map<string, StubPty>;
 }> {
@@ -92,7 +94,7 @@ async function service(options: { replayBytesPerSession?: number } = {}): Promis
     await server.close({ stopSessions: true });
     await rm(directory, { recursive: true, force: true });
   });
-  return { socketPath, server, client, ptys };
+  return { socketPath, server, host, client, ptys };
 }
 
 function createOptions(id: string) {
@@ -256,6 +258,165 @@ describe("native terminal local transport", () => {
       chunks: [{ seq: 1, data: "beta-output" }],
       state: expect.objectContaining({ id: "beta", status: "running" }),
     });
+  });
+
+  it("controller_recent_registry_and_pane_are_distinct", async () => {
+    const { socketPath, client, host, ptys } = await service();
+    const id = "fictional-worker";
+    await client.create(createOptions(id));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const drive = async (target = ["--id", id]) => {
+      const emit = vi.fn();
+      await runNativeTerminalOp(["node", "op", "drive", "--socket", socketPath, ...target,
+        "--profile", "claude", "--b64", Buffer.from("wake-line").toString("base64")], emit);
+      return emit.mock.calls[0]?.[0];
+    };
+    try {
+      const human = await client.acquireController(id, "keyboard");
+      expect(await drive()).toEqual({ outcome: "deferred", guard: "controller-held" });
+      await client.releaseController(human);
+      expect(await drive()).toEqual({ outcome: "deferred", guard: "recent-activity" });
+      clock.mockReturnValue(104_000);
+      vi.stubEnv("REMOTE_CLI_CONFIG_HOME", join(dirname(socketPath), "config"));
+      const target = ["--target", "claude:fictional-worker"];
+      const registry = resolveRegistryPath();
+      mkdirSync(dirname(registry), { recursive: true });
+      for (const contents of ["{", JSON.stringify({ entries: [{ label: id }] })]) {
+        writeFileSync(registry, contents);
+        expect(await drive(target)).toEqual({ outcome: "deferred", guard: "registry" });
+      }
+      writeFileSync(registry, JSON.stringify({ entries: [{ label: "unrelated" }] }));
+      expect(await drive(target)).toEqual({ outcome: "unresolved" });
+      const read = vi.spyOn(host, "readOutput").mockImplementationOnce(() => { throw new Error("no screen"); });
+      expect(await drive()).toMatchObject({ outcome: "deferred", guard: "capture-unavailable" });
+      read.mockRestore();
+      ptys.get(id)!.emitData("This session belongs to another account. Change login");
+      expect(await drive()).toMatchObject({ outcome: "failed", guard: "modal", code: "cli-account-mismatch" });
+      expect(ptys.get(id)!.write).not.toHaveBeenCalled();
+      expect((await client.state(id)).controller).toBeNull();
+    } finally {
+      closeAllNativeTerminalOpClients();
+      vi.unstubAllEnvs();
+      clock.mockRestore();
+    }
+  });
+
+  it("detached_visible_draft_never_gets_text_cr_or_fallback", async () => {
+    const { socketPath, client, ptys } = await service();
+    const id = "orchard";
+    await client.create(createOptions(id));
+    const pty = ptys.get(id)!;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const drive = async (...flags: string[]) => {
+      const emit = vi.fn();
+      await runNativeTerminalOp(["node", "op", "drive", "--socket", socketPath, "--id", id,
+        "--b64", Buffer.from("wake-line").toString("base64"), ...flags], emit);
+      return emit.mock.calls[0]?.[0];
+    };
+    try {
+      const human = await client.acquireController(id, "keyboard");
+      await client.write(human, "unfinished");
+      pty.emitData("❯ unfinished\r\n  muse-spark-1.3 · high · ~/orchard");
+      await client.releaseController(human);
+      clock.mockReturnValue(104_000);
+      expect(await drive("--profile", "muse", "--wake", "true")).toEqual({ outcome: "deferred", guard: "draft" });
+      expect((await client.state(id)).controller).toBeNull();
+      clock.mockReturnValue(7_300_000);
+      expect(await drive()).toEqual({ outcome: "deferred", guard: "draft" });
+      expect(pty.write.mock.calls).toEqual([["unfinished"]]);
+      expect((await client.state(id)).controller).toBeNull();
+      pty.emitData("\x1b[2J\x1b[H❯\r\n  muse-spark-1.3 · high · ~/orchard");
+      expect(await drive()).toEqual({ outcome: "driven" });
+      expect(pty.write.mock.calls).toEqual([["unfinished"], ["wake-line\r"]]);
+    } finally {
+      closeAllNativeTerminalOpClients();
+      clock.mockRestore();
+    }
+  });
+
+  it("zero_env_and_direct_zero_rpc_still_wait_4000ms", async () => {
+    const { socketPath, client, host, ptys } = await service();
+    const id = "wake";
+    await client.create(createOptions(id));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const acquire = vi.spyOn(host, "acquireAutomationControllerIfNoRecentHuman");
+    const direct = (ms: number) => client.acquireAutomationControllerIfNoRecentHuman(id, "drive", ms);
+    const drive = async () => {
+      const emit = vi.fn();
+      await runNativeTerminalOp(["node", "op", "drive", "--socket", socketPath, "--id", id,
+        "--b64", Buffer.from("wake-line").toString("base64")], emit);
+      // A legacy host relies on exactly the window the helper sends over the wire.
+      expect(acquire).toHaveBeenLastCalledWith(id, expect.any(String), 4_000);
+      return emit.mock.calls[0]?.[0];
+    };
+    try {
+      const human = await client.acquireController(id, "keyboard");
+      expect((await client.state(id)).lastHumanActivityAt).toBe(100_000);
+      clock.mockReturnValue(110_000);
+      await expect(direct(0)).rejects.toThrow(/already has a controller/);
+      await client.write(human, "typing");
+      expect((await client.state(id)).lastHumanActivityAt).toBe(110_000);
+      clock.mockReturnValue(120_000);
+      await client.releaseController(human);
+      expect((await client.state(id)).lastHumanActivityAt).toBe(120_000);
+
+      clock.mockReturnValue(119_999);
+      await expect(direct(0)).rejects.toThrow(/recent human activity/);
+      clock.mockReturnValue(123_999);
+      for (const value of ["0", "1", "3999", "1bad", undefined, "4000", "9000"]) {
+        vi.stubEnv("H2A_WAKE_DEFER_ACTIVITY_MS", value);
+        expect(await drive()).toEqual({ outcome: "deferred", guard: "recent-activity" });
+      }
+      expect(ptys.get(id)!.write.mock.calls).toEqual([["typing"]]);
+      await expect(direct(0)).rejects.toThrow(/recent human activity/);
+      clock.mockReturnValue(124_000);
+      await client.releaseController(await direct(0));
+      vi.stubEnv("H2A_WAKE_DEFER_ACTIVITY_MS", "0");
+      expect(await drive()).toEqual({ outcome: "driven" });
+      expect(ptys.get(id)!.write.mock.calls).toEqual([["typing"], ["wake-line\r"]]);
+    } finally {
+      closeAllNativeTerminalOpClients();
+      vi.unstubAllEnvs();
+      acquire.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it.each([[0, 4_000], [1, 4_000], [3_999, 4_000], [4_000, 4_000], [9_000, 9_000]])(
+    "enforces the automation RPC window %i at %i ms for a stale caller",
+    async (requested, effective) => {
+      const { client } = await service();
+      await client.create(createOptions("wake"));
+      const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+      const acquire = () => client.acquireAutomationControllerIfNoRecentHuman("wake", "legacy", requested);
+      try {
+        await client.releaseController(await client.acquireController("wake", "human"));
+        clock.mockReturnValue(100_000 + effective - 1);
+        await expect(acquire()).rejects.toThrow(/recent human activity/);
+        clock.mockReturnValue(100_000 + effective);
+        await client.releaseController(await acquire());
+        expect((await client.state("wake")).lastHumanActivityAt).toBe(100_000);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
+  it("rejects invalid activity stamps and malformed or absent automation windows", async () => {
+    const { client } = await service();
+    await client.create(createOptions("wake"));
+    const human = await client.acquireController("wake", "human");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(-1);
+    try {
+      await client.releaseController(human);
+    } finally {
+      clock.mockRestore();
+    }
+    const acquire = (ms: number) => client.acquireAutomationControllerIfNoRecentHuman("wake", "drive", ms);
+    await expect(acquire(0)).rejects.toThrow(/recent human activity/);
+    for (const value of [-1, 1.5, "0", undefined]) {
+      await expect(acquire(value as number)).rejects.toThrow(/non-negative safe integer/);
+    }
   });
 
   it("should record omitted controller provenance on the human-safe side", async () => {

@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { createLocalStore, verifyEnvelopeSignature } from "../../dist/index.js";
+import { createLocalStore, parseSignedDriveInstruction, verifyEnvelopeSignature } from "../../dist/index.js";
 import { waitForIdentity } from "./identity-readiness.js";
 
 if (process.argv.includes("--version")) {
@@ -14,12 +14,14 @@ if (process.argv.includes("--version")) {
 assert.equal(process.env.H2A_NATIVE_TARGET_SESSION, undefined);
 assert.ok(process.stdin.isTTY && process.stdout.isTTY);
 process.stdin.setRawMode(true);
-process.stdout.write(">\n? for shortcuts\n");
+const draw = text => process.stdout.write(`\x1b[2J\x1b[H❯ ${text}\r\n  muse-spark-1.3 · high · ~/orchard`);
+draw("");
 writeFileSync("agent.pid", String(process.pid));
 let input = "";
 process.stdin.on("data", bytes => {
   appendFileSync("input", bytes);
   input += bytes;
+  if (input === "unfinished") draw(input);
 });
 const deadline = Date.now() + 30_000;
 while (!existsSync("start-provider")) {
@@ -67,6 +69,7 @@ while (!input.includes("\r") || !existsSync("verified")) {
   await delay(20);
 }
 if (input.includes("\r") && existsSync("verified")) {
+  assert.equal(parseSignedDriveInstruction(input.slice(0, -1))?.payload.instruction, "h2a inbox has pending mail.");
   const { envelopes } = await call("h2a_inbox", { instance, action: "read" });
   assert.equal(envelopes.length, 1);
   const [mail] = envelopes;

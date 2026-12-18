@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 
 import {
   buildH2aRunInvocation,
@@ -323,7 +324,53 @@ test("fail-closed pane input and relaunch guards block zero keystrokes when capt
   }
 });
 
+function assertGuardedTmuxSubmits(source) {
+  const file = ts.createSourceFile("relaunchers.ts", source, ts.ScriptTarget.Latest, true);
+  const statements = name => {
+    const fn = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    assert.ok(fn?.body, `missing ${name} in relaunchers.ts`);
+    return fn.body.statements;
+  };
+  const helper = statements("paneAllowsSubmit");
+  assert.equal(helper[0].getText(), 'const guard = guardPaneBeforeAutomatedInput(capture, profile, options?.mode ?? "cli-input");');
+  for (const statement of helper.slice(1, -1)) assert.doesNotMatch(statement.getText(), /\breturn\b/);
+  assert.equal(helper.at(-1).getText(), "return guard.ok && !veto;");
+
+  // Account for every send, including the async run alias. A guard in a sibling
+  // function or a later guard in the same function cannot cover an earlier send.
+  const sends = new Set();
+  function visit(node) {
+    if (ts.isStringLiteralLike(node) && ["send-keys", "paste-buffer"].includes(node.text)) sends.add(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  for (const [name, condition, reader, runner] of [
+    ["tmuxSendSubmit", 'typeof runtime.capture === "function"', "runtime.capture", "runtime.run"],
+    ["tmuxSendSubmitAsync", "cap", "await cap", "run"],
+  ]) {
+    const body = statements(name);
+    const check = body.find(node => ts.isIfStatement(node) && node.expression.getText() === condition);
+    assert.ok(check && ts.isBlock(check.thenStatement), `missing capture check in ${name}`);
+    const capture = check.thenStatement.statements;
+    assert.equal(capture[0].getText(), `const capture = ${reader}("tmux", ["capture-pane", "-p", "-t", target]);`);
+    assert.equal(capture.at(-1).getText(), "if (!paneAllowsSubmit(target, capture, profile, options)) return false;");
+    const guarded = [...sends].filter(send => send.pos > check.end && send.end < body.end);
+    assert.equal(guarded.length, 3, `expected guarded text and two Enter sends in ${name}`);
+    for (const send of guarded) {
+      const args = send.parent;
+      const call = args.parent;
+      assert.ok(ts.isCallExpression(call) && call.expression.getText() === runner && call.arguments[0].text === "tmux");
+      assert.ok(ts.isArrayLiteralExpression(args) && call.arguments[1] === args && args.elements[0] === send);
+      assert.deepEqual(args.elements.slice(0, 3).map(arg => arg.getText()), ['"send-keys"', '"-t"', "target"]);
+      assert.ok(send.pos - capture.end <= 600, `send too far from modal guard in ${name}`);
+      sends.delete(send);
+    }
+  }
+  assert.equal(sends.size, 0, "unguarded tmux input in relaunchers.ts");
+}
+
 test("static CI guard verifies serialized lock, classifier, and modal guards across launch & wake sites", () => {
+  assertGuardedTmuxSubmits(readFileSync(resolve(REPO_ROOT, "packages/h2a/src/runtime/drumbeat/relaunchers.ts"), "utf8"));
   const mustMatch = [
     ["packages/h2a-runtime/src/native-host.ts", /withAgyStartQueueAsync/],
     ["packages/h2a-runtime/src/native-host.ts", /withAgyStartQueueSync/],
@@ -338,8 +385,6 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
     ["packages/h2a-runtime/src/index.ts", /guardTmuxPaneBeforeInput\([^)]+\)[\s\S]{0,400}spawnSync\("tmux",\s*\["send-keys"/],
     ["packages/h2a-runtime/src/native-terminal/op.ts", /guardPaneBeforeAutomatedInput/],
     ["packages/h2a-runtime/src/prompt-delivery.ts", /guardPaneBeforeAutomatedInput/],
-    ["packages/h2a/src/runtime/drumbeat/relaunchers.ts", /guardPaneBeforeAutomatedInput/],
-    ["packages/h2a/src/runtime/drumbeat/relaunchers.ts", /guardPaneBeforeAutomatedInput\([^)]+\)[\s\S]{0,600}runtime\.run\("tmux",\s*\["send-keys"/],
     ["packages/h2a/src/runtime/drumbeat/relaunchers.ts", /classifyCliCommand/],
     ["packages/h2a/src/runtime/drive/index.ts", /classifyCliCommand/],
     ["packages/h2a/src/runtime/drive/index.ts", /checkAgyTrustPrecheckSync/],
@@ -384,7 +429,7 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
     const content = readFileSync(file, "utf8");
     if (/(?:send-keys|paste-buffer)/.test(content)) {
       const callsTmuxSend =
-        /\b(?:spawn|spawnSync|execFile|execFileSync|runtime\.run)\s*\([^;]{0,300}(?:send-keys|paste-buffer)/.test(content);
+        /\b(?:spawn|spawnSync|execFile|execFileSync|run|runAsync)\s*\([^;]{0,300}(?:send-keys|paste-buffer)/.test(content);
       if (callsTmuxSend) {
         assert.ok(
           allowedTmuxSendFiles.has(rel),
@@ -558,6 +603,8 @@ esac
     mkdirSync(sockDir, { recursive: true, mode: 0o700 });
     const sockPath = join(sockDir, "host.sock");
     let currentRaw = bChildRaw;
+    let redraw;
+    let latestSeq = 1;
     const writes = [];
     const srv = createServer((conn) => {
       let buf = "";
@@ -595,9 +642,14 @@ esac
               incarnation: "inc-1",
             };
           } else if (req.operation === "read-output") {
+            if (redraw && req.params.afterSeq === latestSeq) {
+              currentRaw = redraw;
+              redraw = undefined;
+              latestSeq++;
+            }
             result = {
-              chunks: [{ seq: 1, data: currentRaw }],
-              latestSeq: 1,
+              chunks: req.params.afterSeq === latestSeq ? [] : [{ seq: latestSeq, data: currentRaw }],
+              latestSeq,
             };
           } else if (req.operation === "write") {
             writes.push(req.params?.data ?? "");
@@ -634,9 +686,22 @@ esac
       }
       assert.equal(writes.length, 0, "op drive must emit ZERO writes on B-child.raw");
 
-      // B-4: Normal claude & codex screens drive cleanly via op.js drive.
+      currentRaw = "❯\r\n  muse-spark-1.3 · high · ~/orchard";
+      redraw = "❯ unfinished\r\n  muse-spark-1.3 · high · ~/orchard";
+      const changed = await runOpDrive([]);
+      assert.deepEqual(JSON.parse(changed.stdout), { outcome: "deferred", guard: "draft" });
+      currentRaw = "unrecognized";
+      const unclear = await runOpDrive(["--require-clear", "true"]);
+      assert.deepEqual(JSON.parse(unclear.stdout), { outcome: "deferred", guard: "draft" });
+      assert.deepEqual(writes, []);
+
+      // Both recordings still contain the unsent text "abcdef". Only a fresh
+      // empty composer after the recording is eligible for a wake.
       for (const [profile, raw] of [["claude", claudeReadyRaw], ["codex", codexReadyRaw]]) {
         currentRaw = raw;
+        const held = await runOpDrive(["--profile", profile]);
+        assert.deepEqual(JSON.parse(held.stdout), { outcome: "deferred", guard: "draft" });
+        currentRaw += "\x1b[2J\x1b[H" + (profile === "claude" ? "❯\r\n  claude · ~/orchard" : "›\r\n  gpt-5 · ~/orchard");
         const res = await runOpDrive(["--profile", profile]);
         assert.equal(res.status, 0, res.stderr);
         assert.equal(JSON.parse(res.stdout.trim()).outcome, "driven");
@@ -649,13 +714,17 @@ esac
     // B-4: localTmuxDriver succeeds on normal claude & codex screens even quoting modal phrases.
     for (const [profile, cmd, screen] of [
       ["claude", "claude", `${await renderTerminalScreen(claudeReadyRaw)}\nHooks need review, Trust and continue, Welcome to Claude Code\n❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)`],
-      ["codex", "codex", `${await renderTerminalScreen(codexReadyRaw)}\nHooks need review, Trust and continue, Do you trust the contents of this project?\n› Ask Codex\n· ~/src/h2a`],
+      ["codex", "codex", `${await renderTerminalScreen(codexReadyRaw)}\nHooks need review, Trust and continue, Do you trust the contents of this project?\n◆ Result\n›\n  gpt-5 · ~/orchard`],
     ]) {
       const sent = [];
       const driver = localTmuxDriver({
         runtime: {
           run: (f, a) => { sent.push([f, ...a]); return true; },
-          capture: () => screen,
+          capture(_file, [command]) {
+            if (command === "display-message") return "s\n";
+            if (command === "list-clients") return `${Math.floor(Date.now() / 1000) - 60}\n`;
+            if (command === "capture-pane") return screen;
+          },
         },
       });
       assert.equal(

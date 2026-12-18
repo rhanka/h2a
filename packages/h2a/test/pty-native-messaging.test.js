@@ -127,7 +127,6 @@ async function startNativePair(profiles) {
     ...process.env,
     H2A_NATIVE_SOCKET: socketPath,
     REMOTE_CLI_CONFIG_HOME: configHome,
-    H2A_WAKE_DEFER_ACTIVITY_MS: "0",
   };
   const setsid = existsSync("/usr/bin/setsid") ? "/usr/bin/setsid" : "/bin/setsid";
   const host = spawn(
@@ -359,16 +358,7 @@ async function assertDelivered(fixture, target, receiver, expectedEnvelope) {
     },
     "native PTY must carry the same signed inbox-wake line shape as local-tmux",
   );
-  const wakeMatch = /^\[h2a-wake reason=inbox from=(\S+) topic=(\S+) at=(\S+)\] automatic message from h2a — 1 new inbox envelope; run \/h2a receive to process\.$/.exec(
-    parsed.payload.instruction,
-  );
-  assert.ok(wakeMatch, "native PTY must receive the local-tmux inbox-wake instruction shape");
-  assert.equal(wakeMatch[1], expectedEnvelope.actor.instance);
-  assert.equal(wakeMatch[2], expectedEnvelope.body.topic);
-  assert.ok(
-    Math.abs(Date.parse(wakeMatch[3]) - Date.parse(parsed.payload.at)) < 1_000,
-    "wake tag and signed envelope must come from the same handler invocation",
-  );
+  assert.equal(parsed.payload.instruction, "h2a inbox has pending mail.");
   assert.equal(
     verifySignedDriveInstruction(instructionLine, {
       resolvePublicKeys: (instance) => fixture.store.listInstanceKeys(instance),
@@ -446,7 +436,6 @@ for (const [profile, previousProfile] of [
       PATH: `${bin}:/usr/bin:/bin`,
       H2A_SESSION_HOST: "native",
       H2A_NOTIFY_INTERVAL_MS: "20",
-      H2A_WAKE_DEFER_ACTIVITY_MS: "0",
       GIT_CEILING_DIRECTORIES: directory,
     });
     mkdirSync(workspace);
@@ -488,6 +477,12 @@ try {
 }
 `);
     }
+    const composer = {
+      codex: "›\r\n  gpt-5 · ~/orchard",
+      muse: "❯\r\n  muse-spark-1.3 · high · ~/orchard",
+      agy: ">\r\n? for shortcuts",
+      vibe: ">\r\nshift+tab to cycle · ? for shortcuts",
+    }[profile];
     writeFileSync(join(bin, profile), `#!${process.execPath}
 const { appendFileSync, writeFileSync } = require("node:fs");
 if (process.argv.includes("--version")) {
@@ -496,7 +491,7 @@ if (process.argv.includes("--version")) {
 }
 process.stdin.setRawMode(true);
 process.stdin.on("data", bytes => appendFileSync("agent.input", bytes));
-process.stdout.write(">\\n? for shortcuts\\n");
+process.stdout.write(${JSON.stringify(composer)});
 writeFileSync("agent.pid", String(process.pid));
 if (process.argv[2] === "resume" && ${JSON.stringify(profile)} === "codex") {
   require("node:child_process").spawn(process.execPath, [${JSON.stringify(readResumedInbox)}], { stdio: "inherit" });
@@ -610,7 +605,15 @@ registerHooks({ resolve(specifier, context, next) {
     assert.deepEqual(store.readInbox(deadInstance), []);
     const wake = await eventually(() => existsSync(capture) && readFileSync(capture, "utf8"),
       value => typeof value === "string" && value.endsWith("\r"), "signed wake on the live PTY");
-    assert.equal(parseSignedDriveInstruction(wake.trimEnd())?.payload.to, live.instance);
+    assert.match(wake, /^[^\r\n]+\r$/);
+    const verified = verifySignedDriveInstruction(wake.slice(0, -1), {
+      resolvePublicKeys: instance => store.listInstanceKeys(instance),
+      guard: createReplayGuard(),
+    });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.payload.from, live.instance);
+    assert.equal(verified.payload.to, live.instance);
+    assert.equal(verified.payload.instruction, "h2a inbox has pending mail.");
 
     async function exitAgent() {
       process.kill(agentPid, "SIGTERM");
