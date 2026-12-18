@@ -12,16 +12,19 @@ nice -n 19 timeout 120 bash packages/h2a/test/muse-m0/lab.bash offline
 
 The launcher verifies the fixture checksums, creates private directories
 under the checkout's `tmp/`, clears inherited settings and runs Node's
-test runner with concurrency 2. The top-level `muse-m0.test.js` registers
-the same cases for the repository's per-file execution reporter.
+test runner with concurrency 2. The Muse M0 workflow runs this same
+launcher inside the repository's filesystem sandbox. Keep the suite out
+of Node shard discovery because the shard spawn guard adds a second
+preload and environment variables that the guest must reject.
 
 ## What the observations mean
 
 * The ESM preload intercepts one import in a synthetic Node executable.
   A real fork, inherited IPC, status RPC, late identity getter, Ed25519
   challenge and successful pipe write exercise the boundary. The public
-  row in this test is synthetic. The separate signer tests supply and
-  vary the trusted public pin.
+  row supplies its own pin in this synthetic fork, so the fork proves
+  no independent trust. Separate signer tests vary the expected public
+  pin and the signing key independently.
 * The controller models process births, registry changes, grants, monitor
   loss and revocation in memory. The opaque message is passed directly
   between test objects. Evidence uses run-keyed tags. The private manifest
