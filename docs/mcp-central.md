@@ -434,3 +434,33 @@ the selected page's main document. Screenshots default to CSS pixels and accept
 `scale: "device"` for device pixels. A tool
 `filename` labels a lease-scoped artifact. Read its base64 chunks using
 `browser_read_artifact` with the returned handle and each `nextOffset`.
+
+## Diagnosing a missing inbox wake
+
+For one native launch, set `H2A_WAKE_TRACE_DIR` to a dedicated absolute
+directory in the environment of the process running the inbox reader.
+For example, with an existing private state parent you can use
+`H2A_WAKE_TRACE_DIR="$HOME/.local/state/h2a-wake" h2a run muse`.
+The standalone wrapper inherits this setting. For a central attachment the
+central process itself must have the setting. An attachment cannot select a
+destination for the daemon. Leave it unset to disable tracing on new launches.
+Inherited terminal diagnostics stay silent.
+
+Use a normalized path outside temporary directories and Git checkouts.
+The reader can create the final directory with mode `0700`. Ancestors must
+belong to the user or root and deny group and other writes. Links and
+non-private files are rejected. The reader appends JSON lines to
+`wake.jsonl`, rotating to `wake.jsonl.1` before the next line would exceed
+64 KiB. Both files use mode `0600`. A busy writer, unsafe destination or
+I/O error can drop records. A crash during a write can leave the
+`wake.jsonl.lock` directory behind. Use a fresh trace directory in that case.
+
+After auto-open, follow the launch, instance, workspace and presence row
+digests across events. Time is Unix milliseconds. Role and native target
+presence describe launch metadata and confer no authority. An empty poll
+has no `ids` digest. A read failure gets a separate event. The `ids` digest
+covers the ordered ID batch, which can shrink between polling and the
+wake decision. A refused decision skips the drive. A receipt reports the
+existing boolean drive result. Even `ok` leaves TUI submission and inbox
+consumption unconfirmed. The trace omits message contents, commands,
+credentials and raw errors. Treat the digests as linkable metadata.
