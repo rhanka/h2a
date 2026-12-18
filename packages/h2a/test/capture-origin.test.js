@@ -53,20 +53,12 @@ test("T3b-a: a line injected by wake, drive, restart, relaunch or an initial pro
   const { privateKey } = generateKeyPairSync("ed25519");
   const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 
-  const wakeLine = formatWakeLine(
-    [
-      {
-        protocol: "sentropic.h2a",
-        version: "0.1",
-        id: "env:1",
-        type: "event",
-        actor: { instance: "codex:peer", role: "AGENTS", scope: "scope:default" },
-        body: { kind: "message", topic: "status", text: "ping" },
-        createdAt: "2026-11-21T10:00:00.000Z",
-      },
-    ],
-    "2026-11-21T10:00:00.000Z",
-  );
+  const wakeLine = formatSignedDriveInstruction({
+    from: "claude:lead",
+    to: "claude:lead",
+    instruction: formatWakeLine(),
+    privateKeyPem,
+  });
 
   const driveLine = formatSignedDriveInstruction({
     from: "claude:lead",
@@ -80,6 +72,7 @@ test("T3b-a: a line injected by wake, drive, restart, relaunch or an initial pro
   const restartLine = "[h2a restart] resume after update";
 
   const markerCases = [
+    { name: "legacy wake", cli: "claude", text: "[h2a-wake reason=inbox count=2] reminder" },
     { name: "wake (marker)", cli: "claude", text: wakeLine },
     { name: "drive (marker)", cli: "claude", text: driveLine },
     { name: "restart (marker)", cli: "claude", text: restartLine },
