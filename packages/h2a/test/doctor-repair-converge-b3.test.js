@@ -69,7 +69,8 @@ function bridgeReport(report, host) {
   return entry.bridgeLock;
 }
 
-test("B-3 (i): doctor --repair converges drifted N-1 digest with quarantinePath", async () => {
+for (const drift of ["N-1 digest", "Claude wake flags"])
+test(`B-3 (i): doctor --repair converges drifted ${drift} with quarantinePath`, async () => {
   const iso = isolated("converge");
   try {
     const configPath = join(iso.home, ".claude.json");
@@ -81,7 +82,14 @@ test("B-3 (i): doctor --repair converges drifted N-1 digest with quarantinePath"
     trackPrior.publisher.packageVersion = "0.98.10";
     await withEnv({ HOME: iso.home, XDG_CONFIG_HOME: join(iso.home, ".config"), CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined }, async () => {
       const lockPath = defaultPluginBridgeLockPath("claude", "default");
-      provisionBridgeLock({ lockPath, host: "claude", profile: "default", h2aEntry: h2aPrior, trackEntry: trackPrior });
+      if (drift === "N-1 digest") {
+        provisionBridgeLock({ lockPath, host: "claude", profile: "default", h2aEntry: h2aPrior, trackEntry: trackPrior });
+      } else {
+        provisionBridgeLock({ lockPath, host: "claude" });
+        const old = readBridgeLock(lockPath);
+        old.bridge.args = ["registry-bridge", "serve", "--host", "claude", "--profile", "default", "--wake", "auto", "--auto-open"];
+        writeFileSync(lockPath, JSON.stringify(old));
+      }
       const priorBytes = readFileSync(lockPath, "utf8");
       const report = doctorHostInstallations({ home: iso.home, version: currentCliVersion(), repair: true, hosts: ["claude"], testHostCliReachable: () => true, runHostCommand: () => ({ ok: true }), testClaudeConfigurationOracle: { knownGood: { ok: true }, candidate: { ok: true } }, writeRepairMarker: () => {} });
       const bridge = bridgeReport(report, "claude");
@@ -91,7 +99,10 @@ test("B-3 (i): doctor --repair converges drifted N-1 digest with quarantinePath"
       assert.ok(existsSync(bridge.quarantinePath), "quarantine file must exist");
       assert.equal(readFileSync(bridge.quarantinePath, "utf8"), priorBytes, "quarantine holds exact prior bytes");
       assert.notEqual(readFileSync(lockPath, "utf8"), priorBytes, "lock re-provisioned to current digests");
-      readBridgeLock(lockPath);
+      const args = readBridgeLock(lockPath).bridge.args;
+      assert.equal(args.includes("--wake"), false);
+      assert.equal(args.includes("--auto-upgrade"), drift === "N-1 digest");
+      assert.ok(args.includes("--auto-open"));
       // Idempotent: a second repair converges nothing and quarantines nothing new.
       const convergedBytes = readFileSync(lockPath, "utf8");
       const beforeQ = readdirSync(dirname(lockPath)).filter((n) => n.startsWith("default.lock.json.quarantine-")).length;

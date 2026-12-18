@@ -162,13 +162,13 @@ test("LOT-4B (c): the renderer refuses an unknown host before any write", async 
   assert.deepEqual([sha256File(claudeAsset), sha256File(codexAsset)], before);
 });
 
-test("LOT-4B (d): generated declarations carry the legacy per-host context flags", () => {
+test("LOT-4B (d): generated declarations carry the per-host context flags", () => {
   const claudeAsset = JSON.parse(readFileSync(join(REPO, "packages/h2a/.claude-plugin/registry.mcp.json"), "utf8"));
   const codexAsset = JSON.parse(readFileSync(join(REPO, "packages/h2a/.codex-plugin/registry.mcp.json"), "utf8"));
   assert.deepEqual(claudeAsset.mcpServers.h2a.args, [
     "${CLAUDE_PLUGIN_ROOT}/scripts/h2a-bridge-shim.mjs",
     "registry-bridge", "serve", "--host", "claude", "--profile", "default",
-    "--wake", "auto", "--auto-open", "--auto-upgrade"
+    "--auto-open", "--auto-upgrade"
   ]);
   assert.deepEqual(codexAsset.mcpServers.h2a.args, [
     "registry-bridge", "serve", "--host", "codex", "--profile", "default",
