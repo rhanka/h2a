@@ -82,7 +82,7 @@
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@sentropic/cluster-mesh": "0.26.0",
     "@sentropic/contracts": "^0.3.0",
-    "@sentropic/engram": "0.28.0",
+    "@sentropic/engram": "0.32.0",
     "@sentropic/events": "^0.2.0",
     "@sentropic/llm-gateway": "0.23.2",
     "@sentropic/llm-mesh": "0.38.18",
