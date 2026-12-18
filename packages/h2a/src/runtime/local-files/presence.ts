@@ -38,9 +38,17 @@ import {
   type LocalStorePaths
 } from "./paths.js";
 import { observeProcess } from "../handover/admission.js";
+import { withLockSync } from "./locks.js";
 import { sweepOrphanFiles } from "./orphan-gc.js";
 import { randomBytes } from "node:crypto";
 import { listRecipientHints, rememberRecipient } from "./recipient-hints.js";
+
+export function withGovernanceLock<T>(root: string, fn: () => T): T {
+  const directory = join(realpathSync(root), "governance");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (realpathSync(directory) !== directory) throw new Error("invalid-governance-directory");
+  return withLockSync(join(directory, ".lock"), fn, { timeoutMs: 0 });
+}
 
 export interface PresenceWriteResult {
   /** Absolute path of the presence file on disk. */
@@ -156,7 +164,7 @@ function readBootTimeMs(): number | undefined {
     } finally {
       closeSync(fd);
     }
-    renameSync(tmpPath, finalPath);
+    withGovernanceLock(root, () => renameSync(tmpPath, finalPath));
     // Keep addressing evidence independently of TTL, explicit close and reap.
     // Best-effort only: a failed hint must not prevent activation or heartbeat.
     rememberRecipient(root, session);
@@ -202,7 +210,7 @@ export function readPresence(
   const session = readPresence(root, sessionId);
   if (session) rememberRecipient(root, session);
   try {
-    unlinkSync(file);
+    withGovernanceLock(root, () => unlinkSync(file));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw err;

@@ -114,7 +114,8 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
     requireProof((caller ? auth?.sessionId === self.sessionId : !env.H2A_INSTANCE || env.H2A_INSTANCE === actor) &&
       env.H2A_SESSION_CLASS !== "background" && !CHILD_MARKERS.some(k => env[k]?.trim()), "Ineligible caller");
     const signer = auth?.signer ?? { instance: actor, privateKeyPem: d.key?.(actor) ?? readFileSync(identityKeyPaths(root, actor).privateKeyPath, "utf8") };
-    verifyOperatorPossession(a, signer, ownerOperatorKeyId(signer.privateKeyPem), store.listInstanceKeys(actor));
+    const actorKeys = store.listInstanceKeys(actor);
+    verifyOperatorPossession(a, signer, ownerOperatorKeyId(signer.privateKeyPem), actorKeys);
     const path = source.workspace?.path, binding = path && (d.bind ? d.bind(path) : resolveLocalRepoBinding(path, readTrustMachineId() ?? "", env));
     requireProof(binding && !binding.isLinkedWorktree && path === binding.repoMainRoot && binding.workspaceId === source.workspace?.id, "Expected main clone");
     const { workspaceId, gitCommonDir, localCloneKey } = binding;
@@ -127,7 +128,7 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       store.listOrgMembership().some(g => g.instance === who && g.role === "CONTROL" && g.scope === workspaceId);
     requireProof(actor === a.agent || (!a.handover && !prior && control()), "Unauthorized turn");
     const aliases = [workspaceId, binding.legacyWorkspaceId].map(canonicalAddress);
-    const history = () => (d.events ?? listConductorClaims)(root).filter(e => aliases.includes(canonicalAddress(e.workspaceId)));
+    const history = () => (d.events ?? listConductorClaims)(root).filter(e => aliases.includes(canonicalAddress(e.workspaceId)) && e.gitCommonDir === gitCommonDir);
     const matches = (instance: string, ref: string) => (e: ReturnType<typeof history>[number]) =>
       e.instance === instance && e.at === ref && (!e.gitCommonDir || e.gitCommonDir === gitCommonDir);
     if (target?.host === "claude") {
@@ -154,7 +155,7 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       if (actor !== a.agent) await send(a.agent, { ...a, id, phase: "REQUEST", workspaceId, localCloneKey, session: source.sessionId, initiator: self.sessionId });
       return result;
     }
-    const active = () => (d.active ?? activeConductorClaims)(root, workspaceId, [binding.legacyWorkspaceId]);
+    const active = () => (d.active ?? activeConductorClaims)(root, workspaceId, [binding.legacyWorkspaceId], { gitCommonDir });
     const standing = active();
     requireProof(transfer || (standing.length === 1 && standing[0].instance === source.instance), "Expected sole incumbent");
     const claim = transfer ? prior!.claim : standing[0].at, name = "switch-" + id;
@@ -235,11 +236,13 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       }
       requireProof(!caller || caller()?.sessionId === self.sessionId, "Signer session changed");
       const state = readElection();
+      const writeProof = { env, identity: { state: "identity_ready", instance: actor, sessionId: self.sessionId },
+        transfer: { id, actorKeys, ref: a.release ? claim : prior.releasedAt, receiver: dest, participants: [source, target] } };
       const outcome = (phase: string, holder: string | null, next: string) => ({ ...result, run: facts.run, phase, holder, next });
       if (a.release && state.holder === from) {
         requireProof(state.at === claim && !state.candidates.some(c => c.roles.includes("CONDUCTOR")), "Rival or role fallback");
         event(-1, "claim", actor, claim);
-        const write = (d.release ?? handleConductorRelease)(root, args);
+        const write = (d.release ?? handleConductorRelease)(root, args, writeProof);
         const after = readElection(), releasedAt = event(-1, "release", from);
         requireProof(!("error" in write) && write.conductor === null && write.claimedBy === null && after.holder === null && event(-2, "claim", from, claim) <= releasedAt, "Release uncertain");
         await send(dest, { ...record, phase: "RELEASED", previous: a.release, releasedAt });
@@ -249,7 +252,7 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
         event(-2, "claim", from, claim);
         const releasedAt = event(-1, "release", from, prior.releasedAt);
         requireProof(releasedAt >= claim && prior.releasedAt === releasedAt, "Missing release proof");
-        const write = (d.claim ?? handleConductorClaim)(root, args, { identity: { state: "identity_ready", instance: actor, sessionId: self.sessionId }, env });
+        const write = (d.claim ?? handleConductorClaim)(root, args, writeProof);
         const after = readElection(), claimedAt = event(-1, "claim", dest);
         requireProof(!("error" in write) && write.conductor === dest && write.claimedBy === dest && after.holder === dest && after.at === claimedAt &&
           event(-2, "release", from, releasedAt) <= claimedAt, "Claim uncertain");
