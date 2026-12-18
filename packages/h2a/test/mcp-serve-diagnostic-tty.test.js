@@ -322,3 +322,124 @@ test("wrapper_wake_trace_survives_inherited_tty_without_payload", async (t) => {
     await done;
   }
 });
+
+test("wake trace is server opt-in only and rotates a single private generation", async t => {
+  const { trace, file } = traceVolume(t);
+  const { createWakeTrace } = await import("../dist/runtime/mcp/wake-trace.js");
+  const row = { instance: "agent:fictitious", sessionId: "sess:fictitious" };
+  const env = { H2A_NATIVE_TARGET_SESSION: "h2a-fictitious", H2A_WAKE_TRACE_DIR: process.env.H2A_WAKE_TRACE_DIR };
+  delete process.env.H2A_WAKE_TRACE_DIR;
+  createWakeTrace(env, true, row)?.("route");
+  assert.equal(existsSync(trace), false, "attachment cannot opt the daemon in");
+  process.env.H2A_WAKE_TRACE_DIR = env.H2A_WAKE_TRACE_DIR;
+  const emit = createWakeTrace(env, false, row);
+  emit("route");
+  const first = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(first.role, "companion");
+  for (let generation = 0; generation < 2; generation++) {
+    const full = String(generation).repeat(64 * 1024);
+    fs.writeFileSync(file, full);
+    emit("poll", undefined, Array.from({ length: 5000 }, (_, i) => "envelope-" + i));
+    assert.equal(fs.readFileSync(file + ".1", "utf8"), full);
+    assert.equal(fs.statSync(file + ".1").mode & 0o777, 0o600);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.ok(fs.statSync(file).size < 512);
+    assert.match(JSON.parse(fs.readFileSync(file, "utf8")).ids, /^[a-f0-9]{24}$/);
+  }
+  assert.deepEqual(fs.readdirSync(trace).sort(), ["wake.jsonl", "wake.jsonl.1"]);
+});
+
+test("wake trace rejects temporary, checkout, linked and non-private destinations", async t => {
+  const { dir, trace, file, volume } = traceVolume(t);
+  const { createWakeTrace } = await import("../dist/runtime/mcp/wake-trace.js");
+  const emit = (path = join(volume, "trace")) => {
+    process.env.H2A_WAKE_TRACE_DIR = path;
+    createWakeTrace({}, false, { instance: "muse:fictitious", sessionId: "sess:fictitious" })?.("route");
+  };
+  const temp = process.env.TMPDIR;
+  try {
+    process.env.TMPDIR = volume;
+    emit();
+    assert.equal(existsSync(trace), false);
+  } finally {
+    if (temp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = temp;
+  }
+  fs.writeFileSync(join(dir, ".git"), "gitdir: fictitious");
+  emit();
+  assert.equal(existsSync(trace), false);
+  fs.unlinkSync(join(dir, ".git"));
+  const destination = join(dir, "destination");
+  mkdirSync(destination, { mode: 0o700 });
+  fs.symlinkSync(destination, trace);
+  emit();
+  emit(join(volume, "trace", "child"));
+  assert.deepEqual(fs.readdirSync(destination), []);
+  fs.unlinkSync(trace);
+  mkdirSync(trace);
+  fs.chmodSync(trace, 0o750);
+  emit();
+  assert.equal(existsSync(file), false);
+  fs.chmodSync(trace, 0o700);
+  const victim = join(dir, "unrelated");
+  fs.writeFileSync(victim, "untouched", { mode: 0o600 });
+  for (const link of [fs.symlinkSync, fs.linkSync]) {
+    for (const path of [file, file + ".1"]) {
+      link(victim, path);
+      emit();
+      assert.equal(fs.readFileSync(victim, "utf8"), "untouched");
+      fs.unlinkSync(path);
+      assert.equal(existsSync(file), false);
+    }
+  }
+  fs.writeFileSync(file, "untouched");
+  fs.chmodSync(file, 0o640);
+  emit();
+  assert.equal(fs.readFileSync(file, "utf8"), "untouched");
+});
+
+test("central wake trace distinguishes failed reads, empty polls and targetless refusal", async t => {
+  const { dir, file } = traceVolume(t);
+  const root = join(dir, "store");
+  const store = createLocalStore({ root });
+  const stdin = new PassThrough();
+  const tty = fakeTTY();
+  let server, drives = 0;
+  const done = runMcpStdio({
+    root, store, stdin, stdout: new PassThrough(), stderr: tty.stream, workspaceRoot: dir,
+    sessionEnv: {}, centralAttachment: true, agentPid: process.pid, notifyIntervalMs: 60_000,
+    autoOpen: { instance: "claude:fictitious", host: "claude" },
+    wake: {
+      privateKeyPem: generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }),
+      driver: { drive() { drives++; return true; } }, selfWakeTargetRequired: true, wakePendingInbox: true
+    },
+    onServer(s) { server = s; }
+  });
+  try {
+    const deadline = Date.now() + 3000;
+    while (!server.sessions.list().length && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.equal(server.sessions.list().length, 1);
+    store.readInbox = () => { throw new Error("raw-error-canary"); };
+    server.notifications.tick(0);
+    store.readInbox = () => [];
+    server.notifications.tick(0);
+    store.readInbox = () => [{ id: "id-canary", body: { topic: "topic-canary" }, actor: { instance: "canary" } }];
+    server.notifications.tick(0);
+    await new Promise(resolve => setImmediate(resolve));
+    server.notifications.tick(0);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(tty.captured(), "");
+    assert.equal(drives, 0);
+    const raw = fs.readFileSync(file, "utf8");
+    assert.doesNotMatch(raw, /canary/);
+    const events = raw.trim().split("\n").map(line => JSON.parse(line));
+    assert.ok(events.every(e => e.route === "central" && e.role === "provider" && e.targetPresent === false));
+    assert.deepEqual(events.filter(e => e.stage === "decision").map(e => e.result), ["refused", "idle"]);
+    assert.ok(events.some(e => e.stage === "read-failed"));
+    assert.ok(events.some(e => e.stage === "poll" && !e.ids));
+    assert.ok(!events.some(e => e.stage === "receipt"));
+  } finally {
+    stdin.end();
+    await done;
+  }
+});
