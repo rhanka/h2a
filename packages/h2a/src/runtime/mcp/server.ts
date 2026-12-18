@@ -1,5 +1,4 @@
 import { directProvider } from "@sentropic/h2a-runtime/provider-evidence";
-import type { H2ASession } from "../../session.js";
 import { inspectTempUsage } from "../temp-usage.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { authorizeMcpVibeDelegation, liveWorkspaceSessions, preflightMcpRunAuthorization } from "../governance/vibe-delegation.js";
@@ -575,14 +574,13 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     return identityFailedError(st.cause, false,undefined,st);
   }
 
-  function provider(session: H2ASession) {
+  const provider: import("../governance/claims.js").ProviderProof = session => {
     const caller = quarantineCaller(), current = observe();
     if (caller?.generation && caller.sessionId === session.sessionId && caller.signer.instance === session.instance &&
         session.pid === process.pid && current?.sessionClass === "human" && current.cwd === session.workspace?.path &&
         session.instance.startsWith(current.host + ":") && JSON.stringify({ ...current, attemptId: caller.generation }) === JSON.stringify(session.providerEvidence))
       return { ...current, attemptId: caller.generation };
-    return undefined;
-  }
+  };
   function quarantineCaller(): QuarantineCaller | undefined {
     const status = identityStatus();
     if (status.state !== "identity_ready" || !status.signingAvailable) return undefined;

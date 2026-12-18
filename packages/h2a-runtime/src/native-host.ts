@@ -282,12 +282,12 @@ export type NativeSessionState = {
   readonly controlled?: boolean;
 } & Partial<import("./native-terminal/protocol.js").ApplicationForeground>;
 
-function providerForeground(state: NativeSessionState): NativeLaunchForeground {
+const providerForeground = (state: NativeSessionState) => (timeoutMs: number): NativeLaunchForeground => {
   if (state.applicationFacet === "cli" || !state.incarnation) return state;
-  const fresh = nativeSessionState(state.id, state.socketPath);
+  const fresh = decodeNativeStateProbe(runOp(["probe", "--id", state.id], { allowFailure: true, socketPath: state.socketPath, timeoutMs }));
   return fresh.state === "found" && fresh.session.pid === state.pid && fresh.session.generation === state.generation &&
     fresh.session.incarnation === state.incarnation ? fresh.session : state;
-}
+};
 export type NativeStartResult = {
   readonly name: string;
   readonly slug: string;
