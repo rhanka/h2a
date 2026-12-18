@@ -2957,7 +2957,10 @@ export async function runCentralMcpServe(
           const intervalMs = io.watchdogIntervalMs ?? DEFAULT_WATCHDOG_INTERVAL_MS;
           const timeoutMs = io.watchdogTimeoutMs ?? thresholds.timeoutMs;
           const maxFailures = io.watchdogMaxFailures ?? thresholds.maxFailures;
-          watchdog = startSupervisorWatchdog({ endpoint: started.endpoint, intervalMs, timeoutMs, maxFailures });
+          watchdog = startSupervisorWatchdog({
+            endpoint: started.endpoint, intervalMs, timeoutMs, maxFailures,
+            root, logDirectory: dirname(started.markerPath), env
+          });
           const ignored = thresholds.ignored.length ? ` (ignored ${thresholds.ignored.join(", ")})` : "";
           const line = `h2a mcp-central: watchdog intervalMs=${intervalMs} timeoutMs=${timeoutMs} maxFailures=${maxFailures}${ignored}\n`;
           await appendFile(join(dirname(started.markerPath), "mcp-central.log"), line, { mode: 0o600 })
