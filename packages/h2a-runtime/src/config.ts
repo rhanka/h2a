@@ -626,12 +626,8 @@ function parsePluginInstall(raw: unknown): PluginInstall | undefined {
 
 // Resolved lazily so tests can redirect the config home via
 // REMOTE_CLI_CONFIG_HOME without clobbering the real ~/.config.
-function configHome(): string {
-  return process.env.REMOTE_CLI_CONFIG_HOME ?? homedir();
-}
-
-function sentropicHome(): string {
-  return join(configHome(), ".config", "sentropic");
+function sentropicHome(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.REMOTE_CLI_CONFIG_HOME ?? env.HOME ?? homedir(), ".config", "sentropic");
 }
 
 // ②b — the config home is migrating remote-cli/ -> h2a/. `h2a/` is canonical
@@ -641,14 +637,15 @@ const LEGACY_CONFIG_DIR = "remote-cli";
 const CANONICAL_CONFIG_DIR = "h2a";
 
 /** Directory h2a reads/writes: canonical `h2a/` if present, else legacy. */
-export function resolveConfigDir(): string {
-  const canonical = join(sentropicHome(), CANONICAL_CONFIG_DIR);
+export function resolveConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+  const home = sentropicHome(env);
+  const canonical = join(home, CANONICAL_CONFIG_DIR);
   if (existsSync(canonical)) return canonical;
-  return join(sentropicHome(), LEGACY_CONFIG_DIR);
+  return join(home, LEGACY_CONFIG_DIR);
 }
 
-export function resolveConfigPath(): string {
-  return join(resolveConfigDir(), "config.json");
+export function resolveConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(resolveConfigDir(env), "config.json");
 }
 
 export interface ConfigHomeMigration {

@@ -197,9 +197,8 @@ test("switch checks launches and eligibility with injected caller observations",
 import { governanceFixture } from "./helpers/agent-switch.js";
 import { randomUUID } from "node:crypto";
 
-test("claudeReleasesThenMuseWinsAndHandsBack", async () => {
-  const f = governanceFixture();
-  const transfer = async (from, to, id) => {
+function verifiedTransfer(f) {
+  return async (from, to, id, beforeConfirmation = () => {}) => {
     const offer = await f.mcp(from, { agent: from, to, handover: id });
     assert.equal(offer.phase, "OFFER", offer.error);
     const ready = await f.turn(to, "ready");
@@ -226,12 +225,19 @@ test("claudeReleasesThenMuseWinsAndHandsBack", async () => {
     const ack = await f.turn(from, "release", readyRef);
     assert.equal(ack.phase, "ACK", ack.error);
     assert.equal(JSON.parse(f.messages.at(-1).body.text).previous, claimed);
+    beforeConfirmation();
     f.reply(to, from, { phase: "CONFIRMED", id, previous: f.last(), address: to, evidence: "CI run 42 passed", decision: "accept lane A", go: "owner review outstanding" });
     const confirmed = await f.turn(to, "claim", releasedRef);
     assert.equal(confirmed.phase, "CONFIRMED", confirmed.error);
     assert.ok(confirmed.next.includes("STOP_PENDING"));
     assert.equal(f.election.conductor, to);
+    assert.equal(confirmed.holder, to);
+    return confirmed;
   };
+}
+
+test("claudeReleasesThenMuseWinsAndHandsBack", async () => {
+  const f = governanceFixture(), transfer = verifiedTransfer(f);
   await transfer(source, muse, f.id);
   const revision = randomUUID();
   f.doc.text = f.handover(muse, f.claims[0].at, revision, "claude", "opus");
@@ -351,4 +357,134 @@ test("switch refuses handback to an unrelated registered Claude", async () => {
   assert.ok((await f.mcp(muse, { agent: muse, to: source, handover: f.id })).error);
   assert.deepEqual(f.writes, []);
   assert.equal(f.messages.length, 0);
+});
+
+import { join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+
+function paneFixture() {
+  const f = governanceFixture(), writes = [];
+  f.env.REMOTE_CLI_CONFIG_HOME = f.root;
+  f.registry[0].convId = randomUUID();
+  f.registry[2].convId = randomUUID();
+  f.deps.writePortfolioPin = args => {
+    writes.push(args);
+    return { ok: true, status: "saved", changed: true };
+  };
+  const confirm = change => verifiedTransfer(f)(source, muse, f.id, () => {
+    assert.deepEqual(writes, [], "no pane writes through ACK");
+    change?.();
+  });
+  return { ...f, confirm, paneWrites: writes };
+}
+
+test("missingReceiverIdPreservesConfirmedHolder", async () => {
+  const f = paneFixture();
+  delete f.registry[2].convId;
+  const result = await f.confirm();
+  assert.equal(result.pane?.status, "warning");
+  assert.match(result.pane.warning, /verify.*conversation/i);
+  assert.deepEqual(f.paneWrites, []);
+  assert.deepEqual(f.writes.map(w => w.type), ["release", "claim"]);
+});
+
+test("switchUsesInjectedConfigHome", async t => {
+  for (const dir of ["h2a", "remote-cli"]) {
+    const f = paneFixture(), configDir = join(f.root, ".config", "sentropic", dir);
+    mkdirSync(configDir, { recursive: true });
+    t.after(() => rmSync(f.root, { recursive: true }));
+    const configPath = join(configDir, "config.json");
+    const resolved = [];
+    if (dir === "remote-cli") {
+      f.deps.resolveConfigPath = env => {
+        resolved.push(env.REMOTE_CLI_CONFIG_HOME);
+        return join(env.REMOTE_CLI_CONFIG_HOME, "custom.json");
+      };
+    }
+    const result = await f.confirm();
+    assert.deepEqual(resolved, dir === "remote-cli" ? [f.root] : []);
+    assert.deepEqual(f.paneWrites, [{
+      action: "replace", configPath: dir === "h2a" ? configPath : join(f.root, "custom.json"),
+      convId: f.registry[0].convId, replacement: f.registry[2].convId,
+    }]);
+    assert.equal(result.pane.status, "updated");
+  }
+});
+
+test("pane requires the same exact participants at release and confirmation", async () => {
+  for (const change of [
+    f => f.registry[0].convId = randomUUID(),
+    f => f.registry[2].convId = randomUUID(),
+    f => f.registry[0].id = "other-run",
+    f => f.registry[2].label = f.registry[2].convId,
+    f => f.registry.push({ ...f.registry[0], id: "other-run" }),
+  ]) {
+    const f = paneFixture();
+    const result = await f.confirm(() => change(f));
+    assert.equal(result.pane.status, "warning", String(change));
+    assert.deepEqual(f.paneWrites, []);
+  }
+  const late = paneFixture();
+  delete late.registry[2].convId;
+  const release = late.deps.release;
+  late.deps.release = (...args) => {
+    late.registry[2].convId = randomUUID();
+    return release(...args);
+  };
+  assert.equal((await late.confirm()).pane.status, "warning");
+  assert.deepEqual(late.paneWrites, []);
+  for (const change of [
+    f => delete f.registry[0].convId,
+    f => f.registry[2].convId = f.registry[2].label = "receiver",
+    f => f.registry[0].convId = f.sessions[0].sessionId,
+    f => f.registry[2].convId = muse,
+    f => f.registry[2].convId = " ",
+    f => f.registry[0].id = "unrelated-run",
+  ]) {
+    const f = paneFixture();
+    change(f);
+    const result = await f.confirm();
+    assert.equal(result.pane.status, "warning", String(change));
+    assert.deepEqual(f.paneWrites, []);
+  }
+});
+
+test("layout conflicts and I/O failures leave the confirmed election intact", async () => {
+  for (const error of ["resolve", "write", "conflict"]) {
+    const f = paneFixture();
+    const fail = () => { throw new Error("private details"); };
+    if (error === "resolve") f.deps.resolveConfigPath = fail;
+    if (error === "write") f.deps.writePortfolioPin = fail;
+    if (error === "conflict") f.deps.writePortfolioPin = () => ({ ok: false, status: "ambiguous", reason: "duplicate" });
+    const result = await f.confirm();
+    assert.equal(result.pane.status, "warning");
+    assert.match(result.pane.warning, /check.*layout/i);
+    assert.doesNotMatch(result.pane.warning, /private details/);
+    assert.equal(result.error, undefined);
+    assert.deepEqual(f.writes.map(w => w.type), ["release", "claim"]);
+  }
+});
+
+test("same conversation and unpinned source are pane no-ops", async () => {
+  const same = paneFixture();
+  same.registry[2].convId = same.registry[0].convId;
+  assert.equal((await same.confirm()).pane.status, "noop");
+  assert.deepEqual(same.paneWrites, []);
+  const unpinned = paneFixture();
+  unpinned.deps.writePortfolioPin = () => ({ ok: false, status: "not-found", reason: "not-pinned" });
+  assert.equal((await unpinned.confirm()).pane.status, "noop");
+});
+
+test("default pane handling is read-only until locked replacement is available", async t => {
+  for (const pinned of [false, true]) {
+    const f = paneFixture(), dir = join(f.root, ".config", "sentropic", "remote-cli");
+    mkdirSync(dir, { recursive: true });
+    t.after(() => rmSync(f.root, { recursive: true }));
+    const path = join(dir, "config.json");
+    const config = JSON.stringify({ layout: { groups: [{ title: "Garden", pinned: pinned ? [{ convId: f.registry[0].convId }] : [] }] } });
+    writeFileSync(path, config);
+    delete f.deps.writePortfolioPin;
+    assert.equal((await f.confirm()).pane.status, pinned ? "warning" : "noop");
+    assert.equal(readFileSync(path, "utf8"), config);
+  }
 });
