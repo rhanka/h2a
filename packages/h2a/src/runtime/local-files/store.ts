@@ -457,12 +457,15 @@ function cacheConsentIndex(key: string, index: SharedConsentCacheEntry): void {
 }
 
 // Keep the timer outside the store closure so it cannot keep a dead store alive.
-function scheduleConsentMaintenance(historyRef: WeakRef<{ verifyAsync(ms: number): Promise<void> }>): void {
+function scheduleConsentMaintenance(
+  historyRef: WeakRef<{ verifyAsync(ms: number): Promise<void> }>,
+  telemetry: (line: string) => void
+): void {
   const historyTimer = setInterval(() => {
     const maintenance = historyRef.deref();
     if (maintenance) {
       void maintenance.verifyAsync(8).catch((error) => {
-        console.error(JSON.stringify({
+        telemetry(JSON.stringify({
           event: "drive-consent.verification-error",
           stage: "timer",
           code: (error as NodeJS.ErrnoException)?.code ?? null,
@@ -1914,7 +1917,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         dirs = await fsPromises.readdir(paths.negotiations);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-        console.error(JSON.stringify({
+        (options.consentTelemetry ?? console.error)(JSON.stringify({
           event: "drive-consent.verification-error",
           stage: "readdir",
           code: (error as NodeJS.ErrnoException).code ?? null,
@@ -1947,7 +1950,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
   }
   if (!options.deferConsentHistoryVerification) verifyConsentHistory();
-  scheduleConsentMaintenance(new WeakRef(consentMaintenance));
+  scheduleConsentMaintenance(new WeakRef(consentMaintenance), options.consentTelemetry ?? console.error);
 
   // Scan/rebuild before taking registryLock, then check the file stamp under
   // the original registry -> pair lock order. Never scan under registryLock.

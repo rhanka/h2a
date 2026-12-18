@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { inspectTempUsage } from "../temp-usage.js";
-import { diagnosticIsTTY } from "./diagnostic-log.js";
+import { createDiagnosticWriter } from "./diagnostic-log.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { authorizeMcpVibeDelegation, liveWorkspaceSessions, preflightMcpRunAuthorization } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
@@ -156,6 +156,12 @@ export interface CreateMcpServerOptions {
    * with the CLI.
    */
   store?: LocalStore;
+  /**
+   * Consent telemetry sink for the store this server builds (#873). The stdio
+   * transport passes its routed diagnostic stream; the default discards on a
+   * TTY process.stderr and is byte-identical to console.error off-TTY.
+   */
+  consentTelemetry?: (line: string) => void;
   /** Trusted local sidecar identity used by h2a_send; never supplied by tool args. */
   sendContext?: H2ASendSigner;
   messageBackend?: H2AMessageBackend;
@@ -458,6 +464,8 @@ export function createMcpRunExecutor(
  * minimal `{ listTools, callTool }` surface so the same dispatch can be
  * unit-tested today and wrapped in a real MCP transport in a later slice.
  */
+const writeProcessDiagnostic = (line: string) => createDiagnosticWriter(process.stderr)(line);
+
 export function createMcpServer(options: CreateMcpServerOptions): McpServer {
   const store =
     options.store ??
@@ -465,7 +473,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       root: options.root,
       alwaysEmitConsentBudget: true,
       // #873: a reader sharing the agent terminal must not draw over its composer.
-      consentTelemetry: line => { if (!diagnosticIsTTY(process.stderr)) console.error(line); },
+      consentTelemetry: options.consentTelemetry ?? (line => writeProcessDiagnostic(line + "\n")),
       ...(options.storeInitialize === false ? { initialize: false } : {})
     });
   const transport = options.participant ? "central" : options.transport, attachmentId = crypto.randomUUID();

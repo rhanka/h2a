@@ -516,6 +516,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   const { root, stdin, stdout } = options;
   // #873: diagnostics never paint over an inherited TTY; unchanged off-TTY.
   const stderr = wrapDiagnosticStream(options.stderr, { isTTY: options.stderrIsTTY });
+  const consentTelemetry = (line: string) => { stderr.write(`${line}\n`); };
   // L0 trace: the ambient per-attempt trace installed by bin.ts. Undefined in
   // unit tests and normal CLI verbs → every call is a no-op. It only ever
   // writes to stderr, never to the JSON-RPC stdout stream.
@@ -578,6 +579,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   const stopJanitor = options.centralAttachment ? () => {} : startPresenceJanitor(root);
   const server = createMcpServer({
     transport: options.centralAttachment ? "central" : "stdio",
+    // #873: consent telemetry follows the injected stderr / stderrIsTTY route.
+    consentTelemetry,
     operatorNotices: () => operatorNotices,
     ...(options.store ? { store: options.store } : {}),
     ...(options.participant ? { participant: options.participant } : {}),
@@ -1064,7 +1067,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   function armInboxWake(cfg: AutoOpenConfig, wakeCfg: NonNullable<RunMcpStdioOptions["wake"]>): void {
     if (options.host === "claude" || cfg.host === "claude") return;
     const wakeInstance = cfg.instance;
-    const wakeStore = options.store ?? createLocalStore({ root });
+    const wakeStore = options.store ?? createLocalStore({ root, consentTelemetry });
     // Self-wake targets THIS process's OWN tmux pane (inherited $TMUX_PANE).
     const ownLaunchContext = () =>
       detectTmuxLaunchContext(
