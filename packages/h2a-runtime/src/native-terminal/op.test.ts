@@ -192,7 +192,9 @@ describe("native terminal attach recovery", () => {
       const reads: Array<{ connection: number; afterSeq: number; timeoutMs?: number }> = [];
       const writes: Array<{ connection: number; data: string }> = [];
 
+      const notices: string[] = [];
       const connect = async (): Promise<AttachClient> => {
+        expect(notices).toHaveLength(1);
         connections += 1;
         const connection = connections;
         let closed = false;
@@ -281,6 +283,7 @@ describe("native terminal attach recovery", () => {
 
       const runtime: NativeTerminalAttachRuntime = {
         connect,
+        stderr: { write: (line: string) => notices.push(line) },
         stdin: stdin as unknown as NodeJS.ReadStream,
         stdout: stdout as unknown as NodeJS.WriteStream,
         now: () => now,
@@ -293,6 +296,10 @@ describe("native terminal attach recovery", () => {
 
       await expect(runAttach("h2a-alpha", runtime)).resolves.toBe(0);
 
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatch(/writable.*inbox.*\/h2a receive/i);
+      expect(stdout.chunks.join("")).not.toContain("/h2a receive");
+      expect(writes.every(({ data }) => !data.includes("/h2a receive"))).toBe(true);
       expect(connections).toBe(2);
       expect(maxControllers).toBe(1);
       expect(controllers).toBe(0);
