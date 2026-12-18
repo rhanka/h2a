@@ -60,6 +60,23 @@ describe("L5 pin writer", () => {
     }
   });
 
+  it("requires an exact receiver for a pinned source and coalesces a same-group receiver", () => {
+    const lead = { convId: "former", label: "Lead", role: "conductor", profile: "orchard" };
+    const other = { convId: "other", label: "Other" };
+    const group = { title: "Orchard", pinned: [lead, other, { convId: "next", label: "Incoming" }] };
+    const { configPath, root } = configWith([group]);
+    const replace = (replacement: string | undefined) =>
+      writePortfolioPin({ configPath, action: "replace", convId: lead.convId, replacement });
+    for (const invalid of [undefined, "not an id", lead.convId]) {
+      expect(replace(invalid)).toMatchObject({ ok: false, reason: "invalid-replacement" });
+      expect(readGroups(configPath)).toEqual([group]);
+    }
+    expect(replace("next")).toMatchObject({ ok: true, changed: true });
+    expect(readGroups(configPath)).toEqual([{ ...group, pinned: [{ ...lead, convId: "next" }, other] }]);
+    expect(replace("next")).toMatchObject({ status: "not-found" });
+    expect(readJournal(root)).toHaveLength(1);
+  });
+
   it("moves the v1 restore target with the pin and reverses both on handback", () => {
     const restoreTarget = { workspaceId: "orchard", scopeRef: "branch" };
     const manager = (agentRef: string) => ({

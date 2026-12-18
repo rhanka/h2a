@@ -294,6 +294,17 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       evidence.push(proof.evidence, proof.decision, proof.go);
       const parked = registry.entries.filter(r => !r.endedAt && r.cwd === path && r.tool === source.host && r.kind.startsWith("local-") &&
         r.tmuxSession && r.tmuxSession === terminal(source) && r.sessionClass === "human");
+      // Only a verified CONFIRMED (including handback) moves a pin. A replay
+      // finds no source pin. Never substitute a run slug or presence ID.
+      const incumbent = parked.length === 1 ? parked[0] : undefined;
+      if (incumbent?.convId) {
+        const { isExactConversationId, resolveConfigPath, writePortfolioPin } = await import("@sentropic/h2a-runtime");
+        if (isExactConversationId(incumbent.convId, incumbent.label)) {
+          const replacement = receiver && isExactConversationId(receiver.convId, receiver.label) ? receiver.convId : undefined;
+          const pin = writePortfolioPin({ configPath: resolveConfigPath(), action: "replace", convId: incumbent.convId, replacement });
+          if (!pin.ok && pin.status !== "not-found") throw new Error("Layout switch failed: " + pin.reason);
+        }
+      }
       const slug = parked.length === 1 && /^[\w-]+$/.test(parked[0].id) && !parked[0].role ? parked[0].id : undefined;
       const stop = slug && registry.entries.filter(r => r.id === slug).length === 1 ?
         " Operator must verify local host, exact slug and no other duties before h2a stop " + slug + " --reason agent-switch. Verify exit, companion, pane and holder." : "";

@@ -1260,6 +1260,7 @@ export type PanelLiveSession = Readonly<{
   role?: string | undefined;
   profile?: string | undefined;
   mtimeMs: number;
+  enrolledAtMs?: number | undefined;
   status: RightPanelSessionStatus;
   displayedHere: boolean;
   controlledElsewhere: boolean;
@@ -1314,6 +1315,7 @@ export function groupPanelSessions(
     draftCapability: s.draftCapability,
     draftRecovery: s.draftRecovery,
     mtimeMs: s.mtimeMs,
+    enrolledAtMs: s.enrolledAtMs,
     ...(s.resumeConversationVerified !== undefined
       ? { resumeConversationVerified: s.resumeConversationVerified }
       : {}),
@@ -1849,6 +1851,7 @@ export function resolvePinnedRowsForGroup(args: {
     const commonFields = {
       convId: pin.convId,
       label: pin.label,
+      ...(reg?.enrolledAt ? { enrolledAtMs: Date.parse(reg.enrolledAt) } : {}),
       ...(live?.tool ?? reg?.tool ? { tool: live?.tool ?? reg?.tool } : {}),
       ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
       ...(profile !== undefined ? { profile } : {}),
@@ -3906,6 +3909,7 @@ export async function buildLiveRightPanelSnapshot(
             controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
             tool: entry.tool,
             ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
+            enrolledAtMs: Date.parse(entry.enrolledAt),
             mtimeMs: Number.isFinite(Date.parse(entry.lastSeenAt)) ? Date.parse(entry.lastSeenAt) : 0,
             },
           });
@@ -4494,6 +4498,7 @@ export async function buildLiveRightPanelSnapshot(
       role?: string | undefined;
       profile?: string | undefined;
       mtimeMs: number;
+      enrolledAtMs?: number | undefined;
       ambiguous: boolean;
       displayedHere: boolean;
       controlledElsewhere: boolean;
@@ -4564,6 +4569,7 @@ export async function buildLiveRightPanelSnapshot(
         ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
         ...sessionProfile(roleMaps, id, registryConvId),
         mtimeMs: session.mtimeMs,
+        enrolledAtMs: registryEntry && Date.parse(registryEntry.enrolledAt),
         ambiguous,
         displayedHere: id === opts.currentSessionId,
         controlledElsewhere: controlled && id !== opts.currentSessionId,
@@ -4645,6 +4651,7 @@ export async function buildLiveRightPanelSnapshot(
         ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
         ...(role !== undefined ? { role } : {}),
         ...sessionProfile(roleMaps, live.id, entry.convId),
+        enrolledAtMs: Date.parse(entry.enrolledAt),
         mtimeMs: Number.isFinite(seen) ? seen : 0,
         ambiguous: false,
         displayedHere: live.id === opts.currentSessionId,
@@ -4961,6 +4968,7 @@ export async function buildLiveRightPanelSnapshot(
           ...(c.role !== undefined ? { role: c.role } : {}),
           ...(c.profile !== undefined ? { profile: c.profile } : {}),
           mtimeMs: c.mtimeMs,
+          enrolledAtMs: c.enrolledAtMs,
           status,
           displayedHere: c.displayedHere,
           controlledElsewhere: c.controlledElsewhere,

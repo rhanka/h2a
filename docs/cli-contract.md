@@ -393,6 +393,8 @@ The gap between release and claim is non-atomic. Stay parked through the gap. Sa
 
 Repeat the receiver's original `--claim` turn to verify the signed receipts and election. Only CONFIRMED records success. With RECOVERY_REQUIRED freeze both participants and reconcile the log, live sessions and both election reads. Never clear a claim. A predecessor may self-claim only after explicit candidate withdrawal, no claim in flight and verified vacancy.
 
+At CONFIRMED, a uniquely identified source conversation with a layout pin passes its slot to the receiver in one locked write. Handback reverses the transfer. The station drops the old queued relaunch on snapshot refresh. Live terminals and owner stops stay untouched. If a pinned source has no verified destination conversation or the layout refuses the change, reconcile the layout and election before continuing.
+
 For handback reconcile new work, make a fresh handover for the verified returning Claude, and repeat the whole exchange with `--to`. Use the registered Claude model or `unknown` for an unrecorded setting and verify the actual model in the pane. Resume a retired participant first. Resuming grants no role.
 
 Leave the old session parked through the handback window. Retirement remains STOP_PENDING until checkpoint and assent. An operator must verify the local host, exact slug, surviving holder and absence of other duties before using `h2a stop <old-slug> --reason agent-switch`. Verify exit, companion shutdown, surviving pane and election afterwards. A missing local slug can route remotely. On doubt leave the session parked.

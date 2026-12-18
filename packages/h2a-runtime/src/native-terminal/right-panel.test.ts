@@ -1323,6 +1323,7 @@ describe("repo role profiles", () => {
         title: "Example project", members: ["orchard", "forest"],
         pinned: [
           failed,
+          { ...failed, convId: "undated", label: "Undated", enrolledAtMs: undefined },
           { ...failed, convId: "later", label: "Later pin", enrolledAtMs: 300 },
           { ...failed, convId: "timeout", label: "Timed out", code: "timeout" },
           { ...failed, convId: "forest", label: "Other repo", project: "forest" },
@@ -1340,7 +1341,7 @@ describe("repo role profiles", () => {
     panel.paint();
     const screen = [...paintedRows(out).values()].join("\n");
     expect(screen).not.toContain("Former lead");
-    for (const label of ["Later pin", "Timed out", "Other repo", "Stopped"]) expect(screen).toContain(label);
+    for (const label of ["Undated", "Later pin", "Timed out", "Other repo", "Stopped"]) expect(screen).toContain(label);
     const fold = rowOf(out, "▸ 1 ancienne conversation");
     expect(fold).toBeGreaterThan(rowOf(out, "orchard · Muse lead"));
     expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
