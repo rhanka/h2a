@@ -12,6 +12,7 @@ import { withoutLockOwnership, withRequestLockBudget } from "../handover/mutatio
 import { digest } from "../handover/wire.js";
 import { listPresence } from "../local-files/presence.js";
 import type { LocalStore } from "../local-files/store.js";
+import type { McpIdentityStatus } from "./identity-state.js";
 import type { SessionRegistry } from "./sessions.js";
 
 /** JSON-RPC notification (no id, no response) emitted on push. */
@@ -65,13 +66,12 @@ function isInterestedIn(
   return session.subscribedTopics.includes(topic);
 }
 
-// Keep the empty-list fallback, but preserve failure identity through the shared snapshot.
-const unreadableInbox: readonly string[] = Object.freeze([]);
-function readInboxIds(store: LocalStore, instance: string): readonly string[] {
+function readInboxIds(store: LocalStore, instance: string, retained = false): string[] | undefined {
   try {
-    return store.readInbox(instance).map((envelope) => envelope.id);
+    if (retained) return store.readInbox(instance).map(e => e.id);
+    return [...store.scanInboxGroups(instance).keys()].sort();
   } catch {
-    return unreadableInbox;
+    return undefined;
   }
 }
 
@@ -100,11 +100,12 @@ export interface NotificationSnapshot {
   readonly observedAt: number;
   readonly peers: readonly H2ASession[];
   readonly blockages: readonly H2ABlockage[];
-  readonly inboxIds: ReadonlyMap<string, readonly string[]>;
+  readonly inboxIds: ReadonlyMap<string, readonly string[] | undefined>;
   readonly journals: ReadonlyMap<string, NegotiationSnapshot | { readonly error: unknown }>;
 }
 export type NotificationSnapshotConsumer = {
   readonly followedSessions: readonly H2ASession[];
+  observeInbox?(snapshot?: Pick<NotificationSnapshot, "inboxIds" | "observedAt">): void;
   tick(): void;
   reportError?(error: unknown): void;
 };
@@ -153,7 +154,12 @@ export class NotificationSnapshotPoller {
     if (fresh && this.pendingRetry.size === 0) return;
     this.publishing = true;
     try {
-      if (!fresh) { this.current = scanNotificationSnapshot(this.source, this.plan(), now); this.pendingRetry.clear(); }
+      if (!fresh) {
+        try { this.current = scanNotificationSnapshot(this.source, this.plan(), now); }
+        catch (error) { this.subscribers.forEach(c => c.observeInbox?.()); throw error; }
+        this.pendingRetry.clear();
+        this.subscribers.forEach(c => c.observeInbox?.(this.current));
+      }
       for (const consumer of [...(fresh ? this.pendingRetry : this.subscribers)]) {
         if (!this.subscribers.has(consumer)) continue;
         try { consumer.tick(); this.pendingRetry.delete(consumer); }
@@ -226,8 +232,35 @@ export class NotificationDispatcher {
     private readonly root: string,
     private sink: NotificationSink | undefined,
     private readonly intervalMs: number,
-    private readonly onError?: (error: unknown) => void
+    private readonly onError?: (error: unknown) => void,
+    private readonly identity?: () => McpIdentityStatus
   ) {}
+
+  private observed?: { key: string; at: number; pending: number };
+  private bindingKey(status: McpIdentityStatus) {
+    if (status.state !== "identity_ready") return;
+    const { instance, sessionId, attemptId } = status;
+    const session = this.registry.list().find(s => s.sessionId === sessionId && s.instance === instance);
+    if (session?.state === "live" && isInterestedIn(session, "inbox.envelope_arrived"))
+      return JSON.stringify([this.root, instance, sessionId, attemptId, this.store.inboxRevision(instance)]);
+  }
+
+  observeInbox(snapshot?: Pick<NotificationSnapshot, "inboxIds" | "observedAt">): void {
+    this.observed = undefined;
+    const status = this.identity?.();
+    if (!snapshot || status?.state !== "identity_ready") return;
+    const key = this.bindingKey(status), ids = snapshot.inboxIds.get(status.instance);
+    if (key && ids) this.observed = { key, at: snapshot.observedAt, pending: ids.length };
+  }
+
+  inbox(status: McpIdentityStatus) {
+    const cached = this.observed;
+    const age = cached ? Date.now() - cached.at : Infinity;
+    if (cached && age >= 0 && age <= 2 * this.intervalMs && cached.key === this.bindingKey(status))
+      return { pending: cached.pending, asOf: new Date(cached.at).toISOString() };
+    this.observed = undefined;
+    return { pending: null, asOf: null };
+  }
 
   setSink(sink: NotificationSink | undefined): void {
     this.sink = sink;
@@ -269,6 +302,7 @@ export class NotificationDispatcher {
   }
 
   stop(): void {
+    this.observed = undefined;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined; this.detachShared?.(); this.detachShared = undefined;
   }
@@ -334,14 +368,22 @@ export class NotificationDispatcher {
    * tests can drive the dispatch deterministically without a timer.
    */
   tick(cadenceMs?: number): void {
-    if (!this.sink) return;
     // Ask for the central's one shared scan; the poller drives this tick back.
     if (this.shared && !this.shared.publishing) { this.shared.poll(cadenceMs ?? this.intervalMs); return; }
     const snapshot = this.shared?.publishing ? this.shared.current : undefined;
     const retained = !this.shared && this.registry.retainedInbox?.();
-    if (retained && readInboxIds(this.store, retained).length) this.onInboxArrival?.(retained);
     const ownSessions = this.registry.list();
-    if (ownSessions.length === 0) return;
+    const standalone = new Map<string, string[] | undefined>();
+    const inboxes = snapshot?.inboxIds ?? standalone;
+    if (!snapshot) {
+      const observedAt = Date.now();
+      const instances = new Set(ownSessions.filter(s => isInterestedIn(s, "inbox.envelope_arrived")).map(s => s.instance));
+      for (const instance of instances) standalone.set(instance, readInboxIds(this.store, instance));
+      this.observeInbox({ inboxIds: inboxes, observedAt });
+      if (this.sink && retained && (inboxes.has(retained) ? inboxes.get(retained) : readInboxIds(this.store, retained, true))?.length)
+        this.onInboxArrival?.(retained);
+    }
+    if (!this.sink || ownSessions.length === 0) return;
 
     // Peer set: everyone in presence files, fresh according to the
     // registry's TTL (so test configurations with short expiry behave
@@ -396,10 +438,9 @@ export class NotificationDispatcher {
 
       // 2. Inbox arrivals
       const interested = isInterestedIn(session, "inbox.envelope_arrived");
-      const read = interested ? snapshot?.inboxIds.get(session.instance) ?? readInboxIds(this.store, session.instance) : [];
-      const inboxIds = [...read];
-      if (interested) {
-        this.onInboxPoll?.(session.sessionId, read, read === unreadableInbox);
+      const inboxIds = interested ? inboxes.get(session.instance) : [];
+      if (interested) this.onInboxPoll?.(session.sessionId, inboxIds ?? [], inboxIds === undefined);
+      if (inboxIds?.length) {
         for (const envelopeId of inboxIds) {
           if (!prev.inbox.envelopeIds.has(envelopeId)) {
             accepted = this.push(session.sessionId, "inbox.envelope_arrived", {
@@ -413,7 +454,7 @@ export class NotificationDispatcher {
         // via its own `seen`, so this is a no-op once a wake has landed — but it
         // is what RETRIES a wake that was DEFERRED (driver returned false because
         // a human was typing in the pane) until it can land without clobbering.
-        if (inboxIds.length > 0) this.onInboxArrival?.(session.instance);
+        this.onInboxArrival?.(session.instance);
       }
 
       // 3. Negotiation event arrivals (only on negotiations the session follows)
@@ -480,7 +521,7 @@ export class NotificationDispatcher {
       if (accepted) {
         this.snapshots.set(session.sessionId, {
           peers: others,
-          inbox: { envelopeIds: new Set(inboxIds) },
+          inbox: inboxIds ? { envelopeIds: new Set(inboxIds) } : prev.inbox,
           negotiations: negotiationSnap,
           blocked: blockedNow
         });

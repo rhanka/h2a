@@ -16,7 +16,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
-  statSync,
+  lstatSync, statSync,
   unlinkSync,
   writeFileSync
 } from "node:fs";
@@ -200,6 +200,8 @@ export interface H2ADerivedDecisionDossier {
 
 export interface H2ANegotiationJournalTail { count: number; last?: H2AJournalEntry<unknown>; }
 
+type InboxGroups = Map<string, { file: string; bytes: Buffer; envelope: H2AEnvelope }[]>;
+
 export interface LocalStore {
   paths: LocalStorePaths;
   readDriveConsentChain(from: string, to: string): H2AJournalEntry<unknown>[];
@@ -260,6 +262,8 @@ export interface LocalStore {
   /** #917 RC-2: async twin of putInboxMessage for event-loop owners (central drain). */
   putInboxMessageAsync?(actor: string, envelope: H2AEnvelope): Promise<void>;
   readInbox(actor: string): H2AEnvelope[];
+  scanInboxGroups(actor: string): InboxGroups;
+  inboxRevision(actor: string): number;
   popInboxMessage(actor: string, envelopeId: string): H2AEnvelope | undefined;
   putOutboxMessage(actor: string, envelope: H2AEnvelope): void;
   readOutbox(actor: string): H2AEnvelope[];
@@ -2603,13 +2607,26 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
   }
 
-  function readEnvelopesFrom(dir: string): H2AEnvelope[] {
-    if (!existsSync(dir)) return [];
+  function readEnvelopesFrom(dir: string, groups?: InboxGroups): H2AEnvelope[] {
+    const entry = groups && lstatSync(dir, { throwIfNoEntry: false });
+    if (groups ? !entry : !existsSync(dir)) return [];
+    if (entry && !entry.isDirectory()) throw new Error("Invalid inbox directory");
     const files = readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
     const out: H2AEnvelope[] = [];
     for (const file of files) {
-      const parsed = JSON.parse(readFileSync(join(dir, file), "utf8"));
-      if (isH2AEnvelope(parsed)) {
+      const path = join(dir, file);
+      if (groups) {
+        const stat = lstatSync(path);
+        if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid inbox file");
+      }
+      const bytes = readFileSync(path);
+      const parsed = JSON.parse(bytes.toString("utf8"));
+      if (groups) {
+        if (!isH2AEnvelope(parsed) || !parsed.id || path !== envelopeFile(dir, parsed.id)) throw new Error("Incomplete inbox");
+        const copies = groups.get(parsed.id) ?? [];
+        copies.push({ file: path, bytes, envelope: parsed });
+        groups.set(parsed.id, copies);
+      } else if (isH2AEnvelope(parsed)) {
         out.push(parsed as H2AEnvelope);
       }
     }
@@ -2659,6 +2676,33 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     return [...dirs];
   }
 
+  const inboxRevisions = new Map<string, number>();
+  const observedSources = new Map<string, string[]>();
+  let checkedAliases: JournalStamp | undefined;
+  function scanInboxGroups(actor: string): InboxGroups {
+    const aliases = join(paths.root, "identity", "aliases.jsonl");
+    const stamp = () => lstatSync(aliases, { bigint: true, throwIfNoEntry: false });
+    const before = stamp();
+    // The legacy alias reader skips malformed rows. Validate once per log revision.
+    if (before && (!checkedAliases || !sameJournalStamp(before, checkedAliases))) {
+      if (!before.isFile()) throw new Error("Invalid alias log");
+      for (const line of readFileSync(aliases, "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        const row = JSON.parse(line);
+        if (![row?.instance, row?.legacyInstance, row?.at].every(v => typeof v === "string" && v))
+          throw new Error("Incomplete alias record");
+      }
+    }
+    const groups: InboxGroups = new Map(), dirs = inboxSourceDirs(actor);
+    for (const dir of dirs) readEnvelopesFrom(dir, groups);
+    const after = stamp();
+    if (before && after ? !before.isFile() || !sameJournalStamp(before, after) : before !== after)
+      throw new Error("Unstable inbox aliases");
+    checkedAliases = after;
+    observedSources.set(actor, dirs);
+    return groups;
+  }
+
   function readInbox(actor: string): H2AEnvelope[] {
     return mergeInboxDedup(inboxSourceDirs(actor).map((dir) => readEnvelopesFrom(dir)));
   }
@@ -2681,6 +2725,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
             found = JSON.parse(readFileSync(file, "utf8")) as H2AEnvelope;
           }
           unlinkSync(file);
+          inboxRevisions.set(dir, (inboxRevisions.get(dir) ?? 0) + 1);
         }
         return found;
       },
@@ -2787,6 +2832,10 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     putInboxMessage,
     putInboxMessageAsync,
     readInbox,
+    scanInboxGroups(actor) {
+      try { return scanInboxGroups(actor); } catch { throw new Error("Incomplete inbox scan"); }
+    },
+    inboxRevision: actor => observedSources.get(actor)?.reduce((n, dir) => n + (inboxRevisions.get(dir) ?? 0), 0) ?? 0,
     popInboxMessage,
     putOutboxMessage,
     readOutbox,

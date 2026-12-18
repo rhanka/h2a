@@ -463,7 +463,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     options.notifications?.sink,
     options.notifications?.intervalMs ??
       H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS,
-    options.notifications?.onError
+    options.notifications?.onError, identityStatus
   );
 
   // L1: per-root recovery store + per-server paginating discovery pager. The
@@ -677,7 +677,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         && (before.diagnostic?.lock === "identity/.lock" || before.cause === "identity_storage_failed")
         ? identityStatus() : before;
       const notices = options.operatorNotices?.() ?? [];
-      return { content: [{ type: "text", text: JSON.stringify({ ...status, root: store.paths.root,
+      return { content: [{ type: "text", text: JSON.stringify({ ...status, root: store.paths.root, inbox: notifications.inbox(status),
         workspaceRoot: resolve(options.workspaceRoot ?? process.cwd()), ...(notices.length ? { operator_notices: notices } : {}) }) }] };
     }
     if (IDENTITY_INDEPENDENT_TOOLS.has(name) || TRACK_READ_TOOL_NAMES.has(name) ||
@@ -756,7 +756,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_session_close":
         return handleSessionClose(sessions, args as never);
       case "h2a_discover_sessions":
-        return handleDiscoverSessions(sessions, args as never, store.listInstances());
+        return { ...handleDiscoverSessions(sessions, args as never, store.listInstances()),
+          inbox: notifications.inbox(identityStatus()) };
       case "h2a_nhi_report":
         return handleNhiReport(store, args as never);
       case "h2a_nhi_inventory":

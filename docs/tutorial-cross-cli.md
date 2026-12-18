@@ -9,9 +9,9 @@ This walkthrough is the shortest path from "I just installed h2a" to "two CLI ag
 │ Claude Code             │         │  Codex CLI              │
 │ session A                │         │  session B               │
 │  - sees Codex via       │         │  - sees Claude via      │
-│    /h2a-discover         │         │    /h2a-discover         │
-│  - can /h2a-send         │  ←──→   │  - receives push        │
-│    a message            │         │    notification          │
+│    /h2a discover         │         │    /h2a discover         │
+│  - can /h2a send         │  ←──→   │  - checks pending mail  │
+│    a message            │         │    on active turns       │
 └────────┬────────────────┘         └────────┬─────────────────┘
          │                                    │
          └──────── ~/h2a-workspace/.h2a ──────┘
@@ -31,23 +31,18 @@ If you only see the help, you're good.
 
 ## 1. Bootstrap each agent
 
-On the Claude side (in a terminal where Claude Code is your daily driver):
+Use one local h2a MCP endpoint per host. If both hosts already use the h2a
+plugin, check that they share a root and skip the manual setup and skill installation.
+For manual setup, run these commands outside the agent sessions.
 
 ```bash
-h2a connect --host claude --root ~/h2a-workspace/.h2a --instance claude:demo
+h2a init --root ~/h2a-workspace/.h2a
+h2a host setup --host claude --root ~/h2a-workspace/.h2a --no-wake --print
+h2a host setup --host codex --root ~/h2a-workspace/.h2a --no-wake --print
 ```
 
-The output prints, among other things, the JSON snippet to merge into your Claude Code MCP config. On Linux/macOS that's typically `~/.config/claude/mcp.json`. Merge it once. After that, every Claude Code session spawns the `h2a mcp-serve` subprocess automatically.
-
-Repeat on the Codex side:
-
-```bash
-h2a connect --host codex --root ~/h2a-workspace/.h2a --instance codex:demo
-```
-
-Same merge step into the Codex CLI config (`~/.config/codex/mcp.json` or `~/.codex/config.json`, the `host setup` output tells you).
-
-> Both CLIs **must** point at the same `--root`. That shared directory is the protocol bus.
+Apply each printed configuration with the respective host's editor. Keep
+`--auto-open` so the server binds the session to its own identity.
 
 ### Shared central MCP for Claude
 
@@ -62,14 +57,11 @@ Use `H2A_MCP_CENTRAL=0` or `h2a.central.enabled=false` in
 See [central operation and live-session rollback](mcp-central.md) for status,
 stop, reconnect behavior and the report-only v1 residue inventory.
 
-## 2. Generate an ed25519 keypair per instance
+## 2. Check the signing setup
 
-```bash
-h2a keys generate --instance claude:demo --root ~/h2a-workspace/.h2a
-h2a keys generate --instance codex:demo  --root ~/h2a-workspace/.h2a
-```
-
-These PEMs land under `<root>/keys/` with mode `0600` on the private side. You'll need the path when signing artefacts later (`h2a negotiate sign --private-key <path>`).
+Let the MCP server resolve its signing identity. A hand-picked demo instance
+cannot stand in for that identity. Check `signingAvailable` before sending and
+stop if it is false. Never supply a private key or sender override to the tool.
 
 ## 3. Install the skills on each host
 
@@ -93,7 +85,7 @@ From now on, all three CLIs respond to a single `/h2a` slash command that routes
 - `/h2a status`                        — current session + health summary
 - `/h2a discover [scope]`              — list the peers currently online
 - `/h2a send <peer> "<text>"`          — compose and route an envelope to a named peer
-- `/h2a receive`                       — read this agent's inbox and react to new envelopes
+- `/h2a receive`                       — manually inspect unverified mail
 - `/h2a negotiate <verb> ...`          — drive a negotiation lifecycle (open/offer/sign/stabilize)
 - `/h2a disconnect`                    — cleanly close the current session
 - `/h2a help`                          — print this command map
@@ -106,48 +98,47 @@ Use `--scope project` instead of `--scope user` to install under `<cwd>/.<host>/
 
 ## 4. Open the actual conversation
 
-In Claude Code:
+In Claude Code, check the auto-opened session.
 
 ```
-/h2a connect
+/h2a status
 ```
 
-Claude reads the skill, runs through the sanity check, confirms or asks for the shared root, opens a session with `h2a_session_open`, and prints a summary like:
+Check `h2a_identity_status` for the intended root, `identity_ready`, your full instance
+and current `sessionId`. A lazy connection may show disabled until an operation needs
+identity. Check again after activation. Start Codex on the same root and use
+`/h2a discover` to find its live full instance.
+
+## 5. Send and check a signed message
+
+Use the exact recipient from discovery in place of this example.
 
 ```
-Connected. Instance: claude:demo. Session: sess:ab12cd34. Peers currently live: 0.
+/h2a send codex:demo:123456789abc "ping from Claude"
 ```
 
-Then start Codex (or Gemini). The `/h2a connect` slash command works the same on all three hosts.
+The skill calls `h2a_send`. The sender's MCP server signs the message, including
+for Claude-to-Claude mail. A successful send cannot prove a wake, read or reply.
+On `recipient_not_live`, nothing was deposited. Never substitute a raw write.
 
-Within a few seconds, Claude will receive a `presence.peer_joined` push notification on the JSON-RPC stream. The agent in Claude Code can react to it (the skill says it should), or you can just check with:
+On first active h2a use, each active coordination turn, resume and reconnect,
+check identity status as above. After a reconnect confirm the original root and
+full instance, current session and `signingAvailable`. Stop if identity changed.
+Look for top-level `inbox.pending` in status or `h2a_discover_sessions`. Even a
+filtered discovery reports the caller's own count. With the default inbox
+subscription, the next successful scan includes old and new stored envelopes.
 
-```
-/h2a discover
-```
+- A positive count means mail is waiting. Surface the count and offer `/h2a receive`.
+- Zero means the inbox was empty at `inbox.asOf` (UTC).
+- Missing or null means unknown. Check again on the next active call.
 
-…and you'll see the Codex session listed.
-
-## 5. Send a message
-
-In Claude:
-
-```
-/h2a send codex:demo "ping from Claude"
-```
-
-Claude composes an `H2AEnvelope`, calls `h2a_inbox put`. Codex's `mcp-serve` scans the inbox on the next tick (~5s by default) and pushes a `notifications/h2a` with topic `inbox.envelope_arrived`. Codex's `/h2a receive` (or its automatic reaction on the push) reads it and lets the agent reply.
-
-To watch the round-trip from the CLI directly (debugging):
-
-```bash
-h2a inbox read --root ~/h2a-workspace/.h2a --instance codex:demo
-h2a sessions --root ~/h2a-workspace/.h2a
-```
+An idle Claude session may never check. Explicit `/h2a receive` checks even after a
+cached zero. Only explicitly requested manual inspection may read the legacy
+inbox. Label its contents **unverified**. Never automatically read, act or pop.
 
 ## 6. Clean up
 
-Just exit Claude and Codex. The graceful shutdown hook deletes the presence files. If a session is killed hard (SIGKILL, power loss), its presence file expires after 15 seconds and the peers are notified.
+Just exit Claude and Codex. The graceful shutdown hook deletes the presence files. If a session is killed hard (SIGKILL, power loss), its presence file expires after 15 seconds.
 
 ## What's V1 vs V2
 
@@ -155,7 +146,7 @@ Just exit Claude and Codex. The graceful shutdown hook deletes the presence file
 |---|---|---|
 | Local-files transport | shipped | — |
 | MCP stdio per-host adapter | shipped (Codex / Claude / Gemini) | — |
-| Session + presence + push notifications | shipped (DEC-050..053) | — |
+| Session + presence + transport events | shipped (DEC-050..053) | — |
 | Skill bundle for Claude | shipped (DEC-054) | — |
 | Skill bundle for Codex / Gemini | shipped (DEC-055) | — |
 | Cross-machine sync (`@sentropic/remote`) | not started | wave 2 |
@@ -168,7 +159,7 @@ Just exit Claude and Codex. The graceful shutdown hook deletes the presence file
 |---|---|---|
 | `h2a-cli: command not found` | npm global bin not on PATH | `export PATH="$(npm prefix -g)/bin:$PATH"` |
 | `/h2a discover` returns empty | each agent points at a different `--root` | confirm both `/h2a connect` calls used the same path |
-| Push notifications never arrive | host MCP config not merged or stale | re-run `h2a host setup --host <h> --print` and verify |
+| Pending count stays unknown | Missing subscription, stale scan or unbound session | Check identity, root and `inbox.envelope_arrived` subscription on the next active turn |
 | `h2a doctor` returns `ok:false` with missing sentinel | `h2a init` was not run | `h2a init --root <shared>` |
 | `/h2a` slash command missing in Claude/Codex | skills not installed | `h2a install-skills --host <name> --scope user` |
 | Still seeing old `/h2a-connect`, `/h2a-send` commands | pre-DEC-057 skills lingering | run `h2a install-skills` again — it now prunes the legacy entries automatically |
