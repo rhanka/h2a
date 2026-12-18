@@ -8,23 +8,38 @@ import test from 'node:test';
 
 const handover = new URL('../dist/runtime/handover/', import.meta.url);
 const script = `
-  import { readSync, mkdirSync } from 'node:fs';
+  import fs, { readSync, mkdirSync } from 'node:fs';
+  import { syncBuiltinESMExports } from 'node:module';
   import { startSupervisorWatchdog } from '${handover}supervisor-watchdog.js';
   import { mutationLock, mutationLockAsync, writerDirectory } from '${handover}mutation.js';
   const root = process.cwd();
   const directory = writerDirectory(root);
   mkdirSync(directory, { mode: 0o700 });
   if (process.env.SCENARIO === 'unsupported') delete process.report.excludeEnv;
+  // Model an external runtime directory while keeping the fixture in repo scratch.
+  const exists = fs.existsSync;
+  if (process.env.SCENARIO === 'checkout') mkdirSync(root + '/.git');
+  else fs.existsSync = path => !String(path).endsWith('/.git') && exists(path);
+  syncBuiltinESMExports();
   startSupervisorWatchdog({
     endpoint: 'http://127.0.0.1:9/mcp', intervalMs: 100, timeoutMs: 100, maxFailures: 3,
-    root, logDirectory: root, reportDirectory: root + '/freeze-reports'
+    root, logDirectory: root
   });
+  fs.existsSync = exists;
+  syncBuiltinESMExports();
+  const armed = ['enabled', 'native'].includes(process.env.SCENARIO);
+  if (process.report.reportOnSignal !== armed) throw new Error('unexpected signal reporting state');
+  if (armed && (process.report.signal !== 'SIGUSR2' || process.report.excludeEnv !== true)) {
+    throw new Error('missing signal or redaction');
+  }
   function freezeWithMutationHeld() {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);
   }
   if (process.env.SCENARIO === 'native') {
     mutationLock(directory, () => {}, { label: 'already-released' });
     readSync(0, Buffer.alloc(1), 0, 1, null);
+  } else if (process.env.SCENARIO === 'checkout') {
+    mutationLock(directory, freezeWithMutationHeld, { bothLocks: true, label: 'bad\\nlabel' });
   } else {
     await mutationLockAsync(directory, freezeWithMutationHeld, { label: 'fixture-write' });
   }
@@ -84,7 +99,8 @@ test('FREEZE_EVIDENCE_REPORT_AND_LOCK_HOLDER_BEFORE_KILL', async t => {
 });
 
 test('watchdog bounds the wait for a stuck native call and forgets released holders', async t => {
-  const { log } = await freeze(t, 'native');
+  const { log, files } = await freeze(t, 'native', true);
+  assert.equal(files.length, 5);
   assert.match(log, /mutation_lock holder unknown/);
   assert.doesNotMatch(log, /already-released/);
 });
@@ -94,4 +110,10 @@ test('watchdog fails closed without report environment exclusion', async t => {
   assert.deepEqual(files, []);
   assert.equal(stderr.split('freeze report disabled: excludeEnv unsupported').length, 2);
   assert.match(log, /mutation_lock holder pid=/);
+});
+
+test('watchdog avoids checkout reports and omits invalid labels from sync holds', async t => {
+  const { log, files, pid } = await freeze(t, 'checkout');
+  assert.deepEqual(files, []);
+  assert.match(log, new RegExp(`^h2a mcp-central: mutation_lock holder pid=${pid} acquiredAt=[0-9]+ ageMs=[0-9]+\\n$`));
 });
