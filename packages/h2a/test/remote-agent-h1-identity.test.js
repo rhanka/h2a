@@ -69,7 +69,7 @@ async function fixture(t, presenceOnly = false, liveChat = true) {
   assert.equal(sent[0].t, presenceOnly ? "err" : "term.opened");
   const watch = { t: "x-sx-watch", v: 1, ch: 2, sid };
   const project = (override = {}) => bridge.captureCapabilities({ ...watch, ...override });
-  return { native, launch, observed, receipts, capabilities, evidence, sent, share, project, bridge, inventory };
+  return { native, launch, observed, receipts, capabilities, evidence, sent, share, project, bridge, inventory, catalogue };
 }
 
 test("H1 binds the opened allocation to its launch and native thread and projects only five states", async t => {
@@ -170,5 +170,14 @@ test("H2 terminal-only consent blocks even a supported watch before reading capt
   Object.defineProperty(f.evidence, 0, { get() { reads++; return null; } });
   assert.equal(await f.project(), null);
   assert.equal(reads, 0);
+  assert.deepEqual(f.sent.map(r => r.t), ["term.opened"]);
+});
+
+test("H2 mixed versions keep a terminal-only catalogue and unknown watch versions silent", async t => {
+  const f = await fixture(t);
+  assert.equal(await f.project({ v: undefined }), null);
+  assert.equal(await f.project({ v: 2 }), null);
+  delete f.catalogue.withLiveChatAllowed;
+  assert.equal(await f.project(), null);
   assert.deepEqual(f.sent.map(r => r.t), ["term.opened"]);
 });
