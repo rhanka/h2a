@@ -1,4 +1,4 @@
-// Loaded only by the two fixture mcp-serve processes. Never invoke the wake hook.
+// Loaded only by the fixture mcp-serve processes. Never invoke the wake hook.
 import { ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,7 +16,13 @@ ChildProcess.prototype.spawn = function (options) {
   }
   return result;
 };
-const role = process.argv.includes("native") ? "reader" : "provider";
+const role = process.argv.includes("native") ? "reader" : process.env.H2A_NATIVE_TARGET_SESSION ? "companion" : "provider";
+if (process.argv[2] === "mcp-serve") writeFileSync(role + ".launch", JSON.stringify({
+  args: process.argv.slice(2),
+  binding: process.env.H2A_NATIVE_PRESENCE_BINDING,
+  cli: process.env.H2A_NATIVE_PRESENCE_PID,
+  target: process.env.H2A_NATIVE_TARGET_SESSION,
+}));
 if (role === "reader") {
   process.stdin.once("end", () => writeFileSync("reader.eof", ""));
   const deadline = Date.now() + 25_000;

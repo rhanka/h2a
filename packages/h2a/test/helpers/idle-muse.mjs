@@ -25,8 +25,12 @@ while (!existsSync("start-provider")) {
   if (Date.now() > deadline) throw Error("provider launch barrier timed out");
   await delay(20);
 }
-const child = spawn("h2a", ["mcp-serve", "--host", "muse", "--auto-open", "--wake", "auto"],
-  { stdio: ["pipe", "pipe", "inherit"] });
+const env = { ...process.env };
+if (existsSync("other-launch")) env.H2A_NATIVE_PRESENCE_BINDING = "muse:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+if (existsSync("no-binding")) delete env.H2A_NATIVE_PRESENCE_BINDING;
+const host = existsSync("no-host") ? [] : ["--host", "muse"];
+const child = spawn("h2a", ["mcp-serve", ...host, "--auto-open", "--wake", "auto"],
+  { env, stdio: ["pipe", "pipe", "inherit"] });
 const responses = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 let seq = 0;
 async function call(name, args) {
