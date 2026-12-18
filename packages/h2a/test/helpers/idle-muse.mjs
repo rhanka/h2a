@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -25,8 +26,13 @@ while (!existsSync("start-provider")) {
   if (Date.now() > deadline) throw Error("provider launch barrier timed out");
   await delay(20);
 }
-const child = spawn("h2a", ["mcp-serve", "--host", "muse", "--auto-open", "--wake", "auto"],
-  { stdio: ["pipe", "pipe", "inherit"] });
+const env = { ...process.env };
+if (existsSync("other-launch")) env.H2A_NATIVE_PRESENCE_BINDING = "muse:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+if (existsSync("no-binding")) delete env.H2A_NATIVE_PRESENCE_BINDING;
+const host = existsSync("no-host") ? [] : ["--host", "muse"];
+const autoOpen = existsSync("no-auto-open") ? [] : ["--auto-open", "--wake", "auto"];
+const child = spawn("h2a", ["mcp-serve", ...host, ...autoOpen],
+  { env, stdio: ["pipe", "pipe", "inherit"] });
 const responses = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 let seq = 0;
 async function call(name, args) {
@@ -41,6 +47,13 @@ async function call(name, args) {
     assert.ok(!reply.result.isError, reply.result.content[0].text);
     return JSON.parse(reply.result.content[0].text);
   }
+}
+if (!autoOpen.length) {
+  const status = await call("h2a_identity_status", {});
+  assert.equal(status.state, "identity_disabled");
+  writeFileSync("disabled", "");
+  await once(child, "exit");
+  process.exit(0);
 }
 const identity = await waitForIdentity(() => call("h2a_identity_status", {}));
 assert.equal(identity.signingAvailable, true);

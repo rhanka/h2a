@@ -1165,11 +1165,15 @@ export class OperationLedger {
     const filename = leaf('operation', operationId);
     const old = readState(join(this.directory, filename), 'admittedOperation');
     // Fence the full observation, including the owner, generation, state and revision.
-    if (!old || old.digest !== digest(op)) throw new Error('operation_fenced');
+    if (!old || old.value.state !== 'unknown' || old.value.result === null || old.digest !== digest(op)) {
+      throw new Error('operation_fenced');
+    }
 
     // The original result keys the effect. Publishing the settlement would duplicate it.
     const effectName = leaf('effect', { operationId, result: priorResult });
-    const effect = readState(join(this.directory, effectName), 'ownerEffect');
+    const batch = this.archivedEffects.get(effectName);
+    const effect = readState(join(this.directory, effectName), 'ownerEffect') ??
+      (batch && /^batch-[^/]+$/.test(batch) && readState(join(this.archiveDirectory, batch, effectName), 'ownerEffect'));
     const expected = { schemaVersion: 1, operationId, attachmentId, destination: 'current-owner', result: priorResult };
     if (!effect || effect.digest !== digest(expected)) throw new Error('operation_result_conflict');
 

@@ -180,6 +180,7 @@ export function centralConfigPath(env: NodeJS.ProcessEnv = process.env): string 
  *   "conductor" = also any registered CONDUCTOR. The owner CLI is always allowed.
  */
 export interface CentralSettings {
+  autoStart?: unknown;
   enabled?: boolean;
   endpoint?: string;
   autoHandover?: boolean;
@@ -191,7 +192,18 @@ export function centralSettings(env: NodeJS.ProcessEnv = process.env): CentralSe
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as { h2a?: { central?: CentralSettings } };
     return parsed.h2a?.central ?? {};
-  } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw new Error(`cannot read central configuration ${path}: ${(error as Error).message}`); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`cannot read central configuration ${path}: check permissions and JSON syntax`);
+  }
+}
+/** Only clients consume launch policy. Explicit serve and handover remain independent. */
+export function centralAttachOnly(env: NodeJS.ProcessEnv = process.env): boolean {
+  const settings = centralSettings(env);
+  if (Object.hasOwn(settings, "autoStart") && typeof settings.autoStart !== "boolean") {
+    throw new Error(`h2a.central.autoStart must be a JSON boolean in ${centralConfigPath(env)}`);
+  }
+  return settings.autoStart === false;
 }
 export function canonicalCentralRoot(env: NodeJS.ProcessEnv = process.env): string {
   const root = env.H2A_ROOT;

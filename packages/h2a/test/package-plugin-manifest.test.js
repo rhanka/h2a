@@ -52,8 +52,6 @@ const CLAUDE_ARGS = [
   "claude",
   "--profile",
   "default",
-  "--wake",
-  "auto",
   "--auto-open",
   "--auto-upgrade"
 ];

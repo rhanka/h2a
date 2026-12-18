@@ -18,12 +18,12 @@ const context = (instance) => ({
   authenticationEvidenceRef: `local-key:${instance}`
 });
 
-async function fixture(t) {
+async function fixture(t, host = "claude") {
   const dir = mkdtempSync(join(tmpdir(), "h2a-mesh-message-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, ".h2a");
   const local = createLocalStore({ root });
-  const identities = ["codex:sender:111111111111", "claude:receiver:222222222222"].map((instance) => {
+  const identities = ["codex:sender:111111111111", `${host}:receiver:222222222222`].map((instance) => {
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const publicKeyPem = publicKey.export({ format: "pem", type: "spki" }).toString();
     const privateKeyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
@@ -256,8 +256,9 @@ function liveReceiver(f) {
     interests: { scopes: [], negotiations: [] }, subscribedTopics: [] });
 }
 
-test("should drain the real mesh in the running MCP sidecar before notifying and waking", async (t) => {
-  const f = await fixture(t);
+for (const host of ["codex", "claude"])
+test(`should drain and notify ${host} in the running MCP sidecar, waking only Codex`, async (t) => {
+  const f = await fixture(t, host);
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   let errors = "";
   stderr.on("data", (chunk) => { errors += chunk; });
@@ -268,7 +269,7 @@ test("should drain the real mesh in the running MCP sidecar before notifying and
   const drives = [];
   const controller = new AbortController();
   const serving = runMcpStdio({ root: f.root, stdin, stdout, stderr,
-    autoOpen: { instance: f.receiver.instance, host: "claude" },
+    autoOpen: { instance: f.receiver.instance, host },
     sendContext: f.receiver, clusterMesh: f.receiveMesh, messageBackend: "cluster-mesh",
     notifyIntervalMs: 10, heartbeatIntervalMs: 10000, signal: controller.signal,
     wake: { privateKeyPem: f.receiver.privateKeyPem, driver: {
@@ -285,8 +286,10 @@ test("should drain the real mesh in the running MCP sidecar before notifying and
   assert.equal(notifications.some((n) => JSON.stringify(n).includes("inbox.envelope_arrived")), false);
   f.tamper(undefined);
   await f.send("valid in sidecar");
-  await waitFor(() => drives.length > 0);
-  assert.equal(drives.length, 1);
+  await waitFor(() => notifications.some(n => JSON.stringify(n).includes("inbox.envelope_arrived")));
+  if (host === "codex") await waitFor(() => drives.length > 0);
+  else assert.doesNotMatch(errors, /inbox-wake armed/);
+  assert.equal(drives.length, host === "codex" ? 1 : 0);
   assert.deepEqual(f.local.readInbox(f.receiver.instance).map((e) => e.body.text), ["valid in sidecar"]);
   assert.equal(notifications.some((n) => JSON.stringify(n).includes("inbox.envelope_arrived")), true);
 });

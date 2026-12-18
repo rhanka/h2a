@@ -216,11 +216,10 @@ function defaultCentralEndpoint(): string {
   return `http://127.0.0.1:${CENTRAL_PORT_BASE + offset}/mcp`;
 }
 
-function configuredCentralEndpoint(): string | undefined {
-  const h2a = getH2aConfig();
-  if (!h2a.central?.enabled) return undefined;
+function configuredCentralEndpoint(h2a: ReturnType<typeof getH2aConfig>): string {
   if (h2a.central.endpoint) return h2a.central.endpoint;
   const endpoint = defaultCentralEndpoint();
+  if (h2a.central.autoStart === false) return endpoint;
   setH2aConfig({
     enabled: h2a.enabled,
     command: h2a.command,
@@ -329,8 +328,15 @@ async function waitForCentralStart(
 export async function ensureCentralMcp(
   options: Readonly<{ root?: string; paths?: CentralMcpPaths }> = {},
 ): Promise<Readonly<{ endpoint: string; generation: string }> | undefined> {
-  const endpoint = configuredCentralEndpoint();
-  if (!endpoint) return undefined;
+  const route = process.env[H2A_MCP_CENTRAL_ENV];
+  if (route === "0" || route === "false") return undefined;
+  const h2a = getH2aConfig();
+  const { central } = h2a;
+  if (central.enabled !== true) return undefined;
+  if (Object.hasOwn(central, "autoStart") && typeof central.autoStart !== "boolean") {
+    throw new Error("central_unavailable: h2a.central.autoStart must be a boolean");
+  }
+  const endpoint = configuredCentralEndpoint(h2a);
   const paths = options.paths ?? {};
   const marker = readCentralMcpMarker(paths);
   if (marker) {
@@ -352,6 +358,7 @@ export async function ensureCentralMcp(
     }
   }
 
+  if (central.autoStart === false) throw new Error("central_unavailable: attach-only, waiting for central");
   const logFile = centralLogFile();
   const logFd = openSync(logFile, "a", 0o600);
   chmodSync(logFile, 0o600);

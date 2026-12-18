@@ -230,6 +230,7 @@ async function startReceiver(fixture, target) {
   const stderr = new PassThrough();
   let diagnostics = "";
   let protocolOutput = "";
+  const notifications = [];
   let nextRequestId = 1;
   const responses = new Map();
   stdout.on("data", (chunk) => {
@@ -242,6 +243,7 @@ async function startReceiver(fixture, target) {
       if (!line.trim()) continue;
       const parsed = JSON.parse(line);
       if (parsed.id !== undefined) responses.set(parsed.id, parsed);
+      else notifications.push(parsed);
     }
   });
   stderr.on("data", (chunk) => void (diagnostics += chunk));
@@ -290,13 +292,14 @@ async function startReceiver(fixture, target) {
   assert.equal(identity.signingAvailable, true);
   assert.ok(instance.startsWith(`${target.profile}:`));
   assert.equal(fixture.store.listInstances().find((row) => row.instance === instance)?.workspace?.path, target.cwd);
-  await eventually(
+  if (target.profile !== "claude") await eventually(
     async () => diagnostics,
     (value) => value.includes(`inbox-wake armed for ${instance}`),
     `${target.profile} inbox wake arming`,
   );
   return {
     instance,
+    notifications,
     diagnostics: () => diagnostics,
     async send(to, message) {
       return call("h2a_send", { to, message });
@@ -323,6 +326,13 @@ async function assertDelivered(fixture, target, receiver, expectedEnvelope) {
     true,
     "durable message envelope must verify against the sender's active key",
   );
+  if (target.profile === "claude") {
+    await eventually(() => receiver.notifications, frames => frames.some(frame =>
+      frame.params?.topic === "inbox.envelope_arrived" && frame.params.data.envelopeId === expectedEnvelope.id), "Claude inbox scan");
+    assert.doesNotMatch(receiver.diagnostics(), /inbox-wake armed|drive\[/);
+    assert.equal(readFileSync(target.capturePath).length, 0);
+    return;
+  }
   const input = await eventually(
     async () => existsSync(target.capturePath) ? readFileSync(target.capturePath) : Buffer.alloc(0),
     (value) => value.length > 0,
@@ -412,7 +422,11 @@ test("should round-trip codex to codex through real native openpty sessions at t
   await proveRoundTrip("codex", "codex");
 });
 
-test("should round-trip claude to codex through real native openpty sessions at tmux envelope parity", async () => {
+test("should round-trip muse to codex through real native openpty sessions at tmux envelope parity", async () => {
+  await proveRoundTrip("muse", "codex");
+});
+
+test("Claude receives a signed Codex reply without native terminal input", async () => {
   await proveRoundTrip("claude", "codex");
 });
 

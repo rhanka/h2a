@@ -2,13 +2,14 @@
 import { isAbsolute } from "node:path";
 import { bridgeCentralMcpStdio, type BridgeStartup } from "./mcp-central-client.js";
 import { captureCentralAttachment } from "./mcp-central-context.js";
+import { centralAttachOnly } from "./mcp-central-policy.js";
 import { ensureCentralForShim } from "./mcp-central-start.js";
 import { isSupportedCentralHost } from "./mcp-central-qualification.js";
 import type { BridgeLock } from "../registry/bridge-lock.js";
 
 export async function runCentralShim(flags: Record<string, string>, root: string,
   registry?: { lock?: BridgeLock; tools: ReadonlyArray<unknown>; pluginVersion?: string; warnedVersionPair?: string },
-  startup?: BridgeStartup): Promise<number> {
+  startup?: BridgeStartup, attachOnly?: boolean): Promise<number> {
   if (flags["runtime-base"] && !isAbsolute(flags["runtime-base"])) throw new Error("--runtime-base must be an absolute path");
   const controller = new AbortController();
   const signals: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
@@ -37,7 +38,9 @@ export async function runCentralShim(flags: Record<string, string>, root: string
         attachment: captureCentralAttachment(root, process.cwd(), {
           ...flags, ...(registryDigest ? { "registry-lock-digest": registryDigest } : {})
         }, process.env),
-        ensure: async () => { await ensureCentralForShim(true, paths); }
+        ...((attachOnly ?? centralAttachOnly()) ? { attachOnly: true } : {
+          ensure: async () => { await ensureCentralForShim(true, paths); }
+        })
       } : {})
     });
     return 0;

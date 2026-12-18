@@ -8,6 +8,8 @@ import {
   getToken,
   getPlugins,
   setPlugins,
+  getDefaultRemote,
+  setDefaultRemote,
   getH2aConfig,
   setH2aConfig,
   getLlmMeshRuntimeConfig,
@@ -31,8 +33,8 @@ import {
 
 // Isolate the config file so these tests never touch the real ~/.config.
 // config.ts resolves its directory from REMOTE_CLI_CONFIG_HOME when set.
-// Keep the scratch dir inside the package (never /tmp).
-const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), ".cfg-test");
+// Use the isolated worker directory when supplied, otherwise stay inside the package.
+const SCRATCH_ROOT = join(process.env.TMPDIR ?? dirname(fileURLToPath(import.meta.url)), ".cfg-test");
 let prevHome: string | undefined;
 let scratch: string | undefined;
 
@@ -138,6 +140,18 @@ describe("h2a config", () => {
       command: DEFAULT_H2A_COMMAND,
       central: { enabled: false },
     });
+  });
+
+  it("unrelated reads and rewrites preserve false and malformed autoStart", () => {
+    for (const autoStart of [false, true, "false", null, 0, [], {}]) {
+      setH2aConfig({ central: { autoStart } });
+      expect(readRemoteConfig().h2a?.central).toEqual({ autoStart });
+      const url = setDefaultRemote("https://relay.example.invalid");
+      expect(getDefaultRemote()).toBe(url);
+      expect(getH2aConfig().central).toEqual({ autoStart });
+      setPlugins([]);
+      expect(readRemoteConfig().h2a?.central).toEqual({ autoStart });
+    }
   });
 
   it("round-trips the opt-in central MCP preference", () => {

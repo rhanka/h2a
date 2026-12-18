@@ -39,7 +39,7 @@ async function launch(t, mode) {
   mkdirSync(work);
   mkdirSync(tools);
   const env = nativeTestEnvironment(dir, {
-    PATH: tools + ":/usr/bin:/bin", GIT_CEILING_DIRECTORIES: dir, H2A_SESSION_HOST: "native",
+    PATH: tools + ":/usr/bin:/bin", GIT_CEILING_DIRECTORIES: dir, H2A_SESSION_HOST: "native", H2A_SESSION_SCRATCHPAD: dir,
     H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60", H2A_WAKE_DEFER_ACTIVITY_MS: "0",
   });
   writeFileSync(join(env.HOME, ".bash_profile"), 'export PATH="' + env.PATH + '"\n');
@@ -90,8 +90,20 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const [first, second] = reverse ? ["provider", "reader"] : ["reader", "provider"];
   mark("start-" + first);
   if (mode === "boundary") mark("hold-repair");
+  const stock = ["companion", "other-launch", "no-binding", "no-host", "no-auto-open"].includes(mode);
+  const custom = mode === "custom";
+  if (stock) mark(mode);
+  if (custom) {
+    const config = join(env.REMOTE_CLI_CONFIG_HOME, ".config/sentropic/h2a");
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "config.json"), JSON.stringify({
+      h2a: { command: "h2a mcp-serve --auto-open --name Magnolia" },
+    }));
+  }
+  const options = stock || custom ? ["--h2a", "--background"] : mode === "default" ? [] : ["--no-h2a"];
+  env.H2A_UPGRADE_REEXECED = "1";
   const launch = spawnSync(process.execPath, [bin, "run", "muse", work, "--name", "saffron",
-    "--no-attach", "--no-h2a", "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: 20_000 });
+    "--no-attach", ...options, "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: stock || custom ? 35_000 : 20_000 });
   assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
   // The launcher inventories tmux session names synchronously. Start recording
   // wake fallback after that probe, while the reader is still gated on start-reader.
@@ -99,8 +111,35 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
+  const addresses = () => {
+    const result = spawnSync(process.execPath, [bin, "sessions", "--muse", terminal],
+      { cwd: work, env, encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  let companion;
+  if (stock || custom) {
+    assert.match(launch.stderr, /h2a sidecar session started/);
+    const sidecar = JSON.parse(read("companion.launch"));
+    if (custom) {
+      assert.deepEqual(sidecar.args, ["mcp-serve", "--auto-open", "--name", "Magnolia"]);
+      assert.doesNotMatch(launch.stderr, /--host agent/);
+      return;
+    }
+    assert.deepEqual(sidecar, {
+      args: ["mcp-serve", "--auto-open", "--auto-upgrade", "--wake", "auto", "--host", "agent"],
+      target: terminal,
+    });
+    assert.match(launch.stderr, /separate.*agent:/i);
+    assert.match(launch.stderr, /h2a sessions --muse h2a-saffron/);
+    assert.match(launch.stderr, /--host muse --auto-open/);
+    companion = JSON.parse(await until("companion", () => read("companion.open")));
+    assert.match(companion.instance, /^agent:/);
+    assert.equal(companion.host, "agent");
+    assert.deepEqual(companion.launchContext.nativePty, { session: terminal });
+  }
   const sole = id => {
-    const all = rows();
+    const all = rows().filter(row => row.sessionId !== companion?.sessionId);
     assert.deepEqual(all.map(row => row.sessionId), [id]);
     return all[0];
   };
@@ -109,7 +148,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     const row = JSON.parse(await until(role + " open", () => read(role + ".open"), 25_000));
     if (role === "reader") await wait("reader.arms");
     else assert.equal(await until("signer", () => read("signer")), row.instance);
-    sole(row.sessionId);
+    if (role === "reader" || !stock || mode === "companion") sole(row.sessionId);
     return row;
   };
   const cli = Number(await until("CLI", () => read("agent.pid")));
@@ -118,8 +157,48 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   await rounds(first);
   const { instance } = original;
   assert.deepEqual(store.readInbox(instance), []);
+  if (mode === "default") {
+    assert.equal(read("companion.launch"), "");
+    assert.doesNotMatch(launch.stderr, /sidecar session started/);
+    return;
+  }
+  if (stock) {
+    assert.match(instance, /^muse:/);
+    assert.notEqual(instance, companion.instance);
+    const before = addresses();
+    assert.equal(before.status, "split/unbound", "reader alone cannot prove the provider");
+    assert.equal(before.sendTo, undefined);
+    assert.deepEqual(before.companions, [companion.instance]);
+  }
   mark("start-" + second);
+  if (mode === "no-auto-open") {
+    await wait("disabled");
+    const report = addresses();
+    assert.equal(report.status, "split/unbound");
+    assert.equal(report.sendTo, undefined);
+    assert.deepEqual(report.instances, [instance]);
+    return;
+  }
   const winner = await open(second);
+  if (stock) {
+    const provider = JSON.parse(read("provider.launch"));
+    const report = addresses();
+    assert.deepEqual(report.companions, [companion.instance]);
+    if (mode !== "companion") {
+      assert.notEqual(winner.instance, instance);
+      assert.equal(report.status, "split/unbound");
+      assert.equal(report.sendTo, undefined);
+      assert.deepEqual(report.instances.sort(), [instance, winner.instance].sort());
+      return;
+    }
+    assert.deepEqual(provider.args, ["mcp-serve", "--host", "muse", "--auto-open", "--wake", "auto"]);
+    assert.ok(provider.binding);
+    assert.equal(provider.binding, JSON.parse(read("reader.launch")).binding);
+    assert.equal(provider.target, undefined);
+    assert.equal(report.status, "verified");
+    assert.equal(report.sendTo, instance);
+    assert.deepEqual(report.instances, [instance]);
+  }
   assert.equal(winner.instance, instance);
   assert.deepEqual(winner.workspace, original.workspace);
   assert.equal(winner.workspace.path, work);
@@ -140,6 +219,23 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     assert.equal(sent.recipient, instance, JSON.stringify(sent));
     return sent.envelope;
   };
+  if (stock) {
+    await client.acquireController(terminal, "fixture-human");
+    const old = sendLocalMessage({ store, signer, to: companion.instance, message: "Magnolia." }).envelope;
+    const sent = await server.callTool("h2a_send", { to: addresses().sendTo, message: "Saffron." });
+    assert.equal(sent.recipient, instance);
+    assert.deepEqual(store.readInbox(instance), [sent.envelope]);
+    assert.deepEqual(store.readInbox(companion.instance), [old]);
+    assert.equal(read("provider.arms"), "");
+    mark("stop-provider");
+    await until("provider withdrawal", () => !rows().some(row => row.sessionId === winner.sessionId));
+    const after = addresses();
+    assert.equal(after.status, "split/unbound");
+    assert.equal(after.sendTo, undefined);
+    assert.deepEqual(store.readInbox(instance), [sent.envelope]);
+    assert.deepEqual(store.readInbox(companion.instance), [old]);
+    return;
+  }
   let mail;
   if (mode === "boundary") {
     assert.ok(!existsSync(file("reader.retired")));
@@ -246,6 +342,13 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   assert.equal(read("provider.arms"), "");
   current();
 }
+
+test("stock_muse_companion_is_separate_and_provider_reclaims_only_its_launch", t => launch(t, "companion"));
+for (const mode of ["no-binding", "other-launch", "no-host", "no-auto-open"]) {
+  test("Muse reports split/unbound for " + mode, t => launch(t, mode));
+}
+test("native Muse preserves the custom companion command", t => launch(t, "custom"));
+test("native Muse companion stays off by default", t => launch(t, "default"));
 
 test("reader_first_provider_second_wakes_after_two_heartbeats", t => launch(t, "late"));
 test("provider first leaves the ordinary reader as sole owner", t => launch(t, "reverse"));
