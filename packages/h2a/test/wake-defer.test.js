@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
   createMcpServer,
+  detectTmuxLaunchContext,
   localTmuxDriver,
   paneHasRecentHumanActivity
 } from "../dist/index.js";
+import { paneHasRecentHumanActivityAsync } from "../dist/runtime/drumbeat/relaunchers.js";
+
+test("the core and standalone wake-request use the same tmux activity guard", () => {
+  const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  assert.equal(source("../src/runtime/drumbeat/tmux-activity.ts"), source("../../h2a-runtime/src/tmux-activity.ts"));
+});
 
 // ── paneHasRecentHumanActivity (pure-ish, injected capture) ──────────────────
 
@@ -35,13 +42,9 @@ test("paneHasRecentHumanActivity: false when activity is stale (past the window)
   assert.equal(paneHasRecentHumanActivity(rt, "%1", { now: NOW }), false);
 });
 
-test("paneHasRecentHumanActivity: false (fail-open) when no client / no capture / window=0", () => {
+test("paneHasRecentHumanActivity: no client or capture with no prior activity", () => {
   assert.equal(paneHasRecentHumanActivity(captureRuntime("sess", null), "%1", { now: NOW }), false); // no client
   assert.equal(paneHasRecentHumanActivity({}, "%1", { now: NOW }), false); // no capture
-  assert.equal(
-    paneHasRecentHumanActivity(captureRuntime("sess", nowSec - 1), "%1", { now: NOW, windowMs: 0 }),
-    false // disabled
-  );
 });
 
 // ── localTmuxDriver defers a wake while a human is active in the pane ─────────
@@ -68,6 +71,103 @@ const REQ = {
   instructionLine: "[h2a-wake] go",
   launchContext: { cwd: "/x", command: "claude", tmux: { session: "mysess", pane: "%1" } }
 };
+
+const selfPane = (pane) => ({
+  ...REQ,
+  launchContext: detectTmuxLaunchContext({ TMUX: "fictional,1,0", TMUX_PANE: pane }, "/x", "claude")
+});
+
+function wakeFixture(asyncMode) {
+  const writes = [];
+  const probe = { clients: `${nowSec}\n`, session: "mysess" };
+  function capture(file, args) {
+    if (args[0] === "display-message") return args[3] === "%2" ? "decoy" : probe.session;
+    if (args[0] === "list-clients") return args[2] === "=decoy" ? "" : probe.clients;
+    if (args[0] === "capture-pane") return "❯ Ready\n";
+  }
+  function run(file, args) {
+    writes.push(args);
+    return true;
+  }
+  const runtime = asyncMode
+    ? { captureAsync: async (...args) => capture(...args), runAsync: async (...args) => run(...args) }
+    : { capture, run };
+  return { probe, writes, drive: localTmuxDriver({ runtime }).drive };
+}
+
+test("tmux_zero_env_and_second_boundary_never_shorten_floor", async (t) => {
+  const original = process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
+  function setOverride(value) {
+    if (value === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
+    else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = value;
+  }
+  t.after(() => setOverride(original));
+  let now;
+  t.mock.method(Date, "now", () => now);
+  for (const mode of ["sync", "async"]) {
+    for (const value of ["0", "1", "3999", "invalid", undefined, "4000", "60000"]) {
+      await t.test(`${mode}, override ${value}`, async () => {
+        setOverride(value);
+        const { drive, writes } = wakeFixture(mode === "async");
+        const endOfSecond = NOW + 1000;
+        for (const elapsed of [0, 3000, 3999]) {
+          now = endOfSecond + elapsed;
+          assert.equal(await drive(selfPane("%1")), false, `elapsed ${elapsed}`);
+          assert.deepEqual(writes, []);
+        }
+        now = endOfSecond + 4000;
+        assert.equal(await drive(selfPane("%1")), true);
+        assert.deepEqual(writes, [
+          ["send-keys", "-t", "%1", "-l", REQ.instructionLine],
+          ["send-keys", "-t", "%1", "Enter"],
+          ["send-keys", "-t", "%1", "Enter"]
+        ]);
+      });
+    }
+  }
+});
+
+for (const mode of ["sync", "async"]) {
+  test(`${mode}: a failed probe, detach or older client cannot erase observed activity`, async (t) => {
+    let now = NOW + 999;
+    t.mock.method(Date, "now", () => now);
+    const { probe, drive, writes } = wakeFixture(mode === "async");
+    probe.clients = `${nowSec}\n${nowSec - 60}\n`;
+    assert.equal(await drive(selfPane("%1")), false);
+    now = NOW + 4999;
+    for (const clients of [undefined, "", `${nowSec - 60}\n`]) {
+      probe.clients = clients;
+      assert.equal(await drive(selfPane("%1")), false);
+    }
+    probe.session = undefined;
+    assert.equal(await drive(selfPane("%1")), false);
+    assert.deepEqual(writes, []);
+    assert.equal(await drive(selfPane("%2")), true, "a separate detached pane stays eligible");
+    assert.ok(writes.every((args) => args[2] === "%2"));
+    now++;
+    assert.equal(await drive(selfPane("%1")), true, "the hold expires even if the probe still fails");
+  });
+
+  test(`${mode}: corrupt or future activity defers without typing`, async (t) => {
+    t.mock.method(Date, "now", () => NOW);
+    const { probe, drive, writes } = wakeFixture(mode === "async");
+    for (const bad of ["junk", "123junk", "1.5", "-1", "0", " ", "", "9007199254740992", nowSec + 1]) {
+      probe.clients = `${nowSec - 60}\n${bad}\n`;
+      assert.equal(await drive(selfPane("%1")), false, String(bad));
+      assert.deepEqual(writes, []);
+    }
+  });
+
+  test(`${mode}: explicit windows respect the floor and preserve longer waits`, async () => {
+    const guard = mode === "async" ? paneHasRecentHumanActivityAsync : paneHasRecentHumanActivity;
+    for (const windowMs of [0, 1, 3999, 4000, 7000]) {
+      const runtime = captureRuntime("sess", nowSec);
+      const boundary = NOW + 1000 + Math.max(4000, windowMs);
+      assert.equal(await guard(runtime, "%1", { now: boundary - 1, windowMs }), true);
+      assert.equal(await guard(runtime, "%1", { now: boundary, windowMs }), false);
+    }
+  });
+}
 
 test("localTmuxDriver: DEFERS (no send-keys) when a human was just active in the pane", () => {
   const rt = driverRuntime(1); // active 1s ago → within the 4s window

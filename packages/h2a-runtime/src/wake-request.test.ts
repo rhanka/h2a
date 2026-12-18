@@ -155,7 +155,7 @@ function writeEnvelope(root: string, name: string, json: string): void {
  *  - `tmux show-options @remote_agent_pane` → paneId
  *  - `tmux show-options` for other options → empty
  *  - `tmux display-message` → session name `remote-<label>`
- *  - `tmux list-clients` → empty (no attached clients → fail-open, proceed)
+ *  - `tmux list-clients` → supplied activity, detached by default, null for failure
  *  - `tmux send-keys` → success
  *  - all other calls → status 0 / empty
  */
@@ -163,7 +163,7 @@ function arrangeSession(
   label: string,
   host: string,
   paneId: string,
-  clientActivityEpochSecs?: number,
+  clientActivityEpochSecs?: number | string | null,
 ): void {
   spawnSyncMock.mockImplementation((cmd: string, args: unknown[]) => {
     if (cmd !== "tmux") return { status: 0, stdout: "" };
@@ -184,10 +184,11 @@ function arrangeSession(
     }
     if (sub === "display-message") return { status: 0, stdout: `remote-${label}\n` };
     if (sub === "list-clients") {
+      if (clientActivityEpochSecs === null) return { status: 1, stdout: "" };
       if (clientActivityEpochSecs !== undefined) {
         return { status: 0, stdout: `${clientActivityEpochSecs}\n` };
       }
-      return { status: 0, stdout: "" }; // no clients → fail-open
+      return { status: 0, stdout: "" };
     }
     if (sub === "send-keys") return { status: 0, stdout: "" };
     return { status: 0, stdout: "" };
@@ -323,6 +324,58 @@ describe("remote wake-request", () => {
     const out = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
     expect(out).toContain("deferring");
     expect(out).toContain(target);
+  });
+
+  it.each([
+    [4999, "1700000000", false],
+    [5000, "1700000000", true],
+    [5000, "1699999900\ninvalid", false],
+    [5000, "1700000006", false],
+  ] as const)("checks whole-second activity at +%i ms for %s", async (offset, activity, allowed) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1700000000000 + offset);
+    try {
+      writeEnvelope(root, "boundary", makeWakeEnvelope("codex:remote:abc123"));
+      arrangeSession("remote", "codex", "%42", activity);
+      await main(["node", "remote", "wake-request", "--root", root]);
+      const writes = spawnSyncMock.mock.calls.filter(([cmd, args]) => cmd === "tmux" && args[0] === "send-keys");
+      expect(writes.map(([, args]) => args[2])).toEqual(allowed ? ["%42", "%42"] : []);
+      expect(existsSync(join(root, "inbox", "remote__cli", "boundary.json.processed"))).toBe(allowed);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps a watch hold across a failed probe and detach even with a zero override", async () => {
+    const processed = join(root, "inbox", "remote__cli", "watch.json.processed");
+    const writes = () => spawnSyncMock.mock.calls.filter(([cmd, args]) => cmd === "tmux" && args[0] === "send-keys");
+    const listeners = new Set(process.listeners("SIGINT"));
+    vi.stubEnv("H2A_WAKE_DEFER_ACTIVITY_MS", "0");
+    vi.useFakeTimers({ now: 1700000000000, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    writeEnvelope(root, "watch", makeWakeEnvelope("codex:remote:abc123"));
+    arrangeSession("remote", "codex", "%42", 1700000000);
+    const watcher = main(["node", "remote", "wake-request", "--root", root, "--watch", "--interval", "1"]);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writes()).toHaveLength(0);
+      arrangeSession("remote", "codex", "%42", null);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(writes()).toHaveLength(0);
+      arrangeSession("remote", "codex", "%42");
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(writes()).toHaveLength(0);
+      expect(existsSync(processed)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(writes().map(([, args]) => args[2])).toEqual(["%42", "%42"]);
+      expect(existsSync(processed)).toBe(true);
+    } finally {
+      // Stop only this watcher, without delivering a signal to the test runner.
+      const stop = process.listeners("SIGINT").find((listener) => !listeners.has(listener));
+      stop?.("SIGINT");
+      await vi.advanceTimersByTimeAsync(1000);
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      expect(await watcher).toBe(0);
+    }
   });
 
   it("skips a second wake-request for the same target: .processed stamp prevents re-fire", async () => {

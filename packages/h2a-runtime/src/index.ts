@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { assertWorkPath, scopedLaunchEnv, scopedTempDir, tmuxSocketEnv } from "./scoped-temp.mjs";
+import { deferTmuxActivity } from "./tmux-activity.js";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -9865,16 +9866,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         );
         continue;
       }
-      // Guard (h2a 0.74.0 parity): defer send-keys if a human was active in the
-      // pane's tmux session within the last 4s (client_activity, agnostic to TUI).
-      // Fail-open: any probe failure (no clients, detached, error) proceeds normally.
-      // The envelope is NOT marked .processed on defer — the watcher retries next tick.
+      // Probe the same socket used for input. A deferral leaves mail pending.
+      const envOptions = { encoding: "utf8", env: tmuxSocketEnv() } as const;
+      let clients: string | undefined;
       let tmuxSessionName: string | undefined;
       {
         const displayRes = spawnSync(
           "tmux",
           ["display-message", "-p", "-t", pane, "#{session_name}"],
-          { encoding: "utf8" },
+          envOptions,
         );
         if (displayRes.status === 0 && displayRes.stdout?.trim()) {
           const sessionName = displayRes.stdout.trim();
@@ -9882,24 +9882,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const clientsRes = spawnSync(
             "tmux",
             ["list-clients", `-t=${sessionName}`, "-F", "#{client_activity}"],
-            { encoding: "utf8" },
+            envOptions,
           );
-          if (clientsRes.status === 0 && clientsRes.stdout?.trim()) {
-            const maxActivity = Math.max(
-              ...clientsRes.stdout
-                .trim()
-                .split("\n")
-                .map((s) => Number.parseInt(s.trim(), 10) * 1000)
-                .filter((n) => !Number.isNaN(n)),
-            );
-            if (maxActivity > now - 4000) {
-              process.stderr.write(
-                `[h2a] wake-request: deferring ${target} — human active ${Math.round((now - maxActivity) / 1000)}s ago, retrying next pass\n`,
-              );
-              continue;
-            }
-          }
+          if (clientsRes.status === 0) clients = clientsRes.stdout;
         }
+      }
+      if (deferTmuxActivity(program, pane, clients)) {
+        process.stderr.write(`[h2a] wake-request: deferring ${target} — client activity, retrying next pass\n`);
+        continue;
       }
       // F1: send a real instruction line via -l (literal, no shell expansion) then
       // Enter — Codex ignores empty send-keys submits; a real instruction forces a
