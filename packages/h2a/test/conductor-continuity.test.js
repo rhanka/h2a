@@ -1,4 +1,4 @@
-import { fixtureCommit } from "./helpers/claim-history.js";
+import { fixtureCommit, fixtureAttachment, fixtureProvider } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -34,15 +34,15 @@ function fixture(t) {
     mkdirSync(join(root, "governance"), { recursive: true, mode: 0o700 });
     writeFileSync(file, rows.map(row => JSON.stringify(row) + "\n").join(""));
   }
-  function live(instance, checkout = path, role = "AGENTS") {
+  function live(instance, checkout = path, role = "AGENTS", attachment = fixtureAttachment(instance)) {
     const now = new Date().toISOString();
     store.registerInstance({ id: instance, instance, roles: [role], scopes: [workspaceId], capabilities: [],
       endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: now });
-    writePresence(root, { instance, sessionId: "sess:" + instance, state: "live", startedAt: now, heartbeatAt: now,
+    writePresence(root, { ...attachment, instance, sessionId: "sess:" + instance, state: "live", startedAt: now, heartbeatAt: now,
       interests: { scopes: [], negotiations: [] }, subscribedTopics: [], pid: process.pid, ...observeProcess(process.pid),
       workspace: { id: workspaceId, path: checkout, host: instance.split(":")[0], label: "fixture" } });
   }
-  const args = instance => [root, { instance, workspacePath: path }, { env: { H2A_SESSION_CLASS: "human" },
+  const args = instance => [root, { instance, workspacePath: path }, { provider: fixtureProvider, env: { H2A_SESSION_CLASS: "human" },
     identity: { state: "identity_ready", instance, sessionId: "sess:" + instance } }];
   const elect = () => conductorFor({ root, workspaceId, gitCommonDir });
   return { root, path, clone, workspaceId, file, event, seed, live, args, elect };
@@ -52,13 +52,16 @@ test("unmanagedClaimRaceHasOneWinner", async t => {
   const f = fixture(t);
   const workers = [first, second].map(instance => {
     f.live(instance);
+    const args = f.args(instance);
+    delete args[2].provider;
     const worker = new Worker(`
       const { parentPort, workerData } = require("node:worker_threads");
       import(workerData.url).then(({ handleConductorClaim }) => {
+        workerData.args[2].provider = s => s.providerEvidence;
         parentPort.once("message", () => parentPort.postMessage(handleConductorClaim(...workerData.args)));
         parentPort.postMessage("ready");
       });
-    `, { eval: true, workerData: { args: f.args(instance), url: new URL("../dist/runtime/mcp/handlers.js", import.meta.url).href } });
+    `, { eval: true, workerData: { args, url: new URL("../dist/runtime/mcp/handlers.js", import.meta.url).href } });
     t.after(() => worker.terminate());
     return { worker, ready: once(worker, "message") };
   });
@@ -106,7 +109,7 @@ test("twoStandingClaimsRequireReconciliation", t => {
 
 test("wrongCloneCannotContinue", async t => {
   const f = fixture(t);
-  f.live(first);
+  f.live(first, f.path, "AGENTS", {});
   f.live(second, f.clone);
   f.seed(f.event(first));
   for (const lookup of [handleConductor, handleConductorAsync]) {
@@ -159,7 +162,7 @@ test("attended release rechecks both participants and reserves the vacancy", asy
   const store = createLocalStore({ root: f.root });
   for (const s of exchange.sessions) {
     s.launchContext.cwd = f.path;
-    Object.assign(s, { workspace: { id: f.workspaceId, path: f.path, host: s.host, label: "fixture" },
+    Object.assign(s, fixtureAttachment(s.instance), { workspace: { id: f.workspaceId, path: f.path, host: s.host, label: "fixture" },
       startedAt: at, heartbeatAt: new Date().toISOString(), interests: { scopes: [], negotiations: [] },
       subscribedTopics: [], pid: process.pid, ...observeProcess(process.pid) });
     store.registerInstance({ id: s.instance, instance: s.instance, scopes: [f.workspaceId], roles: ["AGENTS"],
@@ -168,12 +171,12 @@ test("attended release rechecks both participants and reserves the vacancy", asy
   }
   const [sender, , receiver] = exchange.sessions;
   const claim = s => handleConductorClaim(f.root, { instance: s.instance, workspacePath: f.path },
-    { env: exchange.env, identity: { state: "identity_ready", instance: s.instance, sessionId: s.sessionId } });
+    { provider: fixtureProvider, env: exchange.env, identity: { state: "identity_ready", instance: s.instance, sessionId: s.sessionId } });
   assert.equal(claim(sender).claimedBy, source);
   const ref = f.elect().standing[0].at;
   exchange.clock.now = Date.now();
   const document = exchange.handover(source, ref, exchange.id).replace(scope, f.workspaceId);
-  const deps = { store, file: () => Buffer.from(document), registry: () => ({ state: "ok",
+  const deps = { store, provider: fixtureProvider, file: () => Buffer.from(document), registry: () => ({ state: "ok",
     entries: exchange.registry.map(row => ({ ...row, cwd: f.path })) }), inbox: exchange.deps.inbox, send: exchange.deps.send };
   const turn = (s, action) => switchAgent({ agent: s.instance, ...action }, f.root, deps, exchange.env,
     () => ({ sessionId: s.sessionId, signer: { instance: s.instance, privateKeyPem: exchange.keys[s.instance].privateKey } }));
@@ -190,6 +193,7 @@ test("attended release rechecks both participants and reserves the vacancy", asy
   const claimed = await turn(receiver, { claim: last() });
   assert.equal(claimed.phase, "CLAIMED", claimed.error);
   assert.equal(f.elect().claimedBy, muse);
+  assert.equal(listConductorClaims(f.root).at(-1).providerEvidence.host, "muse");
   assert.deepEqual(listConductorClaims(f.root).map(e => e.type), ["claim", "release", "claim"]);
 });
 
@@ -235,4 +239,25 @@ test("contested governance and registry locks leave the journal untouched", asyn
     });
   }
   assert.equal(handleConductorClaim(...f.args(first)).claimedBy, first);
+});
+
+test("losing the direct provider at commit leaves no decision", t => {
+  const f = fixture(t);
+  f.live(first);
+  const args = f.args(first);
+  let reads = 0;
+  args[2].provider = s => ++reads === 1 ? fixtureProvider(s) : undefined;
+  assert.ok(handleConductorClaim(...args).error);
+  assert.equal(reads, 2);
+  assert.deepEqual(listConductorClaims(f.root), []);
+});
+
+test("central cannot reuse a prior direct session ID to exercise a claim", t => {
+  const f = fixture(t);
+  f.live(first);
+  assert.equal(handleConductorClaim(...f.args(first)).claimedBy, first);
+  f.live(first, f.path, "AGENTS", { providerTransport: "central" });
+  assert.equal(f.elect().claimedBy, null);
+  assert.equal(f.elect().reason, "attachment-provider-unverified");
+  assert.equal(listConductorClaims(f.root).length, 1);
 });

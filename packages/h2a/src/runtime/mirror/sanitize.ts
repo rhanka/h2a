@@ -643,6 +643,7 @@ const PRESENCE_PLAN = {
   // whole point of the exercise. Captured at launch for LOCAL relance (DEC-084)
   // — a relauncher on another host could not use them even if it wanted to.
   launchContext: withhold("command-line"),
+  providerEvidence: withhold("process-identity"), providerTransport: withhold("process-identity"),
   pid: withhold("process-identity"),
   // PROVENANCE, like `pid`: the start-time anchors the LOCAL pid it was read
   // with (conv-guard epoch). A sender-supplied value would let a row assert

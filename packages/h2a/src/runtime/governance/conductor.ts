@@ -134,6 +134,10 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     const matches = inWorkspace.filter(s => canonicalAddress(s.instance) === canonicalAddress(claim.instance));
     const event = events.find(e => e.at === claim.at && e.instance === claim.instance && normalizeGitCommonDir(e.gitCommonDir) === common && [targetId, ...aliases].includes(canonicalAddress(e.workspaceId)));
     if (matches.length !== 1 || (event?.sessionId && event.sessionId !== matches[0].sessionId)) return { ...snapshot, reason: "claim-dormant" };
+    const holder = matches[0];
+    if ((holder.providerTransport || event?.providerEvidence) && (holder.providerTransport !== "stdio" || !event?.providerEvidence ||
+        JSON.stringify(holder.providerEvidence) !== JSON.stringify(event.providerEvidence)))
+      return { ...snapshot, reason: "attachment-provider-unverified" };
     return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance };
   } catch { return { ...result, reason: "claim-journal-reconciliation-required" }; }
 }

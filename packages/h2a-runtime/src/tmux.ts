@@ -1,3 +1,4 @@
+import { providerLaunch } from "./provider-evidence.js";
 import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv, tmuxSocketEnv } from "./scoped-temp.mjs";
 /**
  * tmux-backed session management.
@@ -1278,6 +1279,7 @@ export function startLocalSession(
     };
   }
 
+  const observeProvider = providerLaunch(profile, command, args, effectiveCwd, name, sessionClass ?? "background");
   const scopedCliArgs = isAgy
     ? assertAgyTmuxSliceAndWrapArgs([command, ...args], sessionClass)
     : [command, ...args];
@@ -1388,6 +1390,7 @@ export function startLocalSession(
     persistLaunchContext(name, buildLaunchContext({ profile, cwd: effectiveCwd, label, ...launchMetadata }));
     installH2aStatusSurface(name);
     const workerPid = agentPane ? localSessionPanePid(agentPane) : undefined;
+    if (workerPid && capturedPane && capturedPane === agentPane) observeProvider(workerPid, capturedPane);
     return {
       result: { name, slug, ...(agentPane ? { agentPane } : {}) },
       ...(workerPid !== undefined ? { workerPid } : {}),

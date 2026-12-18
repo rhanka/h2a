@@ -16,6 +16,8 @@ import { verifyEnvelopeSignature } from "../envelope.js";
 import { activeConductorClaims, listConductorClaims } from "./governance/claims.js";
 import { checkConductorClaim, handleInbox, handleSend, handleConductor, handleConductorClaim, handleConductorRelease } from "./mcp/handlers.js";
 export interface SwitchDeps {
+  provider?: import("./governance/claims.js").ProviderProof;
+  transport?: H2ASession["providerTransport"];
   tracked?: (path: string, file: string) => boolean;
   file?: (path: string) => Buffer; inbox?: typeof handleInbox; signal?: AbortSignal;
   events?: typeof listConductorClaims; lookup?: typeof handleConductor;
@@ -236,8 +238,9 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       }
       requireProof(!caller || caller()?.sessionId === self.sessionId, "Signer session changed");
       const state = readElection();
-      const writeProof = { env, identity: { state: "identity_ready", instance: actor, sessionId: self.sessionId },
+      const writeProof = { env, provider: d.provider, transport: d.transport, identity: { state: "identity_ready", instance: actor, sessionId: self.sessionId },
         transfer: { id, actorKeys, ref: a.release ? claim : prior.releasedAt, receiver: dest, participants: [source, target] } };
+      requireProof(d.transport !== "central", "attachment-provider-unverified");
       const outcome = (phase: string, holder: string | null, next: string) => ({ ...result, run: facts.run, phase, holder, next });
       if (a.release && state.holder === from) {
         requireProof(state.at === claim && !state.candidates.some(c => c.roles.includes("CONDUCTOR")), "Rival or role fallback");

@@ -21,3 +21,14 @@ export function fixtureCommit(cwd, message = "fixture") {
     `tree ${tree}\n${parent}author ${person}\ncommitter ${person}\n\n${message}\n`);
   git(["update-ref", "HEAD", commit]);
 }
+
+// Isolate writer tests from PTY discovery. The transport tests exercise the kernel verifier.
+export function fixtureAttachment(instance) {
+  const host = instance.split(":")[0];
+  return { providerTransport: "stdio", providerEvidence: {
+    host, sessionClass: "human", origin: [], attachmentId: "attachment-" + host,
+    launchId: "launch-" + host, attemptId: "attempt-" + host,
+    agentProcessIdentity: { machineId: "fixture", bootId: "fixture", pidNamespace: "10", nsNet: "11", pid: 42, startTime: 123 },
+  } };
+}
+export const fixtureProvider = session => fixtureAttachment(session.instance).providerEvidence;

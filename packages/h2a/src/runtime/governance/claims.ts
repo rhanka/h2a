@@ -9,7 +9,10 @@ import { safeRealpath } from "../onboarding-core.js";
 // Types
 // ---------------------------------------------------------------------------
 
+type Proof = import("@sentropic/h2a-runtime/provider-evidence").ProviderEvidence & { attemptId: string };
+export type ProviderProof = (session: import("../../session.js").H2ASession) => Proof | undefined;
 export interface ConductorClaimEvent {
+  readonly providerEvidence?: Proof;
   readonly decisionId?: string; readonly sessionId?: string;
   readonly receiver?: string; readonly switchId?: string;
   readonly type: "claim" | "release";
@@ -69,6 +72,14 @@ export function claimJournal(root: string) {
       if (row.version !== 1 || row.revision !== hash.copy().digest("hex") || !text(decisionId) || ids.has(decisionId) || !text(sessionId) ||
           !gitCommonDir || (type === "release" ? !text(receiver) || !text(switchId) : receiver !== undefined || (switchId !== undefined && !text(switchId)))) invalid();
       keys.push("version", "revision", "decisionId", "sessionId", "receiver", "switchId");
+      const proof = row.providerEvidence;
+      if (proof !== undefined) {
+        const p = proof?.agentProcessIdentity;
+        if (![proof?.attachmentId, proof?.attemptId, proof?.launchId, p?.machineId, p?.bootId, p?.pidNamespace, p?.nsNet].every(text) ||
+            !Number.isSafeInteger(p.pid) || p.pid <= 0 || !Number.isSafeInteger(p.startTime) || p.startTime <= 0 ||
+            proof.sessionClass !== "human" || proof.origin?.length !== 0 || !instance.startsWith(proof.host + ":")) invalid();
+        keys.push("providerEvidence");
+      }
       ids.add(decisionId);
     } else if (ids.size) invalid();
     if (Object.keys(row).some(k => !keys.includes(k))) invalid();
