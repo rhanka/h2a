@@ -246,6 +246,11 @@ function traceVolume(t) {
   return { dir, volume, trace: join(dir, "trace"), file: join(dir, "trace", "wake.jsonl") };
 }
 
+// The dispatcher scans grouped IDs and the wake handler reads full envelopes.
+function useWakeInbox(store) {
+  store.scanInboxGroups = instance => new Map(store.readInbox(instance).map(({ id }) => [id, []]));
+}
+
 test("wrapper_wake_trace_survives_inherited_tty_without_payload", async (t) => {
   const { dir, trace, file } = traceVolume(t);
   const root = join(dir, "store");
@@ -276,6 +281,7 @@ test("wrapper_wake_trace_survives_inherited_tty_without_payload", async (t) => {
   try {
     const [row] = server.sessions.list();
     assert.equal(row.instance, instance);
+    useWakeInbox(store);
     store.readInbox = () => { throw new Error("read-error-canary"); };
     server.notifications.tick();
     assert.equal(calls.length, 0);
@@ -435,6 +441,7 @@ async function checkCentralWakeTrace(t, host, expectedDecisions) {
     while (!ready() && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
     assert.ok(ready(), `missing ${readyStage} trace for ${host}`);
     assert.equal(server.sessions.list().length, 1);
+    useWakeInbox(store);
     store.readInbox = () => { throw new Error("raw-error-canary"); };
     server.notifications.tick(0);
     store.readInbox = () => [];
