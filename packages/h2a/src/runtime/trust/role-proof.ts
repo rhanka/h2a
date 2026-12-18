@@ -27,12 +27,15 @@ export interface ConductorRoleProofInput {
   readonly proveLocalKey?: (presence: H2ASession) => boolean;
 }
 const fail = (code: ConductorRoleProofCode, message: string): ConductorRoleProofResult => ({ ok: false, code, message });
+/** #1135: a detached `h2a resume` is background by design (D2); name the supported remedy. */
+export const BACKGROUND_REMEDY = "a detached `h2a resume` relaunches as background; relaunch from an operator terminal with `h2a resume <name> --attach` (add `--claude <conv>` when resuming a Claude conversation)";
 export const CHILD_MARKERS = ["H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"] as const;
 const BOOT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function verifyConductorRoleProofSync(input: ConductorRoleProofInput): ConductorRoleProofResult {
   const env = input.env ?? process.env;
   if (!input.instance) return fail("trust-caller-unverified", "missing instance");
-  if (input.instance.includes("~") || env.H2A_SESSION_CLASS === "background") return fail("trust-caller-subagent-forbidden", "subagent/background callers cannot prove the conductor role");
+  if (input.instance.includes("~")) return fail("trust-caller-subagent-forbidden", "subagent callers cannot prove the conductor role");
+  if (env.H2A_SESSION_CLASS === "background") return fail("trust-caller-subagent-forbidden", `background callers cannot prove the conductor role; ${BACKGROUND_REMEDY}`);
   const child = CHILD_MARKERS.find((k) => env[k]?.trim()); if (child) return fail("trust-caller-subagent-forbidden", `${child} marks a child/background session`);
   if (input.channel === "cli") {
     const insideSession = env.H2A_SESSION_CLASS?.trim() || env.H2A_NATIVE_TERMINAL === "1" || env.H2A_NATIVE_PTY_SESSION?.trim() || env.H2A_SESSION_TOKEN?.trim();

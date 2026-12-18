@@ -6851,6 +6851,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.stdout.isTTY === true,
           inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]),
         });
+        // #1135 (D2 kept): a detached resume of a recorded-human row is
+        // downgraded to background; say so before the repo silently loses
+        // its claimable conductor.
+        if (opts.attach !== true && registryEntry?.sessionClass === "human") {
+          const conv = explicitProfile && entry.convId ? ` --${explicitProfile} ${entry.convId}` : "";
+          process.stderr.write(
+            `[h2a] warning: ${resumeSlug} was recorded as a human session; this detached resume relaunches it as background, so the repository will have no claimable conductor.\n` +
+              `[h2a] To keep it claimable, run from your operator terminal: h2a resume ${resumeSlug}${conv} --attach\n`,
+          );
+        }
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
         if (profile === "agy") {
