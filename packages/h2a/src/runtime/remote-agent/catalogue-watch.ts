@@ -42,6 +42,7 @@ export interface RemoteNativeSessionSnapshot {
   readonly generation: string;
   readonly incarnation: string;
   readonly pid?: number;
+  readonly startedAt?: number;
   readonly status: "running" | "stopping" | "exited";
   readonly socketPath: string;
   readonly exit?: { readonly exitCode: number; readonly signal?: number } | null;
@@ -90,6 +91,8 @@ export interface CatalogueUnavailableEvent {
 export type CatalogueEmitMessage = CatalogueProjection;
 
 export interface ResolvedOpenTarget {
+  readonly pid?: number;
+  readonly startedAt?: number;
   readonly ok: true;
   readonly sid: string;
   readonly nativeId: string;
@@ -871,6 +874,7 @@ export function createCatalogueProjector(
       ok: true,
       sid,
       nativeId: owner.id,
+      pid: owner.pid, startedAt: owner.startedAt,
       socketPath: owner.socketPath,
       generation: owner.generation,
       incarnation: owner.incarnation

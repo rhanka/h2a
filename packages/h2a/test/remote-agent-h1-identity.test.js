@@ -144,3 +144,22 @@ test("H1 qualifies permission response only with all three witnessed choices", a
   decisions.push("allow-always");
   assert.deepEqual(await f.project(), { ...expected, permissionResponse: "installed-qualified" });
 });
+
+test("H1 keeps the first verified thread pinned across repeated watches", async t => {
+  const f = await fixture(t);
+  assert.deepEqual(await f.project(), expected);
+  f.observed.threadId = f.launch.threadId = "thread-b";
+  assert.equal(await f.project(), null);
+});
+
+test("H1 refuses missing host proof, producer substitution and invalid capability records", async t => {
+  const f = await fixture(t);
+  const [proof] = f.evidence.splice(0);
+  assert.equal(await f.project(), null);
+  f.evidence.push(proof);
+  f.receipts.ptyBytes.producerRef = "other";
+  assert.equal(await f.project(), null);
+  f.receipts.ptyBytes.producerRef = f.capabilities.bits.ptyBytes.producerRef;
+  f.capabilities.bits.extra = "private";
+  assert.equal(await f.project(), null);
+});
