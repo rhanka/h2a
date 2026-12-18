@@ -197,9 +197,8 @@ test("switch checks launches and eligibility with injected caller observations",
 import { governanceFixture } from "./helpers/agent-switch.js";
 import { randomUUID } from "node:crypto";
 
-test("claudeReleasesThenMuseWinsAndHandsBack", async () => {
-  const f = governanceFixture();
-  const transfer = async (from, to, id) => {
+function verifiedTransfer(f) {
+  return async (from, to, id, beforeConfirmation = () => {}) => {
     const offer = await f.mcp(from, { agent: from, to, handover: id });
     assert.equal(offer.phase, "OFFER", offer.error);
     const ready = await f.turn(to, "ready");
@@ -226,12 +225,18 @@ test("claudeReleasesThenMuseWinsAndHandsBack", async () => {
     const ack = await f.turn(from, "release", readyRef);
     assert.equal(ack.phase, "ACK", ack.error);
     assert.equal(JSON.parse(f.messages.at(-1).body.text).previous, claimed);
+    beforeConfirmation();
     f.reply(to, from, { phase: "CONFIRMED", id, previous: f.last(), address: to, evidence: "CI run 42 passed", decision: "accept lane A", go: "owner review outstanding" });
     const confirmed = await f.turn(to, "claim", releasedRef);
     assert.equal(confirmed.phase, "CONFIRMED", confirmed.error);
     assert.ok(confirmed.next.includes("STOP_PENDING"));
     assert.equal(f.election.conductor, to);
+    return releasedRef;
   };
+}
+
+test("claudeReleasesThenMuseWinsAndHandsBack", async () => {
+  const f = governanceFixture(), transfer = verifiedTransfer(f);
   await transfer(source, muse, f.id);
   const revision = randomUUID();
   f.doc.text = f.handover(muse, f.claims[0].at, revision, "claude", "opus");
@@ -351,4 +356,57 @@ test("switch refuses handback to an unrelated registered Claude", async () => {
   assert.ok((await f.mcp(muse, { agent: muse, to: source, handover: f.id })).error);
   assert.deepEqual(f.writes, []);
   assert.equal(f.messages.length, 0);
+});
+
+test("PANE_SWITCH_NEW_CONDUCTOR_TAKES_OLD_ROW_AND_ROLLBACK_RESTORES", async t => {
+  const { mkdirSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { resolvePinnedRowsForGroup } = await import("../../h2a-runtime/dist/native-terminal/right-panel-snapshot.js");
+  const { buildRightPanelSnapshot, RightPanelController } = await import("../../h2a-runtime/dist/native-terminal/right-panel.js");
+  const f = governanceFixture(), transfer = verifiedTransfer(f);
+  const home = process.env.REMOTE_CLI_CONFIG_HOME;
+  process.env.REMOTE_CLI_CONFIG_HOME = f.root;
+  t.after(() => {
+    if (home === undefined) delete process.env.REMOTE_CLI_CONFIG_HOME;
+    else process.env.REMOTE_CLI_CONFIG_HOME = home;
+    rmSync(f.root, { recursive: true });
+  });
+  const dir = join(f.root, ".config", "sentropic", "h2a");
+  mkdirSync(dir, { recursive: true });
+  const oldId = randomUUID(), newId = randomUUID();
+  Object.assign(f.registry[0], { convId: oldId, restorePolicy: "manual" });
+  f.registry[2].convId = newId;
+  const registry = structuredClone(f.registry);
+  const lead = { convId: oldId, label: "Repository lead", role: "conductor" };
+  const before = { convId: randomUUID(), label: "first" }, after = { convId: randomUUID(), label: "last" };
+  const group = { title: "Orchard", projects: ["first", "repo", "last"], pinned: [before, lead, after] };
+  const other = { title: "Other", pinned: [] };
+  const config = join(dir, "config.json");
+  writeFileSync(config, JSON.stringify({ layout: { groups: [other, group] } }));
+  const groups = () => JSON.parse(readFileSync(config, "utf8")).layout.groups;
+  const changes = () => readFileSync(join(dir, "policy-journal.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const ref = await transfer(source, muse, f.id, () => assert.deepEqual(groups(), [other, group]));
+  assert.deepEqual(groups(), [other, { ...group, pinned: [before, { ...lead, convId: newId }, after] }]);
+  const live = { id: muse, convId: newId, mission: "Muse lead", tool: "muse", project: "repo", status: "running" };
+  const { pinned } = resolvePinnedRowsForGroup({
+    group: groups()[1], home: f.root, registryEntries: f.registry, liveByConvId: new Map([[newId, live]]),
+  });
+  assert.equal(pinned[1].sessionId, muse);
+  const snapshot = buildRightPanelSnapshot({ groups: [{ title: group.title, pinned, sessions: [live] }], decisions: [] });
+  let screen = "";
+  const stdout = { columns: 180, rows: 30, write(chunk) { screen += chunk; return true; } };
+  const panel = new RightPanelController({ stdout, snapshot, width: 68, side: "left", isStatusBarActive: () => false });
+  panel.setOpen(true, { focus: true });
+  panel.paint();
+  assert.match(screen, /first.*repo · Muse lead.*last/s);
+  assert.doesNotMatch(screen, /exit-nonzero|Repository lead/);
+  assert.equal((await f.turn(muse, "claim", ref)).phase, "CONFIRMED");
+  assert.equal(changes().length, 1, "confirmation replay must not write again");
+
+  const revision = randomUUID();
+  f.doc.text = f.handover(muse, f.claims[0].at, revision, "claude", "opus");
+  await transfer(muse, source, revision);
+  assert.deepEqual(groups(), [other, group]);
+  assert.equal(changes().length, 2);
+  assert.deepEqual(f.registry, registry, "no PTY or owner-stop mutation");
 });

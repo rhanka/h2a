@@ -45,6 +45,60 @@ function readJournal(root: string): Array<Record<string, unknown>> {
 }
 
 describe("L5 pin writer", () => {
+  it("refuses ambiguous, protected or cross-portfolio replacements without changing the layout", () => {
+    const pinned = [{ convId: "former", label: "Lead" }];
+    const group = { title: "Orchard", pinned };
+    for (const groups of [
+      [{ ...group, managerConvId: "former" }],
+      [group, { title: "Forest", pinned }],
+      [group, { title: "Forest", pinned: [{ convId: "next", label: "Next" }] }],
+      [{ ...group, pinned: [...pinned, ...pinned] }],
+    ]) {
+      const { configPath } = configWith(groups);
+      expect(writePortfolioPin({ configPath, action: "replace", convId: "former", replacement: "next" }).ok).toBe(false);
+      expect(readGroups(configPath)).toEqual(groups);
+    }
+  });
+
+  it("requires an exact receiver for a pinned source and coalesces a same-group receiver", () => {
+    const lead = { convId: "former", label: "Lead", role: "conductor", profile: "orchard" };
+    const other = { convId: "other", label: "Other" };
+    const group = { title: "Orchard", pinned: [lead, other, { convId: "next", label: "Incoming" }] };
+    const { configPath, root } = configWith([group]);
+    const replace = (replacement: string | undefined) =>
+      writePortfolioPin({ configPath, action: "replace", convId: lead.convId, replacement });
+    for (const invalid of [undefined, "not an id", lead.convId]) {
+      expect(replace(invalid)).toMatchObject({ ok: false, reason: "invalid-replacement" });
+      expect(readGroups(configPath)).toEqual([group]);
+    }
+    expect(replace("next")).toMatchObject({ ok: true, changed: true });
+    expect(readGroups(configPath)).toEqual([{ ...group, pinned: [{ ...lead, convId: "next" }, other] }]);
+    expect(replace("next")).toMatchObject({ status: "not-found" });
+    expect(readJournal(root)).toHaveLength(1);
+  });
+
+  it("moves the v1 restore target with the pin and reverses both on handback", () => {
+    const restoreTarget = { workspaceId: "orchard", scopeRef: "branch" };
+    const manager = (agentRef: string) => ({
+      agentRef, assignmentRef: "assignment-" + agentRef, tenantId: "example",
+      roleRef: "conductor", targetWorkspaceId: "orchard", pinned: false,
+    });
+    const former = manager("former"), next = manager("next");
+    const group = {
+      title: "Orchard", schemaVersion: 1, pinned: [{ convId: "former", label: "Orchard" }],
+      managers: [{ ...former, pinned: true, restoreTarget }, next],
+    };
+    const { configPath, root } = configWith([group]);
+    expect(writePortfolioPin({ configPath, action: "replace", convId: "former", replacement: "next" }).ok).toBe(true);
+    expect(readGroups(configPath)).toEqual([{
+      ...group, pinned: [{ convId: "next", label: "Orchard" }],
+      managers: [former, { ...next, pinned: true, restoreTarget }],
+    }]);
+    expect(readJournal(root)).toMatchObject([{ action: "replace", convId: "former", replacement: "next" }]);
+    expect(writePortfolioPin({ configPath, action: "replace", convId: "next", replacement: "former" }).ok).toBe(true);
+    expect(readGroups(configPath)).toEqual([group]);
+  });
+
   it("should change only the pin label when renaming an unversioned pin", () => {
     const pin = {
       convId: "f0000000-0000-4000-8000-000000000150", label: "Orchard lead",

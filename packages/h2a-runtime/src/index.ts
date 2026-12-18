@@ -13140,6 +13140,7 @@ export function projectAgentsForH2a(): ReturnType<typeof projectRemoteAgents> {
 }
 
 export { projectStatusForH2a };
+export { writePortfolioPin, isExactConversationId };
 export { loadRegistry as readTempAuditRegistry } from "./registry.js";
 
 export { NativeTerminalClient } from "./native-terminal/client.js";
