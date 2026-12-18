@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { inspectTempUsage } from "../temp-usage.js";
+import { diagnosticIsTTY } from "./diagnostic-log.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { authorizeMcpVibeDelegation, liveWorkspaceSessions, preflightMcpRunAuthorization } from "../governance/vibe-delegation.js";
 import { handleDriveConsent, CONSENT_TOOLS } from "../drive/consent-tools.js";
@@ -463,6 +464,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     createLocalStore({
       root: options.root,
       alwaysEmitConsentBudget: true,
+      // #873: a reader sharing the agent terminal must not draw over its composer.
+      consentTelemetry: line => { if (!diagnosticIsTTY(process.stderr)) console.error(line); },
       ...(options.storeInitialize === false ? { initialize: false } : {})
     });
   const transport = options.participant ? "central" : options.transport, attachmentId = crypto.randomUUID();
