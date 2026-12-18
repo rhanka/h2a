@@ -1,5 +1,5 @@
 {
-  "_source": "Measured suite walls (seconds): heavies >=20s from CI run 49420864150 (2026-12-14, node22+24 shard envelopes, max per file), older entries retained from run 41304247550 (2026-11-01) below that line. Files absent here run under the default.",
+  "_source": "Measured suite walls (seconds): heavies >=20s from CI run 49420864150 (2026-12-14, node22+24 shard envelopes, max per file), older entries retained from run 41304247550 (2026-11-01) below that line. The native wake ownership weight uses a local Node 22 run pending CI timing. Files absent here run under the default.",
   "_usage": "scripts/ci-node-shards.mjs partitions the local Node suite across SHARD_COUNT CI jobs (longest-processing-time greedy). Unlisted files use defaultSeconds. Every key must exist in discovery (checked by ci-node-shards.test.js); add measurements when the ranking moves.",
   "defaultSeconds": 3,
   "files": {
@@ -23,6 +23,7 @@
     "packages/h2a/test/remote-agent-lh08-host.test.js": 73.4,
     "packages/h2a/test/native-host-crash-recovery.test.js": 72.4,
     "packages/h2a/test/mh-l2-image.test.js": 71.4,
+    "packages/h2a/test/pty-native-wake-ownership.test.js": 70.4,
     "packages/h2a/test/native-host-package.test.js": 67.8,
     "packages/h2a/test/mcp-central-evict-load-aware.test.js": 60.4,
     "packages/h2a/test/rtk-safe-rewrite.test.js": 60.2,
