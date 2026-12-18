@@ -107,6 +107,7 @@ export type NativeTerminalOperation =
   | "acquire-remote-controller-if-no-recent-human"
   | "release-controller"
   | "submit-claude-exit"
+  | "validate-remote-operation"
   | "write"
   | "resize"
   | "stop"
@@ -274,6 +275,7 @@ export function parseNativeTerminalRequest(value: unknown): NativeTerminalReques
     "acquire-controller-if-no-recent-human",
     "acquire-remote-controller-if-no-recent-human",
     "release-controller",
+    "validate-remote-operation",
     "write",
     "resize",
     "stop",
