@@ -1311,6 +1311,47 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
 });
 
 describe("repo role profiles", () => {
+  it("folds only older exit-nonzero pins under the live conductor and keeps their actions accessible", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const failed = {
+      convId: "former", label: "Former lead", role: "conductor", project: "orchard",
+      state: "failed" as const, code: "exit-nonzero", enrolledAtMs: 100,
+    };
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Example project", members: ["orchard", "forest"],
+        pinned: [
+          failed,
+          { ...failed, convId: "later", label: "Later pin", enrolledAtMs: 300 },
+          { ...failed, convId: "timeout", label: "Timed out", code: "timeout" },
+          { ...failed, convId: "forest", label: "Other repo", project: "forest" },
+          { ...failed, convId: "stopped", label: "Stopped", stoppedByOwner: true },
+        ],
+        sessions: [{ id: "current", label: "Muse lead", project: "orchard", role: "conductor",
+          status: "running", enrolledAtMs: 200 }],
+      }], decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true,
+      clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const screen = [...paintedRows(out).values()].join("\n");
+    expect(screen).not.toContain("Former lead");
+    for (const label of ["Later pin", "Timed out", "Other repo", "Stopped"]) expect(screen).toContain(label);
+    const fold = rowOf(out, "▸ 1 ancienne conversation");
+    expect(fold).toBeGreaterThan(rowOf(out, "orchard · Muse lead"));
+    expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
+    panel.paint();
+    const previous = rowOf(out, "Former lead");
+    expect(previous).toBeGreaterThan(fold);
+    expect(panel.handleInput(click(25, previous), INPUT).actions).toContainEqual(
+      expect.objectContaining({ type: "activate-pinned-session", convId: "former" }),
+    );
+  });
+
   it.each([false, true])("keeps one workspace owner and distinguishes the other conversations (conflict: %s)", (conflict) => {
     const out = new FakeOut();
     out.columns = 180;
