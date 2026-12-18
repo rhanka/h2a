@@ -67,7 +67,7 @@ function ensurePresenceDir(paths: LocalStorePaths): void {
  * absent stamp must stay distinguishable from a value, so readers keep their
  * heartbeat rule rather than treating the record as dead.
  */
-function readKernelBootId(): string | undefined {
+export function readKernelBootId(): string | undefined {
   if (process.platform !== "linux") return undefined;
   try {
     const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
@@ -710,7 +710,7 @@ export interface SupersedingWriteResult extends PresenceWriteResult {
 }
 
 /** `{ ppid, startTime }` of a live pid, or undefined when /proc cannot answer. */
-function readProcFrame(pid: number, strict = false): { ppid: number; startTime: number } | undefined {
+export function readProcFrame(pid: number, strict = false): { ppid: number; startTime: number } | undefined {
   try {
     const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
     const fields = raw.slice(raw.lastIndexOf(")") + 2).trim().split(/\s+/); // [0]=state, [1]=ppid, [19]=starttime

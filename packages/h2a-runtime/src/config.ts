@@ -943,12 +943,14 @@ export function setPlugins(plugins: PluginEntry[]): void {
 }
 
 /** h2a config merged with defaults (sidecar and central MCP are opt-in). */
-export function getH2aConfig(): Required<Omit<H2aConfig, "statusBar" | "vibeGate">> &
-  Pick<H2aConfig, "statusBar" | "vibeGate"> {
+export function getH2aConfig(nativeProfile?: string): Required<Omit<H2aConfig, "statusBar" | "vibeGate">> &
+  Pick<H2aConfig, "statusBar" | "vibeGate"> & { stockMuseCompanion?: true } {
   const raw = readRemoteConfig().h2a ?? {};
+  const stockMuseCompanion = nativeProfile === "muse" && raw.command === undefined;
   return {
     enabled: raw.enabled ?? false,
-    command: raw.command ?? DEFAULT_H2A_COMMAND,
+    command: raw.command ?? (stockMuseCompanion ? DEFAULT_H2A_COMMAND + " --host agent" : DEFAULT_H2A_COMMAND),
+    ...(stockMuseCompanion ? { stockMuseCompanion: true } : {}),
     central: raw.central ?? { enabled: false },
     ...(typeof raw.statusBar === "boolean" ? { statusBar: raw.statusBar } : {}),
     ...(raw.vibeGate ? { vibeGate: raw.vibeGate } : {}),
