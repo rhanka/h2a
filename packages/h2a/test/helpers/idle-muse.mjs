@@ -13,12 +13,14 @@ if (process.argv.includes("--version")) {
 assert.equal(process.env.H2A_NATIVE_TARGET_SESSION, undefined);
 assert.ok(process.stdin.isTTY && process.stdout.isTTY);
 process.stdin.setRawMode(true);
-process.stdout.write(">\n? for shortcuts\n");
+const draw = text => process.stdout.write(`\x1b[2J\x1b[H❯ ${text}\r\n  muse-spark-1.3 · high · ~/orchard`);
+draw("");
 writeFileSync("agent.pid", String(process.pid));
 let input = "";
 process.stdin.on("data", bytes => {
   appendFileSync("input", bytes);
   input += bytes;
+  if (input === "unfinished") draw(input);
 });
 const deadline = Date.now() + 30_000;
 while (!existsSync("start-provider")) {

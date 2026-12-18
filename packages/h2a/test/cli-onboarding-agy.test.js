@@ -334,7 +334,7 @@ function assertGuardedTmuxSubmits(source) {
   const helper = statements("paneAllowsSubmit");
   assert.equal(helper[0].getText(), 'const guard = guardPaneBeforeAutomatedInput(capture, profile, options?.mode ?? "cli-input");');
   for (const statement of helper.slice(1, -1)) assert.doesNotMatch(statement.getText(), /\breturn\b/);
-  assert.equal(helper.at(-1).getText(), "return guard.ok;");
+  assert.equal(helper.at(-1).getText(), "return guard.ok && !veto;");
 
   // Account for every send, including the async run alias. A guard in a sibling
   // function or a later guard in the same function cannot cover an earlier send.
@@ -353,7 +353,7 @@ function assertGuardedTmuxSubmits(source) {
     assert.ok(check && ts.isBlock(check.thenStatement), `missing capture check in ${name}`);
     const capture = check.thenStatement.statements;
     assert.equal(capture[0].getText(), `const capture = ${reader}("tmux", ["capture-pane", "-p", "-t", target]);`);
-    assert.equal(capture.at(-1).getText(), "if (!paneAllowsSubmit(capture, profile, options)) return false;");
+    assert.equal(capture.at(-1).getText(), "if (!paneAllowsSubmit(target, capture, profile, options)) return false;");
     const guarded = [...sends].filter(send => send.pos > check.end && send.end < body.end);
     assert.equal(guarded.length, 3, `expected guarded text and two Enter sends in ${name}`);
     for (const send of guarded) {
@@ -603,6 +603,8 @@ esac
     mkdirSync(sockDir, { recursive: true, mode: 0o700 });
     const sockPath = join(sockDir, "host.sock");
     let currentRaw = bChildRaw;
+    let redraw;
+    let latestSeq = 1;
     const writes = [];
     const srv = createServer((conn) => {
       let buf = "";
@@ -640,9 +642,14 @@ esac
               incarnation: "inc-1",
             };
           } else if (req.operation === "read-output") {
+            if (redraw && req.params.afterSeq === latestSeq) {
+              currentRaw = redraw;
+              redraw = undefined;
+              latestSeq++;
+            }
             result = {
-              chunks: [{ seq: 1, data: currentRaw }],
-              latestSeq: 1,
+              chunks: req.params.afterSeq === latestSeq ? [] : [{ seq: latestSeq, data: currentRaw }],
+              latestSeq,
             };
           } else if (req.operation === "write") {
             writes.push(req.params?.data ?? "");
@@ -679,9 +686,22 @@ esac
       }
       assert.equal(writes.length, 0, "op drive must emit ZERO writes on B-child.raw");
 
-      // B-4: Normal claude & codex screens drive cleanly via op.js drive.
+      currentRaw = "❯\r\n  muse-spark-1.3 · high · ~/orchard";
+      redraw = "❯ unfinished\r\n  muse-spark-1.3 · high · ~/orchard";
+      const changed = await runOpDrive([]);
+      assert.deepEqual(JSON.parse(changed.stdout), { outcome: "deferred", guard: "draft" });
+      currentRaw = "unrecognized";
+      const unclear = await runOpDrive(["--require-clear", "true"]);
+      assert.deepEqual(JSON.parse(unclear.stdout), { outcome: "deferred", guard: "draft" });
+      assert.deepEqual(writes, []);
+
+      // Both recordings still contain the unsent text "abcdef". Only a fresh
+      // empty composer after the recording is eligible for a wake.
       for (const [profile, raw] of [["claude", claudeReadyRaw], ["codex", codexReadyRaw]]) {
         currentRaw = raw;
+        const held = await runOpDrive(["--profile", profile]);
+        assert.deepEqual(JSON.parse(held.stdout), { outcome: "deferred", guard: "draft" });
+        currentRaw += "\x1b[2J\x1b[H" + (profile === "claude" ? "❯\r\n  claude · ~/orchard" : "›\r\n  gpt-5 · ~/orchard");
         const res = await runOpDrive(["--profile", profile]);
         assert.equal(res.status, 0, res.stderr);
         assert.equal(JSON.parse(res.stdout.trim()).outcome, "driven");
@@ -694,7 +714,7 @@ esac
     // B-4: localTmuxDriver succeeds on normal claude & codex screens even quoting modal phrases.
     for (const [profile, cmd, screen] of [
       ["claude", "claude", `${await renderTerminalScreen(claudeReadyRaw)}\nHooks need review, Trust and continue, Welcome to Claude Code\n❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)`],
-      ["codex", "codex", `${await renderTerminalScreen(codexReadyRaw)}\nHooks need review, Trust and continue, Do you trust the contents of this project?\n› Ask Codex\n· ~/src/h2a`],
+      ["codex", "codex", `${await renderTerminalScreen(codexReadyRaw)}\nHooks need review, Trust and continue, Do you trust the contents of this project?\n◆ Result\n›\n  gpt-5 · ~/orchard`],
     ]) {
       const sent = [];
       const driver = localTmuxDriver({

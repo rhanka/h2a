@@ -301,6 +301,39 @@ describe("native terminal local transport", () => {
     }
   });
 
+  it("detached_visible_draft_never_gets_text_cr_or_fallback", async () => {
+    const { socketPath, client, ptys } = await service();
+    const id = "orchard";
+    await client.create(createOptions(id));
+    const pty = ptys.get(id)!;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const drive = async (...flags: string[]) => {
+      const emit = vi.fn();
+      await runNativeTerminalOp(["node", "op", "drive", "--socket", socketPath, "--id", id,
+        "--b64", Buffer.from("wake-line").toString("base64"), ...flags], emit);
+      return emit.mock.calls[0]?.[0];
+    };
+    try {
+      const human = await client.acquireController(id, "keyboard");
+      await client.write(human, "unfinished");
+      pty.emitData("❯ unfinished\r\n  muse-spark-1.3 · high · ~/orchard");
+      await client.releaseController(human);
+      clock.mockReturnValue(104_000);
+      expect(await drive("--profile", "muse", "--wake", "true")).toEqual({ outcome: "deferred", guard: "draft" });
+      expect((await client.state(id)).controller).toBeNull();
+      clock.mockReturnValue(7_300_000);
+      expect(await drive()).toEqual({ outcome: "deferred", guard: "draft" });
+      expect(pty.write.mock.calls).toEqual([["unfinished"]]);
+      expect((await client.state(id)).controller).toBeNull();
+      pty.emitData("\x1b[2J\x1b[H❯\r\n  muse-spark-1.3 · high · ~/orchard");
+      expect(await drive()).toEqual({ outcome: "driven" });
+      expect(pty.write.mock.calls).toEqual([["unfinished"], ["wake-line\r"]]);
+    } finally {
+      closeAllNativeTerminalOpClients();
+      clock.mockRestore();
+    }
+  });
+
   it("zero_env_and_direct_zero_rpc_still_wait_4000ms", async () => {
     const { socketPath, client, host, ptys } = await service();
     const id = "wake";

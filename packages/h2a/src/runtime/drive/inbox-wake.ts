@@ -101,7 +101,10 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
       instructionLine: line,
       ...(deps.host ? { host: deps.host } : {}),
       ...(launchContext ? { launchContext } : {})
-    })).then(ok => guard === "helper-expired" || guard === "helper-unknown" ? "unknown" as const : ok);
+    })).then(ok => {
+      if (guard === "helper-expired" || guard === "helper-unknown") return "unknown" as const;
+      return guard === "draft" ? "deferred" as const : ok;
+    });
     let ok: boolean;
     let failureDetail = "";
     let receipt: Exclude<WakeDriveResult, boolean> | undefined;

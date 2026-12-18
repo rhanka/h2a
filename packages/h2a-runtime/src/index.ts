@@ -9840,6 +9840,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
    *     → mark envelope .processed.
    * Returns the count of panes woken this pass.
    */
+  const draftHolds = new Set<string>();
   const wakeRequestPass = (localRoot: string): number => {
     const envelopeFiles = readWakeEnvelopeFiles(localRoot);
     let woken = 0;
@@ -9901,7 +9902,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         (env as { body?: { request?: { instructionLine?: string } } }).body
           ?.request?.instructionLine ??
         `h2a inbox read --instance ${target} --root ${localRoot}`;
-      const paneGuard = guardTmuxPaneBeforeInput(pane, "cli-input");
+      const paneGuard = guardTmuxPaneBeforeInput(pane, "cli-input", undefined, draftHolds);
       if (!paneGuard.ok) {
         process.stderr.write(
           `[h2a] wake-request: blocking ${target} (${paneGuard.reason}; zero keystrokes sent)\n`,
@@ -9911,14 +9912,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       if (tmuxSessionName) {
         recordInjectionBestEffort(`tmux:${tmuxSessionName}`, instructionLine);
       }
-      spawnSync("tmux", ["send-keys", "-t", pane, "-l", instructionLine], {
+      const literal = spawnSync("tmux", ["send-keys", "-t", pane, "-l", instructionLine], {
         env: tmuxSocketEnv(),
         stdio: "ignore",
       });
-      spawnSync("tmux", ["send-keys", "-t", pane, "Enter"], {
+      if (literal.status !== 0) continue;
+      const submit = spawnSync("tmux", ["send-keys", "-t", pane, "Enter"], {
         env: tmuxSocketEnv(),
         stdio: "ignore",
       });
+      if (submit.status !== 0) continue;
       // F2: mark envelope processed so it does not re-fire on future passes.
       markLaunchEnvelopeProcessed(envelopePath, `woke ${target}`);
       writeWakeStampMs(localRoot, target, now);

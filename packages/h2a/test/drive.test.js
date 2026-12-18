@@ -295,7 +295,7 @@ test("localTmuxDriver sends the signed instruction into the target pane", async 
     runtime: {
       capture(file, args) {
         if (args[0] === "list-clients") return "";
-        return "› Ready · ~/work\n";
+        return "›\n  gpt-5 · ~/orchard\n";
       },
       run(file, args) {
         calls.push([file, ...args]);
@@ -1021,7 +1021,7 @@ test("localTmuxDriver declines when literal send succeeds but Enter fails", asyn
     runtime: {
       capture(file, args) {
         if (args[0] === "list-clients") return "";
-        return "› Ready · ~/work\n";
+        return "›\n  gpt-5 · ~/orchard\n";
       },
       run(file, args) {
         calls.push([file, ...args]);
@@ -1077,7 +1077,7 @@ test("localTmuxDriver sends the signed instruction into the target pane (legacy 
     runtime: {
       capture(file, args) {
         if (args[0] === "list-clients") return "";
-        return "› Ready · ~/work\n";
+        return "›\n  gpt-5 · ~/orchard\n";
       },
       run(file, args) {
         calls.push([file, ...args]);
@@ -1193,7 +1193,7 @@ test("chainDriver tries native, then tmux, then headless", async () => {
       runtime: {
         capture(file, args) {
           if (args[0] === "list-clients") return "";
-          return "❯ Ready\n";
+          return "›\n  gpt-5 · ~/orchard\n";
         },
         run() {
           attempts.push("tmux");
@@ -1228,7 +1228,7 @@ test("chainDriver tries native, then tmux, then headless", async () => {
   });
 
   assert.equal(ok, true);
-  assert.deepEqual(attempts, ["native", "tmux", "tmux", "tmux", "headless:codex exec 'signed instruction'"]);
+  assert.deepEqual(attempts, ["native", "tmux", "headless:codex exec 'signed instruction'"]);
 });
 
 test("h2a drive signs and dispatches an authorized instruction in logging mode", () => {
@@ -1338,7 +1338,7 @@ test("localTmuxDriver issues literal + two Enter send-keys (double-Enter for mod
     runtime: {
       capture(file, args) {
         if (args[0] === "list-clients") return "";
-        return "› Ready · ~/work\n";
+        return "❯\n  claude · ~/orchard\n";
       },
       run(file, args) {
         calls.push([file, ...args]);
@@ -1375,7 +1375,7 @@ test("localTmuxDriver returns false when second Enter fails (all three must succ
     runtime: {
       capture(file, args) {
         if (args[0] === "list-clients") return "";
-        return "❯ Ready\n";
+        return "❯\n  claude · ~/orchard\n";
       },
       run(file, args) {
         calls.push([file, ...args]);
