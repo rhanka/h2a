@@ -43,12 +43,14 @@ import {
   layoutGroupKey,
   normalizeLayoutConfig,
   readRemoteConfig,
+  resolveConfigPath,
   sortLayoutGroups,
   SYNTHETIC_OTHER_GROUP_KEY,
   type LayoutConfig,
   type LayoutGroup,
   type RemoteCliConfig,
 } from "../config.js";
+import { readPaneReceipts } from "../portfolio-pin-writer.js";
 import type { HostViewSnapshot } from "../launch-layout.js";
 import { readBootId, readBootTimeMs, recordedUnderAnotherBoot } from "../proc-identity.js";
 import {
@@ -1578,6 +1580,7 @@ export function placeLiveSessionsUnderPins(
 }
 
 export function resolvePinnedRowsForGroup(args: {
+  paneReceipts?: ReturnType<typeof readPaneReceipts>;
   group: LayoutGroup;
   home: string;
   registryEntries: readonly RegistryEntry[];
@@ -1860,8 +1863,16 @@ export function resolvePinnedRowsForGroup(args: {
     };
 
     if (live !== undefined) {
+      const receipt = args.paneReceipts?.filter(r => r.groupKey === layoutGroupKey(group) && r.cwd === reg?.cwd).at(-1);
+      const prior = receipt && latestByConvId.get(receipt.convId);
+      // The registry identifies the local scope by checkout path. Both signed runs must still map to it.
+      const linked = receipt?.committed && !receipt.reverseOf && receipt.scope && receipt.localCloneKey && reg && prior &&
+        !reg.endedAt && !group.remote && !group.readOnlyReason && !externalByConvId?.has(receipt.convId) &&
+        receipt.replacement === pin.convId && reg.id === receipt.receiverRun && reg.tmuxSession === live.id &&
+        prior.id === receipt.sourceRun && prior.cwd === receipt.cwd && !liveByConvId?.has(receipt.convId);
       return {
         ...commonFields,
+        ...(linked && { previousConvId: receipt.convId }),
         sessionId: live.id,
         status: live.status,
         ...(live.displayedHere !== undefined ? { displayedHere: live.displayedHere } : {}),
@@ -3626,10 +3637,13 @@ export async function buildLiveRightPanelSnapshot(
   const currentBootTimeMs = readBootTimeMs();
   let degraded = false;
 
+  let paneReceipts: ReturnType<typeof readPaneReceipts> = [];
   let config: RemoteCliConfig | undefined = opts.config;
   if (config === undefined) {
     try {
-      config = readRemoteConfig();
+      const path = resolveConfigPath(opts.home ? { ...env, HOME: opts.home } : env);
+      config = readRemoteConfig(path);
+      try { paneReceipts = readPaneReceipts(path); } catch { degraded = true; }
     } catch {
       config = undefined;
       degraded = true;
@@ -4124,6 +4138,7 @@ export async function buildLiveRightPanelSnapshot(
           const consultationGroups: RightPanelWorkspace[] = localIndexedGroups.map(
             ({ group: g, key }) => {
               const { pinned: basePinned, unsupportedSchemaVersion } = resolvePinnedRowsForGroup({
+                paneReceipts,
                 group: g,
                 home,
                 registryEntries,
@@ -5040,6 +5055,7 @@ export async function buildLiveRightPanelSnapshot(
         pinnedByGroupKey.set(
           key,
           resolvePinnedRowsForGroup({
+            paneReceipts,
             group,
             home,
             registryEntries,
@@ -5120,6 +5136,7 @@ export async function buildLiveRightPanelSnapshot(
           cfgGroup !== undefined && pins.length > 0
             ? (pinnedByGroupKey.get(wKey) ??
               resolvePinnedRowsForGroup({
+                paneReceipts,
                 group: cfgGroup,
                 home,
                 registryEntries,

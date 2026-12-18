@@ -1424,7 +1424,7 @@ class Station {
     this.#configCheckedAt = now;
     let stamp: string;
     try {
-      const st = statSync(resolveConfigPath());
+      const st = statSync(this.#panelConfigPath());
       stamp = `${st.mtimeMs}:${st.size}`;
     } catch {
       stamp = "absent";
@@ -1437,6 +1437,12 @@ class Station {
       this.#configStamp = stamp;
       void this.#refresher.maybeRefresh(true);
     }
+  }
+
+  #panelConfigPath(): string {
+    const panel = this.#options.panel, opts = panel?.snapshotOptions;
+    const env = opts?.env ?? panel?.env ?? process.env;
+    return resolveConfigPath(opts?.home ? { ...env, HOME: opts.home } : env);
   }
 
   #effectiveSnapshotConfig(): RemoteCliConfig | undefined {
@@ -1542,7 +1548,7 @@ class Station {
     let config = this.#effectiveSnapshotConfig();
     if (config === undefined) {
       try {
-        config = readRemoteConfig();
+        config = readRemoteConfig(this.#panelConfigPath());
       } catch {
         config = undefined;
       }
@@ -2294,11 +2300,11 @@ class Station {
     if (entry.pinnedConvId === undefined) return run();
     const refused = { ok: false, code: "plan-refused", stdout: "", stderr: "" } as const;
     const config = this.#effectiveSnapshotConfig();
-    const path = config ? undefined : resolveConfigPath();
+    const path = config ? undefined : this.#panelConfigPath();
     const fd = path === undefined ? undefined : tryAcquireFileLock(path);
     if (path !== undefined && fd === undefined) return refused;
     try {
-      const groups = normalizeLayoutConfig((config ?? readRemoteConfig()).layout).groups;
+      const groups = normalizeLayoutConfig((config ?? readRemoteConfig(path)).layout).groups;
       const matches = groups.flatMap(g => (g.pinned ?? []).filter(p => p.convId === entry.pinnedConvId).map(() => g));
       const group = matches[0];
       if (!group || matches.length !== 1 || group.readOnlyReason || group.remote ||
@@ -6624,7 +6630,7 @@ class Station {
     const env = options?.env ?? process.env;
     let config: ReturnType<typeof readRemoteConfig> | undefined;
     try {
-      config = options?.snapshotOptions?.config ?? readRemoteConfig();
+      config = options?.snapshotOptions?.config ?? readRemoteConfig(this.#panelConfigPath());
     } catch {
       config = undefined;
     }

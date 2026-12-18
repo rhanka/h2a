@@ -562,3 +562,12 @@ test("a changed returning conversation cannot consume the forward receipt", asyn
   assert.equal((await handback()).pane.status, "warning");
   assert.deepEqual(read(), prior);
 });
+
+test("ambiguous signed release history leaves the pane alone on handback", async t => {
+  const { f, read, handback } = await attendedPane(t);
+  const prior = read();
+  const release = f.messages.map(e => JSON.parse(e.body.text)).find(b => b.phase === "RELEASED");
+  f.reply(source, muse, { ...release, id: randomUUID() });
+  assert.equal((await handback()).pane.status, "warning");
+  assert.deepEqual(read(), prior);
+});

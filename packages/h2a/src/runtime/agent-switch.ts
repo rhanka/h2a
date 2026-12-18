@@ -15,6 +15,8 @@ import type { H2AEnvelope } from "../types.js";
 import { verifyEnvelopeSignature } from "../envelope.js";
 import { activeConductorClaims, listConductorClaims } from "./governance/claims.js";
 import { checkConductorClaim, handleInbox, handleSend, handleConductor, handleConductorClaim, handleConductorRelease } from "./mcp/handlers.js";
+import type { PaneSwitch } from "@sentropic/h2a-runtime";
+type PaneResult = { ok: true; changed: boolean } | { ok: false; status: string };
 export interface SwitchDeps {
   tracked?: (path: string, file: string) => boolean;
   file?: (path: string) => Buffer; inbox?: typeof handleInbox; signal?: AbortSignal;
@@ -23,8 +25,8 @@ export interface SwitchDeps {
   active?: typeof activeConductorClaims; eligible?: typeof checkConductorClaim;
   registry?: typeof import("@sentropic/h2a-runtime").readTempAuditRegistry;
   resolveConfigPath?: (env: NodeJS.ProcessEnv) => string;
-  writePortfolioPin?: (args: { configPath: string; action: "replace"; convId: string; replacement: string }) =>
-    { ok: true; changed: boolean } | { ok: false; status: string };
+  writePortfolioPin?: (args: { configPath: string; action: "replace"; convId: string; replacement: string; switchProof: PaneSwitch }) =>
+    PaneResult | Promise<PaneResult>;
   run?: (args: Record<string, unknown>) => unknown;
   store?: LocalStore; now?: () => number; presence?: typeof listPresence; owns?: (s: H2ASession) => boolean;
   alive?: (s: H2ASession) => boolean; key?: (instance: string) => string; send?: typeof handleSend;
@@ -34,10 +36,10 @@ type PanePlan = { sourceConvId: string; receiverConvId: string };
 type PaneStatus = { status: "noop" | "updated" } | { status: "warning"; warning: string };
 
 async function updatePane(d: SwitchDeps, env: NodeJS.ProcessEnv, released: Record<string, string>,
-  participantPlan: () => PanePlan | undefined): Promise<PaneStatus> {
+  participantPlan: () => PanePlan | undefined, switchProof: PaneSwitch): Promise<PaneStatus> {
   try {
     const current = participantPlan();
-    if (!current || current.sourceConvId !== released.sourceConvId || current.receiverConvId !== released.receiverConvId) {
+    if (!current || switchProof.reverseOf === "" || current.sourceConvId !== released.sourceConvId || current.receiverConvId !== released.receiverConvId) {
       return { status: "warning", warning: "Verify both conversation IDs and the pane layout before adjusting pins." };
     }
     const { sourceConvId: convId, receiverConvId: replacement } = current;
@@ -45,7 +47,7 @@ async function updatePane(d: SwitchDeps, env: NodeJS.ProcessEnv, released: Recor
     const resolve = d.resolveConfigPath ?? (await import("@sentropic/h2a-runtime")).resolveConfigPath;
     const configPath = resolve(env);
     const write = d.writePortfolioPin ?? (await import("@sentropic/h2a-runtime")).writePortfolioPin;
-    const result = await write({ configPath, action: "replace", convId, replacement });
+    const result = await write({ configPath, action: "replace", convId, replacement, switchProof });
     if (result.ok) return { status: result.changed ? "updated" : "noop" };
     if (result.status === "not-found") return { status: "noop" };
   } catch {
@@ -156,14 +158,20 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
     const history = () => (d.events ?? listConductorClaims)(root).filter(e => aliases.includes(canonicalAddress(e.workspaceId)));
     const matches = (instance: string, ref: string) => (e: ReturnType<typeof history>[number]) =>
       e.instance === instance && e.at === ref && (!e.gitCommonDir || e.gitCommonDir === gitCommonDir);
+    let reverseOf = "";
     if (target?.host === "claude") {
       const last = history().reverse().find(e => e.type === "release" && e.instance !== source.instance);
-      requireProof(last && matches(target.instance, last.at)(last) && inbox(source.instance).some(e => {
+      const releases = last && matches(target.instance, last.at)(last) && inbox(source.instance).filter(e => {
         try {
           const b = JSON.parse(e.body.text);
-          return b.phase === "RELEASED" && b.releasedAt === last.at && b.localCloneKey === localCloneKey && signed(e, target.instance, source.instance);
+          if (b.phase !== "RELEASED" || b.releasedAt !== last.at || b.localCloneKey !== localCloneKey || !signed(e, target.instance, source.instance)) return false;
+          if (b.source === target.instance && b.target === source.instance && b.workspaceId === workspaceId &&
+              b.sourceSession === target.sessionId && b.targetSession === source.sessionId && uuid.test(b.id)) reverseOf = b.id;
+          return true;
         } catch { return false; }
-      }), "Unknown returning Claude");
+      });
+      requireProof(releases && releases.length, "Unknown returning Claude");
+      if (releases.length !== 1) reverseOf = "";
     }
     const id = prior?.id ?? a.handover ?? randomUUID(), file = join(path, ".h2a", "handovers", id, "handover.md");
     const result = { id, phase: "PREPARE", holder: source.instance, source: source.instance, target: to ?? a.cli, run: null,
@@ -342,7 +350,10 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       const slug = parked.length === 1 && /^[\w-]+$/.test(parked[0].id) && !parked[0].role ? parked[0].id : undefined;
       const stop = slug && registry.entries.filter(r => r.id === slug).length === 1 ?
         " Operator must verify local host, exact slug and no other duties before h2a stop " + slug + " --reason agent-switch. Verify exit, companion, pane and holder." : "";
-      const pane = await updatePane(d, env, released.body, participantPlan);
+      const pane = await updatePane(d, env, released.body, participantPlan, {
+        id, scope: workspaceId, localCloneKey, cwd: binding.repoMainRoot, claim, claimedAt,
+        sourceRun: facts.run, receiverRun: record.receiverRun, ...(target.host === "claude" && { reverseOf }),
+      });
       return { ...outcome("CONFIRMED", dest, "STOP_PENDING until checkpoint, assent and end of handback window." + stop), pane };
     }
     if (prior) {

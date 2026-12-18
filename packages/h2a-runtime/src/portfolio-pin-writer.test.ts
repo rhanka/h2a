@@ -133,6 +133,22 @@ describe("confirmed conductor replacement", () => {
     }
   });
 
+  it.each(["before", "after"])("retries the same handback at its %s image", image => {
+    const original = { ...group, pinned: [receiver, other, lead], managers: [target, source] };
+    const { root, configPath } = configWith([original]);
+    forward(configPath);
+    const switched = readFileSync(configPath, "utf8");
+    expect(undo(configPath)).toMatchObject({ changed: true });
+    const path = join(root, "cfg", "policy-journal.jsonl");
+    const staged = readFileSync(path, "utf8").trim().split("\n").slice(0, -1);
+    writeFileSync(path, staged.join("\n") + "\n");
+    if (image === "before") writeFileSync(configPath, switched);
+    expect(undo(configPath)).toMatchObject({ ok: true, changed: image === "before" });
+    expect(undo(configPath)).toMatchObject({ ok: true, changed: false });
+    expect(readJournal(root)).toHaveLength(4);
+    expect(readGroups(configPath)).toEqual([original]);
+  });
+
   it("does not classify missing manager references as supervisor protection", () => {
     refuses([group, { title: "Other", managers: [{ agentRef: receiver.convId }] }], "cross-group-manager");
   });
