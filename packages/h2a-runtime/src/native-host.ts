@@ -1462,6 +1462,7 @@ export function startNativeHeadlessSession(
   seat?: MaterializedSeat,
   launchBudgetMs?: number,
   agyReview = false,
+  agyCage = false,
 ): NativeStartResult & { promptFile?: string } {
   for (const path of [cwd, resultJson, outputLog, outputFile]) {
     if (path) assertWorkPath(path);
@@ -1489,7 +1490,7 @@ export function startNativeHeadlessSession(
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
   const effectiveSessionClass = sessionClass ?? "background";
   const agentCommand = headlessCommand(profile, command, args, resultJson, outputLog,
-    promptInput === undefined ? "" : `${resultJson}.prompt`, outputFile, agyReview);
+    promptInput === undefined ? "" : `${resultJson}.prompt`, outputFile, agyReview, agyCage);
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(seat?.childEnv ?? process.env)) {
     if (value !== undefined) env[key] = value;

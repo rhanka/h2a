@@ -7764,6 +7764,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             // before returning a path or starting the new run-once supervisor.
             if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
             const agyReview = profile === "agy" && opts.role === "review";
+            const agyCage = profile === "agy" && opts.role === "build" && !isAgyClaudeModel(runModel ?? opts.model);
             const headlessPromptInput =
               structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchStdin({
@@ -7795,6 +7796,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 undefined,
                 launchBudgetMs,
                 agyReview,
+                agyCage,
               ));
             } else {
               ({ name, slug, agentPane, promptFile } = startHeadlessSession(
@@ -7813,6 +7815,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 opts.outputFile ? resolve(cwd, opts.outputFile) : undefined,
                 launchBudgetMs,
                 agyReview,
+                agyCage,
               ));
             }
           } else if (sessionHost === "native") {
@@ -13209,3 +13212,5 @@ export * from "./agy-cage-masks.js";
 export * from "./agy-cage-mounts.js";
 export * from "./lane-scope-adapter.js";
 export * from "./agy-cage-gate.js";
+export * from "./agy-cage-lifecycle.js";
+export * from "./agy-cage-launch.js";

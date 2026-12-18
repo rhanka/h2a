@@ -1,17 +1,18 @@
 import { assertWorkPath, scopedLaunchEnv } from "./scoped-temp.mjs";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createWriteStream, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agyClaudeQuotaError, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, readAgyClaudeQuotaStatus, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
 import { AGY_AUTH_DIAGNOSTIC, AGY_AUTH_REQUIRED } from "./agy-auth.js";
+import { AGY_CAGE_BACKEND, cageRequestFromSupervisorArgs, launchAgyCage, prepareAgyCageStdin, type AgyCageExecutionRequest, type AgyCageLaunchDeps } from "./agy-cage-launch.js";
 import { AgyReviewParser } from "./agy-review-parser.js";
 
 /** Private run-once supervisor, shared by native and tmux launch paths. */
 export async function runAgyHeadless(options: {
   command: string; args: string[]; model: string; resultPath: string; logPath: string;
   promptFile?: string | undefined; outputFile?: string | undefined;
-  review?: boolean;
+  review?: boolean; cage?: AgyCageExecutionRequest | undefined; cageDeps?: AgyCageLaunchDeps | undefined;
 }): Promise<Record<string, unknown>> {
   for (const path of [options.resultPath, options.logPath, options.promptFile, options.outputFile]) {
     if (path) assertWorkPath(path);
@@ -57,8 +58,16 @@ export async function runAgyHeadless(options: {
     pendingLine = lines.pop()!.slice(-65_536);
     for (const line of lines) observeModel(line);
   };
+  const writeResult = (res: Record<string, unknown>) => { const tmp = `${options.resultPath}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(res) + "\n", { mode: 0o600 }); renameSync(tmp, options.resultPath); return res; };
+  const cageInput = options.cage ? prepareAgyCageStdin(options.cage, input) : undefined;
+  const cageLaunch = cageInput ? await launchAgyCage(cageInput.req, options.cageDeps) : undefined;
+  if (cageLaunch && !cageLaunch.ok) {
+    log.write(`${cageLaunch.error}\n`); await new Promise<void>(done => log.end(done));
+    return writeResult({ kind: "h2a.run.failure", version: 1, state: "failed", exitCode: cageLaunch.exitCode, ...(options.model ? { model: options.model, modelSource: "launch-argument" } : {}), effectiveModel: "unknown", backend: AGY_CAGE_BACKEND, code: cageLaunch.code, error: cageLaunch.error, retrySafe: false, retryable: false });
+  }
+  let rawCode: number | null = null, exitSignal: NodeJS.Signals | null = null;
   const completion = await new Promise<{ exitCode: number; spawnError?: string }>((done) => {
-    const child = spawn(options.command, options.args, { env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), process.env.H2A_TEMP_SCOPE ?? "agy") }, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+    const child = (cageLaunch?.ok ? cageLaunch.child : spawn(options.command, options.args, { env: { ...process.env, ...scopedLaunchEnv(process.env, process.cwd(), process.env.H2A_TEMP_SCOPE ?? "agy") }, shell: false, stdio: ["pipe", "pipe", "pipe"] })) as ChildProcessWithoutNullStreams;
     const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
     const forward = (signal: NodeJS.Signals) => { child.kill(signal); };
     for (const signal of signals) process.on(signal, forward);
@@ -80,16 +89,18 @@ export async function runAgyHeadless(options: {
       collect("stderr", chunk);
     });
     child.stdin.on("error", () => {});
-    child.stdin.end(input);
+    child.stdin.end(cageInput ? cageInput.stdin : input);
     let spawnError: string | undefined;
     child.on("error", error => { spawnError = error.message; });
     child.on("close", (code, signal) => {
+      rawCode = code; exitSignal = signal;
       clearTimeout(killTimer);
       for (const signal of signals) process.removeListener(signal, forward);
       done({ exitCode: code ?? 1,
         ...(spawnError || signal ? { spawnError: spawnError ?? `agy terminated by ${signal}` } : {}) });
     });
   });
+  const finalized = cageLaunch?.ok ? await cageLaunch.finalize({ exitCode: rawCode, signal: exitSignal, ...(completion.spawnError ? { error: completion.spawnError } : {}) }) : undefined;
   observeModel(pendingLine);
   await new Promise<void>(done => log.end(done));
   let quota = claude ? readAgyClaudeQuotaStatus() : undefined;
@@ -113,28 +124,27 @@ export async function runAgyHeadless(options: {
     failure = { code: "agy-output-missing", error: "AGY exited without writing the expected output file" };
   } else if (completion.exitCode !== 0) {
     failure = { code: "agy-process-failed", error: completion.spawnError ?? `AGY exited with code ${completion.exitCode}` };
+  } else if (finalized && finalized.state !== "done") {
+    failure = { code: finalized.state === "cancelled" ? "agy-cage-cancelled" : "agy-cage-teardown-incomplete", error: `AGY cage run ended in state ${finalized.state}` };
   }
   const answer = failure ? undefined : review?.finish();
   if (answer && "code" in answer) failure = answer;
-  const result = {
+  return writeResult({
     kind: failure ? "h2a.run.failure" : "h2a.run.completion", version: 1,
     state: failure ? "failed" : "done",
     ...completion, ...(options.model ? { model: options.model, modelSource: "launch-argument" } : {}),
     effectiveModel: observedModel ?? "unknown", ...(claude ? { quota, output } : {}),
+    ...(cageLaunch?.ok ? { backend: AGY_CAGE_BACKEND, scopeUnit: cageLaunch.unit } : {}),
     ...(answer && "finalAnswer" in answer ? answer : {}),
     ...(failure ? { ...failure, retrySafe: false, retryable: false } : {}),
-  };
-  const temporary = `${options.resultPath}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(result) + "\n", { mode: 0o600 });
-  renameSync(temporary, options.resultPath);
-  return result;
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // Consume the private flag before the legacy positional arguments, never in provider argv.
-  const review = process.argv[2] === "--review";
-  const [resultPath, logPath, promptFile, model, outputFile, command, ...args] = process.argv.slice(review ? 3 : 2);
+  const review = process.argv[2] === "--review", cage = process.argv[2] === "--cage";
+  const [resultPath, logPath, promptFile, model, outputFile, command, ...args] = process.argv.slice(review || cage ? 3 : 2);
   if (!resultPath || !logPath || model === undefined || !command) throw new Error("invalid private AGY supervisor arguments");
-  const result = await runAgyHeadless({ command, args, model, review, resultPath, logPath, promptFile: promptFile || undefined, outputFile: outputFile || undefined });
+  const result = await runAgyHeadless({ command, args, model, review, resultPath, logPath, promptFile: promptFile || undefined, outputFile: outputFile || undefined, ...(cage ? { cage: cageRequestFromSupervisorArgs(resultPath, model, args) } : {}) });
   process.exitCode = result.state === "done" ? 0 : 1;
 }
