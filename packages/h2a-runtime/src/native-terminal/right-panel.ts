@@ -279,6 +279,7 @@ export type RightPanelSession = Readonly<{
   delegated?: boolean;
   /** Last activity of the session, for "most recent of the first group" (S1). */
   mtimeMs?: number;
+  enrolledAtMs?: number | undefined;
   /** Pre-localised badges appended after the built-in ones (station, S1). */
   extraBadges?: readonly string[];
   /** Station state/gesture rows listed under this session (S1, r4 §3.6). */
@@ -373,6 +374,7 @@ export type RightPanelRestorableRow = Readonly<{
 
 /** A pinned session listed under a portfolio group (`ARCH.md §2`: `LocalPin`). */
 export type RightPanelPinnedRow = Readonly<{
+  enrolledAtMs?: number | undefined;
   convId: string;
   label: string;
   /** Live native session id if this pinned conversation is already running. */
@@ -2029,6 +2031,18 @@ function hasLiveSession(agent: UnifiedAgentNode): boolean {
     (agent.pin?.activeElsewhere !== undefined && agent.pin.activeElsewhere.source !== "unknown");
 }
 
+function foldUnderConductor(agent: UnifiedAgentNode, owner: UnifiedAgentNode | undefined): boolean {
+  const pin = agent.pin;
+  if (pin?.state !== "failed" || pin.code !== "exit-nonzero" || pin.cached ||
+      pin.stoppedByOwner || pin.reason === "stopped-by-owner" || pin.activeElsewhere || agent.sessionId) return false;
+  if (!owner?.sessionId || owner.role !== "conductor" || owner.session?.unmanaged || owner.pin?.cached ||
+      !owner.project || owner.project !== agent.project || owner.convId === pin.convId) return false;
+  // Activity timestamps can advance on a failed relaunch. Require positive
+  // evidence that this conductor was enrolled after the failed conversation.
+  const enrolled = owner.session?.enrolledAtMs ?? owner.pin?.enrolledAtMs;
+  return enrolled !== undefined && pin.enrolledAtMs !== undefined && enrolled > pin.enrolledAtMs;
+}
+
 type TreeEntry =
   | Readonly<{
       nodeKey: string;
@@ -2082,6 +2096,7 @@ type TreeEntry =
       sessionId: string;
       hasWorkspaceParent: boolean;
       extra: RightPanelExtraRow;
+      pinFoldKey?: string;
     }>
   | Readonly<{
       nodeKey: string;
@@ -3526,8 +3541,22 @@ export class RightPanelController {
           });
         }
         if (repo.expanded) {
+          const folded: UnifiedAgentNode[] = [];
           for (const agent of repo.agents) {
-            if (agent !== owner) emitAgentNode(agent, true);
+            if (agent === owner) continue;
+            if (foldUnderConductor(agent, owner)) folded.push(agent);
+            else emitAgentNode(agent, true);
+          }
+          if (folded.length && owner?.sessionId) {
+            const pinFoldKey = `previous:${collapseKey}:${owner.sessionId}`;
+            const open = this.#openChildFolds.has(pinFoldKey);
+            const label = folded.length === 1 ? "ancienne conversation" : "anciennes conversations";
+            entries.push({
+              kind: "extra", nodeKey: pinFoldKey, pinFoldKey, wsIndex, groupKey,
+              parentAgentKey: owner.agentKey, sessionId: owner.sessionId, hasWorkspaceParent: true,
+              extra: { id: pinFoldKey, text: `${open ? "▾" : "▸"} ${folded.length} ${label}`, activatable: true },
+            });
+            if (open) for (const agent of folded) emitAgentNode(agent, true);
           }
         }
       }
@@ -5879,6 +5908,7 @@ export class RightPanelController {
       return this.#toggleRestorableArchive(cur.groupKey, cur.tab);
     }
     if (cur.kind === "extra") {
+      if (cur.pinFoldKey) return this.#toggleChildFold(cur.pinFoldKey);
       return {
         dirty: true,
         actions: [
@@ -6232,6 +6262,7 @@ export class RightPanelController {
           );
           if (entry) {
             this.#selectTreeNode(entry.nodeKey);
+            if (entry.kind === "extra" && entry.pinFoldKey) return this.#toggleChildFold(entry.pinFoldKey);
           } else {
             const ws = this.#snapshot.workspaces[this.activeTabIndex];
             const owner = ws?.sessions.findIndex((session) => session.id === hit.sessionId) ?? -1;
