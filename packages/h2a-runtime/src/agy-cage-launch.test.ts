@@ -253,7 +253,7 @@ function createFixture(opts: {
     root, home, repoRoot, worktree, trustedRunDir, tmpBase, agyBin, bwrapBin, hooksPath,
     resultPath: join(runOutputDir, "result.json"),
     logPath: join(runOutputDir, "output.log"),
-    operatorConfig, baseEnv, deps, gate, spawned, stops, request,
+    operatorConfig, baseEnv, deps, gate, spawned, stops, activeScopes, request,
     manifestExistedBeforeSpawn: () => manifestExistedBeforeSpawn,
   };
 }
@@ -617,13 +617,19 @@ describe("AGY-CAGE-01 C6 integration", () => {
     });
   });
 
-  it("reconciles orphaned runs when exclusiveRunDir is enabled", async () => {
+  it("reconciles orphaned runs on the production supervisor path without a hand-injected flag and isolates sibling lanes", async () => {
     const f = createFixture();
+    const laneRunDir = join(f.trustedRunDir, "example-cond--lane1");
+    const siblingRunDir = join(f.trustedRunDir, "example-cond--lane2");
+    mkdirSync(laneRunDir, { recursive: true, mode: 0o700 });
+    mkdirSync(siblingRunDir, { recursive: true, mode: 0o700 });
+
     const orphanUnit = "h2a-example-cond--lane1-orphan1.scope";
     const orphanTmp = join(f.tmpBase, "orphan1-abc");
     mkdirSync(orphanTmp, { mode: 0o700 });
     const st = await import("node:fs").then((fs) => fs.lstatSync(orphanTmp));
-    writeFileSync(join(f.trustedRunDir, "orphan1.lane.json"), JSON.stringify({
+    f.activeScopes.set(orphanUnit, { invocationId: "inv-orphan1", active: true, stuck: false });
+    writeFileSync(join(laneRunDir, "orphan1.lane.json"), JSON.stringify({
       schema: "h2a.lane-ownership.v1",
       slice: "h2a-agents.slice",
       runId: "orphan1",
@@ -636,9 +642,9 @@ describe("AGY-CAGE-01 C6 integration", () => {
       model: "gemini-4-hydrogen-high",
       briefRef: "sha256:fictional",
       startedAt: "2026-01-01T00:00:00.000Z",
-      logFile: join(f.trustedRunDir, "orphan1.log"),
-      doneFile: join(f.trustedRunDir, "orphan1.done"),
-      reportFile: join(f.trustedRunDir, "orphan1-last.md"),
+      logFile: join(laneRunDir, "orphan1.log"),
+      doneFile: join(laneRunDir, "orphan1.done"),
+      reportFile: join(laneRunDir, "orphan1-last.md"),
       composeProjects: [],
       tmpDir: orphanTmp,
       tmpDev: st.dev,
@@ -646,6 +652,38 @@ describe("AGY-CAGE-01 C6 integration", () => {
       state: "running",
       identity: { invocationId: "inv-orphan1", cgroupPath: `/user.slice/h2a-agents.slice/${orphanUnit}` },
     }));
+
+    // Live sibling lane in the same trustedRunDir must remain untouched.
+    const siblingUnit = "h2a-example-cond--lane2-live2.scope";
+    const siblingTmp = join(f.tmpBase, "live2-abc");
+    mkdirSync(siblingTmp, { mode: 0o700 });
+    const sst = await import("node:fs").then((fs) => fs.lstatSync(siblingTmp));
+    f.activeScopes.set(siblingUnit, { invocationId: "inv-live2", active: true, stuck: false });
+    writeFileSync(join(siblingRunDir, "live2.lane.json"), JSON.stringify({
+      schema: "h2a.lane-ownership.v1",
+      slice: "h2a-agents.slice",
+      runId: "live2",
+      conductor: "example-cond",
+      lane: "lane2",
+      worktree: f.worktree,
+      repoRoot: f.repoRoot,
+      centralCgroup: "/user.slice/central.scope",
+      scopeUnit: siblingUnit,
+      model: "gemini-4-hydrogen-high",
+      briefRef: "sha256:fictional",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      logFile: join(siblingRunDir, "live2.log"),
+      doneFile: join(siblingRunDir, "live2.done"),
+      reportFile: join(siblingRunDir, "live2-last.md"),
+      composeProjects: [],
+      tmpDir: siblingTmp,
+      tmpDev: sst.dev,
+      tmpIno: sst.ino,
+      state: "running",
+      identity: { invocationId: "inv-live2", cgroupPath: `/user.slice/h2a-agents.slice/${siblingUnit}` },
+    }));
+
+    // No exclusiveRunDir flag: production supervisor entry reconciles lane1's orphan automatically.
     const res = await runAgyHeadless({
       command: f.agyBin,
       args: ["--model", "gemini-4-hydrogen-high"],
@@ -653,11 +691,34 @@ describe("AGY-CAGE-01 C6 integration", () => {
       resultPath: f.resultPath,
       logPath: f.logPath,
       cage: f.request("gemini-4-hydrogen-high", "runafterorphan"),
-      cageDeps: { ...f.deps, exclusiveRunDir: true },
+      cageDeps: f.deps,
     });
     expect(res.state).toBe("done");
-    const orphanManifest = JSON.parse(readFileSync(join(f.trustedRunDir, "orphan1.lane.json"), "utf8"));
-    expect(orphanManifest.state).toBe("quarantined");
-    expect(existsSync(orphanTmp)).toBe(true);
+    const orphanManifest = JSON.parse(readFileSync(join(laneRunDir, "orphan1.lane.json"), "utf8"));
+    expect(orphanManifest).toMatchObject({ state: "interrupted", capacityRetained: false });
+    expect(existsSync(orphanTmp)).toBe(false);
+    expect(f.stops).toEqual([orphanUnit, "h2a-example-cond--lane1-runafterorphan.scope"]);
+    // Reconciling the orphan must not prematurely drop the new run's gate lease.
+    expect(f.gate.droppedSlots()).toBe(1);
+    expect(f.gate.activeSlots()).toBe(0);
+    // Sibling lane must remain untouched.
+    expect(JSON.parse(readFileSync(join(siblingRunDir, "live2.lane.json"), "utf8")).state).toBe("running");
+    expect(existsSync(siblingTmp)).toBe(true);
+    expect(f.activeScopes.get(siblingUnit)?.active).toBe(true);
+  });
+
+  it("refuses a concurrent duplicate launch on the same lane while the first supervisor holds the lane lock", async () => {
+    const f = createFixture();
+    const first = await launchAgyCage(f.request("gemini-4-hydrogen-high", "runlive1"), f.deps);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    try {
+      const second = await launchAgyCage(f.request("gemini-4-hydrogen-high", "runlive2"), f.deps);
+      expect(second).toMatchObject({ ok: false, code: "agy-cage-lane-busy" });
+      expect(f.gate.activeSlots()).toBe(1);
+    } finally {
+      await first.finalize({ exitCode: 0 });
+    }
+    expect(f.gate.activeSlots()).toBe(0);
   });
 });
