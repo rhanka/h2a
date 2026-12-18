@@ -293,7 +293,8 @@ test("localTmuxDriver sends the signed instruction into the target pane", async 
   const calls = [];
   const driver = localTmuxDriver({
     runtime: {
-      capture() {
+      capture(file, args) {
+        if (args[0] === "list-clients") return "";
         return "› Ready · ~/work\n";
       },
       run(file, args) {
@@ -1018,7 +1019,8 @@ test("localTmuxDriver declines when literal send succeeds but Enter fails", asyn
   const calls = [];
   const driver = localTmuxDriver({
     runtime: {
-      capture() {
+      capture(file, args) {
+        if (args[0] === "list-clients") return "";
         return "› Ready · ~/work\n";
       },
       run(file, args) {
@@ -1073,7 +1075,8 @@ test("localTmuxDriver sends the signed instruction into the target pane (legacy 
   const calls = [];
   const driver = localTmuxDriver({
     runtime: {
-      capture() {
+      capture(file, args) {
+        if (args[0] === "list-clients") return "";
         return "› Ready · ~/work\n";
       },
       run(file, args) {
@@ -1188,7 +1191,8 @@ test("chainDriver tries native, then tmux, then headless", async () => {
     }),
     localTmuxDriver({
       runtime: {
-        capture() {
+        capture(file, args) {
+          if (args[0] === "list-clients") return "";
           return "❯ Ready\n";
         },
         run() {
@@ -1332,7 +1336,8 @@ test("localTmuxDriver issues literal + two Enter send-keys (double-Enter for mod
   const calls = [];
   const driver = localTmuxDriver({
     runtime: {
-      capture() {
+      capture(file, args) {
+        if (args[0] === "list-clients") return "";
         return "› Ready · ~/work\n";
       },
       run(file, args) {
@@ -1368,7 +1373,8 @@ test("localTmuxDriver returns false when second Enter fails (all three must succ
   let callCount = 0;
   const driver = localTmuxDriver({
     runtime: {
-      capture() {
+      capture(file, args) {
+        if (args[0] === "list-clients") return "";
         return "❯ Ready\n";
       },
       run(file, args) {
