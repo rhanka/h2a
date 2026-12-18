@@ -69,8 +69,12 @@ function containsPath(parent: string, path: string): boolean {
 
 export function validateScopeTmpBase(base: string, excluded: readonly string[]): string {
   canonicalScopeDirectory(base);
-  if (/^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(base) ||
-      excluded.some((path) => containsPath(base, path) || containsPath(path, base))) {
+  const overlaps = (path: string) => containsPath(base, path) || containsPath(path, base);
+  if (base === "/" || /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(base) ||
+      excluded.some((path) => {
+        if (!isAbsolute(path)) throw new Error("protected path must be absolute");
+        return overlaps(path) || overlaps(realpathSync(path));
+      })) {
     throw new Error("scope temporary base overlaps a protected path");
   }
   return base;
@@ -88,6 +92,7 @@ export function persistScopeOwnership(path: string, ownership: object, exclusive
 }
 
 export function allocateScopeRun(path: string, tmpBase: string, ownership: object): ScopeAllocation {
+  validateScopeTmpBase(tmpBase, []);
   const tmpDir = mkdtempSync(join(tmpBase, `${basename(path, ".lane.json")}-`));
   try {
     const stat = lstatSync(tmpDir);
@@ -101,6 +106,7 @@ export function allocateScopeRun(path: string, tmpBase: string, ownership: objec
 }
 
 export function removeScopeRunTmp(tmpBase: string, { tmpDir, tmpDev, tmpIno }: ScopeAllocation): void {
+  validateScopeTmpBase(tmpBase, []);
   if (dirname(tmpDir) !== tmpBase || join(tmpBase, basename(tmpDir)) !== tmpDir) {
     throw new Error("scope temporary directory is outside its allocation base");
   }
@@ -493,8 +499,12 @@ export async function startVerifiedScope(
         )
       : { stopped: false, populatedZero: false, reason: "unverified scope identity" };
     return {
-      ok: false, code: "lane-isolation-unavailable", reason: lastReason, stopResult,
+      ok: false,
+      code: spec.budget === "fixed" && lastInv && !stopResult.populatedZero
+        ? "lane-termination-uncertain" : "lane-isolation-unavailable",
+      reason: lastReason, stopResult,
       ...(lastCg ? { cgroupPath: lastCg } : {}),
+      ...(spec.budget === "fixed" && lastInv ? { invocationId: lastInv } : {}),
     };
   }
   proc.ch.stdin?.on("error", () => {}); // The gate may exit before consuming the release.
