@@ -11,6 +11,39 @@ export const withRequestLockBudget = (budget, fn) => requestLockBudget.run(budge
 export const currentRequestLockBudget = () => requestLockBudget.getStore();
 const localQueues = new Map();
 const attachmentWrites = new Set();
+
+// The watchdog cannot query this isolate during a freeze. Publish only the
+// granted writer flock, never a queued waiter or the separate presence lock.
+const holderWatches = new Map();
+export function watchMutationHolder(root) {
+  const path = join(writerDirectory(root), '.mutation.lock');
+  // Atomic acquisition time in the first eight bytes, then a bounded ASCII label.
+  const holder = new SharedArrayBuffer(8 + 64);
+  holderWatches.set(path, holder);
+  return { holder, stop() { if (holderWatches.get(path) === holder) holderWatches.delete(path); } };
+}
+
+function publishHolder(path, label) {
+  const holder = holderWatches.get(path);
+  if (!holder) return;
+  const time = new BigInt64Array(holder, 0, 1);
+  Atomics.store(time, 0, 0n);
+  if (label === null) return;
+  const bytes = Buffer.from(holder, 8);
+  bytes.fill(0);
+  if (typeof label === 'string' && /^[a-zA-Z0-9_.:-]{1,64}$/.test(label)) bytes.write(label);
+  Atomics.store(time, 0, BigInt(Date.now()));
+}
+
+export function describeMutationHolder(holder) {
+  const time = new BigInt64Array(holder, 0, 1);
+  const acquired = Atomics.load(time, 0);
+  const label = Buffer.from(holder, 8).toString().split('\0')[0];
+  if (!acquired || acquired !== Atomics.load(time, 0)) return 'holder unknown';
+  const age = Math.max(0, Date.now() - Number(acquired));
+  return `holder pid=${process.pid} acquiredAt=${acquired}${label ? ' label=' + label : ''} ageMs=${age}`;
+}
+
 // #917 RC-2 item 4: a sync flock wait entered while an async turn is queued
 // on this process can self-deadlock (the async holder's flock child cannot
 // release until this loop runs). Warn, throttled per lock path, instead of
@@ -153,7 +186,7 @@ export function mutationLock(directory, fn, options = {}) {
   if (bothLocks) {
     return mutationLock(directory, () =>
       mutationLock(directory, fn, { timeoutMs, nonBlocking, lockFile: '.presence.lock' }),
-      { timeoutMs, nonBlocking, lockFile: '.mutation.lock' });
+      { timeoutMs, nonBlocking, lockFile: '.mutation.lock', label: options.label });
   }
   privateDirectory(directory);
   assertLockOrder(directory, lockFile);
@@ -177,6 +210,7 @@ export function mutationLock(directory, fn, options = {}) {
     warnSyncWaitBehindAsyncTurn(lockFile, path);
   }
   const fd = openPrivateLockFd(path);
+  let granted = false;
   try {
     const tool = resolveMutationFlock();
     const wait = nonBlocking ? ['--nonblock'] : ['--timeout', (Math.min(remaining, Math.max(50, timeoutMs)) / 1000).toFixed(3)];
@@ -189,12 +223,15 @@ export function mutationLock(directory, fn, options = {}) {
         holderAgeMs: live?.holderStartedAt != null ? Math.max(0, Math.round(performance.now() - live.holderStartedAt)) : null });
     }
     if (request && performance.now() >= request.deadline) throw new MutationLockUnavailableError({ source: 'request-budget' });
+    granted = true;
+    publishHolder(path, options.label);
     const nextMap = new Map(store ?? undefined);
     nextMap.set(path, Symbol(lockFile));
     const value = lockOwnership.run(nextMap, fn);
     if (value?.then) throw new Error('async_store_critical_section');
     return value;
   } finally {
+    if (granted) publishHolder(path, null);
     fs.closeSync(fd);
   }
 }
@@ -253,6 +290,7 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
     // Only the turn that was granted owns the label: a waiter that times out
     // must never clear a live holder.
     if (granted) {
+      publishHolder(path, null);
       progress.holderLabel = null;
       progress.holderStartedAt = null;
     }
@@ -354,6 +392,7 @@ async function acquireFlockFdAsync(directory, lockFile, { nonBlocking, waitMs, d
     if (performance.now() >= requestDeadline) throw new MutationLockUnavailableError({ source: 'request-budget' });
     onLockAttempt?.(lockKind, 'taken');
     progress.holderSeq += 1;
+    publishHolder(path, entryLabel);
     progress.holderLabel = entryLabel;
     progress.holderStartedAt = performance.now();
     granted = true;
