@@ -5,6 +5,7 @@ import { digest } from './wire.js';
 import { readState, publishState, replaceState } from './state.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
 import { MutationLockUnavailableError, withRequestLockBudget } from './mutation.js';
+import { deadOwnerSettled } from './ownership.js';
 import { stoppedReceiptFacts } from './launch-receipt.js';
 
 function isTerminalResult(result) {
@@ -242,18 +243,9 @@ export class LaunchJournal {
     });
   }
   reconcileMemo(old) {
-    // Project the settlement fact onto the memo the guard reads: it lives in
-    // the persisted terminalResult, which is the durable record of a failed
-    // post-spawn bookkeeping. Older memos simply lack it.
-    const incomplete = old.value.terminalResult?.bookkeepingIncomplete === true;
-    const memo = incomplete ? { ...old.value, bookkeepingIncomplete: true } : old.value;
+    const memo = old.value;
     if (memo.state === 'completed') {
-      // A live launcher keeps an incomplete settlement blocking; a dead one
-      // must still be able to close what it left open, exactly like `unknown`.
       if (this.closeOrphanedAdmissions(memo)) return memo;
-      // The flag must outlive this read: reconciliation of a settled launch
-      // never comes back through here, it only reads the memo and settles.
-      if (incomplete && old.value.bookkeepingIncomplete !== true) this.persistIncomplete(memo, old);
       this.settleAdmissions(memo);
       return memo;
     }
@@ -282,17 +274,6 @@ export class LaunchJournal {
     this.registry.recordLaunchMemo(path, completed);
     this.registry.bump();
     this.settleAdmissions(completed);
-    return completed;
-  }
-  // The memo schema is closed and only carries the flag nested, so the durable
-  // projection is the terminal's own copy of it.
-  persistIncomplete(memo, old) {
-    const path = this.path(memo.launchName);
-    const { bookkeepingIncomplete: _projected, ...memoValues } = memo;
-    const completed = { ...memoValues, terminalResult: { ...memo.terminalResult, bookkeepingIncomplete: true } };
-    replaceState(path, completed, 'launchMemo', old);
-    this.registry.recordLaunchMemo(path, completed);
-    this.registry.bump();
     return completed;
   }
   // The token-bound launch receipt; undefined when absent, unreadable or foreign.
@@ -333,7 +314,7 @@ export class LaunchJournal {
   // still executing here (reserved, launching) is never closed this way.
   closeOrphanedAdmissions(memo) {
     const open = ['child', 'brief'].map(kind => this.operation(memo, kind))
-      .filter(operation => operation && operation.state !== 'completed');
+      .filter(operation => operation && operation.state !== 'completed' && !deadOwnerSettled(operation));
     // An idempotent replay: the settlement is already recorded, so this
     // reconciliation must not touch the ledger again.
     const settled = Boolean(memo.terminalResult) && memo.terminalResult.bookkeepingIncomplete !== true;
@@ -343,8 +324,7 @@ export class LaunchJournal {
     // them either, so `started` + incomplete bookkeeping closes like `unknown`.
     // Clean bookkeeping, a live owner and `launching` never close here.
     const state = memo.state === 'completed' ? memo.terminalResult?.state : memo.state;
-    const incomplete = memo.bookkeepingIncomplete === true ||
-      memo.terminalResult?.bookkeepingIncomplete === true;
+    const incomplete = memo.terminalResult?.bookkeepingIncomplete === true;
     const canCloseOrphaned = state === 'unknown' ||
       (state === 'started' && incomplete);
     if (!canCloseOrphaned || !launcherProvablyDead(memo)) return false;
@@ -355,7 +335,9 @@ export class LaunchJournal {
   finishAdmission(memo, kind, result, unknown = false) {
     // Journal callers hold the mutation lock across the read and the finish.
     const operation = this.operation(memo, kind);
-    if (operation && operation.state !== 'completed') this.ledger.finish(operation, result, unknown);
+    if (!operation || operation.state === 'completed' || deadOwnerSettled(operation)) return;
+    if (unknown && operation.state === 'unknown' && digest(operation.result) === digest(result)) return;
+    this.ledger.finish(operation, result, unknown);
   }
   publishDelegation(memo, result) {
     if (result?.recoveredFromReceipt === true) return undefined;
