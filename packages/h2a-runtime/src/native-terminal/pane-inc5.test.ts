@@ -148,7 +148,7 @@ class PlainStatusBar implements StationStatusBar {
 }
 
 type MiniStationOpts = {
-  layoutConfig: RemoteCliConfig;
+  layoutConfig?: RemoteCliConfig;
   entries: RegistryEntry[];
   station?: Partial<StationOptions>;
   execOutcome?: { ok: true; stdout: string } | { ok: false; code: "exit-nonzero"; stdout: string; stderr: string };
@@ -225,7 +225,7 @@ class MiniStation {
         refreshIntervalMs: 1_000,
         snapshotOptions: {
           home: this.home,
-          config: this.#opts.layoutConfig,
+          ...(this.#opts.layoutConfig ? { config: this.#opts.layoutConfig } : {}),
           registryPath: this.registryPath,
           h2aRoot: this.h2aRoot,
           env: {},
@@ -539,6 +539,51 @@ describe("L5 acceptance row 5: station ordered queue, zero launch in consultatio
     ];
     return { station, expected };
   }
+
+  async function queuedPin(change: "replace" | "keep" | "locked") {
+    const oldId = "f0000000-0000-4000-8000-000000000701";
+    const nextId = "f0000000-0000-4000-8000-000000000702";
+    const station = new MiniStation({
+      entries: [],
+      station: {
+        onEvent(event) {
+          station.events.push(event);
+          // Simulate another process committing the layout before snapshot refresh.
+          if (event.type === "relaunch" && event.phase === "queued" && event.key === "pinned:" + oldId) {
+            if (change === "replace") saveLayout(nextId);
+            if (change === "locked") writeFileSync(join(configDir, "config.json.lock"), "");
+          }
+        },
+      },
+    });
+    useHome(station.home);
+    const configDir = join(station.home, ".config", "sentropic", "h2a");
+    const cwd = join(station.home, "src", "orchard");
+    mkdirSync(configDir, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    const saveLayout = (convId: string) => writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      layout: { groups: [{ title: "Orchard", projects: ["orchard"], pinned: [{ convId, label: "Lead" }] }] },
+    }));
+    saveLayout(oldId);
+    writeFileSync(station.registryPath, JSON.stringify({ version: 1, entries: [{
+      id: "orchard", tool: "claude", kind: "local-tmux", cwd, label: "Lead", tmuxSession: "h2a-orchard",
+      source: "run", sessionClass: "human", convId: oldId,
+      lastSeenAt: "2026-11-29T00:00:00.000Z", enrolledAt: "2026-11-29T00:00:00.000Z",
+    }] }));
+    expect(await station.runUntilExecCount(change === "keep" ? 1 : 0)).toBe(0);
+    const events = station.events.filter(e => e.type === "relaunch" && e.key === "pinned:" + oldId);
+    expect(events).toContainEqual(expect.objectContaining({ phase: "queued" }));
+    if (change === "keep") {
+      expect(resumedConvIds(station.execCalls)).toEqual([oldId]);
+      return;
+    }
+    expect(resumedConvIds(station.execCalls)).not.toContain(oldId);
+    expect(events).toContainEqual(expect.objectContaining({ phase: "failed", code: "plan-refused" }));
+  }
+
+  it("staleQueuedPinCannotRelaunch", () => queuedPin("replace"));
+  it("a queued pin waits out a layout conflict without dispatch", () => queuedPin("locked"));
+  it("an unchanged queued pin still relaunches", () => queuedPin("keep"));
 
   it("queues the 23 owner pins in startup order through the real station file", async () => {
     const { station, expected } = ownerStation();
