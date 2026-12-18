@@ -3254,7 +3254,9 @@ export async function runNativeTerminalOp(
       let client: NativeTerminalClient;
       try {
         ({ client } = await owningClient(parsed, target.id));
-      } catch {
+      } catch (error) {
+        // An ambiguous owner stays a structured refusal; only an unreachable owner is a guard.
+        if (!parsed.flags.has("wake") && error instanceof NativeOwnerError && error.refusal.code === "ambiguous-owner") throw error;
         emit(parsed.flags.has("wake") ? { outcome: "unavailable" } : { outcome: "deferred", guard: "unavailable" });
         return 0;
       }
