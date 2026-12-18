@@ -93,6 +93,9 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const launch = spawnSync(process.execPath, [bin, "run", "muse", work, "--name", "saffron",
     "--no-attach", "--no-h2a", "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: 20_000 });
   assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
+  // The launcher inventories tmux session names synchronously. Start recording
+  // wake fallback after that probe, while the reader is still gated on start-reader.
+  if (mode === "human-auto") writeFileSync(file("fallback"), "");
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
