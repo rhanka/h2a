@@ -286,6 +286,7 @@ import {
   resumeLaunchConfigCaptureFailure,
 } from "./resume-launch-config.js";
 import { humanOutputText } from "./human-output.js";
+export type { PaneSwitch } from "./portfolio-pin-writer.js";
 import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
 import { executeStrictOwnerStopLaunch, resolveStrictOwnerStopResume, type StrictOwnerStopResumeOptions }

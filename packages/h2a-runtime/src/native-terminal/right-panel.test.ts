@@ -1381,8 +1381,15 @@ describe("repo role profiles", () => {
       for (const index of [0, 1]) for (const change of [{ id: "other" }, { cwd: "/other" }]) {
         expect(show(receipts, runs.map((r, i) => i === index ? { ...r, ...change } : r)).screen).toContain("Former lead");
       }
+      const liveByConvId = new Map(options.liveByConvId);
+      liveByConvId.set("former", { ...live, id: "h2a-former", convId: "former" });
+      const both = resolvePinnedRowsForGroup({ ...options, liveByConvId, paneReceipts: receipts });
+      expect(both.pinned[1]).not.toHaveProperty("previousConvId");
       const journal = join(dir, "policy-journal.jsonl");
-      writeFileSync(journal, readFileSync(journal, "utf8").split("\n")[0] + "\n");
+      const committed = readFileSync(journal, "utf8");
+      writeFileSync(journal, committed.replace("ws:example", "ws:elsewhere"));
+      expect(() => readPaneReceipts(configPath)).toThrow(/invalid pane receipt/);
+      writeFileSync(journal, committed.split("\n")[0] + "\n");
       expect(show(readPaneReceipts(configPath)).screen).toContain("Former lead");
     } finally {
       rmSync(dir, { recursive: true });
