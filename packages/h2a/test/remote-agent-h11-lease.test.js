@@ -15,12 +15,23 @@ const sid = nativeCatalogueSid("fixture");
 const send = { operation: "sx.input" };
 const answer = decision => ({ operation: "sx.permission", decision });
 
-async function fixture(t) {
+async function fixture(t, chat = false) {
   const root = mkdtempSync(join(process.env.TMPDIR, "h11-"));
   const socketPath = join(root, "s");
   const writes = [], effects = [], checks = [];
   const subscribe = () => ({ dispose() {} });
+  const chatControl = {
+    dir: join(root, "fence"), secret: Buffer.alloc(32, 1),
+    withAuthority: (_, cmd, run) => withShareGateDecision({
+      ...share, shareRevision: cmd.shareRevision, liveChat: true
+    }, run),
+    bind: (_, cmd) => ({
+      pendingId: "pending-" + cmd.id, ready: () => f.ready,
+      apply: () => { effects.push(cmd.decision ?? cmd.value); return true; }
+    })
+  };
   const host = new NativeTerminalHost({
+    chatControl: chat ? chatControl : undefined,
     generation: "fixture-gen", replayBytesPerSession: 1024, registryPath: join(root, "registry.json"),
     readLeaderStartTime: () => 1, readApplicationForeground: () => undefined,
     reaper: { isGroupAlive: () => false, killGroup: assert.fail, describeGroup: () => "" },
@@ -82,6 +93,9 @@ async function fixture(t) {
   f.run = command => input.withChatLease(2, {
     sid, epoch: grant.epoch, grantExpiresAtMs: now + 10_000, ...command
   }, () => effects.push(command));
+  f.ready = true;
+  f.dispatch = (cmd = send, payload = { id: grant.epoch + ".abc123", value: " literal " }) =>
+    input.withChatLease(2, { sid, epoch: grant.epoch, grantExpiresAtMs: now + 10_000, ...cmd }, payload);
   return f;
 }
 
@@ -205,4 +219,94 @@ test("H11 a permission queued behind a terminal write cannot outlive revocation"
   assert.equal(await pending, false);
   assert.deepEqual(f.effects, []);
   assert.deepEqual(f.writes, ["terminal"]);
+});
+
+function interceptChat(f, afterReserve, beforeApply) {
+  const control = f.port.chatControl;
+  assert.equal(typeof control, "function");
+  f.port.chatControl = async (lease, action) => {
+    if (typeof action === "string") {
+      await beforeApply?.(lease, action);
+      return control(lease, action);
+    }
+    const ticket = await control(lease, action);
+    if (typeof ticket === "string") await afterReserve?.(lease, ticket);
+    return ticket;
+  };
+}
+
+test("H12 input and three decisions use one socket, no PTY and no repeat effect", async t => {
+  const f = await fixture(t, true);
+  assert.deepEqual(await Promise.all([f.dispatch(), f.dispatch()]), [true, false]);
+  for (const decision of ["deny", "allow-once", "allow-always"]) {
+    const payload = { id: "alias-" + decision, value: "b".repeat(64) };
+    assert.equal(await f.dispatch(answer(decision), payload), true);
+    assert.equal(await f.dispatch(answer(decision), payload), false);
+  }
+  assert.deepEqual(f.effects, [" literal ", "deny", "allow-once", "allow-always"]);
+  assert.deepEqual(f.writes, []);
+});
+
+for (const [name, race] of Object.entries({
+  "runner revoked": f => { f.allowed = false; },
+  "clock replaced": f => f.replaceClock(),
+  "deadline expired": f => { f.boot = 10_000; },
+  "channel reused": f => f.reuse(),
+  "link lost": f => f.input.onLinkLost(),
+  "live share removed": f => f.revoke()
+})) {
+  test(`H12 rechecks after reservation when ${name}`, async t => {
+    const f = await fixture(t, true);
+    let reserved = false, applied = false;
+    interceptChat(f, () => { reserved = true; race(f); }, () => { applied = true; });
+    assert.equal(await f.dispatch(), false);
+    assert.equal(reserved, true);
+    assert.equal(applied, false);
+    assert.deepEqual(f.effects, []);
+  });
+}
+
+for (const [name, race] of Object.entries({
+  "local takeover": f => f.local.acquireController("fixture", "human", "human", { takeover: true }),
+  "provider busy": f => { f.ready = false; },
+  "share revoked": f => f.revoke()
+})) {
+  test(`H12 receiving host refuses after final IPC handoff on ${name}`, async t => {
+    const f = await fixture(t, true);
+    let received = false;
+    interceptChat(f, undefined, async () => { await race(f); received = true; });
+    assert.equal(await f.dispatch(), false);
+    assert.equal(received, true);
+    assert.deepEqual(f.effects, []);
+  });
+}
+
+test("H12 reservation and dispatch both serialize ahead of a terminal write", async t => {
+  const f = await fixture(t, true);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers(), written = Promise.withResolvers();
+  const write = f.port.write;
+  f.port.write = async (...args) => { await write(...args); written.resolve([...f.effects]); };
+  interceptChat(f, async (lease, ticket) => {
+    await assert.rejects(f.local.chatControl(lease, ticket), /not owned/);
+    started.resolve();
+    await resume.promise;
+  });
+  const pending = f.dispatch();
+  await started.promise;
+  f.terminal();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.writes, []);
+  resume.resolve();
+  assert.equal(await pending, true);
+  assert.deepEqual(await written.promise, [" literal "]);
+  assert.deepEqual(f.writes, ["terminal"]);
+});
+
+test("H12 no provider or old control port fails closed", async t => {
+  const f = await fixture(t);
+  assert.equal(await f.dispatch(), false);
+  f.port.chatControl = undefined;
+  assert.equal(await f.dispatch(), false);
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(f.writes, []);
 });
