@@ -373,6 +373,7 @@ export type RightPanelRestorableRow = Readonly<{
 
 /** A pinned session listed under a portfolio group (`ARCH.md §2`: `LocalPin`). */
 export type RightPanelPinnedRow = Readonly<{
+  previousConvId?: string;
   convId: string;
   label: string;
   /** Live native session id if this pinned conversation is already running. */
@@ -2082,6 +2083,7 @@ type TreeEntry =
       sessionId: string;
       hasWorkspaceParent: boolean;
       extra: RightPanelExtraRow;
+      pinFoldKey?: string;
     }>
   | Readonly<{
       nodeKey: string;
@@ -3504,7 +3506,7 @@ export class RightPanelController {
             if (agent === selectedOwner && owner) return [owner];
             if (!isConductor(agent)) return [agent];
             const live = hasLiveSession(agent);
-            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined) return [];
+            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined && agent.pin?.state !== "failed") return [];
             if (agent.role === "control" && !live) return [agent];
             return [{
               ...agent,
@@ -3527,7 +3529,21 @@ export class RightPanelController {
         }
         if (repo.expanded) {
           for (const agent of repo.agents) {
-            if (agent !== owner) emitAgentNode(agent, true);
+            if (agent === owner) continue;
+            const pin = agent.pin;
+            if (pin?.convId && pin.convId === owner?.pin?.previousConvId && owner.sessionId && owner.role === "conductor" &&
+                !owner.session?.unmanaged && !owner.pin.cached && pin.role === "conductor" && pin.state === "failed" &&
+                pin.code === "exit-nonzero" && !agent.sessionId && !pin.activeElsewhere && !pin.cached &&
+                !ws.sessions.some(s => s.convId === pin.convId) &&
+                !pin.stoppedByOwner && pin.reason !== "stopped-by-owner") {
+              const pinFoldKey = `previous:${collapseKey}:${pin.convId}`;
+              const open = this.#openChildFolds.has(pinFoldKey);
+              entries.push({ kind: "extra", nodeKey: pinFoldKey, pinFoldKey, wsIndex, groupKey,
+                parentAgentKey: owner.agentKey, sessionId: owner.sessionId, hasWorkspaceParent: true,
+                extra: { id: pinFoldKey, text: `${open ? "▾" : "▸"} 1 ancienne conversation`, activatable: true } });
+              if (!open) continue;
+            }
+            emitAgentNode(agent, true);
           }
         }
       }
@@ -5879,6 +5895,7 @@ export class RightPanelController {
       return this.#toggleRestorableArchive(cur.groupKey, cur.tab);
     }
     if (cur.kind === "extra") {
+      if (cur.pinFoldKey) return this.#toggleChildFold(cur.pinFoldKey);
       return {
         dirty: true,
         actions: [
@@ -6232,6 +6249,7 @@ export class RightPanelController {
           );
           if (entry) {
             this.#selectTreeNode(entry.nodeKey);
+            if (entry.kind === "extra" && entry.pinFoldKey) return this.#toggleChildFold(entry.pinFoldKey);
           } else {
             const ws = this.#snapshot.workspaces[this.activeTabIndex];
             const owner = ws?.sessions.findIndex((session) => session.id === hit.sessionId) ?? -1;

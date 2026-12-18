@@ -1,3 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RegistryEntry } from "../registry.js";
+import { resolvePinnedRowsForGroup } from "./right-panel-snapshot.js";
+import { readPaneReceipts, writePortfolioPin } from "../portfolio-pin-writer.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -1311,6 +1317,85 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
 });
 
 describe("repo role profiles", () => {
+  const oldPin = { convId: "former", label: "Former lead", role: "conductor" };
+  const nextPin = { convId: "next", label: "Muse lead", role: "conductor" };
+  const runs = [oldPin, nextPin].map(({ convId }, i) => ({
+    id: "run-" + convId, cwd: "/example/src/orchard", convId, tool: i ? "muse" : "claude",
+    tmuxSession: "h2a-" + convId, kind: "local-native", sessionClass: "human",
+    enrolledAt: "invalid", lastSeenAt: "2026-01-01T00:00:00Z",
+  })) as RegistryEntry[];
+  const group = { title: "Garden", projects: ["orchard"], pinned: [oldPin, nextPin] };
+  const live = { id: "h2a-next", label: "Muse lead", project: "orchard", role: "conductor",
+    convId: "next", status: "running" as const };
+  const options = { home: "/example", registryEntries: runs, group, liveByConvId: new Map([["next", live]]) };
+
+  it("invalidEnrollmentTimeOmitted", () => {
+    for (const row of resolvePinnedRowsForGroup(options).pinned) expect(row).not.toHaveProperty("enrolledAtMs");
+  });
+
+  it("unrelatedFailedWorkerRemainsVisible", () => {
+    const dir = mkdtempSync(join(tmpdir(), "garden-"));
+    try {
+      const configPath = join(dir, "config.json");
+      writeFileSync(configPath, JSON.stringify({ layout: { groups: [group] } }));
+      const switchProof = {
+        id: "forward", scope: "ws:example", localCloneKey: "clone:one", cwd: runs[0]!.cwd,
+        sourceRun: "run-former", receiverRun: "run-next", claim: "a", claimedAt: "b",
+      };
+      writePortfolioPin({ configPath, action: "replace", convId: "former", replacement: "next", switchProof });
+      const receipts = readPaneReceipts(configPath);
+      const show = (paneReceipts = receipts, registryEntries = runs, title = group.title) => {
+        const [former, next] = resolvePinnedRowsForGroup({
+          ...options, group: { ...group, title }, registryEntries, paneReceipts,
+        }).pinned;
+        const failed = { ...former!, state: "failed" as const, code: "exit-nonzero" };
+        const out = new FakeOut();
+        out.columns = 180;
+        const snapshot = buildRightPanelSnapshot({
+          groups: [{
+            title, members: ["orchard"], sessions: [live], pinned: [
+              next!, failed, { ...failed, convId: "worker", role: "builder", label: "Failed worker" },
+              { ...failed, convId: "older", label: "Older lead" },
+            ],
+          }], decisions: [],
+        });
+        const panel = new RightPanelController({
+          stdout: out, snapshot, width: 68, side: "left", consultationMode: true,
+          clickActivates: true, isStatusBarActive: () => false,
+        });
+        panel.setOpen(true, { focus: true });
+        panel.paint();
+        const screen = [...paintedRows(out).values()].join("\n");
+        expect(screen).toContain("Failed worker");
+        expect(screen).toContain("Older lead");
+        return { out, panel, screen };
+      };
+      const { out, panel, screen } = show();
+      expect(screen).not.toContain("Former lead");
+      const fold = rowOf(out, "▸ 1 ancienne conversation");
+      expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
+      panel.paint();
+      expect(rowOf(out, "Former lead")).toBeGreaterThan(fold);
+      expect(show([]).screen).toContain("Former lead");
+      expect(show(receipts, runs, "Elsewhere").screen).toContain("Former lead");
+      for (const index of [0, 1]) for (const change of [{ id: "other" }, { cwd: "/other" }]) {
+        expect(show(receipts, runs.map((r, i) => i === index ? { ...r, ...change } : r)).screen).toContain("Former lead");
+      }
+      const liveByConvId = new Map(options.liveByConvId);
+      liveByConvId.set("former", { ...live, id: "h2a-former", convId: "former" });
+      const both = resolvePinnedRowsForGroup({ ...options, liveByConvId, paneReceipts: receipts });
+      expect(both.pinned[1]).not.toHaveProperty("previousConvId");
+      const journal = join(dir, "policy-journal.jsonl");
+      const committed = readFileSync(journal, "utf8");
+      writeFileSync(journal, committed.replace("ws:example", "ws:elsewhere"));
+      expect(() => readPaneReceipts(configPath)).toThrow(/invalid pane receipt/);
+      writeFileSync(journal, committed.split("\n")[0] + "\n");
+      expect(show(readPaneReceipts(configPath)).screen).toContain("Former lead");
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   it.each([false, true])("keeps one workspace owner and distinguishes the other conversations (conflict: %s)", (conflict) => {
     const out = new FakeOut();
     out.columns = 180;

@@ -12,7 +12,7 @@
  * owner stop: this writer never touches `restorePolicy`.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -28,6 +28,34 @@ import {
 import { dirname, join } from "node:path";
 import { isValidUlid, normalizeLayoutConfig, type LayoutGroup } from "./config.js";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
+
+export type PaneSwitch = {
+  id: string; scope: string; localCloneKey: string; cwd: string; sourceRun: string; receiverRun: string;
+  claim: string; claimedAt: string; reverseOf?: string;
+};
+type Receipt = PaneSwitch & {
+  convId: string; replacement: string; groupKey: string; before: LayoutGroup; after: LayoutGroup;
+  layoutRevision: string; postRevision: string;
+};
+const revisionOf = (layout: unknown) => createHash("sha256").update(JSON.stringify(layout)).digest("hex");
+
+export function readPaneReceipts(configPath: string, includePending = false) {
+  const path = journalPathFor(configPath);
+  const stages = new Map<string, Receipt & { digest: string; committed: boolean }>();
+  if (existsSync(path)) for (const line of readFileSync(path, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const { detail, pane, committedSwitch, digest } = JSON.parse(line);
+    if (detail === "portfolio.pin.staged" && pane?.id) {
+      if (stages.has(pane.id)) throw new Error("duplicate pane receipt");
+      stages.set(pane.id, { ...pane, digest: revisionOf(pane), committed: false });
+    } else if (detail === "portfolio.pin.changed" && committedSwitch) {
+      const stage = stages.get(committedSwitch);
+      if (!stage || stage.digest !== digest) throw new Error("invalid pane receipt");
+      stage.committed = true;
+    }
+  }
+  return [...stages.values()].filter(stage => includePending || stage.committed);
+}
 
 export type PinWriteAction = "pin" | "unpin";
 
@@ -75,7 +103,7 @@ export function appendPolicyJournal(
       ...entry,
       opId,
     }) + "\n";
-  appendFileSync(journalPath, line, { mode: 0o600 });
+  appendFileSync(journalPath, line, { mode: 0o600, flush: true });
   return { opId, revision };
 }
 
@@ -136,7 +164,7 @@ function replacePin(groups: LayoutGroup[], group: LayoutGroup, from: string, to:
     const refs = Array.isArray(g?.managers)
       ? g.managers.filter(m => affected(m?.agentRef) || affected(m?.assignmentRef)) : [];
     if (affected(g?.managerConvId) || affected(g?.supervisorAssignmentRef) ||
-        refs.some(m => m.assignmentRef === g.supervisorAssignmentRef)) {
+        (g.supervisorAssignmentRef !== undefined && refs.some(m => m.assignmentRef === g.supervisorAssignmentRef))) {
       return "supervisor-pin-cannot-be-removed";
     }
     if (g !== group && refs.length) return "cross-group-manager";
@@ -199,7 +227,7 @@ export function writePortfolioPin(args: {
   opId?: string;
 } & (
   | { action: PinWriteAction; target: string }
-  | { action: "replace"; replacement: string }
+  | { action: "replace"; replacement: string; switchProof?: PaneSwitch }
 )): PinWriteResult {
   const opId = args.opId ?? `pin-${randomBytes(8).toString("hex")}`;
   const fail = (
@@ -228,7 +256,7 @@ export function writePortfolioPin(args: {
       fileMode = statSync(configPath).mode & 0o777;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
-      if (code === "ENOENT") return fail("not-found", "config-not-found");
+      if (code === "ENOENT") return fail(args.action === "replace" && args.switchProof?.reverseOf ? "error" : "not-found", "config-not-found");
       return fail("error", error instanceof Error ? error.message : String(error));
     }
     let root: unknown;
@@ -245,6 +273,31 @@ export function writePortfolioPin(args: {
       rootRec.layout !== null && typeof rootRec.layout === "object"
         ? (rootRec.layout as Record<string, unknown>)
         : undefined;
+    const proof = args.action === "replace" ? args.switchProof : undefined;
+    // Resolve retries before looking for a pin that the first attempt may have displaced.
+    const receipts = proof ? readPaneReceipts(configPath, true) : [];
+    const previous = receipts.find(r => r.id === proof?.id);
+    const forward = proof?.reverseOf && receipts.find(r => r.id === proof.reverseOf);
+    const layoutRevision = proof ? revisionOf(layout ?? null) : "";
+    const conflict = () => fail("error", "pane-receipt-conflict");
+    if (proof && args.action === "replace") {
+      if (previous) {
+        if (previous.convId !== args.convId || previous.replacement !== args.replacement ||
+            previous.reverseOf !== proof.reverseOf || Object.entries(proof).some(([k,v]) => previous[k as keyof PaneSwitch] !== v)) return conflict();
+        const saved = { ok: true, status: "saved", changed: false, groupKey: previous.groupKey, opId } as const;
+        if (previous.committed) return saved;
+        if (layoutRevision === previous.postRevision) {
+          appendPolicyJournal(configPath, { opId, detail: "portfolio.pin.changed", committedSwitch: proof.id, digest: previous.digest });
+          return saved;
+        }
+        if (layoutRevision !== previous.layoutRevision) return conflict();
+      }
+      if (proof.reverseOf !== undefined && (!forward || !forward.committed || forward.reverseOf ||
+          forward.scope !== proof.scope || forward.localCloneKey !== proof.localCloneKey || forward.cwd !== proof.cwd ||
+          forward.claimedAt !== proof.claim || forward.sourceRun !== proof.receiverRun || forward.receiverRun !== proof.sourceRun ||
+          forward.convId !== args.replacement || forward.replacement !== args.convId || layoutRevision !== forward.postRevision ||
+          receipts.some(r => r.reverseOf === forward.id && r.id !== proof.id))) return conflict();
+    }
     if (!layout || !Array.isArray(layout.groups)) {
       return fail("not-found", "no-layout-groups");
     }
@@ -315,8 +368,13 @@ export function writePortfolioPin(args: {
     }
     let changed = false;
     let transfer;
+    const before = proof ? structuredClone(group as LayoutGroup) : undefined;
     if (args.action === "replace") {
-      transfer = replacePin(rawGroups as LayoutGroup[], group as LayoutGroup, args.convId, args.replacement);
+      if (forward) {
+        if (groupKeyOf(group, idx) !== forward.groupKey) return conflict();
+        rawGroups[idx] = forward.before;
+        if (revisionOf(layout) !== forward.layoutRevision) return conflict();
+      } else transfer = replacePin(rawGroups as LayoutGroup[], group as LayoutGroup, args.convId, args.replacement);
       if (typeof transfer === "string") {
         return fail(transfer === "supervisor-pin-cannot-be-removed" ? "permanent" : "error", transfer);
       }
@@ -391,6 +449,14 @@ export function writePortfolioPin(args: {
     if (reparsedGroups.length !== rawGroups.length) {
       return fail("error", "group-count-changed");
     }
+    let digest: string | undefined;
+    if (proof && before && args.action === "replace") {
+      const pane: Receipt = { ...proof, convId: args.convId, replacement: args.replacement, groupKey: groupKeyOf(group, idx),
+        before, after: rawGroups[idx] as LayoutGroup, layoutRevision, postRevision: revisionOf(layout) };
+      digest = revisionOf(pane);
+      if (previous && previous.digest !== digest) return conflict();
+      if (!previous) appendPolicyJournal(configPath, { opId, detail: "portfolio.pin.staged", pane });
+    }
     const tmp = `${configPath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
     const wfd = openSync(tmp, "w", fileMode ?? 0o600);
     try {
@@ -414,6 +480,7 @@ export function writePortfolioPin(args: {
       opId,
       detail: "portfolio.pin.changed",
       action: args.action,
+      ...(proof && { committedSwitch: proof.id, digest }),
       ...(transfer && { ...transfer, groupKey: groupKeyOf(group, idx) }),
       group: group.title,
       convId: args.convId,

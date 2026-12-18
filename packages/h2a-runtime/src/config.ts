@@ -739,9 +739,9 @@ export function normalizeRemoteUrl(rawUrl: string): string {
   return trimmed.replace(/\/+$/, "");
 }
 
-export function readRemoteConfig(): RemoteCliConfig {
+export function readRemoteConfig(path = resolveConfigPath()): RemoteCliConfig {
   try {
-    const raw = readFileSync(resolveConfigPath(), "utf8");
+    const raw = readFileSync(path, "utf8");
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object") {
       const config: RemoteCliConfig = {};

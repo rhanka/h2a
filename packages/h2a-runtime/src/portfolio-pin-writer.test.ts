@@ -4,7 +4,7 @@
  * joint `managers[].pinned` / `pinned[]` updates for `H2aGroup`.
  * Never lifts a manual owner stop. Isolated scratch only.
  */
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -71,6 +71,87 @@ describe("confirmed conductor replacement", () => {
     expect(readFileSync(configPath, "utf8")).toBe(original);
     expect(existsSync(join(root, "cfg", "policy-journal.jsonl"))).toBe(false);
   }
+
+  const proof = {
+    id: "forward", scope: "ws:example", localCloneKey: "clone:one", cwd: "/example/orchard",
+    sourceRun: "first", receiverRun: "second", claim: "a", claimedAt: "b",
+  };
+  const back = {
+    ...proof, id: "return", reverseOf: proof.id, sourceRun: "second", receiverRun: "first", claim: "b", claimedAt: "c",
+  };
+  const forward = (configPath: string) => writePortfolioPin({
+    configPath, action: "replace", convId: lead.convId, replacement: receiver.convId, switchProof: proof,
+  });
+  const undo = (configPath: string, switchProof = back) => writePortfolioPin({
+    configPath, action: "replace", convId: receiver.convId, replacement: lead.convId, switchProof,
+  });
+
+  it("restores exact v1 manager images only for the same lineage and direction", () => {
+    const original = { ...group, pinned: [receiver, other, lead], managers: [target, source] };
+    const { root, configPath } = configWith([original]);
+    expect(forward(configPath)).toMatchObject({ changed: true });
+    const after = readGroups(configPath);
+    for (const change of [{ reverseOf: "unknown" }, { scope: "elsewhere" }, { sourceRun: "different" },
+      { receiverRun: "different" }, { claim: "new" }, { localCloneKey: "other" }, { id: proof.id }]) {
+      expect(undo(configPath, { ...back, ...change })).toMatchObject({ ok: false });
+      expect(readGroups(configPath)).toEqual(after);
+    }
+    const entries = readJournal(root);
+    expect(entries[0]!.pane).toMatchObject({
+      ...proof, convId: "former", replacement: "next", before: original, after: after[0],
+      layoutRevision: expect.any(String), postRevision: expect.any(String),
+    });
+    expect(undo(configPath)).toMatchObject({ changed: true });
+    expect(readGroups(configPath)).toEqual([original]);
+    expect(undo(configPath)).toMatchObject({ changed: false });
+    expect(undo(configPath, { ...back, id: "another" })).toMatchObject({ ok: false });
+    expect(forward(configPath)).toMatchObject({ changed: false });
+    expect(readGroups(configPath)).toEqual([original]);
+  });
+
+  it.each(["before", "after", "drift"])("reconciles a staged receipt at the %s image", image => {
+    const { root, configPath } = configWith([group]);
+    const before = readFileSync(configPath, "utf8");
+    forward(configPath);
+    const after = readFileSync(configPath, "utf8");
+    const journal = join(root, "cfg", "policy-journal.jsonl");
+    const [stage] = readJournal(root);
+    writeFileSync(journal, JSON.stringify(stage) + "\n");
+    if (image === "before") writeFileSync(configPath, before);
+    if (image === "drift") writeFileSync(configPath, before.replace("Lead", "Edited"));
+    const retry = forward(configPath);
+    if (image === "drift") {
+      expect(retry.ok).toBe(false);
+      expect(readFileSync(configPath, "utf8")).toContain("Edited");
+      expect(readJournal(root)).toHaveLength(1);
+    } else {
+      expect(retry.ok).toBe(true);
+      expect(readFileSync(configPath, "utf8")).toBe(after);
+      expect(readJournal(root)).toHaveLength(2);
+      expect(undo(configPath)).toMatchObject({ changed: true });
+      expect(readGroups(configPath)).toEqual([group]);
+    }
+  });
+
+  it.each(["before", "after"])("retries the same handback at its %s image", image => {
+    const original = { ...group, pinned: [receiver, other, lead], managers: [target, source] };
+    const { root, configPath } = configWith([original]);
+    forward(configPath);
+    const switched = readFileSync(configPath, "utf8");
+    expect(undo(configPath)).toMatchObject({ changed: true });
+    const path = join(root, "cfg", "policy-journal.jsonl");
+    const staged = readFileSync(path, "utf8").trim().split("\n").slice(0, -1);
+    writeFileSync(path, staged.join("\n") + "\n");
+    if (image === "before") writeFileSync(configPath, switched);
+    expect(undo(configPath)).toMatchObject({ ok: true, changed: image === "before" });
+    expect(undo(configPath)).toMatchObject({ ok: true, changed: false });
+    expect(readJournal(root)).toHaveLength(4);
+    expect(readGroups(configPath)).toEqual([original]);
+  });
+
+  it("does not classify missing manager references as supervisor protection", () => {
+    refuses([group, { title: "Other", managers: [{ agentRef: receiver.convId }] }], "cross-group-manager");
+  });
 
   it("newReceiverRetargetsV1Manager", () => {
     const { root, configPath } = configWith([group]);
