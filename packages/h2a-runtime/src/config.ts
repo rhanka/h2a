@@ -445,7 +445,9 @@ export type H2aConfig = {
   central?: {
     /** Start/reuse the central service for a local launch (default false). */
     enabled?: boolean;
-    /** Explicit loopback endpoint; otherwise h2a persists a UID-derived one. */
+    /** Preserve even invalid policy through unrelated config rewrites. */
+    autoStart?: unknown;
+    /** Explicit loopback endpoint. Launch-capable clients persist a UID-derived default. */
     endpoint?: string;
   };
 };
@@ -546,6 +548,7 @@ function parseH2a(raw: unknown): H2aConfig | undefined {
     if (typeof centralRaw.endpoint === "string" && centralRaw.endpoint.trim()) {
       central.endpoint = centralRaw.endpoint.trim();
     }
+    if (Object.hasOwn(centralRaw, "autoStart")) central.autoStart = centralRaw.autoStart;
     if (Object.keys(central).length > 0) h2a.central = central;
   }
   return Object.keys(h2a).length > 0 ? h2a : undefined;
@@ -940,12 +943,14 @@ export function setPlugins(plugins: PluginEntry[]): void {
 }
 
 /** h2a config merged with defaults (sidecar and central MCP are opt-in). */
-export function getH2aConfig(): Required<Omit<H2aConfig, "statusBar" | "vibeGate">> &
-  Pick<H2aConfig, "statusBar" | "vibeGate"> {
+export function getH2aConfig(nativeProfile?: string): Required<Omit<H2aConfig, "statusBar" | "vibeGate">> &
+  Pick<H2aConfig, "statusBar" | "vibeGate"> & { stockMuseCompanion?: true } {
   const raw = readRemoteConfig().h2a ?? {};
+  const stockMuseCompanion = nativeProfile === "muse" && raw.command === undefined;
   return {
     enabled: raw.enabled ?? false,
-    command: raw.command ?? DEFAULT_H2A_COMMAND,
+    command: raw.command ?? (stockMuseCompanion ? DEFAULT_H2A_COMMAND + " --host agent" : DEFAULT_H2A_COMMAND),
+    ...(stockMuseCompanion ? { stockMuseCompanion: true } : {}),
     central: raw.central ?? { enabled: false },
     ...(typeof raw.statusBar === "boolean" ? { statusBar: raw.statusBar } : {}),
     ...(raw.vibeGate ? { vibeGate: raw.vibeGate } : {}),

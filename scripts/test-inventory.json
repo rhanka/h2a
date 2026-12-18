@@ -1015,7 +1015,8 @@
   "packages/h2a/test/pty-actuator.test.js": [],
   "packages/h2a/test/pty-native-messaging.test.js": [],
   "packages/h2a/test/pty-native-wake-ownership.test.js": [
-    "reader_first_provider_second_wakes_after_two_heartbeats"
+    "reader_first_provider_second_wakes_after_two_heartbeats",
+    "stock_muse_companion_is_separate_and_provider_reclaims_only_its_launch"
   ],
   "packages/h2a/test/pty-objective-loop.test.js": [],
   "packages/h2a/test/publication-lock.test.js": [],

@@ -174,9 +174,7 @@ test("h2a host setup --host claude --print emits a claude-shaped snippet", () =>
     "--auto-open",
     "--host",
     "claude",
-    "--auto-upgrade",
-    "--wake",
-    "auto"
+    "--auto-upgrade"
   ]);
 });
 

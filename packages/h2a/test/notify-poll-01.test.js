@@ -37,9 +37,9 @@ function session({ sessionId, instance, topics = [], negotiations = [], scopes =
 
 function countingStore(counts) {
   return {
-    readInbox(instance) {
+    scanInboxGroups(instance) {
       counts.inbox += 1;
-      return [{ id: `env:${instance}` }];
+      return new Map([[`env:${instance}`, []]]);
     },
     readNegotiationJournalTail() {
       counts.journal += 1;
@@ -249,7 +249,7 @@ test("journalReadFailurePreservesBaselineAndReportsError", () => {
   let shouldThrow = false;
   let journal = [{ seq: 1 }, { seq: 2 }];
   const store = {
-    readInbox: () => [],
+    scanInboxGroups: () => new Map(),
     readNegotiationJournalTail() {
       if (shouldThrow) throw new Error("EIO journal read");
       return { count: journal.length, last: journal.at(-1) };
@@ -404,9 +404,9 @@ test("productionStoreSharingAndMeshWiringIntegration", async (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = createLocalStore({ root, initialize: true });
   const reads = { inbox: 0, journal: 0 };
-  const origInbox = store.readInbox.bind(store);
+  const origInbox = store.scanInboxGroups.bind(store);
   const origJournal = store.readNegotiationJournalTail.bind(store);
-  store.readInbox = (instance) => { reads.inbox += 1; return origInbox(instance); };
+  store.scanInboxGroups = (instance) => { reads.inbox += 1; return origInbox(instance); };
   store.readNegotiationJournalTail = (id) => { reads.journal += 1; return origJournal(id); };
 
   const startAttachment = (extra = {}) => {

@@ -105,6 +105,17 @@ export interface ProvisionBridgeLockOptions {
   memory?: { entry: RegistryEntry; config: Record<string, unknown> };
 }
 
+// Cached plugin declarations can still contain the previous wake default.
+function withoutClaudeWake(host: string, bridge: BridgeLock["bridge"]): BridgeLock["bridge"] {
+  if (host !== "claude" || !Array.isArray(bridge?.args)) return bridge;
+  const args = bridge.args.filter((arg, i, all) => {
+    if (typeof arg !== "string") return true;
+    if (arg === "--wake" || arg.startsWith("--wake=")) return false;
+    return all[i - 1] !== "--wake" || arg.startsWith("--");
+  });
+  return { ...bridge, args };
+}
+
 /**
  * Provision the default full-tuple lock when absent. An existing lock is
  * never rewritten here (rotation is an explicit later operator action).
@@ -123,7 +134,8 @@ export function provisionBridgeLock(
   const profile = options.profile ?? "default";
   const bridge = options.bridge ?? {
     command: "h2a",
-    args: ["registry-bridge", "serve", "--host", host, "--profile", profile, "--wake", "auto", "--auto-open", "--auto-upgrade"]
+    args: ["registry-bridge", "serve", "--host", host, "--profile", profile,
+      ...(host === "claude" ? [] : ["--wake", "auto"]), "--auto-open", "--auto-upgrade"]
   };
   const h2aEntry = options.h2aEntry ?? (registryPackageManifest.entries[0] as unknown as RegistryEntry);
   const trackEntry = options.trackEntry ?? (trackRegistryPackageManifest.entries[0] as unknown as RegistryEntry);
@@ -143,7 +155,7 @@ export function provisionBridgeLock(
     revision: 1,
     host,
     profile,
-    bridge,
+    bridge: withoutClaudeWake(host, bridge),
     selection: selectedEntries.map(entry => ({ kind: entry.kind, id: entry.id, entryVersion: entry.entryVersion })),
     entries,
     compatibility: { hostFeatures: [...new Set(["stdio", "streamable-http", ...(options.memory?.entry.compatibility.requiredHostFeatures ?? [])])], protocolVersions: ["2025-06-18"] }
@@ -698,12 +710,12 @@ export function rotateBridgeLock(options: RotateBridgeLockOptions): RotateBridge
 
   const nextLock: BridgeLock = {
     ...existing,
-    ...(options.bridge ? { bridge: options.bridge } : {}),
+    bridge: withoutClaudeWake(existing.host, options.bridge ?? existing.bridge),
     entries: nextEntries
   };
   const priorLockDigest = bridgeLockDigest(existing);
   const newLockDigest = bridgeLockDigest(nextLock);
-  const bridgeChanged = options.bridge !== undefined && canonicalJson(existing.bridge) !== canonicalJson(nextLock.bridge);
+  const bridgeChanged = canonicalJson(existing.bridge ?? null) !== canonicalJson(nextLock.bridge ?? null);
   if (rotatedEntries.length === 0 && !bridgeChanged) {
     return {
       rotated: false,
