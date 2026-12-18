@@ -61,7 +61,7 @@ import { createLocalStore } from "../local-files/store.js";
 import type { LocalStore } from "../local-files/store.js";
 import { H2ASendError, messageBackend, sendMessage, type H2ASendSigner, type H2AMessageBackend } from "../send.js";
 import { mainRootMessage } from "../trust/main-root-message.js";
-import { CHILD_MARKERS } from "../trust/role-proof.js";
+import { BACKGROUND_REMEDY, CHILD_MARKERS } from "../trust/role-proof.js";
 import type { H2aClusterMeshMessaging } from "../cluster-mesh-messaging.js";
 import { lastSpawnRequestAt, recordSpawnRequest, spawnAllowed } from "../governance/spawns.js";
 import { gatherNhiSnapshot } from "../nhi.js";
@@ -1343,8 +1343,11 @@ export function checkConductorClaim(
   if (args.instance.includes("~")) {
     return { error: "h2a_conductor_claim: trust-caller-subagent-forbidden: subagent instances cannot claim the conductor role" };
   }
-  if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some((k) => env[k]?.trim())) {
-    return { error: "h2a_conductor_claim: trust-caller-subagent-forbidden: background or child sessions cannot claim the conductor role" };
+  if (env.H2A_SESSION_CLASS === "background") {
+    return { error: `h2a_conductor_claim: trust-caller-subagent-forbidden: background sessions cannot claim the conductor role; ${BACKGROUND_REMEDY}` };
+  }
+  if (CHILD_MARKERS.some((k) => env[k]?.trim())) {
+    return { error: "h2a_conductor_claim: trust-caller-subagent-forbidden: child sessions cannot claim the conductor role" };
   }
   const identity = options?.identity;
   if (identity && identity.state !== "identity_disabled" && (!identity.instance || canonicalAddress(identity.instance) !== canonicalAddress(claimInstance))) {

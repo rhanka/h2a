@@ -1242,3 +1242,17 @@ test("R10 (M3): an MCP caller carrying a child marker cannot prove the conductor
     assert.deepEqual([result.ok, result.code], [false, "trust-caller-subagent-forbidden"], marker);
   }
 });
+
+test("subagent_forbidden_message_names_attach_remedy (#1135)", (t) => {
+  const fx = fixture(t);
+  const env = { PATH: process.env.PATH, H2A_SESSION_CLASS: "background", H2A_INSTANCE: INSTANCE };
+  const proof = verifyConductorRoleProofSync(cliInput(fx, { env }));
+  assert.deepEqual([proof.ok, proof.code], [false, "trust-caller-subagent-forbidden"]);
+  assert.match(proof.message, /h2a resume <name> --attach/);
+  assert.match(proof.message, /--claude <conv>/);
+  const refused = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId }, { env: { H2A_SESSION_CLASS: "background" } });
+  assert.match(refused.error, /^h2a_conductor_claim: trust-caller-subagent-forbidden: /);
+  assert.match(refused.error, /h2a resume <name> --attach/);
+  const tilde = verifyConductorRoleProofSync(mcpInput(fx, { instance: `${INSTANCE}~sub` }));
+  assert.doesNotMatch(tilde.message, /--attach/);
+});

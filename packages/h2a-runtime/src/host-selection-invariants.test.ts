@@ -567,6 +567,41 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
     expect(stderrLines.join("")).toContain("safely stop this session, verify its writer has exited");
   });
 
+  const DOWNGRADE_WARNING = "will have no claimable conductor";
+
+  it("detached_resume_of_human_row_warns (#1135)", async () => {
+    const slug = `w-human-detached-${process.pid}`;
+    writeRegistry([nativeRow(slug, { cwd: scratch })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug]));
+    expect(code).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "background" });
+    const err = stderrLines.join("");
+    expect(err).toContain(DOWNGRADE_WARNING);
+    expect(err).toContain(`recorded as a human session`);
+    expect(err).toContain(`h2a resume ${slug} --attach`);
+  });
+
+  it("attached_resume_of_human_row_no_warning (#1135)", async () => {
+    const slug = `w-human-attached-${process.pid}`;
+    writeRegistry([nativeRow(slug, { cwd: scratch })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug, "--attach"]));
+    expect(code).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "human" });
+    expect(stderrLines.join("")).not.toContain(DOWNGRADE_WARNING);
+  });
+
+  it("resume_of_background_row_no_warning (#1135)", async () => {
+    const slug = `w-background-${process.pid}`;
+    writeRegistry([nativeRow(slug, { cwd: scratch, sessionClass: "background" })]);
+    nativeSessionLiveness.mockReturnValue(false);
+    const code = await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug, "--claude", CONV_ID]));
+    expect(code).toBe(0);
+    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "background" });
+    expect(stderrLines.join("")).not.toContain(DOWNGRADE_WARNING);
+  });
+
   it.each([
     ["claude", {}],
     ["agy", { tool: "agy" }],
