@@ -18,7 +18,7 @@ export type ApplicationForegroundReader = (
 
 const MAX_LAUNCH_PROCESSES = 16;
 
-function launchChildren(pid: number): number[] {
+export function launchChildren(pid: number): number[] {
   const raw = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim();
   return raw ? raw.split(/\s+/).map(Number) : [];
 }
