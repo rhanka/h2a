@@ -24,6 +24,7 @@ import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { assertMuseRunDirectory, museIsolationOverride, MUSE_OUTER_FAILURE, MUSE_SANDBOX_VIOLATION } from "./muse-outer.js";
 import { agyClaudeQuotaError, assertAgyClaudeBuildAllowed, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, normalizeAgyEffort, readAgyClaudeQuotaStatus, resolveAgyModel, resolveLaunchModelAlias, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
+import { shouldUseAgyCage } from "./agy-cage-policy.js";
 
 import {
   applyRuntimeHelpGroups,
@@ -7764,7 +7765,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             // before returning a path or starting the new run-once supervisor.
             if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
             const agyReview = profile === "agy" && opts.role === "review";
-            const agyCage = profile === "agy" && opts.role === "build" && !isAgyClaudeModel(runModel ?? opts.model);
+            const agyCage = shouldUseAgyCage({ profile, role: opts.role, headless: true, model: runModel ?? opts.model, effort: opts.effort, worktree: cwd });
             const headlessPromptInput =
               structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchStdin({

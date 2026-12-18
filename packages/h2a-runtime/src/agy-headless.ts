@@ -63,7 +63,7 @@ export async function runAgyHeadless(options: {
   const cageLaunch = cageInput ? await launchAgyCage(cageInput.req, options.cageDeps) : undefined;
   if (cageLaunch && !cageLaunch.ok) {
     log.write(`${cageLaunch.error}\n`); await new Promise<void>(done => log.end(done));
-    return writeResult({ kind: "h2a.run.failure", version: 1, state: "failed", exitCode: cageLaunch.exitCode, ...(options.model ? { model: options.model, modelSource: "launch-argument" } : {}), effectiveModel: "unknown", backend: AGY_CAGE_BACKEND, code: cageLaunch.code, error: cageLaunch.error, retrySafe: false, retryable: false });
+    return writeResult({ kind: "h2a.run.failure", version: 1, state: cageLaunch.code === "agy-cage-launch-failed" ? "failed" : "not-started", exitCode: cageLaunch.exitCode, ...(options.model ? { model: options.model, modelSource: "launch-argument" } : {}), effectiveModel: "unknown", backend: AGY_CAGE_BACKEND, code: cageLaunch.code, error: cageLaunch.error, retrySafe: false, retryable: false });
   }
   let rawCode: number | null = null, exitSignal: NodeJS.Signals | null = null;
   const completion = await new Promise<{ exitCode: number; spawnError?: string }>((done) => {
@@ -100,7 +100,7 @@ export async function runAgyHeadless(options: {
         ...(spawnError || signal ? { spawnError: spawnError ?? `agy terminated by ${signal}` } : {}) });
     });
   });
-  const finalized = cageLaunch?.ok ? await cageLaunch.finalize({ exitCode: rawCode, signal: exitSignal, ...(completion.spawnError ? { error: completion.spawnError } : {}) }) : undefined;
+  const finalized = cageLaunch?.ok ? await cageLaunch.finalize({ exitCode: rawCode, signal: exitSignal, ...(completion.spawnError ? { error: completion.spawnError } : {}) }).catch((e) => ({ state: "failed" as const, finalizeError: String(e) })) : undefined;
   observeModel(pendingLine);
   await new Promise<void>(done => log.end(done));
   let quota = claude ? readAgyClaudeQuotaStatus() : undefined;
@@ -125,7 +125,7 @@ export async function runAgyHeadless(options: {
   } else if (completion.exitCode !== 0) {
     failure = { code: "agy-process-failed", error: completion.spawnError ?? `AGY exited with code ${completion.exitCode}` };
   } else if (finalized && finalized.state !== "done") {
-    failure = { code: finalized.state === "cancelled" ? "agy-cage-cancelled" : "agy-cage-teardown-incomplete", error: `AGY cage run ended in state ${finalized.state}` };
+    failure = { code: finalized.state === "cancelled" ? "agy-cage-cancelled" : "agy-cage-teardown-incomplete", error: "finalizeError" in finalized ? finalized.finalizeError : `AGY cage run ended in state ${finalized.state}` };
   }
   const answer = failure ? undefined : review?.finish();
   if (answer && "code" in answer) failure = answer;
@@ -146,5 +146,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const [resultPath, logPath, promptFile, model, outputFile, command, ...args] = process.argv.slice(review || cage ? 3 : 2);
   if (!resultPath || !logPath || model === undefined || !command) throw new Error("invalid private AGY supervisor arguments");
   const result = await runAgyHeadless({ command, args, model, review, resultPath, logPath, promptFile: promptFile || undefined, outputFile: outputFile || undefined, ...(cage ? { cage: cageRequestFromSupervisorArgs(resultPath, model, args) } : {}) });
-  process.exitCode = result.state === "done" ? 0 : 1;
+  process.exitCode = result.state === "done" ? 0 : (cage && typeof result.exitCode === "number" && result.exitCode > 0 ? result.exitCode : 1);
 }

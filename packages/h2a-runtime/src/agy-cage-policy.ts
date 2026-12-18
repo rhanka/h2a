@@ -32,7 +32,7 @@ const LANE_RE = /^[A-Za-z0-9_-]{1,64}$/, CONDUCTOR_RE = /^[A-Za-z0-9][A-Za-z0-9.
 const BAD_PATH_RE = /[*?\[\]{}\\\x00-\x1f\x7f]/, OS_TMP_RE = /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/;
 const ALLOWED_MODELS = new Set<string>(AGY_CAGE_MODELS);
 const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
-const fail = (code: AgyCagePolicyRefusalCode, reason: string): AgyCagePolicyDecision => ({ allowed: false, code, reason });
+const fail = (code: AgyCagePolicyRefusalCode, reason: string): Extract<AgyCagePolicyDecision, { allowed: false }> => ({ allowed: false, code, reason });
 const exactPath = (p: unknown): p is string => typeof p === "string" && isAbsolute(p) && resolve(p) === p && !BAD_PATH_RE.test(p) && safeRealpath(p) === p && p !== "/" && p !== safeRealpath(homedir()) && !OS_TMP_RE.test(p);
 
 /** Resolve Hydrogen/Neon strictly to gemini-4-hydrogen-high or gemini-4-neon-high. */
@@ -42,16 +42,21 @@ export function resolveAgyCageModel(model?: string, effort?: string): AgyCageMod
   return ALLOWED_MODELS.has(resolved) ? (resolved as AgyCageModel) : undefined;
 }
 
-function loadHostConfig(req: AgyCagePolicyRequest, deps: AgyCagePolicyDeps): { config: Record<string, unknown> } | { decision: AgyCagePolicyDecision } {
+export function loadAgyCageHostConfig(worktree: string, deps: Pick<AgyCagePolicyDeps, "operatorConfig" | "env" | "ownerUid" | "laneWritableRoots" | "conductorRepo"> = {}): { config: Record<string, unknown> } | { decision: Extract<AgyCagePolicyDecision, { allowed: false }> } {
   if (deps.operatorConfig !== undefined) return isPlain(deps.operatorConfig) ? { config: deps.operatorConfig } : { decision: fail("agy-cage-disabled", "invalid host config") };
   const env = deps.env ?? process.env, cfgPath = join(resolveXdgConfigHome(env), "sentropic", "h2a", "config.json");
-  const cands = deps.laneWritableRoots ?? [req.worktree, deps.conductorRepo, "/tmp", "/var/tmp", env["H2A_CAGE_DIR"], env["H2A_LANE_WORKTREE"]].filter((x): x is string => typeof x === "string" && x.length > 0);
+  const cands = deps.laneWritableRoots ?? [worktree, deps.conductorRepo, "/tmp", "/var/tmp", env["H2A_CAGE_DIR"], env["H2A_LANE_WORKTREE"]].filter((x): x is string => typeof x === "string" && x.length > 0);
   const roots = collectExistingLaneWritableRoots(cands, cfgPath);
   if (roots.lexicalRejected) return { decision: fail("agy-cage-disabled", `host config inside lane-writable root ${roots.lexicalRejected}`) };
   const read = readProtectedOperatorFile(cfgPath, { laneWritableRoots: roots.existing, allowUnmappedRootUserns: true, ...(deps.ownerUid !== undefined ? { ownerUid: deps.ownerUid } : {}) }, 65_536);
   if (read.kind === "untrusted" || read.kind === "missing") return { decision: fail("agy-cage-disabled", read.kind === "untrusted" ? read.detail : "agyBuildBackend is disabled by default") };
   try { const p = JSON.parse(read.text); return isPlain(p) ? { config: p } : { decision: fail("agy-cage-disabled", "invalid host config") }; }
   catch { return { decision: fail("agy-cage-disabled", "invalid host config JSON") }; }
+}
+export function shouldUseAgyCage(req: { profile: string; role?: string | undefined; headless: boolean; model?: string | undefined; effort?: string | undefined; worktree: string }, deps: Pick<AgyCagePolicyDeps, "platform" | "env" | "operatorConfig" | "ownerUid" | "laneWritableRoots"> = {}): boolean {
+  if ((deps.platform ?? process.platform) !== "linux" || req.profile !== "agy" || req.role !== "build" || !req.headless || !resolveAgyCageModel(req.model, req.effort)) return false;
+  const host = loadAgyCageHostConfig(req.worktree, deps);
+  return !("decision" in host) && host.config["agyBuildBackend"] === AGY_CAGE_BACKEND;
 }
 
 function defaultInspectWorktree(worktree: string, conductorRepo: string, env: Readonly<Record<string, string | undefined>>): AgyCageWorktreeFacts | undefined {
@@ -81,7 +86,7 @@ function defaultInspectWorktree(worktree: string, conductorRepo: string, env: Re
 /** Evaluate AGY-CAGE-01 C1 policy: opt-in, selector, model allowlist, and ownership. */
 export function evaluateAgyCagePolicy(request: AgyCagePolicyRequest, deps: AgyCagePolicyDeps = {}): AgyCagePolicyDecision {
   if (!isPlain(request) || Object.hasOwn(request, "agyBuildBackend")) return fail("agy-cage-disabled", "agyBuildBackend cannot be supplied by request");
-  const host = loadHostConfig(request, deps);
+  const host = loadAgyCageHostConfig(request.worktree, deps);
   if ("decision" in host) return host.decision;
   const cfg = host.config;
   if (cfg["agyBuildBackend"] !== AGY_CAGE_BACKEND) return fail("agy-cage-disabled", "agyBuildBackend is disabled by default");

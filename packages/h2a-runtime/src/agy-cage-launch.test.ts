@@ -160,7 +160,7 @@ function createFixture(opts: {
       spawn: (command, args, options) => {
         const unitArg = args.find((a) => a.startsWith("--unit="))?.slice("--unit=".length) ?? "";
         const runId = unitArg.replace(/^h2a-example-cond--lane1-/, "").replace(/\.scope$/, "");
-        manifestExistedBeforeSpawn = existsSync(join(trustedRunDir, `${runId}.lane.json`));
+        manifestExistedBeforeSpawn = existsSync(join(trustedRunDir, "example-cond--lane1", `${runId}.lane.json`));
 
         const stdin = new PassThrough();
         const stdout = new PassThrough();
@@ -306,7 +306,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
       expect(call.stdinData).toContain("GO\n");
       expect(call.stdinData).toContain("implement lot C6 cleanly");
 
-      const manifest = JSON.parse(readFileSync(join(f.trustedRunDir, "runok1.lane.json"), "utf8"));
+      const manifest = JSON.parse(readFileSync(join(f.trustedRunDir, "example-cond--lane1", "runok1.lane.json"), "utf8"));
       expect(manifest).toMatchObject({
         schema: "h2a.lane-ownership.v1",
         state: "done",
@@ -334,7 +334,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
       cage: disabled.request(),
       cageDeps: { ...disabled.deps, operatorConfig: {} },
     });
-    expect(resDisabled).toMatchObject({ kind: "h2a.run.failure", state: "failed", code: "agy-cage-disabled" });
+    expect(resDisabled).toMatchObject({ kind: "h2a.run.failure", state: "not-started", code: "agy-cage-disabled" });
     expect(disabled.spawned).toHaveLength(0);
 
     const badModel = createFixture();
@@ -347,7 +347,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
       cage: badModel.request("gemini-4-argon-high", "runbad1"),
       cageDeps: badModel.deps,
     });
-    expect(resBadModel).toMatchObject({ kind: "h2a.run.failure", state: "failed", code: "agy-cage-unsupported-model" });
+    expect(resBadModel).toMatchObject({ kind: "h2a.run.failure", state: "not-started", code: "agy-cage-unsupported-model" });
     expect(badModel.spawned).toHaveLength(0);
 
     const diskFull = createFixture();
@@ -363,7 +363,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
         admission: { ...diskFull.deps.admission, diskFreeBytes: () => 40 * 1024 ** 3 },
       },
     });
-    expect(resDisk).toMatchObject({ kind: "h2a.run.failure", state: "failed", exitCode: 75 });
+    expect(resDisk).toMatchObject({ kind: "h2a.run.failure", state: "not-started", exitCode: 75 });
     expect(diskFull.spawned).toHaveLength(0);
     expect(diskFull.gate.activeSlots()).toBe(0);
 
@@ -398,7 +398,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
     });
     expect(res).toMatchObject({
       kind: "h2a.run.failure",
-      state: "failed",
+      state: "not-started",
       code: "agy-cage-bwrap-unavailable",
       retrySafe: false,
     });
@@ -422,7 +422,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
     });
     expect(res).toMatchObject({
       kind: "h2a.run.failure",
-      state: "failed",
+      state: "not-started",
       code: "agy-cage-systemd-unavailable",
       retrySafe: false,
     });
@@ -491,7 +491,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
       cageDeps: nonZero.deps,
     });
     expect(resNonZero).toMatchObject({ kind: "h2a.run.failure", state: "failed", exitCode: 7 });
-    expect(JSON.parse(readFileSync(join(nonZero.trustedRunDir, "runnz1.lane.json"), "utf8")).state).toBe("failed");
+    expect(JSON.parse(readFileSync(join(nonZero.trustedRunDir, "example-cond--lane1", "runnz1.lane.json"), "utf8")).state).toBe("failed");
     expect(nonZero.gate.activeSlots()).toBe(0);
 
     const signalled = createFixture({ exitCode: null, exitSignal: "SIGTERM" });
@@ -505,7 +505,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
       cageDeps: signalled.deps,
     });
     expect(resSig).toMatchObject({ kind: "h2a.run.failure", state: "failed" });
-    expect(JSON.parse(readFileSync(join(signalled.trustedRunDir, "runsig1.lane.json"), "utf8")).state).toBe("cancelled");
+    expect(JSON.parse(readFileSync(join(signalled.trustedRunDir, "example-cond--lane1", "runsig1.lane.json"), "utf8")).state).toBe("cancelled");
     expect(signalled.gate.activeSlots()).toBe(0);
 
     const stuck = createFixture({ exitCode: 0, scopeStuck: true });
@@ -523,7 +523,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
       state: "failed",
       code: "agy-cage-teardown-incomplete",
     });
-    const stuckManifest = JSON.parse(readFileSync(join(stuck.trustedRunDir, "runstuck1.lane.json"), "utf8"));
+    const stuckManifest = JSON.parse(readFileSync(join(stuck.trustedRunDir, "example-cond--lane1", "runstuck1.lane.json"), "utf8"));
     expect(stuckManifest).toMatchObject({ state: "quarantined", capacityRetained: true });
     expect(stuck.gate.activeSlots()).toBe(1);
 
@@ -610,7 +610,7 @@ describe("AGY-CAGE-01 C6 integration", () => {
     const receipt = JSON.parse(readFileSync(f.resultPath, "utf8"));
     expect(receipt).toMatchObject({
       kind: "h2a.run.failure",
-      state: "failed",
+      state: "not-started",
       code: "agy-cage-disabled",
       backend: AGY_CAGE_BACKEND,
       retrySafe: false,
@@ -720,5 +720,33 @@ describe("AGY-CAGE-01 C6 integration", () => {
       await first.finalize({ exitCode: 0 });
     }
     expect(f.gate.activeSlots()).toBe(0);
+  });
+
+  it("writes a terminal failure result.json even when finalize throws", async () => {
+    const f = createFixture();
+    const res = await runAgyHeadless({
+      command: f.agyBin,
+      args: ["--model", "gemini-4-hydrogen-high"],
+      model: "gemini-4-hydrogen-high",
+      resultPath: f.resultPath,
+      logPath: f.logPath,
+      cage: f.request("gemini-4-hydrogen-high", "runfinerr1"),
+      cageDeps: {
+        ...f.deps,
+        scope: {
+          ...f.deps.scope,
+          runSystemctl: (args) => {
+            if (args[1] === "stop") throw new Error("systemctl stop exploded");
+            return f.deps.scope!.runSystemctl!(args);
+          },
+        },
+      },
+    });
+    expect(res).toMatchObject({
+      kind: "h2a.run.failure",
+      state: "failed",
+      code: "agy-cage-teardown-incomplete",
+    });
+    expect(JSON.parse(readFileSync(f.resultPath, "utf8"))).toEqual(res);
   });
 });

@@ -150,6 +150,7 @@ afterEach(() => {
 
 async function dispatchAgyBuild(opts: {
   host?: "tmux" | "native";
+  name?: string;
   model: string;
   platform?: NodeJS.Platform;
   config?: Record<string, unknown>;
@@ -166,7 +167,7 @@ async function dispatchAgyBuild(opts: {
   vi.stubEnv("H2A_SESSION_HOST", opts.host ?? "tmux");
   await main([
     process.execPath, "h2a", "run", "agy", ws,
-    "--name", "lane1",
+    "--name", opts.name ?? "lane1",
     "--model", opts.model,
     "--role", "build",
     "--headless",
@@ -186,6 +187,10 @@ describe("AGY-CAGE-01 C6 dispatch predicate in index.ts", () => {
     expect(argv.some((a) => a.endsWith("/session-scope.js"))).toBe(true);
     expect(argv).toContain(STRUCTURED_LOCAL_WRAPPER);
     expect(argv).not.toContain("--cage");
+
+    const nativeArgv = await dispatchAgyBuild({ host: "native", name: "lane1-native", model: "gemini-4-hydrogen-high", platform: "linux" });
+    expect(nativeArgv).toContain(STRUCTURED_LOCAL_WRAPPER);
+    expect(nativeArgv).not.toContain("--cage");
   });
 
   it("Argon keeps legacy AGY launch path even when agyBuildBackend is enabled on Linux", async () => {
