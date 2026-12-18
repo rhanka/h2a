@@ -193,6 +193,18 @@ test("attended release rechecks both participants and reserves the vacancy", asy
   assert.deepEqual(listConductorClaims(f.root).map(e => e.type), ["claim", "release", "claim"]);
 });
 
+test("a normalized clone path preserves the attended release reservation", t => {
+  const f = fixture(t);
+  f.live(first);
+  const prior = f.event(first);
+  f.seed(prior);
+  f.seed(prior, { ...prior, type: "release", at: "2026-01-01T00:00:01.000Z",
+    gitCommonDir: prior.gitCommonDir + "/.", version: 1, decisionId: "fixture-release",
+    revision: f.elect().revision, sessionId: "sess:" + first, receiver: second, switchId: "fixture-switch" });
+  assert.match(handleConductorClaim(...f.args(first)).error, /reserved/);
+  assert.equal(listConductorClaims(f.root).length, 2);
+});
+
 test("a replacement session cannot exercise or duplicate the standing assignment", t => {
   const f = fixture(t);
   f.live(first);

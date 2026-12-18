@@ -69,7 +69,7 @@ test("listPresence drops previous-boot and pre-rc16 rows, keeps current, mirrore
   }
 });
 
-test("conductorFor ignores previous-boot and pre-rc16 conductors and elects current-boot conductor", () => {
+test("conductorFor lists only the current-boot candidate and requires a claim even with the CONDUCTOR role", () => {
   const root = tmpRoot("h2a-boot-cond-");
   const now = Date.now();
   const bootTimeMs = now - 5_000;
@@ -87,8 +87,12 @@ test("conductorFor ignores previous-boot and pre-rc16 conductors and elects curr
     writeRawPresence(root, baseSession({ sessionId: "c-curr", instance: "claude:fictitious:333333333333", bootId: CURR_BOOT, startedAt: new Date(now).toISOString(), heartbeatAt: new Date(now).toISOString() }));
 
     const res = conductorFor({ root, workspaceId: WS_ID, now, expiryMs: 60_000, bootId: CURR_BOOT, bootTimeMs });
-    assert.equal(res.conductor, "claude:fictitious:333333333333");
+    assert.equal(res.conductor, null);
+    assert.equal(res.claimedBy, null);
+    assert.deepEqual(res.standing, []);
+    assert.equal(res.reason, undefined);
     assert.deepEqual(res.candidates.map((c) => c.instance), ["claude:fictitious:333333333333"]);
+    assert.deepEqual(res.candidates[0].roles, ["CONDUCTOR"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
