@@ -1,0 +1,29 @@
+name: Muse M0 offline tests
+
+on:
+  pull_request:
+    paths:
+      - 'packages/h2a/test/muse-m0/**'
+      - '.github/workflows/test-muse-m0.yml'
+      - 'scripts/test-sandbox*.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare D16 confinement barrier
+        run: node scripts/test-sandbox.mjs --prepare-ci
+      # The synthetic guest accepts exactly one preload and a closed environment.
+      - name: Verify the offline kit inside the filesystem sandbox
+        run: nice -n 19 timeout 120 node scripts/test-sandbox.mjs -- bash packages/h2a/test/muse-m0/lab.bash offline
