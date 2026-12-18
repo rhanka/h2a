@@ -156,7 +156,7 @@ for (const [host, reclaim] of [["claude", false], ["claude", true], ["codex", fa
   await wait(() => local.readInbox(ready.instance).some((e) => e.body.text === "inbound"));
   if (host === "codex") await wait(() => h.stderr.includes("inbox-wake: 1 new envelope(s)"));
   else assert.doesNotMatch(h.stderr, /inbox-wake armed|inbox-wake:|drive\[/);
-  assert.ok(f.calls.some((c) => c.method === "ack"));
+  await wait(() => f.calls.some((c) => c.method === "ack"));
   assert.ok(f.calls.every((c) => c.ackPresent), "no transport activity before readiness ACK");
   deletePresence(f.root, "sess:mesh-peer");
   const puts = f.calls.filter((c) => c.method === "put").length;
