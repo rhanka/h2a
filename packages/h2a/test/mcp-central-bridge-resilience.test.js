@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { ChildProcess, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -244,10 +247,10 @@ function writeFakeProtocol2Marker(runtimeBase, root) {
   }), { mode: 0o600 });
 }
 
-function spawnBridge(iso, sessionId, extraEnv = {}) {
+function spawnBridge(iso, sessionId, extraEnv = {}, launch) {
   const child = spawn(
     process.execPath,
-    [
+    launch ?? [
       SHIM_SCRIPT,
       "registry-bridge", "serve", "--host", "claude", "--profile", "default",
       "--wake", "auto", "--auto-open", "--auto-upgrade"
@@ -255,7 +258,7 @@ function spawnBridge(iso, sessionId, extraEnv = {}) {
     {
       cwd: iso.repo,
       env: { ...iso.env, CLAUDE_CODE_SESSION_ID: sessionId, ...extraEnv },
-      stdio: ["pipe", "pipe", "pipe"]
+      stdio: launch ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"]
     }
   );
   let stderr = "";
@@ -855,5 +858,227 @@ test("connected registry-bridge completes identity cleanly when central restarts
     await c2?.stop();
     await c1?.stop();
     await iso.cleanup();
+  }
+});
+
+function registryFixture(t) {
+  const iso = createIsolatedEnv(t);
+  const lock = join(iso.dir, "fixture.lock.json");
+  provisionBridgeLock(lock);
+  const config = join(iso.xdgConfig, "sentropic", "h2a", "config.json");
+  mkdirSync(dirname(config), { recursive: true });
+  const args = ["serve", "--host", "claude", "--lock", lock, "--runtime-base", iso.xdgRuntime];
+  const environment = { ...iso.env, REMOTE_CLI_CONFIG_HOME: iso.home, CLAUDE_CODE_SESSION_ID: "fixture-policy",
+    CLAUDE_PLUGIN_ROOT: undefined, CLAUDE_CONFIG_DIR: undefined };
+  return { ...iso, config, args, environment };
+}
+
+test("invalid policy returns one typed initialize refusal even with a live owner", async t => {
+  const f = registryFixture(t);
+  let server;
+  try {
+    await withProcessEnv(f.environment, async () => {
+      const calls = [];
+      const deps = { ensureCentral: async () => calls.push("launch"), delegateServe: async () => { calls.push("delegate"); return 0; } };
+      for (const healthy of [true, false]) {
+        if (healthy) {
+          server = await startCentralMcpServer({ root: f.root, runtimeBase: f.xdgRuntime, physicalPrefix: f.prefix, env: f.env });
+          assert.equal(server.kind, "started");
+        }
+        for (const value of ["false", null, 0, [], {}, "broken JSON", "directory"]) {
+          rmSync(f.config, { force: true, recursive: true });
+          if (value === "directory") mkdirSync(f.config);
+          else writeFileSync(f.config, value === "broken JSON" ? "private-fixture-content" : JSON.stringify({ h2a: { central: { autoStart: value } } }));
+          const io = streams();
+          assert.equal(await cmdRegistryBridge(f.args, io, deps), 2);
+          const { stdout, stderr } = io.text();
+          const { error: { message } } = JSON.parse(stdout);
+          assert.match(message, /^central_unavailable: /);
+          assert.ok(message.includes(f.config));
+          assert.match(message, /h2a\.central\.autoStart.*boolean/);
+          assert.doesNotMatch(message, /private-fixture-content/);
+          assert.equal(stdout, JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } }) + "\n");
+          assert.equal(stderr, "h2a registry-bridge serve: " + message + "\n");
+          assert.deepEqual(calls, []);
+        }
+        rmSync(f.config, { recursive: true });
+        if (server) { await server.stop(); server = undefined; }
+      }
+      for (const policy of [undefined, {}, { autoStart: true }]) {
+        if (policy) writeFileSync(f.config, JSON.stringify({ h2a: { central: policy } }));
+        const io = streams();
+        assert.equal(await cmdRegistryBridge([...f.args, "--auto-open"], io, {
+          ...deps, delegateServe: async (_, registry) => {
+            await assert.rejects(registry.startup());
+            assert.equal(calls.pop(), "launch");
+            writeFileSync(f.config, '{"h2a":{"central":{"autoStart":false}}}');
+            await assert.rejects(registry.startup());
+            assert.deepEqual(calls, []);
+            return 0;
+          }
+        }), 0, io.text().stderr);
+      }
+      writeFileSync(f.config, '{"h2a":{"central":{"enabled":false,"autoStart":null}}}');
+      const io = streams();
+      assert.equal(await cmdRegistryBridge(f.args, io, deps), 2);
+      assert.match(io.text().stdout, /condition 3/);
+    });
+  } finally { await server?.stop(); await f.cleanup(); }
+});
+
+test("attach-only registry startup keeps the veto with selected memory and reports a later pause", async t => {
+  const { entry, configuration, fixture } = await import("./helpers/engram-memory-contract.js");
+  const { publishState } = await import("../dist/runtime/handover/state.js");
+  const f = registryFixture(t);
+  const lockPath = join(f.dir, "memory.lock.json");
+  provisionBridgeLock({ lockPath, memory: { entry, config: configuration } });
+  writeFileSync(f.config, '{"h2a":{"central":{"autoStart":false}}}');
+  try {
+    const io = streams();
+    let ensures = 0;
+    const result = await withProcessEnv(f.environment, () => cmdRegistryBridge(
+      [...f.args, "--lock", lockPath, "--auto-upgrade"], io, {
+        memory: fixture().memory,
+        ensureCentral: async () => { ensures++; },
+        delegateServe: async (_, registry) => {
+          assert.equal(registry.attachOnly, true);
+          assert.ok(registry.tools.some(tool => tool.name.startsWith("engram_memory_")));
+          await assert.rejects(registry.startup(), /central_unavailable/);
+          const directory = join(f.xdgRuntime, "h2a-mcp-central");
+          mkdirSync(directory, { mode: 0o700 });
+          publishState(join(directory, "operator-stop.json"), { schemaVersion: 1, revision: 1,
+            paused: true, requestedAt: Date.now(), generation: "fixture" }, "pause");
+          await assert.rejects(registry.startup(), /deferred_paused/);
+          return 0;
+        }
+      }));
+    assert.equal(result, 0, io.text().stderr);
+    assert.equal(ensures, 0);
+  } finally { await f.cleanup(); }
+});
+
+// Run the real CLI delegation and recovery callbacks in separate sessions.
+// Only time is virtual. Block any client subprocess before it can own a port.
+async function installBridgeClock(clock) {
+  const { ChildProcess } = await import("node:child_process");
+  const { default: fs } = await import("node:fs");
+  const { syncBuiltinESMExports } = await import("node:module");
+  const read = fs.readFileSync;
+  let reads = 0, launches = 0;
+  fs.readFileSync = function (path, ...args) {
+    if (String(path).endsWith("/sentropic/h2a/config.json")) reads++;
+    return read.call(this, path, ...args);
+  };
+  syncBuiltinESMExports();
+  ChildProcess.prototype.spawn = () => { launches++; throw new Error("unexpected client launch"); };
+  globalThis.setInterval = clock.setInterval;
+  globalThis.clearInterval = clock.clearInterval;
+  Date.now = clock.now;
+  process.on("message", async delta => { await clock.advance(delta); process.send({ reads, launches }); });
+  process.channel.unref();
+}
+
+test("three attach-only bridges wait through boot and owner loss", { timeout: 60_000 }, async t => {
+  const f = registryFixture(t);
+  const clients = [];
+  const directory = join(f.xdgRuntime, "h2a-mcp-central");
+  const markerPath = join(directory, "marker.json");
+  const preload = "data:text/javascript," + encodeURIComponent("await (" + installBridgeClock + ")((" + createManualClock + ")())");
+  const open = async flags => {
+    const client = spawnBridge(f, "fixture-session-" + clients.length, {}, ["--import", preload, BIN, "registry-bridge", ...f.args, ...flags]);
+    clients.push(client);
+    assert.ok((await client.call("initialize", { protocolVersion: "2025-06-18" })).result);
+    client.notify("notifications/initialized");
+    return client;
+  };
+  const tick = async (client, ms) => {
+    const reply = once(client.child, "message");
+    client.child.send(ms);
+    const [stats] = await reply;
+    assert.equal(stats.launches, 0);
+    return stats.reads;
+  };
+  const advance = ms => Promise.all(clients.map(c => tick(c, ms)));
+  const status = async client => client.call("tools/call", { name: "h2a_identity_status", arguments: {} });
+  let supervisor;
+  const serve = async () => {
+    supervisor = spawn(process.execPath, [BIN, "mcp-central-serve", "--supervised", "--root", f.root, "--runtime-base", f.xdgRuntime],
+      { env: f.env, cwd: f.repo, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    supervisor.stderr.on("data", chunk => { stderr += chunk; });
+    return waitForCentralStatus(f.xdgRuntime, s => s.running && s.pid === supervisor.pid,
+      { assertAlive: () => assert.equal(supervisor.exitCode, null, stderr) });
+  };
+  const stop = async () => {
+    if (supervisor && supervisor.exitCode === null && supervisor.signalCode === null) {
+      const exit = once(supervisor, "exit");
+      supervisor.kill("SIGKILL");
+      await exit;
+    }
+  };
+  try {
+    writeFileSync(f.config, '{"h2a":{"central":{"autoStart":false}}}');
+    for (const flags of [[], ["--auto-open"], ["--auto-upgrade"]]) {
+      const client = await open(flags);
+      assert.match(client.getStderr(), /attach-only.*h2a central status --runtime-base/);
+      assert.doesNotMatch(client.getStderr(), /mcp-central-serve/);
+      assert.deepEqual((await status(client)).error.data, { code: "central_unavailable", retrySafe: true });
+    }
+    for (const count of await advance(120_000)) assert.ok(count > 5 && count < 30, "bounded config probes: " + count);
+    assert.deepEqual(readdirSync(f.xdgRuntime), []);
+    const first = await serve();
+    await advance(37_000);
+    await waitForCentralStatus(f.xdgRuntime, s => s.generation === first.generation && s.attachments === 3);
+    await open(["--auto-upgrade", "--auto-open"]); // healthy first ping, no startup callback
+    const identities = await Promise.all(clients.map(c => c.waitIdentityReady()));
+    await advance(6000);
+    await stop();
+    // A policy edit cannot grant these already-running sessions permission.
+    writeFileSync(f.config, '{"h2a":{"central":{"autoStart":true}}}');
+    const snapshot = () => readdirSync(directory, { recursive: true }).sort().flatMap(name => {
+      const path = join(directory, name);
+      return /\.json$/.test(name) && name !== "marker.json" ? [[name, readFileSync(path)]] : [];
+    });
+    const before = snapshot();
+    await advance(5000);
+    const original = readFileSync(markerPath);
+    const requests = [];
+    const imitation = { ...JSON.parse(original), generation: randomUUID(), root: f.repo };
+    const spoof = createServer((req, res) => {
+      requests.push(req.method);
+      res.end(JSON.stringify({ generation: imitation.generation }));
+    }).listen(0, "127.0.0.1");
+    await once(spoof, "listening");
+    try {
+      imitation.endpoint = "http://127.0.0.1:" + spoof.address().port + "/mcp";
+      writeFileSync(markerPath, JSON.stringify(imitation));
+      await advance(3000);
+      assert.deepEqual(requests, [], "reject a new root before contacting the listener");
+      imitation.root = f.root;
+      writeFileSync(markerPath, JSON.stringify(imitation));
+      chmodSync(markerPath, 0o644);
+      await advance(3000);
+      assert.deepEqual(requests, [], "reject insecure evidence");
+      chmodSync(markerPath, 0o600);
+      await advance(5000);
+      assert.ok(requests.length > 0 && requests.every(method => method === "GET"), "a spoofed ping never admits an application POST");
+    } finally { spoof.closeAllConnections(); spoof.close(); }
+    rmSync(markerPath);
+    await advance(16_000);
+    for (const client of clients) assert.deepEqual((await status(client)).error.data, { code: "central_unavailable", retrySafe: true });
+    assert.deepEqual(snapshot(), before);
+    writeFileSync(markerPath, original, { mode: 0o600 });
+    const next = await serve();
+    assert.notEqual(next.generation, first.generation);
+    await advance(3000);
+    await waitForCentralStatus(f.xdgRuntime, s => s.generation === next.generation && s.attachments === clients.length);
+    for (const [i, client] of clients.entries()) {
+      assert.equal((await client.waitIdentityReady()).instance, identities[i].instance);
+      assert.equal(client.frames.filter(m => m.id === 1).length, 1);
+    }
+  } finally {
+    await Promise.all(clients.map(c => c.close()));
+    await stop();
+    await f.cleanup();
   }
 });

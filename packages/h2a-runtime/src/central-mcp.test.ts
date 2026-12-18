@@ -51,7 +51,7 @@ import {
   resolveCentralMcpLogPath,
 } from "./central-mcp.js";
 import { MAX_CRASH_LOG_BYTES, readCrashLog, resolveCrashLogPath } from "./crash-log.js";
-import { getH2aConfig, setH2aConfig } from "./config.js";
+import { getH2aConfig, resolveConfigPath, setH2aConfig, setPlugins } from "./config.js";
 
 const MARKER_GENERATION = "generation-1";
 
@@ -136,6 +136,79 @@ describe("central MCP auto-start", () => {
     if (previousEndpoint === undefined) delete process.env.H2A_MCP_CENTRAL_ENDPOINT;
     else process.env.H2A_MCP_CENTRAL_ENDPOINT = previousEndpoint;
     rmSync(scratch, { recursive: true, force: true });
+  });
+
+  async function expectDegraded(reason: string | RegExp) {
+    const options = { paths: { runtimeBase }, profile: "codex", cwd: scratch };
+    const expected = { status: "degraded", reason: expect.stringMatching(reason) };
+    await expect(prepareCentralMcpForLaunch(options)).resolves.toEqual(expected);
+    await expect(prepareCentralMcpForRestore(options)).resolves.toEqual(expected);
+    expect(childProcess.spawn).not.toHaveBeenCalled();
+    expect(childProcess.spawnSync).not.toHaveBeenCalled();
+  }
+
+  it("enabled ensure rejects non-booleans before reuse and both preparations degrade", async () => {
+    const server = await startPingServer(MARKER_GENERATION);
+    servers.push(server.close);
+    const options = { paths: { runtimeBase } };
+    writeMarker(runtimeBase, { endpoint: server.url, generation: MARKER_GENERATION, schemaVersion: 2,
+      protocol: 2, state: "ready", endpointMode: "discovered" });
+    const reason = "central_unavailable: h2a.central.autoStart must be a boolean";
+    const ping = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const autoStart of ["false", null, 0, [], {}]) {
+        setH2aConfig({ central: { enabled: false, autoStart } });
+        await expect(ensureCentralMcp(options)).resolves.toBeUndefined();
+        setH2aConfig({ central: { enabled: true, autoStart } });
+        for (const rewrite of [false, true]) {
+          if (rewrite) setPlugins([]);
+          const config = readFileSync(resolveConfigPath(), "utf8");
+          await expect(ensureCentralMcp(options)).rejects.toThrow(reason);
+          await expectDegraded(reason);
+          expect(readFileSync(resolveConfigPath(), "utf8")).toBe(config);
+          expect(ping).not.toHaveBeenCalled();
+        }
+      }
+      writeFileSync(resolveConfigPath(), "{");
+      await expectDegraded(/.+/);
+      rmSync(resolveConfigPath());
+      mkdirSync(resolveConfigPath());
+      await expectDegraded(/.+/);
+    } finally { ping.mockRestore(); }
+  });
+
+  it("attach-only reuses live discovery and never spawns on absence or death", async () => {
+    const options = { paths: { runtimeBase } };
+    const server = await startPingServer(MARKER_GENERATION);
+    const marker = { endpoint: server.url, generation: MARKER_GENERATION };
+    setH2aConfig({ central: { enabled: true, autoStart: false } });
+    const config = readFileSync(resolveConfigPath(), "utf8");
+    const log = resolveCentralMcpLogPath();
+    writeFileSync(log, "x".repeat(MAX_CRASH_LOG_BYTES + 1));
+    childProcess.spawn.mockImplementation(() => { throw new Error("unexpected child"); });
+    try {
+      writeMarker(runtimeBase, { ...marker, schemaVersion: 2, protocol: 2, state: "ready", endpointMode: "discovered" });
+      await expect(ensureCentralMcp(options)).resolves.toEqual(marker);
+      expect(readFileSync(resolveConfigPath(), "utf8")).toBe(config);
+      writeMarker(runtimeBase, marker);
+      setH2aConfig({ central: { enabled: true, autoStart: false, endpoint: "http://127.0.0.1:1/mcp" } });
+      await expect(ensureCentralMcp(options)).rejects.toThrow(/mismatch/);
+    } finally { await server.close(); }
+    setH2aConfig({ central: { enabled: true, autoStart: false } });
+    for (const missing of [false, true]) {
+      if (missing) rmSync(join(runtimeBase, "h2a-mcp-central", "marker.json"));
+      await expect(ensureCentralMcp(options)).rejects.toThrow(/central_unavailable/);
+      await expectDegraded(/central_unavailable/);
+      expect(statSync(log).size).toBe(MAX_CRASH_LOG_BYTES + 1);
+      expect(readFileSync(resolveConfigPath(), "utf8")).toBe(config);
+    }
+    for (const disabled of ["0", "false"]) {
+      process.env.H2A_MCP_CENTRAL = disabled;
+      setH2aConfig({ central: { enabled: true, autoStart: true } });
+      await expect(prepareCentralMcpForRestore(options)).resolves.toBeUndefined();
+      expect(process.env.H2A_MCP_CENTRAL).toBe(disabled);
+    }
+    expect(childProcess.spawn).not.toHaveBeenCalled();
   });
 
   it("starts once, selects central-connect host setup, and reuses the generation for run and restore", async () => {

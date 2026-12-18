@@ -45,7 +45,7 @@ async function station() {
     return value.running === true && predicate(value) && value;
   });
   return { runtimeBase, launches, launch, status, ensures: () => ensures,
-    attach(session, { ensure } = {}) {
+    attach(session, { ensure, attachOnly } = {}) {
       const stdin = new PassThrough(), stdout = new PassThrough(), abort = new AbortController(), frames = [];
       let buffer = "";
       stdout.on("data", chunk => {
@@ -56,7 +56,7 @@ async function station() {
       const running = bridgeCentralMcpStdio({ runtimeBase, workspaceRoot: workspace, stdin, stdout, signal: abort.signal,
         attachment: captureCentralAttachment(root, workspace, { host: "claude", "runtime-base": runtimeBase },
           { ...env, CLAUDE_CODE_SESSION_ID: session }),
-        ensure: async () => { ensures++; if (ensure) return await ensure(); await launch(); } });
+        ...(attachOnly ? { attachOnly } : { ensure: async () => { ensures++; if (ensure) return await ensure(); await launch(); } }) });
       send({ id: "init", method: "initialize", params: { protocolVersion: "2025-06-18" } });
       bridges.push(async () => { abort.abort(); stdin.end(); await running.catch(() => {}); });
       return { frames, send };
@@ -196,4 +196,49 @@ test("failing ensure() under N concurrent bridges enforces growing backoff and a
     }
     assert.equal(f.ensures(), sessions.length * cap, "total ensure() calls must be strictly bounded by N * cap");
   } finally { t.mock.restoreAll(); await f.close(); }
+});
+
+test("missing and cold dead markers report deferred_paused on attempt one and through backoff without ensure", linux, async () => {
+  const { fixture } = await import("./helpers/mh-l3-network.js");
+  const { marker } = await import("./helpers/mh-l0-fixtures.js");
+  for (const mode of ["missing", "dead", "startup", "pending memory"]) {
+    const f = await fixture(null, ({ runtimeBase }) => {
+      const directory = join(runtimeBase, "h2a-mcp-central");
+      const identity = currentIdentity();
+      const publication = { ...marker(), stateDirectory: directory, pid: identity.pid,
+        processIdentity: { ...identity, startTime: identity.startTime + 1 } };
+      publication.publicationEpoch.bootId = identity.bootId;
+      if (mode === "dead") publishState(join(directory, "marker.json"), publication, "marker");
+      publishState(join(directory, "operator-stop.json"),
+        { schemaVersion: 1, revision: 1, paused: true, requestedAt: Date.now(), generation: publication.generation }, "pause");
+      const startup = async () => { throw new Error("deferred_paused"); };
+      return { attachOnly: true, ...(mode === "startup" || mode === "pending memory" ? { startup } : {}),
+        ...(mode === "pending memory" ? { registryTools: [] } : {}) };
+    });
+    try {
+      f.send({ id: 1, method: "initialize" });
+      assert.ok((await f.wait(m => m.id === 1)).result);
+      for (const id of [2, 3]) {
+        f.send({ id, method: "tools/call", params: { name: "h2a_identity_status", arguments: {} } });
+        const { error } = await f.wait(m => m.id === id);
+        assert.equal(error.message, "deferred_paused", mode);
+        assert.deepEqual(error.data, { code: "central_unavailable", retrySafe: true });
+      }
+    } finally { await f.close(); }
+  }
+});
+
+test("only the default bridge relaunches in a mixed group", linux, async () => {
+  const f = await station();
+  try {
+    const first = await f.launch();
+    f.attach("passive-a", { attachOnly: true });
+    f.attach("passive-b", { attachOnly: true });
+    f.attach("launcher");
+    await f.status(s => s.attachments === 3);
+    await kill(first.pid);
+    await f.status(s => s.generation !== first.generation && s.attachments === 3);
+    assert.equal(f.ensures(), 1);
+    assert.equal(f.launches.length, 2);
+  } finally { await f.close(); }
 });
