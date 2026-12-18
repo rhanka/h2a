@@ -249,6 +249,10 @@ export class NativeTerminalClient {
     await this.#request("submit-claude-exit", { lease, expected });
   }
 
+  chatControl(lease: NativeTerminalControllerLease, action: unknown): Promise<unknown> {
+    return this.#request("chat-control", { lease, action });
+  }
+
   async validateRemoteOperation(
     lease: NativeTerminalControllerLease, operation: "sx.input" | "sx.permission",
     decision?: "allow-once" | "allow-always" | "deny",

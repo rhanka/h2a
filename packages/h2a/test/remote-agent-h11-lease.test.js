@@ -325,3 +325,25 @@ test("H12 a missing receipt is uncertain, replay stays fenced and the queue reco
   assert.equal(await f.dispatch(answer("deny"), { id: "next", value: "a".repeat(64) }), true);
   assert.deepEqual(f.effects, [" literal ", "deny"]);
 });
+
+test("H12 terminal waits for the receipt and a spent IPC ticket stays inert", async t => {
+  const f = await fixture(t, true);
+  const applied = Promise.withResolvers(), resume = Promise.withResolvers(), written = Promise.withResolvers();
+  const control = f.port.chatControl, write = f.port.write;
+  f.port.chatControl = async (lease, action) => {
+    const result = await control(lease, action);
+    if (result === true) { applied.resolve([lease, action]); await resume.promise; }
+    return result;
+  };
+  f.port.write = async (...args) => { await write(...args); written.resolve(); };
+  const pending = f.dispatch();
+  const ticket = await applied.promise;
+  f.terminal();
+  assert.equal(await control(...ticket), false);
+  assert.deepEqual(f.writes, []);
+  resume.resolve();
+  assert.equal(await pending, true);
+  await written.promise;
+  assert.deepEqual(f.effects, [" literal "]);
+  assert.deepEqual(f.writes, ["terminal"]);
+});

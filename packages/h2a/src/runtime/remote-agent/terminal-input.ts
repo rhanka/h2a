@@ -124,6 +124,7 @@ type ChatLeaseRequest = {
   { operation: "sx.permission"; decision: "allow-once" | "allow-always" | "deny" });
 
 export interface TerminalControlPort {
+  chatControl?(lease: TerminalControlLease, action: unknown): Promise<unknown>;
   validateRemoteOperation?(lease: TerminalControlLease, operation: ChatLeaseRequest["operation"],
     decision?: ChatLeaseRequest["decision"]): Promise<boolean>;
   acquire(id: string, controllerId: string, activityWindowMs: number): Promise<TerminalControlAcquireResult>;
@@ -227,8 +228,9 @@ export interface TerminalInputChannelAttachment {
 }
 
 export interface TerminalInputModule {
-  /** Synchronous handoff under live consent. Never cache this verdict across an await. */
-  withChatLease(ch: number, request: ChatLeaseRequest, enqueue: (lease: TerminalControlLease) => void): Promise<boolean>;
+  /** Callback only checks admission. For effects pass input ID/text or alias/argsDigest. Rejection means uncertain. */
+  withChatLease(ch: number, request: ChatLeaseRequest,
+    enqueue: ((lease: TerminalControlLease) => void) | { id: string; value: string }): Promise<boolean>;
   attachChannel(attachment: TerminalInputChannelAttachment): void;
   onRecord(ch: number, record: TrunkTerminalRecord): void;
   onChannelClose(ch: number, reason: TerminalChannelCloseReason): void;
@@ -325,6 +327,7 @@ export async function defaultConnectNativeControlPort(
           controllerId: string,
           activityWindowMs: number
         ): Promise<TerminalControlAcquireResult>;
+        chatControl?: TerminalControlPort["chatControl"];
         validateRemoteOperation?: TerminalControlPort["validateRemoteOperation"];
         write(lease: TerminalControlLease, data: string): Promise<void>;
         resize(lease: TerminalControlLease, cols: number, rows: number): Promise<void>;
@@ -351,6 +354,7 @@ export async function defaultConnectNativeControlPort(
   return {
     acquire: (id, controllerId, activityWindowMs) =>
       client.acquireRemoteControllerIfNoRecentHuman(id, controllerId, activityWindowMs),
+    chatControl: client.chatControl?.bind(client),
     validateRemoteOperation: client.validateRemoteOperation?.bind(client),
     write: (lease, data) => client.write(lease, data),
     resize: (lease, cols, rows) => client.resize(lease, cols, rows),
@@ -1798,25 +1802,43 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       const timely = () => readClock() === clock && clock.earliestExpired() === null &&
         !clock.expired(deadline) && clock.checkDeadline(deadline).state === "valid";
 
-      const result = held.queue.then(async () => {
-        checkClockContinuity();
-        if (!current() || !timely() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
-        if (await port.validateRemoteOperation?.(lease, operation, decision) !== true) return false;
+      const command = typeof enqueue === "function" ? undefined :
+        { operation, decision, id: enqueue.id, value: enqueue.value, shareRevision, deadline };
+      const handoff = <T>(run: () => T): T | false => {
         checkClockContinuity();
         if (!current() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
         if (!askRunnerAuthority(runnerAuthority, {
           sid, generation, incarnation, operation, epoch: String(epoch), shareRevision, leaseExpiresAtMs, grantExpiresAtMs
         }).allowed) return false;
 
-        let admitted = false;
+        let admitted: T | false = false;
         live(sid, shareRevision, () => {
           if (!current() || isKilled() || !timely()) return;
-          enqueue(lease);
-          admitted = true;
+          admitted = run();
         });
         return admitted;
-      }).catch(() => false);
-      held.queue = result.then(() => {});
+      };
+      let dispatched = false;
+      const result = held.queue.then(async () => {
+        checkClockContinuity();
+        if (!current() || !timely() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
+        if (await port.validateRemoteOperation?.(lease, operation, decision) !== true) return false;
+        if (typeof enqueue === "function") return handoff(() => { enqueue(lease); return true; });
+        const control = port.chatControl?.bind(port);
+        if (!control) return false;
+        const ticket = await handoff(() => control(lease, command));
+        if (typeof ticket !== "string" || !ticket) return false;
+        const receipt = await handoff(() => {
+          dispatched = true;
+          return control(lease, ticket);
+        });
+        if (typeof receipt !== "boolean") throw new Error("missing receipt");
+        return receipt;
+      }).catch(() => {
+        if (dispatched) throw new Error("chat outcome uncertain");
+        return false;
+      });
+      held.queue = result.then(() => {}, () => {});
       return result;
     },
 
