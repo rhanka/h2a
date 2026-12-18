@@ -52,7 +52,7 @@ async function serve(f, requireMemory) {
   const stderr = new PassThrough();
   const markerPath = centralMcpMarkerPath({ runtimeBase: f.runtimeBase });
   let log = "";
-  let published = false;
+  let descriptorDigest;
   stderr.on("data", chunk => { log += chunk; });
   const states = [];
   const code = await runCentralMcpServe({
@@ -62,12 +62,12 @@ async function serve(f, requireMemory) {
     onStateChange(state) {
       states.push(state);
       if (state === "SERVING") {
-        published = existsSync(markerPath);
         controller.abort();
+        if (existsSync(markerPath)) descriptorDigest = JSON.parse(readFileSync(markerPath, "utf8")).descriptorDigest;
       }
     }
   });
-  return { code, log, states, published, markerPath };
+  return { code, log, states, descriptorDigest, markerPath };
 }
 
 test("isMemoryConfigured returns false on ENOENT, true when h2a.memory is present, and throws on malformed central config JSON", t => {
@@ -124,7 +124,7 @@ test("runCentralMcpServe with requireMemory: true exits 1 without creating marke
       assert.equal(result.code, 1, result.log);
       assert.match(result.log, diagnostic);
       assert.deepEqual(result.states, []);
-      assert.equal(result.published, false);
+      assert.equal(result.descriptorDigest, undefined);
       assert.equal(existsSync(result.markerPath), false);
     });
   }
@@ -137,6 +137,7 @@ test("runCentralMcpServe starts with a validated memory lock or with memory opti
   installHostFixture(t, f.dir);
   const lockPath = join(f.dir, "memory.lock.json");
   provisionBridgeLock({ ...lockOptions(lockPath), memory: { entry, config: configuration } });
+  let memoryDescriptor;
   for (const [requireMemory, body] of [
     [true, config({ ...settings, bridgeLockPath: lockPath })],
     [undefined, config(null)],
@@ -145,7 +146,11 @@ test("runCentralMcpServe starts with a validated memory lock or with memory opti
     writeFileSync(f.configPath, body);
     const result = await serve(f, requireMemory);
     assert.equal(result.code, 0, result.log);
-    assert.equal(result.published, true);
-    if (!requireMemory) assert.match(result.log, /memory is not configured: invalid_parameters/);
+    assert.ok(result.descriptorDigest, result.log);
+    if (requireMemory) memoryDescriptor = result.descriptorDigest;
+    else {
+      assert.notEqual(result.descriptorDigest, memoryDescriptor);
+      assert.match(result.log, /memory is not configured: invalid_parameters/);
+    }
   }
 });

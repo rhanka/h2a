@@ -197,6 +197,27 @@ export function centralSettings(env: NodeJS.ProcessEnv = process.env): CentralSe
     throw new Error(`cannot read central configuration ${path}: check permissions and JSON syntax`);
   }
 }
+
+/** Read only the presence of h2a.memory, including values that fail validation. */
+export function isMemoryConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return readCentralMemoryConfig(env) !== undefined;
+}
+
+export function readCentralMemoryConfig(env: NodeJS.ProcessEnv): unknown {
+  const path = centralConfigPath(env);
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return isConfigObject(parsed) && isConfigObject(parsed.h2a) ? parsed.h2a.memory : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`cannot read central configuration ${path}: ${(error as Error).message}`);
+  }
+}
+
+function isConfigObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 /** Only clients consume launch policy. Explicit serve and handover remain independent. */
 export function centralAttachOnly(env: NodeJS.ProcessEnv = process.env): boolean {
   const settings = centralSettings(env);
