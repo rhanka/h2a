@@ -114,6 +114,7 @@ export interface OpenSessionRequest {
 }
 
 export interface SessionRegistryOptions {
+  provider?: (request: OpenSessionRequest) => Pick<H2ASession, "providerEvidence" | "providerTransport">;
   /** Heartbeat interval (ms). Defaults to H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS. */
   readonly heartbeatIntervalMs?: number;
   /** Expiry window (ms). Defaults to H2A_SESSION_DEFAULT_EXPIRY_MS. */
@@ -307,6 +308,7 @@ export class SessionRegistry {
   private readonly onHeartbeatError?: (error: unknown) => void;
   private readonly touchAttempted?: (attempt: HeartbeatAttempt) => void;
   private readonly heartbeatLockWaitMs: number;
+  private readonly provider?: SessionRegistryOptions["provider"];
   private readonly defaultPid?: number;
   private readonly requireExplicitPid: boolean;
   private readonly probe: (pid: number) => ProcessProbe;
@@ -325,6 +327,7 @@ export class SessionRegistry {
     this.touchAttempted = options.touchAttempted;
     this.heartbeatLockWaitMs =
       options.heartbeatLockWaitMs ?? Math.min(250, Math.max(1, Math.floor(this.heartbeatIntervalMs / 4)));
+    this.provider = options.provider;
     this.defaultPid = options.defaultPid;
     this.requireExplicitPid = options.requireExplicitPid ?? false;
     this.probe = options.probe ?? probeProcess;
@@ -706,6 +709,7 @@ export class SessionRegistry {
       ...(request.name !== undefined ? { name: request.name } : {}),
       ...(request.version !== undefined ? { version: request.version } : {}),
       ...(request.launchContext !== undefined ? { launchContext: request.launchContext } : {}),
+      ...this.provider?.(request),
       pid: this.resolvePid(request),
       ...(request.startTime !== undefined ? { startTime: request.startTime } : {}),
       startedAt: now,
@@ -881,7 +885,7 @@ export class SessionRegistry {
     if (request.subscribedTopics !== undefined) {
       patch.subscribedTopics = normalizeTopics(request.subscribedTopics);
     }
-    return { ...session, ...patch } as H2ASession;
+    return { ...session, ...patch, ...this.provider?.({ ...session, ...request }) } as H2ASession;
   }
 
   close(sessionId: string, finalState: H2ASessionState = "closed"): H2ASession | undefined {
