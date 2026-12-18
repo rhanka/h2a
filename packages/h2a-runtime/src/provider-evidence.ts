@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { launchChildren } from "./native-terminal/application-facet.js";
@@ -36,6 +36,16 @@ function observe(launch: Launch) {
 }
 export type ProviderEvidence = ReturnType<typeof observe> & { attachmentId: string };
 const file = (root: string, p: ReturnType<typeof frame>) => join(root, "provider-launches", digest([p.bootId, p.pidNamespace, String(p.pid), String(p.startTime)]));
+// observe() only matches a native binary (exe === entry) or a node script run
+// by its own shebang (argv[1] === entry). Any other entry, e.g. a #!/bin/sh
+// wrapper that execs a different program, can never produce evidence.
+function observable(entry: string) {
+  const fd = openSync(entry, "r"), head = Buffer.alloc(256);
+  try {
+    const text = head.subarray(0, readSync(fd, head, 0, head.length, 0)).toString("latin1");
+    return text.startsWith("\x7fELF") || /^#![^\n]*\bnode\b/.test(text);
+  } finally { closeSync(fd); }
+}
 type Foreground = import("./native-agent-presence.js").NativeLaunchForeground;
 export function providerLaunch(host: string, command: string, args: readonly string[], cwd: string, run: string, sessionClass: string, env: NodeJS.ProcessEnv = process.env) {
   const origin = ["H2A_JOB_ID", "REMOTE_JOB_ID", "H2A_SUBAGENT", "CLAUDE_CODE_CHILD_SESSION", "REMOTE_DELEGATE_DEPTH", "H2A_LANE_CONDUCTOR"]
@@ -46,15 +56,20 @@ export function providerLaunch(host: string, command: string, args: readonly str
       if (basename(command) !== host || !["claude", "muse", "codex", "agy", "vibe", "gemini", "opencode"].includes(host)) return;
       const entry = realpathSync(command.includes("/") ? command : env.PATH!.split(":").map(d => join(d, command)).find(existsSync)!);
       const pane = typeof terminal === "string" ? terminal : undefined, birth = readPtyProcess(leader)?.birth;
-      if (!birth || (pane !== undefined && !/^%\d+$/.test(pane))) return;
+      if (!birth || (pane !== undefined && !/^%\d+$/.test(pane)) || !observable(entry)) return;
       const deadline = performance.now() + 1500, pause = new Int32Array(new SharedArrayBuffer(4));
       for (; performance.now() < deadline; Atomics.wait(pause, 0, 0, 20)) {
         let record;
         try {
-          const state = typeof terminal === "function" ? terminal(Math.max(1, Math.ceil(deadline - performance.now()))) : terminal;
-          const group = typeof state === "string" ? readPtyProcess(leader)!.foregroundProcessGroup : state.applicationFacet === "cli" && state.foregroundProcessGroup;
-          if (!group) continue;
+          // Local /proc candidate first: the host foreground probe (one op.js
+          // process per call) only confirms an already observed provider.
+          const group = readPtyProcess(leader)!.foregroundProcessGroup;
+          if (group <= 0) continue;
           record = observe({ leader, entry, invocation: digest(args), cwd: realpathSync(cwd), run, host, launchId, sessionClass, pane, group, origin });
+          if (typeof terminal !== "string") {
+            const state = typeof terminal === "function" ? terminal(Math.max(1, Math.ceil(deadline - performance.now()))) : terminal;
+            if (state.applicationFacet !== "cli" || state.foregroundProcessGroup !== group) continue;
+          }
         } catch { continue; }
         if (record.leaderBirth !== birth || JSON.stringify(observe(record)) !== JSON.stringify(record) || performance.now() >= deadline) return;
         mkdirSync(join(root, "provider-launches"), { recursive: true, mode: 0o700 });
