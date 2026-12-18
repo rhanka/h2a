@@ -7,11 +7,10 @@ import type { Readable, Writable } from "node:stream";
 
 import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, type H2ASession, type H2AWorkspaceRef } from "@sentropic/h2a";
 
-import { createInboxWakeHandler } from "../drive/inbox-wake.js";
+import { createInboxWakeHandler, type InboxWakeDriver } from "../drive/inbox-wake.js";
 import {
   detectLocalLaunchContext,
-  detectTmuxLaunchContext,
-  type H2ADriver
+  detectTmuxLaunchContext
 } from "../drive/index.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { createLocalStore } from "../local-files/index.js";
@@ -188,7 +187,7 @@ export interface RunMcpStdioOptions {
    * is the real wake.
    */
   wake?: {
-    readonly driver: H2ADriver;
+    readonly driver: InboxWakeDriver;
     readonly privateKeyPem: string;
     /** Concrete native PTY session receiving the signed self-wake line. */
     readonly nativeSessionId?: string;
