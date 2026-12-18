@@ -43,11 +43,13 @@ import { sweepOrphanFiles } from "./orphan-gc.js";
 import { randomBytes } from "node:crypto";
 import { listRecipientHints, rememberRecipient } from "./recipient-hints.js";
 
-export function withGovernanceLock<T>(root: string, fn: () => T): T {
+// Concurrent session opens share this lock even for unrelated rows. Claims still fail fast.
+const PRESENCE_GOVERNANCE_WAIT_MS = 250;
+export function withGovernanceLock<T>(root: string, fn: () => T, timeoutMs = 0): T {
   const directory = join(realpathSync(root), "governance");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (realpathSync(directory) !== directory) throw new Error("invalid-governance-directory");
-  return withLockSync(join(directory, ".lock"), fn, { timeoutMs: 0 });
+  return withLockSync(join(directory, ".lock"), fn, { timeoutMs, pollMs: 5 });
 }
 
 export interface PresenceWriteResult {
@@ -164,7 +166,7 @@ function readBootTimeMs(): number | undefined {
     } finally {
       closeSync(fd);
     }
-    withGovernanceLock(root, () => renameSync(tmpPath, finalPath));
+    withGovernanceLock(root, () => renameSync(tmpPath, finalPath), PRESENCE_GOVERNANCE_WAIT_MS);
     // Keep addressing evidence independently of TTL, explicit close and reap.
     // Best-effort only: a failed hint must not prevent activation or heartbeat.
     rememberRecipient(root, session);
@@ -210,7 +212,7 @@ export function readPresence(
   const session = readPresence(root, sessionId);
   if (session) rememberRecipient(root, session);
   try {
-    withGovernanceLock(root, () => unlinkSync(file));
+    withGovernanceLock(root, () => unlinkSync(file), PRESENCE_GOVERNANCE_WAIT_MS);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw err;
