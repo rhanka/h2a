@@ -191,7 +191,7 @@ async function cleanupWorld(world) {
 
 // ---------------------------------------------------------------- shims
 
-function openShim(world, index, { ensure, fetchCatalogue, session, attachmentEnv } = {}) {
+function openShim(world, index, { attachOnly, ensure, fetchCatalogue, session, attachmentEnv } = {}) {
   const stdin = new PassThrough(), stdout = new PassThrough();
   const attachment = captureCentralAttachment(world.root, world.repo, { host: "claude", "auto-open": "true", wake: "auto" },
     { ...attachmentEnv, CLAUDE_CODE_SESSION_ID: session ?? `uh-${world.label}-${index}` });
@@ -208,9 +208,9 @@ function openShim(world, index, { ensure, fetchCatalogue, session, attachmentEnv
     // Like the product shim: ensure() reuses a healthy central (or starts the
     // installed entry). A shim whose handshake timed out on a starved central
     // goes through it before retrying, so a throwing stub would strand it.
-    ensure: ensure ?? (async () => { const { launchCentral } = await import("../dist/runtime/handover/launch.js");
+    ...(attachOnly ? { attachOnly } : { ensure: ensure ?? (async () => { const { launchCentral } = await import("../dist/runtime/handover/launch.js");
       await launchCentral({ directory: world.stateDirectory, root: world.root, installation: undefined,
-        physicalPrefix: world.prefix, fallbackEntry: world.entry, environment: world.env }); }), stderr: { write() {} },
+        physicalPrefix: world.prefix, fallbackEntry: world.entry, environment: world.env }); }) }), stderr: { write() {} },
     ...(fetchCatalogue ? { fetchCatalogue } : {}) })
     .then(() => { ended = true; });
   const shim = {
@@ -1336,7 +1336,7 @@ test("supervised source re-executes into STANDBY after a committed handover", { 
     const serving = runCentralMcpServe({ supervised: "true", root: world.root, "runtime-base": world.runtime },
       { stderr, env: world.env, signal: controller.signal, physicalPrefix: world.prefix, reexec: () => { reexecuted++; return true; } });
     const g0 = await waitFor(() => readMarker(world), { timeoutMs: EVENT_SAFETY_MS, describe: "supervised marker" });
-    const { shims } = await attach(world, 2);
+    const { shims } = await attach(world, 2, { attachOnly: true });
     install(world, "0.0.7-uh.2");
     const result = await runUnmanagedHandover({ paths: { runtimeBase: world.runtime }, entry: world.entry, env: world.env, convergeTimeoutMs: EVENT_SAFETY_MS });
     assert.equal(result.state, "CONVERGED", `${JSON.stringify(result)}\n${centralLog(world)}`);

@@ -1398,3 +1398,121 @@ test("H2A_MCP_CENTRAL=0 acts as independent escape hatch before reading configur
 });
 
 
+
+test("qualified attach-only connect waits on absence and fails closed on corrupt discovery", async () => {
+  const { spawnShim } = await import("./helpers/mh-l1-shim.js");
+  const f = fixture();
+  const env = { ...f.env, CLAUDE_CODE_SESSION_ID: "fixture-attach-only" };
+  const config = join(env.REMOTE_CLI_CONFIG_HOME, ".config", "sentropic", "h2a");
+  const directory = join(f.runtimeBase, "h2a-mcp-central");
+  const path = join(directory, "marker.json");
+  const start = command => spawnShim(bin, [command, "--host", "claude", "--runtime-base", f.runtimeBase, "--auto-open"], env, f.dir);
+  try {
+    mkdirSync(config, { recursive: true });
+    writeFileSync(join(config, "config.json"), '{"h2a":{"central":{"autoStart":false}}}');
+    for (const command of ["mcp-central-connect", "mcp-serve"]) {
+      const shim = start(command);
+      try {
+        shim.send(fixtureInitialize);
+        assert.ok((await shim.response("init")).result);
+        shim.send({ jsonrpc: "2.0", id: "status", method: "tools/call", params: { name: "h2a_identity_status", arguments: {} } });
+        assert.deepEqual((await shim.response("status")).error?.data, { code: "central_unavailable", retrySafe: true });
+        assert.equal(existsSync(directory), false);
+      } finally { await shim.close(); }
+    }
+    mkdirSync(directory, { mode: 0o700 });
+    writeFileSync(path, "{", { mode: 0o600 });
+    for (const [mode, reason] of [[0o600, /malformed/], [0o644, /0600/]]) {
+      chmodSync(path, mode);
+      const shim = start("mcp-central-connect");
+      try {
+        shim.send(fixtureInitialize);
+        await assert.rejects(shim.response("init"), /shim closed 1/);
+        assert.match(shim.stderr, reason);
+        assert.deepEqual(shim.frames, []);
+        assert.deepEqual(readdirSync(directory), ["marker.json"]);
+      } finally { await shim.close(); }
+    }
+  } finally { f.cleanup(); }
+});
+
+test("direct connect honors io.env and never replaces a failed handshake", async () => {
+  const { runCentralMcpConnect } = await import("../dist/cli.js");
+  const f = fixture();
+  const config = join(f.env.REMOTE_CLI_CONFIG_HOME, ".config", "sentropic", "h2a", "config.json");
+  const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
+  const io = { env: { ...f.env, CLAUDE_CODE_SESSION_ID: "fixture-direct" }, cwd: () => f.dir, stdin, stdout, stderr };
+  const channel = rpcChannel(stdin, stdout);
+  const flags = { host: "claude", endpoint: await endpoint(), "runtime-base": f.runtimeBase };
+  let running;
+  try {
+    mkdirSync(dirname(config), { recursive: true });
+    writeFileSync(config, '{"h2a":{"central":{"autoStart":"false"}}}');
+    assert.equal(await runCentralMcpConnect(flags, { ...io, signal: AbortSignal.abort() }), 1);
+    assert.match(stderr.read().toString(), /autoStart.*boolean/);
+    writeFileSync(config, '{"h2a":{"central":{"autoStart":false}}}');
+    await assert.rejects(ensureCentralForShim(true, { env: io.env, runtimeBase: f.runtimeBase }), /attach-only/);
+    const directory = join(f.runtimeBase, "h2a-mcp-central");
+    assert.equal(existsSync(directory), false);
+    const backend = await signedFixtureBackend(f, () => jsonResponse({}));
+    await new Promise(resolve => backend.server.close(resolve));
+    const snapshot = () => readdirSync(directory, { recursive: true }).sort().flatMap(name => {
+      const path = join(directory, name);
+      return statSync(path).isFile() ? [[name, readFileSync(path)]] : [];
+    });
+    const before = snapshot();
+    running = runCentralMcpConnect({ ...flags, endpoint: backend.url }, io);
+    assert.ok((await channel.call("initialize")).result);
+    const response = await channel.call("tools/call", { name: "h2a_identity_status", arguments: {} });
+    assert.deepEqual(response.error.data, { code: "central_unavailable", retrySafe: true });
+    assert.doesNotMatch(response.error.message, /disabled|foreign_installation|autoStart|central_root_mismatch/);
+    assert.deepEqual(snapshot(), before);
+  } finally {
+    channel.close();
+    if (running) assert.equal(await running, 0);
+    f.cleanup();
+  }
+});
+
+test("attach-only rechecks pause when the owner dies during initialize", async () => {
+  const { publishState } = await import("../dist/runtime/handover/state.js");
+  const f = fixture();
+  const directory = join(f.runtimeBase, "h2a-mcp-central");
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { env: f.env, cwd: f.dir });
+  const closed = once(child, "close");
+  const stdin = new PassThrough(), stdout = new PassThrough();
+  const channel = rpcChannel(stdin, stdout);
+  let listener, running;
+  try {
+    const { observeProcess } = await import("../dist/runtime/handover/admission.js");
+    const backend = await signedFixtureBackend(f, () => jsonResponse({}));
+    await new Promise(resolve => backend.server.close(resolve));
+    listener = createServer(async socket => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.stdin.end();
+        await closed;
+        publishState(join(directory, "operator-stop.json"), { schemaVersion: 1, revision: 1,
+          paused: true, requestedAt: Date.now(), generation: backend.marker.generation }, "pause");
+      }
+      socket.destroy();
+    }).listen(0, "127.0.0.1");
+    await once(listener, "listening");
+    const processIdentity = { ...currentIdentity(), pid: child.pid, startTime: observeProcess(child.pid).startTime };
+    const marker = { ...backend.marker, processIdentity, pid: child.pid, endpoint: "http://127.0.0.1:" + listener.address().port + "/mcp" };
+    marker.publicationEpoch.bootId = processIdentity.bootId;
+    writeFileSync(join(directory, "marker.json"), JSON.stringify(marker));
+    assert.equal(ownerLiveness(marker, currentIdentity()), "alive");
+    running = bridgeCentralMcpStdio({ stdin, stdout, runtimeBase: f.runtimeBase, attachOnly: true });
+    assert.ok((await channel.call("initialize")).result);
+    const reply = await channel.call("tools/call", { name: "h2a_identity_status", arguments: {} });
+    assert.equal(reply.error.message, "deferred_paused");
+    assert.deepEqual(reply.error.data, { code: "central_unavailable", retrySafe: true });
+  } finally {
+    channel.close();
+    child.stdin.end();
+    await closed;
+    await running;
+    listener?.close();
+    f.cleanup();
+  }
+});

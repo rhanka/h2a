@@ -35,7 +35,7 @@ try {
     // skip loading MCP shim/discovery modules at startup (zero startup MCP overhead).
     await import("./bin-heavy.js");
   } else {
-  const { canonicalCentralRoot, centralRoutingEnabled, shouldUseCentralMcp } = await import("./runtime/mcp-central-policy.js");
+  const { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, shouldUseCentralMcp } = await import("./runtime/mcp-central-policy.js");
   const { runCentralShim } = await import("./runtime/mcp-central-shim.js");
   const { readCentralMcpMarker } = await import("./runtime/mcp-central-discovery.js");
   const { inspectFirstInitialize } = await import("./runtime/mcp-central-initialize.js");
@@ -73,8 +73,7 @@ try {
     process.exitCode = await runCentralShim(flags, canonicalCentralRoot());
   } else if (argv[0] === "mcp-central-connect") {
     // Legacy v1 connectors without explicit host qualification remain in stdio
-    // until explicitly repaired. Unqualified hosts, missing markers, missing
-    // host session binding, and opt-outs decide stdio before reading marker.
+    // until explicitly repaired. Check session binding and opt-outs before discovery.
     // Claude binds its native conversation id; other supported hosts bind
     // their routed host tag until H6 measures real native session signals.
     const hasHostSession = flags.host === "claude"
@@ -87,26 +86,20 @@ try {
       await import("./bin-heavy.js");
     } else {
       const paths = flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {};
+      const attachOnly = centralAttachOnly();
       let marker: ReturnType<typeof readCentralMcpMarker> | undefined;
-      try {
-        marker = readCentralMcpMarker(paths);
-      } catch {
-        marker = undefined;
+      // Only the legacy route treats discovery errors as absence. Attach-only
+      // clients use the protected read in shouldUseCentralMcp, including ENOENT.
+      if (!attachOnly) {
+        try { marker = readCentralMcpMarker(paths); }
+        catch { marker = undefined; }
       }
-      if (!marker) {
+      const effectiveFlags = marker ? { ...flags, endpoint: marker.endpoint } : flags;
+      if ((attachOnly || marker) && shouldUseCentralMcp(effectiveFlags, process.env, centralByDefault, initialize)) {
+        process.exitCode = await runCentralShim(effectiveFlags, canonicalCentralRoot(), undefined, undefined, attachOnly);
+      } else {
         process.argv[2] = "mcp-serve";
         await import("./bin-heavy.js");
-      } else {
-        const effectiveFlags = {
-          ...flags,
-          endpoint: marker.endpoint
-        };
-        if (!shouldUseCentralMcp(effectiveFlags, process.env, centralByDefault, initialize)) {
-          process.argv[2] = "mcp-serve";
-          await import("./bin-heavy.js");
-        } else {
-          process.exitCode = await runCentralShim(effectiveFlags, canonicalCentralRoot());
-        }
       }
     }
   } else if (argv[0] === "central" && argv[1] === "handover") {
@@ -138,6 +131,7 @@ try {
 } catch (error) {
   const line = `h2a ${argv[0] ?? ""}: ${(error as Error).message}\n`;
   const isMcpInvocation = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
+  if (isMcpInvocation) process.stdin.destroy();
   const isMcpPrecheck = argv[0] === "mcp-central-precheck";
   const discardOnTTY = (isMcpInvocation || isMcpPrecheck) && process.stderr.isTTY === true;
   if (!discardOnTTY) process.stderr.write(line);

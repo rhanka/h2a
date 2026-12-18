@@ -445,7 +445,9 @@ export type H2aConfig = {
   central?: {
     /** Start/reuse the central service for a local launch (default false). */
     enabled?: boolean;
-    /** Explicit loopback endpoint; otherwise h2a persists a UID-derived one. */
+    /** Preserve even invalid policy through unrelated config rewrites. */
+    autoStart?: unknown;
+    /** Explicit loopback endpoint. Launch-capable clients persist a UID-derived default. */
     endpoint?: string;
   };
 };
@@ -546,6 +548,7 @@ function parseH2a(raw: unknown): H2aConfig | undefined {
     if (typeof centralRaw.endpoint === "string" && centralRaw.endpoint.trim()) {
       central.endpoint = centralRaw.endpoint.trim();
     }
+    if (Object.hasOwn(centralRaw, "autoStart")) central.autoStart = centralRaw.autoStart;
     if (Object.keys(central).length > 0) h2a.central = central;
   }
   return Object.keys(h2a).length > 0 ? h2a : undefined;
