@@ -22,10 +22,51 @@ export interface SwitchDeps {
   claim?: typeof handleConductorClaim; release?: typeof handleConductorRelease;
   active?: typeof activeConductorClaims; eligible?: typeof checkConductorClaim;
   registry?: typeof import("@sentropic/h2a-runtime").readTempAuditRegistry;
+  resolveConfigPath?: (env: NodeJS.ProcessEnv) => string;
+  writePortfolioPin?: (args: { configPath: string; action: "replace"; convId: string; replacement: string }) =>
+    { ok: true; changed: boolean } | { ok: false; status: string };
   run?: (args: Record<string, unknown>) => unknown;
   store?: LocalStore; now?: () => number; presence?: typeof listPresence; owns?: (s: H2ASession) => boolean;
   alive?: (s: H2ASession) => boolean; key?: (instance: string) => string; send?: typeof handleSend;
   bind?: (path: string) => ReturnType<typeof resolveLocalRepoBinding>; elect?: typeof conductorFor;
+}
+type PanePlan = { sourceConvId: string; receiverConvId: string };
+type PaneStatus = { status: "noop" | "updated" } | { status: "warning"; warning: string };
+
+// Read-only until the locked replacement writer is available.
+function inspectSourcePin(configPath: string, convId: string): PaneStatus {
+  let text: string;
+  try {
+    text = readFileSync(configPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "noop" };
+    throw error;
+  }
+  const groups = JSON.parse(text).layout?.groups ?? [];
+  const pinned = groups.some((g: { pinned?: { convId: string }[] }) => g.pinned?.some(p => p.convId === convId));
+  return pinned ? { status: "warning", warning: "Pin unchanged. Check the layout and move the conductor pin manually." }
+    : { status: "noop" };
+}
+
+async function updatePane(d: SwitchDeps, env: NodeJS.ProcessEnv, released: Record<string, string>,
+  participantPlan: () => PanePlan | undefined): Promise<PaneStatus> {
+  try {
+    const current = participantPlan();
+    if (!current || current.sourceConvId !== released.sourceConvId || current.receiverConvId !== released.receiverConvId) {
+      return { status: "warning", warning: "Verify both conversation IDs and the pane layout before adjusting pins." };
+    }
+    const { sourceConvId: convId, receiverConvId: replacement } = current;
+    if (convId === replacement) return { status: "noop" };
+    const resolve = d.resolveConfigPath ?? (await import("@sentropic/h2a-runtime")).resolveConfigPath;
+    const configPath = resolve(env);
+    if (!d.writePortfolioPin) return inspectSourcePin(configPath, convId);
+    const result = await d.writePortfolioPin({ configPath, action: "replace", convId, replacement });
+    if (result.ok) return { status: result.changed ? "updated" : "noop" };
+    if (result.status === "not-found") return { status: "noop" };
+  } catch {
+    // Layout errors cannot change a confirmed election.
+  }
+  return { status: "warning", warning: "Check the layout for conflicting pins and verify config access." };
 }
 const full = /^[\w.-]+:[^~:\s/]+:[a-f0-9]{12}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -160,7 +201,8 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
     requireProof(transfer || (standing.length === 1 && standing[0].instance === source.instance), "Expected sole incumbent");
     const claim = transfer ? prior!.claim : standing[0].at, name = "switch-" + id;
     requireProof(Date.parse(claim) <= now, "Invalid claim timestamp");
-    const registry = (d.registry ?? (await import("@sentropic/h2a-runtime")).readTempAuditRegistry)();
+    const runtime = await import("@sentropic/h2a-runtime");
+    const registry = d.registry ? d.registry() : runtime.readTempAuditRegistry(runtime.resolveRegistryPath(env));
     requireProof(registry.state === "ok" && !registry.unreadable?.length, "Registry uncertain");
     const terminal = (s: H2ASession) => s.launchContext?.nativePty?.session ?? s.launchContext?.tmux?.session;
     const receivers = target && registry.entries.filter(r => !r.endedAt && r.tmuxSession && r.tmuxSession === terminal(target));
@@ -239,13 +281,31 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       const writeProof = { env, identity: { state: "identity_ready", instance: actor, sessionId: self.sessionId },
         transfer: { id, actorKeys, ref: a.release ? claim : prior.releasedAt, receiver: dest, participants: [source, target] } };
       const outcome = (phase: string, holder: string | null, next: string) => ({ ...result, run: facts.run, phase, holder, next });
+      // Bind the signed run references to the participants' own live terminals.
+      // Keep these optional observations out of the role's consistency checks.
+      const participantPlan = (): PanePlan | undefined => {
+        const conversation = (session: H2ASession, run: string) => {
+          const owner = terminal(session);
+          if (!owner || !fresh.some(s => s.instance === session.instance && terminal(s) === owner)) return;
+          const attached = registry.entries.filter(r => !r.endedAt && r.tmuxSession === owner);
+          const row = attached[0];
+          if (attached.length !== 1 || row.id !== run || row.cwd !== path || row.tool !== session.host ||
+            !row.kind.startsWith("local-") || row.sessionClass !== "human") return;
+          const id = row.convId;
+          if (runtime.isExactConversationId(id, row.label) && !/\s/.test(id) && id !== session.sessionId &&
+            id !== session.instance && (id !== run || uuid.test(id))) return id;
+        };
+        const sourceConvId = conversation(source, facts.run), receiverConvId = conversation(target, record.receiverRun);
+        if (sourceConvId && receiverConvId) return { sourceConvId, receiverConvId };
+      };
       if (a.release && state.holder === from) {
         requireProof(state.at === claim && !state.candidates.some(c => c.roles.includes("CONDUCTOR")), "Rival or role fallback");
         event(-1, "claim", actor, claim);
+        const plan = participantPlan();
         const write = (d.release ?? handleConductorRelease)(root, args, writeProof);
         const after = readElection(), releasedAt = event(-1, "release", from);
         requireProof(!("error" in write) && write.conductor === null && write.claimedBy === null && after.holder === null && event(-2, "claim", from, claim) <= releasedAt, "Release uncertain");
-        await send(dest, { ...record, phase: "RELEASED", previous: a.release, releasedAt });
+        await send(dest, { ...record, ...plan, phase: "RELEASED", previous: a.release, releasedAt });
         return outcome("RELEASED", null, dest + " verify vacancy and self-claim. Both stay parked");
       }
       if (a.claim && state.holder === null) {
@@ -300,7 +360,8 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
       const slug = parked.length === 1 && /^[\w-]+$/.test(parked[0].id) && !parked[0].role ? parked[0].id : undefined;
       const stop = slug && registry.entries.filter(r => r.id === slug).length === 1 ?
         " Operator must verify local host, exact slug and no other duties before h2a stop " + slug + " --reason agent-switch. Verify exit, companion, pane and holder." : "";
-      return outcome("CONFIRMED", dest, "STOP_PENDING until checkpoint, assent and end of handback window." + stop);
+      const pane = await updatePane(d, env, released.body, participantPlan);
+      return { ...outcome("CONFIRMED", dest, "STOP_PENDING until checkpoint, assent and end of handback window." + stop), pane };
     }
     if (prior) {
       const gate = (d.eligible ?? checkConductorClaim)(root, { instance: actor, workspacePath: path },
