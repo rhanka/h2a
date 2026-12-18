@@ -129,3 +129,26 @@ test("H2 concurrent off prevents an in-flight live renewal from restoring consen
   assert.equal((await renewal).ok, false);
   assert.equal(f.entry(), undefined);
 });
+
+test("H2 concurrent off during first confirmation exports zero bytes even without a previous revision", async t => {
+  const f = await fixture(t);
+  const first = runRemoteControlVerbAsync("on", { ...f.options, liveChat: true });
+  assert.ok((await runRemoteControlVerbAsync("off", f.options)).ok);
+  const result = await first;
+  assert.equal(f.bytes(f.entry()?.shareRevision), 0);
+  assert.equal(result.ok, false);
+  assert.equal(f.entry(), undefined);
+});
+
+test("H2 removing one of two live shares preserves the other and its revision", async t => {
+  const f = await fixture(t);
+  const revision = await f.on();
+  const other = nativeCatalogueSid("other");
+  const second = setShareOptIn({
+    configDir: f.options.configDir, sid: other, hostGeneration: "g", incarnation: "i", liveChat: true
+  });
+  assert.ok(second.ok);
+  assert.ok((await runRemoteControlVerbAsync("off", { ...f.options, session: other })).entryRemoved);
+  assert.equal(f.raw().version, 2);
+  assert.equal(f.bytes(revision), 7);
+});
