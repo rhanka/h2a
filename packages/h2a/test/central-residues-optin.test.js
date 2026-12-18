@@ -29,7 +29,7 @@ test("residues --repair does not add --auto-upgrade when the prior config lacked
   const dir = mkdtempSync(join(tmpdir(), "residues-optin-"));
   try {
     const args = repairedArgs(dir, "mcp-central-connect", "--endpoint", "http://127.0.0.1:47000/mcp");
-    assert.deepEqual(args, ["mcp-serve", "--auto-open", "--host", "claude", "--wake", "auto"]);
+    assert.deepEqual(args, ["mcp-serve", "--auto-open", "--host", "claude"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -39,7 +39,7 @@ test("residues --repair keeps --auto-upgrade when the prior config had it (spec 
   const dir = mkdtempSync(join(tmpdir(), "residues-optin-"));
   try {
     const args = repairedArgs(dir, "mcp-central-connect", "--endpoint", "http://127.0.0.1:47000/mcp", "--auto-upgrade");
-    assert.deepEqual(args, ["mcp-serve", "--auto-open", "--host", "claude", "--auto-upgrade", "--wake", "auto"]);
+    assert.deepEqual(args, ["mcp-serve", "--auto-open", "--host", "claude", "--auto-upgrade"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
