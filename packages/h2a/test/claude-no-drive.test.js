@@ -53,7 +53,8 @@ exit 1
     const env = { ...qualifiedEnvironment(dir), PATH: dir + ":" + process.env.PATH, PROBE: probe,
       TMUX: join(dir, "fake.sock") + ",123,0", TMUX_PANE: "%7",
       ...(host === "claude" ? { CLAUDE_CODE_SESSION_ID: "fixture-mail" } : {}),
-      ...(wake === "native" || wake === "auto" ? {
+      // The Codex control needs an unassigned PTY to exercise the auto chain.
+      ...(host === "claude" && (wake === "native" || wake === "auto") ? {
         H2A_NATIVE_SOCKET: join(dir, "native.sock"), H2A_NATIVE_PTY_SESSION: "fixture", H2A_NATIVE_TARGET_SESSION: "fixture"
       } : {}) };
     const stdin = new PassThrough(), stderr = new PassThrough();
@@ -75,6 +76,8 @@ exit 1
         assert.ok(sent.envelope, sent.error);
         assert.equal(sent.envelope.signatures[0].by, status.instance);
         server.notifications.tick();
+        const after = JSON.parse((await server.callTool("h2a_identity_status", {})).content[0].text);
+        assert.equal(after.inbox.pending, 1);
         assert.deepEqual(calls, []);
         assert.equal(existsSync(probe), false);
         assert.doesNotMatch(log, /inbox-wake armed|drive\[/);
