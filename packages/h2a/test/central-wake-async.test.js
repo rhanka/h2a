@@ -531,8 +531,9 @@ for (const async of [false, true]) {
     for (const receipt of [{ outcome: "deferred" }, {}, { outcome: "unresolved", guard: "registry" }]) {
       assert.equal(await attempt(receipt), false);
     }
-    assert.equal(guards.pop(), "helper-unknown");
+    assert.deepEqual(guards.splice(0), ["deferred", "helper-unknown", "helper-unknown"]);
     assert.equal(await attempt({ outcome: "unresolved" }, { H2A_NATIVE_TARGET_SESSION: "fictional-worker" }), false);
+    assert.equal(guards.pop(), "registry");
     assert.equal(await attempt({ outcome: "unresolved" }, { HANG: "1" }), false);
     assert.equal(guards.pop(), "helper-expired");
     assert.equal(await attempt({ outcome: "driven" }), true);

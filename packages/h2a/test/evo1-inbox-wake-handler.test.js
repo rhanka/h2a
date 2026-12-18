@@ -147,24 +147,26 @@ test("inbox-wake handler bounds an inject that never answers instead of wedging 
   }
 });
 
-test("an uncertain helper expiry never replays the same wake on a later poll", async () => {
-  const inbox = [];
-  const receipts = [];
-  let attempts = 0;
-  const handler = createInboxWakeHandler({
-    instance: INSTANCE, readInbox: () => inbox, privateKeyPem: priv(), now,
-    wakeTrace(stage, result) { if (stage === "receipt") receipts.push(result); },
-    driver: { drive(request) {
-      attempts++;
-      request.onGuard?.(attempts === 1 ? "controller-held" : "helper-expired");
-      return false;
-    } }
+for (const guard of ["helper-expired", "helper-unknown"]) {
+  test(`${guard} never replays the same wake on a later poll`, async () => {
+    const inbox = [];
+    const receipts = [];
+    let attempts = 0;
+    const handler = createInboxWakeHandler({
+      instance: INSTANCE, readInbox: () => inbox, privateKeyPem: priv(), now,
+      wakeTrace(stage, result) { if (stage === "receipt") receipts.push(result); },
+      driver: { drive(request) {
+        attempts++;
+        request.onGuard?.(attempts === 1 ? "controller-held" : guard);
+        return false;
+      } }
+    });
+    inbox.push(env("uncertain", "codex:peer:2", "MESSAGE"));
+    assert.equal(await handler(), false);
+    assert.equal(await handler(), false);
+    assert.equal(await handler(), false);
+    assert.equal(attempts, 2, "a zero-write hold retries, an uncertain effect does not");
+    assert.deepEqual(receipts, ["controller-held", guard]);
+    assert.deepEqual(handler.checkpointState().seen, []);
   });
-  inbox.push(env("uncertain", "codex:peer:2", "MESSAGE"));
-  assert.equal(await handler(), false);
-  assert.equal(await handler(), false);
-  assert.equal(await handler(), false);
-  assert.equal(attempts, 2, "a zero-write hold retries, an uncertain effect does not");
-  assert.deepEqual(receipts, ["controller-held", "helper-expired"]);
-  assert.deepEqual(handler.checkpointState().seen, []);
-});
+}
