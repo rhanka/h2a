@@ -821,6 +821,9 @@
     "L0 contract: native-terminal.lf1.sock recovery record",
     "L0 contract: legacy reclaim barrier coded refusal"
   ],
+  "packages/h2a/test/native-cleanse-lockfile.test.js": [
+    "L0 candidate rejects a transitive version absent from package-lock.json"
+  ],
   "packages/h2a/test/native-cleanse-oracle.test.js": [
     "L0 contracts: only the committed state and exact failure signature are accepted",
     "L0 inventory: all frozen artifacts can be observed current",
