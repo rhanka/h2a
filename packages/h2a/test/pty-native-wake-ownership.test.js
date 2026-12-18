@@ -182,7 +182,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     if (mode === "shell") {
       await delay(1000);
       const output = await client.readOutput(terminal, 0);
-      assert.doesNotMatch(output.chunks.map(c => c.data).join(""), /h2a-wake/);
+      assert.doesNotMatch(output.chunks.map(c => c.data).join(""), /\[h2a from=|h2a inbox has pending mail/);
     } else await rounds("reader", 20);
     assert.deepEqual(rows(), []);
     assert.equal(input(), "");
@@ -242,7 +242,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const { payload } = parseSignedDriveInstruction(line);
   assert.equal(payload.from, instance);
   assert.equal(payload.to, instance);
-  assert.ok(payload.instruction.includes("from=" + sender + " "));
+  assert.equal(payload.instruction, "h2a inbox has pending mail.");
   assert.equal(verifySignedDriveInstruction(line, {
     resolvePublicKeys: id => store.listInstanceKeys(id), guard: createReplayGuard(),
   }).ok, true);

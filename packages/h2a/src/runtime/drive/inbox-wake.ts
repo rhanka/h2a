@@ -2,7 +2,7 @@
  * EVO-1 inbox-wake handler (durable bug #3) — the glue between the pure
  * `decideInboxWake` (core) and a `H2ADriver`. On each call it reads the inbox,
  * decides whether anything is new, and if so injects a **signed** drive line
- * carrying the h2a-tagged wake prompt via the injected driver.
+ * carrying only the fixed inbox hint via the injected driver.
  *
  * Driver-injected → unit-testable with `loggingDriver`/a fake; the real wake
  * (waking a live claude/codex) is the `nativeBackchannelDriver` + a live-host
@@ -43,7 +43,7 @@ export interface InboxWakeHandlerDeps {
    * addressed to `instance`; only the transport target uses this volatile id.
    */
   readonly resolveNativeSessionId?: () => string | undefined;
-  /** Clock (drive nonce/at + wake tag). Defaults to `Date.now`. */
+  /** Clock for the signed drive timestamp. Defaults to `Date.now`. */
   readonly now?: () => number;
   /**
    * Hard bound on one injection (ms), applied only when no `journal` is
@@ -78,8 +78,7 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     const eligible = deps.journal ? new Set(deps.journal.eligibleEnvelopeIds(inbox.map(e => e.id))) : undefined;
     const decision = decideInboxWake({
       seen,
-      inbox: eligible ? inbox.filter(e => eligible.has(e.id)) : inbox,
-      nowIso: new Date(now()).toISOString()
+      inbox: eligible ? inbox.filter(e => eligible.has(e.id)) : inbox
     });
     if (!decision) { deps.wakeTrace?.("decision", "idle"); return false; }
     const ids = deps.wakeTrace && decision.fresh.map(e => e.id);

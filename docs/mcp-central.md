@@ -437,6 +437,19 @@ the selected page's main document. Screenshots default to CSS pixels and accept
 
 ## Diagnosing a missing inbox wake
 
+A writable native attachment pauses automatic inbox wakes even while idle.
+Mail can still arrive. Use `/h2a receive` to check it while attached.
+**Save and clear your draft before detaching or releasing control.** A wake
+can resume after release and press Enter on text left in the composer.
+The activity delay and visible draft checks can miss hidden or changed text.
+The attach warning goes to the operator's stderr and stays out of session input.
+
+An eligible terminal wake sends a signed line followed by Enter. After the
+receiver's self-addressed signature header the entire instruction is
+`h2a inbox has pending mail.` The same hint covers one or many messages.
+The signature authenticates the reminder. Check the inbox separately for
+the sender, content and message signature.
+
 For one native launch, set `H2A_WAKE_TRACE_DIR` to a dedicated absolute
 directory in the environment of the process running the inbox reader.
 For example, with an existing private state parent you can use
