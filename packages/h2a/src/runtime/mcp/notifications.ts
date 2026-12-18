@@ -65,11 +65,13 @@ function isInterestedIn(
   return session.subscribedTopics.includes(topic);
 }
 
-function readInboxIds(store: LocalStore, instance: string): string[] {
+// Keep the empty-list fallback, but preserve failure identity through the shared snapshot.
+const unreadableInbox: readonly string[] = Object.freeze([]);
+function readInboxIds(store: LocalStore, instance: string): readonly string[] {
   try {
     return store.readInbox(instance).map((envelope) => envelope.id);
   } catch {
-    return [];
+    return unreadableInbox;
   }
 }
 
@@ -231,6 +233,8 @@ export class NotificationDispatcher {
     this.sink = sink;
   }
 
+  onInboxPoll?: (id: string, ids: readonly string[], failed: boolean) => void;
+
   /**
    * EVO-1 wake hook (bug #3): invoked once per tick, per own session that saw
    * new inbox envelopes. mcp-serve wires this to the inbox-wake handler so an
@@ -391,10 +395,11 @@ export class NotificationDispatcher {
       }
 
       // 2. Inbox arrivals
-      const inboxIds = isInterestedIn(session, "inbox.envelope_arrived")
-        ? [...(snapshot?.inboxIds.get(session.instance) ?? readInboxIds(this.store, session.instance))]
-        : [];
-      if (isInterestedIn(session, "inbox.envelope_arrived")) {
+      const interested = isInterestedIn(session, "inbox.envelope_arrived");
+      const read = interested ? snapshot?.inboxIds.get(session.instance) ?? readInboxIds(this.store, session.instance) : [];
+      const inboxIds = [...read];
+      if (interested) {
+        this.onInboxPoll?.(session.sessionId, read, read === unreadableInbox);
         for (const envelopeId of inboxIds) {
           if (!prev.inbox.envelopeIds.has(envelopeId)) {
             accepted = this.push(session.sessionId, "inbox.envelope_arrived", {
