@@ -475,16 +475,19 @@ test("same conversation and unpinned source are pane no-ops", async () => {
   assert.equal((await unpinned.confirm()).pane.status, "noop");
 });
 
-test("default pane handling is read-only until locked replacement is available", async t => {
+test("default pane writer moves only the pinned source after confirmation", async t => {
   for (const pinned of [false, true]) {
     const f = paneFixture(), dir = join(f.root, ".config", "sentropic", "remote-cli");
     mkdirSync(dir, { recursive: true });
     t.after(() => rmSync(f.root, { recursive: true }));
     const path = join(dir, "config.json");
-    const config = JSON.stringify({ layout: { groups: [{ title: "Garden", pinned: pinned ? [{ convId: f.registry[0].convId }] : [] }] } });
+    const config = JSON.stringify({ layout: { groups: [{ title: "Garden", pinned: pinned ? [{ convId: f.registry[0].convId, label: "Garden lead" }] : [] }] } });
     writeFileSync(path, config);
     delete f.deps.writePortfolioPin;
-    assert.equal((await f.confirm()).pane.status, pinned ? "warning" : "noop");
-    assert.equal(readFileSync(path, "utf8"), config);
+    const result = await f.confirm(() => assert.equal(readFileSync(path, "utf8"), config));
+    assert.equal(result.pane.status, pinned ? "updated" : "noop");
+    assert.equal(result.holder, muse);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).layout.groups[0].pinned,
+      pinned ? [{ convId: f.registry[2].convId, label: "Garden lead" }] : []);
   }
 });

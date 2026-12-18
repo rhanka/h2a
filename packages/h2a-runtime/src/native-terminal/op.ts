@@ -426,6 +426,7 @@ const interactiveDelay = (ms: number): Promise<void> =>
 
 export type NativeTerminalAttachRuntime = {
   connect(): Promise<NativeTerminalAttachClient>;
+  stderr?: { write(line: string): unknown };
   stdin: NodeJS.ReadStream;
   stdout: NodeJS.WriteStream;
   now(): number;
@@ -480,6 +481,7 @@ function defaultTerminalRuntime(): Omit<NativeTerminalAttachRuntime, "connect"> 
 function defaultAttachRuntime(socketPath: string): NativeTerminalAttachRuntime {
   return {
     ...defaultTerminalRuntime(),
+    stderr: process.stderr,
     // runAttach owns and closes every reconnecting client. Keeping these
     // long-lived clients in the one-shot op registry would retain each closed
     // connection until the user eventually detaches.
@@ -2321,6 +2323,7 @@ export async function runAttach(
     rightPanel?: boolean | NativeAttachRightPanelOptions;
   } = {},
 ): Promise<number> {
+  runtime.stderr?.write("[h2a] A writable attachment pauses automatic inbox wakes, even while idle. Use /h2a receive to check mail.\n");
   const stdin = runtime.stdin;
   const stdout = runtime.stdout;
   const statusBar = new NativeStatusBarController(
@@ -3244,9 +3247,11 @@ export async function runNativeTerminalOp(
         });
         return 0;
       }
-      const client = await owningClient(parsed, target.id).then(owner => owner.client, () => undefined);
-      if (!client) {
-        emit({ outcome: "deferred", guard: "unavailable" });
+      let client: NativeTerminalClient;
+      try {
+        ({ client } = await owningClient(parsed, target.id));
+      } catch {
+        emit(parsed.flags.has("wake") ? { outcome: "unavailable" } : { outcome: "deferred", guard: "unavailable" });
         return 0;
       }
       try {
@@ -3264,7 +3269,7 @@ export async function runNativeTerminalOp(
           const guard = message === `terminal session already has a controller: ${target.id}` ? "controller-held"
             : message === `terminal session has recent human activity: ${target.id}` ? "recent-activity"
             : "acquisition";
-          emit({ outcome: "deferred", guard });
+          emit({ outcome: "deferred", guard, ...(parsed.flags.has("wake") && guard === "controller-held" ? { code: guard } : {}) });
           return 0;
         }
         try {
