@@ -505,7 +505,8 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
     const denied = await callTrust(workspace, 'codex');
     // The MCP trust verb proves the role first (inc 7), so a presence carrying
     // another workspace id is refused as not-main-root before the legacy path.
-    assert.equal(denied.error, 'trust-not-main-root: presence is not at the repository main root');
+    assert.match(denied.error, /^trust-not-main-root: presence is not at the repository main root /);
+    assert.ok(denied.error.includes(`repoMainRoot=${wsReal}`));
   }
 
   // 4) Fail closed if derivation fails (missing machine id, unresolvable workspace path, or durable id without git history).

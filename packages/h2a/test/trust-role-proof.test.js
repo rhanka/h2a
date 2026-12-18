@@ -328,15 +328,35 @@ test("a deleted core.worktree still names the setting when Git cannot resolve th
   assert.ok(proof.message.includes(`source=${join(fx.repo, ".git", "config")}`));
 });
 
+test("main-root diagnostics name the included config that supplied core.worktree", (t) => {
+  const fx = fixture(t);
+  // Git can report an included value without using it during repository discovery.
+  // A subdirectory presence ensures refusal independently of that behavior.
+  const subdir = join(fx.repo, "subdir");
+  mkdirSync(subdir);
+  writeRow(fx.root, liveMainRow(fx, spawnAlive(t), {
+    workspace: { id: fx.binding.workspaceId, path: subdir, host: "claude", label: "subdir" },
+  }));
+  const source = join(fx.dir, "checkout settings");
+  const target = join(fx.dir, "redirected");
+  mkdirSync(target);
+  git(fx.repo, "config", "--file", source, "core.worktree", target);
+  git(fx.repo, "config", "--local", "include.path", source);
+  const proof = verifyConductorRoleProofSync(mcpInput(fx));
+  assert.equal(proof.code, "trust-not-main-root");
+  assert.ok(proof.message.includes(`source=${source}`));
+  assert.ok(proof.message.includes(`core.worktree=${target}`));
+});
+
 test("main-root diagnostics keep path ends on one line and omit unrelated config and environment", (t) => {
   const fx = fixture(t);
   writeRow(fx.root, liveMainRow(fx, spawnAlive(t)));
-  const missing = join(fx.dir, "start\n", "x".repeat(200), "y".repeat(200), "end");
+  const missing = join("..", "start\n", "x".repeat(200), "y".repeat(200), "end");
   git(fx.repo, "config", "--local", "fixture.unrelated", "config-sentinel");
   git(fx.repo, "config", "--local", "core.worktree", missing);
   const proof = verifyConductorRoleProofSync(mcpInput(fx, { env: { UNRELATED: "env-sentinel" } }));
   assert.equal(proof.code, "trust-not-main-root");
-  assert.ok(proof.message.includes(`core.worktree=${missing.slice(0, 20)}`));
+  assert.ok(proof.message.includes("core.worktree=../start?"));
   assert.match(proof.message, /….*end/);
   assert.doesNotMatch(proof.message, /[\r\n]|sentinel|x{200}/);
   assert.ok(proof.message.length <= 2048);
@@ -543,6 +563,8 @@ test("handleConductorClaim gate: ~, background, caller mismatch, missing presenc
   git(fx.repo, "worktree", "add", "--quiet", wt, "HEAD");
   const wtClaim = claim(fx.root, { instance: INSTANCE, workspacePath: wt });
   assert.match(wtClaim.error, /trust-not-main-root/);
+  assert.ok(wtClaim.error.includes(`presencePath=${fx.repo}`));
+  assert.ok(wtClaim.error.includes(`claimPath=${wt}`));
   const explicit = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId, workspacePath: wt });
   assert.match(explicit.error, /trust-not-main-root/);
   assert.ok(explicit.error.includes(`presencePath=${fx.repo}`));
