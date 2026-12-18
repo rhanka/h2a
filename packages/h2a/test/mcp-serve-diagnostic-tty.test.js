@@ -398,7 +398,13 @@ test("wake trace rejects temporary, checkout, linked and non-private destination
   assert.equal(fs.readFileSync(file, "utf8"), "untouched");
 });
 
-test("central wake trace distinguishes failed reads, empty polls and targetless refusal", async t => {
+test("central wake trace distinguishes failed reads, empty polls and targetless refusal", t =>
+  checkCentralWakeTrace(t, "codex", ["refused", "idle"]));
+
+test("central wake trace records Claude inbox polls without arming wake or making decisions", t =>
+  checkCentralWakeTrace(t, "claude", []));
+
+async function checkCentralWakeTrace(t, host, expectedDecisions) {
   const { dir, file } = traceVolume(t);
   const root = join(dir, "store");
   const store = createLocalStore({ root });
@@ -408,7 +414,7 @@ test("central wake trace distinguishes failed reads, empty polls and targetless 
   const done = runMcpStdio({
     root, store, stdin, stdout: new PassThrough(), stderr: tty.stream, workspaceRoot: dir,
     sessionEnv: {}, centralAttachment: true, agentPid: process.pid, notifyIntervalMs: 60_000,
-    autoOpen: { instance: "claude:fictitious", host: "claude" },
+    autoOpen: { instance: `${host}:fictitious`, host },
     wake: {
       privateKeyPem: generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }),
       driver: { drive() { drives++; return true; } }, selfWakeTargetRequired: true, wakePendingInbox: true
@@ -416,8 +422,18 @@ test("central wake trace distinguishes failed reads, empty polls and targetless 
     onServer(s) { server = s; }
   });
   try {
+    // Central publishes the session before it finishes arming a wake-capable host.
+    const readyStage = host === "codex" ? "arm" : "route";
+    const readEvents = () => {
+      if (!existsSync(file)) return [];
+      const raw = fs.readFileSync(file, "utf8");
+      assert.doesNotMatch(raw, /canary/);
+      return raw.trim().split("\n").map(line => JSON.parse(line));
+    };
+    const ready = () => readEvents().some(e => e.stage === readyStage);
     const deadline = Date.now() + 3000;
-    while (!server.sessions.list().length && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    while (!ready() && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.ok(ready(), `missing ${readyStage} trace for ${host}`);
     assert.equal(server.sessions.list().length, 1);
     store.readInbox = () => { throw new Error("raw-error-canary"); };
     server.notifications.tick(0);
@@ -430,16 +446,16 @@ test("central wake trace distinguishes failed reads, empty polls and targetless 
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(tty.captured(), "");
     assert.equal(drives, 0);
-    const raw = fs.readFileSync(file, "utf8");
-    assert.doesNotMatch(raw, /canary/);
-    const events = raw.trim().split("\n").map(line => JSON.parse(line));
+    const events = readEvents();
     assert.ok(events.every(e => e.route === "central" && e.role === "provider" && e.targetPresent === false));
-    assert.deepEqual(events.filter(e => e.stage === "decision").map(e => e.result), ["refused", "idle"]);
+    assert.equal(events.some(e => e.stage === "arm"), host === "codex");
+    assert.deepEqual(events.filter(e => e.stage === "decision").map(e => e.result), expectedDecisions);
     assert.ok(events.some(e => e.stage === "read-failed"));
     assert.ok(events.some(e => e.stage === "poll" && !e.ids));
+    assert.ok(events.some(e => e.stage === "poll" && e.ids));
     assert.ok(!events.some(e => e.stage === "receipt"));
   } finally {
     stdin.end();
     await done;
   }
-});
+}
