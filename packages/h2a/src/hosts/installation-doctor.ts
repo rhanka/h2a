@@ -2620,8 +2620,10 @@ function ensurePluginBridgeLockForDoctor(
     // re-provisioned with quarantinePath; an unproven tamper stays refused
     // with the shell-quoted remedy; a host-config conflict propagates the
     // refresh cause instead of a bare install that would fail the same way.
+    let staleWake = false;
     try {
-      readBridgeLock(lockPath);
+      const args = readBridgeLock(lockPath).bridge?.args;
+      staleWake = host === "claude" && Array.isArray(args) && args.some(arg => /^--wake(?:=|$)/.test(arg));
     } catch (readError) {
       const code = (readError as { code?: string }).code ?? "missing_lock";
       if (code === "integrity_mismatch" && existsSync(lockPath)) {
@@ -2653,6 +2655,13 @@ function ensurePluginBridgeLockForDoctor(
         };
         return;
       }
+    }
+    if (staleWake) {
+      const repair = refreshUpgradedPluginLock({ host, configPath, profile: "default", pluginDir, h2aEntry, trackEntry });
+      if (!repair.refreshed) throw new Error(repair.reason ?? "Claude wake flags could not be removed");
+      report.bridgeLock = { lockPath, action: "provisioned", ...(repair.quarantinePath ? { quarantinePath: repair.quarantinePath } : {}),
+        ...(pathFallback ? { pathFallback } : {}) };
+      return;
     }
     const result = rebootstrapMissingPluginLock({
       host,

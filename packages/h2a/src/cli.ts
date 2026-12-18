@@ -2662,6 +2662,8 @@ export async function runMcpServe(
     _instance: string,
     host: string | undefined
   ): NonNullable<RunMcpStdioOptions["wake"]> | undefined => {
+    // A stale launch can still request wake and supply real terminal targets.
+    if (host === "claude" || flags.host === "claude") return undefined;
     // The MCP reader started by the native wrapper owns wake delivery. A
     // provider-started MCP can share its signing identity without firing a second wake.
     if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined)) return undefined;
@@ -2678,7 +2680,6 @@ export async function runMcpServe(
               readinessEnv,
               { async: true }
             );
-      void host;
       return {
         driver,
         privateKeyPem,
@@ -5350,7 +5351,7 @@ function cmdHostSetup(
     return 1;
   }
 
-  // The local stdio endpoint joins the bus, stays current, and is wakeable.
+  // The local stdio endpoint joins the bus and stays current.
   // A remote endpoint owns those concerns itself, so the rendered config is a
   // URL only; local and remote fields are never mixed.
   const wakeEnabled = endpoint === "local" && flags["no-wake"] !== "true";
@@ -5360,7 +5361,7 @@ function cmdHostSetup(
     "--host",
     host,
     "--auto-upgrade",
-    ...(wakeEnabled ? ["--wake", "auto"] : [])
+    ...(wakeEnabled && host !== "claude" ? ["--wake", "auto"] : [])
   ];
   if (endpoint === "local" && !wakeEnabled) {
     streams.stderr.write(
