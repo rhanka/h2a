@@ -23,7 +23,7 @@ process.on("message", () => {
 });
 process.send("running");
 `, { mode: 0o700 });
-  execFileSync("script", ["-qec", 'exec node "$HARNESS" launcher', "/dev/null"], {
+  execFileSync("script", ["-qec", 'node "$HARNESS" launcher; exit $?', "/dev/null"], {
     cwd, stdio: "inherit", timeout: 15000, env: { HOME: cwd, TMPDIR: cwd, H2A_ROOT: join(cwd, "store"),
       SHELL: "/bin/bash", PATH: cwd + ":" + process.env.PATH, HARNESS: harness, SCENARIO: scenario },
   });
@@ -32,7 +32,9 @@ process.send("running");
 
 const linux = { skip: process.platform !== "linux" };
 test("nativeShellIsNotProvider", linux, t => {
-  const { shell, launch, pid, leader } = run(t, "native");
+  const { shell, shellFacet, mismatch, launch, pid, leader } = run(t, "native");
+  assert.equal(shellFacet, null);
+  assert.equal(mismatch, null);
   assert.equal(shell, null);
   assert.ok(launch, "missing foreground provider observation");
   assert.equal(launch.agentProcessIdentity.pid, pid);
@@ -68,8 +70,15 @@ test("reportedShimPidCannotProveCentralAncestry", linux, t => {
   assert.deepEqual(rows, []);
 });
 test("scrubbedChildStillDenied", linux, t => {
-  const { opened, claim, rows } = run(t, "child");
+  const { opened, claim, rows, launch } = run(t, "child");
+  assert.deepEqual(launch.origin, ["CLAUDE_CODE_CHILD_SESSION"]);
   assert.equal(opened.providerEvidence, undefined);
   assert.match(claim.error, /attachment-provider-unverified|trust-caller-subagent-forbidden/);
+  assert.deepEqual(rows, []);
+});
+test("a different signer generation cannot claim against the original open", linux, t => {
+  const { opened, claim, rows } = run(t, "rotated");
+  assert.equal(opened.providerEvidence.attemptId, "generation-1");
+  assert.match(claim.error, /attachment-provider-unverified/);
   assert.deepEqual(rows, []);
 });

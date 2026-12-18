@@ -29,11 +29,11 @@ function fixture(t) {
 const delegation = { origin: "mcp:h2a_run", delegatorInstance: "codex:fixture:aaaaaaaaaaaa", delegatorTmuxSession: "h2a-fixture" };
 const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
 
-test("MCP claims a Git workspace by path and delegates to its nested worktree from tmux", {
+test("unverified stdio cannot claim, CONTROL delegates to the nested worktree from tmux", {
   skip: process.platform !== "linux",
 }, () => assertMcpDelegation(false));
 
-test("central MCP launches Vibe using the conductor attachment's terminal", {
+test("central refuses the shim claim and launches Vibe for CONTROL", {
   skip: process.platform !== "linux",
 }, () => assertMcpDelegation(true));
 
@@ -110,6 +110,9 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
     const claimByPath = await call("h2a_conductor_claim", { instance, workspacePath: checkout });
     const readByPath = await call("h2a_conductor", { workspacePath: checkout });
     const readById = await call("h2a_conductor", { workspaceId });
+    assert.equal(claimByPath.error, "attachment-provider-unverified");
+    if (useCentral) assert.equal(claimByPath.transport, "central");
+    createLocalStore({ root }).grantOrgMembership({ instance, role: "CONTROL", scope: workspaceId });
     const run = { profile: "vibe", name: "fixture-build", workspace: workspacePath,
       prompt: "Fictitious brief", background: true, role: "build", model: "deepseek-4.1-flash" };
     const started = await call("h2a_run", run);
@@ -119,11 +122,11 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
       result = await call("h2a_run", run);
     }
     assert.deepEqual({
-      claimId: claimByPath.workspaceId, byPath: claimByPath.conductor, live: claimByPath.live,
+      live: readByPath.live,
       readByPath: readByPath.conductor, readById: readById.conductor, terminal: presence.launchContext.tmux.session,
       state: result.state, error: result.error, exitCode: result.exitCode,
     }, {
-      claimId: workspaceId, byPath: instance, live: true, readByPath: instance, readById: instance, terminal: "h2a-fixture",
+      live: true, readByPath: null, readById: null, terminal: "h2a-fixture",
       state: "done", error: undefined, exitCode: 0,
     });
     const plainDirectory = join(checkout, ".tmp", "not-a-worktree");
@@ -132,7 +135,7 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
     assert.match(invalid.error, /dedicated linked Git worktree/);
     const released = await call("h2a_conductor_release", { instance, workspacePath: checkout });
     assert.match(released.error, /unverified-release/);
-    assert.equal((await call("h2a_conductor", { workspacePath: checkout })).claimedBy, instance);
+    assert.equal((await call("h2a_conductor", { workspacePath: checkout })).claimedBy, null);
     deletePresence(root, presence.sessionId);
     const unclaimed = await call("h2a_run", { ...run, name: "fixture-unclaimed" });
     assert.match(unclaimed.error, /live conductor or swarm/);

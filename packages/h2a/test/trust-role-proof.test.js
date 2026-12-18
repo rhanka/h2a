@@ -13,7 +13,7 @@
  * Fictitious instances/repos only; live pids are short-lived node children
  * spawned by this file and always reaped.
  */
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureProvider, fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -147,7 +147,7 @@ function seedClaim(fx, instance = INSTANCE) {
 /** The handler falls back to the ambient env; this suite may itself run inside a
  * background h2a session, so pin an empty env unless a case supplies one. */
 function claim(root, args, options = {}) {
-  return handleConductorClaim(root, args, { env: { H2A_SESSION_CLASS: "human" }, identity: { state: "identity_ready", instance: args.instance, sessionId: "sess:main" }, ...options });
+  return handleConductorClaim(root, args, { provider: fixtureProvider, env: { H2A_SESSION_CLASS: "human" }, identity: { state: "identity_ready", instance: args.instance, sessionId: "sess:main" }, ...options });
 }
 
 function mcpInput(fx, overrides = {}) {
@@ -365,7 +365,7 @@ test("main-root diagnostics keep path ends on one line and omit unrelated config
 
 test("a main-root presence still claims and proves its role without refusal diagnostics", (t) => {
   const fx = fixture(t);
-  writeRow(fx.root, liveMainRow(fx, spawnAlive(t)));
+  writeRow(fx.root, liveMainRow(fx, spawnAlive(t), fixtureAttachment(INSTANCE)));
   const accepted = claim(fx.root, { instance: INSTANCE, workspacePath: fx.repo });
   assert.equal(accepted.claimedBy, INSTANCE);
   const proof = verifyConductorRoleProofSync(mcpInput(fx));
@@ -532,7 +532,7 @@ test("SessionRegistry.open fails with session_concurrent_instance_conflict on a 
 test("handleConductorClaim: main-root claim stamps gitCommonDir and elects the caller", (t) => {
   const fx = fixture(t);
   const alive = spawnAlive(t);
-  writeRow(fx.root, liveMainRow(fx, alive));
+  writeRow(fx.root, liveMainRow(fx, alive, fixtureAttachment(INSTANCE)));
   const result = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
   assert.ok(!("error" in result), JSON.stringify(result));
   assert.equal(result.conductor, INSTANCE);
@@ -755,8 +755,8 @@ test("B5: the MCP server hands the attachment env to the claim gate", (t) => {
     process.env.H2A_SESSION_CLASS = "background";
     const human = createMcpServer({ root: fx.root, focusEnv: { H2A_SESSION_CLASS: "human" },
       identity: { status: () => ({ state: "identity_ready", instance: INSTANCE, sessionId: "sess:main" }) } });
-    const allowed = human.callTool("h2a_conductor_claim", { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
-    assert.ok(!("error" in allowed), JSON.stringify(allowed));
+    const unverified = human.callTool("h2a_conductor_claim", { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
+    assert.equal(unverified.error, "attachment-provider-unverified");
   } finally {
     if (saved === undefined) delete process.env.H2A_SESSION_CLASS;
     else process.env.H2A_SESSION_CLASS = saved;
@@ -1138,7 +1138,7 @@ test("R3 (B2): a valid main-root workspacePath claim is accepted next to a sibli
   const fx = clonePair(t);
   const aliveA = spawnAlive(t);
   const aliveB = spawnAlive(t);
-  writeRow(fx.root, liveMainRow(fx, aliveA, { sessionId: "sess:a" }));
+  writeRow(fx.root, liveMainRow(fx, aliveA, { ...fixtureAttachment(INSTANCE), sessionId: "sess:a" }));
   writeRow(fx.root, row({
     sessionId: "sess:b",
     instance: INSTANCE,
@@ -1209,7 +1209,7 @@ test("R7 (B3): a legacy workspaceId over a git path cannot claim when the bindin
 test("R8 (M1): child markers, a failed identity and a foreign identity session cannot claim", (t) => {
   const fx = fixture(t);
   const alive = spawnAlive(t);
-  writeRow(fx.root, liveMainRow(fx, alive));
+  writeRow(fx.root, liveMainRow(fx, alive, fixtureAttachment(INSTANCE)));
   const args = { instance: INSTANCE, workspaceId: fx.binding.workspaceId };
   for (const marker of ["H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"]) {
     const refused = claim(fx.root, args, { env: { [marker]: "1" } });

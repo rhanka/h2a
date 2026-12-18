@@ -1335,6 +1335,7 @@ export function checkConductorClaim(
   root: string,
   args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined,
   options?: { identity?: { state?: string; instance?: string; sessionId?: string }; env?: Readonly<Record<string, string | undefined>>;
+    provider?: import("../governance/claims.js").ProviderProof; transport?: H2ASession["providerTransport"];
     transfer?: { id: string; actorKeys: readonly string[]; ref: string; receiver: string; participants: H2ASession[] } }, append = false, release = false
 ): McpToolResult | McpErrorResult {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
@@ -1353,6 +1354,8 @@ export function checkConductorClaim(
     return { error: "h2a_conductor_claim: trust-caller-unverified: caller instance does not match the claimed instance" };
   }
 
+  if (options?.transport === "central") return { ok: false, error: "attachment-provider-unverified", transport: "central", changed: false,
+    refusals: ["Central cannot tie this connection to the provider. Keep the session open and use verified direct stdio or reconcile with the operator."] };
   const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
@@ -1392,6 +1395,8 @@ export function checkConductorClaim(
     if (before.reason || !before.standing) return { error: before.reason ?? "claim-journal-unavailable" };
     if (release ? !transfer || before.claimedBy !== claimInstance || before.standing[0]?.at !== transfer.ref : before.standing.length)
       return { error: "conductor-claim-conflict" };
+    const providerEvidence = options?.provider?.(presence);
+    if (!providerEvidence || presence.providerTransport !== "stdio" || JSON.stringify(providerEvidence) !== JSON.stringify(presence.providerEvidence)) return { error: "attachment-provider-unverified", changed: false };
     withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
       withLockSync(join(canonical, "registry", ".lock"), () => {
         const { events, file, revision } = claimJournal(canonical);
@@ -1405,15 +1410,18 @@ export function checkConductorClaim(
         const fresh = listPresence(canonical, { sweep: false });
         for (const p of transfer?.participants ?? [presence]) {
           const rows = fresh.filter(s => s.mirroredAt === undefined && s.instance === p.instance && s.workspace?.path === binding.repoMainRoot), row = rows[0];
+          if (row && (row.providerTransport !== "stdio" || !row.providerEvidence?.attemptId || row.providerEvidence.sessionClass !== "human" ||
+              JSON.stringify(row.providerEvidence) !== JSON.stringify(p.providerEvidence))) throw new Error("claim-participant-changed");
           if (rows.length !== 1 || row.state !== "live" || row.sessionId !== p.sessionId || row.workspace?.id !== workspaceId || Date.parse(row.heartbeatAt) > Date.now() ||
               !row.pid || row.pid !== p.pid || row.startTime !== p.startTime || !hasLivePresenceOwner(row) ||
               (row.startTime === undefined ? row.pid !== process.pid : observeProcess(row.pid).startTime !== row.startTime)) throw new Error("claim-participant-changed");
         }
         const at = nowIso(), decisionId = crypto.randomUUID();
         if (last && at <= last.at) throw new Error("claim-order-ambiguous");
-        const decision = { version: 1, decisionId, revision, type: release ? "release" : "claim", workspaceId, gitCommonDir,
+        const decision = { version: 1, providerEvidence, decisionId, revision, type: release ? "release" : "claim", workspaceId, gitCommonDir,
           instance: claimInstance, at, sessionId: presence.sessionId, switchId: transfer?.id, receiver: release ? transfer?.receiver : undefined };
-        try { appendDurable(file, JSON.stringify(decision) + "\n", () => claimJournal(canonical).revision === revision); }
+        try { appendDurable(file, JSON.stringify(decision) + "\n", () => claimJournal(canonical).revision === revision &&
+          JSON.stringify(options?.provider?.(presence)) === JSON.stringify(providerEvidence)); }
         catch (error) {
           throw claimJournal(canonical).events.at(-1)?.decisionId === decisionId ? new Error("claim-durability-uncertain " + decisionId) : error;
         }
