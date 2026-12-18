@@ -207,6 +207,10 @@ test("2a: registry-bridge serve --auto-upgrade writes ONLY the plugin lock (neve
       assert.ok(!existsSync(receiptPath), "serve --auto-upgrade must never create or overwrite receipt");
       assert.ok(!existsSync(localBinH2a), "serve --auto-upgrade must never write ~/.local/bin/h2a");
       assert.ok(delegatedFlags !== null, "delegated to central attachment shim after re-bootstrap");
+      assert.equal(delegatedFlags.wake, undefined, "stale Claude wake cannot reach central");
+      assert.equal(delegatedFlags["auto-open"], "true");
+      assert.equal(delegatedFlags["auto-upgrade"], "true");
+      assert.ok(!JSON.parse(readFileSync(lockPath, "utf8")).bridge.args.includes("--wake"));
       assert.equal(delegatedFlags["config"], undefined, "config flag must not be forwarded in passthrough");
       assert.equal(delegatedFlags["plugin-dir"], undefined, "plugin-dir flag must not be forwarded in passthrough");
 
