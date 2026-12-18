@@ -403,7 +403,7 @@ test("switchUsesInjectedConfigHome", async t => {
     }
     const result = await f.confirm();
     assert.deepEqual(resolved, dir === "remote-cli" ? [f.root] : []);
-    assert.deepEqual(f.paneWrites, [{
+    assert.deepEqual(f.paneWrites.map(({ switchProof, ...args }) => args), [{
       action: "replace", configPath: dir === "h2a" ? configPath : join(f.root, "custom.json"),
       convId: f.registry[0].convId, replacement: f.registry[2].convId,
     }]);
@@ -490,4 +490,84 @@ test("default pane writer moves only the pinned source after confirmation", asyn
     assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).layout.groups[0].pinned,
       pinned ? [{ convId: f.registry[2].convId, label: "Garden lead" }] : []);
   }
+});
+
+async function attendedPane(t) {
+  const f = paneFixture();
+  delete f.deps.writePortfolioPin;
+  mkdirSync(f.root, { recursive: true });
+  t.after(() => rmSync(f.root, { recursive: true }));
+  const path = join(f.root, "layout.json");
+  f.deps.resolveConfigPath = () => path;
+  const before = { layout: { groups: [{ title: "Garden", pinned: [
+    { convId: f.registry[2].convId, label: "Second", color: "blue" },
+    { convId: "worker", label: "Worker" },
+    { convId: f.registry[0].convId, label: "First", role: "conductor" },
+  ] }] } };
+  writeFileSync(path, JSON.stringify(before));
+  assert.equal((await f.confirm()).pane.status, "updated");
+  const reverseId = randomUUID();
+  f.doc.text = f.handover(muse, f.claims[0].at, reverseId, "claude", "opus");
+  const handback = () => verifiedTransfer(f)(muse, source, reverseId);
+  const read = () => JSON.parse(readFileSync(path, "utf8"));
+  const journal = () => readFileSync(join(f.root, "policy-journal.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  return { f, before, path, read, journal, handback, reverseId };
+}
+
+test("handbackRestoresBothSlotsOnce", async t => {
+  const { f, before, read, journal, handback, reverseId } = await attendedPane(t);
+  assert.equal(read().layout.groups[0].pinned.length, 2);
+  assert.equal((await handback()).pane.status, "updated");
+  assert.deepEqual(read(), before);
+  const entries = journal();
+  const [forward, reverse] = entries.filter(e => e.pane).map(e => e.pane);
+  assert.equal(forward.id, f.id);
+  assert.equal(forward.scope, scope);
+  assert.equal(forward.sourceRun, source);
+  assert.equal(forward.receiverRun, muse);
+  assert.equal(forward.groupKey, "title:Garden");
+  assert.equal(reverse.id, reverseId);
+  assert.equal(reverse.reverseOf, f.id);
+  const release = f.messages.find(e => {
+    const body = JSON.parse(e.body.text);
+    return body.phase === "RELEASED" && body.id === reverseId;
+  });
+  const replay = await f.turn(source, "claim", release.id);
+  assert.equal(replay.phase, "CONFIRMED");
+  assert.equal(replay.pane.status, "noop");
+  assert.deepEqual(read(), before);
+  assert.deepEqual(journal(), entries);
+});
+
+test("ownerEditStopsReversal", async t => {
+  for (const remove of [false, true]) {
+    const { path, read, journal, handback } = await attendedPane(t);
+    const edited = read(), pins = edited.layout.groups[0].pinned;
+    if (remove) pins.pop();
+    else pins.at(-1).label = "Owner choice";
+    writeFileSync(path, JSON.stringify(edited));
+    const entries = journal();
+    const result = await handback();
+    assert.equal(result.holder, source);
+    assert.equal(result.pane.status, "warning");
+    assert.deepEqual(read(), edited);
+    assert.deepEqual(journal(), entries);
+  }
+});
+
+test("a changed returning conversation cannot consume the forward receipt", async t => {
+  const { f, read, handback } = await attendedPane(t);
+  const prior = read();
+  f.registry[0].convId = randomUUID();
+  assert.equal((await handback()).pane.status, "warning");
+  assert.deepEqual(read(), prior);
+});
+
+test("ambiguous signed release history leaves the pane alone on handback", async t => {
+  const { f, read, handback } = await attendedPane(t);
+  const prior = read();
+  const release = f.messages.map(e => JSON.parse(e.body.text)).find(b => b.phase === "RELEASED");
+  f.reply(source, muse, { ...release, id: randomUUID() });
+  assert.equal((await handback()).pane.status, "warning");
+  assert.deepEqual(read(), prior);
 });

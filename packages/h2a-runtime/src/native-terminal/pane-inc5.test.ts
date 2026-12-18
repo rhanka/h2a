@@ -556,7 +556,7 @@ describe("L5 acceptance row 5: station ordered queue, zero launch in consultatio
         },
       },
     });
-    useHome(station.home);
+    // Only snapshotOptions.home identifies this layout. The process config stays separate.
     const configDir = join(station.home, ".config", "sentropic", "h2a");
     const cwd = join(station.home, "src", "orchard");
     mkdirSync(configDir, { recursive: true });
