@@ -481,8 +481,11 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     provider: request => {
       const e = observe(), status = e && identityStatus();
       const attemptId = status && "attemptId" in status ? status.attemptId : undefined;
-      return { providerTransport: transport, providerEvidence: e && (request.pid ?? process.pid) === process.pid &&
-        e.cwd === request.workspace?.path && request.instance.startsWith(e.host + ":") && (!request.host || request.host === e.host) ? { ...e, attemptId } : undefined };
+      const proven = e && (request.pid ?? process.pid) === process.pid &&
+        e.cwd === request.workspace?.path && request.instance.startsWith(e.host + ":") && (!request.host || request.host === e.host);
+      // Session rows are canonical JSON in checkpoints: never nest an undefined attemptId.
+      return { providerTransport: transport,
+        providerEvidence: proven ? (attemptId === undefined ? e : { ...e, attemptId }) : undefined };
     },
     autoHeartbeat: false,
     ...(options.sessions ?? {})
