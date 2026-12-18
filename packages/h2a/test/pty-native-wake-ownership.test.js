@@ -78,7 +78,7 @@ async function launch(t, mode) {
   const [first, second] = reverse ? ["provider", "reader"] : ["reader", "provider"];
   mark("start-" + first);
   if (mode === "boundary") mark("hold-repair");
-  const stock = ["companion", "other-launch", "no-binding", "no-host"].includes(mode);
+  const stock = ["companion", "other-launch", "no-binding", "no-host", "no-auto-open"].includes(mode);
   const custom = mode === "custom";
   if (stock) mark(mode);
   if (custom) {
@@ -91,7 +91,7 @@ async function launch(t, mode) {
   const options = stock || custom ? ["--h2a", "--background"] : mode === "default" ? [] : ["--no-h2a"];
   env.H2A_UPGRADE_REEXECED = "1";
   const launch = spawnSync(process.execPath, [bin, "run", "muse", work, "--name", "saffron",
-    "--no-attach", ...options, "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: 20_000 });
+    "--no-attach", ...options, "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: stock || custom ? 35_000 : 20_000 });
   assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
@@ -156,6 +156,14 @@ async function launch(t, mode) {
     assert.deepEqual(before.companions, [companion.instance]);
   }
   mark("start-" + second);
+  if (mode === "no-auto-open") {
+    await wait("disabled");
+    const report = addresses();
+    assert.equal(report.status, "split/unbound");
+    assert.equal(report.sendTo, undefined);
+    assert.deepEqual(report.instances, [instance]);
+    return;
+  }
   const winner = await open(second);
   if (stock) {
     const provider = JSON.parse(read("provider.launch"));
@@ -204,6 +212,13 @@ async function launch(t, mode) {
     assert.deepEqual(store.readInbox(instance), [sent.envelope]);
     assert.deepEqual(store.readInbox(companion.instance), [old]);
     assert.equal(read("provider.arms"), "");
+    mark("stop-provider");
+    await until("provider withdrawal", () => !rows().some(row => row.sessionId === winner.sessionId));
+    const after = addresses();
+    assert.equal(after.status, "split/unbound");
+    assert.equal(after.sendTo, undefined);
+    assert.deepEqual(store.readInbox(instance), [sent.envelope]);
+    assert.deepEqual(store.readInbox(companion.instance), [old]);
     return;
   }
   let mail;
@@ -297,7 +312,7 @@ async function launch(t, mode) {
 }
 
 test("stock_muse_companion_is_separate_and_provider_reclaims_only_its_launch", t => launch(t, "companion"));
-for (const mode of ["no-binding", "other-launch", "no-host"]) {
+for (const mode of ["no-binding", "other-launch", "no-host", "no-auto-open"]) {
   test("Muse reports split/unbound for " + mode, t => launch(t, mode));
 }
 test("native Muse preserves the custom companion command", t => launch(t, "custom"));

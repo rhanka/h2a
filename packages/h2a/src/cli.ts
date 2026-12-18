@@ -331,6 +331,7 @@ import {
   identityKeyPaths,
   resolveLiveIdentity
 } from "./runtime/identity/index.js";
+import { museAddresses, museProviderStart } from "./runtime/identity/muse-addresses.js";
 import { readNativeLaunchPresence } from "./runtime/identity/resolver.js";
 import {
   buildEnrollmentProof,
@@ -626,6 +627,7 @@ export function renderCliHelp(
     "  h2a status [--root <path>] [--scope <s>] [--instance <i>]",
     "  h2a status --human [--watch] [--tmux-session <exact>] [--interval <duration>]   (read-only tmux/work/gateway/inbox/loop status; --bar is the terse tmux segment)",
     "  h2a sessions [--root <path>] [--scope <s>] [--instance <i>]",
+    "  h2a sessions --muse <native-session> [--root <path>]   (check separate inboxes and the verified send destination)",
     "  h2a thread --id <threadId> --instance <self> [--root <path>]   (the ordered conversation for a thread, from your inbox+outbox)",
     "  h2a keys generate --instance <id> [--out <dir>] [--root <path>]",
     "  h2a keys add --instance <id> --public-key <pem-file> [--root <path>]",
@@ -2645,7 +2647,11 @@ export async function runMcpServe(
     // The worker sends the real workspace object over IPC (typed `unknown` there
     // because IPC carries no nominal types); it is an H2AWorkspaceRef at runtime.
     const workspace = identity.workspace as H2AWorkspaceRef | undefined;
+    const providerStart = host === "muse" && flags["auto-open"] !== undefined && nativePresence &&
+      !io.centralAttachment && nativeSessionId === undefined && flags.instance === undefined &&
+      identity.action === "reclaim" && identity.privateKeyPath ? museProviderStart(readinessEnv) : undefined;
     return {
+      ...(providerStart ? { museProviderStart: providerStart } : {}),
       instance: identity.instance,
       ...(host ? { host } : {}),
       ...(workspace !== undefined ? { workspace } : {}),
@@ -6089,6 +6095,14 @@ function cmdSessions(
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
   try {
+    if (flags.muse !== undefined) {
+      if (!flags.muse.startsWith("h2a-") || flags.scope || flags.instance || flags.name) {
+        streams.stderr.write("h2a sessions: use --muse <h2a-session> without presence filters\n");
+        return 1;
+      }
+      streams.stdout.write(JSON.stringify(museAddresses(root, flags.muse), null, 2) + "\n");
+      return 0;
+    }
     let sessions = listPresence(root);
     if (flags.scope) {
       const wanted = flags.scope;

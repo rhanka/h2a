@@ -49,3 +49,23 @@ their own rule (`H2A_DIRECT_ROUTING_SCRUB`).
   `HEADLESS_WRAPPER`, sidecar window wrappers) unset the markers again right
   before the CLI exec, after any login/init script, prefixes included.
 - The local remote-control runner (`run.ts`) scrubs its PTY child env.
+
+## Choosing the native Muse inbox
+
+The optional companion is off by default. With `h2a run muse --h2a`, the stock
+companion uses `--host agent` and has its own `agent:…` inbox. A shared terminal
+does not join the inboxes. Custom companion commands run unchanged.
+
+Use the terminal name printed at launch, for example
+`h2a sessions --muse h2a-saffron`. The result lists full addresses under
+`instances` and `companions`. When `status` is `verified`, copy the full
+`sendTo` value into `h2a send <sendTo> "message"` or the `to` field of
+`h2a_send`. Earlier mail stays at its original address.
+
+A `split/unbound` result omits `sendTo`. Allow time for the provider to start
+and check its own MCP configuration for `mcp-serve --host muse --auto-open`.
+It must inherit the launch binding from Muse. Do not copy the binding into
+a companion. The check requires a live provider that reclaimed the launch
+identity, readable Linux process ancestry and an unambiguous presence.
+A wrapper alone or a provider whose row was superseded cannot confirm the
+address. This check does not install Muse integration or confirm delivery.
