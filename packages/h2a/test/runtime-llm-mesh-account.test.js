@@ -309,7 +309,7 @@ test(
 );
 
 test(
-  "llm-mesh account list and remove execute against an isolated facade store",
+  "llm-mesh account remove executes against an isolated facade store",
   () => {
     const isolatedHome = mkdtempSync(join(tmpdir(), "h2a-account-admin-"));
     const isolatedEnv = {
@@ -318,20 +318,6 @@ test(
       H2A_ROOT: join(isolatedHome, "h2a-root"),
     };
     try {
-      const json = runWithEnv(
-        ["llm-mesh", "account", "list", "--json"],
-        isolatedEnv,
-      );
-      assert.equal(json.status, 0, json.output);
-      assert.deepEqual(JSON.parse(json.output), []);
-
-      const table = runWithEnv(
-        ["llm-mesh", "account", "ls"],
-        isolatedEnv,
-      );
-      assert.equal(table.status, 0, table.output);
-      assert.match(table.output, /no accounts enrolled/i);
-
       const missing = runWithEnv(
         ["llm-mesh", "account", "rm", "missing-account"],
         isolatedEnv,

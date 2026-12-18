@@ -4,7 +4,6 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createLlmMeshFacade, type LlmMeshAdministrativeFacade, type LlmMeshFacade } from "@sentropic/cluster-mesh/llm-mesh/facade";
-import type { AccountPublic } from "@sentropic/cluster-mesh/llm-mesh/enrollment";
 import { readPrivateSeatFile, resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { SeatMaterializationError, validateSeatBundleForMaterialization } from "./cli-seat-materialization.js";
 import { SEAT_BUNDLE_MAX_BYTES, SEAT_PACKAGE_PROVIDER_ID, type SeatCli5, type SyntheticSeatBundleV1 } from "./cli-seat-fixtures.js";
@@ -702,15 +701,6 @@ export async function enrollViaFacade(
   return { accountId: completed.accountId, provider, label: completed.label };
 }
 
-export async function listAccountsViaFacade(
-  options: FacadeAccountOptions = {},
-): Promise<readonly AccountPublic[]> {
-  const facade = options.facade ?? createCliLlmMeshFacade();
-  return facade.listAccounts({
-    ownerScope: options.ownerScope ?? llmMeshOwnerScopeRef(),
-  });
-}
-
 export async function removeAccountViaFacade(
   accountId: string,
   options: FacadeAccountOptions = {},
@@ -721,10 +711,12 @@ export async function removeAccountViaFacade(
   });
 }
 
+type AccountPublic = { accountId: string; accountLabel: string; providerId: string; status: string;
+  createdAt: string | null; updatedAt: string | null };
 function publicAccountProjection(account: AccountPublic): AccountPublic {
   return {
     accountId: account.accountId,
-    ...(account.accountLabel ? { accountLabel: account.accountLabel } : {}),
+    accountLabel: account.accountLabel,
     providerId: account.providerId,
     status: account.status,
     createdAt: account.createdAt,
@@ -747,7 +739,7 @@ export function formatLlmMeshAccountList(
     account.providerId,
     account.accountLabel ?? "-",
     account.status,
-    account.createdAt,
+    account.createdAt ?? "-",
   ]);
   const headers = ["ID", "PROVIDER", "LABEL", "STATUS", "ENROLLED"];
   const widths = headers.map((header, index) => Math.max(
