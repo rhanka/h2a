@@ -18,6 +18,7 @@ export const WAKE_INJECT_DEADLINE_MS = 30_000;
 export const WAKE_MAX_ATTEMPTS = 5;
 export const WAKE_RETRY_DELAYS_MS = [0, 250, 1000, 4000];
 export const WAKE_ATTEMPTS_EXHAUSTED = 'wake_attempts_exhausted';
+export const WAKE_RECEIPT_UNKNOWN = 'native_wake_receipt_unknown';
 export const WAKE_SELF_UNREACHABLE = 'self_addressed_unreachable';
 // Legacy intents lack `attempts`: derive them from revision instead of resetting to 0.
 export const priorAttempts = v => v ? (v.attempts ?? Math.floor(Math.max(0, (v.revision ?? 1) - 1) / 2)) : 0;
@@ -51,17 +52,19 @@ export function settleWithinDeadline(fn, deadlineMs) {
   });
 }
 
+/** @typedef {boolean | 'controller-held' | 'unavailable' | 'refused' | 'deferred' | 'accepted' | 'unknown'} WakeDriveResult */
+
 /**
  * Injects one signed wake line under a deadline.
- * `delivered` is true only when the driver answered `true` in time; an expiry
+ * `delivered` is true only when the driver confirmed acceptance in time; an expiry
  * and a failure both leave the effect unproven, and the outcome says which.
- * @param {(line: string) => boolean | Promise<boolean>} inject
+ * @param {(line: string) => WakeDriveResult | Promise<WakeDriveResult>} inject
  * @param {string} line
  * @param {number} deadlineMs
  */
 export async function injectWithinDeadline(inject, line, deadlineMs) {
   const outcome = await settleWithinDeadline(() => inject(line), deadlineMs);
-  return { delivered: outcome.state === 'settled' && outcome.value === true, outcome };
+  return { delivered: outcome.state === 'settled' && (outcome.value === true || outcome.value === 'accepted'), outcome };
 }
 
 export class WakeJournal {
@@ -162,20 +165,28 @@ export class WakeJournal {
       await this.ledger.finishAsync(ticket.operation, { state: 'unknown', error: String(outcome.error) }, true);
       return false;
     }
-    if (outcome.value !== true && outcome.value !== false) {
+    const receipt = outcome.value;
+    if (receipt === 'unknown') {
+      // The helper is finished. Leave the intent unknown, with no live work to drain.
+      await this.ledger.abandonAsync(ticket.operation, { state: 'unknown', reason: WAKE_RECEIPT_UNKNOWN });
+      return false;
+    }
+    const refused = receipt === 'refused';
+    const deferred = receipt === false || receipt === 'controller-held' || receipt === 'unavailable' || receipt === 'deferred';
+    if (!delivered && !refused && !deferred) {
       await this.ledger.finishAsync(ticket.operation, { state: 'unknown' }, true); return false;
     }
     // #939: the last attempt settles undeliverable, never delivered; settle its operation first, outside any lock, so a crash leaves no blocker.
-    const exhausted = !delivered && ticket.attempts >= this.maxAttempts;
+    const exhausted = deferred && ticket.attempts >= this.maxAttempts;
     if (exhausted) {
       await this.ledger.abandonAsync(ticket.operation, { state: 'unknown',
         reason: WAKE_ATTEMPTS_EXHAUSTED, attempts: ticket.attempts });
     }
     await this.registry.withLockAsync(() => {
       const updated = replaceState(ticket.path, { ...ticket.started.value, revision: ticket.started.value.revision + 1,
-        state: delivered ? 'delivered' : exhausted ? 'undeliverable' : 'deferred', result: delivered,
-        nextAttemptAt: delivered || exhausted ? 0 : this.now() + this.retryDelayMs(ticket.attempts),
-        reason: exhausted ? WAKE_ATTEMPTS_EXHAUSTED : null }, 'wakeIntent', ticket.started);
+        state: delivered ? 'delivered' : refused || exhausted ? 'undeliverable' : 'deferred', result: delivered,
+        nextAttemptAt: deferred && !exhausted ? this.now() + this.retryDelayMs(ticket.attempts) : 0,
+        reason: exhausted ? WAKE_ATTEMPTS_EXHAUSTED : typeof receipt === 'string' && !delivered ? receipt : null }, 'wakeIntent', ticket.started);
       this.registry.recordWakeIntent(ticket.path, updated.value);
       this.registry.bump();
       if (!exhausted) this.ledger.finish(ticket.operation, { delivered });

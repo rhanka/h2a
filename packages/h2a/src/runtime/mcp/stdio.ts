@@ -5,13 +5,12 @@ import { randomUUID } from "node:crypto";
 import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 
-import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, type H2AWorkspaceRef } from "@sentropic/h2a";
+import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS, type H2ASession, type H2AWorkspaceRef } from "@sentropic/h2a";
 
-import { createInboxWakeHandler } from "../drive/inbox-wake.js";
+import { createInboxWakeHandler, type InboxWakeDriver } from "../drive/inbox-wake.js";
 import {
   detectLocalLaunchContext,
-  detectTmuxLaunchContext,
-  type H2ADriver
+  detectTmuxLaunchContext
 } from "../drive/index.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { createLocalStore } from "../local-files/index.js";
@@ -19,6 +18,7 @@ import { reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJ
 import { agentVersion } from "../version/agent-version.js";
 import { currentCliVersion } from "../upgrade/index.js";
 import { captureHostOperatorNotices } from '../../hosts/operator-notices.js';
+import { createWakeTrace, type WakeTrace } from "./wake-trace.js";
 import { getActiveMcpTrace } from "./phase-trace.js";
 import { wrapDiagnosticStream } from "./diagnostic-log.js";
 import {
@@ -187,7 +187,7 @@ export interface RunMcpStdioOptions {
    * is the real wake.
    */
   wake?: {
-    readonly driver: H2ADriver;
+    readonly driver: InboxWakeDriver;
     readonly privateKeyPem: string;
     /** Concrete native PTY session receiving the signed self-wake line. */
     readonly nativeSessionId?: string;
@@ -519,6 +519,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // unit tests and normal CLI verbs → every call is a no-op. It only ever
   // writes to stderr, never to the JSON-RPC stdout stream.
   const trace = getActiveMcpTrace();
+  let wakeTrace: WakeTrace | undefined;
   // Only the FIRST tool response is the calibration milestone; the rest are
   // still measured but tagged distinctly.
   let firstToolCallTraced = false;
@@ -630,7 +631,10 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       ...(options.centralAttachment && options.agentPid === undefined ? { requireExplicitPid: true } : {})
     },
     notifications: {
-      onError: (error) => stderr.write(`h2a mcp-serve: notification scan failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`),
+      onError: (error) => {
+        wakeTrace?.("poll-failed");
+        stderr.write(`h2a mcp-serve: notification scan failed; retrying next tick: ${error instanceof Error ? error.message : String(error)}\n`);
+      },
       ...(notifyIntervalMs !== undefined ? { intervalMs: notifyIntervalMs } : {}),
       sink: (notification, sequence) =>
         emitNotification(notification, {
@@ -922,6 +926,15 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   function autoOpenStartTime(): number | undefined {
     return options.agentStartTime;
   }
+  function traceOpen(row: H2ASession) {
+    wakeTrace = createWakeTrace(sessionEnv, !!options.centralAttachment, row);
+    if (!wakeTrace) return;
+    wakeTrace("route");
+    server.sessions.onRowRetired = id => { if (id === row.sessionId) wakeTrace?.("retired"); };
+    server.notifications.onInboxPoll = (id, ids, failed) => {
+      if (id === row.sessionId) wakeTrace?.(failed ? "read-failed" : "poll", undefined, ids);
+    };
+  }
   function openAutoOpenSession(cfg: AutoOpenConfig): string {
     const delegatorTmuxSession = currentTmuxSessionForSidecar(sessionEnv);
     const lc = sidecarLaunchContext(cfg, delegatorTmuxSession);
@@ -944,6 +957,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       ...(lc ? { launchContext: lc } : {})
     });
     trace?.phase("session_open");
+    traceOpen(opened);
     // Spec 2026-07-25-h2a-lane-addressing §D1b: follow the host-native title
     // for the life of the session so a rename converges into presence within
     // one heartbeat. Absent when the operator passed an explicit `--name`.
@@ -1012,6 +1026,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       () => server.sessions.openAsync(openReq)
     );
     trace?.phase("session_open");
+    traceOpen(opened);
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
@@ -1061,6 +1076,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           sessionEnv.H2A_NATIVE_PTY_SESSION === wakeCfg.nativeSessionId)
       : undefined;
     const wake = createInboxWakeHandler({
+      wakeTrace,
       instance: wakeInstance,
       readInbox: () => wakeStore.readInbox(wakeInstance),
       privateKeyPem: wakeCfg.privateKeyPem,
@@ -1088,6 +1104,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       if (instance !== wakeInstance || (allowed && !allowed())) return;
       void wake().catch(error => stderr.write(`h2a mcp-serve: wake blocked: ${String(error)}\n`));
     });
+    wakeTrace?.("arm");
     stderr.write(`h2a mcp-serve: inbox-wake armed for ${wakeInstance}\n`);
   }
 

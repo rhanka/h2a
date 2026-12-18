@@ -451,6 +451,8 @@ export class SessionRegistry {
     this.extinguishLocal(result.superseded);
   }
 
+  onRowRetired?: (id: string) => void;
+
   /** Retire locally-held entries the superseding write just extinguished. */
   private extinguishLocal(superseded: readonly string[]): void {
     for (const sessionId of superseded) {
@@ -459,6 +461,7 @@ export class SessionRegistry {
       if (entry.heartbeatHandle) clearInterval(entry.heartbeatHandle);
       entry.heartbeatHandle = undefined;
       entry.closed = true;
+      this.onRowRetired?.(sessionId);
     }
   }
 
