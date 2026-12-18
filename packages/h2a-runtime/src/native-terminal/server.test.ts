@@ -260,6 +260,47 @@ describe("native terminal local transport", () => {
     });
   });
 
+  it("controller_recent_registry_and_pane_are_distinct", async () => {
+    const { socketPath, client, host, ptys } = await service();
+    const id = "fictional-worker";
+    await client.create(createOptions(id));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const drive = async (target = ["--id", id]) => {
+      const emit = vi.fn();
+      await runNativeTerminalOp(["node", "op", "drive", "--socket", socketPath, ...target,
+        "--profile", "claude", "--b64", Buffer.from("wake-line").toString("base64")], emit);
+      return emit.mock.calls[0]?.[0];
+    };
+    try {
+      const human = await client.acquireController(id, "keyboard");
+      expect(await drive()).toEqual({ outcome: "deferred", guard: "controller-held" });
+      await client.releaseController(human);
+      expect(await drive()).toEqual({ outcome: "deferred", guard: "recent-activity" });
+      clock.mockReturnValue(104_000);
+      vi.stubEnv("REMOTE_CLI_CONFIG_HOME", join(dirname(socketPath), "config"));
+      const target = ["--target", "claude:fictional-worker"];
+      const registry = resolveRegistryPath();
+      mkdirSync(dirname(registry), { recursive: true });
+      for (const contents of ["{", JSON.stringify({ entries: [{ label: id }] })]) {
+        writeFileSync(registry, contents);
+        expect(await drive(target)).toEqual({ outcome: "deferred", guard: "registry" });
+      }
+      writeFileSync(registry, JSON.stringify({ entries: [{ label: "unrelated" }] }));
+      expect(await drive(target)).toEqual({ outcome: "unresolved" });
+      const read = vi.spyOn(host, "readOutput").mockImplementationOnce(() => { throw new Error("no screen"); });
+      expect(await drive()).toMatchObject({ outcome: "deferred", guard: "capture-unavailable" });
+      read.mockRestore();
+      ptys.get(id)!.emitData("This session belongs to another account. Change login");
+      expect(await drive()).toMatchObject({ outcome: "failed", guard: "modal", code: "cli-account-mismatch" });
+      expect(ptys.get(id)!.write).not.toHaveBeenCalled();
+      expect((await client.state(id)).controller).toBeNull();
+    } finally {
+      closeAllNativeTerminalOpClients();
+      vi.unstubAllEnvs();
+      clock.mockRestore();
+    }
+  });
+
   it("zero_env_and_direct_zero_rpc_still_wait_4000ms", async () => {
     const { socketPath, client, host, ptys } = await service();
     const id = "wake";
@@ -291,7 +332,7 @@ describe("native terminal local transport", () => {
       clock.mockReturnValue(123_999);
       for (const value of ["0", "1", "3999", "1bad", undefined, "4000", "9000"]) {
         vi.stubEnv("H2A_WAKE_DEFER_ACTIVITY_MS", value);
-        expect(await drive()).toEqual({ outcome: "deferred" });
+        expect(await drive()).toEqual({ outcome: "deferred", guard: "recent-activity" });
       }
       expect(ptys.get(id)!.write.mock.calls).toEqual([["typing"]]);
       await expect(direct(0)).rejects.toThrow(/recent human activity/);
