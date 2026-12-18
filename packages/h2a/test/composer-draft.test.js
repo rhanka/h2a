@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { paneIsReady } from "../dist/runtime/onboarding-core.js";
+
+// Invented rendered rows, including the blank spacer used by some terminal widths.
+const muse = "  muse-spark-1.3-contributor · high · ~/orchard";
+const codex = "  gpt-5 high · /work/orchard";
+const claude = "  ⏵⏵ auto mode on (shift+tab to cycle)";
+const shortcuts = "  ? for shortcuts";
+const vibe = "  shift+tab to cycle · ? for shortcuts · deepseek-4.1-flash";
+const box = (body) => `╭────────────────╮\n${body}\n╰────────────────╯`;
+const rule = "──────────────────";
+
+test("current_composer_draft_beats_ready_glyph_and_old_prompts", async () => {
+  const screen = `❯\n${muse}\n◆ Result\n❯ unfinished note\n${muse}`;
+  assert.equal(paneIsReady(screen, "muse"), true);
+  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  assert.equal(detectComposerDraft(screen, "muse"), "occupied");
+  assert.equal(detectComposerDraft(screen), "occupied");
+  assert.equal(detectComposerDraft(`❯ old question\n◆ Result\n ❯\n${muse}`, "muse"), "clear");
+  assert.equal(detectComposerDraft(`❯\n${muse}`, "muse", true), "occupied");
+});
+
+for (const [profile, prompt, footer, paste] of [
+  ["muse", "❯", muse, "[Pasted text #1 +12 lines]"],
+  ["codex", "›", codex, "[Pasted Content 512 chars]"],
+  ["claude", "❯", claude, "[Pasted text #2 +7 lines]"],
+  ["agy", ">", shortcuts, "[Pasted Content 83 chars]"],
+  ["vibe", ">", vibe, "[Pasted text #1 +4 lines]"],
+]) {
+  test(`${profile} bounds the active composer at the footer`, async () => {
+    const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+    const history = `${prompt} ${paste}\n${footer}\nCompleted.\n`;
+    const clean = `${history}${prompt}  \r\n${footer}\r\n  \r\n`;
+    assert.equal(detectComposerDraft(clean, profile), "clear");
+    assert.equal(detectComposerDraft(clean), "clear");
+    for (const body of [
+      " unfinished", " Ready", ` ${paste}`, "\n  wrapped note", "\n\nsecond paragraph",
+      `\n  ${paste}`, ` first line\n  ${prompt}`, ` first line\n${prompt}`,
+      "\n" + "  wrapped\n".repeat(64) + "  last row", "\u200b",
+    ]) {
+      const active = `${history}${prompt}${body}\n${footer}`;
+      assert.equal(detectComposerDraft(active, profile), "occupied");
+      assert.equal(detectComposerDraft(active), "occupied");
+    }
+    for (const clipped of [
+      `${prompt} unfinished`, `${prompt}\n  wrapped`, `  only the tail\n${footer}`,
+      `${prompt}\n${footer}\n  unexpected row`, `${prompt}\n${footer.slice(0, 6)}`,
+    ]) assert.equal(detectComposerDraft(clipped, profile), "occupied");
+  });
+}
+
+test("framed prompts require complete borders and no continuation", async () => {
+  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  for (const [profile, footer] of [["agy", shortcuts], ["vibe", vibe], ["claude", "? for shortcuts    ⏵⏵ auto mode on"]]) {
+    const framed = (body) => `${box(body)}\n${footer}`;
+    const clean = framed("│ >              │");
+    assert.equal(detectComposerDraft(clean, profile), "clear");
+    assert.equal(detectComposerDraft(clean.slice(clean.indexOf("\n") + 1), profile), "occupied");
+    assert.equal(detectComposerDraft(framed("│ > note         │"), profile), "occupied");
+    assert.equal(detectComposerDraft(framed("│ >              │\n│   another line │"), profile), "occupied");
+    assert.equal(detectComposerDraft(framed("│ > note         │\n│ >              │"), profile), "occupied");
+  }
+  const ruled = (body) => `${rule}\n❯${body}\n${rule}\n· ? for shortcuts`;
+  assert.equal(detectComposerDraft(ruled(""), "claude"), "clear");
+  assert.equal(detectComposerDraft(ruled("\n  still here"), "claude"), "occupied");
+});
+
+test("only qualified layouts can return clear", async () => {
+  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  assert.equal(detectComposerDraft(` ❯\n\n${muse}`), "clear");
+  assert.equal(detectComposerDraft(`›\n\n${codex}`, "codex"), "clear");
+  assert.equal(detectComposerDraft("❯\nclaude · ~/orchard", "claude"), "clear");
+  assert.equal(detectComposerDraft("›\n? for shortcuts", "codex"), "clear");
+  for (const screen of ["❯", "❯\n  see the docs · ~/orchard", "❯\n  ? for shortcuts",
+    `❯\n  [Pasted Content 52 chars] · ~/orchard\n${muse}`, `❯\n${muse} [Pasted text #3 +4 lines]`]) {
+    assert.equal(detectComposerDraft(screen, "muse"), "occupied");
+  }
+  for (const profile of ["shell", "opencode", "gemini", "mistral", "unknown"]) {
+    assert.equal(detectComposerDraft(`❯ hello\n${muse}`, profile), "unsupported");
+  }
+  for (const screen of ["", "Welcome", "The docs say ❯ means ready", "❯", "› old example\nSome prose"]) {
+    assert.equal(detectComposerDraft(screen), "unsupported");
+  }
+  assert.equal(detectComposerDraft("Welcome to Muse Code", "muse"), "unsupported");
+  assert.equal(detectComposerDraft(undefined, "muse"), "unsupported");
+});
+
+test("the independent packages ship identical detectors", () => {
+  const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  assert.equal(source("../src/runtime/composer-draft.ts"), source("../../h2a-runtime/src/composer-draft.ts"));
+});
