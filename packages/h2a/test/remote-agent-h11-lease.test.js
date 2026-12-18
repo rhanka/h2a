@@ -70,6 +70,10 @@ async function fixture(t) {
       withShareGateDecision({ ...share, shareRevision: revision, liveChat: true }, cb)
   });
   f.input = input;
+  f.terminal = () => input.onRecord(2, {
+    t: "term.in", sid, generation, incarnation, epoch: grant.epoch, inSeq: 1, ackThrough: 0,
+    origin: "user", dataB64: Buffer.from("terminal").toString("base64")
+  });
   f.reuse = () => input.attachChannel(attachment);
   f.reuse();
   input.onRecord(2, { t: "term.ctl", action: "acquire", sid, generation, incarnation, leaseExpiresAtMs: now + 60_000 });
@@ -180,4 +184,25 @@ test("H11 a qualified clock replaced during validation invalidates the queued gr
   f.race = () => { f.replaceClock(); };
   assert.equal(await f.run(send), false);
   assert.deepEqual(f.effects, []);
+});
+
+test("H11 a permission queued behind a terminal write cannot outlive revocation", async t => {
+  const f = await fixture(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const write = f.port.write;
+  f.port.write = async (...args) => {
+    await write(...args);
+    started.resolve();
+    await resume.promise;
+  };
+  f.terminal();
+  await started.promise;
+  const pending = f.run(answer("allow-always"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.lease, undefined, "IPC validation must wait for the ongoing terminal write");
+  f.revoke();
+  resume.resolve();
+  assert.equal(await pending, false);
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(f.writes, ["terminal"]);
 });

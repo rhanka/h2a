@@ -1722,6 +1722,12 @@ export class NativeTerminalHost {
     return null;
   }
 
+  /** Validation only. Provider dispatch must repeat this check in its own turn. */
+  isCurrentRemoteController(lease: NativeTerminalControllerLease): boolean {
+    const record = this.#requireController(lease);
+    return !record.respawning && record.controllerActivity === "remote";
+  }
+
   releaseController(
     lease: NativeTerminalControllerLease,
   ): NativeTerminalControllerState {

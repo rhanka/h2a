@@ -386,6 +386,17 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
       context.leases.delete(lease.id);
       return result;
     }
+    case "validate-remote-operation": {
+      const record = requiredRecord(params, "params");
+      const lease = ownedLease(context, record);
+      const { operation, decision } = record;
+      const valid = operation === "sx.input" ? decision === undefined :
+        operation === "sx.permission" && (decision === "allow-once" || decision === "allow-always" || decision === "deny");
+      if (!valid || Object.keys(record).some(k => !["lease", "operation", "decision"].includes(k))) {
+        throw new TypeError("invalid remote operation");
+      }
+      return host.isCurrentRemoteController(lease);
+    }
     case "write": {
       const record = requiredRecord(params, "params");
       const lease = ownedLease(context, record);
