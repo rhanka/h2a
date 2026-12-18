@@ -40,7 +40,7 @@ async function launch(t, mode) {
   mkdirSync(tools);
   const env = nativeTestEnvironment(dir, {
     PATH: tools + ":/usr/bin:/bin", GIT_CEILING_DIRECTORIES: dir, H2A_SESSION_HOST: "native",
-    H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60", H2A_WAKE_DEFER_ACTIVITY_MS: "0",
+    H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60",
   });
   writeFileSync(join(env.HOME, ".bash_profile"), 'export PATH="' + env.PATH + '"\n');
   const helper = name => join(import.meta.dirname, "helpers", name + ".mjs");

@@ -110,10 +110,8 @@ describe.skipIf(process.platform !== "linux")("h2a drive native PTY backchannel"
     const entry = fileURLToPath(new URL("./process.ts", import.meta.url));
     const previousSocket = process.env.H2A_NATIVE_SOCKET;
     const previousConfigHome = process.env.REMOTE_CLI_CONFIG_HOME;
-    const previousActivityWindow = process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
     process.env.H2A_NATIVE_SOCKET = socketPath;
     process.env.REMOTE_CLI_CONFIG_HOME = configHome;
-    process.env.H2A_WAKE_DEFER_ACTIVITY_MS = "4000";
 
     const spawnHost: NativeTerminalHostSpawn = (options) => {
       const child = spawn(process.execPath, [
@@ -249,6 +247,26 @@ describe.skipIf(process.platform !== "linux")("h2a drive native PTY backchannel"
         1,
       );
 
+      // Validate controls while the session is still eligible for automation.
+      const control = captureStreams(directory);
+      assert.equal(
+        runCli([
+          "drive",
+          "--root", storeRoot,
+          "--from", "claude:lead",
+          "--to", "codex:worker",
+          "--instruction", "native-drive-control-first\nnative-drive-control-second\u001b[31m",
+          "--private-key", privateKeyPath,
+          "--driver", "native",
+        ], control.streams),
+        2,
+      );
+      assert.equal((JSON.parse(control.out()) as { driven: boolean }).driven, false);
+      assert.doesNotMatch(
+        (await client.readOutput(sessionId, 0)).chunks.map((chunk) => chunk.data).join(""),
+        /native-drive-control-(?:first|second)/,
+      );
+
       // This models a human becoming active after the old pre-lease state
       // check. The atomic drive lease below must see it and refuse the write.
       assert.equal((await client.state(sessionId)).lastHumanActivityAt, null);
@@ -302,28 +320,6 @@ describe.skipIf(process.platform !== "linux")("h2a drive native PTY backchannel"
         (await client.readOutput(sessionId, 0)).chunks.map((chunk) => chunk.data).join(""),
         /native-drive-legacy-must-not-arrive/,
       );
-
-      // Disable only the timing guard so this test reaches the instruction
-      // validator; control bytes still fail before any native lease/write.
-      process.env.H2A_WAKE_DEFER_ACTIVITY_MS = "0";
-      const control = captureStreams(directory);
-      assert.equal(
-        runCli([
-          "drive",
-          "--root", storeRoot,
-          "--from", "claude:lead",
-          "--to", "codex:worker",
-          "--instruction", "native-drive-control-first\nnative-drive-control-second\u001b[31m",
-          "--private-key", privateKeyPath,
-          "--driver", "native",
-        ], control.streams),
-        2,
-      );
-      assert.equal((JSON.parse(control.out()) as { driven: boolean }).driven, false);
-      assert.doesNotMatch(
-        (await client.readOutput(sessionId, 0)).chunks.map((chunk) => chunk.data).join(""),
-        /native-drive-control-(?:first|second)/,
-      );
     } finally {
       try {
         await stopSidecar?.();
@@ -333,8 +329,6 @@ describe.skipIf(process.platform !== "linux")("h2a drive native PTY backchannel"
         else process.env.H2A_NATIVE_SOCKET = previousSocket;
         if (previousConfigHome === undefined) delete process.env.REMOTE_CLI_CONFIG_HOME;
         else process.env.REMOTE_CLI_CONFIG_HOME = previousConfigHome;
-        if (previousActivityWindow === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-        else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = previousActivityWindow;
       }
     }
   }, 15_000);
