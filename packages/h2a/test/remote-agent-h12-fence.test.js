@@ -117,3 +117,23 @@ test("H12 refuses ambiguous answers, absent native identity and unsupported inpu
   assert.equal(await f.reserve(permission), undefined);
   assert.deepEqual(f.effects, []);
 });
+
+test("H12 restarting with a changed digest secret never reopens a consumed key", async t => {
+  const f = fixture(t);
+  assert.equal((await f.reserve())(), true);
+  f.control.secret = Buffer.alloc(32, 2);
+  assert.equal(await f.reserve(), undefined);
+  assert.deepEqual(f.effects, [input.value]);
+});
+
+test("H12 a late or repeated gate callback cannot fire a provider twice", async t => {
+  const f = fixture(t);
+  let late;
+  f.control.withAuthority = (_, __, run) => { late = run; };
+  assert.equal((await f.reserve())(), false);
+  late();
+  assert.deepEqual(f.effects, []);
+  f.control.withAuthority = (_, __, run) => { run(); run(); };
+  assert.equal((await f.reserve(permission))(), true);
+  assert.deepEqual(f.effects, ["deny"]);
+});

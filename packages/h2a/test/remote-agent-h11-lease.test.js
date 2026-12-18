@@ -226,6 +226,7 @@ function interceptChat(f, afterReserve, beforeApply) {
   assert.equal(typeof control, "function");
   f.port.chatControl = async (lease, action) => {
     if (typeof action === "string") {
+      await new Promise(resolve => setImmediate(resolve)); // runner has released the share lock
       await beforeApply?.(lease, action);
       return control(lease, action);
     }
@@ -269,7 +270,7 @@ for (const [name, race] of Object.entries({
 for (const [name, race] of Object.entries({
   "local takeover": f => f.local.acquireController("fixture", "human", "human", { takeover: true }),
   "provider busy": f => { f.ready = false; },
-  "share revoked": f => f.revoke()
+  "share revoked": f => assert.equal(f.revoke().revoked, 1)
 })) {
   test(`H12 receiving host refuses after final IPC handoff on ${name}`, async t => {
     const f = await fixture(t, true);
@@ -309,4 +310,18 @@ test("H12 no provider or old control port fails closed", async t => {
   assert.equal(await f.dispatch(), false);
   assert.deepEqual(f.effects, []);
   assert.deepEqual(f.writes, []);
+});
+
+test("H12 a missing receipt is uncertain, replay stays fenced and the queue recovers", async t => {
+  const f = await fixture(t, true);
+  const control = f.port.chatControl;
+  f.port.chatControl = async (...args) => {
+    const reply = await control(...args);
+    return reply === true ? undefined : reply;
+  };
+  await assert.rejects(f.dispatch(), /uncertain/);
+  f.port.chatControl = control;
+  assert.equal(await f.dispatch(), false);
+  assert.equal(await f.dispatch(answer("deny"), { id: "next", value: "a".repeat(64) }), true);
+  assert.deepEqual(f.effects, [" literal ", "deny"]);
 });
