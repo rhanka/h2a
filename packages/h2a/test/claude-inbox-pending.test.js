@@ -53,6 +53,10 @@ test("pending_unknown_zero_backlog_error_and_sibling_share_one_scan", t => {
   store.putInboxMessage(self, message("first"));
   store.putInboxMessage(legacy, message("first"));
   store.putInboxMessage(legacy, message("second"));
+  const copies = store.scanInboxGroups(self).get("first");
+  assert.equal(copies.length, 2);
+  assert.notEqual(copies[0].file, copies[1].file);
+  assert.deepEqual(copies[0].bytes, copies[1].bytes);
   const arrivals = [], duringDelivery = [];
   const owner = attach(self, "sess:owner", n => {
     arrivals.push(n.params.data.envelopeId);
@@ -62,7 +66,7 @@ test("pending_unknown_zero_backlog_error_and_sibling_share_one_scan", t => {
   const twin = attach(self, "sess:twin", () => ({ accepted: false }));
   const poller = sharedNotificationPoller(store, intervalMs);
   for (const { server } of [owner, other, twin]) server.notifications.useSharedPoller(poller);
-  const scan = t.mock.method(store, store.scanInboxGroups ? "scanInboxGroups" : "readInbox");
+  const scan = t.mock.method(store, "scanInboxGroups");
   assert.deepEqual(owner.status(), unknown);
   assert.deepEqual(owner.discover().inbox, unknown);
   assert.equal(scan.mock.callCount(), 0);
@@ -70,7 +74,7 @@ test("pending_unknown_zero_backlog_error_and_sibling_share_one_scan", t => {
   assert.deepEqual(duringDelivery, [observed(2), observed(0), observed(2), observed(0)]);
   assert.deepEqual(twin.status(), observed(2), "rejected delivery does not suppress backlog");
   const filtered = owner.discover();
-  assert.ok(filtered.sessions.every(s => s.instance === sibling));
+  assert.deepEqual(filtered.sessions.map(s => s.instance), [sibling]);
   assert.deepEqual(filtered.inbox, observed(2));
   assert.deepEqual(other.discover().inbox, observed(0));
   assert.deepEqual(scan.mock.calls.map(c => c.arguments[0]), [self, sibling]);
@@ -100,8 +104,33 @@ test("pending_unknown_zero_backlog_error_and_sibling_share_one_scan", t => {
   twin.server.notifications.stop();
   assert.deepEqual(twin.status(), unknown);
   assert.deepEqual(owner.status(), observed(1));
+  const resumed = attach(self, "sess:resumed");
+  resumed.server.notifications.useSharedPoller(poller);
+  assert.deepEqual(resumed.status(), unknown);
+  now += intervalMs;
+  poller.poll();
+  assert.deepEqual(resumed.status(), observed(1));
   now += 2 * intervalMs + 1;
   assert.deepEqual(owner.status(), unknown);
+});
+
+test("legacy-only pop and corrupt alias evidence invalidate the observation", t => {
+  const { root, store, attach } = fixture(t);
+  const legacy = "claude:orchard";
+  recordIdentityAlias(root, { instance: self, legacyInstance: legacy, adoptedKeyring: false, at: new Date().toISOString() });
+  const { server, status } = attach(self, "sess:legacy");
+  const tick = () => server.notifications.tick();
+  store.putInboxMessage(legacy, message("older"));
+  tick();
+  assert.equal(status().pending, 1);
+  assert.equal(store.popInboxMessage(self, "older").id, "older");
+  assert.deepEqual(status(), unknown);
+  tick();
+  assert.equal(status().pending, 0);
+  writeFileSync(join(root, "identity", "aliases.jsonl"), "private fixture text");
+  assert.throws(() => store.scanInboxGroups(self), { message: "Incomplete inbox scan" });
+  tick();
+  assert.deepEqual(status(), unknown);
 });
 
 test("standalone count follows the current subscribed binding even without a sink", t => {
