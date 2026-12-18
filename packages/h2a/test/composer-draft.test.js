@@ -51,9 +51,55 @@ for (const [profile, prompt, footer, paste] of [
     for (const clipped of [
       `${prompt} unfinished`, `${prompt}\n  wrapped`, `  only the tail\n${footer}`,
       `${prompt}\n${footer}\n  unexpected row`, `${prompt}\n${footer.slice(0, 6)}`,
-    ]) assert.equal(detectComposerDraft(clipped, profile), "occupied");
+      `${prompt}\n  ${paste}`,
+    ]) {
+      assert.equal(detectComposerDraft(clipped, profile), "occupied");
+      assert.equal(detectComposerDraft(clipped), "occupied", clipped);
+    }
   });
 }
+
+test("unlabelled frames and clipped status lines still identify a composer", async () => {
+  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  for (const screen of [
+    box("│ > unfinished   │"), "❯\n  ⏵⏵ a", ">\n  ? fo", ">\n  shif",
+    "❯ unfinished\n· ? for", "❯\n  [Pasted text #1 +12 lines]",
+    "›\no3 ·", "›\nmodel ·", "❯\nauto mode", "❯\nbypass permissions", "❯\nplan mode",
+  ]) assert.equal(detectComposerDraft(screen), "occupied", screen);
+});
+
+test("a scrolled Muse draft survives a clipped or annotated footer", async () => {
+  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  for (const screen of [
+    "  wrapped line 1\n  wrapped line 2\n  muse-spark-1.3 · high ·",
+    `  wrapped line 1\n${muse} [Pasted text #3 +4 lines]`,
+  ]) {
+    assert.equal(detectComposerDraft(screen, "muse"), "occupied");
+    assert.equal(detectComposerDraft(screen), "occupied");
+  }
+});
+
+test("a trailing prompt cannot erase wrapped or scrolled input", async () => {
+  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  for (const first of ["❯ first line\nunindented continuation", "  line 2\n  line 3"]) {
+    const screen = `${first}\n❯\n${muse}`;
+    assert.equal(detectComposerDraft(screen, "muse"), "occupied");
+    assert.equal(detectComposerDraft(screen), "occupied");
+  }
+});
+
+test("agy requires matching rules and a complete two-line status", async () => {
+  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const footer = " ? for shortcuts    auto  · Gemini 4 Hydrogen · xhigh\n         (Google AI Ultra)";
+  const clean = ` ${rule}\n >\n ${rule}\n${footer}`;
+  for (const profile of ["agy", undefined]) {
+    assert.equal(detectComposerDraft(clean, profile), "clear");
+    for (const clipped of [clean.replace(">", "> unfinished"), clean.replace(rule, "──"),
+      clean.split("\n").slice(0, -1).join("\n"), `${clean}\n  another row`]) {
+      assert.equal(detectComposerDraft(clipped, profile), "occupied");
+    }
+  }
+});
 
 test("framed prompts require complete borders and no continuation", async () => {
   const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
