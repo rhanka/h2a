@@ -82,3 +82,12 @@ test("a different signer generation cannot claim against the original open", lin
   assert.match(claim.error, /attachment-provider-unverified/);
   assert.deepEqual(rows, []);
 });
+test("an identity-disabled direct launch keeps the open row canonical", linux, t => {
+  const { opened, canonical, liveEvidence, liveHasAttemptId, launch, pid } = run(t, "no-identity");
+  assert.equal(canonical, "ok", "canonicalBytes(opened) must not throw");
+  assert.ok(liveEvidence, "missing direct parent evidence at open");
+  assert.equal(liveEvidence.agentProcessIdentity.pid, pid);
+  assert.deepEqual(liveEvidence.agentProcessIdentity, launch.agentProcessIdentity);
+  assert.equal(liveHasAttemptId, false, "an absent attemptId must not be nested as undefined");
+  assert.equal(opened.providerEvidence.attemptId, undefined);
+});
