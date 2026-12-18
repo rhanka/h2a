@@ -1936,6 +1936,28 @@ for (const contract of H2A_CLI_VERB_CONTRACTS) {
   });
 }
 
+test("sessions --muse reports a resource and rejects presence filters", async (t) => {
+  const contract = H2A_CLI_VERB_CONTRACTS.find((c) => c.verb === "sessions");
+  assert.equal(contract.outputShape, "list");
+  assert.ok(contract.optionalFlags.includes("muse"));
+  assert.equal(contract.outputShapeByFlag.muse, "resource");
+  assert.ok(contract.exitCodes.includes(1));
+
+  const dir = mkdtempSync(join(tmpdir(), "h2a-contract-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const argv = ["sessions", "--root", join(dir, ".h2a"), "--muse", "h2a-saffron"];
+  const streams = captureStreams(dir);
+  assert.equal(await runCli(argv, streams), 0);
+  assert.deepEqual(JSON.parse(streams.stdoutText), {
+    status: "split/unbound", instances: [], companions: []
+  });
+  for (const filter of ["--scope", "--instance", "--name"]) {
+    const rejected = captureStreams(dir);
+    assert.equal(await runCli([...argv, filter, "saffron"], rejected), 1);
+    assert.equal(rejected.stdoutText, "");
+  }
+});
+
 test("negotiate stabilize on a missing negotiation exits 2 (DEC-034 state error)", () => {
   const dir = mkdtempSync(join(tmpdir(), "h2a-contract-"));
   const root = join(dir, ".h2a");

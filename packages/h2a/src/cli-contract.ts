@@ -55,8 +55,10 @@ export type H2ACliExitCode = 0 | 1 | 2 | 3;
 export interface H2ACliVerbContract {
   /** Full verb path, space-separated (`"negotiate open"`, `"host setup"`). */
   readonly verb: string;
-  /** Canonical envelope of the stdout payload on success. */
+  /** Default envelope of the stdout payload on success. */
   readonly outputShape: H2ACliOutputShape;
+  /** Flags that select a different success envelope, keyed without leading dashes. */
+  readonly outputShapeByFlag?: Readonly<Partial<Record<string, H2ACliOutputShape>>>;
   /** Exit codes this verb can produce. Always includes `0` for success. */
   readonly exitCodes: readonly H2ACliExitCode[];
   /** Flags required for a happy-path invocation. */
@@ -764,11 +766,12 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
   {
     verb: "sessions",
     outputShape: "list",
-    exitCodes: [0, 3],
+    outputShapeByFlag: { muse: "resource" },
+    exitCodes: [0, 1, 3],
     requiredFlags: [],
-    optionalFlags: ["root", "scope", "instance", "name"],
+    optionalFlags: ["root", "scope", "instance", "name", "muse"],
     description:
-      "List currently-live h2a sessions (CLI mirror of the MCP h2a_discover_sessions tool). Reads presence files, filters by freshness. DEC-054."
+      "List currently-live h2a sessions (CLI mirror of the MCP h2a_discover_sessions tool). With --muse <native-session>, return a resource with status, instances, companions and a verified sendTo when available. Presence filters are incompatible with --muse. DEC-054."
   },
   {
     verb: "keys generate",
