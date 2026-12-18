@@ -28,6 +28,56 @@ vi.mock("node:child_process", async original => {
 
 const quota = 'AGY_ERROR {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 156h32m24s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true}';
 
+describe("AGY review completion", () => {
+  const hydrogen = "gemini-4-hydrogen-high";
+  const claude = "claude-opus-5-5-high";
+  const init = JSON.stringify({ event: "init", conversation_id: "sample" }) + "\n";
+  const terminal = JSON.stringify({ event: "result", result: {
+    conversation_id: "sample", status: "SUCCESS", response: "sample verdict",
+  } });
+
+  async function supervise(model: string, chunks: typeof fakeOutput.chunks, exit = 0, review = true) {
+    const dir = mkdtempSync(join(tmpdir(), "agy-review-"));
+    vi.stubEnv("XDG_STATE_HOME", dir);
+    try {
+      fakeOutput.chunks = chunks;
+      fakeOutput.exit = exit;
+      const resultPath = join(dir, "result.json");
+      const result = await runAgyHeadless({ command: "fake-agy", args: [], model, review,
+        resultPath, logPath: join(dir, "output.log") });
+      expect(JSON.parse(readFileSync(resultPath, "utf8"))).toEqual(result);
+      return result;
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    [hydrogen, init + terminal, "", 7, "agy-process-failed"],
+    [hydrogen, init + terminal, "Authentication required. Please visit the URL to log in:\n", 1, "agy-auth-required"],
+    [claude, init + terminal, quota, 0, "agy-claude-quota-exhausted"],
+    [claude, init + '{"event":"step_update","model":"other"}\n' + terminal, "", 0, "agy-model-mismatch"],
+    [hydrogen, init, "", 7, "agy-process-failed"],
+    [hydrogen, init, terminal, 0, "agy-review-answer-invalid"],
+    [claude, init + terminal + "\n" + terminal, "", 0, "agy-review-answer-invalid"],
+  ] as const)("providerFailureWinsOverText ($0, $4, case %#)", async (model, stdout, stderr, exit, code) => {
+    const result = await supervise(model, [["stdout", stdout], ["stderr", stderr]], exit);
+    expect(result).toMatchObject({ kind: "h2a.run.failure", state: "failed", code, retrySafe: false, retryable: false });
+    expect(result).not.toHaveProperty("finalAnswer");
+  });
+
+  it("publishes a Claude review and leaves ordinary completions unchanged", async () => {
+    const chunks: typeof fakeOutput.chunks = [["stdout", init + terminal]];
+    expect(await supervise(claude, chunks)).toMatchObject({
+      kind: "h2a.run.completion", finalAnswer: "sample verdict", output: { state: "not-requested" },
+    });
+    const ordinary = await supervise(hydrogen, chunks, 0, false);
+    expect(ordinary.kind).toBe("h2a.run.completion");
+    expect(ordinary).not.toHaveProperty("finalAnswer");
+  });
+});
+
 describe("AGY Claude run-once supervisor with an offline binary", () => {
   it.each(["gemini-4-argon-high", "claude-sonnet-5-5-high", undefined])(
     "terminates the unattended OAuth challenge for model %s", model => {
