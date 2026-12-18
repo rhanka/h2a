@@ -35,9 +35,13 @@ for (const [profile, prompt, footer, paste] of [
     const clean = `${history}${prompt}  \r\n${footer}\r\n  \r\n`;
     assert.equal(detectComposerDraft(clean, profile), "clear");
     assert.equal(detectComposerDraft(clean), "clear");
+    const adjacent = `${prompt} ${paste}\n${footer}\n${prompt}\n${footer}`;
+    assert.equal(detectComposerDraft(adjacent, profile), "clear");
+    assert.equal(detectComposerDraft(adjacent), "clear");
     for (const body of [
       " unfinished", " Ready", ` ${paste}`, "\n  wrapped note", "\n\nsecond paragraph",
       `\n  ${paste}`, ` first line\n  ${prompt}`, ` first line\n${prompt}`,
+      ` first line\n  second line\n\n${prompt}`, `\n  ${paste}\n${prompt}`,
       "\n" + "  wrapped\n".repeat(64) + "  last row", "\u200b",
     ]) {
       const active = `${history}${prompt}${body}\n${footer}`;
@@ -57,6 +61,8 @@ test("framed prompts require complete borders and no continuation", async () => 
     const framed = (body) => `${box(body)}\n${footer}`;
     const clean = framed("│ >              │");
     assert.equal(detectComposerDraft(clean, profile), "clear");
+    assert.equal(detectComposerDraft(clean.replace("╰──", "╰"), profile), "occupied");
+    assert.equal(detectComposerDraft(clean.replace("│ >              │", "│ > │"), profile), "occupied");
     assert.equal(detectComposerDraft(clean.slice(clean.indexOf("\n") + 1), profile), "occupied");
     assert.equal(detectComposerDraft(framed("│ > note         │"), profile), "occupied");
     assert.equal(detectComposerDraft(framed("│ >              │\n│   another line │"), profile), "occupied");
@@ -73,6 +79,10 @@ test("only qualified layouts can return clear", async () => {
   assert.equal(detectComposerDraft(`›\n\n${codex}`, "codex"), "clear");
   assert.equal(detectComposerDraft("❯\nclaude · ~/orchard", "claude"), "clear");
   assert.equal(detectComposerDraft("›\n? for shortcuts", "codex"), "clear");
+  assert.equal(detectComposerDraft("› old example\nCompleted.\n❯\n? for shortcuts"), "clear");
+  assert.equal(detectComposerDraft(`  clipped continuation\n${muse}`), "occupied");
+  assert.equal(detectComposerDraft("❯ unfinished\nmuse-spark-1.3 · high ·"), "occupied");
+  assert.equal(detectComposerDraft(`❯ unfinished\n›\n${muse}`), "occupied");
   for (const screen of ["❯", "❯\n  see the docs · ~/orchard", "❯\n  ? for shortcuts",
     `❯\n  [Pasted Content 52 chars] · ~/orchard\n${muse}`, `❯\n${muse} [Pasted text #3 +4 lines]`]) {
     assert.equal(detectComposerDraft(screen, "muse"), "occupied");
