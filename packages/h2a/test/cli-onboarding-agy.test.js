@@ -655,7 +655,11 @@ esac
       const driver = localTmuxDriver({
         runtime: {
           run: (f, a) => { sent.push([f, ...a]); return true; },
-          capture: () => screen,
+          capture(_file, [command]) {
+            if (command === "display-message") return "s\n";
+            if (command === "list-clients") return `${Math.floor(Date.now() / 1000) - 60}\n`;
+            if (command === "capture-pane") return screen;
+          },
         },
       });
       assert.equal(
