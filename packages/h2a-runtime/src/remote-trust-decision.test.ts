@@ -57,6 +57,10 @@ test("REMOTE_TRUST_REJECTS_AGENT_YES_AND_ACCEPTS_ONLY_PINNED_OWNER_FOR_PENDING_D
   refuses(approval, nowMs, pending, { ...pin, purposes: ["permission-response"] });
   refuses(approval, nowMs, pending, { ...pin, audience: "other-installation" });
   refuses(approval, nowMs, pending, { ...pin, publicKeySpkiBase64: "invalid" });
+  refuses(approval, nowMs, pending, { ...pin, publicKeySpkiBase64: pin.publicKeySpkiBase64 + "!" });
+  const ec = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  expect(verify(approval, nowMs, pending, { ...pin, publicKeySpkiBase64: spki(ec.publicKey) }))
+    .toEqual({ ok: false, reason: "invalid_pin" });
 
   refuses(signed({ requestDigest: digest("session-b", "tree-a") }));
   refuses(signed({ requestDigest: digest("session-a", "tree-b") }));
