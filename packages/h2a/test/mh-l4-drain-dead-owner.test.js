@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,7 +10,7 @@ import { OwnershipRegistry, OperationLedger } from '../src/runtime/handover/owne
 import { LaunchJournal } from '../src/runtime/handover/launch-memo.js';
 import { Participants } from '../src/runtime/handover/participants.js';
 import { currentIdentity, observeProcess, ownerLiveness } from '../src/runtime/handover/admission.js';
-import { readState } from '../src/runtime/handover/state.js';
+import { readState, replaceState } from '../src/runtime/handover/state.js';
 
 const GENERATION = marker().generation;
 const liveness = value => ownerLiveness({ processIdentity: value }, currentIdentity());
@@ -447,4 +447,180 @@ test('a pending operation of a dead previous pid shows owner-dead in status (#94
   assert.equal(liveBlocker.ownerDead, false);
   assert.equal(liveBlocker.settlesAtNextDrain, false);
   assert.equal(liveBlocker.settlementReason, null);
+});
+
+function effectBytes(directory) {
+  return Object.fromEntries(fs.readdirSync(directory).filter(name => name.startsWith('effect-'))
+    .map(name => [name, fs.readFileSync(join(directory, name))]));
+}
+
+async function unknownPair(t, owner, { asyncLaunch = false, incomplete = false } = {}) {
+  const root = stateDirectory(t, 'unknown-pair');
+  const directory = join(root, 'state');
+  fs.mkdirSync(directory, { mode: 0o700 });
+  const participants = (generation, processIdentity = currentIdentity()) => new Participants({
+    root, directory, marker: { ...marker(), generation, processIdentity, pid: processIdentity.pid },
+  });
+  const prior = participants(GENERATION, owner);
+  const attachment = prior.attach('fixture-attachment', { workspace: root });
+  const request = { name: 'fixture-agy', workspace: root, prompt: 'fixture brief' };
+  let token;
+  const execute = ({ launchAuthority }) => {
+    token = launchAuthority.token;
+    if (incomplete) {
+      launchAuthority.onSpawn(currentIdentity());
+      throw new Error('fixture capture failed');
+    }
+    throw new Error('agy does not trust workspace fixture');
+  };
+  const result = await attachment[asyncLaunch ? 'executeLaunchAsync' : 'executeLaunch'](request, execute);
+  const [memo] = attachment.launches.memos();
+  const ids = ['child', 'brief'].map(kind => `${memo.launchId}:${kind}`);
+  const originals = ids.map(id => operationOnDisk(prior.ledger, id));
+  assert.ok(originals.every(op => op.state === 'unknown'));
+  if (!incomplete) {
+    assert.equal(memo.childProcessIdentity, null);
+    assert.equal(memo.state, 'unknown');
+    assert.equal(result.retrySafe, false);
+    assert.match(result.error, /agy does not trust workspace fixture/);
+    assert.equal(fs.existsSync(join(root, memo.launchReceiptReference)), false);
+    for (const op of originals) assert.deepEqual(op.result, result);
+  }
+  const effects = effectBytes(directory);
+  assert.equal(Object.keys(effects).length, 2);
+  const successor = participants('33333333-3333-4333-8333-333333333333');
+  const reopen = () => participants('44444444-4444-4444-8444-444444444444');
+  return { root, directory, successor, reopen, memo, token, ids, originals, effects };
+}
+
+function assertNoWait(ledger, attachmentId) {
+  assert.deepEqual(ledger.drainBlockers(), []);
+  assert.deepEqual(ledger.pendingOperationIdsForAttachment(attachmentId), []);
+  assert.equal(ledger.hasPendingForAttachment(attachmentId), false);
+}
+
+test('deadOwnerUnknownAgyPairStaysOutAfterGetOperationAndReopen', async t => {
+  const dead = await deadIdentity();
+  for (const asyncLaunch of [false, true]) {
+    const { successor, reopen, memo, ids, originals } = await unknownPair(t, dead, { asyncLaunch });
+    const { ledger, registry } = successor;
+    assert.deepEqual(ledger.drainBlockers().map(op => op.ownerDead), [true, true]);
+    const drained = asyncLaunch ? await successor.drainAsync() : successor.drain();
+    assert.deepEqual(counts(drained), DRAINED);
+    assertNoWait(ledger, memo.attachmentId);
+    const settled = ids.map(id => ledger.getOperation(id));
+    assertNoWait(ledger, memo.attachmentId);
+    for (const [index, op] of settled.entries()) {
+      const original = originals[index];
+      assert.deepEqual(op, { ...original, revision: original.revision + 1,
+        result: { state: 'unknown', reason: 'execution_owner_dead', retrySafe: false,
+          error: original.result.error, launchId: memo.launchId, priorResult: original.result } });
+    }
+    LaunchJournal.reconcileAll(registry, ledger);
+    assertNoWait(ledger, memo.attachmentId);
+    assert.deepEqual([...registry.allLaunchMemos()], [memo]);
+    const next = reopen();
+    assertNoWait(next.ledger, memo.attachmentId);
+    assert.deepEqual(ids.map(id => next.ledger.getOperation(id)), settled);
+    assertNoWait(next.ledger, memo.attachmentId);
+    assert.equal(next.registry.revision(), drained.revision);
+  }
+});
+
+test('secondDrainPreservesOriginalEffectAndRevision', async t => {
+  const dead = await deadIdentity();
+  for (const incomplete of [false, true]) {
+    const { successor, directory, ids, effects, memo, token, root } = await unknownPair(t, dead, { incomplete });
+    const { ledger, registry } = successor;
+    const before = registry.revision();
+    const first = successor.drain();
+    assert.equal(first.revision, before + 2);
+    const settled = ids.map(id => operationOnDisk(ledger, id));
+    assert.deepEqual(await successor.drainAsync(), first);
+    assertNoWait(ledger, memo.attachmentId);
+    if (!incomplete) {
+      const receipt = join(root, memo.launchReceiptReference);
+      fs.mkdirSync(dirname(receipt), { recursive: true });
+      fs.writeFileSync(receipt, JSON.stringify({ token, state: 'started' }));
+      const recovered = successor.drain();
+      const [updated] = registry.allLaunchMemos();
+      assert.equal(updated.terminalResult.recoveredFromReceipt, true);
+      assert.equal(updated.terminalResult.state, 'started');
+      assert.equal(updated.briefReceipt, null);
+      assert.equal(updated.retrySafe, false);
+      assert.deepEqual(successor.drain(), recovered);
+      assertNoWait(ledger, memo.attachmentId);
+    }
+    assert.deepEqual(ids.map(id => operationOnDisk(ledger, id)), settled);
+    assert.deepEqual(effectBytes(directory), effects);
+  }
+});
+
+test('liveUnknownReadOnlyAndOutOfScopeStayUntouched', async t => {
+  const dead = await deadIdentity();
+  for (const owner of [currentIdentity(), foreignIdentity, dead]) {
+    const { successor, directory, ids, originals, effects, memo } = await unknownPair(t, owner);
+    const { registry, ledger } = successor;
+    const revision = registry.revision();
+    const blocked = { ...DRAINED, children: 1, briefs: 1, effects: 2, complete: false };
+    if (owner === dead) {
+      const observer = new OperationLedger(new OwnershipRegistry({ directory, generation: registry.generation,
+        processIdentity: currentIdentity(), lockDirectory: registry.lockDirectory, readOnly: true }));
+      assert.deepEqual(counts(ledger.drain({ generation: registry.generation, processIdentity: owner })), DRAINED);
+      assert.deepEqual(counts(ledger.drain({ generation: GENERATION, processIdentity: currentIdentity() })), DRAINED);
+      assert.deepEqual(counts(observer.drain()), blocked);
+      assert.equal(observer.drainBlockers().length, 2);
+    } else {
+      assert.deepEqual(counts(await successor.drainAsync()), blocked);
+    }
+    assert.deepEqual(ledger.pendingOperationIdsForAttachment(memo.attachmentId).sort(), [...ids].sort());
+    assert.deepEqual(ids.map(id => operationOnDisk(ledger, id)), originals);
+    assert.deepEqual(effectBytes(directory), effects);
+    assert.equal(registry.revision(), revision);
+  }
+});
+
+test('failed replacement keeps dead-owner unknowns blocking with their original evidence', async t => {
+  const { successor, directory, ids, originals, effects } = await unknownPair(t, await deadIdentity());
+  const { ledger, registry } = successor;
+  const revision = registry.revision();
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (ids.some(id => ledger.path(id) === to)) throw new Error('fixture replacement failed');
+    return rename(from, to);
+  });
+  assert.throws(() => successor.drain(), /fixture replacement failed/);
+  fault.mock.restore();
+  assert.equal(registry.revision(), revision);
+  assert.equal(ledger.drainBlockers().length, 2);
+  assert.deepEqual(ids.map(id => operationOnDisk(ledger, id)), originals);
+  assert.deepEqual(effectBytes(directory), effects);
+  assert.deepEqual(counts(successor.drain()), DRAINED);
+});
+
+test('dead-owner settlement requires the observed revision and matching durable effect', async t => {
+  const directory = stateDirectory(t, 'evidence');
+  const { registry, ledger } = open(directory, await deadIdentity());
+  const token = registry.claim({ attachmentId: 'fixture', presenceSessionId: 'session', expectedInstance: 'instance' });
+  const op = ledger.begin(token, 'fixture-wake', 'wake');
+  const original = { state: 'unknown', reason: 'fixture interruption', details: { attempts: 1 } };
+  const unknown = ledger.finish(op, original, true);
+  const [name] = Object.keys(effectBytes(directory));
+  const path = join(directory, name);
+  const effect = readState(path, 'ownerEffect');
+  fs.renameSync(path, path + '.held');
+  assert.throws(() => ledger.drain(), /operation_result_conflict/);
+  fs.renameSync(path + '.held', path);
+  const changed = replaceState(path, { ...effect.value, attachmentId: 'different' }, 'ownerEffect', effect);
+  assert.throws(() => ledger.drain(), /operation_result_conflict/);
+  replaceState(path, effect.value, 'ownerEffect', changed);
+  assert.deepEqual(operationOnDisk(ledger, op.operationId), unknown);
+  const observed = readState(ledger.path(op.operationId), 'admittedOperation');
+  registry.withLock(() => replaceState(ledger.path(op.operationId), { ...unknown, revision: unknown.revision + 1 },
+    'admittedOperation', observed));
+  assert.throws(() => ledger.drain(), /operation_fenced/);
+  assert.equal(ledger.drainBlockers().length, 1);
+  const reopened = open(directory, currentIdentity()).ledger;
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(reopened.getOperation(op.operationId).result.priorResult, original);
 });

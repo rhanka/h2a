@@ -632,7 +632,7 @@ function wakeAbandonedAtDeadline(op) {
   return op.kind === 'wake' && op.state === 'unknown' && op.result?.reason === 'inject_deadline_exceeded';
 }
 
-function deadOwnerSettled(op) {
+export function deadOwnerSettled(op) {
   // #941: a drain already settled this operation terminally `unknown` because
   // its execution owner was proven dead at settlement time. The durable
   // settlement alone is the proof: it must never block a later drain or show
@@ -1157,6 +1157,30 @@ export class OperationLedger {
       publishState(eventPath, event, 'ownerEffect');
       this._recordRootEffect(effectName, event, tryFileStamp(eventPath));
     }
+    return this._replaceOperationLocked(opFilename, old, result, unknown);
+  }
+
+  _settleDeadUnknownLocked(op) {
+    const { operationId, attachmentId, result: priorResult } = op;
+    const filename = leaf('operation', operationId);
+    const old = readState(join(this.directory, filename), 'admittedOperation');
+    // Fence the full observation, including the owner, generation, state and revision.
+    if (!old || old.digest !== digest(op)) throw new Error('operation_fenced');
+
+    // The original result keys the effect. Publishing the settlement would duplicate it.
+    const effectName = leaf('effect', { operationId, result: priorResult });
+    const effect = readState(join(this.directory, effectName), 'ownerEffect');
+    const expected = { schemaVersion: 1, operationId, attachmentId, destination: 'current-owner', result: priorResult };
+    if (!effect || effect.digest !== digest(expected)) throw new Error('operation_result_conflict');
+
+    const result = { state: 'unknown', reason: 'execution_owner_dead', retrySafe: false, priorResult,
+      ...(priorResult?.error !== undefined ? { error: priorResult.error } : {}),
+      ...(priorResult?.launchId !== undefined ? { launchId: priorResult.launchId } : {}) };
+    return this._replaceOperationLocked(filename, old, result, true);
+  }
+
+  _replaceOperationLocked(opFilename, old, result, unknown) {
+    const opPath = join(this.directory, opFilename);
     const next = { ...old.value, revision: old.value.revision + 1, state: unknown ? 'unknown' : 'completed', result };
     replaceState(opPath, next, 'admittedOperation', old);
     this._recordOperationInMemory(opFilename, next, tryFileStamp(opPath));
@@ -1270,15 +1294,13 @@ export class OperationLedger {
       // generation whose execution owner is provably dead can never be
       // finished by that owner. Only a proven death releases the drain; an
       // alive or unknown owner keeps blocking it.
-      if (executionOwnerLiveness(op.executionOwner) === 'dead') {
-        if (op.state === 'pending' && !this.registry.readOnly) {
+      if (!this.registry.readOnly && executionOwnerLiveness(op.executionOwner) === 'dead') {
+        if (op.state === 'pending') {
           this._finishLocked(op, { state: 'unknown', reason: 'execution_owner_dead' }, true);
-          settledAny = true;
+        } else {
+          this._settleDeadUnknownLocked(op);
         }
-        // The settled file and its owner effect stay durable in the ledger.
-        // Dead-owner operations (pending, unknown or wake) exit activeById
-        // and must not block drain().complete (R2-02, PR-02).
-        this.activeById.delete(op.operationId);
+        settledAny = true;
         continue;
       }
       value[keys[op.kind]]++;
