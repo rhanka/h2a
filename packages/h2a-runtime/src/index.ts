@@ -7762,6 +7762,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             // Name admission above has completed. Retire the previous result
             // before returning a path or starting the new run-once supervisor.
             if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
+            const agyReview = profile === "agy" && opts.role === "review";
             const headlessPromptInput =
               structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchStdin({
@@ -7792,6 +7793,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 opts.outputFile ? resolve(cwd, opts.outputFile) : undefined,
                 undefined,
                 launchBudgetMs,
+                agyReview,
               ));
             } else {
               ({ name, slug, agentPane, promptFile } = startHeadlessSession(
@@ -7809,6 +7811,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 onCreateAttempt,
                 opts.outputFile ? resolve(cwd, opts.outputFile) : undefined,
                 launchBudgetMs,
+                agyReview,
               ));
             }
           } else if (sessionHost === "native") {
