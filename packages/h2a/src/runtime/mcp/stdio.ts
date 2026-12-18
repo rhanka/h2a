@@ -577,6 +577,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // Without a central this mcp-serve is a janitor candidate (one runner per host).
   const stopJanitor = options.centralAttachment ? () => {} : startPresenceJanitor(root);
   const server = createMcpServer({
+    transport: options.centralAttachment ? "central" : "stdio",
     operatorNotices: () => operatorNotices,
     ...(options.store ? { store: options.store } : {}),
     ...(options.participant ? { participant: options.participant } : {}),

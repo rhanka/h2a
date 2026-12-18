@@ -1,3 +1,4 @@
+import { providerLaunch } from "./provider-evidence.js";
 import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv } from "./scoped-temp.mjs";
 /**
  * Native-PTY-backed session management — the tmux.ts twin for sessions hosted
@@ -281,6 +282,12 @@ export type NativeSessionState = {
   readonly controlled?: boolean;
 } & Partial<import("./native-terminal/protocol.js").ApplicationForeground>;
 
+const providerForeground = (state: NativeSessionState) => (timeoutMs: number): NativeLaunchForeground => {
+  if (state.applicationFacet === "cli" || !state.incarnation) return state;
+  const fresh = decodeNativeStateProbe(runOp(["probe", "--id", state.id], { allowFailure: true, socketPath: state.socketPath, timeoutMs }));
+  return fresh.state === "found" && fresh.session.pid === state.pid && fresh.session.generation === state.generation &&
+    fresh.session.incarnation === state.incarnation ? fresh.session : state;
+};
 export type NativeStartResult = {
   readonly name: string;
   readonly slug: string;
@@ -690,6 +697,7 @@ export function startNativeSession(
   }
   if (!metadata.seat) ensureH2aBinOnPath(env);
   // Caller-session markers never reach the new session (caller-session-env.ts).
+  const observeProvider = providerLaunch(profile, command, args, effectiveCwd, name, effectiveSessionClass, env);
   scrubCallerSessionEnv(env, profile);
   if (isAgy) env["PWD"] = effectiveCwd;
   env["TERM"] = "xterm-256color";
@@ -750,6 +758,7 @@ export function startNativeSession(
       }
       const foreground = applicationForeground(state);
       const agentPid = nativeAgentPid({ ...foreground, pid: state.pid });
+      observeProvider(state.pid, providerForeground(state));
       return { result: { name, slug, pid: state.pid, ...(agentPid !== undefined ? { agentPid } : {}), foreground }, workerPid: state.pid };
     } finally {
       rmSync(envDir, { recursive: true, force: true });
@@ -826,6 +835,7 @@ export async function startNativeSessionSingleShot(
     if (value !== undefined) env[key] = value;
   }
   if (!metadata.seat) ensureH2aBinOnPath(env);
+  const observeProvider = providerLaunch(profile, command, args, effectiveCwd, name, effectiveSessionClass, env);
   scrubCallerSessionEnv(env, profile);
   if (isAgy) env["PWD"] = effectiveCwd;
   env["TERM"] = "xterm-256color";
@@ -917,6 +927,7 @@ export async function startNativeSessionSingleShot(
         }
         throw new Error(`native host did not return a session state for ${slug}`);
       }
+      if (!record.adopted) observeProvider(record.pid, providerForeground(record as NativeSessionState));
       const socketPath = record.socketPath ?? "";
       const generation = typeof (record as { generation?: unknown }).generation === "string"
         ? (record as { generation: string }).generation : "";

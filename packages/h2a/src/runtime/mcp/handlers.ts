@@ -1,7 +1,7 @@
 import { HANDOVER_CALL_CANCELLED, type WaitFor } from "../central-call-drain.js";
 import { REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS } from "../remote-agent/runner-session.js";
 import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 
 import {
   H2A_ACTIVITY_WINDOW_DEFAULT_MS,
@@ -47,7 +47,8 @@ import {
 import { conductorFor } from "../governance/conductor.js";
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
-import { appendConductorClaim } from "../governance/claims.js";
+import { appendDurable } from "../identity/durable.js";
+import { claimJournal, normalizeGitCommonDir } from "../governance/claims.js";
 import {
   conductorLaunchCheck,
   conductorLaunchCheckAsync,
@@ -56,7 +57,7 @@ import {
 } from "../governance/launch-check.js";
 import { observeProcess } from "../handover/admission.js";
 import { canonicalAddress, isHostQualifiedAddress, listPresence, resolveRecipient, writePresence } from "../local-files/index.js";
-import { hasLivePresenceOwner } from "../local-files/presence.js";
+import { hasLivePresenceOwner, withGovernanceLock } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
 import type { LocalStore } from "../local-files/store.js";
 import { H2ASendError, messageBackend, sendMessage, type H2ASendSigner, type H2AMessageBackend } from "../send.js";
@@ -69,8 +70,8 @@ import { agentVersion } from "../version/agent-version.js";
 import type { SessionRegistry } from "./sessions.js";
 import type { DiscoveryPager } from "./discovery-pagination.js";
 import type { McpTransportResult } from "./server.js";
-import { MutationLockUnavailableError } from "../handover/mutation.js";
-import { LockTimeoutError, lockTimeoutMessage } from "../local-files/locks.js";
+import { MutationLockUnavailableError, withWriterMutation } from "../handover/mutation.js";
+import { LockTimeoutError, lockTimeoutMessage, withLockSync } from "../local-files/locks.js";
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent/service.js";
 import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
 import {
@@ -1315,14 +1316,14 @@ export function handleConductor(
   }
 
   try {
-    const result = conductorFor({ root, workspaceId });
+    const result = conductorFor({ root, workspaceId, workspacePath: args?.workspacePath });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
   }
 }
 
-export async function handleConductorAsync(root: string, args: { workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return conductorResult(async () => handleConductor(root, { workspaceId: await conductorWorkspaceIdAsync(args) })); }
+export async function handleConductorAsync(root: string, args: { workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return conductorResult(async () => handleConductor(root, { workspacePath: args?.workspacePath, workspaceId: await conductorWorkspaceIdAsync(args) })); }
 
 /**
  * h2a_conductor_claim — append a conductor claim for (workspaceId, instance)
@@ -1333,7 +1334,9 @@ export function handleConductorClaim(root: string, args: ClaimArgs[1], options?:
 export function checkConductorClaim(
   root: string,
   args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined,
-  options?: { identity?: { state?: string; instance?: string; sessionId?: string }; env?: Readonly<Record<string, string | undefined>> }, append = false
+  options?: { identity?: { state?: string; instance?: string; sessionId?: string }; env?: Readonly<Record<string, string | undefined>>;
+    provider?: import("../governance/claims.js").ProviderProof; transport?: H2ASession["providerTransport"];
+    transfer?: { id: string; actorKeys: readonly string[]; ref: string; receiver: string; participants: H2ASession[] } }, append = false, release = false
 ): McpToolResult | McpErrorResult {
   if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
     return { error: "h2a_conductor_claim: missing 'instance'" };
@@ -1351,6 +1354,8 @@ export function checkConductorClaim(
     return { error: "h2a_conductor_claim: trust-caller-unverified: caller instance does not match the claimed instance" };
   }
 
+  if (options?.transport === "central") return { ok: false, error: "attachment-provider-unverified", transport: "central", changed: false,
+    refusals: ["Central cannot tie this connection to the provider. Keep the session open and use verified direct stdio or reconcile with the operator."] };
   const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
@@ -1358,7 +1363,6 @@ export function checkConductorClaim(
   }
 
   // #913 gate: a git binding requires exactly ONE live main-root presence of the
-  // same clone and stamps gitCommonDir; a non-git workspace keeps the old path.
   try {
     const now = Date.now(), machineId = readTrustMachineId();
     const sessions = listPresence(root, { sweep: false, now });
@@ -1381,16 +1385,48 @@ export function checkConductorClaim(
     if (binding && presence && identity?.sessionId !== undefined && presence.sessionId !== identity.sessionId) return { error: "h2a_conductor_claim: trust-caller-unverified: caller sessionId does not match the live presence" };
     if (!binding && (atRoot.length > 1 || /^ws:[a-f0-9]{64}$/i.test(workspaceId) || (claimPath !== undefined && durableWorkspaceId(claimPath) !== undefined))) return { error: "h2a_conductor_claim: trust-presence-not-live: no live main-root presence for this instance" };
     if (!append) return { ok: true };
-    const gitCommonDir = binding?.gitCommonDir;
-
-    appendConductorClaim(root, {
-      type: "claim",
-      workspaceId,
-      instance: args.instance,
-      at: new Date().toISOString(),
-      ...(gitCommonDir !== undefined ? { gitCommonDir } : {})
-    });
-    const result = conductorFor({ root, workspaceId, ...(gitCommonDir !== undefined ? { gitCommonDir } : {}) });
+    if (!binding || !presence || identity?.state !== "identity_ready" || identity.sessionId !== presence.sessionId || env.H2A_SESSION_CLASS !== "human")
+      return { error: "trust-caller-unverified" };
+    const { gitCommonDir, legacyWorkspaceId } = binding, transfer = options?.transfer;
+    if (workspaceId !== binding.workspaceId || claimInstance !== presence.instance || (!args.workspacePath && sessions.some(s =>
+      s.mirroredAt === undefined && s.workspace?.id === workspaceId && s.workspace.path !== binding.repoMainRoot))) return { error: "claim-clone-ambiguous" };
+    const scope = { root, workspaceId, gitCommonDir, workspacePath: binding.repoMainRoot }, canonical = safeRealpath(root)!;
+    const before = conductorFor(scope);
+    if (before.reason || !before.standing) return { error: before.reason ?? "claim-journal-unavailable" };
+    if (release ? !transfer || before.claimedBy !== claimInstance || before.standing[0]?.at !== transfer.ref : before.standing.length)
+      return { error: "conductor-claim-conflict" };
+    const providerEvidence = options?.provider?.(presence);
+    if (!providerEvidence || presence.providerTransport !== "stdio" || JSON.stringify(providerEvidence) !== JSON.stringify(presence.providerEvidence)) return { error: "attachment-provider-unverified", changed: false };
+    withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
+      withLockSync(join(canonical, "registry", ".lock"), () => {
+        const { events, file, revision } = claimJournal(canonical);
+        if (revision !== before.revision) throw new Error("claim-revision-changed");
+        const last = events.filter(e => normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir && [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId))).at(-1);
+        if (transfer && (transfer.participants.length !== 2 || !transfer.participants.some(p => p.sessionId === presence.sessionId) ||
+            JSON.stringify(transfer.actorKeys) !== JSON.stringify(createLocalStore({ root: canonical, initialize: false }).listInstanceKeys(claimInstance))))
+          throw new Error("claim-signer-changed");
+        if (!release && (transfer || last?.receiver) && (!transfer || last?.switchId !== transfer.id || last?.at !== transfer.ref || last.receiver !== claimInstance))
+          throw new Error("claim-transfer-reserved");
+        const fresh = listPresence(canonical, { sweep: false });
+        for (const p of transfer?.participants ?? [presence]) {
+          const rows = fresh.filter(s => s.mirroredAt === undefined && s.instance === p.instance && s.workspace?.path === binding.repoMainRoot), row = rows[0];
+          if (row && (row.providerTransport !== "stdio" || !row.providerEvidence?.attemptId || row.providerEvidence.sessionClass !== "human" ||
+              JSON.stringify(row.providerEvidence) !== JSON.stringify(p.providerEvidence))) throw new Error("claim-participant-changed");
+          if (rows.length !== 1 || row.state !== "live" || row.sessionId !== p.sessionId || row.workspace?.id !== workspaceId || Date.parse(row.heartbeatAt) > Date.now() ||
+              !row.pid || row.pid !== p.pid || row.startTime !== p.startTime || !hasLivePresenceOwner(row) ||
+              (row.startTime === undefined ? row.pid !== process.pid : observeProcess(row.pid).startTime !== row.startTime)) throw new Error("claim-participant-changed");
+        }
+        const at = nowIso(), decisionId = crypto.randomUUID();
+        if (last && at <= last.at) throw new Error("claim-order-ambiguous");
+        const decision = { version: 1, providerEvidence, decisionId, revision, type: release ? "release" : "claim", workspaceId, gitCommonDir,
+          instance: claimInstance, at, sessionId: presence.sessionId, switchId: transfer?.id, receiver: release ? transfer?.receiver : undefined };
+        try { appendDurable(file, JSON.stringify(decision) + "\n", () => claimJournal(canonical).revision === revision &&
+          JSON.stringify(options?.provider?.(presence)) === JSON.stringify(providerEvidence)); }
+        catch (error) {
+          throw claimJournal(canonical).events.at(-1)?.decisionId === decisionId ? new Error("claim-durability-uncertain " + decisionId) : error;
+        }
+      }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+    const result = conductorFor(scope);
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
@@ -1406,32 +1442,8 @@ export async function handleConductorClaimAsync(root: string, args: ClaimArgs[1]
  * h2a_conductor_release — append a conductor release for (workspaceId, instance)
  * and return the post-release conductorFor resolution (WP-G1b).
  */
-export function handleConductorRelease(
-  root: string,
-  args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined
-): McpToolResult | McpErrorResult {
-  if (!args || typeof args.instance !== "string" || args.instance.length === 0) {
-    return { error: "h2a_conductor_release: missing 'instance'" };
-  }
-
-  const workspaceId = conductorWorkspaceId(args);
-
-  if (!workspaceId) {
-    return { error: "h2a_conductor_release: provide workspaceId or workspacePath" };
-  }
-
-  try {
-    appendConductorClaim(root, {
-      type: "release",
-      workspaceId,
-      instance: args.instance,
-      at: new Date().toISOString()
-    });
-    const result = conductorFor({ root, workspaceId });
-    return result as unknown as McpToolResult;
-  } catch (err) {
-    return safeError(err);
-  }
+export function handleConductorRelease(root: string, args: ClaimArgs[1], options?: ClaimArgs[2]): McpToolResult | McpErrorResult {
+  return options?.transfer ? checkConductorClaim(root, args, options, true, true) : { error: "conductor-unverified-release" };
 }
 
 export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }

@@ -8,6 +8,7 @@
  * All new behaviors are opt-in: selfInstance absent → default-allow (backward-compat).
  */
 
+import { seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +16,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
-  appendConductorClaim,
   createLocalStore,
   drumbeatTick,
   markRelanced,
@@ -100,7 +100,7 @@ test("D2: selfInstance absent → finding relanced unconditionally (backward-com
     registerInst(store, conductor, WS_A);
     writePresence(root, makeSession({ sessionId: "sess:c1", instance: conductor,
       workspace: { id: WS_A, path: "/fake/ws", host: "codex", label: "ws" } }));
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
 
     const rl = makeRelauncher();
     // No selfInstance — governance checks must be completely skipped
@@ -134,7 +134,7 @@ test("D2: conductor claimed, selfInstance != conductor, relanceCount 0 → relan
       workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
 
     // Conductor claims WS_A
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
 
     seed(root, target, 0); // relanceCount === 0 (fresh stall)
 
@@ -167,7 +167,7 @@ test("D2: selfInstance IS the conductor → relance proceeds", async () => {
       workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
 
     // self claims conductor
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: self, at: new Date(fixed).toISOString() });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: self, at: new Date(fixed).toISOString() });
 
     seed(root, target, 0);
 
@@ -200,7 +200,7 @@ test("D2: relanceCount >= 1 → relance proceeds (failsafe; conductor missed win
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
       workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
 
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
 
     seed(root, target, 1); // relanceCount === 1 → failsafe kicks in
 

@@ -1,20 +1,20 @@
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, parse } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
 import { authorizeCliVibeDelegation, authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
-import { listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
+import { deletePresence, listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
 import { readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
 import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest } from "../dist/runtime/mcp/agent-launch.js";
 import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./helpers/mcp-fix-lab.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 function fixture(t) {
-  const scratch = join(process.cwd(), ".tmp");
+  const scratch = join(process.cwd(), "tmp");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, "vibe-mcp-fixture-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -29,11 +29,11 @@ function fixture(t) {
 const delegation = { origin: "mcp:h2a_run", delegatorInstance: "codex:fixture:aaaaaaaaaaaa", delegatorTmuxSession: "h2a-fixture" };
 const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
 
-test("MCP claims a Git workspace by path and delegates to its nested worktree from tmux", {
+test("unverified stdio cannot claim, CONTROL delegates to the nested worktree from tmux", {
   skip: process.platform !== "linux",
 }, () => assertMcpDelegation(false));
 
-test("central MCP launches Vibe using the conductor attachment's terminal", {
+test("central refuses the shim claim and launches Vibe for CONTROL", {
   skip: process.platform !== "linux",
 }, () => assertMcpDelegation(true));
 
@@ -50,7 +50,7 @@ async function assertMcpDelegation(useCentral) {
     const env = qualifiedEnvironment(fixtureRoot);
     const git = (...args) => execFileSync("git", args, { cwd: checkout, env, stdio: "pipe" });
     git("init", "-q");
-    git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+    fixtureCommit(checkout);
     git("worktree", "add", "-qb", "builder", workspacePath);
     writeFileSync(join(bin, "tmux"),
       "#!/bin/sh\ncase \"$1:$4:$5\" in display-message:%42:'#{session_name}') echo h2a-fixture;; set-option:*) exit 0;; *) exit 1;; esac\n",
@@ -70,7 +70,7 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
       root, cwd: checkout, useCentral, args: ["--auto-open", "--host", "claude"],
       ...(useCentral ? { bin: shim } : {}),
       env: {
-        ...env, PATH: [bin, env.PATH].join(delimiter),
+        ...env, H2A_SESSION_CLASS: "human", PATH: [bin, env.PATH].join(delimiter),
         // Headless resolution now refuses a launch with no key anywhere; this
         // fixture owns a fictitious one instead of inheriting the workstation's.
         // The central daemon keeps only the .env pointer, never the key itself.
@@ -110,6 +110,9 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
     const claimByPath = await call("h2a_conductor_claim", { instance, workspacePath: checkout });
     const readByPath = await call("h2a_conductor", { workspacePath: checkout });
     const readById = await call("h2a_conductor", { workspaceId });
+    assert.equal(claimByPath.error, "attachment-provider-unverified");
+    if (useCentral) assert.equal(claimByPath.transport, "central");
+    createLocalStore({ root }).grantOrgMembership({ instance, role: "CONTROL", scope: workspaceId });
     const run = { profile: "vibe", name: "fixture-build", workspace: workspacePath,
       prompt: "Fictitious brief", background: true, role: "build", model: "deepseek-4.1-flash" };
     const started = await call("h2a_run", run);
@@ -119,11 +122,11 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
       result = await call("h2a_run", run);
     }
     assert.deepEqual({
-      claimId: claimByPath.workspaceId, byPath: claimByPath.conductor, live: claimByPath.live,
+      live: readByPath.live,
       readByPath: readByPath.conductor, readById: readById.conductor, terminal: presence.launchContext.tmux.session,
       state: result.state, error: result.error, exitCode: result.exitCode,
     }, {
-      claimId: workspaceId, byPath: instance, live: true, readByPath: instance, readById: instance, terminal: "h2a-fixture",
+      live: true, readByPath: null, readById: null, terminal: "h2a-fixture",
       state: "done", error: undefined, exitCode: 0,
     });
     const plainDirectory = join(checkout, ".tmp", "not-a-worktree");
@@ -131,8 +134,9 @@ process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" },
     const invalid = await call("h2a_run", { ...run, name: "fixture-invalid", workspace: plainDirectory });
     assert.match(invalid.error, /dedicated linked Git worktree/);
     const released = await call("h2a_conductor_release", { instance, workspacePath: checkout });
-    assert.equal(released.workspaceId, workspaceId);
-    assert.equal(released.conductor, null);
+    assert.match(released.error, /unverified-release/);
+    assert.equal((await call("h2a_conductor", { workspacePath: checkout })).claimedBy, null);
+    deletePresence(root, presence.sessionId);
     const unclaimed = await call("h2a_run", { ...run, name: "fixture-unclaimed" });
     assert.match(unclaimed.error, /live conductor or swarm/);
   } finally {
@@ -211,7 +215,7 @@ for (const role of ["claim", "CONTROL"]) {
       interests: { scopes: ["scope:default"], negotiations: [] }, subscribedTopics: [],
     });
     assert.throws(() => authorizeMcpVibeDelegation(bus, workspace, main, delegation), /authorized/);
-    if (role === "claim") appendConductorClaim(bus, { type: "claim", workspaceId, instance, at });
+    if (role === "claim") seedClaimHistory(bus, { type: "claim", workspaceId, instance, at });
     else store.registerInstance({ id: instance, instance, roles: [role], scopes: ["scope:default"], capabilities: [],
       endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: at });
     assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, workspace, main, delegation));
@@ -268,7 +272,7 @@ for (const role of ["claim", "CONTROL"]) {
     });
     withEnv({ HOME: fakeHome, USERPROFILE: fakeHome, H2A_ROOT: bus }, () => {
       assert.throws(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation), /authorized/);
-      if (role === "claim") appendConductorClaim(bus, { type: "claim", workspaceId: parentWsId, instance, at });
+      if (role === "claim") seedClaimHistory(bus, { type: "claim", workspaceId: parentWsId, instance, at });
       else store.registerInstance({ id: instance, instance, roles: [role], scopes: ["scope:default"], capabilities: [],
         endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: at });
       assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation));
@@ -300,7 +304,7 @@ test("ancestor delegation refuses $HOME, ancestors of $HOME, and /", t => {
       sessionId: `sess:${label}`, instance, workspaceId: wsId, path: forbiddenPath,
       tmuxSession: delegation.delegatorTmuxSession,
     });
-    appendConductorClaim(subBus, { type: "claim", workspaceId: wsId, instance, at });
+    seedClaimHistory(subBus, { type: "claim", workspaceId: wsId, instance, at });
     withEnv({ HOME: fakeHome, USERPROFILE: fakeHome }, () => {
       assert.throws(() => authorizeMcpVibeDelegation(subBus, nestedLane, nestedMain, delegation), /authorized/);
     });
@@ -329,7 +333,7 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
     sessionId: "sess:parent", instance: parentInstance, workspaceId: parentWsId, path: parent,
     tmuxSession: delegation.delegatorTmuxSession,
   });
-  appendConductorClaim(bus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at });
+  seedClaimHistory(bus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at });
 
   // A non-conductor presence on main and an elected conductor on a sibling do not block the ancestor.
   writeFixturePresence(bus, {
@@ -340,12 +344,12 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
     sessionId: "sess:sibling", instance: siblingInstance, workspaceId: siblingWsId, path: sibling,
     tmuxSession: "h2a-sibling",
   });
-  appendConductorClaim(bus, { type: "claim", workspaceId: siblingWsId, instance: siblingInstance, at });
+  seedClaimHistory(bus, { type: "claim", workspaceId: siblingWsId, instance: siblingInstance, at });
 
   withEnv({ HOME: fakeHome }, () => {
     assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation));
     // Once the closer instance is elected conductor on main, the ancestor is refused.
-    appendConductorClaim(bus, { type: "claim", workspaceId: mainWsId, instance: closerInstance, at });
+    seedClaimHistory(bus, { type: "claim", workspaceId: mainWsId, instance: closerInstance, at });
     assert.throws(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation), /authorized/);
   });
 
@@ -357,12 +361,12 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
     sessionId: "sess:parent", instance: parentInstance, workspaceId: parentWsId, path: parent,
     tmuxSession: delegation.delegatorTmuxSession,
   });
-  appendConductorClaim(midBus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at: atMid });
+  seedClaimHistory(midBus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at: atMid });
   writeFixturePresence(midBus, {
     sessionId: "sess:mid", instance: closerInstance, workspaceId: midWsId, path: mid,
     tmuxSession: "h2a-mid",
   });
-  appendConductorClaim(midBus, { type: "claim", workspaceId: midWsId, instance: closerInstance, at: atMid });
+  seedClaimHistory(midBus, { type: "claim", workspaceId: midWsId, instance: closerInstance, at: atMid });
   withEnv({ HOME: fakeHome }, () => {
     assert.throws(() => authorizeMcpVibeDelegation(midBus, nestedLane, nestedMain, delegation), /authorized/);
   });
@@ -389,7 +393,7 @@ test("ancestor delegation refuses an unrelated sibling directory and prefix-simi
       sessionId: `sess:${label}`, instance, workspaceId: wsId, path: wsPath,
       tmuxSession: delegation.delegatorTmuxSession,
     });
-    appendConductorClaim(subBus, { type: "claim", workspaceId: wsId, instance, at });
+    seedClaimHistory(subBus, { type: "claim", workspaceId: wsId, instance, at });
     withEnv({ HOME: fakeHome, USERPROFILE: fakeHome }, () => {
       assert.throws(() => authorizeMcpVibeDelegation(subBus, nestedLane, nestedMain, delegation), /authorized/);
     });

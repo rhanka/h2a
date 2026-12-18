@@ -86,14 +86,14 @@ async function measureLoopLagDuring(fn) {
   }
 }
 
-function writeMockTmux(path, sleepSeconds = "1.5") {
+function writeMockTmux(path, host = "claude") {
   writeExecutable(
     path,
     `#!/bin/sh
 case "$1" in
   capture-pane)
-    sleep ${sleepSeconds}
-    printf '❯\\n  claude · ~/orchard\\n'
+    sleep 1.5
+    printf '${host === "codex" ? "›\\n  gpt-5 high" : "❯\\n  claude"} · ~/orchard\\n'
     ;;
   display-message)
     printf 'sess-917\\n'
@@ -345,7 +345,7 @@ test("#917 RC-1: buildDriveDriver('auto', { async: true }) chains unresolved nat
 test("#917 RC-1: central runMcpStdio wake path (centralAttachment + buildDriveDriver async) stays non-blocking while tmux sleeps 1.5 s", { timeout: 20_000 }, async (t) => {
   const f = makeFixture(t);
   const baseEnv = qualifiedEnvironment(f.dir);
-  writeMockTmux(join(f.binDir, "tmux"));
+  writeMockTmux(join(f.binDir, "tmux"), "codex");
 
   const store = createLocalStore({ root: f.root });
   const receiverKeys = generateKeyPairSync("ed25519");

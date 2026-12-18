@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { inspectTempUsage } from "../temp-usage.js";
 import { currentIdentity, observeProcess } from "../handover/admission.js";
 import { authorizeMcpVibeDelegation, liveWorkspaceSessions, preflightMcpRunAuthorization } from "../governance/vibe-delegation.js";
@@ -125,6 +127,7 @@ import { inspectIdentitySlots, operatorCanQuarantine, quarantineWithGrant, RECON
 import type { QuarantineCaller } from "../identity/quarantine-grant.js";
 
 export interface CreateMcpServerOptions {
+  transport?: "central" | "stdio";
   agentSwitch?: import("../agent-switch.js").SwitchDeps;
   /** In-memory notices captured/refreshed outside request handling. */
   operatorNotices?: () => readonly string[];
@@ -462,7 +465,25 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       alwaysEmitConsentBudget: true,
       ...(options.storeInitialize === false ? { initialize: false } : {})
     });
+  const transport = options.participant ? "central" : options.transport, attachmentId = crypto.randomUUID();
+  // The runtime peer is optional. Only direct stdio can supply provider proof.
+  let directProvider: typeof import("@sentropic/h2a-runtime/provider-evidence").directProvider | undefined;
+  if (transport === "stdio") {
+    try {
+      const url = import.meta.resolve("@sentropic/h2a-runtime/provider-evidence");
+      directProvider = createRequire(import.meta.url)(fileURLToPath(url)).directProvider;
+    } catch (error) {
+      if (!["ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+  const observe = () => directProvider?.(store.paths.root, attachmentId);
   const sessions = new SessionRegistry(options.root, {
+    provider: request => {
+      const e = observe(), status = e && identityStatus();
+      const attemptId = status && "attemptId" in status ? status.attemptId : undefined;
+      return { providerTransport: transport, providerEvidence: e && (request.pid ?? process.pid) === process.pid &&
+        e.cwd === request.workspace?.path && request.instance.startsWith(e.host + ":") && (!request.host || request.host === e.host) ? { ...e, attemptId } : undefined };
+    },
     autoHeartbeat: false,
     ...(options.sessions ?? {})
   });
@@ -574,6 +595,13 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     return identityFailedError(st.cause, false,undefined,st);
   }
 
+  const provider: import("../governance/claims.js").ProviderProof = session => {
+    const caller = quarantineCaller(), current = observe();
+    if (caller?.generation && caller.sessionId === session.sessionId && caller.signer.instance === session.instance &&
+        session.pid === process.pid && current?.sessionClass === "human" && current.cwd === session.workspace?.path &&
+        session.instance.startsWith(current.host + ":") && JSON.stringify({ ...current, attemptId: caller.generation }) === JSON.stringify(session.providerEvidence))
+      return { ...current, attemptId: caller.generation };
+  };
   function quarantineCaller(): QuarantineCaller | undefined {
     const status = identityStatus();
     if (status.state !== "identity_ready" || !status.signingAvailable) return undefined;
@@ -787,12 +815,12 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       case "h2a_agent_switch":
         return import("../agent-switch.js").then(({ switchAgent }) => switchAgent(args ?? {}, store.paths.root,
           { run: args => callToolUnfenced("h2a_run", args, context), signal: context?.signal,
-            ...options.agentSwitch, store }, options.focusEnv, quarantineCaller));
+            ...options.agentSwitch, store, provider, transport }, options.focusEnv, quarantineCaller));
       case "h2a_conductor":
         return handleConductor(store.paths.root, args as never);
       case "h2a_conductor_claim":
         return handleConductorClaim(store.paths.root, args as never, {
-          identity: identityStatus(),
+          identity: identityStatus(), provider, transport,
           ...(options.focusEnv !== undefined ? { env: options.focusEnv } : {}),
         });
       case "h2a_conductor_release":
@@ -961,7 +989,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       }
       if (name === "h2a_conductor") return handleConductorAsync(store.paths.root, args as never);
       if (name === "h2a_conductor_claim") return handleConductorClaimAsync(store.paths.root, args as never,
-        { identity: identityStatus(), env: options.focusEnv });
+        { identity: identityStatus(), env: options.focusEnv, provider, transport });
       if (name === "h2a_conductor_release") return handleConductorReleaseAsync(store.paths.root, args as never);
       if (name === "h2a_conductor_launch_check") {
         return handleConductorLaunchCheckAsync(store.paths.root, args as never);

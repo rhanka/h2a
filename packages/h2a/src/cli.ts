@@ -346,7 +346,6 @@ import {
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
-import { appendConductorClaim } from "./runtime/governance/claims.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
 import {
   lastSpawnRequestAt,
@@ -612,7 +611,7 @@ export function renderCliHelp(
     "  h2a agent switch <instance> (--cli muse --model muse-ember-1.1 --effort xhigh | --to <instance>) [--handover <uuid>]",
     "  h2a agent switch <self> (--ready | --release | --claim) <envelope-id>",
     "  h2a subcontractor --help  (workspace trust, hooks, seats, launch and audit)",
-    "  h2a conductor [--workspace <id|path>] [--root <path>]   (who is the live conductor/owner of a workspace — derived from presence; conductor=role CONDUCTOR if set, else null; candidates=in-workspace live agents)",
+    "  h2a conductor [--workspace <id|path>] [--root <path>]   (show the standing claim, live candidates and clone election)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
     "  h2a doctor no-tmp [--audit]   (check lane processes; audit recent host temp entries and notify conductors)",
@@ -6260,12 +6259,6 @@ function resolveConductorWorkspaceId(
 /**
  * `h2a conductor [claim|release] [--instance <self>] [--workspace <id|path>] [--root <path>]`
  *
- * - No subverb: resolve the live conductor/owner (WP-G1, read-only).
- * - `claim`:   append a claim event and return the post-claim resolution.
- * - `release`: append a release event and return the post-release resolution.
- *
- * Output shape: resource (JSON of ConductorResolution). Exit 0 on success,
- * exit 1 on user error (missing --instance for claim/release).
  */
 function cmdConductor(
   argv: readonly string[],
@@ -6287,28 +6280,15 @@ function cmdConductor(
       streams.stderr.write(`h2a conductor ${sub}: --instance <self> is required\n`);
       return 1;
     }
-    const workspaceId = resolveConductorWorkspaceId(flags, cwd);
-    try {
-      appendConductorClaim(root, {
-        type: sub,
-        workspaceId,
-        instance: flags.instance,
-        at: new Date().toISOString()
-      });
-      const result = conductorFor({ root, workspaceId });
-      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      return 0;
-    } catch (error) {
-      streams.stderr.write(`h2a conductor ${sub}: ${(error as Error).message}\n`);
-      return 1;
-    }
+    streams.stderr.write("conductor-unverified-writer: use an authenticated session\n");
+    return 2;
   }
 
   // No subverb (or unrecognized subverb treated as workspace flag for back-compat):
   // resolve the conductor (read-only).
   const workspaceId = resolveConductorWorkspaceId(flags, cwd);
   try {
-    const result = conductorFor({ root, workspaceId });
+    const result = conductorFor({ root, workspaceId, workspacePath: flags.workspace?.startsWith("ws:") ? undefined : flags.workspace || cwd() });
     streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   } catch (error) {
