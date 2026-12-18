@@ -23,6 +23,7 @@ import {
   type NativeTerminalOwnerHostProbe,
   type NativeTerminalOwnerHostStatus,
 } from "./host.js";
+import { closeAllNativeTerminalOpClients, runNativeTerminalOp } from "./op.js";
 import { HOST_FAULT_COUNTERS, hostFaultCounters } from "./fault-counters.js";
 import { hostLogSinkDiagnostics } from "./crash-safe-log.js";
 import type { NativeTerminalStopSignal } from "./protocol.js";
@@ -68,6 +69,7 @@ afterEach(async () => {
 async function service(options: { replayBytesPerSession?: number } = {}): Promise<{
   socketPath: string;
   server: NativeTerminalHostServer;
+  host: NativeTerminalHost;
   client: NativeTerminalClient;
   ptys: Map<string, StubPty>;
 }> {
@@ -92,7 +94,7 @@ async function service(options: { replayBytesPerSession?: number } = {}): Promis
     await server.close({ stopSessions: true });
     await rm(directory, { recursive: true, force: true });
   });
-  return { socketPath, server, client, ptys };
+  return { socketPath, server, host, client, ptys };
 }
 
 function createOptions(id: string) {
@@ -256,6 +258,91 @@ describe("native terminal local transport", () => {
       chunks: [{ seq: 1, data: "beta-output" }],
       state: expect.objectContaining({ id: "beta", status: "running" }),
     });
+  });
+
+  it("zero_env_and_direct_zero_rpc_still_wait_4000ms", async () => {
+    const { socketPath, client, host, ptys } = await service();
+    const id = "wake";
+    await client.create(createOptions(id));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const acquire = vi.spyOn(host, "acquireAutomationControllerIfNoRecentHuman");
+    const direct = (ms: number) => client.acquireAutomationControllerIfNoRecentHuman(id, "drive", ms);
+    const drive = async () => {
+      const emit = vi.fn();
+      await runNativeTerminalOp(["node", "op", "drive", "--socket", socketPath, "--id", id,
+        "--b64", Buffer.from("wake-line").toString("base64")], emit);
+      // A legacy host relies on exactly the window the helper sends over the wire.
+      expect(acquire).toHaveBeenLastCalledWith(id, expect.any(String), 4_000);
+      return emit.mock.calls[0]?.[0];
+    };
+    try {
+      const human = await client.acquireController(id, "keyboard");
+      expect((await client.state(id)).lastHumanActivityAt).toBe(100_000);
+      clock.mockReturnValue(110_000);
+      await expect(direct(0)).rejects.toThrow(/already has a controller/);
+      await client.write(human, "typing");
+      expect((await client.state(id)).lastHumanActivityAt).toBe(110_000);
+      clock.mockReturnValue(120_000);
+      await client.releaseController(human);
+      expect((await client.state(id)).lastHumanActivityAt).toBe(120_000);
+
+      clock.mockReturnValue(119_999);
+      await expect(direct(0)).rejects.toThrow(/recent human activity/);
+      clock.mockReturnValue(123_999);
+      for (const value of ["0", "1", "3999", "1bad", undefined, "4000", "9000"]) {
+        vi.stubEnv("H2A_WAKE_DEFER_ACTIVITY_MS", value);
+        expect(await drive()).toEqual({ outcome: "deferred" });
+      }
+      expect(ptys.get(id)!.write.mock.calls).toEqual([["typing"]]);
+      await expect(direct(0)).rejects.toThrow(/recent human activity/);
+      clock.mockReturnValue(124_000);
+      await client.releaseController(await direct(0));
+      vi.stubEnv("H2A_WAKE_DEFER_ACTIVITY_MS", "0");
+      expect(await drive()).toEqual({ outcome: "driven" });
+      expect(ptys.get(id)!.write.mock.calls).toEqual([["typing"], ["wake-line\r"]]);
+    } finally {
+      closeAllNativeTerminalOpClients();
+      vi.unstubAllEnvs();
+      acquire.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it.each([[0, 4_000], [1, 4_000], [3_999, 4_000], [4_000, 4_000], [9_000, 9_000]])(
+    "enforces the automation RPC window %i at %i ms for a stale caller",
+    async (requested, effective) => {
+      const { client } = await service();
+      await client.create(createOptions("wake"));
+      const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+      const acquire = () => client.acquireAutomationControllerIfNoRecentHuman("wake", "legacy", requested);
+      try {
+        await client.releaseController(await client.acquireController("wake", "human"));
+        clock.mockReturnValue(100_000 + effective - 1);
+        await expect(acquire()).rejects.toThrow(/recent human activity/);
+        clock.mockReturnValue(100_000 + effective);
+        await client.releaseController(await acquire());
+        expect((await client.state("wake")).lastHumanActivityAt).toBe(100_000);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
+
+  it("rejects invalid activity stamps and malformed or absent automation windows", async () => {
+    const { client } = await service();
+    await client.create(createOptions("wake"));
+    const human = await client.acquireController("wake", "human");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(-1);
+    try {
+      await client.releaseController(human);
+    } finally {
+      clock.mockRestore();
+    }
+    const acquire = (ms: number) => client.acquireAutomationControllerIfNoRecentHuman("wake", "drive", ms);
+    await expect(acquire(0)).rejects.toThrow(/recent human activity/);
+    for (const value of [-1, 1.5, "0", undefined]) {
+      await expect(acquire(value as number)).rejects.toThrow(/non-negative safe integer/);
+    }
   });
 
   it("should record omitted controller provenance on the human-safe side", async () => {

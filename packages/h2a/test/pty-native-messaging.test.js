@@ -127,7 +127,6 @@ async function startNativePair(profiles) {
     ...process.env,
     H2A_NATIVE_SOCKET: socketPath,
     REMOTE_CLI_CONFIG_HOME: configHome,
-    H2A_WAKE_DEFER_ACTIVITY_MS: "0",
   };
   const setsid = existsSync("/usr/bin/setsid") ? "/usr/bin/setsid" : "/bin/setsid";
   const host = spawn(
@@ -432,7 +431,6 @@ for (const [profile, previousProfile] of [
       PATH: `${bin}:/usr/bin:/bin`,
       H2A_SESSION_HOST: "native",
       H2A_NOTIFY_INTERVAL_MS: "20",
-      H2A_WAKE_DEFER_ACTIVITY_MS: "0",
       GIT_CEILING_DIRECTORIES: directory,
     });
     mkdirSync(workspace);
