@@ -1,23 +1,10 @@
-/**
- * Governance primitive: conductor/owner resolver for a workspace.
- *
- * WP-G1 — Read-only, pure over presence + registry + claims. No writes.
- *
- * The "CONDUCTOR of workspace W" is resolved in precedence order:
- * 1. The EARLIEST active-claim instance (from activeConductorClaims) that is
- *    also a live in-workspace candidate (WP-G1b — claim-based election).
- * 2. (back-compat) A live candidate whose registration roles include
- *    "CONDUCTOR" (WP-G1a — role-based).
- * 3. null (the common state: agents auto-register as AGENTS).
- */
-
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { hasLivePresenceOwner } from "../local-files/presence.js";
 import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
-import { runScrubbedGitSync } from "../onboarding-core.js";
-import { activeConductorClaims, normalizeGitCommonDir } from "./claims.js";
+import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
+import { claimJournal, foldActiveClaims, normalizeGitCommonDir } from "./claims.js";
 import type { H2ASession } from "../../session.js";
 
 /** One live in-workspace agent. */
@@ -40,17 +27,12 @@ export interface ConductorCandidate {
 }
 
 export interface ConductorResolution {
+  readonly reason?: string;
+  readonly revision?: string;
+  readonly standing?: ReturnType<typeof foldActiveClaims>;
   /** The workspace id that was resolved (canonical form). */
   readonly workspaceId: string;
-  /**
-   * The live CONDUCTOR: resolved in precedence order (claim > role > null).
-   * null if no live in-workspace candidate holds either a claim or the role.
-   */
   readonly conductor: string | null;
-  /**
-   * The instance that holds an active claim and is live in-workspace, or null
-   * if the conductor was resolved by role or is null. Exposes claim provenance.
-   */
   readonly claimedBy: string | null;
   /**
    * All live sessions whose workspace.id matches (canonical-compared) the
@@ -62,6 +44,7 @@ export interface ConductorResolution {
 }
 
 export interface ConductorForOptions {
+  readonly workspacePath?: string;
   readonly root: string;
   readonly workspaceId: string;
   /** Optional: override the freshness expiry window in ms (default 90000). */
@@ -76,24 +59,6 @@ export interface ConductorForOptions {
   readonly gitCommonDir?: string;
 }
 
-/**
- * Resolve the live conductor/owner of a workspace.
- *
- * Algorithm:
- * 1. List all fresh presence records (90s freshness by default).
- * 2. Retain sessions whose `workspace.id` matches the requested workspaceId
- *    (case-insensitive / slug-stable via canonicalAddress on both sides).
- * 3. For each candidate, look up the registry to read its roles.
- * 4. Read active conductor claims for the workspace.
- * 5. conductor =
- *    a. The EARLIEST active-claim instance (by claim `at`) that is also a
- *       live in-workspace candidate (claim-based election, WP-G1b); OR
- *    b. (back-compat) the FIRST (by startedAt) live candidate whose roles
- *       include "CONDUCTOR" (role-based, WP-G1a); OR
- *    c. null.
- * 6. claimedBy = the instance resolved via path (a), or null.
- * 7. live = candidates.length > 0.
- */
 /** A candidate needs an owner that still exists: a stopped session whose dead
  * presence lingers inside its TTL must never keep the election (#936). Pid-less
  * legacy rows stay eligible, and an unreadable probe never kills one. */
@@ -116,24 +81,20 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     ...(bootTimeMs !== undefined ? { bootTimeMs } : {})
   });
 
-  const commonDirTarget = normalizeGitCommonDir(opts.gitCommonDir);
-  if (opts.gitCommonDir !== undefined && commonDirTarget === undefined) return { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
-  const commonCache = new Map<string, string | undefined>();
-  const sessionCommonDir = (p: string): string | undefined => {
-    if (commonCache.has(p)) return commonCache.get(p);
-    const r = runScrubbedGitSync(p, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    const dir = !r.error && !r.signal && r.status === 0 ? normalizeGitCommonDir(String(r.stdout ?? "").replace(/\r?\n$/, "")) : undefined;
-    commonCache.set(p, dir); return dir;
-  };
-  const inWorkspace = sessions.filter((s) => {
-    if (!s.workspace?.id) return false;
-    if (!liveOwner(s, bootId, bootTimeMs)) return false;
-    if (commonDirTarget === undefined) return canonicalAddress(s.workspace.id) === targetId;
-    const wsPath = s.workspace.path;
-    return s.mirroredAt === undefined && wsPath !== undefined && wsPath.length > 0 &&
-      (canonicalAddress(s.workspace.id) === targetId || canonicalAddress(legacyPathWorkspaceId(wsPath)) === targetId) &&
-      sessionCommonDir(wsPath) === commonDirTarget;
-  });
+  const empty = { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
+  const durable = /^ws:[a-f0-9]{64}$/.test(targetId);
+  const local = sessions.filter(s => s.mirroredAt === undefined && s.workspace?.id && canonicalAddress(s.workspace.id) === targetId && liveOwner(s, bootId, bootTimeMs));
+  const paths = new Set(local.map(s => s.workspace?.path));
+  const requested = opts.workspacePath ?? (paths.size === 1 ? local[0].workspace?.path : undefined);
+  const binding = durable && requested ? resolveLocalRepoBinding(requested, readTrustMachineId() ?? "") : undefined;
+  const common = normalizeGitCommonDir(opts.gitCommonDir) ?? binding?.gitCommonDir;
+  if (opts.gitCommonDir !== undefined && !normalizeGitCommonDir(opts.gitCommonDir)) return empty;
+  if (durable && (!common || (opts.workspacePath && (!binding || binding.gitCommonDir !== common || binding.isLinkedWorktree || binding.workspaceId !== targetId || binding.targetReal !== binding.repoMainRoot))))
+    return { ...empty, reason: "claim-clone-ambiguous" };
+  const inWorkspace = common ? local.filter(s => {
+    const path = s.workspace?.path, b = path === requested ? binding : path && resolveLocalRepoBinding(path, readTrustMachineId() ?? "");
+    return b && !b.isLinkedWorktree && b.targetReal === b.repoMainRoot && b.workspaceId === targetId && b.gitCommonDir === common;
+  }) : local;
 
   // Read registry lazily (only if there are candidates; avoids I/O on empty)
   // Build a map: canonical(instance) → roles[]
@@ -159,49 +120,20 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     heartbeatAt: s.heartbeatAt
   }));
 
-  // Build a set of live in-workspace instance canonical ids for quick lookup.
-  const liveSet = new Set(candidates.map((c) => canonicalAddress(c.instance)));
-
-  // 5a. Claim-based election: earliest active claim from a live candidate.
-  let conductor: string | null = null;
-  let claimedBy: string | null = null;
+  const result = { ...empty, candidates, live: candidates.length > 0 };
   try {
-    // rc.11 presence already used the Git id, but path-based claims used a
-    // local machine/path UUID. Only local presence can supply those paths.
-    const localPaths = new Set<string>();
-    if (/^ws:[a-f0-9]{64}$/.test(targetId)) {
-      for (const session of inWorkspace) {
-        if (session.mirroredAt === undefined && session.workspace?.path) localPaths.add(session.workspace.path);
-      }
-    }
-    const claims = activeConductorClaims(root, targetId, [...localPaths].map(legacyPathWorkspaceId),
-      commonDirTarget !== undefined ? { gitCommonDir: commonDirTarget, legacyClaimants: liveSet } : undefined);
-    for (const claim of claims) {
-      if (liveSet.has(canonicalAddress(claim.instance))) {
-        conductor = claim.instance;
-        claimedBy = claim.instance;
-        break;
-      }
-    }
-  } catch {
-    // If claims are unreadable, fall through to role-based resolution
-  }
-
-  // 5b. Role-based election (back-compat): earliest-startedAt with role CONDUCTOR.
-  if (conductor === null) {
-    const conductorCandidates = candidates
-      .filter((c) => c.roles.includes("CONDUCTOR"))
-      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-    if (conductorCandidates.length > 0) {
-      conductor = conductorCandidates[0].instance;
-    }
-  }
-
-  return {
-    workspaceId: targetId,
-    conductor,
-    claimedBy,
-    candidates,
-    live: candidates.length > 0
-  };
+    const { events, revision } = claimJournal(root);
+    const aliases = binding && binding.gitCommonDir === common ? [binding.legacyWorkspaceId]
+      : inWorkspace.flatMap(s => s.workspace?.path ? [legacyPathWorkspaceId(s.workspace.path)] : []);
+    if (!opts.workspacePath && !opts.gitCommonDir && events.some(e => canonicalAddress(e.workspaceId) === targetId && normalizeGitCommonDir(e.gitCommonDir) !== common))
+      return { ...result, reason: "claim-clone-ambiguous" };
+    const standing = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common });
+    const claim = standing[0], snapshot = { ...result, standing, revision };
+    if (standing.length > 1) return { ...snapshot, reason: "multiple-claims-reconciliation-required" };
+    if (!claim) return snapshot;
+    const matches = inWorkspace.filter(s => canonicalAddress(s.instance) === canonicalAddress(claim.instance));
+    const event = events.find(e => e.at === claim.at && e.instance === claim.instance && normalizeGitCommonDir(e.gitCommonDir) === common && [targetId, ...aliases].includes(canonicalAddress(e.workspaceId)));
+    if (matches.length !== 1 || (event?.sessionId && event.sessionId !== matches[0].sessionId)) return { ...snapshot, reason: "claim-dormant" };
+    return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance };
+  } catch { return { ...result, reason: "claim-journal-reconciliation-required" }; }
 }
