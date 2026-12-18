@@ -1,0 +1,249 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  createPrivateTestDirectory, nativeTestEnvironment, setupNativeTestEnvironment,
+  spawnIsolatedNative as spawn, spawnSyncIsolatedNative as spawnSync,
+} from "./helpers/native-isolation.js";
+import {
+  createLocalStore, createMcpServer, createReplayGuard, listPresence,
+  parseSignedDriveInstruction, verifySignedDriveInstruction,
+} from "../dist/index.js";
+import { sendLocalMessage } from "../dist/runtime/send.js";
+import { NativeTerminalClient } from "../../h2a-runtime/dist/native-terminal/client.js";
+
+setupNativeTestEnvironment(test.after);
+const bin = join(import.meta.dirname, "../dist/bin.js");
+const hostBin = join(import.meta.dirname, "../../h2a-runtime/dist/native-terminal/process.js");
+const terminal = "h2a-saffron";
+const sender = "codex:juniper:111111111111";
+
+async function until(label, read, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  do {
+    const value = await read();
+    if (value) return value;
+    await delay(20);
+  } while (Date.now() < end);
+  assert.fail("fixture barrier failed: " + label);
+}
+
+async function launch(t, mode) {
+  const dir = createPrivateTestDirectory("wo");
+  const work = join(dir, "work");
+  const tools = join(dir, "bin");
+  mkdirSync(work);
+  mkdirSync(tools);
+  const env = nativeTestEnvironment(dir, {
+    PATH: tools + ":/usr/bin:/bin", GIT_CEILING_DIRECTORIES: dir, H2A_SESSION_HOST: "native",
+    H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60", H2A_WAKE_DEFER_ACTIVITY_MS: "0",
+  });
+  writeFileSync(join(env.HOME, ".bash_profile"), 'export PATH="' + env.PATH + '"\n');
+  const helper = name => join(import.meta.dirname, "helpers", name + ".mjs");
+  const shim = (name, args) => writeFileSync(join(tools, name),
+    '#!/bin/sh\nexec "' + process.execPath + '" ' + args + ' "$@"\n', { mode: 0o700 });
+  shim("muse", '"' + helper("idle-muse") + '"');
+  shim("h2a", '--import "' + helper("native-wake-observer") + '" "' + bin + '"');
+  const file = name => join(work, name);
+  const mark = name => writeFileSync(file(name), "");
+  const read = name => existsSync(file(name)) ? readFileSync(file(name), "utf8") : "";
+  const wait = name => until(name, () => existsSync(file(name)));
+  const rounds = async (role = "reader", count = 2) => {
+    const ticks = () => read(role + ".ticks").length;
+    const start = ticks();
+    await until(role + " notification rounds", () => ticks() >= start + count);
+  };
+  const host = spawn(process.execPath, [hostBin, "--socket", env.H2A_NATIVE_SOCKET,
+    "--generation", "saffron-fixture", "--registry-path", join(dir, "registry.json")],
+  { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+  const closed = once(host, "close");
+  let errors = "";
+  host.stderr.on("data", chunk => { errors += chunk; });
+  let client;
+  t.after(async () => {
+    client?.close();
+    if (host.exitCode === null && !host.signalCode) host.kill("SIGTERM");
+    await closed;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  client = await until("host", () => {
+    assert.equal(host.exitCode, null, errors);
+    if (existsSync(env.H2A_NATIVE_SOCKET)) return NativeTerminalClient.connect(env.H2A_NATIVE_SOCKET);
+  });
+  const reverse = mode === "reverse";
+  const [first, second] = reverse ? ["provider", "reader"] : ["reader", "provider"];
+  mark("start-" + first);
+  if (mode === "boundary") mark("hold-repair");
+  const launch = spawnSync(process.execPath, [bin, "run", "muse", work, "--name", "saffron",
+    "--no-attach", "--no-h2a", "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: 20_000 });
+  assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
+  const root = env.H2A_ROOT;
+  const store = createLocalStore({ root });
+  const rows = () => listPresence(root, { includeExpired: true, sweep: false });
+  const sole = id => {
+    const all = rows();
+    assert.deepEqual(all.map(row => row.sessionId), [id]);
+    return all[0];
+  };
+  const open = async role => {
+    // The identity worker has its own 20s activation deadline.
+    const row = JSON.parse(await until(role + " open", () => read(role + ".open"), 25_000));
+    if (role === "reader") await wait("reader.arms");
+    else assert.equal(await until("signer", () => read("signer")), row.instance);
+    sole(row.sessionId);
+    return row;
+  };
+  const cli = Number(await until("CLI", () => read("agent.pid")));
+  assert.match(readlinkSync("/proc/" + cli + "/fd/1"), /^\/dev\/pts\/\d+$/);
+  const original = await open(first);
+  await rounds(first);
+  const { instance } = original;
+  assert.deepEqual(store.readInbox(instance), []);
+  mark("start-" + second);
+  const winner = await open(second);
+  assert.equal(winner.instance, instance);
+  assert.deepEqual(winner.workspace, original.workspace);
+  assert.equal(winner.workspace.path, work);
+  assert.notEqual(winner.sessionId, original.sessionId);
+  for (const row of [original, winner]) {
+    assert.deepEqual(row.launchContext.nativePty, { session: terminal, cliPid: cli });
+  }
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  store.registerInstance({
+    id: sender, instance: sender, name: "Juniper", roles: ["AGENTS"], scopes: ["scope:test"],
+    capabilities: [], endpoints: [], acceptedPolicies: [], createdAt: new Date().toISOString(),
+    publicKeys: [publicKey.export({ format: "pem", type: "spki" }).toString()],
+  });
+  const signer = { instance: sender, privateKeyPem: privateKey.export({ format: "pem", type: "pkcs8" }).toString() };
+  const server = createMcpServer({ root, store, sendContext: signer });
+  const send = async () => {
+    const sent = await server.callTool("h2a_send", { to: instance, message: "Saffron petals." });
+    assert.equal(sent.recipient, instance, JSON.stringify(sent));
+    return sent.envelope;
+  };
+  let mail;
+  if (mode === "boundary") {
+    assert.ok(!existsSync(file("reader.retired")));
+    mail = await send();
+    await rounds();
+    assert.equal(read("reader.attempts"), "", "ordinary hook must wait for proof");
+    rmSync(file("hold-repair"));
+  }
+  await wait(first + ".retired");
+  const current = () => sole(winner.sessionId);
+  for (let i = 0; i < 2; i++) {
+    const before = current().heartbeatAt;
+    await until("winning heartbeat", () => current().heartbeatAt > before);
+  }
+  await rounds(first);
+  await rounds(second);
+  assert.equal(read("reader.arms"), "1");
+  assert.equal(read("provider.arms"), "");
+  if (mode === "closed") {
+    mark("close-reader");
+    await wait("closed");
+  }
+  if (mode === "changed") {
+    mark("change-target");
+    await wait("changed");
+  }
+  const input = () => read("input");
+  const intact = () => assert.deepEqual(store.readInbox(instance), [mail]);
+  if (mode === "stop-provider" || mode === "shell") {
+    if (mode === "shell") {
+      process.kill(cli, "SIGTERM");
+      await until("shell fallback", async () => (await client.state(terminal)).applicationFacet === "shell");
+      await wait("reader.eof");
+    } else mark("stop-provider");
+    await until("provider withdrawal", () => rows().length === 0);
+    // Deposit only after withdrawal. A drive already dispatched before close
+    // cannot be recalled by cancellation of future polls.
+    mail = sendLocalMessage({ store, signer, to: instance, message: "Late petals." }).envelope;
+    if (mode === "shell") {
+      await delay(1000);
+      const output = await client.readOutput(terminal, 0);
+      assert.doesNotMatch(output.chunks.map(c => c.data).join(""), /h2a-wake/);
+    } else await rounds("reader", 20);
+    assert.deepEqual(rows(), []);
+    assert.equal(input(), "");
+    intact();
+    return;
+  }
+  if (mode === "human") await client.acquireController(terminal, "fixture-human");
+  mail ??= await send();
+  intact();
+  if (mode === "human" || mode === "closed" || mode === "changed") {
+    if (mode === "human") await until("controller deferral", () => read("reader.outcomes").includes("deferred"));
+    await rounds("reader", 25);
+    assert.equal(input(), "");
+    if (mode !== "human") assert.equal(read("reader.attempts"), "");
+    intact();
+    current();
+    return;
+  }
+  const end = Date.now() + 5_000;
+  while (!input().endsWith("\r") && Date.now() < end) await delay(20);
+  assert.equal(current().state, "live");
+  process.kill(winner.pid, 0);
+  intact();
+  const bytes = input();
+  assert.ok(bytes.length, "zero PTY bytes with live winner and intact signed inbox after retirement and two heartbeats");
+  const line = bytes.slice(0, -1);
+  assert.equal(bytes, line + "\r");
+  assert.doesNotMatch(line, /[\r\n]|Saffron petals/);
+  const { payload } = parseSignedDriveInstruction(line);
+  assert.equal(payload.from, instance);
+  assert.equal(payload.to, instance);
+  assert.ok(payload.instruction.includes("from=" + sender + " "));
+  assert.equal(verifySignedDriveInstruction(line, {
+    resolvePublicKeys: id => store.listInstanceKeys(id), guard: createReplayGuard(),
+  }).ok, true);
+  await rounds("reader", 4);
+  mark("verified");
+  assert.equal(await until("provider pop", () => read("received")), mail.id);
+  await rounds();
+  assert.deepEqual(store.readInbox(instance), []);
+  assert.equal(input(), bytes);
+  assert.equal(read("reader.attempts"), "1");
+  assert.equal(read("provider.attempts"), "");
+  assert.equal(read("reader.arms"), "1");
+  assert.equal(read("provider.arms"), "");
+  current();
+}
+
+test("reader_first_provider_second_wakes_after_two_heartbeats", t => launch(t, "late"));
+test("provider first leaves the ordinary reader as sole owner", t => launch(t, "reverse"));
+test("arrival between row loss and retirement wakes once", t => launch(t, "boundary"));
+test("explicit reader close leaves late mail alone", t => launch(t, "closed"));
+test("a held human controller keeps mail and receives no bytes", t => launch(t, "human"));
+test("a changed target cancels the reader", t => launch(t, "changed"));
+test("provider close permanently cancels polling", t => launch(t, "stop-provider"));
+test("CLI exit delivers EOF and leaves the fallback shell untouched", t => launch(t, "shell"));
+
+test("replacement proof rejects foreign owners, forks and stale incarnations", async t => {
+  const root = createPrivateTestDirectory("proof");
+  const env = nativeTestEnvironment(root);
+  // This process is the wrapper. Its two children play CLI and reader. The
+  // provider and its potential replacement are real children of that CLI.
+  const cli = spawn(process.execPath, ["-e", `
+    const { spawn } = require("node:child_process");
+    const providers = [1, 2].map(() => spawn(process.execPath, ["-e", "process.stdin.resume()"]));
+    console.log(providers.map(p => p.pid).join(","));
+    process.stdin.resume().on("end", () => providers.forEach(p => p.stdin.end()));
+  `], { cwd: root, env });
+  const exit = once(cli, "exit");
+  t.after(async () => {
+    cli.stdin.end();
+    await exit;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const [pids] = await once(cli.stdout, "data");
+  const result = spawnSync(process.execPath,
+    [join(import.meta.dirname, "helpers/native-wake-proofs.mjs"), String(cli.pid), String(pids).trim()],
+    { cwd: root, env, encoding: "utf8", timeout: 15_000 });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+});

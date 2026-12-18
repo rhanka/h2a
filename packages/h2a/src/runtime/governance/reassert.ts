@@ -109,7 +109,7 @@ export async function reassertAttachment(
   }
 
   const workspaceId = session.workspace?.id;
-  if (workspaceId === undefined) return { repaired, reasserted: false, attempts };
+  if (workspaceId === undefined || !ports.holds(session.sessionId)) return { repaired, reasserted: false, attempts };
   // The repair is only meaningful once the presence is visible again, so the
   // liveness view is read AFTER the publish. A repaired row is read back from
   // the store, so it can still be absent here for a beat (a stale reader, a

@@ -169,7 +169,41 @@ export interface FocusReleaseArtifactBundle {
   readonly compositionJson?: string;
 }
 
+interface FocusRenderDiagram {
+  readonly semantic: FocusDiagramDerivedEntry['scene'];
+  readonly variants: {
+    readonly narrow: { readonly frame: 'narrow'; readonly svg: FocusDiagramDrawingVariant; readonly conformance: 'passed' };
+    readonly wide: { readonly frame: 'wide'; readonly svg: FocusDiagramDrawingVariant; readonly conformance: 'passed';
+      readonly view: FocusDiagramDerivedEntry['views'] };
+  };
+}
+
+export interface FocusRenderBundle {
+  readonly contract: 'focus-render/1';
+  readonly document: FocusDocument;
+  readonly documentDigest: string;
+  readonly labels?: FocusDossierLabels;
+  readonly theme: {
+    readonly tokens: Readonly<Record<string, string>>;
+    readonly fontFamily: string;
+    readonly themeCss?: string;
+    readonly themeId?: string;
+  };
+  readonly build: {
+    readonly increment: string; readonly formats: readonly number[]; readonly capabilities: readonly string[];
+    readonly rendererVersion: string; readonly validatorVersion: string;
+    readonly documentDigest: string; readonly envelopeSha256: string;
+    readonly rendererSha256: string; readonly validatorSha256: string;
+  };
+  readonly warnings: readonly string[];
+  readonly diagrams: Readonly<Record<string, FocusRenderDiagram>>;
+  readonly target: 'document' | 'artifact';
+  readonly mode?: FocusBuildOptions['mode'];
+  readonly proseLimits?: ProseLengthOptions;
+}
+
 export interface FocusReleaseBundleOutcome {
+  readonly renderBundle: FocusRenderBundle;
   readonly html?: string; readonly htmlBytes?: number;
   readonly warnings: readonly string[];
   readonly artifact?: FocusReleaseArtifactBundle;
@@ -186,6 +220,56 @@ function readPackageVersion(): string {
   } catch {
     return '0.0.0';
   }
+}
+
+// Entropic light is the kit's parity baseline. Read the pinned CSS as data, without executing browser code.
+function lightThemeTokens(): Readonly<Record<string, string>> {
+  const vendor = new URL('../vendor/design-system-elements/', import.meta.url);
+  const { files } = JSON.parse(readFileSync(new URL('manifest.json', vendor), 'utf8'));
+  const path = Object.keys(files).find(name => /^dist\/browser\/chunks\/entropic-[\w-]+\.js$/.test(name));
+  if (!path) throw new Error('Missing Entropic theme');
+  const source = readFileSync(new URL(path, vendor), 'utf8');
+  const light = source.match(/\[data-st-theme="entropic"\]\s*\{([^}]*)\}/)?.[1];
+  if (!light || digest(source) !== files[path].sha256) throw new Error('Entropic theme integrity mismatch');
+  const tokens = Object.fromEntries([...light.matchAll(/(--st-[\w-]+):\s*([^;]+);/g)].map(([, key, value]) => [key, value]));
+  if (!tokens['--st-font-sans']) throw new Error('Missing Entropic font stack');
+  return Object.freeze(tokens);
+}
+
+// Only unconditional root declarations have a static value. Preserve all validated CSS for the browser.
+function rootThemeTokens(css: string, themeId?: string): Record<string, string> {
+  const tokens: Record<string, string> = {};
+  let depth = 0, parentheses = 0, root = false, statement = '';
+  // Keep strings intact, including quoted font names and data URLs containing declaration separators.
+  const parts = /\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^{};()/"']+|./g;
+  for (const [part] of css.matchAll(parts)) {
+    if (part.startsWith('/*')) continue;
+    if (part === '(') parentheses++;
+    if (part === ')') parentheses--;
+    if (parentheses || !['{', '}', ';'].includes(part)) {
+      statement += part;
+      continue;
+    }
+    if (part === '{') {
+      if (depth === 0) root = extractRootThemeCustomProperties(statement + '{--st-probe:1}', themeId).length > 0;
+      depth++;
+    } else {
+      if (root && depth === 1) {
+        const declaration = /^\s*(--st-[\w-]+)\s*:\s*([\s\S]+)$/.exec(statement);
+        if (declaration) tokens[declaration[1]] = declaration[2].trim().replace(/\s*!important$/i, '');
+      }
+      if (part === '}') depth--;
+    }
+    statement = '';
+  }
+  return tokens;
+}
+
+let lightTokens: Readonly<Record<string, string>> | undefined;
+function resolveFocusTheme(themeCss?: string, themeId?: string): FocusRenderBundle['theme'] {
+  const base = lightTokens ??= lightThemeTokens();
+  const tokens = themeCss ? { ...base, ...rootThemeTokens(themeCss, themeId) } : base;
+  return { themeCss, themeId, tokens, fontFamily: tokens['--st-font-sans'] };
 }
 
 export function buildFocusReleaseBundle(
@@ -247,8 +331,7 @@ export function buildFocusReleaseBundle(
 
   const diagramSections = inputDocument.sections.filter(section => section.kind === 'diagram');
   const warnings: string[] = [];
-  const diagrams: Record<string, FocusDiagramDrawing> = Object.create(null);
-  const viewDiagrams: Record<string, FocusDiagramDerivedEntry> = Object.create(null);
+  const diagrams: Record<string, FocusRenderDiagram> = Object.create(null);
   const sections = new Map<string, DiagramNode>();
   for (const section of diagramSections) {
     sections.set(section.id, { ...section, scene: resolveDiagramScene(section) } as DiagramNode);
@@ -261,8 +344,14 @@ export function buildFocusReleaseBundle(
   // Blocking: a refused or degraded drawing stops the build before any output is written.
   for (const section of diagramSections) {
     const { drawing, entry } = drawDiagram(sections.get(section.id) as DiagramNode);
-    diagrams[section.id] = drawing;
-    if (includeArtifact) viewDiagrams[section.id] = entry;
+    // The pinned kit returns DS views only for wide. Both SVG layouts passed its drawing gates.
+    diagrams[section.id] = {
+      semantic: entry.scene,
+      variants: {
+        narrow: { frame: 'narrow', svg: drawing.narrow, conformance: 'passed' },
+        wide: { frame: 'wide', svg: drawing.wide, view: entry.views, conformance: 'passed' },
+      },
+    };
   }
 
   let renderer = '';
@@ -274,15 +363,16 @@ export function buildFocusReleaseBundle(
     if (manifest.backend !== 'vue' || manifest.html !== digest(renderer) || manifest.validator !== digest(validatorText)) {
       throw new Error('Vue renderer integrity mismatch');
     }
-  } else if (includeHtml || includeArtifact) {
+  } else {
     manifest = JSON.parse(readAsset('renderer-manifest.json'));
-    if (includeHtml) renderer = readAsset('renderer.html');
+    renderer = readAsset('renderer.html');
   }
 
-  let finalHtml: string | undefined, htmlBytes: number | undefined;
-  if (includeHtml) {
-    if (!renderer.includes('<!--FOCUS_PAYLOAD-->') || !renderer.includes('<!--FOCUS_TITLE-->')) throw new Error('Invalid Focus renderer asset; rebuild the kit');
-    const build = {
+  const renderBundle: FocusRenderBundle = {
+    contract: 'focus-render/1', document, documentDigest: canonicalDocumentDigest, diagrams, warnings, labels,
+    theme: resolveFocusTheme(themeCss, themeId), target, proseLimits: options.proseLimits,
+    mode: backend === 'vue' ? options.mode ?? 'decision' : undefined,
+    build: {
       increment: manifest.increment,
       formats: manifest.formats,
       capabilities: manifest.capabilities,
@@ -292,40 +382,12 @@ export function buildFocusReleaseBundle(
       envelopeSha256: digest(JSON.stringify(document)),
       rendererSha256: digest(renderer),
       validatorSha256: digest(validatorText),
-    };
-    const payload = `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagrams, build, target,
-        ...(options.proseLimits ? { proseLimits: options.proseLimits } : {}),
-        ...(labels !== undefined ? { labels } : {}),
-        ...(backend === 'vue' ? { mode: options.mode ?? 'decision' } : {}) })}</script>`;
-    let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
-      .replace('<!--FOCUS_PAYLOAD-->', () => payload);
-    if (themeId !== undefined && !html.includes('<html lang="fr">')) {
-      throw new Error('Invalid Focus renderer asset: missing root <html> element');
-    }
-    let themeStyleBlocks = '';
-    if (themeCss !== undefined) {
-      const rootProps = extractRootThemeCustomProperties(themeCss, themeId);
-      const bridgeSelector = themeId !== undefined ? `[data-theme="${themeId}"] [data-st-theme]` : ':root [data-st-theme]';
-      const bridgeStyle = rootProps.length > 0
-        ? `<style data-focus-theme-bridge>${bridgeSelector}{${rootProps.map(prop => `${prop}:inherit`).join(';')}}</style>`
-        : '';
-      themeStyleBlocks = `${bridgeStyle}<style data-focus-theme>${themeCss}</style>`;
-    }
-    if (target === 'artifact') {
-      finalHtml = toArtifactFragment(html, themeId, themeStyleBlocks, payload);
-    } else {
-      if (themeId !== undefined) {
-        html = html.replace('<html lang="fr">', () => `<html lang="fr" data-theme="${escapeHtml(themeId)}">`);
-      }
-      if (themeStyleBlocks !== '') {
-        const headCloseIndex = html.indexOf('</head>');
-        if (headCloseIndex < 0) {
-          throw new Error('Invalid Focus renderer asset: missing </head>');
-        }
-        html = `${html.slice(0, headCloseIndex)}${themeStyleBlocks}${html.slice(headCloseIndex)}`;
-      }
-      finalHtml = html;
-    }
+    },
+  };
+
+  let finalHtml: string | undefined, htmlBytes: number | undefined;
+  if (includeHtml) {
+    finalHtml = renderFocusHtml(renderBundle, renderer);
     const sc = target === 'document' ? checkStandaloneArtifact(finalHtml) : { ok: true as const, bytes: Buffer.byteLength(finalHtml, 'utf8') };
     if (!sc.ok) throw new Error(`Standalone Focus artifact failed offline check: ${sc.issues.map(i => `${i.code}: ${i.message}`).join('; ')}`); else htmlBytes = sc.bytes;
   }
@@ -333,10 +395,9 @@ export function buildFocusReleaseBundle(
   let artifact: FocusReleaseArtifactBundle | undefined;
   if (includeArtifact) {
     const htmlAssetName = backend === 'vue' ? 'renderer-vue.html' : 'renderer.html';
-    const htmlAssetText = includeHtml ? renderer : readAsset(htmlAssetName);
     const diagramViewsText = readAsset('diagram-views.mjs');
     const rendererFiles: FocusManifestFileEntry[] = [
-      { path: htmlAssetName, digest: `sha256:${digest(htmlAssetText)}`, bytes: Buffer.byteLength(htmlAssetText, 'utf8') },
+      { path: htmlAssetName, digest: `sha256:${renderBundle.build.rendererSha256}`, bytes: Buffer.byteLength(renderer, 'utf8') },
       { path: 'validator.mjs', digest: `sha256:${digest(validatorText)}`, bytes: Buffer.byteLength(validatorText, 'utf8') },
       { path: 'diagram-views.mjs', digest: `sha256:${digest(diagramViewsText)}`, bytes: Buffer.byteLength(diagramViewsText, 'utf8') },
     ];
@@ -363,7 +424,9 @@ export function buildFocusReleaseBundle(
 
     let viewsJson: string | undefined;
     const derived = [] as ReturnType<typeof buildDerivedFileEntry>[];
-    if (Object.keys(viewDiagrams).length > 0) {
+    if (diagramSections.length > 0) {
+      const viewDiagrams = Object.fromEntries(Object.entries(renderBundle.diagrams).map(([id, { semantic, variants }]) =>
+        [id, { scene: semantic, views: variants.wide.view }]));
       const viewsDoc = buildFocusViewsDocument({
         documentDigest: canonicalDocumentDigest,
         rendererDigest: staticDigest,
@@ -412,9 +475,48 @@ export function buildFocusReleaseBundle(
 
   return {
     ...(finalHtml !== undefined ? { html: finalHtml, htmlBytes } : {}),
-    warnings,
+    renderBundle, warnings: renderBundle.warnings,
     ...(artifact !== undefined ? { artifact } : {}),
   };
+}
+
+function renderFocusHtml(bundle: FocusRenderBundle, renderer: string): string {
+  if (!renderer.includes('<!--FOCUS_PAYLOAD-->') || !renderer.includes('<!--FOCUS_TITLE-->')) throw new Error('Invalid Focus renderer asset; rebuild the kit');
+  const { document, build, target, labels, proseLimits, mode, theme: { themeId, themeCss } } = bundle;
+  const diagrams = Object.fromEntries(Object.entries(bundle.diagrams).map(([id, { variants }]) =>
+    [id, { narrow: variants.narrow.svg, wide: variants.wide.svg }]));
+  const payload = `<script type="application/json" data-focus-document>${jsonForHtml({ document, diagrams, build, target,
+      ...(proseLimits ? { proseLimits } : {}),
+      ...(labels !== undefined ? { labels } : {}),
+      ...(mode !== undefined ? { mode } : {}) })}</script>`;
+  let html = renderer.replace('<!--FOCUS_TITLE-->', () => escapeHtml(document.title))
+    .replace('<!--FOCUS_PAYLOAD-->', () => payload);
+  if (themeId !== undefined && !html.includes('<html lang="fr">')) {
+    throw new Error('Invalid Focus renderer asset: missing root <html> element');
+  }
+  let themeStyleBlocks = '';
+  if (themeCss !== undefined) {
+    const rootProps = extractRootThemeCustomProperties(themeCss, themeId);
+    const bridgeSelector = themeId !== undefined ? `[data-theme="${themeId}"] [data-st-theme]` : ':root [data-st-theme]';
+    const bridgeStyle = rootProps.length > 0
+      ? `<style data-focus-theme-bridge>${bridgeSelector}{${rootProps.map(prop => `${prop}:inherit`).join(';')}}</style>`
+      : '';
+    themeStyleBlocks = `${bridgeStyle}<style data-focus-theme>${themeCss}</style>`;
+  }
+  if (target === 'artifact') {
+    return toArtifactFragment(html, themeId, themeStyleBlocks, payload);
+  }
+  if (themeId !== undefined) {
+    html = html.replace('<html lang="fr">', () => `<html lang="fr" data-theme="${escapeHtml(themeId)}">`);
+  }
+  if (themeStyleBlocks !== '') {
+    const headCloseIndex = html.indexOf('</head>');
+    if (headCloseIndex < 0) {
+      throw new Error('Invalid Focus renderer asset: missing </head>');
+    }
+    html = `${html.slice(0, headCloseIndex)}${themeStyleBlocks}${html.slice(headCloseIndex)}`;
+  }
+  return html;
 }
 
 export function buildFocusDossierWithDiagnostics(input: unknown, options: FocusBuildOptions = {}): FocusBuildOutcome {
