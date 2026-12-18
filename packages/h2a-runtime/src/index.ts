@@ -3396,7 +3396,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
   // compat symlink). Best-effort: never let it break a command. Runs once
   // (idempotent) before any config/registry read.
   try {
-    const m = argv[2] === "jobs" && argv[3] === "lanes" ? { migrated: false, reason: "" } : migrateConfigHomeIfNeeded(Date.now());
+    const args = argv.slice(2), words = args.filter(arg => !arg.startsWith("-"));
+    const inventory = words[0] === "llm-mesh" && words[1] === "account" && ["list", "ls"].includes(words[2] ?? "");
+    if (inventory && !args.includes("--")) argv = [...argv.slice(0, 2), ...words, ...args.filter(arg => arg.startsWith("-"))];
+    const m = inventory || (argv[2] === "jobs" && argv[3] === "lanes") ? { migrated: false, reason: "" } : migrateConfigHomeIfNeeded(Date.now());
     if (m.migrated) process.stderr.write(`[h2a] config home ${m.reason}\n`);
   } catch {
     /* legacy fallback keeps everything working */
@@ -12668,17 +12671,21 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
   llmMeshAccountCommand
     .command("list")
     .alias("ls")
-    .description("List public accounts owned by this local llm-mesh scope")
+    .description("List local enrollments. Declare additional stores in ~/.sentropic/llm-mesh-sources.v1.json")
     .option("--json", "emit public account metadata as JSON")
-    .action(async (opts: { json?: boolean }) => {
-      const { listAccountsViaFacade, formatLlmMeshAccountList, formatLlmMeshAccountError } = await import("./llm-mesh-accounts.js");
+    .option("--snapshot", "emit the V1 inventory with coverage")
+    .option("--local", "stay offline")
+    .action(async (opts: { json?: boolean; snapshot?: boolean }) => {
       try {
-        const accounts = await listAccountsViaFacade();
-        process.stdout.write(`${formatLlmMeshAccountList(accounts, opts.json === true)}\n`);
-      } catch (error) {
-        process.stderr.write(
-          `[h2a] llm-mesh account: ${formatLlmMeshAccountError(error, "account inventory unavailable")}\n`,
-        );
+        if (opts.json && opts.snapshot) {
+          console.error(JSON.stringify({ message: "conflicting output flags" }));
+          process.exitCode = 1;
+          return;
+        }
+        process.exitCode = await (await import("./llm-account-inventory.js")).listInventory(opts);
+      } catch {
+        const message = "account inventory unavailable";
+        console.error(opts.json || opts.snapshot ? JSON.stringify({ message, codes: ["service_unavailable"] }) : message + " (service_unavailable)");
         process.exitCode = 1;
       }
     });

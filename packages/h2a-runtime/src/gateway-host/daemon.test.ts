@@ -24,7 +24,6 @@ import {
   enrollViaFacade,
   formatLlmMeshAccountList,
   formatLlmMeshAccountError,
-  listAccountsViaFacade,
   removeAccountViaFacade,
 } from "../llm-mesh-accounts.js";
 

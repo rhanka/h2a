@@ -25,7 +25,6 @@ import {
   enrollViaFacade,
   formatLlmMeshAccountList,
   formatLlmMeshAccountError,
-  listAccountsViaFacade,
   readClaudeCliStoreCredential,
   removeAccountViaFacade,
   resolveEnrollmentMode,
@@ -379,26 +378,26 @@ describe("facade account administration", () => {
     )).toBe("Account 'acct-codex_1' not found");
   });
 
-  it("lists only public account metadata in the requested owner scope", async () => {
-    const accounts = [{
-      accountId: "acct-codex",
-      providerId: "codex",
-      accountLabel: "Codex local",
-      status: "active",
-      createdAt: "2026-08-20T10:00:00.000Z",
-      updatedAt: "2026-08-20T10:00:00.000Z",
-    }];
-    const facade = {
-      listAccounts: vi.fn().mockResolvedValue(accounts),
-    };
-
-    await expect(listAccountsViaFacade({
-      facade: facade as never,
-      ownerScope: "cli:test-host",
-    })).resolves.toEqual(accounts);
-    expect(facade.listAccounts).toHaveBeenCalledWith({
-      ownerScope: "cli:test-host",
-    });
+  it("keeps absent V1 timestamps null in the public JSON projection", async () => {
+    const row = { accountRef: "local:S1:1", label: "S1/1", providerId: "other", state: "unknown",
+      enrolledAt: null, updatedAt: null };
+    const list = async () => ({ completeness: "partial", coverage: { reconciled: false }, issues: [], rows: [row] });
+    vi.doMock("@sentropic/cluster-mesh/loaders/account-inventory", () => ({
+      loadAccountInventory: async () => ({ createAccountInventoryV1: () => ({ list }) }),
+    }));
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { listInventory } = await import("./llm-account-inventory.js");
+      expect(await listInventory({ json: true })).toBe(2);
+      expect(JSON.parse(stdout.mock.calls[0]![0])).toEqual([{
+        accountId: "view:S1:1", accountLabel: "S1/1", providerId: "other",
+        status: "unknown", createdAt: null, updatedAt: null,
+      }]);
+    } finally {
+      vi.doUnmock("@sentropic/cluster-mesh/loaders/account-inventory");
+      vi.resetModules();
+    }
   });
 
   it("removes one account through the facade in the requested owner scope", async () => {
