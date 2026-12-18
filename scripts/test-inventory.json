@@ -1014,6 +1014,9 @@
   "packages/h2a/test/presence-workstatus.test.js": [],
   "packages/h2a/test/pty-actuator.test.js": [],
   "packages/h2a/test/pty-native-messaging.test.js": [],
+  "packages/h2a/test/pty-native-wake-ownership.test.js": [
+    "reader_first_provider_second_wakes_after_two_heartbeats"
+  ],
   "packages/h2a/test/pty-objective-loop.test.js": [],
   "packages/h2a/test/publication-lock.test.js": [],
   "packages/h2a/test/publish-rehearsal.test.js": [
