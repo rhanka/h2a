@@ -163,7 +163,7 @@ function arrangeSession(
   label: string,
   host: string,
   paneId: string,
-  clientActivityEpochSecs?: number,
+  clientActivityEpochSecs?: number | string,
 ): void {
   spawnSyncMock.mockImplementation((cmd: string, args: unknown[]) => {
     if (cmd !== "tmux") return { status: 0, stdout: "" };
@@ -323,6 +323,25 @@ describe("remote wake-request", () => {
     const out = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
     expect(out).toContain("deferring");
     expect(out).toContain(target);
+  });
+
+  it.each([
+    [4999, "1700000000", false],
+    [5000, "1700000000", true],
+    [5000, "1699999900\ninvalid", false],
+    [5000, "1700000006", false],
+  ] as const)("checks whole-second activity at +%i ms for %s", async (offset, activity, allowed) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1700000000000 + offset);
+    try {
+      writeEnvelope(root, "boundary", makeWakeEnvelope("codex:remote:abc123"));
+      arrangeSession("remote", "codex", "%42", activity);
+      await main(["node", "remote", "wake-request", "--root", root]);
+      const writes = spawnSyncMock.mock.calls.filter(([cmd, args]) => cmd === "tmux" && args[0] === "send-keys");
+      expect(writes.map(([, args]) => args[2])).toEqual(allowed ? ["%42", "%42"] : []);
+      expect(existsSync(join(root, "inbox", "remote__cli", "boundary.json.processed"))).toBe(allowed);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("skips a second wake-request for the same target: .processed stamp prevents re-fire", async () => {
