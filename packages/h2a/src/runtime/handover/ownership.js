@@ -6,7 +6,7 @@ import { validate, safeRelative } from './formats.js';
 import { privateDirectory, readState, publishState, replaceState, writeAttachmentState, StateIncarnationChangedError } from './state.js';
 import { mutationLock, mutationLockAsync, readWriterGate, currentExecution } from './mutation.js';
 import { ownerLiveness, currentIdentity } from './admission.js';
-import { WAKE_ATTEMPTS_EXHAUSTED } from './wake.js';
+import { WAKE_ATTEMPTS_EXHAUSTED, WAKE_RECEIPT_UNKNOWN } from './wake.js';
 
 export const MAX_RETAINED_TERMINAL_PER_FAMILY = 64;
 export const MAX_EFFECTS_PER_ACTIVE_ATTACHMENT = 256;
@@ -625,11 +625,11 @@ function callSettledWithUnknownEffects(op) {
   return op.kind === 'call' && op.state === 'unknown' && typeof op.result?.error === 'string';
 }
 
-function wakeAbandonedAtDeadline(op) {
-  // #938: a wake inject cut at its deadline settles durable state 'unknown'
-  // with this reason. It is terminal for the drain: never re-blocks, whatever
-  // the execution owner's liveness, on this ledger or a reopened one.
-  return op.kind === 'wake' && op.state === 'unknown' && op.result?.reason === 'inject_deadline_exceeded';
+function wakeAbandoned(op) {
+  // #938: an expired inject or a finished helper with no reliable receipt
+  // stays unknown but cannot re-block the drain, even on a reopened ledger.
+  return op.kind === 'wake' && op.state === 'unknown' &&
+    (op.result?.reason === 'inject_deadline_exceeded' || op.result?.reason === WAKE_RECEIPT_UNKNOWN);
 }
 
 function deadOwnerSettled(op) {
@@ -645,7 +645,7 @@ function terminalUnknownSettlement(op) {
   // Every recognised terminal `unknown` settlement: recorded once, durable,
   // and never a live wait again. Non-terminal unknown operations are absent
   // here and keep blocking until their owner settles or is proven dead.
-  return callSettledWithUnknownEffects(op) || wakeAbandonedAtDeadline(op) || deadOwnerSettled(op) ||
+  return callSettledWithUnknownEffects(op) || wakeAbandoned(op) || deadOwnerSettled(op) ||
     wakeAttemptsExhausted(op);
 }
 
@@ -904,7 +904,7 @@ export class OperationLedger {
     if (stamp !== null && stamp !== undefined) {
       this.registry.rootFileStamps.set(name, stamp);
     }
-    if (wakeAbandonedAtDeadline(value) || deadOwnerSettled(value) || wakeAttemptsExhausted(value)) {
+    if (wakeAbandoned(value) || deadOwnerSettled(value) || wakeAttemptsExhausted(value)) {
       // Terminal settlements leave the active set here, so a reopened ledger never resurrects them as blockers; the file stays readable via getOperation().
       this.activeById.delete(value.operationId);
       this.retainedCompleted.delete(value.operationId);
