@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as lifecycle from "./agy-cage-lifecycle.js";
+import { buildTransientScopeArgs } from "./lane-scope.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -65,7 +66,13 @@ function fixture() {
 
 it("signal-cleanup-once", async () => {
   const f = fixture();
-  const run = f.prepare("signal");
+  const run = f.prepare("signal", ["example-db"]);
+  const owned = { id: "fixture-resource", runId: "signal", scopeUnit: run.manifest.scopeUnit };
+  f.deps.compose.inspect.mockReturnValue([owned]);
+  expect(buildTransientScopeArgs(run.scopeSpec("bwrap", ["--", "agy"]))).toEqual([
+    "--user", "--scope", "--slice=h2a-agents.slice", "--unit=h2a-example--lane-signal.scope", "--nice=19",
+    "-p", "MemoryMax=8G", "-p", "CPUQuota=300%", "-p", "IOWeight=50", "--", "bwrap", "--", "agy",
+  ]);
   f.placed(run);
   const target = new EventEmitter();
   const detach = run.attachSignalHandlers(target);
@@ -74,10 +81,11 @@ it("signal-cleanup-once", async () => {
   expect(f.stops).toHaveBeenCalledTimes(1);
   const [result, duplicate] = await Promise.all([run.finalize({ exitCode: 143 }), run.finalize({ exitCode: 0 })]);
   detach();
-  expect(result).toMatchObject({ state: "cancelled", signal: "SIGTERM", exitCode: 143 });
+  expect(result).toMatchObject({ state: "cancelled", outcome: { signal: "SIGTERM", exitCode: 143 } });
   expect(duplicate).toEqual(result);
   expect(f.stops).toHaveBeenCalledTimes(1);
   expect(f.release).toHaveBeenCalledTimes(1);
+  expect(f.down.mock.calls).toEqual([["example-db", [owned]]]);
   expect(existsSync(run.manifest.tmpDir)).toBe(false);
   expect(target.listenerCount("SIGTERM")).toBe(0);
 
@@ -90,7 +98,7 @@ it("signal-cleanup-once", async () => {
 
 it("foreign-compose-preserved", async () => {
   const f = fixture();
-  const run = f.prepare("compose", ["owned", "foreign"]);
+  const run = f.prepare("compose", ["foreign", "owned"]);
   f.placed(run);
   writeFileSync(join(f.worktree, ".h2a-lane.json"), JSON.stringify({ composeProjects: ["decoy"] }));
   writeFileSync(join(run.manifest.tmpDir, ".h2a-lane.json"), JSON.stringify({ composeProjects: ["scratch-decoy"] }));
@@ -98,8 +106,8 @@ it("foreign-compose-preserved", async () => {
   const foreign = { ...owned, id: "fixture-2", runId: "somebody-else" };
   f.deps.compose.inspect.mockImplementation((project) => project === "owned" ? [owned] : [owned, foreign]);
   expect(await run.finalize({ exitCode: 0 })).toMatchObject({ state: "cleanup-pending", capacityRetained: true });
-  expect(f.down.mock.calls).toEqual([[ "owned", [owned] ]]);
-  expect(f.deps.compose.inspect.mock.calls).toEqual([["owned"], ["foreign"]]);
+  expect(f.down.mock.calls).toEqual([["owned", [owned]]]);
+  expect(f.deps.compose.inspect.mock.calls).toEqual([["foreign"], ["owned"]]);
   expect(f.release).not.toHaveBeenCalled();
 });
 
@@ -117,6 +125,9 @@ it("worktree-never-deleted", async () => {
     expect(readFileSync(join(f.worktree, "sentinel"), "utf8")).toBe("keep");
   }
   expect(() => f.prepare("invalid", [], f.worktree)).toThrow();
+  const unstarted = f.prepare("unstarted");
+  expect(await unstarted.finalize({ launchFailed: true }, "not-started")).toMatchObject({ state: "failed" });
+  expect(existsSync(unstarted.manifest.tmpDir)).toBe(false);
   const replaced = f.prepare("replacement");
   f.placed(replaced);
   renameSync(replaced.manifest.tmpDir, replaced.manifest.tmpDir + "-old");
