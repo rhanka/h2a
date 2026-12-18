@@ -540,7 +540,7 @@ describe("L5 acceptance row 5: station ordered queue, zero launch in consultatio
     return { station, expected };
   }
 
-  it("staleQueuedPinCannotRelaunch", async () => {
+  async function queuedPin(change: "replace" | "keep" | "locked") {
     const oldId = "f0000000-0000-4000-8000-000000000701";
     const nextId = "f0000000-0000-4000-8000-000000000702";
     const station = new MiniStation({
@@ -550,7 +550,8 @@ describe("L5 acceptance row 5: station ordered queue, zero launch in consultatio
           station.events.push(event);
           // Simulate another process committing the layout before snapshot refresh.
           if (event.type === "relaunch" && event.phase === "queued" && event.key === "pinned:" + oldId) {
-            saveLayout(nextId);
+            if (change === "replace") saveLayout(nextId);
+            if (change === "locked") writeFileSync(join(configDir, "config.json.lock"), "");
           }
         },
       },
@@ -569,12 +570,20 @@ describe("L5 acceptance row 5: station ordered queue, zero launch in consultatio
       source: "run", sessionClass: "human", convId: oldId,
       lastSeenAt: "2026-11-29T00:00:00.000Z", enrolledAt: "2026-11-29T00:00:00.000Z",
     }] }));
-    expect(await station.runUntilExecCount(0)).toBe(0);
+    expect(await station.runUntilExecCount(change === "keep" ? 1 : 0)).toBe(0);
     const events = station.events.filter(e => e.type === "relaunch" && e.key === "pinned:" + oldId);
     expect(events).toContainEqual(expect.objectContaining({ phase: "queued" }));
+    if (change === "keep") {
+      expect(resumedConvIds(station.execCalls)).toEqual([oldId]);
+      return;
+    }
     expect(resumedConvIds(station.execCalls)).not.toContain(oldId);
     expect(events).toContainEqual(expect.objectContaining({ phase: "failed", code: "plan-refused" }));
-  });
+  }
+
+  it("staleQueuedPinCannotRelaunch", () => queuedPin("replace"));
+  it("a queued pin waits out a layout conflict without dispatch", () => queuedPin("locked"));
+  it("an unchanged queued pin still relaunches", () => queuedPin("keep"));
 
   it("queues the 23 owner pins in startup order through the real station file", async () => {
     const { station, expected } = ownerStation();
