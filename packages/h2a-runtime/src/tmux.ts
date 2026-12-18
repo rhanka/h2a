@@ -285,16 +285,16 @@ printf '{"state":"%s","exitCode":%s}\\n' "$state" "$code" >"$result"`;
 /** Keep both terminal hosts on the same AGY run-once contract. */
 export function headlessCommand(
   profile: string, command: string, args: ReadonlyArray<string>, result: string, log: string,
-  prompt: string, outputFile?: string, agyReview = false,
+  prompt: string, outputFile?: string, agyReview = false, agyCage = false,
 ): string[] {
   const modelIndex = args.indexOf("--model");
   const model = modelIndex < 0 ? undefined : args[modelIndex + 1];
   if (profile === "agy") {
     const supervisor = [process.execPath, fileURLToPath(new URL("./agy-headless.js", import.meta.url)),
-      ...(agyReview ? ["--review"] : []), result, log, prompt, model ?? "", outputFile ?? "", command, ...args];
+      ...(agyCage ? ["--cage"] : agyReview ? ["--review"] : []), result, log, prompt, model ?? "", outputFile ?? "", command, ...args];
     // Gemini launches resolve agy through the user's login PATH and scrub
     // gateway overrides after shell initialization, just as HEADLESS_WRAPPER does.
-    return model?.startsWith("claude-") ? supervisor : ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, ...supervisor];
+    return agyCage || model?.startsWith("claude-") ? supervisor : ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, ...supervisor];
   }
   if (profile === "muse") {
     // Sanctioned Muse headless: the prompt file path is appended as
@@ -1446,6 +1446,7 @@ export function startHeadlessSession(
   outputFile?: string,
   launchBudgetMs?: number,
   agyReview = false,
+  agyCage = false,
 ): StartLocalResult {
   const isAgy = profile === "agy" || classifyCliCommand([command, ...args]) === "agy";
   assertWorkPath(cwd);
@@ -1470,8 +1471,8 @@ export function startHeadlessSession(
     if (path) assertWorkPath(path);
   }
   const promptFile = promptInput === undefined ? "" : `${resultJson}.prompt`;
-  const innerCmd = headlessCommand(profile, command, args, resultJson, outputLog, promptFile, outputFile, agyReview);
-  const wrappedCmd = isAgy ? assertAgyTmuxSliceAndWrapArgs(innerCmd, sessionClass) : innerCmd;
+  const innerCmd = headlessCommand(profile, command, args, resultJson, outputLog, promptFile, outputFile, agyReview, agyCage);
+  const wrappedCmd = isAgy && !agyCage ? assertAgyTmuxSliceAndWrapArgs(innerCmd, sessionClass) : innerCmd;
 
   const startFn = () => {
     if (promptInput !== undefined) {

@@ -3,7 +3,8 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGY_CAGE_BACKEND } from "./agy-cage-policy.js";
 import type { AgyCageGateReservation, AgyCageGateSlot, AgyCageGateStore } from "./agy-cage-gate.js";
@@ -586,5 +587,77 @@ describe("AGY-CAGE-01 C6 integration", () => {
     expect(agyCageCmd[0]).toBe(process.execPath);
     expect(agyCageCmd[1]).toMatch(/agy-headless\.js$/);
     expect(agyCageCmd[2]).toBe("--cage");
+  });
+
+  it("compiled --cage supervisor CLI refuses fail-closed when disabled without spawning provider", () => {
+    const f = createFixture();
+    const promptPath = join(f.worktree, ".h2a", "runs", "lane1", "result.json.prompt");
+    const canary = join(f.root, "must-not-spawn.txt");
+    const fakeProvider = join(f.root, "fake-provider.mjs");
+    writeFileSync(promptPath, JSON.stringify({ event: "user", message: { content: "build something" } }) + "\n", { mode: 0o600 });
+    writeFileSync(fakeProvider, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(canary)}, "escaped");\n`, { mode: 0o755 });
+    const supervisor = fileURLToPath(new URL("../dist/agy-headless.js", import.meta.url));
+    const child = spawnSync(process.execPath, [
+      supervisor, "--cage", f.resultPath, f.logPath, promptPath, "gemini-4-hydrogen-high", "", process.execPath, fakeProvider,
+    ], {
+      cwd: f.worktree,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...process.env, HOME: f.home, XDG_CONFIG_HOME: join(f.root, "empty-xdg"), XDG_STATE_HOME: join(f.root, "state"), XDG_RUNTIME_DIR: join(f.root, "runtime") },
+    });
+    expect(child.status, child.stderr).toBe(1);
+    expect(existsSync(canary)).toBe(false);
+    const receipt = JSON.parse(readFileSync(f.resultPath, "utf8"));
+    expect(receipt).toMatchObject({
+      kind: "h2a.run.failure",
+      state: "failed",
+      code: "agy-cage-disabled",
+      backend: AGY_CAGE_BACKEND,
+      retrySafe: false,
+    });
+  });
+
+  it("reconciles orphaned runs when exclusiveRunDir is enabled", async () => {
+    const f = createFixture();
+    const orphanUnit = "h2a-example-cond--lane1-orphan1.scope";
+    const orphanTmp = join(f.tmpBase, "orphan1-abc");
+    mkdirSync(orphanTmp, { mode: 0o700 });
+    const st = await import("node:fs").then((fs) => fs.lstatSync(orphanTmp));
+    writeFileSync(join(f.trustedRunDir, "orphan1.lane.json"), JSON.stringify({
+      schema: "h2a.lane-ownership.v1",
+      slice: "h2a-agents.slice",
+      runId: "orphan1",
+      conductor: "example-cond",
+      lane: "lane1",
+      worktree: f.worktree,
+      repoRoot: f.repoRoot,
+      centralCgroup: "/user.slice/central.scope",
+      scopeUnit: orphanUnit,
+      model: "gemini-4-hydrogen-high",
+      briefRef: "sha256:fictional",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      logFile: join(f.trustedRunDir, "orphan1.log"),
+      doneFile: join(f.trustedRunDir, "orphan1.done"),
+      reportFile: join(f.trustedRunDir, "orphan1-last.md"),
+      composeProjects: [],
+      tmpDir: orphanTmp,
+      tmpDev: st.dev,
+      tmpIno: st.ino,
+      state: "running",
+      identity: { invocationId: "inv-orphan1", cgroupPath: `/user.slice/h2a-agents.slice/${orphanUnit}` },
+    }));
+    const res = await runAgyHeadless({
+      command: f.agyBin,
+      args: ["--model", "gemini-4-hydrogen-high"],
+      model: "gemini-4-hydrogen-high",
+      resultPath: f.resultPath,
+      logPath: f.logPath,
+      cage: f.request("gemini-4-hydrogen-high", "runafterorphan"),
+      cageDeps: { ...f.deps, exclusiveRunDir: true },
+    });
+    expect(res.state).toBe("done");
+    const orphanManifest = JSON.parse(readFileSync(join(f.trustedRunDir, "orphan1.lane.json"), "utf8"));
+    expect(orphanManifest.state).toBe("quarantined");
+    expect(existsSync(orphanTmp)).toBe(true);
   });
 });
