@@ -55,8 +55,9 @@ import {
 } from "../onboarding-core.js";
 import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./client.js";
 import { coreSpawnTarget } from "../identity-operator-break.js";
-import { loadRegistry, registryEntriesForNativeTarget } from "../registry.js";
+import { loadRegistry, registryEntriesForNativeTarget, unreadableRowsForTarget } from "../registry.js";
 import {
+  NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
   NATIVE_TERMINAL_HEALTH_TIMEOUT_MS,
   NATIVE_TERMINAL_PROTOCOL_VERSION,
@@ -72,6 +73,7 @@ import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalScreen } from "./screen.js";
+import { detectComposerDraft } from "../composer-draft.js";
 import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
 import { openLinkTarget } from "./link-opener.js";
 import {
@@ -369,17 +371,6 @@ async function readAll(client: NativeTerminalClient, id: string): Promise<string
   return replay.chunks.map((chunk) => chunk.data).join("");
 }
 
-const NATIVE_DRIVE_ACTIVITY_WINDOW_MS = 4_000;
-
-function nativeDriveActivityWindowMs(): number {
-  const raw = process.env["H2A_WAKE_DEFER_ACTIVITY_MS"];
-  if (raw !== undefined) {
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-  }
-  return NATIVE_DRIVE_ACTIVITY_WINDOW_MS;
-}
-
 /**
  * Resolve the perennial instance address first, then its human-facing label,
  * through the runtime registry. The registry owns the native session name;
@@ -403,6 +394,7 @@ function nativeDriveSessionId(target: string): NativeDriveSessionResolution {
   let matches = 0;
   let hasUnknownSessionId = false;
   for (const label of labels) {
+    if (unreadableRowsForTarget(label, registry.unreadable).length) return { state: "unknown" };
     for (const entry of registryEntriesForNativeTarget(label, registry.entries)) {
       matches += 1;
       if (entry.tmuxSession === undefined) hasUnknownSessionId = true;
@@ -2332,7 +2324,10 @@ export async function runAttach(
     rightPanel?: boolean | NativeAttachRightPanelOptions;
   } = {},
 ): Promise<number> {
-  runtime.stderr?.write("[h2a] A writable attachment pauses automatic inbox wakes, even while idle. Use /h2a receive to check mail.\n");
+  runtime.stderr?.write(
+    "[h2a] A writable attachment pauses automatic inbox wakes, even while idle. Use /h2a receive to check mail.\n" +
+    "[h2a] Save and clear any draft before detaching. After detach, a wake may append to your draft and submit it.\n",
+  );
   const stdin = runtime.stdin;
   const stdout = runtime.stdout;
   const statusBar = new NativeStatusBarController(
@@ -3243,7 +3238,7 @@ export async function runNativeTerminalOp(
         return 0;
       }
       if (target.state === "unknown") {
-        emit({ outcome: "deferred" });
+        emit({ outcome: "deferred", guard: "registry" });
         return 0;
       }
       const text = nativeDriveInstruction(
@@ -3259,9 +3254,8 @@ export async function runNativeTerminalOp(
       let client: NativeTerminalClient;
       try {
         ({ client } = await owningClient(parsed, target.id));
-      } catch (error) {
-        if (!parsed.flags.has("wake")) throw error;
-        emit({ outcome: "unavailable" });
+      } catch {
+        emit(parsed.flags.has("wake") ? { outcome: "unavailable" } : { outcome: "deferred", guard: "unavailable" });
         return 0;
       }
       try {
@@ -3272,13 +3266,14 @@ export async function runNativeTerminalOp(
           lease = await client.acquireAutomationControllerIfNoRecentHuman(
             target.id,
             `h2a-drive-${process.pid}`,
-            nativeDriveActivityWindowMs(),
+            NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
           );
         } catch (error) {
-          // Older hosts expose the lease conflict only as an operation error.
-          const held = parsed.flags.has("wake") && error instanceof NativeTerminalRemoteError &&
-            error.message === `terminal session already has a controller: ${target.id}`;
-          emit({ outcome: "deferred", ...(held ? { code: "controller-held" } : {}) });
+          const message = error instanceof NativeTerminalRemoteError ? error.message : "";
+          const guard = message === `terminal session already has a controller: ${target.id}` ? "controller-held"
+            : message === `terminal session has recent human activity: ${target.id}` ? "recent-activity"
+            : "acquisition";
+          emit({ outcome: "deferred", guard, ...(parsed.flags.has("wake") && guard === "controller-held" ? { code: guard } : {}) });
           return 0;
         }
         try {
@@ -3286,11 +3281,21 @@ export async function runNativeTerminalOp(
           const ping = hostPings.get(client);
           const hostSupportsReadOutput =
             ping?.softRespawn === true || ping?.applicationFacetVersion !== undefined;
-          if (hostSupportsReadOutput || profile === "agy") {
+          const requireClear = parsed.flags.has("require-clear");
+          if (hostSupportsReadOutput || profile === "agy" || requireClear) {
             let capture: string | undefined;
             try {
-              const raw = await readAll(client, target.id);
-              capture = (await renderTerminalScreen(raw)).slice(-16384);
+              // Rendering yields. Retry one redraw and defer if output keeps changing.
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const replay = await client.readOutput(target.id, 0);
+                const raw = replay.chunks.map(chunk => chunk.data).join("");
+                const screen = (await renderTerminalScreen(raw)).slice(-16384);
+                const latest = await client.readOutput(target.id, replay.latestSeq);
+                if (latest.incarnation !== replay.incarnation || latest.generation !== replay.generation) break;
+                if (latest.latestSeq !== replay.latestSeq) continue;
+                capture = screen;
+                break;
+              }
             } catch {
               capture = undefined;
             }
@@ -3299,9 +3304,16 @@ export async function runNativeTerminalOp(
               profile,
               "cli-input",
             );
+            const draft = detectComposerDraft(capture, profile === "agent" ? undefined : profile);
+            if (capture !== undefined && (guard.ok || !guard.modal) &&
+                (draft === "occupied" || (requireClear && draft !== "clear"))) {
+              emit({ outcome: "deferred", guard: "draft" });
+              return 0;
+            }
             if (!guard.ok) {
               emit({
                 outcome: guard.outcome === "blocked" ? "failed" : "deferred",
+                guard: guard.modal ? "modal" : capture === undefined ? "capture-unavailable" : "pane-not-ready",
                 reason: guard.reason,
                 ...(guard.modal?.code ? { code: guard.modal.code } : {}),
               });

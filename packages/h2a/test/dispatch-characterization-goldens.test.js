@@ -91,9 +91,9 @@ function missing(message) {
 }
 
 export async function resolve(specifier, context, nextResolve) {
-  if (specifier === "@sentropic/h2a-runtime") {
+  if (specifier === "@sentropic/h2a-runtime" || specifier.startsWith("@sentropic/h2a-runtime/")) {
     if (marker) appendFileSync(marker, "runtime\\n");
-    if (mode === "missing") throw missing("Cannot find package @sentropic/h2a-runtime");
+    if (mode === "missing") throw missing("Cannot find package " + specifier);
     if (mode === "incompatible") {
       return {
         shortCircuit: true,
@@ -120,14 +120,14 @@ export async function resolve(specifier, context, nextResolve) {
   return loader;
 }
 
-function runBinary(args, mode) {
+function runBinary(args, mode, entry = BIN) {
   const sandbox = mkdtempSync(join(tmpdir(), "h2a-dispatch-golden-"));
   try {
     const marker = join(sandbox, "runtime-imports.log");
     const loader = writeRuntimeLoader(sandbox);
     const result = spawnSync(
       process.execPath,
-      ["--no-warnings", "--experimental-loader", loader, BIN, ...args],
+      ["--no-warnings", "--experimental-loader", loader, entry, ...args],
       {
         cwd: sandbox,
         encoding: "utf8",
@@ -155,7 +155,7 @@ function runBinary(args, mode) {
 }
 
 function assertCoreHelp(result) {
-  assert.equal(result.exit, 0);
+  assert.equal(result.exit, 0, result.stderr);
   assert.equal(result.stderr, "");
   assert.equal(result.runtimeImported, false);
   assert.equal(result.configHomeCreated, false);
@@ -207,6 +207,21 @@ function assertMissingRuntime(result, firstToken) {
     configHomeCreated: false
   });
 }
+
+test("core package loads with the runtime and all its subpaths absent", () => {
+  const entry = fileURLToPath(import.meta.resolve("@sentropic/h2a"));
+  const result = runBinary([], "missing", entry);
+  assert.equal(result.exit, 0, result.stderr);
+  assert.equal(result.runtimeImported, false);
+});
+
+test("native init and focus serve help start without the runtime peer", () => {
+  for (const args of [["init"], ["focus", "serve", "--help"]]) {
+    const result = runBinary(args, "missing");
+    assert.equal(result.exit, 0, result.stderr);
+    assert.equal(result.runtimeImported, false);
+  }
+});
 
 test("binary golden: core help spellings stay local with the runtime absent", () => {
   for (const args of [["help"], ["--help"], ["-h"]]) {
