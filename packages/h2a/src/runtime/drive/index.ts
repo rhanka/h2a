@@ -537,8 +537,7 @@ export function localTmuxDriver(options: DriverRuntimeOptions = {}): H2ADriver {
       // session was active within the defer window, DEFER (return false). The
       // inbox-wake dispatcher re-fires each tick while the inbox is non-empty,
       // so the wake lands as soon as the human pauses/submits — the message is
-      // never lost and the in-progress input is never touched. Fail-open: if
-      // activity can't be read, send (no regression).
+      // never lost. A failed activity probe preserves any unexpired hold.
       if (paneHasRecentHumanActivity(runtime, target)) {
         options.log?.(
           `drive[local-tmux]: ${request.to} -> ${target} DEFERRED (human active in pane)`
