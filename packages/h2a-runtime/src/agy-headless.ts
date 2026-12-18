@@ -5,11 +5,13 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agyClaudeQuotaError, detectAgyClaudeQuotaExhaustion, isAgyClaudeModel, readAgyClaudeQuotaStatus, writeAgyClaudeQuotaStatus } from "./agy-claude.js";
 import { AGY_AUTH_DIAGNOSTIC, AGY_AUTH_REQUIRED } from "./agy-auth.js";
+import { AgyReviewParser } from "./agy-review-parser.js";
 
 /** Private run-once supervisor, shared by native and tmux launch paths. */
 export async function runAgyHeadless(options: {
   command: string; args: string[]; model: string; resultPath: string; logPath: string;
   promptFile?: string | undefined; outputFile?: string | undefined;
+  review?: boolean;
 }): Promise<Record<string, unknown>> {
   for (const path of [options.resultPath, options.logPath, options.promptFile, options.outputFile]) {
     if (path) assertWorkPath(path);
@@ -20,6 +22,7 @@ export async function runAgyHeadless(options: {
   const log = createWriteStream(options.logPath, { mode: 0o600 });
   const diagnostic = { stdout: "", stderr: "" };
   const claude = isAgyClaudeModel(options.model);
+  const review = options.review ? new AgyReviewParser() : undefined;
   let authRequired = false;
   let observedModel: string | undefined;
   let modelMismatch = false;
@@ -36,6 +39,7 @@ export async function runAgyHeadless(options: {
   };
   const collect = (stream: "stdout" | "stderr", chunk: Buffer) => {
     log.write(chunk);
+    if (stream === "stdout") review?.push(chunk);
     if (!claude && stream === "stdout") return;
     // Preserve a quota observation even if later output fills the bounded tail.
     // Keep the streams separate: stderr JSON can span chunks interleaved with stdout.
@@ -110,11 +114,14 @@ export async function runAgyHeadless(options: {
   } else if (completion.exitCode !== 0) {
     failure = { code: "agy-process-failed", error: completion.spawnError ?? `AGY exited with code ${completion.exitCode}` };
   }
+  const answer = failure ? undefined : review?.finish();
+  if (answer && "code" in answer) failure = answer;
   const result = {
     kind: failure ? "h2a.run.failure" : "h2a.run.completion", version: 1,
     state: failure ? "failed" : "done",
     ...completion, ...(options.model ? { model: options.model, modelSource: "launch-argument" } : {}),
     effectiveModel: observedModel ?? "unknown", ...(claude ? { quota, output } : {}),
+    ...(answer && "finalAnswer" in answer ? answer : {}),
     ...(failure ? { ...failure, retrySafe: false, retryable: false } : {}),
   };
   const temporary = `${options.resultPath}.${process.pid}.tmp`;
@@ -124,8 +131,10 @@ export async function runAgyHeadless(options: {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [resultPath, logPath, promptFile, model, outputFile, command, ...args] = process.argv.slice(2);
+  // Consume the private flag before the legacy positional arguments, never in provider argv.
+  const review = process.argv[2] === "--review";
+  const [resultPath, logPath, promptFile, model, outputFile, command, ...args] = process.argv.slice(review ? 3 : 2);
   if (!resultPath || !logPath || model === undefined || !command) throw new Error("invalid private AGY supervisor arguments");
-  const result = await runAgyHeadless({ command, args, model, resultPath, logPath, promptFile: promptFile || undefined, outputFile: outputFile || undefined });
+  const result = await runAgyHeadless({ command, args, model, review, resultPath, logPath, promptFile: promptFile || undefined, outputFile: outputFile || undefined });
   process.exitCode = result.state === "done" ? 0 : 1;
 }

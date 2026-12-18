@@ -65,7 +65,7 @@ function publishHistory(paths, signer) {
 test("session-open-large-workspace-keeps-loop-responsive", { timeout: 60_000 }, async t => {
   const dir = fs.mkdtempSync(join(tmpdir(), "session-open-"));
   const root = join(dir, "bus"), cwd = join(dir, "workspace");
-  const env = { ...qualifiedEnvironment(dir), H2A_ROOT: root, CLAUDE_CODE_SESSION_ID: "fixture-1074" };
+  const env = { ...qualifiedEnvironment(dir), H2A_ROOT: root };
   const abort = new AbortController(), stdin = new PassThrough(), stderr = new PassThrough();
   let serving, log = "", instance, wakes = 0, passes = 0;
   t.after(async () => {
@@ -75,6 +75,8 @@ test("session-open-large-workspace-keeps-loop-responsive", { timeout: 60_000 }, 
     fs.rmSync(dir, { recursive: true, force: true });
   });
   workspace(cwd, env);
+  fs.mkdirSync(join(env.CODEX_HOME, "sessions"));
+  fs.writeFileSync(join(env.CODEX_HOME, "sessions", "fixture.jsonl"), JSON.stringify({ payload: { cwd, id: "fixture-1074" } }));
   const keys = generateKeyPairSync("ed25519");
   const signer = { by: from, privateKeyPem: keys.privateKey.export({ format: "pem", type: "pkcs8" }).toString() };
   t.mock.method(console, "error", line => {
@@ -107,11 +109,11 @@ test("session-open-large-workspace-keeps-loop-responsive", { timeout: 60_000 }, 
     serving = runMcpStdio({
       root, workspaceRoot: cwd, store, centralAttachment: true, agentPid: process.pid,
       sessionEnv: env, stdin, stdout: new PassThrough(), stderr, signal: abort.signal,
-      identityRequest: { root, cwd, host: "claude", providerEnv: env },
+      identityRequest: { root, cwd, host: "codex", providerEnv: env },
       identityActivation: {
         buildAutoOpen(identity) {
           instance = identity.instance;
-          return { instance, host: "claude" };
+          return { instance, host: "codex" };
         },
         buildWake: privateKeyPem => ({ privateKeyPem, driver: { drive() { wakes++; return true; } } })
       }

@@ -87,11 +87,11 @@ export function defaultMechanism(host: RegistryHost): RegistryMechanism {
 /**
  * Per-host identity-establishing context preserved from the legacy direct
  * declarations (file and plugin mechanisms render the same args: one
- * rendering path). Claude keeps wake/auto-open/auto-upgrade; Codex keeps
+ * rendering path). Claude keeps auto-open/auto-upgrade; Codex keeps
  * wake/auto-open and never gains auto-upgrade (existing rmcp constraint).
  */
 const BRIDGE_CONTEXT_FLAGS: Partial<Record<RegistryHost, string[]>> = {
-  claude: ["--wake", "auto", "--auto-open", "--auto-upgrade"],
+  claude: ["--auto-open", "--auto-upgrade"],
   codex: ["--wake", "auto", "--auto-open"]
 };
 
@@ -584,6 +584,14 @@ export function removeJsonEntry(raw: string, path: readonly string[]): string {
 function classifyJsonHost(current: unknown, wanted: { h2a: BridgeEndpoint }): InstallPreview {
   if (current === undefined) return { action: "install", reason: "no h2a entry present" };
   if (deepEqualJson(current, wanted.h2a)) return { action: "reinstall-identical", reason: "bridge entry already installed byte-identically" };
+  // Accept only the former generated Claude entry, including its exact lock and profile.
+  if (flagValue(wanted.h2a.args, "--host") === "claude") {
+    const args = [...wanted.h2a.args];
+    args.splice(args.indexOf("--auto-open"), 0, "--wake", "auto");
+    if (deepEqualJson(current, { ...wanted.h2a, args })) {
+      return { action: "migrate-direct", reason: "remove stale Claude bridge wake" };
+    }
+  }
   if (isLegacyDirectJson(current)) {
     const deviation = legacyJsonDeviation(current as Record<string, unknown>);
     if (deviation) return { action: "conflict", reason: deviation };

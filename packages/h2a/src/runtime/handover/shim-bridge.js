@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { embeddedTools } from '../mcp-central-descriptor.js';
-import { centralMcpMarkerPath, readCentralClientMarker, parseCentralMcpEndpoint } from '../mcp-central-discovery.js';
+import { centralMcpMarkerPath, centralStateDirectory, readCentralClientMarker, parseCentralMcpEndpoint } from '../mcp-central-discovery.js';
 import { authenticatedHttpRequest, readAuthenticationKey } from './authenticated-http.js';
 import { FrameVerifier } from './authentication.js';
 import { currentIdentity, ownerLiveness, centralMcpPing } from './admission.js';
@@ -54,6 +54,7 @@ export async function bridgeCentralMcpStdio(options) {
   const markerPath = centralMcpMarkerPath(options), attachmentId = options.attachment?.id ?? randomUUID();
   const mappings = new RequestMappings();
   const clock = options.clock ?? { now: () => Date.now(), setInterval, clearInterval };
+  const ensure = options.attachOnly ? undefined : options.ensure;
   let startup = options.startup;
   // The ADMITTED catalogue is what a generation proves; it replaces the local
   // one only once admitted. Serving the admitted list before that would expose
@@ -320,6 +321,13 @@ export async function bridgeCentralMcpStdio(options) {
       .catch(() => { if (!signal.aborted && current === owner) recover(); })
       .finally(() => { if (eventOwner === owner) eventOwner = undefined; }));
   };
+  const checkAttachPause = (marker) => {
+    if (!options.attachOnly || (marker && ownerLiveness(marker, currentIdentity()) !== 'dead')) return;
+    const directory = marker?.stateDirectory ?? centralStateDirectory(options);
+    try {
+      if (readState(join(directory, 'operator-stop.json'), 'pause')?.value.paused) throw new Error('deferred_paused');
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  };
   const checkDeadOwnerRelaunch = (marker, identity) => {
     relaunch.dead = true;
     if (readState(join(marker.stateDirectory, 'operator-stop.json'), 'pause')?.value.paused) throw new Error('deferred_paused');
@@ -333,7 +341,7 @@ export async function bridgeCentralMcpStdio(options) {
   const ensureReplacement = async () => {
     if (relaunch.attempts >= MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS) throw new Error('dead_owner_relaunch_exhausted');
     relaunch.attempts++;
-    await options.ensure();
+    await ensure();
   };
   const connect = () => {
     if (!connecting) healthySince = undefined;
@@ -344,9 +352,16 @@ export async function bridgeCentralMcpStdio(options) {
       }
       let marker;
       try { marker = readCentralClientMarker(markerPath); }
-      catch (e) { if (startup || e.code !== 'ENOENT') throw e; await options.ensure?.(); marker = readCentralClientMarker(markerPath); }
+      catch (e) {
+        if (e.code !== 'ENOENT') throw e;
+        checkAttachPause();
+        if (startup || !ensure) throw e;
+        await ensure();
+        marker = readCentralClientMarker(markerPath);
+      }
       if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
-      if (startup && options.attachment && marker.root !== options.attachment.root) throw new Error('central_root_mismatch');
+      if ((startup || options.attachOnly) && options.attachment && marker.root !== options.attachment.root) throw new Error('central_root_mismatch');
+      checkAttachPause(marker);
       checkCentralPluginAlignment(marker);
       if (options.endpoint && !current && marker.endpoint !== parseCentralMcpEndpoint(options.endpoint)) throw new Error('central MCP marker does not match requested endpoint');
       if (relaunch.generation !== marker.generation) relaunch = { generation: marker.generation, attempts: 0, dead: false };
@@ -357,7 +372,7 @@ export async function bridgeCentralMcpStdio(options) {
       // startup reservation refuse ensure() before pinging; failed relaunches
       // are capped per dead generation before falling back to a passive 30 s
       // watch of marker.json.
-      if (!startup && [current, pendingOwner].some(owner => owner?.generation === marker.generation) && typeof options.ensure === 'function') {
+      if (!startup && [current, pendingOwner].some(owner => owner?.generation === marker.generation) && typeof ensure === 'function') {
         const identity = currentIdentity();
         if (ownerLiveness(marker, identity) === 'dead') {
           checkDeadOwnerRelaunch(marker, identity);
@@ -455,6 +470,7 @@ export async function bridgeCentralMcpStdio(options) {
                 centralHealthy = true;
               }
             }
+            if (!centralHealthy) checkAttachPause(owner.marker);
             if (centralHealthy) {
               // A lost initialize reply may already own a logical activation. Ask
               // for that attachment before retrying this idempotent handshake.
@@ -484,7 +500,7 @@ export async function bridgeCentralMcpStdio(options) {
                   AbortSignal.any([controller.signal, AbortSignal.timeout(SHIM_HANDSHAKE_RETRY_TIMEOUT_MS)])
                 );
               }
-            } else if (!startup && typeof options.ensure === 'function') {
+            } else if (!startup && typeof ensure === 'function') {
               // Central is unresponsive or dead. Outside live-transfer PUBLISHED/RETIRED,
               // invoke ensure() (which runs preclaim probe + eviction + successor launch),
               // re-read marker.json, and retry initialize against the new generation.
@@ -756,11 +772,11 @@ export async function bridgeCentralMcpStdio(options) {
       // force every client to learn a second, private error name); only a
       // missing handshake stays `initialize_required`.
       if (message.id !== undefined) error(message.id,
-        initialized ? 'central_unavailable' : 'initialize_required', undefined, true);
+        initialized ? 'central_unavailable' : 'initialize_required', initialized ? unavailableReason : undefined, true);
       return;
     }
     if (startup && message.method === 'tools/call') {
-      if (message.id !== undefined) error(message.id, 'central_unavailable', undefined, true);
+      if (message.id !== undefined) error(message.id, 'central_unavailable', unavailableReason, true);
       return;
     }
     if (message.method === 'notifications/initialized') return;

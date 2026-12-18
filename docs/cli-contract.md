@@ -286,6 +286,14 @@ Stderr lines always follow the form `h2a <verb> [sub]: <message>` so callers can
 - **Exit codes**: `0`, `1`.
 - **Description**: Remote/sidecar verify-before-inject service for EVO-1 E1d. It rejects malformed bodies, missing/bad keys, bad signatures, unauthorized senders, target mismatches, replayed lines, and freshness failures before invoking `--inject-command`. The signed line is passed on stdin and in `H2A_DRIVE_LINE`; parsed fields are available as `H2A_DRIVE_FROM`, `H2A_DRIVE_TO`, and `H2A_DRIVE_INSTRUCTION`.
 
+### Sessions
+
+`h2a sessions [--root <path>] [--scope <scope>] [--instance <id>] [--name <text>]` returns a list of live sessions.
+
+`h2a sessions --muse <native-session> [--root <path>]` returns a single resource. The `instances` and `companions` arrays list separate inbox addresses. Only `status: "verified"` includes a `sendTo` address. A `split/unbound` result omits `sendTo` and still exits 0.
+
+The native session must start with `h2a-`. An invalid session or combining `--muse` with `--scope`, `--instance` or `--name` exits 1. I/O errors exit 3.
+
 ### Host wiring
 
 #### `h2a host setup --host <codex|claude|gemini|agy|hermes|opencode|muse|vibe> [--endpoint local|remote] [--url <https://…/mcp>] [--root <path>] [--print | --write <file>] [--allow-tracked] [--force] [--no-wake] [--remove]`
@@ -351,6 +359,10 @@ Stderr lines always follow the form `h2a <verb> [sub]: <message>` so callers can
 - **Description**: Run the built-in MCP server. Not bound by the envelope contract; covered by `mcp-stdio.test.js` and `examples/principal-conductors`.
 
 ## MCP central control (0.98.8)
+
+Set `h2a.central.autoStart=false` in user configuration for [attach-only bridges](runbooks/mcp-central-supervised.md).
+After qualification, they initialize locally and wait through outages without launching a replacement. Unsent calls return `central_unavailable` with `retrySafe: true`.
+A missing key or `true` keeps normal launch eligibility. A non-boolean policy or unreadable configuration on a required central route makes `registry-bridge serve` return one JSON-RPC initialize error (`id: null`, code `-32000`, message prefixed `central_unavailable`), diagnose on stderr and exit 2. Qualified connector configuration errors exit 1. Explicit serve and authorized handover remain available.
 
 `h2a central status|stop [--runtime-base <private-directory>] [--json]` emits a resource JSON object. `stop` persists the MCP operator pause and waits up to two seconds for verified closure. Exit 0 acknowledges the durable pause; `state: stopped` requires the source closure journal. `pause_active_stop_deferred` remains armed until drain reaches zero. Runtime failures return 2, user/flag errors 1, filesystem errors 3. Explicit serve resumes before commitment; an upgrade never clears pause or forces pending work.
 

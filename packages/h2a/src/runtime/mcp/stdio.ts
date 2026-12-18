@@ -167,6 +167,7 @@ export interface RunMcpStdioOptions {
      * what an explicit `--name` does.
      */
     readonly refreshDisplayName?: () => string | undefined;
+    readonly museProviderStart?: number;
     /** Set only for a locally-derived sidecar identity (not --instance). */
     readonly delegationEligible?: true;
   };
@@ -894,7 +895,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       `h2a mcp-serve --host ${cfg.host ?? ""}`.trim()
     );
     if (terminalSession && context?.nativePty) {
-      return { ...context, nativePty: { ...context.nativePty, session: terminalSession } };
+      return { ...context, nativePty: { ...context.nativePty, session: terminalSession },
+        ...(cfg.museProviderStart ? { museProviderStart: cfg.museProviderStart } : {}) };
     }
     if (terminalSession && context?.tmux) {
       return { ...context, tmux: { ...context.tmux, session: terminalSession } };
@@ -1059,6 +1061,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
 
   // EVO-1 wake (bug #3): wake the idle host when a new inbox envelope arrives.
   function armInboxWake(cfg: AutoOpenConfig, wakeCfg: NonNullable<RunMcpStdioOptions["wake"]>): void {
+    if (options.host === "claude" || cfg.host === "claude") return;
     const wakeInstance = cfg.instance;
     const wakeStore = options.store ?? createLocalStore({ root });
     // Self-wake targets THIS process's OWN tmux pane (inherited $TMUX_PANE).
