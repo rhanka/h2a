@@ -24,6 +24,46 @@ function env(id, from, topic) {
   };
 }
 
+test("typed native wake receipts leave controller deferrals pending and only accept a confirmed write", async () => {
+  const inbox = [env("held", "codex:peer:2", "MESSAGE")];
+  const receipts = ["controller-held", "unavailable", "deferred", "accepted"];
+  const logs = [];
+  const handler = createInboxWakeHandler({
+    instance: INSTANCE, readInbox: () => inbox, restoredSeen: [], privateKeyPem: priv(), now,
+    resolveNativeSessionId: () => "h2a-saffron",
+    driver: { drive: async () => receipts.shift() },
+    log: line => logs.push(line)
+  });
+  for (const status of ["controller-held", "unavailable", "deferred"]) {
+    assert.equal(await handler(), false);
+    assert.deepEqual(handler.checkpointState().seen, []);
+    assert.match(logs.at(-1), new RegExp(status));
+  }
+  assert.equal(await handler(), true);
+  assert.deepEqual(handler.checkpointState().seen, ["held"]);
+  assert.equal(await handler(), false);
+  assert.equal(logs.length, 4);
+});
+
+for (const receipt of ["unknown", "refused"]) {
+  test("native " + receipt + " never counts as success or triggers a blind retry", async () => {
+    let attempts = 0;
+    const logs = [];
+    const handler = createInboxWakeHandler({
+      instance: INSTANCE, restoredSeen: [], privateKeyPem: priv(), now,
+      readInbox: () => [env("mail", "codex:peer:2", "MESSAGE")],
+      resolveNativeSessionId: () => "h2a-saffron",
+      driver: { drive: () => { attempts++; return receipt; } },
+      log: line => logs.push(line)
+    });
+    assert.equal(await handler(), false);
+    assert.equal(await handler(), false);
+    assert.deepEqual(handler.checkpointState().seen, []);
+    assert.equal(attempts, 1);
+    assert.match(logs[0], new RegExp(receipt));
+  });
+}
+
 test("inbox-wake handler threads launchContext from resolveLaunchContext into the drive request", async () => {
   const inbox = [];
   const calls = [];

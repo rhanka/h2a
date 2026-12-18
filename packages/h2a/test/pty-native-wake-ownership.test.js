@@ -47,7 +47,19 @@ async function launch(t, mode) {
   const shim = (name, args) => writeFileSync(join(tools, name),
     '#!/bin/sh\nexec "' + process.execPath + '" ' + args + ' "$@"\n', { mode: 0o700 });
   shim("muse", '"' + helper("idle-muse") + '"');
-  shim("h2a", '--import "' + helper("native-wake-observer") + '" "' + bin + '"');
+
+  // Exercise the auto route with an inherited pane while the reader owns the row.
+  if (mode === "human-auto") {
+    writeFileSync(join(tools, "tmux"), '#!/bin/sh\necho "$1" >> fallback\n', { mode: 0o700 });
+    writeFileSync(join(tools, "h2a"), `#!/bin/sh
+if [ -n "$H2A_NATIVE_TARGET_SESSION" ]; then
+  export TMUX="$PWD/decoy.sock,123,0" TMUX_PANE="%7"
+  exec 2>reader.log
+fi
+exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}" "$@"
+`, { mode: 0o700 });
+    writeFileSync(join(work, "wake-auto"), "");
+  } else shim("h2a", '--import "' + helper("native-wake-observer") + '" "' + bin + '"');
   const file = name => join(work, name);
   const mark = name => writeFileSync(file(name), "");
   const read = name => existsSync(file(name)) ? readFileSync(file(name), "utf8") : "";
@@ -74,7 +86,7 @@ async function launch(t, mode) {
     assert.equal(host.exitCode, null, errors);
     if (existsSync(env.H2A_NATIVE_SOCKET)) return NativeTerminalClient.connect(env.H2A_NATIVE_SOCKET);
   });
-  const reverse = mode === "reverse";
+  const reverse = mode === "reverse" || mode === "human-auto";
   const [first, second] = reverse ? ["provider", "reader"] : ["reader", "provider"];
   mark("start-" + first);
   if (mode === "boundary") mark("hold-repair");
@@ -173,6 +185,19 @@ async function launch(t, mode) {
     intact();
     return;
   }
+  if (mode === "human-auto") {
+    const lease = await client.acquireController(terminal, "fixture-human", "human");
+    mail = await send();
+    await until("completed wake", () => read("reader.log").includes("inbox-wake: 1 new envelope"));
+    await rounds("reader", 4);
+    assert.equal(input(), "");
+    intact();
+    assert.equal(read("fallback"), "", "a known native target must never probe or write the inherited pane");
+    assert.doesNotMatch(read("reader.log"), /drive ok/);
+    assert.match(read("reader.log"), /controller-held/);
+    await client.releaseController(lease);
+    // The same still-pending mail can now wake exactly once.
+  }
   if (mode === "human") await client.acquireController(terminal, "fixture-human");
   mail ??= await send();
   intact();
@@ -208,7 +233,11 @@ async function launch(t, mode) {
   await rounds();
   assert.deepEqual(store.readInbox(instance), []);
   assert.equal(input(), bytes);
-  assert.equal(read("reader.attempts"), "1");
+  if (mode === "human-auto") {
+    assert.equal(read("fallback"), "");
+    assert.ok(read("reader.attempts").length >= 2);
+    assert.equal(read("reader.log").match(/drive ok/g)?.length, 1);
+  } else assert.equal(read("reader.attempts"), "1");
   assert.equal(read("provider.attempts"), "");
   assert.equal(read("reader.arms"), "1");
   assert.equal(read("provider.arms"), "");
@@ -219,6 +248,7 @@ test("reader_first_provider_second_wakes_after_two_heartbeats", t => launch(t, "
 test("provider first leaves the ordinary reader as sole owner", t => launch(t, "reverse"));
 test("arrival between row loss and retirement wakes once", t => launch(t, "boundary"));
 test("explicit reader close leaves late mail alone", t => launch(t, "closed"));
+test("human_lease_defers_native_wake_without_fallback_or_success", t => launch(t, "human-auto"));
 test("a held human controller keeps mail and receives no bytes", t => launch(t, "human"));
 test("a changed target cancels the reader", t => launch(t, "changed"));
 test("provider close permanently cancels polling", t => launch(t, "stop-provider"));
