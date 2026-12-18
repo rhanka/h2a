@@ -624,3 +624,41 @@ test('dead-owner settlement requires the observed revision and matching durable 
   assert.deepEqual(counts(reopened.drain()), DRAINED);
   assert.deepEqual(reopened.getOperation(op.operationId).result.priorResult, original);
 });
+
+test('dead-owner settlement verifies the original archived effect before settling', async t => {
+  const directory = stateDirectory(t, 'archived-effect');
+  const { registry, ledger } = open(directory, await deadIdentity());
+  const token = registry.claim({ attachmentId: 'fixture', presenceSessionId: 'session', expectedInstance: 'instance' });
+  const op = ledger.begin(token, 'fixture-wake', 'wake');
+  const unknown = ledger.finish(op, { state: 'unknown', error: 'fixture interruption' }, true);
+  const [name] = Object.keys(effectBytes(directory));
+  const batch = join(ledger.archiveDirectory, 'batch-20260101');
+  fs.mkdirSync(batch, { recursive: true, mode: 0o700 });
+  const path = join(batch, name);
+  fs.renameSync(join(directory, name), path);
+  const reopened = open(directory, currentIdentity()).ledger;
+  const effect = readState(path, 'ownerEffect');
+  const changed = replaceState(path, { ...effect.value, attachmentId: 'different' }, 'ownerEffect', effect);
+  assert.throws(() => reopened.drain(), /operation_result_conflict/);
+  assert.deepEqual(operationOnDisk(reopened, op.operationId), unknown);
+  replaceState(path, effect.value, 'ownerEffect', changed);
+  const bytes = effectBytes(batch);
+  assert.deepEqual(counts(reopened.drain()), DRAINED);
+  assert.deepEqual(operationOnDisk(reopened, op.operationId).result.priorResult, unknown.result);
+  assert.deepEqual(effectBytes(batch), bytes);
+  assert.deepEqual(effectBytes(directory), {});
+});
+
+for (const [description, result, unknown] of [['unknown with null result', null, true], ['completed operation', { delivered: true }, false]]) {
+  test(`dead-owner settlement rejects ${description}`, async t => {
+    const directory = stateDirectory(t, 'invalid-settlement');
+    const { registry, ledger } = open(directory, await deadIdentity());
+    const token = registry.claim({ attachmentId: 'fixture', presenceSessionId: 'session', expectedInstance: 'instance' });
+    const op = ledger.begin(token, 'fixture-wake', 'wake');
+    const original = ledger.finish(op, result, unknown);
+    const revision = registry.revision();
+    assert.throws(() => registry.withLock(() => ledger._settleDeadUnknownLocked(original)), /operation_fenced/);
+    assert.deepEqual(operationOnDisk(ledger, op.operationId), original);
+    assert.equal(registry.revision(), revision);
+  });
+}
