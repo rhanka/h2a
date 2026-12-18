@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { PassThrough } from "node:stream";
@@ -496,3 +497,73 @@ test("#917 RC-1: non-central synchronous CLI `h2a drive --driver logging` keeps 
   assert.equal(rc, 0, err);
   assert.equal(JSON.parse(out).driven, true);
 });
+
+for (const async of [false, true]) {
+  test(`guard deferral never falls through to another route (${async ? "async" : "sync"})`, async (t) => {
+    const f = makeFixture(t);
+    const opPath = join(f.binDir, "guard.mjs");
+    const trace = join(f.dir, "decoy");
+    const env = { ...qualifiedEnvironment(f.dir), PATH: f.binDir, TRACE: trace, TMUX: "fictional,1,0", TMUX_PANE: "%9" };
+    fs.writeFileSync(opPath, `
+      console.log(process.env.RECEIPT);
+      if (process.env.HANG) setInterval(() => {}, 1000);
+    `);
+    for (const bin of ["sh", "tmux", "claude"]) {
+      writeExecutable(join(f.binDir, bin), '#!/bin/sh\necho "$0 $*" >> "$TRACE"\n');
+    }
+    const guards = [];
+    const request = {
+      to: "claude:fictional-worker", host: "claude", instructionLine: "fictitious wake",
+      launchContext: { cwd: f.dir, command: "claude --remote-control decoy", tmux: { session: "", pane: "%9" } },
+      onGuard: guard => guards.push(guard),
+    };
+    const attempt = (receipt, extra = {}, req = request) => {
+      const driver = buildDriveDriver("auto", () => {}, { ...env, RECEIPT: JSON.stringify(receipt), ...extra },
+        { async, opPath, timeoutMs: extra.HANG ? 200 : 3000 });
+      const result = driver.drive(req);
+      if (!async) assert.equal(typeof result, "boolean");
+      return result;
+    };
+    for (const guard of ["controller-held", "recent-activity", "registry", "capture-unavailable", "modal", "pane-not-ready", "acquisition", "unavailable"]) {
+      assert.equal(await attempt({ outcome: guard === "modal" ? "failed" : "deferred", guard }), false, guard);
+      assert.equal(guards.pop(), guard);
+    }
+    for (const receipt of [{ outcome: "deferred" }, {}, { outcome: "unresolved", guard: "registry" }]) {
+      assert.equal(await attempt(receipt), false);
+    }
+    assert.deepEqual(guards.splice(0), ["deferred", "helper-unknown", "helper-unknown"]);
+    assert.equal(await attempt({ outcome: "unresolved" }, { H2A_NATIVE_TARGET_SESSION: "fictional-worker" }), false);
+    assert.equal(guards.pop(), "registry");
+    assert.equal(await attempt({ outcome: "unresolved" }, { HANG: "1" }), false);
+    assert.equal(guards.pop(), "helper-expired");
+    assert.equal(await attempt({ outcome: "driven" }), true);
+    assert.equal(fs.existsSync(trace), false, "no provider, pane probe or headless command");
+
+    const ownPane = { ...request, launchContext: { ...request.launchContext, command: "h2a mcp-serve" } };
+    assert.equal(await attempt({ outcome: "unresolved" }, {}, ownPane), true);
+    const writes = fs.readFileSync(trace, "utf8").split("\n").filter(line => line.includes("send-keys"));
+    assert.equal(writes.length, 3);
+    assert.ok(writes.every(line => line.includes("-t %9 ")));
+  });
+
+  test(`without the helper only a proven unassigned self-pane is eligible (${async ? "async" : "sync"})`, async t => {
+    const f = makeFixture(t);
+    const exists = fs.existsSync;
+    t.mock.method(fs, "existsSync", file => !String(file).endsWith(join("native-terminal", "op.js")) && exists(file));
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const trace = join(f.dir, "pane");
+    const env = { ...qualifiedEnvironment(f.dir), PATH: f.binDir, TMUX: "fictional,1,0", TMUX_PANE: "%9", TRACE: trace };
+    writeExecutable(join(f.binDir, "tmux"), '#!/bin/sh\necho "$*" >> "$TRACE"\n');
+    const attempt = (pane, extra = {}) => buildDriveDriver("auto", () => {}, { ...env, ...extra }, { async }).drive({
+      to: "muse:fictional-worker", instructionLine: "fictitious wake",
+      launchContext: { cwd: f.dir, command: "h2a mcp-serve", tmux: { session: "", pane } }
+    });
+    assert.equal(await attempt("%8"), false);
+    assert.equal(await attempt("%9", { H2A_NATIVE_PTY_SESSION: "fictional-worker" }), false);
+    assert.equal(await attempt("%9", { H2A_NATIVE_TARGET_SESSION: "fictional-worker" }), false);
+    assert.equal(exists(trace), false);
+    assert.equal(await attempt("%9"), true);
+    assert.match(fs.readFileSync(trace, "utf8"), /send-keys -t %9 -l fictitious wake/);
+  });
+}

@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 
 import {
   buildH2aRunInvocation,
@@ -323,7 +324,53 @@ test("fail-closed pane input and relaunch guards block zero keystrokes when capt
   }
 });
 
+function assertGuardedTmuxSubmits(source) {
+  const file = ts.createSourceFile("relaunchers.ts", source, ts.ScriptTarget.Latest, true);
+  const statements = name => {
+    const fn = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    assert.ok(fn?.body, `missing ${name} in relaunchers.ts`);
+    return fn.body.statements;
+  };
+  const helper = statements("paneAllowsSubmit");
+  assert.equal(helper[0].getText(), 'const guard = guardPaneBeforeAutomatedInput(capture, profile, options?.mode ?? "cli-input");');
+  for (const statement of helper.slice(1, -1)) assert.doesNotMatch(statement.getText(), /\breturn\b/);
+  assert.equal(helper.at(-1).getText(), "return guard.ok;");
+
+  // Account for every send, including the async run alias. A guard in a sibling
+  // function or a later guard in the same function cannot cover an earlier send.
+  const sends = new Set();
+  function visit(node) {
+    if (ts.isStringLiteralLike(node) && ["send-keys", "paste-buffer"].includes(node.text)) sends.add(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  for (const [name, condition, reader, runner] of [
+    ["tmuxSendSubmit", 'typeof runtime.capture === "function"', "runtime.capture", "runtime.run"],
+    ["tmuxSendSubmitAsync", "cap", "await cap", "run"],
+  ]) {
+    const body = statements(name);
+    const check = body.find(node => ts.isIfStatement(node) && node.expression.getText() === condition);
+    assert.ok(check && ts.isBlock(check.thenStatement), `missing capture check in ${name}`);
+    const capture = check.thenStatement.statements;
+    assert.equal(capture[0].getText(), `const capture = ${reader}("tmux", ["capture-pane", "-p", "-t", target]);`);
+    assert.equal(capture.at(-1).getText(), "if (!paneAllowsSubmit(capture, profile, options)) return false;");
+    const guarded = [...sends].filter(send => send.pos > check.end && send.end < body.end);
+    assert.equal(guarded.length, 3, `expected guarded text and two Enter sends in ${name}`);
+    for (const send of guarded) {
+      const args = send.parent;
+      const call = args.parent;
+      assert.ok(ts.isCallExpression(call) && call.expression.getText() === runner && call.arguments[0].text === "tmux");
+      assert.ok(ts.isArrayLiteralExpression(args) && call.arguments[1] === args && args.elements[0] === send);
+      assert.deepEqual(args.elements.slice(0, 3).map(arg => arg.getText()), ['"send-keys"', '"-t"', "target"]);
+      assert.ok(send.pos - capture.end <= 600, `send too far from modal guard in ${name}`);
+      sends.delete(send);
+    }
+  }
+  assert.equal(sends.size, 0, "unguarded tmux input in relaunchers.ts");
+}
+
 test("static CI guard verifies serialized lock, classifier, and modal guards across launch & wake sites", () => {
+  assertGuardedTmuxSubmits(readFileSync(resolve(REPO_ROOT, "packages/h2a/src/runtime/drumbeat/relaunchers.ts"), "utf8"));
   const mustMatch = [
     ["packages/h2a-runtime/src/native-host.ts", /withAgyStartQueueAsync/],
     ["packages/h2a-runtime/src/native-host.ts", /withAgyStartQueueSync/],
@@ -338,8 +385,6 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
     ["packages/h2a-runtime/src/index.ts", /guardTmuxPaneBeforeInput\([^)]+\)[\s\S]{0,400}spawnSync\("tmux",\s*\["send-keys"/],
     ["packages/h2a-runtime/src/native-terminal/op.ts", /guardPaneBeforeAutomatedInput/],
     ["packages/h2a-runtime/src/prompt-delivery.ts", /guardPaneBeforeAutomatedInput/],
-    ["packages/h2a/src/runtime/drumbeat/relaunchers.ts", /guardPaneBeforeAutomatedInput/],
-    ["packages/h2a/src/runtime/drumbeat/relaunchers.ts", /guardPaneBeforeAutomatedInput\([^)]+\)[\s\S]{0,600}runtime\.run\("tmux",\s*\["send-keys"/],
     ["packages/h2a/src/runtime/drumbeat/relaunchers.ts", /classifyCliCommand/],
     ["packages/h2a/src/runtime/drive/index.ts", /classifyCliCommand/],
     ["packages/h2a/src/runtime/drive/index.ts", /checkAgyTrustPrecheckSync/],
@@ -384,7 +429,7 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
     const content = readFileSync(file, "utf8");
     if (/(?:send-keys|paste-buffer)/.test(content)) {
       const callsTmuxSend =
-        /\b(?:spawn|spawnSync|execFile|execFileSync|runtime\.run)\s*\([^;]{0,300}(?:send-keys|paste-buffer)/.test(content);
+        /\b(?:spawn|spawnSync|execFile|execFileSync|run|runAsync)\s*\([^;]{0,300}(?:send-keys|paste-buffer)/.test(content);
       if (callsTmuxSend) {
         assert.ok(
           allowedTmuxSendFiles.has(rel),

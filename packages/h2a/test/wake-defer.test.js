@@ -235,3 +235,27 @@ test("NotificationDispatcher: re-fires onInboxArrival every tick while inbox non
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const mode of ["sync", "async"]) {
+  test(`${mode}: guarded pane never hands input to a decoy driver`, async () => {
+    const { chainDriver } = await import("../dist/index.js");
+    for (const [expected, capture, host = "claude"] of [
+      ["recent-activity", "ready"],
+      ["capture-unavailable", undefined],
+      ["pane-not-ready", "Starting Antigravity CLI…", "agy"],
+      ["modal", "This session belongs to another account. Change login"],
+    ]) {
+      const guards = [];
+      const runtime = driverRuntime(expected === "recent-activity" ? 0 : 60);
+      const probe = runtime.capture;
+      runtime.capture = (file, args) => args[0] === "capture-pane" ? capture : probe(file, args);
+      if (mode === "async") runtime.captureAsync = async (...args) => runtime.capture(...args);
+      const driver = chainDriver(localTmuxDriver({ runtime }), {
+        drive() { assert.fail("guarded pane fell through"); }
+      });
+      assert.equal(await driver.drive({ ...REQ, host, onGuard: guard => guards.push(guard) }), false);
+      assert.deepEqual(guards, [expected]);
+      assert.deepEqual(runtime.calls, []);
+    }
+  });
+}
