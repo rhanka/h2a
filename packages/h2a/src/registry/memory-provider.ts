@@ -1,7 +1,10 @@
 /** Cluster-mesh owns memory composition, storage and all host bindings. */
+import { readFile } from "node:fs/promises";
 import type { McpRegistryBuiltin } from "@sentropic/cluster-mesh/mcp/registry";
+import { MEMORY_TOOLS } from "@sentropic/mcp-platform/memory";
+import { canonicalize } from "../canonical.js";
 import type { RegistryEntry } from "./descriptors.js";
-import { RegistryError } from "./descriptors.js";
+import { RegistryError, sha256Hex } from "./descriptors.js";
 
 export const MEMORY_PROVIDER_ID = "sentropic.engram.memory";
 export const MEMORY_TOOL_NAMES = ["search", "get", "capture", "request_admission", "withdraw", "forget"].map(name => `engram_memory_${name}`);
@@ -45,4 +48,67 @@ export async function resolveHostMemoryRegistration(
 ): Promise<MemoryProviderRegistration> {
   if (provided?.builtin && provided.builtin.providerId === MEMORY_PROVIDER_ID) return provided;
   return missingMemoryBuiltin();
+}
+
+/** The four-field wire descriptor the central projects for each memory tool. */
+export interface StaticMemoryTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown>;
+}
+
+export interface StaticMemoryOptions {
+  /** Raw UTF-8 manifest text; defaults to the installed cluster-mesh contract. */
+  readManifest?: () => Promise<string>;
+}
+
+async function installedMemoryManifest(): Promise<string> {
+  return readFile(new URL("../contracts/memory-mcp.manifest.json", import.meta.resolve("@sentropic/cluster-mesh")), "utf8");
+}
+
+/**
+ * Offline static verification of the memory tool surface (no runtime, no DB).
+ * Order is fixed: (1) manifest asset path + raw SHA-256, (2) raw-schema JCS
+ * SHA-256 of every MEMORY_TOOLS entry against that manifest, and only then
+ * (3) projection to fresh four-field normalized wire descriptors, so no
+ * extra CapabilityTool metadata leaks into the catalogue contractDigest.
+ */
+export async function loadVerifiedStaticMemoryTools(entry: RegistryEntry, options: StaticMemoryOptions = {}): Promise<StaticMemoryTool[]> {
+  const asset = entry.assets.length === 1 ? entry.assets[0] : undefined;
+  if (!asset || asset.path !== entry.mcp?.manifestAsset) {
+    throw new RegistryError("invalid_entry", "memory entry must pin exactly one manifest asset named by mcp.manifestAsset");
+  }
+  let raw: string;
+  try {
+    raw = await (options.readManifest ?? installedMemoryManifest)();
+  } catch (error) {
+    throw new RegistryError("invalid_entry", `memory manifest ${asset.path} is unreadable: ${(error as Error).message}`);
+  }
+  if (typeof raw !== "string") throw new RegistryError("invalid_entry", `memory manifest ${asset.path} is not text`);
+  if (sha256Hex(raw) !== asset.sha256) throw new RegistryError("integrity_mismatch", `memory manifest ${asset.path} does not match the pinned sha256`);
+  let manifest: { providerId?: unknown; version?: unknown; tools?: Array<{ name?: unknown; inputSchemaSha256?: unknown; outputSchemaSha256?: unknown }> };
+  try {
+    manifest = JSON.parse(raw);
+  } catch {
+    throw new RegistryError("invalid_entry", `memory manifest ${asset.path} is not valid JSON`);
+  }
+  if (!manifest || manifest.providerId !== MEMORY_PROVIDER_ID || manifest.version !== entry.entryVersion ||
+      !Array.isArray(manifest.tools) || manifest.tools.length !== MEMORY_TOOLS.length) {
+    throw new RegistryError("integrity_mismatch", "memory manifest identity, version or tool count does not match the memory contract");
+  }
+  MEMORY_TOOLS.forEach((tool, index) => {
+    const pinned = manifest.tools![index];
+    if (pinned?.name !== tool.name || pinned.name !== MEMORY_TOOL_NAMES[index] ||
+        pinned.inputSchemaSha256 !== sha256Hex(canonicalize(tool.inputSchema)) ||
+        pinned.outputSchemaSha256 !== sha256Hex(canonicalize(tool.outputSchema))) {
+      throw new RegistryError("integrity_mismatch", `memory tool ${tool.name} does not match the pinned raw schema digests`);
+    }
+  });
+  return MEMORY_TOOLS.map(tool => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: { type: "object", ...structuredClone(tool.inputSchema as Record<string, unknown>) },
+    outputSchema: { type: "object", ...structuredClone(tool.outputSchema as Record<string, unknown>) }
+  }));
 }
