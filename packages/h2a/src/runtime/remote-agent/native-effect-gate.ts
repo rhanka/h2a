@@ -162,6 +162,16 @@ export function createNativeEffectGate(options: NativeEffectGateOptions): Runner
       };
     }
 
+    const chat = request.operation === "sx.input" || request.operation === "sx.permission";
+    if (chat) {
+      if (typeof request.epoch !== "string" || !/^[1-9]\d*$/.test(request.epoch) ||
+          !Number.isSafeInteger(Number(request.epoch))) return { allowed: false, reason: "runner-authority-denied" };
+      for (const deadline of [request.leaseExpiresAtMs, request.grantExpiresAtMs]) {
+        const bound = checkQualifiedClock(anchor.anchor.sample, deadline, undefined, bootNowMs);
+        if (bound.state !== "valid") return { allowed: false, reason: "clock-anchor-deadline" };
+      }
+    }
+
     // 4. The share the session lives under, re-read under the shared lock. The
     // effect passed to `enqueue` is empty on purpose: the boundary performs its
     // own dispatch after the gate returns, and running it inside this critical
@@ -170,6 +180,7 @@ export function createNativeEffectGate(options: NativeEffectGateOptions): Runner
     const gate = withShareGateDecision(
       {
         sid: request.sid,
+        ...(chat ? { liveChat: true } : {}),
         hostGeneration: request.generation,
         incarnation: request.incarnation,
         ...(request.shareRevision !== undefined ? { shareRevision: request.shareRevision } : {}),
