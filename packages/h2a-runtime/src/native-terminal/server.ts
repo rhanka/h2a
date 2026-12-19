@@ -11,6 +11,7 @@ import { HOST_FAULT_COUNTERS, recordHostFault } from "./fault-counters.js";
 import {
   NativeTerminalHost,
   defaultOwnerHostProbe,
+  redactScrubber, type BoundScrubber,
   readProcessStartTime,
   type NativeTerminalControllerActivity,
   type NativeTerminalControllerLease,
@@ -257,7 +258,7 @@ function releaseConnectionLeases(host: NativeTerminalHost, context: ConnectionCo
   context.leases.clear();
 }
 
-function dispatch(host: NativeTerminalHost, context: ConnectionContext, request: NativeTerminalRequest): unknown {
+function dispatch(host: NativeTerminalHost, context: ConnectionContext, request: NativeTerminalRequest, scrubber?: BoundScrubber): unknown {
   const params = request.params;
   switch (request.operation) {
     case "ping":
@@ -266,6 +267,7 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
         launchFence: true,
         softRespawn: true,
         shellGuardedRespawn: true,
+        redactFile: true,
         hostIsolated: host.hostIsolated,
         screenSnapshot: true,
         generation: host.generation,
@@ -273,7 +275,7 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
         protocolVersion: NATIVE_TERMINAL_PROTOCOL_VERSION,
       };
     case "create":
-      return host.createAsync(createOptions(params), context.abort.signal);
+      return host.createAsync(createOptions(params), context.abort.signal, scrubber);
     case "list":
       return host.list();
     case "state":
@@ -613,6 +615,11 @@ function consumeFrames(host: NativeTerminalHost, context: ConnectionContext, chu
       if (!writeError(context, id, "invalid-request", error)) return;
       continue;
     }
+    let scrubber: BoundScrubber | undefined; // #1140: consumed at parse, so no later exit leaves the one-shot file
+    try { scrubber = request.operation === "create" ? redactScrubber(request.params?.redactFile) : undefined; } catch (error) {
+      if (!writeError(context, request.id, "operation-failed", error)) return;
+      continue;
+    }
     const requestBytes = Buffer.byteLength(line);
     if (context.pendingRequests >= NATIVE_TERMINAL_MAX_PENDING_RESPONSES_PER_CONNECTION ||
       context.pendingRequestBytes + context.pendingResponseBytes + requestBytes > NATIVE_TERMINAL_MAX_PENDING_RESPONSE_BYTES_PER_CONNECTION ||
@@ -628,7 +635,7 @@ function consumeFrames(host: NativeTerminalHost, context: ConnectionContext, chu
       }); };
       const failure = (error: unknown) => { writeError(context, request.id, "operation-failed", error); };
       try {
-        const result = dispatch(host, context, request);
+        const result = dispatch(host, context, request, scrubber);
         if (result instanceof Promise) return result.then(success, failure);
         success(result);
       } catch (error) { failure(error); }

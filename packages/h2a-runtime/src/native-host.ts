@@ -16,6 +16,7 @@ import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv } from "./scoped-temp.mj
  */
 import { spawnSync } from "node:child_process";
 import { sanitizeEnvJson, type MaterializedSeat } from "./cli-seat-materialization.js";
+import type { LaneCredentialInjection } from "./lane-account-adapters.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -634,7 +635,36 @@ export type NativeLaunchMetadata = {
   readonly refuseExisting?: boolean;
   readonly seat?: MaterializedSeat;
   readonly launchBudgetMs?: number;
+  /** Prepared lane credential handoff (#1140): the launch owns it and removes it if the launch fails. */
+  readonly credentialInjection?: LaneCredentialInjection;
 };
+
+/** Non-secret H2A_CRED_* metadata only; the ambient credential and its conflicting vars never reach the PTY env. */
+function applyCredentialEnv(env: Record<string, string>, cred: LaneCredentialInjection | undefined): void {
+  if (!cred) return;
+  for (const key of [cred.credentialVar, ...cred.unsetVars]) delete env[key];
+  Object.assign(env, cred.env);
+}
+
+/** A failed credential launch removes its handoff; a stuck removal is reported together with the launch error. */
+function rollbackCredential(cred: LaneCredentialInjection | undefined, error: unknown): never {
+  try { cred?.cleanup(); } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError], "native launch failed and its lane credential handoff could not be removed");
+  }
+  throw error;
+}
+
+export function startNativeSession(profile: string, command: string, cwd: string, args: ReadonlyArray<string> = [],
+  label?: string, metadata: NativeLaunchMetadata = {}): NativeStartResult {
+  try { return launchNativeSession(profile, command, cwd, args, label, metadata); }
+  catch (error) { return rollbackCredential(metadata.credentialInjection, error); }
+}
+
+export async function startNativeSessionSingleShot(profile: string, command: string, cwd: string,
+  args: ReadonlyArray<string> = [], label?: string, metadata: NativeLaunchMetadata = {}): Promise<NativeSingleShotResult> {
+  try { return await launchNativeSessionSingleShot(profile, command, cwd, args, label, metadata); }
+  catch (error) { return rollbackCredential(metadata.credentialInjection, error); }
+}
 
 function isAgyNativeLaunch(profile: string, command: string, args: ReadonlyArray<string>): boolean {
   return profile === "agy" || classifyCliCommand([command, ...args]) === "agy";
@@ -645,7 +675,7 @@ function isAgyNativeLaunch(profile: string, command: string, args: ReadonlyArray
  * path (LOCAL_WRAPPER drop-to-shell / STRUCTURED_LOCAL_WRAPPER exec-only), so
  * agent exit semantics are identical across hosts.
  */
-export function startNativeSession(
+function launchNativeSession(
   profile: string,
   command: string,
   cwd: string,
@@ -665,7 +695,7 @@ export function startNativeSession(
     );
   }
   if (existing.state === "found" && existing.session.status !== "exited") {
-    if (metadata.refuseExisting) {
+    if (metadata.refuseExisting || metadata.credentialInjection) {
       if (metadata.beforeCreate) throw new NativeLaunchAdmissionError({ code: "native-name-collision", id: name,
         ...(existing.session.socketPath ? { socketPath: existing.session.socketPath } : {}) });
       throw new Error(`native session ${slug} already exists; no agent was started`);
@@ -708,6 +738,7 @@ export function startNativeSession(
   // cannot reintroduce routing vars before the CLI exec (tmux twin:
   // tmuxEnvironmentArgs stamps the same sentinel via -e).
   stampDirectRoutingScrub(env);
+  applyCredentialEnv(env, metadata.credentialInjection);
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
@@ -749,6 +780,7 @@ export function startNativeSession(
         effectiveSessionClass,
         "--env-file",
         envFile,
+        ...(metadata.credentialInjection ? ["--redact-file", metadata.credentialInjection.redactFile] : []),
         "--",
         ...agentCommand,
       ], { onCreateAttempt: metadata.onCreateAttempt });
@@ -789,7 +821,7 @@ export type NativeSingleShotResult = NativeStartResult & {
  * incarnation) is still recorded before creation. That fenced preparation
  * keeps its existing helper; the launch itself stays in-process.
  */
-export async function startNativeSessionSingleShot(
+async function launchNativeSessionSingleShot(
   profile: string,
   command: string,
   cwd: string,
@@ -843,6 +875,7 @@ export async function startNativeSessionSingleShot(
   env["H2A_NATIVE_PTY_SESSION"] = name;
   // Same last-point scrub sentinel as the interactive native path.
   stampDirectRoutingScrub(env);
+  applyCredentialEnv(env, metadata.credentialInjection);
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
@@ -878,7 +911,7 @@ export async function startNativeSessionSingleShot(
         "launch",
         ...fencedArgs,
         ...(!metadata.beforeCreate ? ["--sidecar", nativeSidecarName(name)] : []),
-        ...(metadata.refuseExisting ? ["--refuse-existing", "true"] : []),
+        ...(metadata.refuseExisting || metadata.credentialInjection ? ["--refuse-existing", "true"] : []),
         "--fenced", "true",
         "--id",
         name,
@@ -894,6 +927,7 @@ export async function startNativeSessionSingleShot(
         effectiveSessionClass,
         "--env-file",
         envFile,
+        ...(metadata.credentialInjection ? ["--redact-file", metadata.credentialInjection.redactFile] : []),
         "--",
         ...agentCommand,
       ], metadata.onCreateAttempt);
@@ -984,6 +1018,12 @@ export function nativeSendEnter(name: string, socketPath?: string): boolean {
     pendingNativeInput.delete(name);
   }
   const { status } = runOp(["enter", "--id", name], { allowFailure: true, socketPath });
+  return status === 0;
+}
+
+/** Escape key twin: raw 0x1b, without recording a prompt injection. */
+export function nativeSendEscape(name: string, socketPath?: string): boolean {
+  const { status } = runOp(["write", "--id", name, "--b64", Buffer.from("\u001b", "utf8").toString("base64")], { allowFailure: true, socketPath });
   return status === 0;
 }
 
@@ -1765,6 +1805,7 @@ export function nativePromptDeliveryDeps(sleep: (ms: number) => void): PromptDel
     clearComposer: (name) => nativeSendKeysLiteral(name, "\u0015", owner(name)),
     pasteBlock: (name, text) => nativePasteBlock(name, text, owner(name)),
     submit: (name) => nativeSendEnter(name, owner(name)),
+    sendEscape: (name) => nativeSendEscape(name, owner(name)),
     cpuMs: (name) => {
       const probe = nativeSessionState(name, owner(name));
       return probe.state === "found" ? readProcessTreeCpuMs(probe.session.pid, procReaderDeps()) : undefined;

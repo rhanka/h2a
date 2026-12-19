@@ -1060,3 +1060,202 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 });
+
+describe('G2 path policy (structural low-risk eligibility only; no gate relaxation)', () => {
+  const load = () => import('./prod-lines-policy.mjs');
+  const M = (path, extra = {}) => ({ path, oldPath: null, status: 'M', oldMode: '100644', newMode: '100644', binary: false, lossy: false, ...extra });
+  const classify = async (rows, baseMode = () => '100644') => (await load()).classifyPaths(rows, { isProductionPath, baseMode });
+  const ROOT = join(HERE, '..');
+  // At least one real path per sensitive row of design r2 section 3 (several hit only their own row's rule).
+  const SENSITIVE_ROWS = {
+    'named boundaries': ['packages/h2a-runtime/src/trust-policy.ts', 'scripts/audit-security-debt.mjs',
+      'packages/h2a-runtime/src/native-terminal/protocol.ts', 'packages/track/src/journal/identity.ts', 'packages/h2a/src/signature.ts'],
+    'conductor trust': ['packages/h2a/src/runtime/trust/role-proof.ts', 'packages/h2a-runtime/src/trust-ledger.ts',
+      'packages/h2a-runtime/src/agy-run-trust.ts', 'packages/h2a/src/runtime/subcontractors/grants.ts'],
+    'identity and possession': ['packages/h2a/src/identity.ts', 'packages/h2a/src/runtime/identity/possession.ts',
+      'packages/h2a/src/runtime/local-files/identity-fence.ts', 'packages/h2a-runtime/src/identity-cull/identity-fence.ts',
+      'packages/agent-stats/src/identity.ts', 'packages/agent-stats/src/redact.ts'],
+    'signing and protocol vocabulary': ['packages/h2a/src/authority.ts', 'packages/h2a/src/envelope.ts', 'packages/h2a/src/types.ts',
+      'packages/h2a/src/runtime/send.ts', 'packages/h2a/src/runtime/drive/consent-tools.ts', 'packages/h2a/src/runtime/sysml/verify.ts'],
+    'governance and policy inputs': ['org.h2a.yaml', 'packages/h2a/src/policy-precedence.ts', 'packages/h2a/src/governance-boundary.ts',
+      'packages/h2a/src/delegation-router/policy.ts', 'packages/h2a/hooks/workspace-scope-guard.mjs'],
+    'remote protocol and effect authority': ['packages/remote-protocol/src/constants.ts', 'packages/h2a/src/runtime/remote/accept.ts',
+      'packages/h2a/src/runtime/remote-agent/trunk-contract.ts', 'packages/h2a/src/runtime/remote-agent/native-effect-gate.ts',
+      'packages/h2a/src/runtime/handover/authentication.js', 'packages/h2a/src/runtime/unmanaged-handover.ts',
+      'packages/h2a-runtime/src/remote-action-verifier.ts', 'packages/h2a-runtime/src/protocol-local.ts'],
+    'MCP, admission and hosts': ['packages/h2a/src/runtime/mcp-central-policy.ts', 'packages/h2a/src/runtime/mcp-http/readonly-allowlist.ts',
+      'packages/h2a/src/runtime/mcp/transport/streamable-http.ts', 'packages/h2a/src/hosts/direct-artifact-write.ts', 'docs/contracts/golden/README.md'],
+    'runtime confinement and sessions': ['packages/h2a-runtime/src/cage-policy.ts', 'packages/h2a-runtime/src/admission-exclusivity.ts',
+      'packages/h2a-runtime/src/cli-upgrade-policy-file.ts', 'packages/h2a-runtime/src/auth-tools.ts',
+      'packages/h2a-runtime/src/human-intent/broker-protocol.ts', 'packages/h2a-runtime/src/sentropic/session-turn-wire.ts'],
+    'service and deployment': ['apps/control-plane/src/auth/middleware.ts', 'apps/focus/src/routes/api/decisions/inject/+server.ts',
+      'packages/cli/src/agent/gateway.mjs', 'deploy/scw/netpol-mirror.yaml'],
+    'track integrity and presentation': ['.track/events.jsonl', 'packages/track/src/events/validate.ts', 'packages/track/src/write-policy.ts',
+      'packages/track/src/report/format.ts', 'packages/focus/src/render/theme.ts', 'packages/h2a/focus-kit/src/Evidence.svelte'],
+    'enforcement and supply chain': ['.github/workflows/ci.yml', '.githooks/commit-msg', '.security/README.md', '.gitattributes',
+      'scripts/check-prod-lines.mjs', 'package.json', 'packages/h2a/package.json', 'package-lock.json'],
+  };
+  for (const [row, paths] of Object.entries(SENSITIVE_ROWS)) {
+    it(`classifies real ${row} paths as sensitive (150), even beside an eligible source`, async () => {
+      const { isSensitive } = await load();
+      for (const p of paths) {
+        assert.equal(readFileSync(join(ROOT, p)).length >= 0, true, `${p} exists`);
+        assert.equal(isSensitive(p), true, p);
+        const r = await classify([M('packages/track/src/report/friendly.ts'), M(p)]);
+        assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'sensitive', [p]], p);
+      }
+    });
+  }
+  it('matches root-anchored, case-sensitive components only: siblings, prefixes and case changes are near misses', async () => {
+    const { isSensitive } = await load();
+    for (const p of ['packages/h2a/src/authority-helpers.ts', 'packages/h2a/src/runtime/sendmail.ts', 'packages/h2a/src/runtime/remotes/a.ts',
+      'packages/track/src/report/formatter.ts', 'apps/control-plane-docs/a.ts', 'deployment/a.yaml', 'xscripts/a.mjs', 'packages/h2a/src/Authority.ts',
+      'packages/Track/src/events/a.ts', 'packages/h2a-runtime/src/cli-help-groups.ts', 'packages/focus/src/render/terminal.ts']) {
+      assert.equal(isSensitive(p), false, p);
+    }
+    assert.equal(isSensitive('packages/x/.gitattributes'), true);
+    assert.equal(isSensitive('apps/focus/src/routes/a/b.ts'), true);
+    assert.equal(isSensitive('packages/x/Trust.ts'), false);
+    // Global named-boundary rule alone: a real leaf name, and a sensitive directory component over an ordinary leaf.
+    assert.equal(readFileSync(join(ROOT, 'docs/governance/agent-release-policy.md')).length >= 0, true);
+    for (const p of ['docs/governance/agent-release-policy.md', 'docs/plan/security/notes.md']) {
+      const r = await classify([M('packages/track/src/report/friendly.ts'), M(p)]);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'sensitive', [p]], p);
+    }
+    for (const p of ['packages/h2a-runtime/src/cli-help-groups.tsx', 'packages/h2a-runtime/src/human-output/catalog-de.ts',
+      'packages/track/src/report/friendly/a.ts', 'packages/Track/src/report/friendly.ts', 'packages/focus/src/render/terminal.ts.bak',
+      'packages/h2a/src/admission.js', 'BRANCH.MD', 'plan/BRANCH_x.md']) {
+      const r = await classify([M('packages/track/src/report/owner-table-strings.ts'), M(p)]);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'unknown', [p]], p);
+    }
+  });
+  it('admits one family with its own tests, shared companions and (Focus only) the four vendored outputs', async () => {
+    const cases = {
+      'runtime-help': ['packages/h2a-runtime/src/cli-help-groups.ts', 'packages/h2a-runtime/src/human-output/catalog-en.ts',
+        'packages/h2a-runtime/src/human-output/catalog-fr.ts', 'packages/h2a-runtime/src/human-output.test.ts', 'packages/h2a/test/cli-command-map.test.js'],
+      'track-display': ['packages/track/src/report/friendly.ts', 'packages/track/src/report/owner-table-strings.ts',
+        'packages/track/src/report/stage-status-lexicon.ts', 'packages/track/src/report/audit.test.ts'],
+      'focus-terminal': ['packages/focus/src/render/terminal.ts', 'packages/focus/tests/bibliography.spec.ts',
+        ...['js', 'js.map', 'd.ts', 'd.ts.map'].map((x) => `packages/track/src/focus-vendor/render/terminal.${x}`)],
+    };
+    for (const [family, paths] of Object.entries(cases)) {
+      const rows = [...paths, 'BRANCH.md', 'plan/12-BRANCH_copy.md', 'docs/plan/copy.md'].map((p) => M(p));
+      assert.deepEqual(await classify(rows), { eligible: true, family, reason: 'eligible', paths: [] }, family);
+      assert.deepEqual(await classify([M(paths[0])]), { eligible: true, family, reason: 'eligible', paths: [] }, family);
+    }
+  });
+  it('rejects cross-family edits, other-family tests, unknown generated files and companion-only PRs', async () => {
+    const help = M('packages/h2a-runtime/src/cli-help-groups.ts');
+    for (const other of ['packages/track/src/report/friendly.ts', 'packages/track/src/report/audit.test.ts',
+      'packages/focus/tests/bibliography.spec.ts', 'packages/track/src/focus-vendor/render/terminal.js']) {
+      assert.deepEqual(await classify([help, M(other)]), { eligible: false, family: null, reason: 'mixed', paths: [other] }, other);
+    }
+    for (const gen of ['packages/track/src/focus-vendor/render/other.js', 'packages/track/src/report/friendly.js.map']) {
+      const r = await classify([M('packages/focus/src/render/terminal.ts'), M(gen)]);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'unknown', [gen]], gen);
+    }
+    for (const rows of [[], [M('BRANCH.md')], [M('packages/track/src/report/audit.test.ts')]]) {
+      assert.deepEqual(await classify(rows), { eligible: false, family: null, reason: 'no-source', paths: [] });
+    }
+  });
+  it('requires modified regular non-executable text on both sides: new, deleted, renamed, mode, binary, link and gitlink rows fail', async () => {
+    const src = 'packages/track/src/report/friendly.ts', test = 'packages/track/src/report/audit.test.ts';
+    for (const extra of [{ status: 'A', oldMode: '000000' }, { status: 'D', newMode: '000000' }, { newMode: '100755' },
+      { binary: true }, { status: 'T', newMode: '120000' }, { oldMode: '160000', newMode: '160000' }]) {
+      for (const [p, other] of [[src, test], [test, src]]) {
+        const r = await classify([M(other), M(p, extra)]);
+        assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', [p]], `${p} ${JSON.stringify(extra)}`);
+      }
+    }
+    // Same-role renames (source to source, companion to companion) are still not modifications.
+    for (const [p, old, other] of [[src, 'packages/track/src/report/stage-status-lexicon.ts', test], [test, 'packages/track/src/report/old.test.ts', src]]) {
+      const r = await classify([M(other), M(p, { status: 'R', oldPath: old })]);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', [p]], p);
+    }
+  });
+  it('requires every source and companion to exist on the verified base B as a regular file, whatever the diff rows say', async () => {
+    const rows = [M('packages/track/src/report/friendly.ts'), M('docs/plan/notes.md')];
+    assert.equal((await classify(rows)).eligible, true);
+    for (const [p, mode] of [['docs/plan/notes.md', null], ['packages/track/src/report/friendly.ts', null], ['docs/plan/notes.md', '100755']]) {
+      const r = await classify(rows, (x) => (x === p ? mode : '100644'));
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', [p]], p);
+    }
+    const { classifyPaths } = await load();
+    assert.throws(() => classifyPaths(rows, { isProductionPath }), /baseMode/);
+  });
+  it('rejects unsafe names: backslash, control characters, lossy decode and case/Unicode alias collisions', async () => {
+    const src = M('packages/track/src/report/friendly.ts');
+    for (const rows of [[src, M('docs/plan/a\\b.md')], [src, M('docs/plan/a\nb.md')], [src, M('docs/plan/a\x7fb.md')],
+      [src, M('docs/plan/\ufffd.md', { lossy: true })], [src, M('docs/plan/Note.md'), M('docs/plan/note.md')],
+      [src, M('docs/plan/caf\u00e9.md'), M('docs/plan/cafe\u0301.md')], [src, M('docs/plan/a\u0085b.md')], [src, M('docs/plan/a\u009bb.md')],
+      [src, M('docs/plan/\u03c3.md'), M('docs/plan/\u03c2.md')], [src, M('docs/plan/\u00e9t\u00e9.md')]]) {
+      const r = await classify(rows);
+      assert.deepEqual([r.eligible, r.reason], [false, 'unsafe-path'], JSON.stringify(rows.map((x) => x.path)));
+    }
+  });
+  it('lets a deletion-only signer and either rename endpoint decide sensitivity', async () => {
+    const src = M('packages/track/src/report/friendly.ts');
+    const del = (p) => M(p, { status: 'D', newMode: '000000' });
+    for (const rows of [[del('packages/h2a/src/signature.ts')], [src, del('packages/h2a/src/authority.ts')]]) {
+      const r = await classify(rows);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'sensitive', [rows.at(-1).path]]);
+    }
+    const out = M('docs/plan/authority.md', { status: 'R', oldPath: 'packages/h2a/src/authority.ts' });
+    const into = M('packages/h2a/src/envelope.ts', { status: 'R', oldPath: 'docs/plan/envelope.md' });
+    assert.deepEqual((await classify([src, out])).paths, ['packages/h2a/src/authority.ts']);
+    assert.deepEqual((await classify([src, into])).paths, ['packages/h2a/src/envelope.ts']);
+    // A rename across families or roles is mixed and reports both endpoints.
+    for (const old of ['packages/h2a-runtime/src/cli-help-groups.ts', 'packages/track/src/report/audit.test.ts', 'docs/plan/friendly.md', 'packages/track/src/report/old.ts']) {
+      const cross = M('packages/track/src/report/friendly.ts', { status: 'R', oldPath: old });
+      assert.deepEqual(await classify([cross]), { eligible: false, family: null, reason: 'mixed', paths: [old, cross.path] }, old);
+    }
+  });
+  it('classifies a real Git inventory: deleted signer wins over an eligible edit; the edit alone is eligible', async () => {
+    const lab = scopedMkdtemp('prod-lines-policy-', process.cwd(), 'tests');
+    const g = (args) => { const r = spawnSync('git', ['-C', lab, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+    const put = (p, c) => { mkdirSync(join(lab, dirname(p)), { recursive: true }); writeFileSync(join(lab, p), c); };
+    try {
+      g(['init', '-q', '-b', 'main']);
+      put('packages/track/src/report/friendly.ts', 'a\n');
+      put('packages/h2a/src/signature.ts', 's\n');
+      g(['add', '-A']); g(['commit', '-qm', 'base']);
+      const base = g(['rev-parse', 'HEAD']);
+      put('packages/track/src/report/friendly.ts', 'a\nb\n');
+      g(['commit', '-qam', 'edit']);
+      const edit = g(['rev-parse', 'HEAD']);
+      unlinkSync(join(lab, 'packages/h2a/src/signature.ts'));
+      g(['commit', '-qam', 'delete signer']);
+      const read = (head) => diff.readInventory(base, head, { cwd: lab, isProductionPath }).rows;
+      const { readBaseModes } = await load();
+      const onBase = readBaseModes(base, { cwd: lab });
+      assert.deepEqual(await classify(read(edit), onBase), { eligible: true, family: 'track-display', reason: 'eligible', paths: [] });
+      const r = await classify(read(g(['rev-parse', 'HEAD'])), onBase);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'sensitive', ['packages/h2a/src/signature.ts']]);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+  it('moved base: B deleted a companion after the branch point; same three-dot rows, eligibility follows B (real Git)', async () => {
+    const lab = scopedMkdtemp('prod-lines-policy-', process.cwd(), 'tests');
+    const g = (args) => { const r = spawnSync('git', ['-C', lab, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+    const put = (p, c) => { mkdirSync(join(lab, dirname(p)), { recursive: true }); writeFileSync(join(lab, p), c); };
+    try {
+      g(['init', '-q', '-b', 'main']);
+      put('packages/track/src/report/friendly.ts', 'a\n');
+      put('docs/plan/notes.md', 'n\n');
+      g(['add', '-A']); g(['commit', '-qm', 'E']);
+      const e = g(['rev-parse', 'HEAD']);
+      g(['rm', '-q', 'docs/plan/notes.md']); g(['commit', '-qm', 'B deletes notes']);
+      const b = g(['rev-parse', 'HEAD']);
+      g(['checkout', '-q', '-b', 'pr', e]);
+      put('packages/track/src/report/friendly.ts', 'a\nb\n'); put('docs/plan/notes.md', 'n\nm\n');
+      g(['commit', '-qam', 'H']);
+      const h = g(['rev-parse', 'HEAD']);
+      const { readBaseModes } = await load();
+      const rows = diff.readInventory(b, h, { cwd: lab, isProductionPath }).rows;
+      assert.deepEqual(rows, diff.readInventory(e, h, { cwd: lab, isProductionPath }).rows);
+      assert.equal((await classify(rows, readBaseModes(e, { cwd: lab }))).eligible, true);
+      const r = await classify(rows, readBaseModes(b, { cwd: lab }));
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', ['docs/plan/notes.md']]);
+      assert.throws(() => readBaseModes('0'.repeat(40), { cwd: lab }), /base tree/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+});
