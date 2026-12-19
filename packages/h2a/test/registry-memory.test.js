@@ -20,6 +20,11 @@ import { createLocalStore } from "../dist/runtime/local-files/index.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MEMORY_ID, MEMORY_NAMES, entry, configuration, fixture } from "./helpers/engram-memory-contract.js";
+import * as contract from "./helpers/engram-memory-contract.js";
+import * as memoryProvider from "../dist/registry/memory-provider.js";
+import { canonicalize } from "../dist/canonical.js";
+import { describeCatalogue } from "../dist/runtime/handover/catalogue.js";
+import { MEMORY_TOOLS } from "@sentropic/mcp-platform/memory";
 
 function lockFor(memory = true) {
   // M0-L0: select the providers under test by id. The catalog may carry
@@ -393,3 +398,47 @@ test("L2: builtin identity, loaded version and six-tool surface must match the l
     assert.equal(f.calls.length, 0);
   }
 }));
+
+test("loadVerifiedStaticMemoryTools verifies raw MEMORY_TOOLS schemas before normalization and emits exact 4-field descriptors matching central contractDigest", async () => scratch(async root => {
+  assert.equal(typeof memoryProvider.loadVerifiedStaticMemoryTools, "function");
+  assert.deepEqual(entry.assets, [{ role: "manifest", path: "contracts/memory-mcp.manifest.json", mediaType: "application/json", sha256: sha256Hex(contract.manifestJson) }]);
+  assert.equal(entry.mcp.manifestAsset, "contracts/memory-mcp.manifest.json");
+  const manifest = JSON.parse(contract.manifestJson);
+  assert.deepEqual(manifest.tools.map(t => t.name), MEMORY_NAMES);
+  for (const [i, t] of MEMORY_TOOLS.entries()) {
+    assert.equal(manifest.tools[i].inputSchemaSha256, sha256Hex(canonicalize(t.inputSchema)));
+    assert.equal(manifest.tools[i].outputSchemaSha256, sha256Hex(canonicalize(t.outputSchema)));
+  }
+  const staticTools = await memoryProvider.loadVerifiedStaticMemoryTools(entry, { readManifest: async () => contract.manifestJson });
+  assert.deepEqual(staticTools.map(t => t.name), MEMORY_NAMES);
+  for (const t of staticTools) {
+    assert.deepEqual(Object.keys(t).sort(), ["description", "inputSchema", "name", "outputSchema"]);
+    assert.equal(t.inputSchema.type, "object"); assert.equal(t.outputSchema.type, "object");
+  }
+  const plan = await composeDaemonRegistry({ view: "combined", root, lock: lockFor(), memory: fixture().memory });
+  const central = plan.tools().filter(t => MEMORY_NAMES.includes(t.name));
+  assert.equal(central.length, 6);
+  assert.equal(describeCatalogue(staticTools).contractDigest, describeCatalogue(central).contractDigest);
+  assert.equal(describeCatalogue(staticTools).descriptorDigest, describeCatalogue(central).descriptorDigest);
+}));
+test("loadVerifiedStaticMemoryTools refuses tampered manifest bytes and rejects a manifest hashed from normalized schemas with integrity_mismatch", async () => {
+  const load = (e, json) => memoryProvider.loadVerifiedStaticMemoryTools(e, { readManifest: async () => json });
+  const withManifest = json => { const e = structuredClone(entry); e.assets[0].sha256 = sha256Hex(json); return e; };
+  await assert.rejects(() => load(entry, contract.manifestJson + " "), { code: "integrity_mismatch" });
+  const normalized = JSON.parse(contract.manifestJson);
+  normalized.tools = MEMORY_TOOLS.map(t => ({ name: t.name,
+    inputSchemaSha256: sha256Hex(canonicalize({ type: "object", ...t.inputSchema })),
+    outputSchemaSha256: sha256Hex(canonicalize({ type: "object", ...t.outputSchema })) }));
+  const normalizedManifestJson = JSON.stringify(normalized);
+  await assert.rejects(() => load(withManifest(normalizedManifestJson), normalizedManifestJson), { code: "integrity_mismatch" });
+  const reordered = JSON.parse(contract.manifestJson); reordered.tools.reverse();
+  await assert.rejects(() => load(withManifest(JSON.stringify(reordered)), JSON.stringify(reordered)), { code: "integrity_mismatch" });
+  await assert.rejects(() => load(withManifest("{"), "{"), { code: "invalid_entry" });
+  await assert.rejects(() => memoryProvider.loadVerifiedStaticMemoryTools(entry, { readManifest: async () => { throw new Error("ENOENT"); } }), { code: "invalid_entry" });
+  const moved = structuredClone(entry); moved.mcp.manifestAsset = "registry/other.json";
+  await assert.rejects(() => load(moved, contract.manifestJson), { code: "invalid_entry" });
+  const twoAssets = structuredClone(entry); twoAssets.assets.push(structuredClone(entry.assets[0]));
+  await assert.rejects(() => load(twoAssets, contract.manifestJson), { code: "invalid_entry" });
+  const wrongVersion = JSON.parse(contract.manifestJson); wrongVersion.version = "9.9.9";
+  await assert.rejects(() => load(withManifest(JSON.stringify(wrongVersion)), JSON.stringify(wrongVersion)), { code: "integrity_mismatch" });
+});
