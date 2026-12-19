@@ -3,16 +3,18 @@ name: smoke
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 concurrency:
-  group: smoke-${{ github.ref }}
-  cancel-in-progress: true
+  # C2a: a non-qualifying edit never joins or cancels the PR/ref group.
+  group: smoke-${{ (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null)) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null) }}
 
 jobs:
   build-candidate:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +35,9 @@ jobs:
 
   smoke-install:
     needs: build-candidate
-    if: always() && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')
+    if: >-
+      always() && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')
+      && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null))
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

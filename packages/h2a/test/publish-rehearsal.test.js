@@ -243,7 +243,7 @@ test("C2a negative controls reject lost retargets, shared metadata cancellation 
     ["rehearsal metadata edit shares the PR group", "rehearsal", (src) => src.replace(/group: [\s\S]*?\n  cancel-in-progress/, "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}\n  cancel-in-progress")],
     ["focus qualifies edits off main", "focus", (src) => src.replaceAll("github.event.pull_request.base.ref == 'main' && ", "")],
     ["focus treats metadata as qualifying", "focus", (src) => src.replaceAll("github.event.changes.base != null || ", "")],
-    ["smoke-install loses its guard", "smoke", (src) => src.replace("github.event_name != 'pull_request') && (", "github.event_name != 'pull_request') || (")],
+    ["smoke-install loses its guard", "smoke", (src) => src.replace(/\n {6}&& \(github\.event\.action[^\n]*/, "")],
     ["smoke cancels on metadata edits", "smoke", (src) => src.replace(/cancel-in-progress: .*/, "cancel-in-progress: true")],
     ["smoke drops published push smoke", "smoke", (src) => src.replace("|| github.event_name != 'pull_request'", "")],
   ];
