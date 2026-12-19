@@ -205,9 +205,9 @@ export function serializeRow(
   let last = full ? cols - 1 : -1;
   for (let x = cols - 1; x >= 0 && !full; x -= 1) {
     const c = line.getCell(x, cell);
-    if (!c) continue;
+    if (!c || c.getWidth() === 0) continue;
     if (c.getChars() !== "" || !c.isBgDefault() || c.isInverse()) {
-      last = x;
+      last = x + c.getWidth() - 1;
       break;
     }
   }
@@ -244,6 +244,10 @@ export type ScreenCursor = Readonly<{ x: number; y: number }>;
 
 /** The current screen of a session, enough to repaint it in place. */
 export type ScreenFrame = Readonly<{
+  /** Older hosts cannot attest that the shadow saw every chunk from 1 through seq. */
+  coverage?: "complete" | "partial";
+  /** The next printable character should wrap, even though the visible cursor is clamped. */
+  wrapPending?: boolean;
   /** Output sequence the frame includes; the live stream resumes after it. */
   seq: number;
   cols: number;
@@ -314,17 +318,63 @@ export function composeScreenPaint(frame: ScreenFrame): string {
       alternateScreen += `${position(frame.alternateWrapped, y)}${frame.alternate[y] ?? "\x1b[K"}`;
     }
   }
-  out += frame.modes + alternateScreen + frame.modesAfter + (frame.untracked ?? "");
+  out += frame.modes + alternateScreen + frame.modesAfter;
+  if (!frame.wrapPending) out += frame.untracked ?? "";
   if (frame.scrollRegion !== undefined) {
     out += `\x1b[${frame.scrollRegion.top + 1};${frame.scrollRegion.bottom + 1}r`;
   }
   const top = frame.origin === true ? (frame.scrollRegion?.top ?? 0) : 0;
   if (frame.origin === true) out += "\x1b[?6h";
-  out += `\x1b[${frame.cursor.y - top + 1};${frame.cursor.x + 1}H${frame.pen}${SYNC_END}${frame.tail}`;
+  // CUP clears the pending wrap. Finish with that full row before restoring the pen.
+  const x = frame.wrapPending ? 0 : frame.cursor.x;
+  out += `\x1b[${frame.cursor.y - top + 1};${x + 1}H`;
+  if (frame.wrapPending) out += activeRows(frame)[frame.cursor.y]! + (frame.untracked ?? "");
+  out += frame.pen + SYNC_END + frame.tail;
   return out;
 }
 
-function frameOf(term: HeadlessTerminal, modes: TerminalModeTracker, seq: number, tail: string): ScreenFrame {
+const MAX_PAINT_BYTES = 512 * 1024;
+
+/** One complete observer paint at K. Undefined keeps the caller on retained replay. */
+export function boundedTerminalPaint({ frame, latestSeq }: { frame: ScreenFrame; latestSeq: number }) {
+  if (frame?.coverage !== "complete") return undefined;
+  const { seq, cols, rows, cursor, normal, alternate, scrollRegion } = frame;
+  const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
+  const inside = (c?: ScreenCursor) => c && Number.isInteger(c.x) && c.x >= 0 && c.x < cols
+    && Number.isInteger(c.y) && c.y >= 0 && c.y < rows;
+  if (!positive(seq) || !positive(latestSeq) || seq > latestSeq ||
+      !positive(cols) || !positive(rows) || rows > MAX_PAINT_BYTES || !inside(cursor) ||
+      (frame.wrapPending && cursor.x !== cols - 1) ||
+      (alternate !== undefined && !inside(frame.normalCursor))) return undefined;
+  if (scrollRegion !== undefined) {
+    const { top, bottom } = scrollRegion;
+    if (!Number.isInteger(top) || !Number.isInteger(bottom) || top < 0 || top >= bottom || bottom >= rows ||
+        (frame.origin && (cursor.y < top || cursor.y > bottom))) return undefined;
+  }
+
+  // Bound the input before composing, then charge the generated VT sequences too.
+  let remaining = MAX_PAINT_BYTES;
+  const fits = (text: string) => {
+    if (typeof text !== "string" || text.length > remaining) return false;
+    remaining -= Buffer.byteLength(text);
+    return remaining >= 0;
+  };
+  const fitsRows = (lines: readonly string[], wraps?: readonly boolean[]) => {
+    if (!Array.isArray(lines) || lines.length !== rows) return false;
+    if (wraps !== undefined && (!Array.isArray(wraps) || wraps.length !== rows || wraps[0])) return false;
+    for (let y = 0; y < rows; y++) {
+      if (!lines[y] || !fits(lines[y]) || (wraps && typeof wraps[y] !== "boolean")) return false;
+    }
+    return true;
+  };
+  if (!fitsRows(normal, frame.normalWrapped) ||
+      (alternate !== undefined && !fitsRows(alternate, frame.alternateWrapped)) ||
+      ![frame.modes, frame.modesAfter, frame.untracked ?? "", frame.pen, frame.tail].every(fits)) return undefined;
+  const data = composeScreenPaint(frame);
+  return Buffer.byteLength(data) <= MAX_PAINT_BYTES ? { seq, cols, rows, cursor, data } : undefined;
+}
+
+function frameOf(term: HeadlessTerminal, modes: string, seq: number, tail: string): ScreenFrame {
   const cell = term.buffer.normal.getNullCell();
   const normal = term.buffer.normal;
   const rows = term.rows;
@@ -350,7 +400,7 @@ function frameOf(term: HeadlessTerminal, modes: TerminalModeTracker, seq: number
     }
   }
   const active = term.buffer.active;
-  const [before, after = ""] = modes.catchUpRestoreSequence("\u0000").split("\u0000");
+  const [before, after = ""] = modes.split("\u0000");
   const region = term._core?._bufferService?.buffer;
   const scrollRegion =
     region !== undefined &&
@@ -399,6 +449,7 @@ function frameOf(term: HeadlessTerminal, modes: TerminalModeTracker, seq: number
     ...(alternateRows !== undefined ? { alternate: alternateRows } : {}),
     ...(alternateWrapped?.some(Boolean) ? { alternateWrapped } : {}),
     cursor: { x: Math.min(active.cursorX, cols - 1), y: active.cursorY },
+    ...(active.cursorX === cols ? { wrapPending: true } : {}),
     ...(alternateActive ? { normalCursor: { x: Math.min(normal.cursorX, cols - 1), y: normal.cursorY } } : {}),
     ...(scrollRegion !== undefined ? { scrollRegion } : {}),
     modes: before ?? "",
@@ -421,6 +472,7 @@ export class ScreenShadow {
   readonly #relay: TerminalResetRelay;
   #tail = "";
   #fedSeq = 0;
+  #complete = true;
   #broken = false;
   #disposed = false;
 
@@ -463,6 +515,8 @@ export class ScreenShadow {
   /** Feed the chunk of output `seq` (in order). */
   feed(seq: number, data: string): void {
     if (this.#disposed || this.#broken) return;
+    // Host rebuilds end with an empty watermark, even if every chunk was evicted.
+    if (seq !== this.#fedSeq + (data.length ? 1 : 0)) this.#complete = false;
     if (data.length > 0) this.#relay.feed(data);
     if (seq > this.#fedSeq) this.#fedSeq = seq;
   }
@@ -470,6 +524,7 @@ export class ScreenShadow {
   /** Feed a retention prefix (modes of evicted output) before older chunks. */
   feedPrefix(prefix: string): void {
     if (this.#disposed || this.#broken || prefix.length === 0) return;
+    this.#complete = false;
     this.#relay.feed(prefix);
   }
 
@@ -493,13 +548,17 @@ export class ScreenShadow {
     if (this.#broken) return Promise.reject(new Error("screen shadow broken"));
     const seq = this.#fedSeq;
     const tail = this.#tail;
+    const coverage = this.#complete ? "complete" : "partial";
+    // The mode tracker advances synchronously, ahead of the engine's write queue.
+    const modes = this.#modes.catchUpRestoreSequence("\u0000");
     return new Promise<ScreenFrame>((resolve, reject) => {
       try {
         // The callback runs inside the engine's write loop, right after the
         // chunks queued before it and before any queued after it.
         this.#term.write("", () => {
           try {
-            resolve(frameOf(this.#term, this.#modes, seq, tail));
+            if (this.#broken || this.#disposed) throw new Error("screen shadow broken or disposed");
+            resolve({ ...frameOf(this.#term, modes, seq, tail), coverage });
           } catch (error) {
             reject(error);
           }
