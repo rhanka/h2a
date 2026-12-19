@@ -44,16 +44,16 @@ function refuses(bytes: Uint8Array, trust: RemoteProfileTrust, previous?: Remote
 describe("verifyRemoteProfile — stale or forged pins (RED)", () => {
   it("refuses a profile whose bytes do not match the independent pin", () => {
     const bytes = text(profile());
-    refuses(bytes, pinned(text(profile({ revision: 4 }))));
-    refuses(bytes, { kind: "pinned", sha256: "zz" });
+    refuses(bytes, pinned(text(profile({ revision: 4 }))), undefined, /neither pinned nor signed/u);
+    refuses(bytes, { kind: "pinned", sha256: "zz" }, undefined, /neither pinned nor signed/u);
   });
 
   it("refuses a forged signature, a foreign key and a malformed key", () => {
     const bytes = text(profile());
     const other = generateKeyPairSync("ed25519");
-    refuses(bytes, { ...signed(bytes), signature: sign(null, Buffer.from(bytes), other.privateKey).toString("base64") });
-    refuses(text(profile({ revision: 9 })), signed(bytes));
-    refuses(bytes, { ...signed(bytes), publicKey: "AAAA" });
+    const forged = { ...signed(bytes), signature: sign(null, Buffer.from(bytes), other.privateKey).toString("base64") };
+    for (const [input, trust] of [[bytes, forged], [text(profile({ revision: 9 })), signed(bytes)],
+      [bytes, { ...signed(bytes), publicKey: "AAAA" }]] as const) refuses(input, trust, undefined, /neither pinned nor signed/u);
   });
 
   it("refuses a WSS pin that drifts from the public origin host, port or path", () => {
@@ -107,11 +107,29 @@ describe("verifyRemoteProfile — stale or forged pins (RED)", () => {
     // A lone 0xff decodes to U+FFFD: a pin over the lossy re-encoding must not authenticate the original bytes.
     const raw = Buffer.from(JSON.stringify(profile({ oauthClientId: "h2a-remote" })).replace("h2a-remote\"", "h2a-remote\u00ff\""), "latin1");
     refuses(raw, pinned(Buffer.from(raw.toString("utf8"))), undefined, /neither pinned nor signed/u);
+    refuses(raw, signed(Buffer.from(raw.toString("utf8"))), undefined, /neither pinned nor signed/u);
+    refuses(raw, signed(raw), undefined, /not JSON/u);
     refuses(raw, pinned(raw), undefined, /not JSON/u);
     const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), compact]);
     refuses(bom, pinned(bom), undefined, /not JSON/u);
     expect(() => verifyRemoteProfile(compact.toString() as unknown as Uint8Array, pinned(compact), { now: NOW }))
       .toThrow(/bytes are required/u);
+  });
+
+  it("verifies one private snapshot taken at entry, even if a shared caller buffer changes during the call", () => {
+    const good = text(profile());
+    const evil = text(profile({ clusterId: "evil-cluster-9" }));
+    expect(evil.length).toBe(good.length);
+    // The trust getter stands in for a concurrent writer on a SharedArrayBuffer-backed view.
+    const racing = (from: Buffer, to: Buffer, trust: RemoteProfileTrust): [Uint8Array, RemoteProfileTrust] => {
+      const view = new Uint8Array(new SharedArrayBuffer(from.length));
+      view.set(from);
+      return [view, { ...trust, get kind() { view.set(to); return trust.kind; } } as RemoteProfileTrust];
+    };
+    for (const trust of [pinned(good), signed(good)]) {
+      expect(verifyRemoteProfile(...racing(good, evil, trust), { now: NOW }).clusterId).toBe("acme-cluster-1");
+      refuses(...racing(evil, good, trust), undefined, /neither pinned nor signed/u);
+    }
   });
 
   it("rejects an unsupported trust kind and an invalid clock with the fixed configuration error", () => {
@@ -181,6 +199,11 @@ describe("verifyRemoteProfile — unrelated trusted hosts work (GREEN)", () => {
       issuer: "https://login.globex.example", audience: "https://remote.globex.example",
     }));
     expect(verifyRemoteProfile(bytes, signed(bytes), { now: NOW }).publicOrigin).toBe("https://remote.globex.example");
+  });
+
+  it("accepts any printable ASCII OAuth client ID (source-gap P: site format open)", () => {
+    const bytes = text(profile({ oauthClientId: "h2a/remote+cli@acme" }));
+    expect(verifyRemoteProfile(bytes, pinned(bytes), { now: NOW }).oauthClientId).toBe("h2a/remote+cli@acme");
   });
 
   it("accepts a newer revision of the same accepted profile", () => {
