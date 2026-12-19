@@ -93,6 +93,20 @@ test('shard durations keep pty-native-wake-ownership away from the heavy native 
     'pty-native-wake-ownership must not share a shard with native-inventory-absence, central-unmanaged-handover or workspace-scope-hosts')
 })
 
+// REVIEW-1169b: shard 3 co-scheduled four of the seven tracked heavy native
+// files (ci-shard3 report §2) while other shards held one, two and zero. On
+// the CI inventory no shard may hold more than two of them.
+const TRACKED_HEAVY = [PTY_WAKE, ...PTY_WAKE_NEIGHBOURS, ...['mh-l6-entrypoints', 'mh-l2-image', 'mcp-central-cpu']
+  .map((name) => `packages/h2a/test/${name}.test.js`)]
+
+test('shard durations spread the tracked heavy native files at most two per shard', () => {
+  const inventory = ciShardInventory()
+  for (const file of TRACKED_HEAVY) assert.ok(inventory.includes(file), `${file} must stay in the shard inventory`)
+  const shards = partitionNodeFilesByDuration(inventory, loadShardDurations(REPO_ROOT))
+    .map((shard) => shard.files.filter((file) => TRACKED_HEAVY.includes(file)))
+  assert.ok(shards.every((heavy) => heavy.length <= 2), `tracked heavy files per shard: ${JSON.stringify(shards)}`)
+})
+
 function assertShardGraph(source) {
   const { jobs } = parseYaml(source)
   const producer = jobs['node-shard']
