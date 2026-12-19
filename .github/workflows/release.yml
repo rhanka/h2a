@@ -432,6 +432,15 @@ jobs:
           done
           node scripts/check-publish-version.mjs --mode release "${args[@]}"
 
+      # MCP reliability MR-07 (INV-3): every predecessor published on latest or
+      # next inside the compatibility window must carry its registry entry
+      # digest in the allow-list compiled into THIS h2a tarball. The digests
+      # are recomputed from the integrity-verified published tarballs; an
+      # unreadable registry or tarball fails the release.
+      - name: Predecessor-digest completeness gate
+        shell: bash
+        run: node scripts/check-predecessor-digests.mjs --tarballs dist-tarballs
+
       # Use the workflow's shim even when backfilling an older release SHA.
       - name: Install npm publish retry shim
         shell: bash
