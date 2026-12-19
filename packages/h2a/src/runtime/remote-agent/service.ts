@@ -101,7 +101,7 @@ export function remoteControlKillFlagFile(root: string): string {
  * so the replacement itself survives a crash (BRIEF r4 §9.2). Any step that
  * fails throws; the caller decides whether that is fail-closed.
  */
-function writeDurablePrivateJson(dir: string, file: string, payload: unknown): void {
+export function writeDurablePrivateJson(dir: string, file: string, payload: unknown): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}.json`);
   const body = Buffer.from(`${JSON.stringify(payload)}\n`, "utf8");

@@ -40,7 +40,7 @@ function readCredential(credential: PilotHttpsOptions["credential"], signal: Abo
   });
 }
 
-async function readResponse(body: Response["body"], maxBytes: number): Promise<string | undefined> {
+export async function readResponse(body: Response["body"], maxBytes: number): Promise<string | undefined> {
   if (!body) return "";
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];

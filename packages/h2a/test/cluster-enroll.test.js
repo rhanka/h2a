@@ -1,13 +1,20 @@
+import { createServer } from "node:http";
+import { verify } from "node:crypto";
+import { once } from "node:events";
+import { FakeBinaryTrunkPeer, createSimulatedTrunkContractProvider } from "./helpers/remote-trunk-peer.js";
+import { createRemoteUpRunner, resolveRemoteUpPaths } from "../dist/runtime/remote-agent/up-runner.js";
+
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { createRequire } from "node:module";
-const { Command } = createRequire(new URL("../../h2a-runtime/package.json", import.meta.url))("commander");
 import { registerClusterCommand } from "../../h2a-runtime/dist/sentropic/cluster-registry.js";
 import { writeAuth } from "../../h2a-runtime/dist/sentropic/auth-token.js";
 import { loadNodeKey } from "../dist/runtime/remote-agent/node-key.js";
 import { isRemoteControlVerb } from "../dist/runtime/remote-agent/service.js";
+
+const { Command } = createRequire(new URL("../../h2a-runtime/package.json", import.meta.url))("commander");
 
 test("remote rejects the retired spelling and has no replacement alias", () => {
   for (const verb of ["enrol", "enroll"]) assert.equal(isRemoteControlVerb(verb), false);
@@ -116,11 +123,6 @@ test("predefined preprod derives the sibling site from its registered issuer aft
   assert.equal(site.server, issuer.replace(".auth.", ".remote."));
 });
 
-import { createServer } from "node:http";
-import { verify } from "node:crypto";
-import { once } from "node:events";
-import { resolveRemoteUpPaths } from "../dist/runtime/remote-agent/up-runner.js";
-
 async function ceremony(t, scenario) {
   const fx = await fixture(t, true);
   const recordPath = join(fx.configDir, "enrollment.json");
@@ -140,6 +142,10 @@ async function ceremony(t, scenario) {
     requests.push({url: req.url, body, valid, headers: req.headers, persisted: existsSync(recordPath)});
     res.setHeader("Content-Type", "application/json");
     const nonce = "seed" + requests.length;
+    if (scenario === "unmounted") {
+      res.writeHead(404);
+      return res.end("fixture-secret");
+    }
     if (scenario === "redirect") {
       res.writeHead(302, {Location: origin + "/untrusted"});
       return res.end("fixture-secret");
@@ -152,6 +158,7 @@ async function ceremony(t, scenario) {
       }));
     }
     if (scenario === "approved" && requests.length === 2) return res.end(JSON.stringify({status:"pending", pollNonce:nonce}));
+    if (scenario === "mixed") return res.end(JSON.stringify({status:"enrolled",pollNonce:nonce,enrolmentRef:"er_fixture",code:"denied"}));
     if (scenario === "denied") return res.end(JSON.stringify({status:"denied", pollNonce:nonce}));
     if (scenario === "replay") return res.end(JSON.stringify({status:"pending", pollNonce:body.pollNonce}));
     res.end(JSON.stringify({status:"enrolled", pollNonce:nonce, enrolmentRef:"er_abcdefghijklmnopqrstuv"}));
@@ -207,6 +214,22 @@ test("signed open and rotating polls wait for a human before durable enrollment 
   assert.equal(paths.ok, true);
   assert.deepEqual(paths.enrolment, {nodeId:key.nodeId, meshId:open.meshId, tenantId:open.tenantId,
     enrolmentRef:"er_abcdefghijklmnopqrstuv", endpoint:open.endpoint});
+  const root = join(fx.home, "store");
+  mkdirSync(root);
+  const env = { HOME: fx.home, H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
+  const contract = createSimulatedTrunkContractProvider();
+  const peer = new FakeBinaryTrunkPeer({meshId:open.meshId, tenantId:open.tenantId, endpoint:open.endpoint, contract, env});
+  peer.registerEnrolment({...paths.enrolment, publicKeyPem:key.publicKeyPem, fingerprint:key.fingerprint});
+  const runner = createRemoteUpRunner({root, env, contract, connector:peer.createConnector("enrolled"),
+    readNativeInventory: async () => ({complete:true, sessions:[]})});
+  try {
+    assert.equal(runner.start().ok, true);
+    for (let i = 0; i < 100 && runner.status().state !== "ready"; i++)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(runner.status().state, "ready");
+  } finally {
+    runner.stop("test-finished");
+  }
   assert.equal(up({H2A_REMOTE_ENDPOINT:"wss://elsewhere.example.test/trunk/v1"}).ok, false);
   writeFileSync(fx.recordPath, JSON.stringify({...record, fingerprint:"changed"}));
   assert.equal(up({}).ok, false);
@@ -214,16 +237,17 @@ test("signed open and rotating polls wait for a human before durable enrollment 
   assert.equal(up({}).ok, false);
 });
 
-for (const scenario of ["denied","foreign","different key","redirect","timeout","replay"]) {
+for (const scenario of ["denied","mixed","unmounted","foreign","different key","redirect","timeout","replay"]) {
   test("admission fails closed without saving a grant on " + scenario, async t => {
     const fx = await ceremony(t, scenario);
     assert.equal(fx.code, 1);
-    assert.equal(fx.requests.length, ["denied","replay"].includes(scenario) ? 2 : 1);
+    assert.equal(fx.requests.length, ["denied","mixed","replay"].includes(scenario) ? 2 : 1);
     assert.equal(existsSync(fx.recordPath), false);
     assert.doesNotMatch(fx.output, /foreign.example.test|fixture-secret|seed1/);
     const log = readFileSync(fx.journal, "utf8");
     assert.doesNotMatch(log, /ABCD234567|seed|fixture-secret|PRIVATE KEY/);
     assert.notEqual(JSON.parse(log).outcome, "enrolled");
+    if (scenario === "unmounted") assert.match(fx.output, /HTTP 404/);
     if (scenario === "denied") assert.match(fx.output, /denied/);
   });
 }
