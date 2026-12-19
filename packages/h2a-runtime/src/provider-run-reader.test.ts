@@ -1,58 +1,85 @@
 // Remote V6 increment 15b-1 · trusted provider run reader (RULING-15b, 15b-1 and native binding).
-// Raw /proc files and links are substituted beneath frame/observe and the parent/child reads; the launch
-// records and the qualification evidence are real 0600 files. The real parsers and joins run unchanged.
+// Raw /proc files and links are substituted beneath frame/observe and the parent/child reads, and raw host
+// replies beneath both native launch paths. The launch records are real 0600 files. Qualification is a
+// source-gap in production; the fixtures substitute its module to model a qualified build.
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const vfs = vi.hoisted(() => ({ files: new Map<string, string>(), links: new Map<string, string>() }));
+const vfs = vi.hoisted(() => ({ files: new Map<string, string>(), links: new Map<string, string>(), denied: new Set<string>(),
+  qualified: new Set<string>(), hook: undefined as ((path: string) => void) | undefined, reply: undefined as unknown }));
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
   const virtual = (p: unknown): p is string => typeof p === "string" && (p.startsWith("/proc/") || /^\/(etc|var\/lib\/dbus)\/machine-id$/.test(p));
-  const missing = (p: string) => Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+  const fail = (p: string, code = vfs.denied.has(p) ? "EACCES" : "ENOENT") => Object.assign(new Error(`${code}: ${p}`), { code });
   const readFileSync = (p: never, o?: never) => {
     if (!virtual(p)) return fs.readFileSync(p, o);
-    const value = vfs.files.get(p);
-    if (value === undefined) throw missing(p);
+    vfs.hook?.(p);
+    const value = vfs.denied.has(p) ? undefined : vfs.files.get(p);
+    if (value === undefined) throw fail(p);
     return o ? value : Buffer.from(value);
   };
   const readlinkSync = (p: never, o?: never) => {
     if (!virtual(p)) return fs.readlinkSync(p, o);
     const value = vfs.links.get(p);
-    if (value === undefined) throw missing(p);
+    if (value === undefined) throw fail(p);
     return value;
   };
   return { ...fs, readFileSync, readlinkSync };
 });
+vi.mock("./provider-qualification.js", () => ({
+  qualifiedBuild: (host: string, mode: string, build: string) => vfs.qualified.has(JSON.stringify([host, mode, build])),
+}));
+// Raw native host replies: the synchronous path parses the op child's stdout, the single-shot path its emitted payload.
+vi.mock("node:child_process", async original => {
+  const cp = await original<typeof import("node:child_process")>();
+  return { ...cp, spawnSync: (command: never, argv: never, options: never) => {
+    const op = (argv as string[] | undefined)?.[1];
+    if (op !== "probe" && op !== "create") return cp.spawnSync(command, argv, options);
+    return { status: 0, signal: null, stderr: "", stdout: `${JSON.stringify(op === "probe" ? { verdict: "dead" } : vfs.reply)}\n` };
+  } };
+});
+vi.mock("./native-terminal/op.js", () => ({
+  runNativeTerminalOp: async (_argv: string[], emit: (value: unknown) => void) => { emit(vfs.reply); return 0; },
+  closeAllNativeTerminalOpClients: () => {}, probeNativeSession: async () => ({ verdict: "dead" }),
+}));
 
 const { providerLaunch, readPinnedProviderRuns } = await import("./provider-evidence.js");
+const { startNativeSession, startNativeSessionSingleShot } = await import("./native-host.js");
 
-const L = 4100, P = 4101, TTY = 34816, NS = "4026531836", NET = "4026531992";
+const L = 4100, P = 4101, Q = 4200, TTY = 34816, NS = "4026531836", NET = "4026531992";
 const BOOT = "0f0e0d0c-0b0a-4908-8706-050403020100";
 const PIN = "11111111-2222-4333-8444-555555555555", OTHER = "99999999-2222-4333-8444-555555555555";
 const RUN = "h2a-fixture-run", BOUND = { id: RUN, generation: "gen-fixture", incarnation: "inc-fixture" };
 const CLI = { applicationFacet: "cli" as const, foregroundProcessGroup: P };
 const ORIGIN = ["H2A_JOB_ID", "REMOTE_JOB_ID", "H2A_SUBAGENT", "CLAUDE_CODE_CHILD_SESSION", "REMOTE_DELEGATE_DEPTH", "H2A_LANE_CONDUCTOR"];
+const BUILD = "\x7fELF fixture build\n";
 const digest = (a: readonly string[]) => createHash("sha256").update(JSON.stringify(a)).digest("hex");
+const sha = (text: string) => createHash("sha256").update(Buffer.from(text)).digest("hex");
 const stat = (pid: number, ppid: number, pgrp: number, birth: number) =>
   `${pid} (fixture) S ${ppid} ${pgrp} ${L} ${TTY} ${P} 0 0 0 0 0 0 0 0 0 20 0 1 0 ${birth} 0 0`;
 
 let dir = "", root = "", cwd = "";
 const saved: Record<string, string | undefined> = {};
+const children: ChildProcess[] = [];
 const entry = (host: string) => join(dir, host);
 const launches = () => join(root, "provider-launches");
 const recordPath = () => join(launches(), readdirSync(launches())[0]!);
+const cmdline = (argv: readonly string[]) => argv.join("\0") + "\0";
 
-function live(host: string, args: readonly string[], birth = 600) {
+function live(host: string, args: readonly string[], interpreted = false) {
   vfs.files.set("/etc/machine-id", "0123456789abcdef0123456789abcdef\n");
   vfs.files.set("/proc/sys/kernel/random/boot_id", `${BOOT}\n`);
   vfs.links.set("/proc/self/ns/pid", `pid:[${NS}]`).set("/proc/self/ns/net", `net:[${NET}]`);
+  const exe = interpreted ? realpathSync(process.execPath) : entry(host);
   vfs.files.set(`/proc/${L}/stat`, stat(L, 1, L, 500)).set(`/proc/${L}/cmdline`, "bash\0-lc\0fixture\0")
-    .set(`/proc/${L}/task/${L}/children`, `${P}\n`).set(`/proc/${P}/stat`, stat(P, L, P, birth))
-    .set(`/proc/${P}/cmdline`, [entry(host), ...args].join("\0") + "\0");
-  vfs.links.set(`/proc/${L}/exe`, "/usr/bin/bash").set(`/proc/${P}/exe`, entry(host)).set(`/proc/${P}/cwd`, cwd)
+    .set(`/proc/${L}/task/${L}/children`, `${P}\n`).set(`/proc/${P}/stat`, stat(P, L, P, 600))
+    .set(`/proc/${P}/cmdline`, cmdline([...(interpreted ? [exe] : []), entry(host), ...args]))
+    .set(`/proc/${P}/exe`, interpreted ? "node runtime fixture" : readFileSync(exe, "latin1"));
+  vfs.links.set(`/proc/${L}/exe`, "/usr/bin/bash").set(`/proc/${P}/exe`, exe).set(`/proc/${P}/cwd`, cwd)
     .set(`/proc/${P}/ns/pid`, `pid:[${NS}]`).set(`/proc/${P}/ns/net`, `net:[${NET}]`);
 }
 
@@ -62,42 +89,57 @@ function launch(args: readonly string[], host = "claude", native: Native = BOUND
   return providerLaunch(host, entry(host), args, cwd, RUN, "human", { PATH: dir })(L, terminal, native ?? undefined);
 }
 
-function qualify(host = "claude", mode = "--session-id", mutate: (file: string) => void = () => {}) {
-  const build = createHash("sha256").update(readFileSync(entry(host))).digest("hex");
+/** The caller-writable declaration the previous reader trusted as qualification. */
+function declare(host: string, mode: string, build: string) {
   mkdirSync(join(root, "provider-qualifications"), { recursive: true, mode: 0o700 });
-  const file = join(root, "provider-qualifications", digest([host, mode, build]));
-  writeFileSync(file, JSON.stringify({ host, mode, build, scope: "process-lifetime" }), { mode: 0o600 });
-  mutate(file);
+  writeFileSync(join(root, "provider-qualifications", digest([host, mode, build])),
+    JSON.stringify({ host, mode, build, scope: "process-lifetime" }), { mode: 0o600 });
+}
+/** Models a qualified build through the substituted qualification module. */
+function qualify(host = "claude", mode = "--session-id", build = sha(BUILD)) {
+  vfs.qualified.add(JSON.stringify([host, mode, build]));
+  declare(host, mode, build);
 }
 
 const none = { complete: true, runs: [] };
 const refused = { complete: false, runs: [] };
-const ARGS = ["--model", "fixture", "--session-id", PIN];
+const ARGS = ["--session-id", PIN, "--model", "fixture"];
+const runRow = (r: { pin: string; nativeId: string; generation: string; incarnation: string; leader: number; evidence: { agentProcessIdentity: { pid: number } } }) =>
+  [r.pin, r.nativeId, r.generation, r.incarnation, r.leader, r.evidence.agentProcessIdentity.pid];
+/** A second record for another pid, beside the valid one; only the prefilter sees it before refusal. */
+function sibling() {
+  const record = JSON.parse(readFileSync(recordPath(), "utf8"));
+  writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...record, agentProcessIdentity: { ...record.agentProcessIdentity, pid: Q } }), { mode: 0o600 });
+}
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "prr-"));
-  cwd = realpathSync(dir);
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "prr-")));
+  cwd = dir;
   root = join(dir, "store");
-  for (const host of ["claude", "codex"]) writeFileSync(entry(host), "\x7fELF fixture build\n", { mode: 0o700 });
+  for (const host of ["claude", "codex"]) writeFileSync(entry(host), BUILD, { mode: 0o700 });
   for (const key of [...ORIGIN, "H2A_ROOT"]) { saved[key] = process.env[key]; delete process.env[key]; }
   process.env.H2A_ROOT = root;
 });
 afterEach(() => {
+  for (const child of children.splice(0)) child.kill("SIGKILL");
   for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
-  vfs.files.clear(); vfs.links.clear();
+  vfs.files.clear(); vfs.links.clear(); vfs.denied.clear(); vfs.qualified.clear(); vfs.hook = undefined; vfs.reply = undefined;
+  vi.unstubAllEnvs();
+  chmodSync(dir, 0o700);
   rmSync(dir, { recursive: true, force: true });
 });
 
 describe("15b-1 trusted provider run reader", () => {
-  test("a pinned native launch stores the pin and its binding in the owner's 0600 record and reads back afresh", () => {
+  test("a pinned native launch stores the pin and its binding in the owner's 0600 record; each scan reads it back afresh", () => {
     expect(launch(ARGS)?.pin).toBe(PIN);
     expect(readdirSync(launches())).toHaveLength(1);
     expect(statSync(recordPath()).mode & 0o777).toBe(0o600);
     qualify();
     const read = readPinnedProviderRuns(root);
     expect(read.complete).toBe(true);
-    expect(read.runs.map(r => [r.pin, r.nativeId, r.generation, r.incarnation, r.leader, r.evidence.agentProcessIdentity.pid]))
-      .toEqual([[PIN, RUN, "gen-fixture", "inc-fixture", L, P]]);
+    expect(read.runs.map(runRow)).toEqual([[PIN, RUN, "gen-fixture", "inc-fixture", L, P]]);
+    vfs.files.delete(`/proc/${P}/stat`);
+    expect(readPinnedProviderRuns(root)).toEqual(none);
   });
 
   test("PID reuse: another process born under the recorded pid is not a run", () => {
@@ -115,17 +157,17 @@ describe("15b-1 trusted provider run reader", () => {
 
   test("changed live argv refuses the scan", () => {
     launch(ARGS); qualify();
-    vfs.files.set(`/proc/${P}/cmdline`, [entry("claude"), "--model", "fixture", "--session-id", OTHER].join("\0") + "\0");
+    vfs.files.set(`/proc/${P}/cmdline`, cmdline([entry("claude"), "--session-id", OTHER, "--model", "fixture"]));
     expect(readPinnedProviderRuns(root)).toEqual(refused);
   });
 
-  test("missing or unreadable qualification evidence yields no run", () => {
-    launch(ARGS);
-    expect(readPinnedProviderRuns(root)).toEqual(none);
-    qualify("claude", "--session-id", file => chmodSync(file, 0o644));
-    expect(readPinnedProviderRuns(root)).toEqual(none);
-    qualify("claude", "--session-id", file => writeFileSync(file, "{not json"));
-    expect(readPinnedProviderRuns(root)).toEqual(none);
+  test("an argv change between observation and the final read that keeps the pin refuses the scan", () => {
+    launch(ARGS); qualify();
+    const path = `/proc/${P}/cmdline`;
+    let reads = 0;
+    vfs.hook = p => { if (p === path && ++reads === 2) vfs.files.set(path, cmdline([entry("claude"), "--session-id", PIN, "--model", "other"])); };
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    expect(reads).toBeGreaterThanOrEqual(2);
   });
 
   test("a missing record is no run; an unreadable record or live cmdline refuses the scan", () => {
@@ -157,12 +199,117 @@ describe("15b-1 trusted provider run reader", () => {
     }
   });
 
-  test("codex `resume <id>` is the codex pin; `resume --last` pins nothing", () => {
-    expect(launch(["-m", "fixture", "resume", PIN], "codex")?.pin).toBe(PIN);
+  test("codex `resume <id>` in the subcommand position is the codex pin; `resume --last` pins nothing", () => {
+    expect(launch(["resume", PIN, "-m", "fixture"], "codex")?.pin).toBe(PIN);
     qualify("codex", "resume");
     expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
     rmSync(launches(), { recursive: true, force: true });
     expect(launch(["resume", "--last", PIN], "codex")?.pin).toBeUndefined();
     expect(readPinnedProviderRuns(root)).toEqual(none);
+  });
+});
+
+describe("15b-1 review fixes", () => {
+  test("claude: a session id after end-of-options, as an option value or after other options pins nothing", () => {
+    qualify();
+    for (const args of [["--", "--session-id", PIN], ["--append-system-prompt", "--session-id", PIN], ["--model", "fixture", "--session-id", PIN],
+      ["--session-id", PIN, "-c"], ["--session-id", PIN, "--session-id=" + OTHER]]) {
+      rmSync(launches(), { recursive: true, force: true });
+      expect(launch(args)?.pin, args.join(" ")).toBeUndefined();
+      expect(readPinnedProviderRuns(root)).toEqual(none);
+    }
+  });
+
+  test("codex: `resume` after end-of-options, as an option value or outside the subcommand position pins nothing", () => {
+    qualify("codex", "resume");
+    for (const args of [["--", "resume", PIN], ["-m", "resume", PIN], ["-c", "x", "resume", PIN], ["resume", PIN, "--last"]]) {
+      rmSync(launches(), { recursive: true, force: true });
+      expect(launch(args, "codex")?.pin, args.join(" ")).toBeUndefined();
+      expect(readPinnedProviderRuns(root)).toEqual(none);
+    }
+  });
+
+  test("an unsearchable store refuses the scan instead of reading as absent", () => {
+    if (process.getuid?.() === 0) return;
+    launch(ARGS); qualify();
+    chmodSync(root, 0o000);
+    try { expect(readPinnedProviderRuns(root)).toEqual(refused); } finally { chmodSync(root, 0o700); }
+  });
+
+  test("missing boot or pid-namespace evidence refuses the scan", () => {
+    launch(ARGS); qualify();
+    vfs.files.delete("/proc/sys/kernel/random/boot_id");
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    vfs.files.set("/proc/sys/kernel/random/boot_id", `${BOOT}\n`);
+    vfs.links.delete("/proc/self/ns/pid");
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("beside a valid run, an unreadable or malformed provider stat refuses the scan; an absent one is no run", () => {
+    launch(ARGS); qualify(); sibling();
+    expect(readPinnedProviderRuns(root).runs.map(runRow)).toEqual([[PIN, RUN, "gen-fixture", "inc-fixture", L, P]]);
+    vfs.files.set(`/proc/${Q}/stat`, "4200 (fixture");
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    vfs.denied.add(`/proc/${Q}/stat`);
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("a FIFO among the records is refused promptly, without blocking on open", () => {
+    launch(ARGS); qualify();
+    const fifo = join(launches(), "fifo");
+    execFileSync("mkfifo", ["-m", "600", fifo]);
+    // Bounded: a blocking open is released by this writer after two seconds.
+    children.push(spawn("timeout", ["5", "sh", "-c", 'sleep 2; : > "$0"', fifo], { stdio: "ignore" }));
+    const started = performance.now();
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  test("a caller-writable declaration in the store qualifies nothing", () => {
+    launch(ARGS);
+    declare("claude", "--session-id", sha(BUILD));
+    expect(readPinnedProviderRuns(root)).toEqual(none);
+  });
+
+  test("the running build qualifies, not the installed entry; an unreadable running build refuses the scan", () => {
+    launch(ARGS);
+    writeFileSync(entry("claude"), "\x7fELF fixture build v2\n");
+    qualify("claude", "--session-id", sha("\x7fELF fixture build v2\n"));
+    expect(readPinnedProviderRuns(root)).toEqual(none);
+    qualify();
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    vfs.denied.add(`/proc/${P}/exe`);
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("an interpreted provider whose script changed after launch is never qualified", () => {
+    const script = "#!/usr/bin/env node\n// fixture provider\n";
+    writeFileSync(entry("claude"), script);
+    live("claude", ARGS, true);
+    expect(providerLaunch("claude", entry("claude"), ARGS, cwd, RUN, "human", { PATH: dir })(L, CLI, BOUND)?.pin).toBe(PIN);
+    writeFileSync(entry("claude"), script + "// changed\n");
+    qualify("claude", "--session-id", sha(script + "// changed\n"));
+    qualify("claude", "--session-id", sha(script));
+    expect(readPinnedProviderRuns(root)).toEqual(none);
+  });
+
+  test.each(["startNativeSession", "startNativeSessionSingleShot"])("%s stores the host reply's run, generation, incarnation and PTY leader", async path => {
+    for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "REMOTE_CLI_CONFIG_HOME"]) vi.stubEnv(key, dir);
+    const name = "h2a-native-fixture";
+    const reply = { id: name, generation: "gen-native", incarnation: "inc-native", pid: L, status: "running", exit: null, ...CLI };
+    const start = path === "startNativeSession" ? startNativeSession : startNativeSessionSingleShot;
+    qualify();
+    const read = async (value: unknown) => {
+      rmSync(launches(), { recursive: true, force: true });
+      live("claude", ARGS);
+      vfs.reply = value;
+      await start("claude", entry("claude"), cwd, ARGS, "native-fixture", { sessionClass: "human" });
+      expect(readdirSync(launches())).toHaveLength(1);
+      return readPinnedProviderRuns(root);
+    };
+    expect((await read(reply)).runs.map(runRow)).toEqual([[PIN, name, "gen-native", "inc-native", L, P]]);
+    expect(await read({ ...reply, id: "h2a-other-run" })).toEqual(none);
+    expect(await read({ ...reply, incarnation: undefined })).toEqual(none);
+    expect(await read({ ...reply, generation: "" })).toEqual(none);
   });
 });
