@@ -753,14 +753,25 @@ export type NativeTerminalCreateOptions = Readonly<{
 
 /** Largest redact file read (bytes); the secret is one line, so a larger file is refused. */
 const REDACT_FILE_MAX_BYTES = 65_536;
-
+const privateDir = (path: string): boolean => { // owned by this uid, 0700, never a symlink
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
+};
 /**
- * Read the single-line secret of a redact file and unlink it whatever happens, so the secret never crosses the socket
- * and never outlives the create call on disk. Refuses a symlink, a non-regular, foreign or group/other-accessible
- * file, an oversized one, and an empty or multi-line value. The read is bounded.
+ * Read the single-line secret of a redact file confined to the lane-auth handoff `<…>/h2a-lane-auth/<lane>-<16 hex>/redact`
+ * (normalized, no symlinked component, private lane and lane-root dirs). A path outside it is refused before any open or
+ * unlink and kept; inside it the file is unlinked whatever happens, so the secret never crosses the socket nor outlives
+ * the create on disk. Refuses a symlink, a non-regular, foreign or shared file, an oversized, empty or multi-line value.
  */
 function consumeRedactFile(path: string): string {
-  assertLaneAuthRedactPath(path);
+  const laneDir = dirname(path);
+  let real: string | undefined;
+  try { real = realpathSync(laneDir); } catch { /* refused below */ }
+  if (!isAbsolute(path) || resolve(path) !== path || basename(path) !== "redact" || real !== laneDir ||
+      !/^[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$/.test(basename(laneDir)) || basename(dirname(laneDir)) !== "h2a-lane-auth" ||
+      !privateDir(laneDir) || !privateDir(dirname(laneDir))) {
+    throw new TypeError("terminal redactFile must be the redact file of a private lane-auth handoff directory");
+  }
   let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -780,38 +791,13 @@ function consumeRedactFile(path: string): string {
     unlinkSync(path);
   }
 }
-
-/** A private directory owned by this uid, never a symlink. */
-const privateDir = (path: string): boolean => {
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
-};
-
-/**
- * Confine a redactFile to the lane-auth handoff `<…>/h2a-lane-auth/<lane>-<16 hex>/redact` (#1140): normalized, no
- * symlinked component, private lane and lane-root dirs. Checked before any open or unlink, so a refused path is kept.
- */
-function assertLaneAuthRedactPath(path: string): void {
-  const laneDir = dirname(path);
-  const laneRoot = dirname(laneDir);
-  let real: string | undefined;
-  try { real = realpathSync(laneDir); } catch { /* refused below */ }
-  if (!isAbsolute(path) || resolve(path) !== path || basename(path) !== "redact" || real !== laneDir ||
-      !/^[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$/.test(basename(laneDir)) || basename(laneRoot) !== "h2a-lane-auth" ||
-      !privateDir(laneDir) || !privateDir(laneRoot)) {
-    throw new TypeError("terminal redactFile must be the redact file of a private lane-auth handoff directory");
-  }
-}
-
-/** First step of a create: the one-shot file is consumed (and unlinked) even when the create is refused afterwards. */
-const redactScrubber = (options: NativeTerminalCreateOptions): BoundScrubber | undefined =>
-  options.redactFile === undefined ? undefined : boundScrubber(consumeRedactFile(options.redactFile));
-
 /** A secret stream scrubber whose sink is bound once the PTY relay exists; built before spawn so a refusal spawns nothing. */
 type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
-function boundScrubber(secret: string): BoundScrubber {
+/** First step of a create: the one-shot file is consumed (and unlinked) even when the create is refused afterwards. */
+function redactScrubber({ redactFile }: NativeTerminalCreateOptions): BoundScrubber | undefined {
+  if (redactFile === undefined) return undefined;
   let sink = (_text: string): void => {};
-  const scrubber = createSecretStreamScrubber([secret], { emit: (text) => sink(text) });
+  const scrubber = createSecretStreamScrubber([consumeRedactFile(redactFile)], { emit: (text) => sink(text) });
   return { feed: scrubber.feed, end: scrubber.end, bind: (next) => { sink = next; } };
 }
 
