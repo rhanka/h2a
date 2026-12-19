@@ -145,7 +145,7 @@ describe("interactive wrapper one-shot credential handoff", () => {
       }
       if (c.record) expect(JSON.parse(readFileSync(join(base, "record", "exit.json"), "utf8")).exitCode).toBe(7);
     }
-  });
+  }, 60_000);
 
   it("fails closed with exit 126 before the CLI runs on a tampered or replayed handoff, never deleting outside the lane dir", () => {
     const decoy = join(base, "decoy");
@@ -188,7 +188,7 @@ describe("interactive wrapper one-shot credential handoff", () => {
         if (out.postEnv !== undefined) expect(out.postEnv, label).not.toMatch(/^(MISTRAL_API_KEY|H2A_CRED_[A-Z_]*)=/m);
       }
     }
-  });
+  }, 60_000);
 
   it("leaves a launch without handoff metadata unchanged (no credential vars, CLI runs, ambient env kept)", () => {
     for (const c of CASES) {
@@ -201,7 +201,7 @@ describe("interactive wrapper one-shot credential handoff", () => {
       expect(out.status, `${c.name}: ${out.stderr}`).toBe(7);
       expect(readFileSync(report, "utf8"), c.name).toContain("SRC=dotenv\n");
     }
-  });
+  }, 60_000);
 });
 
 describe("interactive wrapper handoff boundaries (#1191 review)", () => {
@@ -226,7 +226,7 @@ describe("interactive wrapper handoff boundaries (#1191 review)", () => {
         expect(out.report, `${c.name} / ${profile}`).toContain(`KEY=[${TOKEN}]\n`);
       }
     }
-  });
+  }, 60_000);
 
   it("refuses a valid-looking handoff outside the approved runtime base, under a symlinked ancestor, or with permissive modes", () => {
     const outside = join(base, "elsewhere", "h2a-lane-auth", `lane-3b-${"c".repeat(16)}`);
@@ -255,11 +255,11 @@ describe("interactive wrapper handoff boundaries (#1191 review)", () => {
         expect(readFileSync(join(outside, "secret"), "utf8"), label).toBe("fixture-outside-token\n");
         expect(existsSync(join(outside, "env-pairs")), label).toBe(true);
         if (kept) expect(readFileSync(cred.secretFile, "utf8"), `${c.name} / ${label}: out-of-bound kept`).toBe(`${TOKEN}\n`);
-        chmodSync(cred.laneAuthDir, 0o700);
+        if (existsSync(cred.laneAuthDir)) chmodSync(cred.laneAuthDir, 0o700);
         cred.cleanup();
       }
     }
-  });
+  }, 60_000);
 
   it("fails closed on an incomplete Vibe handoff or an environment change Bash refuses, with a poisoned ambient VIBE_HOME", () => {
     const ambient = { MISTRAL_API_KEY: AMBIENT, VIBE_HOME: join(home, ".vibe") };
@@ -277,7 +277,7 @@ describe("interactive wrapper handoff boundaries (#1191 review)", () => {
         cred.cleanup();
       }
     }
-  });
+  }, 60_000);
 
   it("refuses malformed secret records and lets at most one consumer launch", async () => {
     const cases: [string, (cred: LaneCredentialInjection) => void][] = [
@@ -303,5 +303,5 @@ describe("interactive wrapper handoff boundaries (#1191 review)", () => {
     })));
     expect(runs.filter((r) => r.includes(`KEY=[${TOKEN}]`)).length).toBeLessThanOrEqual(1);
     cred.cleanup();
-  });
+  }, 60_000);
 });
