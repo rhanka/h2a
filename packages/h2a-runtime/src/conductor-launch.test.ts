@@ -302,6 +302,25 @@ describe("buildConductorTask", () => {
     const task = buildConductorTask(baseRequest());
     expect(task).not.toContain("bash -lc");
   });
+
+  it("states the owner-request role boundary before stalled work in stalled and empty boot prompts", () => {
+    for (const task of [
+      buildConductorTask(baseRequest()),
+      buildConductorTask(baseRequest({ stalled: [] })),
+    ]) {
+      expect(task).toContain("Relay the authorized words verbatim");
+      expect(task).toContain("separate max-effort analyst");
+      expect(task).toMatch(/literal `max`/);
+      expect(task).toMatch(/never substitute `xhigh`/);
+      expect(task).toMatch(/select an extract \(owner-only\)/);
+      expect(task.indexOf("Relay the authorized words verbatim")).toBeLessThan(
+        task.indexOf("Stalled work to conduct:"),
+      );
+      expect(task).toMatch(/h2a conductor claim/);
+      expect(task).toMatch(/h2a conductor release/);
+      expect(task).not.toContain("bash -lc");
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

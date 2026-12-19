@@ -68,3 +68,62 @@ test('the track report never offers a session-bound gate as a D-number reply', (
   assert.match(text, /Give it no `D` number and keep it out of the reply line/);
   assert.match(text, /`vas y` and `D1 A` never answer a session-bound gate/);
 });
+
+test('the h2a skill places the owner-request role boundary before human-question guidance', () => {
+  const raw = fs.readFileSync(new URL('../skills/h2a/SKILL.md', import.meta.url), 'utf8');
+  const boundaryIdx = raw.indexOf('When conducting an owner request, collect and trace it.');
+  const questionsIdx = raw.indexOf('## Questions for the human');
+  assert.ok(boundaryIdx >= 0 && questionsIdx >= 0 && boundaryIdx < questionsIdx,
+    'owner-request role boundary must precede ## Questions for the human');
+  const flat = raw.replace(/\s+/g, ' ');
+  for (const clause of [
+    /Relay the authorized words verbatim, with their source/,
+    /Never interpret, summarize, translate, select an extract, classify, propose a solution or draft a question/,
+    /Only the owner selects an extract when boundaries are unclear/,
+    /separate max-effort analyst running at literal `max`/,
+    /leave work waiting even when an `xhigh` seat is free/,
+    /Relay that analyst's questions and decision dossiers unchanged/,
+    /Continue authorized operational coordination/,
+    /Owning the gate record and follow-up does not grant authorship/,
+    /use the resolved conductor rather than guessing from a role label/,
+    /never summarize an owner request or an analyst's question or dossier/
+  ]) assert.match(flat, clause);
+});
+
+test('conductor exception precedes reversible choices in using-harness and drafting in present-decision', () => {
+  const usingHarness = fs.readFileSync(new URL('../skills/harness/using-harness/SKILL.md', import.meta.url), 'utf8');
+  const excIdx = usingHarness.search(/Conductor exception for owner requests/i);
+  const revIdx = usingHarness.indexOf('## Reversible and irreversible decisions');
+  assert.ok(excIdx >= 0 && revIdx >= 0 && excIdx < revIdx,
+    'conductor exception must precede ## Reversible and irreversible decisions in using-harness');
+  const flatHarness = usingHarness.replace(/\s+/g, ' ');
+  assert.match(flatHarness, /presents that analyst's questions and decision dossiers unchanged/);
+  assert.match(flatHarness, /autonomous reversible choices are limited to authorized operational coordination/);
+
+  const presentDecision = fs.readFileSync(new URL('../../track/skills/present-decision/SKILL.md', import.meta.url), 'utf8');
+  const roleIdx = presentDecision.search(/separate max-effort analyst/);
+  const titlesIdx = presentDecision.indexOf('## Titles first');
+  assert.ok(roleIdx >= 0 && titlesIdx >= 0 && roleIdx < titlesIdx,
+    'analyst/conductor role boundary must precede ## Titles first in present-decision');
+  const flatPresent = presentDecision.replace(/\s+/g, ' ');
+  assert.match(flatPresent, /separate max-effort analyst sizes, drafts, repairs and produces the dossier/);
+  assert.match(flatPresent, /conductor relays the analyst's material unchanged and follows up/);
+  assert.match(flatPresent, /Track writer records/);
+});
+
+test('sibling skills link the owner-request role boundary, preserve pins, and record only supplied classifications', () => {
+  const harness = read('harness/SKILL.md');
+  assert.match(harness, /\*\*Owner-request role boundary\*\* in the h2a skill/);
+  assert.match(harness, /separate max-effort analyst/);
+
+  const dossier = read('decision-dossier/SKILL.md');
+  assert.match(dossier, /\*\*Owner-request role boundary\*\* in the h2a skill/);
+  assert.match(dossier, /separate max-effort analyst \(literal `max`\)/);
+
+  const runSkill = read('h2a-run/SKILL.md');
+  assert.match(runSkill, /Preserve an explicit model or version pin verbatim/);
+  assert.match(runSkill, /require literal `max` on a permitted model.*never silently substitute `xhigh`/);
+
+  const trackOp = fs.readFileSync(new URL('../../track/skills/track-operation/SKILL.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+  assert.match(trackOp, /record only the classification, title, type, or decision supplied by the separate max-effort analyst or the owner/);
+});
