@@ -477,14 +477,11 @@ function handleMethod(
   if (method === "tools/call") {
     const p = (params ?? {}) as { name?: unknown; arguments?: unknown };
     const name = typeof p.name === "string" ? p.name : "";
-    // `h2a_remote_rc` checks the raw shape itself: a null, array or primitive
-    // must be refused, not coerced into an empty request.
+    // `h2a_remote_rc` refuses a raw null, array or primitive itself (no coercion to {}).
     const args =
-      name === "h2a_remote_rc"
+      name === "h2a_remote_rc" || (p.arguments && typeof p.arguments === "object")
         ? (p.arguments as Record<string, unknown>)
-        : p.arguments && typeof p.arguments === "object"
-          ? (p.arguments as Record<string, unknown>)
-          : {};
+        : {};
     const format = (result: unknown) => {
       if (isMcpTransportResult(result)) return result;
       return {
