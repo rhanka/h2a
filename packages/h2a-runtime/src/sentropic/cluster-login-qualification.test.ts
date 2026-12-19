@@ -4,13 +4,13 @@
 // candidates are injected fixtures. The fetch is a spy that refuses, so no network call leaves the test.
 // Fictitious hosts and keys only.
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { registerClusterCommand } from "./cluster-registry.js";
-import { readAuth, writeAuth, type SentropicAuthToken } from "./auth-token.js";
+import { authFilePath, readAuth, serverKey, writeAuth, type SentropicAuthToken } from "./auth-token.js";
 import { configAuthScope, qualificationPublishConfig, resolveAllPublishConfigs, resolvePublishConfig, SENTROPIC_ENVIRONMENTS, type SentropicPublishConfig } from "./publish-config.js";
 import type { RemoteProfileCandidate } from "./remote-chooser.js";
 import type { RemoteClientProfile } from "./remote-profile.js";
@@ -36,8 +36,9 @@ function qualification(trusted = keys): RemoteProfileCandidate {
   return { bytes, trust: { kind: "signed", publicKey, signature }, authority: { profile: "qualification", clusterId: "acme-qual" } };
 }
 
-async function login(args: string[], { env = ENV, remoteProfiles = [] as RemoteProfileCandidate[] } = {}) {
+async function login(args: string[], { env = ENV, remoteProfiles = [] as RemoteProfileCandidate[], verb = "login" } = {}) {
   const err: string[] = [];
+  const out: string[] = [];
   let code = 0;
   // Discovery of the fixture issuer only; anything else (and every non-fixture host) is refused offline.
   const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
@@ -55,10 +56,11 @@ async function login(args: string[], { env = ENV, remoteProfiles = [] as RemoteP
     sentropic: {
       env, homeDir: () => HOME, fetch, openBrowser, now: () => Date.now(), remoteProfiles: () => remoteProfiles,
       err: (line) => { err.push(line); }, setExitCode: (c) => { code = c; },
+      out: (line: string) => { out.push(line); }, cwd: () => HOME, resolveWorkspace: () => "local-ws-fixture",
     } as never,
   });
-  await program.parseAsync(["node", "h2a", "cluster", "login", ...args]);
-  return { code, err: err.join(""), urls: fetch.mock.calls.map(([url]) => String(url)), openBrowser };
+  await program.parseAsync(["node", "h2a", "cluster", verb, ...args]);
+  return { code, out: out.join(""), err: err.join(""), urls: fetch.mock.calls.map(([url]) => String(url)), openBrowser };
 }
 
 describe("h2a cluster login — no built-in preprod and no fallback", () => {
@@ -135,5 +137,22 @@ describe("h2a cluster login — no built-in preprod and no fallback", () => {
     expect(readAuth(configAuthScope(a), a.stateDir)?.accessToken).toBe("acme-token");
     expect(readAuth(configAuthScope(b), b.stateDir)?.accessToken).toBe("beta-token");
     expect(readAuth(pagesScope, pagesDir)?.accessToken).toBe("pages-token");
+  });
+
+  it("production status succeeds and leaves the credentials of an inactive preprod catalog entry untouched", async () => {
+    const qual = { name: "qual", issuer: `https://id.${QUAL_HOST}`, mcpUrl: `https://${QUAL_HOST}/api/v1/mcp`, clientId: "h2a-remote" };
+    mkdirSync(join(HOME, ".config", "sentropic", "h2a"), { recursive: true });
+    writeFileSync(join(HOME, ".config", "sentropic", "h2a", "config.json"), JSON.stringify({ sentropic: { federations: [qual] } }));
+    // A legacy origin-keyed record that a read of "qual" would migrate into the qual namespace.
+    writeAuth({ server: serverKey(qual.mcpUrl), issuer: qual.issuer, federation: "qual", resource: qual.mcpUrl,
+      accessToken: "qual-legacy-token", expiresAt: "2099-01-01T00:00:00.000Z", subject: "user-fixture" }, HOME);
+    const before = readFileSync(authFilePath(HOME), "utf8");
+    const run = await login(["--federation", "prod", "--json"], { verb: "status" });
+    expect(run.code).toBe(0);
+    const status = JSON.parse(run.out) as { federation: string; federations: { federation: string }[] };
+    expect(status.federation).toBe("prod");
+    expect(status.federations.map(({ federation }) => federation)).toEqual(["prod"]);
+    expect(readFileSync(authFilePath(HOME), "utf8")).toBe(before);
+    expect(run.urls).toEqual([]);
   });
 });
