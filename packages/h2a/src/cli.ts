@@ -82,6 +82,8 @@ import { buildLaunchIndex } from "./runtime/local-files/launch-index.js";
 import { renderCommandMap } from "./cli-command-map.js";
 import { HostConfigConflict, writeHostMcpEntry } from "./hosts/config-writer.js";
 import { cmdHostedLock, cmdRegistry, cmdRegistryBridge, type BridgeServeDeps } from "./registry/cli-registry.js";
+import { MEMORY_PROVIDER_ID } from "./registry/memory-provider.js";
+import { configuredMemoryRegistry } from "./memory/host-adapter.js";
 import { runCentralShim } from "./runtime/mcp-central-shim.js";
 import { canonicalCentralRoot, centralAttachOnly } from "./runtime/mcp-central-policy.js";
 import { centralStateDirectory } from "./runtime/mcp-central-discovery.js";
@@ -284,6 +286,8 @@ import {
   localTmuxDriver,
   loggingDriver,
   nativeBackchannelDriver,
+  nativeGuards,
+  type DriveGuard,
   remoteDriveServerForStore,
   verifyDriveOnReceive,
   type H2ADriveInstructionPayload,
@@ -344,7 +348,6 @@ import {
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
-import { appendConductorClaim } from "./runtime/governance/claims.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
 import {
   lastSpawnRequestAt,
@@ -610,7 +613,7 @@ export function renderCliHelp(
     "  h2a agent switch <instance> (--cli muse --model muse-ember-1.1 --effort xhigh | --to <instance>) [--handover <uuid>]",
     "  h2a agent switch <self> (--ready | --release | --claim) <envelope-id>",
     "  h2a subcontractor --help  (workspace trust, hooks, seats, launch and audit)",
-    "  h2a conductor [--workspace <id|path>] [--root <path>]   (who is the live conductor/owner of a workspace — derived from presence; conductor=role CONDUCTOR if set, else null; candidates=in-workspace live agents)",
+    "  h2a conductor [--workspace <id|path>] [--root <path>]   (show the standing claim, live candidates and clone election)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
     "  h2a doctor no-tmp [--audit]   (check lane processes; audit recent host temp entries and notify conductors)",
@@ -2864,6 +2867,8 @@ export async function runCentralMcpServe(
     probeOptions?: CentralProbeOptions;
     evictionOptions?: CentralEvictionOptions;
     onStateChange?: (state: "ACQUIRING" | "STANDBY" | "SERVING" | "STOPPING") => void;
+    /** Require the deployment's bound memory provider and its validated lock at startup. */
+    requireMemory?: boolean;
     /** Test seam for the supervised re-exec after a committed unmanaged handover. */
     reexec?: () => boolean;
   } = { stderr: process.stderr }
@@ -2873,11 +2878,25 @@ export async function runCentralMcpServe(
   const supervised = flags.supervised === "true";
   const root = supervised ? (flags.root ? resolveRoot(flags, cwd) : canonicalCentralRoot(env)) : resolveRoot(flags, cwd);
   const runtimeBaseFlag = flags["runtime-base"];
+  let registry: Awaited<ReturnType<typeof configuredMemoryRegistry>>;
+  try {
+    registry = await configuredMemoryRegistry(env);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`h2a mcp-central-serve: memory is not configured: ${message}\n`);
+    if (io.requireMemory === true) return 1;
+  }
+  if (io.requireMemory === true &&
+      (!registry?.memory || !registry.lock?.selection.some(selected => selected.id === MEMORY_PROVIDER_ID))) {
+    io.stderr.write("h2a mcp-central-serve: requireMemory needs a bound h2a.memory provider and a bridgeLockPath selecting sentropic.engram.memory\n");
+    return 1;
+  }
   try {
     if (!supervised) {
       const started = await startCentralMcpServer({
         root,
         env,
+        registry,
         automatic: flags["auto-start"] === "true",
         ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),
         ...(io.probeOptions ? { probeOptions: io.probeOptions } : {}),
@@ -2927,6 +2946,7 @@ export async function runCentralMcpServe(
         const started = await startCentralMcpServer({
           root,
           env,
+          registry,
           automatic: true,
           idleTimeoutMs: 0,
           ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),
@@ -4639,7 +4659,7 @@ export function buildDriveDriver(kind: H2ADriverKind, log: (line: string) => voi
       return headlessDriver({ log, runtime });
     case "auto": {
       const drivers = [nativePtyBackchannelDriver(log, env, options), localTmuxDriver({ log, runtime }), headlessDriver({ log, runtime })];
-      return options.async ? chainDriver(...drivers) : { drive(request) { for (const driver of drivers) if (driver.drive(request) === true) return true; return false; } };
+      return chainDriver(...drivers);
     }
   }
 }
@@ -4675,10 +4695,11 @@ function nativeTerminalOpPath(): string | undefined {
 
 type NativeWakeReceipt = Exclude<WakeDriveResult, boolean>;
 
-function nativeWakeReceipt(status: number | null, stdout: string): NativeWakeReceipt {
+function nativeWakeReceipt(status: number | null, stdout: string, onDraft: () => void): NativeWakeReceipt {
   if (status !== 0) return "unknown";
   try {
-    const { outcome, code } = JSON.parse(stdout);
+    const { outcome, code, guard } = JSON.parse(stdout);
+    if (outcome === "deferred" && guard === "draft") onDraft();
     switch (outcome) {
       case "driven": return "accepted";
       case "unresolved":
@@ -4702,15 +4723,23 @@ export function buildInboxWakeDriver(
       : buildDriveDriver(kind, log, env, { async: true });
   }
   // An assigned PTY is exclusive, even when the helper is missing or refuses.
+  let requireClear = false;
   return {
-    async drive({ to, instructionLine }) {
+    async drive({ to, instructionLine, onGuard }) {
       if (to !== nativeSessionId) return "refused";
       const operation = nativeTerminalOpPath();
       if (!operation) return "unavailable";
       const args = [operation, "drive", "--target", to, "--b64", Buffer.from(instructionLine).toString("base64"), "--wake", "true"];
+      if (requireClear) args.push("--require-clear", "true");
       try {
         const { status, stdout, timedOut } = await run(process.execPath, args, { env, captureStdout: true });
-        return timedOut ? "unknown" : nativeWakeReceipt(status, stdout);
+        if (timedOut) return "unknown";
+        const receipt = nativeWakeReceipt(status, stdout, () => {
+          requireClear = true;
+          onGuard?.("draft");
+        });
+        if (receipt === "accepted") requireClear = false;
+        return receipt;
       } catch {
         return "unknown";
       }
@@ -4719,23 +4748,44 @@ export function buildInboxWakeDriver(
 }
 
 export function nativePtyBackchannelDriver(log: (line: string) => void, env: NodeJS.ProcessEnv = process.env, options: DriveDriverOptions = {}): H2ADriver {
-  const parse = (status: number | null, stdout: string, to: string): boolean | undefined => {
-    let outcome: string | undefined;
-    if (status === 0) try { const p = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as { outcome?: unknown }; outcome = typeof p.outcome === "string" ? p.outcome : undefined; } catch { outcome = undefined; }
-    const ok = outcome === "driven";
-    log(`drive[native-pty]: ${to} (${ok ? "ok" : "failed"})`);
-    return outcome === "unresolved" ? undefined : ok;
-  };
+  const draftHolds = new Set<string>();
   return nativeBackchannelDriver({
     log,
     runtime: options.async ? createAsyncRelauncherRuntime(env, options) : createRelauncherRuntime(env),
     send(request) {
+      const stop = (guard: DriveGuard) => {
+        if (guard === "draft") draftHolds.add(request.to);
+        request.onGuard?.(guard);
+        log(`drive[native-pty]: ${request.to} (${guard})`);
+        return false;
+      };
+      const unassigned = !draftHolds.has(request.to) && env.H2A_NATIVE_TARGET_SESSION === undefined && env.H2A_NATIVE_PTY_SESSION === undefined &&
+        !request.launchContext?.nativePty;
+      const parse = (status: number | null, stdout: string, expired: boolean) => {
+        if (expired) return stop("helper-expired");
+        if (status !== 0) return stop("helper-unknown");
+        let receipt: { outcome?: unknown; guard?: unknown };
+        try { receipt = JSON.parse(stdout); } catch { return stop("helper-unknown"); }
+        const outcome = receipt?.outcome;
+        if (outcome === "deferred" || outcome === "failed") return stop(nativeGuards.find(g => g === receipt.guard) ?? outcome);
+        if (!receipt || Object.keys(receipt).length !== 1) return stop("helper-unknown");
+        if (outcome === "unresolved") return unassigned ? undefined : stop("registry");
+        if (outcome !== "driven") return stop("helper-unknown");
+        draftHolds.delete(request.to);
+        log(`drive[native-pty]: ${request.to} (ok)`);
+        return true;
+      };
       const operation = options.opPath ?? nativeTerminalOpPath();
-      if (operation === undefined) { log(`drive[native-pty]: runtime unavailable for ${request.to}`); return undefined; }
+      if (operation === undefined) {
+        const pane = request.launchContext?.tmux;
+        if (unassigned && env.TMUX && env.TMUX_PANE && pane?.pane === env.TMUX_PANE && pane.window === undefined) return undefined;
+        return stop("unavailable");
+      }
       const args = [operation, "drive", "--target", request.to, "--b64", Buffer.from(request.instructionLine, "utf8").toString("base64")];
-      if (options.async) return runCommandAsync(process.execPath, args, { env, captureStdout: true, timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs }).then((r) => parse(r.status, r.stdout, request.to));
-      const res = spawnSync(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env });
-      return parse(res.status, res.stdout, request.to);
+      if (draftHolds.has(request.to)) args.push("--require-clear", "true");
+      if (options.async) return runCommandAsync(process.execPath, args, { env, captureStdout: true, timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs }).then((r) => parse(r.status, r.stdout, r.timedOut));
+      const res = spawnSync(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env, timeout: options.timeoutMs });
+      return parse(res.status, res.stdout, (res.error as NodeJS.ErrnoException)?.code === "ETIMEDOUT");
     },
   });
 }
@@ -6232,12 +6282,6 @@ function resolveConductorWorkspaceId(
 /**
  * `h2a conductor [claim|release] [--instance <self>] [--workspace <id|path>] [--root <path>]`
  *
- * - No subverb: resolve the live conductor/owner (WP-G1, read-only).
- * - `claim`:   append a claim event and return the post-claim resolution.
- * - `release`: append a release event and return the post-release resolution.
- *
- * Output shape: resource (JSON of ConductorResolution). Exit 0 on success,
- * exit 1 on user error (missing --instance for claim/release).
  */
 function cmdConductor(
   argv: readonly string[],
@@ -6259,28 +6303,15 @@ function cmdConductor(
       streams.stderr.write(`h2a conductor ${sub}: --instance <self> is required\n`);
       return 1;
     }
-    const workspaceId = resolveConductorWorkspaceId(flags, cwd);
-    try {
-      appendConductorClaim(root, {
-        type: sub,
-        workspaceId,
-        instance: flags.instance,
-        at: new Date().toISOString()
-      });
-      const result = conductorFor({ root, workspaceId });
-      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      return 0;
-    } catch (error) {
-      streams.stderr.write(`h2a conductor ${sub}: ${(error as Error).message}\n`);
-      return 1;
-    }
+    streams.stderr.write("conductor-unverified-writer: use an authenticated session\n");
+    return 2;
   }
 
   // No subverb (or unrecognized subverb treated as workspace flag for back-compat):
   // resolve the conductor (read-only).
   const workspaceId = resolveConductorWorkspaceId(flags, cwd);
   try {
-    const result = conductorFor({ root, workspaceId });
+    const result = conductorFor({ root, workspaceId, workspacePath: flags.workspace?.startsWith("ws:") ? undefined : flags.workspace || cwd() });
     streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   } catch (error) {

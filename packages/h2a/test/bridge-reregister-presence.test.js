@@ -15,19 +15,18 @@
  *  - an explicitly closed session is a decision, not a gap: never re-registered;
  *  - retries are bounded, and a failing publish is reported.
  */
+import { seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
-  appendConductorClaim,
   listConductorClaims
 } from "../dist/runtime/governance/claims.js";
 import { conductorFor } from "../dist/runtime/governance/conductor.js";
 import { reassertAttachment } from "../dist/runtime/governance/reassert.js";
 import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { computeDurableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
 import { canonicalAddress } from "../dist/runtime/local-files/index.js";
 import { listPresence, readPresence, writePresence } from "../dist/runtime/local-files/presence.js";
 import { localStorePaths, presenceFile } from "../dist/runtime/local-files/paths.js";
@@ -38,19 +37,14 @@ const OTHER = "claude:swarm:bbbbbbbbbbbb";
 const EARLIER = new Date(Date.now() - 5_000).toISOString();
 
 function fixture(t) {
-  const scratch = join(process.cwd(), ".tmp");
+  const scratch = join(process.cwd(), "tmp");
   mkdirSync(scratch, { recursive: true });
   const root = realpathSync(mkdtempSync(join(scratch, "bridge-reregister-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bus = join(root, "bus", ".h2a");
   const session = new SessionRegistry(bus, { autoHeartbeat: false });
   t.after(() => session.closeAll());
-  // Deterministic fixture id: the pure derivation over fixed inputs keeps the
-  // production `ws:<hex>` shape with no live `git` call, so the id resolves
-  // identically inside the D16 sandbox (where the outer checkout is unreadable
-  // to git) and outside it.
-  const workspaceId = computeDurableWorkspaceId("ci-705-bridge-reregister-fixture", "");
-  assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
+  const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
   return { root, bus, workspace: root, workspaceId, session };
 }
 
@@ -82,12 +76,12 @@ function ports(session, bus) {
     liveInWorkspace: (workspaceId) => listPresence(bus, { sweep: false })
       .filter((row) => row.workspace?.id === workspaceId)
       .map((row) => row.instance),
-    appendClaim: (event) => appendConductorClaim(bus, event)
+    appendClaim: assert.fail
   };
 }
 
 function claimFor(bus, workspaceId, instance, at = EARLIER) {
-  appendConductorClaim(bus, { type: "claim", workspaceId, instance, at });
+  seedClaimHistory(bus, { type: "claim", workspaceId, instance, at });
 }
 
 test("a presence swept while the session lives is re-registered by the heartbeat", async (t) => {
@@ -237,7 +231,7 @@ test("a claim another LIVE session holds is never stolen", async (t) => {
   assert.equal(stated.repaired, true, "the presence is still repaired");
   assert.equal(stated.reasserted, false);
   assert.equal(stated.conflict?.instance, OTHER);
-  assert.equal(conductorFor({ root: bus, workspaceId }).conductor, OTHER, "the live claimant keeps the role");
+  assert.equal(conductorFor({ root: bus, workspaceId }).conductor, null, "two standing claims freeze election");
 });
 
 test("an explicitly closed session is never re-registered", async (t) => {

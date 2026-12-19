@@ -5,6 +5,13 @@ description: Present consequential human decisions with a readable dossier, or d
 
 # Present Decision
 
+## Roles
+
+For an owner request, a separate max-effort analyst sizes, drafts, repairs and produces the dossier
+and questions. The conductor relays the analyst's material unchanged and follows up; it never
+interprets, classifies, selects an extract or drafts. The Track writer records outcomes. See
+**Owner-request role boundary** in the h2a skill.
+
 ## Titles first
 
 Name the subject and decision object in plain words, short; tell 50 dossiers apart.
@@ -14,9 +21,9 @@ Render it in small type in a thin band (at most 1.25rem), never a hero.
 
 ## 1. Choose the right effort
 
-Start with what changes for the owner; agent inconvenience never justifies one.
+Analyst: start with what changes for the owner; agent inconvenience never justifies one.
 
-- **Decide + trace:** local, reversible, no hard trigger (no meaningful security,
+- **Decide + trace:** local, reversible operational choice, no hard trigger (no meaningful security,
   privacy, data-loss, frozen-contract or cross-owner impact). When an owner preference is
   missing, decide alone (or keep it configurable), state the assumption within
   existing authorization, and ask for option confirmation if needed.
@@ -43,7 +50,7 @@ required review: **Incomplete**, reversible preparation only.
 
 ## 3. Write a short, self-contained question
 
-Use `assets/dossier-template.md`; in plain words:
+Analyst: use `assets/dossier-template.md`; in plain words:
 
 - the exact decision and boundary, owner benefit and risk;
 - representative context: current behavior, a concrete scenario, affected people,
@@ -62,10 +69,10 @@ owner value; add a brief failure scenario, no mandatory long appendix.
 A missing fact, criterion or review makes the dossier **Incomplete**: ask for input, never approval.
 Owner gates: read `assets/owner-gates.md`; record their outcome only from the required session's answer.
 
-Run `assets/self-audit.md`; fix failures and re-check before presenting.
+Analyst: run `assets/self-audit.md`, fix failures and re-check before handoff. Conductor: present the supplied dossier and follow up.
 
 **Default output: a bound-surface Focus artifact or standalone portable Focus HTML, never a claude.ai artifact.**
-Author the `DecisionDossierDocument` JSON with its ecosystem diagram. Validate it against the Focus gate. Deliver it through the decision-dossier workflow.
+Analyst: author the `DecisionDossierDocument` JSON with its ecosystem diagram. Validate it against the Focus gate. Deliver it through the decision-dossier workflow.
 Penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
 **R1** Focus builder only, never hand-made HTML/SVG/Mermaid;
 **R2** selectable cards + copyable response line (static export reads only);
@@ -77,9 +84,9 @@ Penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
 R6 intent `sentropic:diagram-intent@1`: declare it on every diagram. On `0.21.0` draw architecture with `generic@2`/`archimate@2`. Reserve `engram:archi@2` (`0` steps as boxes) for L3. Keep other diagrams free of component boxes. Map exchanges, lifecycle, data, pipelines, steps to `sequence@1`/`state@1`/`erd@1`/`dataflow@1`/`process@1` (never `process@1` for actors). Peer editorial review checks `justification`.
 
 Refusals block output verbatim. **R10 full-viewport proof:** full-viewport screenshots at 360, 412, 1440 px. Cover light/dark, expanded/folded. Show `document.scrollingElement.scrollWidth <= window.innerWidth`, 2 equal-width cards per row in 9:16, zero clipping. Cards never record approval.
-Read `assets/native-questions.md`. Use the native question tool after a decision dossier with a diagram. If unavailable, leave the decision pending.
+Read `assets/native-questions.md`. Conductor: use the native question tool after a decision dossier with a diagram. If unavailable, leave the decision pending.
 
-Record when `.track/` exists or the owner approves tracking:
+Track writer: record when `.track/` exists or the owner approves tracking:
 
 - Create: `track decision new --kind <kind> --title <title> --workspace <workspace> --targets <targets> --context <c> --options-json <json> --recommendation <optionId> --rationale <r>`.
 - Revise or migrate: `track decision dossier <decisionId> --context <c> --options-json <json> --recommendation <optionId> --rationale <r>`.

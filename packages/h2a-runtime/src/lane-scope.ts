@@ -1,5 +1,7 @@
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 export type ScopePropertyKey = "MemoryHigh" | "MemoryMax" | "TasksMax" | "MemorySwapMax" | "CPUQuota" | "IOWeight";
@@ -20,6 +22,13 @@ export type TransientScopeSpec = {
   unit: string; slice: string; properties: ScopeProperties; runtimeLimitMs: number; centralCgroup: string;
   nice?: number; description?: string; command: string; args: readonly string[]; cwd: string; env?: NodeJS.ProcessEnv;
 };
+export type FixedScopeSpec = Omit<TransientScopeSpec, "properties" | "runtimeLimitMs"> & {
+  budget: "fixed";
+  properties: Partial<ScopeProperties> & Pick<ScopeProperties, "MemoryMax" | "CPUQuota" | "IOWeight">;
+  runtimeLimitMs?: never;
+};
+type ScopeSpec = (TransientScopeSpec & { budget?: never }) | FixedScopeSpec;
+export type ScopeIdentity = { cgroupPath: string; invocationId: string };
 export type StartTransientUnitReq = Pick<
   TransientScopeSpec, "unit" | "slice" | "properties" | "runtimeLimitMs" | "nice" | "description"
 > & { pid: number };
@@ -29,6 +38,7 @@ export type LaneScopeDeps = {
   startTransientUnit?: (req: StartTransientUnitReq) => CommandOutput;
   readProcCgroup?: (pid: number | "self") => string; readCgroupFile?: (path: string) => string;
   cgroupRoot?: string; verifyTimeoutMs?: number; pollIntervalMs?: number;
+  beforeRelease?: (identity: ScopeIdentity) => void;
 };
 export type ScopeRunResult =
   | {
@@ -41,8 +51,72 @@ export type ScopeRunResult =
       exitCode?: number | null; signal?: NodeJS.Signals | null; timedOut?: boolean;
     };
 type BudgetSpec = Pick<
-  TransientScopeSpec, "unit" | "slice" | "properties" | "centralCgroup" | "runtimeLimitMs" | "nice" | "description"
+  ScopeSpec, "unit" | "slice" | "properties" | "centralCgroup" | "runtimeLimitMs" | "nice" | "description" | "budget"
 >;
+export type ScopeAllocation = { tmpDir: string; tmpDev: number; tmpIno: number };
+
+export function canonicalScopeDirectory(path: string): string {
+  if (!isAbsolute(path) || realpathSync(path) !== path || !lstatSync(path).isDirectory()) {
+    throw new Error("expected a canonical scope directory");
+  }
+  return path;
+}
+
+function containsPath(parent: string, path: string): boolean {
+  const fromParent = relative(parent, path);
+  return !isAbsolute(fromParent) && fromParent !== ".." && !fromParent.startsWith(`..${sep}`);
+}
+
+export function validateScopeTmpBase(base: string, excluded: readonly string[]): string {
+  canonicalScopeDirectory(base);
+  const overlaps = (path: string) => containsPath(base, path) || containsPath(path, base);
+  if (base === "/" || /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(base) ||
+      excluded.some((path) => {
+        if (!isAbsolute(path)) throw new Error("protected path must be absolute");
+        return overlaps(path) || overlaps(realpathSync(path));
+      })) {
+    throw new Error("scope temporary base overlaps a protected path");
+  }
+  return base;
+}
+
+export function persistScopeOwnership(path: string, ownership: object, exclusive = false): void {
+  const staged = join(dirname(path), `.${randomUUID()}.lane.tmp`);
+  try {
+    writeFileSync(staged, JSON.stringify(ownership), { flag: "wx", mode: 0o600, flush: true });
+    if (exclusive) linkSync(staged, path);
+    else renameSync(staged, path);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+}
+
+export function allocateScopeRun(path: string, tmpBase: string, ownership: object): ScopeAllocation {
+  validateScopeTmpBase(tmpBase, []);
+  const tmpDir = mkdtempSync(join(tmpBase, `${basename(path, ".lane.json")}-`));
+  try {
+    const stat = lstatSync(tmpDir);
+    const allocation = { tmpDir, tmpDev: stat.dev, tmpIno: stat.ino };
+    persistScopeOwnership(path, { ...ownership, ...allocation }, true);
+    return allocation;
+  } catch (error) {
+    rmSync(tmpDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export function removeScopeRunTmp(tmpBase: string, { tmpDir, tmpDev, tmpIno }: ScopeAllocation): void {
+  validateScopeTmpBase(tmpBase, []);
+  if (dirname(tmpDir) !== tmpBase || join(tmpBase, basename(tmpDir)) !== tmpDir) {
+    throw new Error("scope temporary directory is outside its allocation base");
+  }
+  const stat = lstatSync(tmpDir, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isDirectory() || stat.dev !== tmpDev || stat.ino !== tmpIno) {
+    throw new Error("scope temporary directory changed");
+  }
+  rmSync(tmpDir, { recursive: true });
+}
 const UNIT_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]*\.scope$/;
 const SLICE_RE = /^[A-Za-z0-9][A-Za-z0-9_.@-]*\.slice$/;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
@@ -132,14 +206,20 @@ function validateBudget(s: BudgetSpec): Record<ScopePropertyKey, number> {
   checkText(s.unit, "unit", UNIT_RE);
   failIf(!checkText(s.centralCgroup, "centralCgroup").startsWith("/"), "centralCgroup must be absolute");
   failIf(!normCg(s.centralCgroup), "central is in the root cgroup, cannot prove a sibling scope");
-  failIf(!Number.isSafeInteger(s.runtimeLimitMs) || s.runtimeLimitMs <= 0, "invalid runtimeLimitMs");
+  if (s.budget === "fixed") {
+    failIf(s.runtimeLimitMs !== undefined, "unexpected runtimeLimitMs");
+  } else {
+    const limit = s.runtimeLimitMs ?? 0;
+    failIf(!Number.isSafeInteger(limit) || limit <= 0, "invalid runtimeLimitMs");
+  }
   failIf(s.nice !== undefined && (!Number.isInteger(s.nice) || s.nice < -20 || s.nice > 19), "invalid nice");
   if (s.description !== undefined) {
     checkText(s.description, "description");
   }
   const p = s.properties as Record<string, string | number | undefined>;
   Object.keys(p).forEach((k) => failIf(!PROP_KEYS.includes(k as ScopePropertyKey), `unsupported property: ${k}`));
-  failIf(p.MemoryHigh === undefined || p.MemoryMax === undefined || p.TasksMax === undefined, "incomplete budget");
+  const required = s.budget === "fixed" ? ["MemoryMax", "CPUQuota", "IOWeight"] : ["MemoryHigh", "MemoryMax", "TasksMax"];
+  failIf(required.some((key) => p[key] === undefined), "incomplete budget");
   const lim = Object.fromEntries(
     PROP_KEYS.map((k) => [k, p[k] !== undefined ? parseProp(k, p[k]!) : -1]),
   ) as Record<ScopePropertyKey, number>;
@@ -165,7 +245,7 @@ function checkProp(key: ScopePropertyKey, exp: number, root: string, cg: string,
   return Number.isSafeInteger(val) && ok ? undefined : `${FILE_MAP[key]} invalid (${raw})`;
 }
 /** Build fixed systemd-run --user --scope argv with shell:false safety and validated Q0 budget. */
-export function buildTransientScopeArgs(spec: TransientScopeSpec): string[] {
+export function buildTransientScopeArgs(spec: ScopeSpec): string[] {
   validateBudget(spec);
   checkText(spec.command, "command");
   checkText(spec.cwd, "cwd");
@@ -177,7 +257,8 @@ export function buildTransientScopeArgs(spec: TransientScopeSpec): string[] {
     "--user", "--scope", `--slice=${spec.slice}`, `--unit=${spec.unit}`,
     ...(spec.nice !== undefined ? [`--nice=${spec.nice}`] : []),
     ...(spec.description !== undefined ? [`--description=${spec.description}`] : []),
-    ...pArgs, "-p", `RuntimeMaxSec=${formatRuntimeMaxSec(spec.runtimeLimitMs)}`, "--", spec.command, ...spec.args,
+    ...pArgs, ...(spec.budget === "fixed" ? [] : ["-p", `RuntimeMaxSec=${formatRuntimeMaxSec(spec.runtimeLimitMs)}`]),
+    "--", spec.command, ...spec.args,
   ];
 }
 /** Verify scope cgroup placement outside centralCgroup and read back effective properties. */
@@ -316,7 +397,7 @@ type ScopeStart =
 
 /** Release the gate only after placement is verified. The caller owns stdin and supervision. */
 export async function startVerifiedScope(
-  spec: TransientScopeSpec, deps: LaneScopeDeps = {}, stdio: SpawnOptions["stdio"] = ["pipe", "pipe", "pipe"],
+  spec: ScopeSpec, deps: LaneScopeDeps = {}, stdio: SpawnOptions["stdio"] = ["pipe", "pipe", "pipe"],
 ): Promise<ScopeStart> {
   if ((deps.platform ?? process.platform) !== "linux") {
     return { ok: false, code: "lane-isolation-unavailable", reason: "transient systemd scopes require Linux" };
@@ -334,7 +415,8 @@ export async function startVerifiedScope(
   };
   let proc = track(spawner("systemd-run", sysArgs, sOpts));
   await waitPid(proc);
-  if (proc.err && ((proc.err as NodeJS.ErrnoException).code === "ENOENT" || /\bENOENT\b/.test(proc.err.message))) {
+  if (spec.budget !== "fixed" && proc.err &&
+      ((proc.err as NodeJS.ErrnoException).code === "ENOENT" || /\bENOENT\b/.test(proc.err.message))) {
     proc = track(spawner(process.execPath, gateArgs, sOpts));
     await waitPid(proc);
     if (proc.closed || !proc.ch.pid) {
@@ -373,8 +455,8 @@ export async function startVerifiedScope(
           lastCg = cgPath;
           lastInv = insp.invocationId;
         }
-        const rtOk =
-          insp?.runtimeMaxMs !== undefined && insp.runtimeMaxMs > 0 && insp.runtimeMaxMs <= spec.runtimeLimitMs;
+        const rtOk = spec.budget === "fixed" ||
+          (insp?.runtimeMaxMs !== undefined && insp.runtimeMaxMs > 0 && insp.runtimeMaxMs <= spec.runtimeLimitMs);
         const cgMatch = insp !== undefined && normCg(insp.cgroupPath) === (chk.ok ? chk.cgroupPath : "");
         const stateActive = insp?.activeState === "active";
         if (chk.ok && insp?.ok && stateActive && insp.invocationId && cgMatch && rtOk) {
@@ -396,6 +478,14 @@ export async function startVerifiedScope(
     await delay(deps.pollIntervalMs ?? 10);
   }
   if (proc.closed) lastReason = proc.err?.message ?? "scope launcher exited before placement was verified";
+  if (verifiedPath && invId && !proc.closed && deps.beforeRelease) {
+    try {
+      deps.beforeRelease({ cgroupPath: verifiedPath, invocationId: invId });
+    } catch (error) {
+      lastReason = `scope ownership update failed: ${String(error)}`;
+      verifiedPath = undefined;
+    }
+  }
   if (!verifiedPath || !invId || proc.closed) {
     if (!proc.closed) {
       proc.ch.kill("SIGKILL");
@@ -409,8 +499,12 @@ export async function startVerifiedScope(
         )
       : { stopped: false, populatedZero: false, reason: "unverified scope identity" };
     return {
-      ok: false, code: "lane-isolation-unavailable", reason: lastReason, stopResult,
+      ok: false,
+      code: spec.budget === "fixed" && lastInv && !stopResult.populatedZero
+        ? "lane-termination-uncertain" : "lane-isolation-unavailable",
+      reason: lastReason, stopResult,
       ...(lastCg ? { cgroupPath: lastCg } : {}),
+      ...(spec.budget === "fixed" && lastInv ? { invocationId: lastInv } : {}),
     };
   }
   proc.ch.stdin?.on("error", () => {}); // The gate may exit before consuming the release.
