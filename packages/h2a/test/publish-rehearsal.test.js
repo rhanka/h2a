@@ -224,11 +224,15 @@ const QUALIFYING_PR = [
   ["ambiguous edit (no changes)", { action: "edited" }],
   ["ambiguous edit (empty changes)", { action: "edited", changes: {} }],
   ["ambiguous edit (unknown key)", { action: "edited", changes: { unknown_field: { from: "x" } } }],
+  ["null base + unknown key into main", { action: "edited", changes: { base: null, unknown_field: { from: "x" } } }],
 ];
 const NONQUALIFYING_EDITS = [
   ["title-only into main", { action: "edited", changes: { title: { from: "old" } } }],
   ["body-only into main", { action: "edited", changes: { body: { from: null } } }],
   ["title+body into main", { action: "edited", changes: { title: { from: "a" }, body: { from: "b" } } }],
+  // r4c: a non-null title or body with base absent or null is META; unrelated keys are ignored.
+  ["title + unknown key into main", { action: "edited", changes: { title: { from: "old" }, unknown_field: { from: "x" } } }],
+  ["null base + body into main", { action: "edited", changes: { base: null, body: { from: "old" } } }],
   ["retarget between feature branches", { action: "edited", baseRef: "feat/other", changes: RETARGET }],
   ["edited away from main", { action: "edited", baseRef: "feat/other", changes: { base: { ref: { from: "main" } } } }],
   ["ambiguous edit targeting a feature branch", { action: "edited", baseRef: "feat/other" }],
@@ -403,6 +407,15 @@ function assertSupersession(key, workflow, decide = conduct) {
   const B = { run_id: "102", run_number: 12, H, M: "2".repeat(40), opts: { action: "edited", changes: RETARGET } };
   const C = { run_id: "103", run_number: 13, H, M: "3".repeat(40), opts: { action: "edited", changes: { title: { from: "old" } } } };
   const events = { A, B, C };
+  // r4c: after a green open into main, a title + unknown_field edit runs the
+  // gate green with run=false, starts no consumer and keeps the same winner.
+  const P = { run_id: "301", run_number: 31, H, M: "7".repeat(40), opts: {} };
+  const T = { run_id: "302", run_number: 32, H, M: "8".repeat(40), opts: { action: "edited", changes: { title: { from: "old" }, unknown_field: { from: "x" } } } };
+  const tGithub = companionContext(workflow, { ...T.opts, run_id: T.run_id });
+  const tGate = schedule(workflow, tGithub).ctx.needs["edit-gate"];
+  assert.deepEqual([tGate.result, tGate.outputs.run, scheduled(workflow, tGithub)], ["success", "false", ["edit-gate"]], `${key} r4c: title + unknown_field is a green no-run gate`);
+  const pt = new Map([["301#1", "success"], ["302#1", "success"]]);
+  assert.deepEqual(decide(workflow, [P, T], pt), decide(workflow, [P], pt), `${key} r4c: title + unknown_field keeps the prior winner`);
   // Payload selection agrees with the real gate on every qualifying and
   // non-qualifying fixture.
   for (const [label, opts] of QUALIFYING_PR) assert.equal(applicability({ opts }), "select", `${key} ${label}: selected`);
