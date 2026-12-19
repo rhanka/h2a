@@ -113,8 +113,10 @@ jobs:
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid event SHA"; exit 2; }
           done
           [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid PR number"; exit 2; }
-          [ "$(git rev-parse HEAD)" = "$M" ] || { echo "::error::checkout is not the event merge"; exit 2; }
-          [ "$(git rev-list --parents -n 1 "$M")" = "$M $B $H" ] || { echo "::error::merge parents are not B,H"; exit 2; }
+          head=$(git rev-parse HEAD) || { echo "::error::cannot read the checkout"; exit 2; }
+          [ "$head" = "$M" ] || { echo "::error::checkout is not the event merge"; exit 2; }
+          parents=$(git rev-list --parents -n 1 "$M") || { echo "::error::cannot read M parents"; exit 2; }
+          [ "$parents" = "$M $B $H" ] || { echo "::error::merge parents are not B,H"; exit 2; }
       - name: Base-owned 150 verdict from B
         run: |
           tree="$RUNNER_TEMP/prod-lines-base"
