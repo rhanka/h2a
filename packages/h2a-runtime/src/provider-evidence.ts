@@ -25,10 +25,10 @@ function ns(pid: number | "self", kind: "pid" | "net") {
   if (n?.[1] !== kind || !NS.test(n[2]!)) throw Error("malformed namespace link");
   return n[2]!;
 }
-function frame(pid: number, group?: number) {
+function frame(pid: number, group?: number, l?: { group: number; leader: number; tty: number; parent: number }) {
   const p = readPtyProcess(pid), { machineId, bootId } = readProcessFrame(), pidNamespace = ns("self", "pid"), nsNet = ns("self", "net");
   if (!p || !tick(p.birth) || /[TtZxX]/.test(p.state) || !isMachineId(machineId) || !isWellFormedBootId(bootId) || (group && p.foregroundProcessGroup !== group) ||
-      ns(pid, "pid") !== pidNamespace || ns(pid, "net") !== nsNet)
+      (l && (p.processGroup !== l.group || p.session !== l.leader || p.tty !== l.tty || p.parent !== l.parent)) || ns(pid, "pid") !== pidNamespace || ns(pid, "net") !== nsNet)
     throw Error("unknown provider frame");
   return { machineId, bootId, pidNamespace, nsNet, pid, startTime: Number(p.birth) };
 }
@@ -185,7 +185,7 @@ export function readPinnedProviderRuns(root: string): { readonly complete: boole
       if (launch.pane !== undefined || launch.pin === undefined || launch.generation === undefined || launch.origin.length) continue;
       // Native image hashed before and after the final frame (foreground group included), link and argv; one final cmdline read.
       const native = launch.exe === launch.entry, build = native ? runningBuild(p.pid) : undefined, observed = JSON.stringify(observe(launch));
-      const { raw, argv } = cmd(p.pid), identity = frame(p.pid, launch.group), args = argsOf(launch, readlinkSync(`/proc/${p.pid}/exe`), argv);
+      const { raw, argv } = cmd(p.pid), identity = frame(p.pid, launch.group, launch), args = argsOf(launch, readlinkSync(`/proc/${p.pid}/exe`), argv);
       if (observed !== bytes || name !== basename(file(root, identity)) || JSON.stringify(identity) !== JSON.stringify(p) || sha(raw) !== launch.argv ||
           !args || digest(args) !== launch.invocation || pinOf(launch.host, args) !== launch.pin || (native && runningBuild(p.pid) !== build)) return refused;
       if (build && qualifiedBuild(launch.host, PIN_FLAG[launch.host]!, build)) runs.push({ evidence: launch, pin: launch.pin, nativeId: launch.run, generation: launch.generation,
