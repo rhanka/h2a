@@ -9,7 +9,6 @@ import { verifyRemoteProfile, type RemoteClientProfile } from "./remote-profile.
 
 const NOW = Date.parse("2026-12-19T12:00:00.000Z");
 const keys = generateKeyPairSync("ed25519");
-const publicKey = (keys.publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
 
 function doc(host: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -30,9 +29,11 @@ function doc(host: string, overrides: Record<string, unknown> = {}): Record<stri
     ...overrides,
   };
 }
-function candidate(value: Record<string, unknown>): RemoteProfileCandidate {
+function candidate(value: Record<string, unknown>, key = keys, authority = { profile: value.profile, clusterId: value.clusterId }): RemoteProfileCandidate {
   const bytes = Buffer.from(JSON.stringify(value));
-  return { bytes, trust: { kind: "signed", publicKey, signature: sign(null, bytes, keys.privateKey).toString("base64") } };
+  const pub = (key.publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
+  const trust = { kind: "signed" as const, publicKey: pub, signature: sign(null, bytes, key.privateKey).toString("base64") };
+  return { bytes, trust, authority } as RemoteProfileCandidate;
 }
 const verified = (c: RemoteProfileCandidate): RemoteClientProfile => verifyRemoteProfile(c.bytes, c.trust, { now: NOW });
 
@@ -90,6 +91,37 @@ describe("Remote V6 chooser — RED: silent preprod", () => {
     expect(() => chooseRemoteCluster([company], { now: NOW, choice: { clusterId: "acme-cluster-1", qualification: "yes" as unknown as boolean } }))
       .toThrow(/malformed choice/u);
     expect(() => chooseRemoteCluster("x" as unknown as RemoteProfileCandidate[], { now: NOW })).toThrow(/candidates/u);
+  });
+});
+
+describe("Remote V6 chooser — review 1 RED", () => {
+  it("refuses an existing qualification binding upgraded without an explicit qualification choice", () => {
+    const next = candidate(doc("remote.preprod.sentropic.example", { profile: "qualification", clusterId: "sentropic-qual", meshId: "mesh-preprod", revision: 4 }));
+    expect(() => chooseRemoteCluster([next], { now: NOW, bound: verified(qualification) })).toThrow(/explicit qualification/u);
+    expect(chooseRemoteCluster([next], { now: NOW, bound: verified(qualification), choice: { clusterId: "sentropic-qual", qualification: true } }))
+      .toEqual({ kind: "chosen", profile: verified(next) });
+  });
+
+  it("decides on and returns one snapshot when the candidate changes between reads", () => {
+    const first = candidate(doc("remote.acme.example:8443", { clusterId: "acme-cluster-1", revision: 4 }));
+    const second = candidate(doc("remote.acme.example:8443", { clusterId: "acme-cluster-1", revision: 5, scopes: ["openid"] }));
+    let reads = 0;
+    const shifting = {
+      get bytes() { return reads++ === 0 ? first.bytes : second.bytes; },
+      get trust() { return reads > 1 ? second.trust : first.trust; },
+      authority: first.authority,
+    } as RemoteProfileCandidate;
+    expect(chooseRemoteCluster([shifting], { now: NOW, bound: verified(company) })).toEqual({ kind: "chosen", profile: verified(first) });
+  });
+
+  it("never offers a production claim backed only by company trust", () => {
+    const companyKeys = generateKeyPairSync("ed25519");
+    const claim = candidate(doc("remote.sentropic.example", { profile: "production", clusterId: "sentropic-prod" }), companyKeys,
+      { profile: "enterprise", clusterId: "acme-cluster-1" });
+    expect(chooseRemoteCluster([claim, company], { now: NOW })).toEqual({ kind: "menu", offers: [verified(company)] });
+    expect(() => chooseRemoteCluster([claim], { now: NOW, choice: { clusterId: "sentropic-prod" } })).toThrow(/no verified profile/u);
+    const unscoped = { bytes: production.bytes, trust: production.trust } as RemoteProfileCandidate;
+    expect(chooseRemoteCluster([unscoped], { now: NOW })).toEqual({ kind: "menu", offers: [] });
   });
 });
 
