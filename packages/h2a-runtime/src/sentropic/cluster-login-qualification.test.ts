@@ -4,7 +4,7 @@
 // candidates are injected fixtures. The fetch is a spy that refuses, so no network call leaves the test.
 // Fictitious hosts and keys only.
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import { authFilePath, readAuth, serverKey, writeAuth, type SentropicAuthToken }
 import { configAuthScope, qualificationPublishConfig, resolveAllPublishConfigs, resolvePublishConfig, SENTROPIC_ENVIRONMENTS, type SentropicPublishConfig } from "./publish-config.js";
 import type { RemoteProfileCandidate } from "./remote-chooser.js";
 import type { RemoteClientProfile } from "./remote-profile.js";
+import { bindingsDir, writeBinding } from "./workspace-binding.js";
 
 // Absent at start: no user config, no registry and no default cluster. The registry import may create it.
 const HOME = join(process.cwd(), "tmp", "cluster-login-qualification-absent-home");
@@ -36,7 +37,7 @@ function qualification(trusted = keys): RemoteProfileCandidate {
   return { bytes, trust: { kind: "signed", publicKey, signature }, authority: { profile: "qualification", clusterId: "acme-qual" } };
 }
 
-async function login(args: string[], { env = ENV, remoteProfiles = [] as RemoteProfileCandidate[], verb = "login" } = {}) {
+async function login(args: string[], { env = ENV, remoteProfiles = [] as RemoteProfileCandidate[], verb = "login", workspace = "local-ws-fixture" } = {}) {
   const err: string[] = [];
   const out: string[] = [];
   let code = 0;
@@ -56,7 +57,7 @@ async function login(args: string[], { env = ENV, remoteProfiles = [] as RemoteP
     sentropic: {
       env, homeDir: () => HOME, fetch, openBrowser, now: () => Date.now(), remoteProfiles: () => remoteProfiles,
       err: (line) => { err.push(line); }, setExitCode: (c) => { code = c; },
-      out: (line: string) => { out.push(line); }, cwd: () => HOME, resolveWorkspace: () => "local-ws-fixture",
+      out: (line: string) => { out.push(line); }, cwd: () => HOME, resolveWorkspace: () => workspace,
     } as never,
   });
   await program.parseAsync(["node", "h2a", "cluster", verb, ...args]);
@@ -153,6 +154,25 @@ describe("h2a cluster login — no built-in preprod and no fallback", () => {
     expect(status.federation).toBe("prod");
     expect(status.federations.map(({ federation }) => federation)).toEqual(["prod"]);
     expect(readFileSync(authFilePath(HOME), "utf8")).toBe(before);
+    expect(run.urls).toEqual([]);
+  });
+  it("status migrates nothing for a non-selected federation: its legacy token and workspace binding keep their bytes", async () => {
+    const company = { name: "company", issuer: "https://id.company.example", mcpUrl: "https://mcp.company.example/api/v1/mcp", clientId: "h2a-company" };
+    const workspace = `ws:${"a".repeat(64)}`;
+    mkdirSync(join(HOME, ".config", "sentropic", "h2a"), { recursive: true });
+    writeFileSync(join(HOME, ".config", "sentropic", "h2a", "config.json"), JSON.stringify({ sentropic: { federations: [company] } }));
+    // Legacy origin-keyed records that a scoped read of "company" would migrate into its federation namespace.
+    writeFileSync(authFilePath(HOME), `${JSON.stringify({ [serverKey(company.mcpUrl)]: { server: serverKey(company.mcpUrl), issuer: company.issuer, federation: "company",
+      resource: company.mcpUrl, accessToken: "company-legacy-token", expiresAt: "2099-01-01T00:00:00.000Z", subject: "user-fixture" } }, null, 2)}\n`, { mode: 0o600 });
+    writeBinding({ localWorkspace: workspace, federation: "company", server: company.mcpUrl, workspaceId: "ws-company-fixture", subject: "user-fixture" }, HOME);
+    const snapshot = () => [readFileSync(authFilePath(HOME), "utf8"),
+      ...readdirSync(bindingsDir(HOME)).sort().map((name) => `${name}=${readFileSync(join(bindingsDir(HOME), name), "utf8")}`)];
+    const before = snapshot();
+    const run = await login(["--federation", "prod", "--json"], { verb: "status", workspace });
+    expect(run.code).toBe(0);
+    const status = JSON.parse(run.out) as { federations: { federation: string }[] };
+    expect(status.federations.map(({ federation }) => federation)).toEqual(["prod", "company"]);
+    expect(snapshot()).toEqual(before);
     expect(run.urls).toEqual([]);
   });
 });
