@@ -2,10 +2,9 @@
 // One live launch, process birth, native sid/generation/incarnation and the
 // provider session/thread form one execution tuple. A local secret keys it
 // into a stable, opaque runId. Title, path or sid alone never names a run.
-// Observations are never supplied by the caller: every proof, resolution and
-// post-wait recheck re-reads the trusted local sources (complete native
-// inventory + provider evidence). Unavailable or incomplete evidence refuses.
-// Site pairing (Q) and the key store are later increments.
+// Every proof, resolution and post-wait recheck re-reads the trusted local
+// sources itself; unavailable or incomplete evidence refuses. Site pairing (Q)
+// and the key store are later increments.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { ProviderEvidence } from "@sentropic/h2a-runtime/provider-evidence";
 import type { RemoteNativeInventoryReader } from "./catalogue-watch.js";
@@ -73,7 +72,6 @@ async function observeRuns(sources: RunSources): Promise<unknown[] | undefined> 
         sid: nativeCatalogueSid(owners[0]!.id), generation: owners[0]!.generation, incarnation: owners[0]!.incarnation,
         providerSession: run.providerSession, providerThread: run.providerThread };
     });
-    // A provider without one running native owner makes the inventory incomplete.
     return tuples.some((t) => !t) ? undefined : tuples;
   } catch { return undefined; }
 }
@@ -105,16 +103,15 @@ export function resolveRun(key: Uint8Array, runId: unknown, candidates: unknown)
 export async function proveLiveRun(key: Uint8Array, pinned: unknown, sources: RunSources): Promise<RunProof | RunRefusal> {
   const launch = tupleOf(pinned);
   if (!launch) return refuse("malformed-evidence");
-  idOf(key, launch);
+  const runId = idOf(key, launch);
   const observed = await observeRuns(sources);
   if (!observed) return refuse("run-not-live");
   const tuples = inventoryOf(observed);
   if (!Array.isArray(tuples)) return tuples;
-  const birth = ["bootId", "pidNamespace", "pid"];
-  const live = tuples.find((t) => project(t, birth) === project(launch, birth));
+  const live = tuples.find((t) => project(t, SAME_EXECUTION[1]) === project(launch, SAME_EXECUTION[1]));
   if (!live) return refuse("run-not-live");
   if (FIELDS.some((f) => live[f] !== launch[f])) return refuse("run-changed");
-  return { ok: true, runId: idOf(key, launch), tuple: launch };
+  return { ok: true, runId, tuple: launch };
 }
 
 /** Resolve a runId against a fresh live inventory only. */
