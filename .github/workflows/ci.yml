@@ -434,7 +434,7 @@ jobs:
         run: if [ -n "${TMPDIR:-}" ]; then rm -rf "$TMPDIR"; fi
 
   build-and-test:
-    needs: [m17-qualification, bulk-qualification, node-shard]
+    needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]
     # A skipped required check can satisfy branch protection. Run and FAIL when
     # a producer fails/cancels; dependency status is never itself a pass.
     # Runner image pin: the matrix label stays ubuntu-latest because it IS the
@@ -492,6 +492,14 @@ jobs:
         env:
           SHARDS_RESULT: ${{ needs.node-shard.result }}
         run: test "$SHARDS_RESULT" = success
+      # C3: the base-owned 150 verdict binds both legs. A PR needs a successful
+      # size job; a push to main needs its intentional PR-only skip. Any other
+      # result (failure, cancelled, missing) fails the required check.
+      - name: Require the base-owned 150 verdict
+        env:
+          EVENT: ${{ github.event_name }}
+          PROD_LINES_RESULT: ${{ needs.prod-lines.result }}
+        run: test "$EVENT/$PROD_LINES_RESULT" = pull_request/success || test "$EVENT/$PROD_LINES_RESULT" = push/skipped
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
