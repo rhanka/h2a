@@ -69,7 +69,7 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // Remote identity (increment 1): adds `h2a remote identity [--config-dir <path>] [--json]`
 // (+53 bytes, cli.ts renderCliHelp only).
 // Remote identity --create (increment 2): adds `[--create]` (+11 bytes, cli.ts renderCliHelp only).
-const CORE_HELP_SHA256 = "92c096492797344164999cdc055c1e200b21d90adc452c884858570b36c8b2bf";
+const CORE_HELP_SHA256 = "d1342df288882be9b59dfce9b609cddcb7b7cd7dc7e580b5662043cc9971dc56";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -91,9 +91,9 @@ function missing(message) {
 }
 
 export async function resolve(specifier, context, nextResolve) {
-  if (specifier === "@sentropic/h2a-runtime") {
+  if (specifier === "@sentropic/h2a-runtime" || specifier.startsWith("@sentropic/h2a-runtime/")) {
     if (marker) appendFileSync(marker, "runtime\\n");
-    if (mode === "missing") throw missing("Cannot find package @sentropic/h2a-runtime");
+    if (mode === "missing") throw missing("Cannot find package " + specifier);
     if (mode === "incompatible") {
       return {
         shortCircuit: true,
@@ -120,14 +120,14 @@ export async function resolve(specifier, context, nextResolve) {
   return loader;
 }
 
-function runBinary(args, mode) {
+function runBinary(args, mode, entry = BIN) {
   const sandbox = mkdtempSync(join(tmpdir(), "h2a-dispatch-golden-"));
   try {
     const marker = join(sandbox, "runtime-imports.log");
     const loader = writeRuntimeLoader(sandbox);
     const result = spawnSync(
       process.execPath,
-      ["--no-warnings", "--experimental-loader", loader, BIN, ...args],
+      ["--no-warnings", "--experimental-loader", loader, entry, ...args],
       {
         cwd: sandbox,
         encoding: "utf8",
@@ -155,7 +155,7 @@ function runBinary(args, mode) {
 }
 
 function assertCoreHelp(result) {
-  assert.equal(result.exit, 0);
+  assert.equal(result.exit, 0, result.stderr);
   assert.equal(result.stderr, "");
   assert.equal(result.runtimeImported, false);
   assert.equal(result.configHomeCreated, false);
@@ -195,7 +195,8 @@ function assertCoreHelp(result) {
   // + 53 for `h2a remote identity [--config-dir <path>] [--json]` (increment 1).
   // + 11 for `[--create]` on `h2a remote identity` (increment 2).
   // + 116 for the `h2a sessions --muse` usage line.
-  assert.equal(Buffer.byteLength(result.stdout), 17813);
+  // - 94 for the claim-based conductor help line (#1098).
+  assert.equal(Buffer.byteLength(result.stdout), 17719);
 }
 
 function assertMissingRuntime(result, firstToken) {
@@ -207,6 +208,21 @@ function assertMissingRuntime(result, firstToken) {
     configHomeCreated: false
   });
 }
+
+test("core package loads with the runtime and all its subpaths absent", () => {
+  const entry = fileURLToPath(import.meta.resolve("@sentropic/h2a"));
+  const result = runBinary([], "missing", entry);
+  assert.equal(result.exit, 0, result.stderr);
+  assert.equal(result.runtimeImported, false);
+});
+
+test("native init and focus serve help start without the runtime peer", () => {
+  for (const args of [["init"], ["focus", "serve", "--help"]]) {
+    const result = runBinary(args, "missing");
+    assert.equal(result.exit, 0, result.stderr);
+    assert.equal(result.runtimeImported, false);
+  }
+});
 
 test("binary golden: core help spellings stay local with the runtime absent", () => {
   for (const args of [["help"], ["--help"], ["-h"]]) {
