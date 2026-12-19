@@ -309,32 +309,30 @@ describe("15b-1 review fixes", () => {
     expect(readPinnedProviderRuns(root)).toEqual(none);
   });
 
-  test.each(["startNativeSession", "startNativeSessionSingleShot"])("%s binds the raw host reply to the --id it sent; malformed reply fields bind nothing", async path => {
-    for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "REMOTE_CLI_CONFIG_HOME"]) vi.stubEnv(key, dir);
-    const hostDir = join(dir, "h"), socket = join(hostDir, "fake.sock"), overrides = join(dir, "reply.json"), seen = join(dir, "seen");
-    mkdirSync(hostDir, { mode: 0o700 });
-    writeFileSync(overrides, "{}"); writeFileSync(seen, "");
-    children.push(spawn(process.execPath, ["--input-type=module", "-e", FAKE_HOST, socket, overrides, seen], { stdio: "ignore" }));
-    for (let i = 0; i < 100 && !existsSync(socket); i++) await new Promise(r => setTimeout(r, 20));
-    vi.stubEnv("H2A_NATIVE_SOCKET", socket);
-    const name = "h2a-native-fixture";
-    const start = path === "startNativeSession" ? startNativeSession : startNativeSessionSingleShot;
-    qualify();
-    const read = async (fields: Record<string, unknown>) => {
-      rmSync(launches(), { recursive: true, force: true });
-      live("claude", ARGS);
-      writeFileSync(overrides, JSON.stringify({ incarnation: "inc-native", pid: L, ...CLI, ...fields }));
-      await start("claude", entry("claude"), cwd, ARGS, "native-fixture", { sessionClass: "human" });
+  // One launch per test: the sync path bootstraps two cold Node `op` children per
+  // launch (probe + create, ~200 ms each on Node 22), so eight launches in one
+  // test overran the 5 s budget on loaded Node 22 runners.
+  const replies: Array<[string, Record<string, unknown>]> = [["a well-formed reply", {}], ["another id", { id: "h2a-other-run" }],
+    ["a numeric incarnation", { incarnation: 7 }], ["an empty incarnation", { incarnation: "" }], ["a numeric generation", { generation: 7 }],
+    ["an empty generation", { generation: "" }], ["a null generation", { generation: null }], ["no incarnation", { incarnation: undefined }]];
+  describe.each(["startNativeSession", "startNativeSessionSingleShot"])("%s binds the raw host reply to the --id it sent; malformed reply fields bind nothing", path => {
+    test.each(replies)("%s", async (_label, fields) => {
+      for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "REMOTE_CLI_CONFIG_HOME"]) vi.stubEnv(key, dir);
+      const hostDir = join(dir, "h"), socket = join(hostDir, "fake.sock"), overrides = join(dir, "reply.json"), seen = join(dir, "seen");
+      mkdirSync(hostDir, { mode: 0o700 });
+      writeFileSync(overrides, JSON.stringify({ incarnation: "inc-native", pid: L, ...CLI, ...fields })); writeFileSync(seen, "");
+      children.push(spawn(process.execPath, ["--input-type=module", "-e", FAKE_HOST, socket, overrides, seen], { stdio: "ignore" }));
+      for (let i = 0; i < 100 && !existsSync(socket); i++) await new Promise(r => setTimeout(r, 20));
+      vi.stubEnv("H2A_NATIVE_SOCKET", socket);
+      const name = "h2a-native-fixture";
+      qualify(); live("claude", ARGS);
+      await (path === "startNativeSession" ? startNativeSession : startNativeSessionSingleShot)("claude", entry("claude"), cwd, ARGS, "native-fixture", { sessionClass: "human" });
       expect(readdirSync(launches())).toHaveLength(1);
-      return readPinnedProviderRuns(root);
-    };
-    expect((await read({})).runs.map(runRow)).toEqual([[PIN, name, "gen-native", "inc-native", L, P]]);
-    expect(readFileSync(seen, "utf8")).toBe(`${name}\n`);
-    expect(await read({ id: "h2a-other-run" })).toEqual(none);
-    expect(await read({ incarnation: 7 })).toEqual(none);
-    expect(await read({ incarnation: "" })).toEqual(none);
-    for (const generation of [7, "", null]) expect(await read({ generation }), JSON.stringify(generation)).toEqual(none);
-    expect(await read({ incarnation: undefined })).toEqual(none);
+      expect(readFileSync(seen, "utf8")).toBe(`${name}\n`);
+      const scan = readPinnedProviderRuns(root);
+      if (Object.keys(fields).length) expect(scan).toEqual(none);
+      else expect(scan.runs.map(runRow)).toEqual([[PIN, name, "gen-native", "inc-native", L, P]]);
+    });
   });
 });
 
