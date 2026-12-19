@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import { runInNewContext } from "node:vm";
 import { setFlagsFromString } from "node:v8";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -148,5 +149,70 @@ describe("secret-scrubber", () => {
     const one = collect(["x"]);
     one.scrubber.feed("axb");
     expect(one.text()).toBe("a[REDACTED]b");
+  });
+
+  it("commits masking state before calling the sink, so re-entrant feed()/end() from the sink cannot corrupt the stream", () => {
+    // Idle flush: the sink feeds again while receiving the idle marker.
+    const out: string[] = [];
+    let reenter = true;
+    const idle = createSecretStreamScrubber(["fict-KEY", "ab"], {
+      flushMs: 25,
+      emit: (text) => {
+        out.push(text);
+        if (reenter && text === "[REDACTED]") { reenter = false; idle.feed("afict-"); }
+      },
+    });
+    idle.feed("fict-");
+    vi.advanceTimersByTime(25);
+    idle.feed("KEYb");
+    expect(out.join("")).toBe("[REDACTED]a[REDACTED]b");
+    expect(out.join("")).not.toContain("ab");
+
+    // Terminal path: a feed from the end() callback is dropped, never emitted after the terminal flush.
+    const tail: string[] = [];
+    const terminal = createSecretStreamScrubber(["fict-KEY"], {
+      emit: (text) => { tail.push(text); terminal.feed("KEY plain"); },
+    });
+    terminal.feed("last fict-");
+    terminal.end();
+    expect(tail.join("")).toBe("last [REDACTED]");
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Synchronous path: a feed from inside feed()'s emit sees committed state.
+    const sync: string[] = [];
+    let once = true;
+    const nested = createSecretStreamScrubber(["fict-KEY"], {
+      emit: (text) => { sync.push(text); if (once) { once = false; nested.feed("KEY!"); } },
+    });
+    nested.feed("go fict-");
+    nested.feed("x fict-KEY.");
+    expect(sync.join("")).toBe("go [REDACTED]!x [REDACTED].");
+  });
+
+  it("matches a dense, self-overlapping 1 MiB chunk with bounded scratch memory", () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const out: string[] = [];
+    const scrubber = createSecretStreamScrubber(["xx", "xxx", "fict-KEY"], { emit: (text) => out.push(text) });
+    const chunk = `${"x".repeat(1024 * 1024)}.`;
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    scrubber.feed(chunk);
+    const growth = process.memoryUsage().heapUsed - before;
+    expect(out.join("")).toBe("[REDACTED].");
+    expect(growth).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it("redacts across every UTF-8 byte cut when bytes are decoded with a shared StringDecoder", () => {
+    const secret = "fict-\u00e9\u{1f511}-key";
+    const bytes = Buffer.from(`<${secret}>`, "utf8");
+    for (let cut = 1; cut < bytes.length; cut++) {
+      const decoder = new StringDecoder("utf8");
+      const { scrubber, text } = collect([secret]);
+      scrubber.feed(decoder.write(bytes.subarray(0, cut)));
+      scrubber.feed(decoder.write(bytes.subarray(cut)));
+      scrubber.feed(decoder.end());
+      expect(text(), `cut ${cut}`).toBe("<[REDACTED]>");
+    }
   });
 });
