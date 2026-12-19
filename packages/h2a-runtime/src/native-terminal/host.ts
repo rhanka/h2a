@@ -1,6 +1,6 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, readdirSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { LaneAccountSourceError, validCredentialValue } from "../lane-account-source.js";
 import { createSecretStreamScrubber, type SecretStreamScrubber } from "../secret-scrubber.js";
 
@@ -760,7 +760,7 @@ const REDACT_FILE_MAX_BYTES = 65_536;
  * file, an oversized one, and an empty or multi-line value. The read is bounded.
  */
 function consumeRedactFile(path: string): string {
-  if (!isAbsolute(path)) throw new TypeError("terminal redactFile must be an absolute path");
+  assertLaneAuthRedactPath(path);
   let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -780,6 +780,32 @@ function consumeRedactFile(path: string): string {
     unlinkSync(path);
   }
 }
+
+/** A private directory owned by this uid, never a symlink. */
+const privateDir = (path: string): boolean => {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
+};
+
+/**
+ * Confine a redactFile to the lane-auth handoff `<…>/h2a-lane-auth/<lane>-<16 hex>/redact` (#1140): normalized, no
+ * symlinked component, private lane and lane-root dirs. Checked before any open or unlink, so a refused path is kept.
+ */
+function assertLaneAuthRedactPath(path: string): void {
+  const laneDir = dirname(path);
+  const laneRoot = dirname(laneDir);
+  let real: string | undefined;
+  try { real = realpathSync(laneDir); } catch { /* refused below */ }
+  if (!isAbsolute(path) || resolve(path) !== path || basename(path) !== "redact" || real !== laneDir ||
+      !/^[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$/.test(basename(laneDir)) || basename(laneRoot) !== "h2a-lane-auth" ||
+      !privateDir(laneDir) || !privateDir(laneRoot)) {
+    throw new TypeError("terminal redactFile must be the redact file of a private lane-auth handoff directory");
+  }
+}
+
+/** First step of a create: the one-shot file is consumed (and unlinked) even when the create is refused afterwards. */
+const redactScrubber = (options: NativeTerminalCreateOptions): BoundScrubber | undefined =>
+  options.redactFile === undefined ? undefined : boundScrubber(consumeRedactFile(options.redactFile));
 
 /** A secret stream scrubber whose sink is bound once the PTY relay exists; built before spawn so a refusal spawns nothing. */
 type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
@@ -1185,12 +1211,16 @@ export class NativeTerminalHost {
   }
 
   async createAsync(options: NativeTerminalCreateOptions, signal?: AbortSignal): Promise<NativeTerminalSessionState> {
-    return withNativeCreationRegistryTurn(this.#registryPath ?? resolveRegistryPath(), () => this.create(options), signal);
+    // Consumed before the abortable registry wait: a create cancelled while queued still leaves no one-shot file.
+    const scrubber = redactScrubber(options);
+    return withNativeCreationRegistryTurn(this.#registryPath ?? resolveRegistryPath(), () => this.#create(options, scrubber), signal);
   }
 
   create(options: NativeTerminalCreateOptions): NativeTerminalSessionState {
-    // First: the one-shot file is unlinked even when this create is refused below.
-    const scrubber = options.redactFile === undefined ? undefined : boundScrubber(consumeRedactFile(options.redactFile));
+    return this.#create(options, redactScrubber(options));
+  }
+
+  #create(options: NativeTerminalCreateOptions, scrubber: BoundScrubber | undefined): NativeTerminalSessionState {
     if (options.launchFence && (options.launchFence.generation !== this.#generation ||
         typeof options.launchFence.incarnation !== "string" ||
         !/^[0-9a-f-]{36}$/.test(options.launchFence.incarnation))) {

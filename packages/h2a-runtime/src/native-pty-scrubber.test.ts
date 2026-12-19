@@ -149,6 +149,7 @@ describe("native PTY secret scrubbing (#1140 inc 3a)", () => {
     const linkedLane = join(dir, "h2a-lane-auth", "lane-linked00000000");
     symlinkSync(realLane, linkedLane);
     redactFile(undefined, undefined, "redact", realLane);
+    redactFile(undefined, undefined, "redact", lane); // reached only through the non-normalized spelling below
     const outside = [
       redactFile(undefined, undefined, "secret", lane), // the sibling wrapper handoff
       redactFile(undefined, undefined, "redact", dir), // not under a lane dir
