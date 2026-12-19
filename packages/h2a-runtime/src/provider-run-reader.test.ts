@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const vfs = vi.hoisted(() => ({ files: new Map<string, string>(), links: new Map<string, string>(), denied: new Set<string>(),
+const vfs = vi.hoisted(() => ({ files: new Map<string, string | Buffer>(), links: new Map<string, string>(), denied: new Set<string>(),
   qualified: new Set<string>(), hook: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
@@ -20,7 +20,7 @@ vi.mock("node:fs", async original => {
     vfs.hook?.(p);
     const value = vfs.denied.has(p) ? undefined : vfs.files.get(p);
     if (value === undefined) throw fail(p);
-    return o ? value : Buffer.from(value);
+    return typeof value !== "string" ? (o ? value.toString(o) : value) : o ? value : Buffer.from(value);
   };
   const readlinkSync = (p: never, o?: never) => {
     if (!virtual(p)) return fs.readlinkSync(p, o);
@@ -41,7 +41,7 @@ import { createServer } from "node:net"; import { appendFileSync, chmodSync, rea
 const [socket, overrides, seen] = process.argv.slice(1);
 const result = (op, params) => op === "ping" ? { protocolVersion: 1, generation: "gen-native", hostPid: process.pid, launchFence: true }
   : op === "list" ? [] : op === "create" ? (appendFileSync(seen, params.id + "\\n"),
-    { id: params.id, generation: "gen-native", status: "running", exit: null, applicationIncarnation: "app-native", foregroundRevision: 1, ...JSON.parse(readFileSync(overrides, "utf8")) }) : null;
+    Object.fromEntries(Object.entries({ id: params.id, generation: "gen-native", status: "running", exit: null, applicationIncarnation: "app-native", foregroundRevision: 1, ...JSON.parse(readFileSync(overrides, "utf8")) }).filter(e => e[1] !== null))) : null;
 createServer(c => { let buf = ""; c.setEncoding("utf8").on("data", d => { buf += d;
   for (let i; (i = buf.indexOf("\\n")) >= 0; buf = buf.slice(i + 1)) { const r = JSON.parse(buf.slice(0, i));
     c.write(JSON.stringify({ version: 1, id: r.id, ok: true, result: result(r.operation, r.params) }) + "\\n"); } }); })
@@ -321,7 +321,7 @@ describe("15b-1 review fixes", () => {
     expect(await read({ id: "h2a-other-run" })).toEqual(none);
     expect(await read({ incarnation: 7 })).toEqual(none);
     expect(await read({ incarnation: "" })).toEqual(none);
-    if (path === "startNativeSession") expect(await read({ generation: 7 })).toEqual(none);
+    for (const generation of [7, "", null]) expect(await read({ generation }), JSON.stringify(generation)).toEqual(none);
     expect(await read({ incarnation: undefined })).toEqual(none);
   });
 });
@@ -441,5 +441,41 @@ describe("15b-1 final ruling", () => {
     vfs.hook = p => { if (p === path && ++reads === 2) vfs.files.set(path, "\x7fELF replaced image\n"); };
     expect(readPinnedProviderRuns(root)).toEqual(refused);
     expect(reads).toBe(2);
+  });
+});
+
+describe("15b-1 final ruling fix 2", () => {
+  test("beside a valid run, a pinned record without its argv digest or with a malformed birth refuses the scan", () => {
+    launch(ARGS); qualify();
+    const record = JSON.parse(readFileSync(recordPath(), "utf8")), { argv: _drop, ...noArgv } = record, frame = { ...record.agentProcessIdentity, pid: Q };
+    for (const row of [noArgv, { ...record, leaderBirth: "0" }, { ...record, parentBirth: "abc" }, { ...record, leaderBirth: 500 },
+      { ...record, parentBirth: "0500" }, { ...record, leaderBirth: "99999999999999999999" }]) {
+      writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...row, agentProcessIdentity: frame }), { mode: 0o600 });
+      expect(readPinnedProviderRuns(root), JSON.stringify(row)).toEqual(refused);
+    }
+  });
+
+  test("a zero live birth for the PTY leader, also the provider's parent, writes no launch record", () => {
+    live("claude", ARGS);
+    vfs.files.set(`/proc/${L}/stat`, stat(L, 1, L, 0));
+    expect(providerLaunch("claude", entry("claude"), ARGS, cwd, RUN, "human", { PATH: dir })(L, CLI, BOUND)).toBeUndefined();
+    expect(existsSync(launches())).toBe(false);
+  });
+
+  test("a changed argv byte that decodes to the same text refuses the scan", () => {
+    live("claude", ARGS);
+    const path = `/proc/${P}/cmdline`, bytes = (b: string) => Buffer.from(cmdline([`/fixture${b}/claude`, ...ARGS]), "latin1");
+    vfs.files.set(path, bytes("\xff"));
+    expect(providerLaunch("claude", entry("claude"), ARGS, cwd, RUN, "human", { PATH: dir })(L, CLI, BOUND)?.pin).toBe(PIN);
+    qualify();
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    vfs.files.set(path, bytes("\xfe"));
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("claude: a leading --session-id followed by the --from-pr session picker pins nothing", () => {
+    qualify();
+    expect(launch([...ARGS, "--from-pr", "123"])?.pin).toBeUndefined();
+    expect(readPinnedProviderRuns(root)).toEqual(none);
   });
 });
