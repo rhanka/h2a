@@ -143,6 +143,52 @@ export function assertSingleHoistedMesh(records) {
   if (nested.length) throw new Error(`prototype_nested_llm_mesh:${nested.sort().join(',')}`);
 }
 
+/**
+ * Payload paths reachable from `starts` through required edges only. A name
+ * listed in a record's optionalDependencies is an optional edge (npm lets
+ * optionalDependencies override dependencies). Anything left out is reached
+ * only through an optional dependency: npm may drop it when its native build
+ * fails (tree-sitter-lua has no win32 prebuild) instead of failing the install.
+ */
+export function requiredPaths(records, starts) {
+  const rootName = records.get('')?.name, seen = new Set(), queue = starts.filter(path => records.has(path));
+  const resolveFrom = (requester, name) => {
+    if (name === rootName) return '';
+    for (let cursor = requester; ; cursor = cursor.includes('/node_modules/') ? cursor.slice(0, cursor.lastIndexOf('/node_modules/')) : '') {
+      const candidate = cursor ? `${cursor}/node_modules/${name}` : `node_modules/${name}`;
+      if (records.has(candidate)) return candidate;
+      if (!cursor) return undefined;
+    }
+  };
+  while (queue.length) {
+    const path = queue.pop();
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const info = records.get(path);
+    for (const name of Object.keys(info.dependencies ?? {})) {
+      if (info.optionalDependencies?.[name] !== undefined) continue;
+      const target = resolveFrom(path, name);
+      if (target !== undefined && !seen.has(target)) queue.push(target);
+    }
+  }
+  return seen;
+}
+
+/** Marks optional-only slots on the root manifest and returns its shrinkwrap. */
+export function closedShrinkwrap(pkg, records, top, starts) {
+  const required = requiredPaths(records, starts);
+  const optionalTop = Object.fromEntries(Object.entries(pkg.dependencies).filter(([name]) => !required.has(top.get(name))));
+  if (Object.keys(optionalTop).length) pkg.optionalDependencies = optionalTop; else delete pkg.optionalDependencies;
+  const lock = { name: pkg.name, version: pkg.version, lockfileVersion: 3, requires: true, packages: {
+    '': { name: pkg.name, version: pkg.version, dependencies: pkg.dependencies, ...(pkg.optionalDependencies && { optionalDependencies: pkg.optionalDependencies }), engines: pkg.engines, bundleDependencies: pkg.bundleDependencies }
+  } };
+  for (const [path, info] of [...records].sort(([a], [b]) => a.localeCompare(b))) if (path) lock.packages[path] = {
+    name: info.name, version: info.version, inBundle: true, dependencies: info.dependencies ?? {},
+    ...(info.optionalDependencies && { optionalDependencies: info.optionalDependencies }), ...(!required.has(path) && { optional: true })
+  };
+  return lock;
+}
+
 export async function buildPackagingPrototype(root, { buildId, managedRoot } = {}) {
   return buildPayload(root, { buildId, managedRoot });
 }
@@ -319,6 +365,10 @@ async function buildPayload(root, { buildId, managedRoot, releaseVersion, packag
       }
       const child = claimDirect(name, directory);
       metadata.dependencies[name] = childVersion(name, directory, child);
+      // Keep the optional edge: a failed native build of it must not fail the install.
+      if (original.optionalDependencies?.[name] !== undefined && original.dependencies?.[name] === undefined) {
+        (metadata.optionalDependencies ??= {})[name] = metadata.dependencies[name];
+      }
     }
     for (const name of forcedSiblings) {
       const directory = dependencyDirectory(name, source, release);
@@ -371,6 +421,8 @@ async function buildPayload(root, { buildId, managedRoot, releaseVersion, packag
     engines: { node: release ? '^22.22.1 || ^24.0.0' : '>=22' },
     dependencies: Object.fromEntries([...top].sort(([a], [b]) => a.localeCompare(b)).map(([name, path]) => [name, records.get(path).version])),
     bundleDependencies: [...top.keys()].sort() };
+  // Top-level slots reached only through optional edges stay optional for npm.
+  const lock = closedShrinkwrap(pkg, records, top, ['', corePath, runtimePath]);
   write(join(root, 'package.json'), pkg);
   if (!release) {
     mkdirSync(join(root, 'dist'));
@@ -380,12 +432,6 @@ async function buildPayload(root, { buildId, managedRoot, releaseVersion, packag
   // Single-mesh gate: fail the build here instead of shipping a divergent
   // image the 0.25.0 guard would refuse at runtime.
   assertSingleHoistedMesh(records);
-  const lock = { name: pkg.name, version, lockfileVersion: 3, requires: true, packages: {
-    '': { name: pkg.name, version, dependencies: pkg.dependencies, engines: pkg.engines, bundleDependencies: pkg.bundleDependencies }
-  } };
-  for (const [path, info] of [...records].sort(([a], [b]) => a.localeCompare(b))) if (path) lock.packages[path] = {
-    name: info.name, version: info.version, inBundle: true, dependencies: info.dependencies ?? {}
-  };
   write(join(root, 'npm-shrinkwrap.json'), lock);
   if (release) write(join(root, 'payload-build.json'), { schemaVersion: 1, buildId, packageName, packageVersion: version,
     coreVersion, runtimeVersion, transport: atCore('dist/runtime/mcp/transport/streamable-http.js'),
