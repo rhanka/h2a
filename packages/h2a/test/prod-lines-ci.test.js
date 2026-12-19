@@ -243,9 +243,10 @@ function fixture({ baseTool = true } = {}) {
  * Three main commits E, B and T each carry a distinct policy; only B's
  * exemption covers H. `moved`: fork = E -> B -> T (E is the stale event base).
  * `stale`: fork -> B -> E -> T (B is an older main commit than E). `same`:
- * fork -> B with E = B = T and `lines` production lines.
+ * fork -> B with E = B = T and `lines` production lines. `exempt: false` keeps
+ * the distinct policies but gives B no exemption, so only the 150 limit applies.
  */
-function policyFixture(shape, lines = 151) {
+function policyFixture(shape, lines = 151, { exempt = true } = {}) {
   const { lab, repo } = labFor('prod-lines-r3-')
   write(repo, 'scripts/check-prod-lines.mjs', CHECKER)
   write(repo, 'scripts/prod-lines-exemptions.json', exemptions([]))
@@ -265,7 +266,7 @@ function policyFixture(shape, lines = 151) {
   const shas = {}
   if (shape === 'moved') {
     shas.E = fork
-    shas.B = policy('B-policy', 200)
+    shas.B = policy('B-policy', exempt ? 200 : 0)
     shas.T = policy('T-policy', 0)
   } else if (shape === 'stale') {
     shas.B = policy('B-policy', 200)
@@ -292,6 +293,23 @@ function runStep(fx, name, overrides = {}) {
 function handoff(fx) {
   const lines = readFileSync(fx.env.GITHUB_ENV, 'utf8').split('\n').filter(Boolean)
   return Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))
+}
+/**
+ * The job-level env as the runner binds it from the workflow under test: each
+ * `${{ github... }}` expression of prod-lines.env resolved against the fixture.
+ */
+function jobEnv(fx, source = CI_WORKFLOW) {
+  const values = {
+    '${{ github.event.pull_request.base.sha }}': fx.E,
+    '${{ github.event.pull_request.base.repo.full_name }}': REPO,
+    '${{ github.event.pull_request.head.sha }}': fx.H,
+    '${{ github.sha }}': fx.M,
+    '${{ github.event.pull_request.number }}': '7',
+  }
+  return Object.fromEntries(Object.entries(prodLinesJob(source).env).map(([k, expr]) => {
+    assert.ok(expr in values, `unbound job env ${k}: ${expr}`)
+    return [k, values[expr]]
+  }))
 }
 /** VERIFY, then VERDICT with the exported B, as the runner chains them. */
 function verifyThenVerdict(fx) {
@@ -348,6 +366,29 @@ test('E = B = T passes at 150 and fails at 151 through the GITHUB_ENV handoff', 
   }
 })
 
+test('moved main E -> B -> T passes at 150 without an exemption and fails at 151 through the GITHUB_ENV handoff', () => {
+  for (const [lines, status] of [[150, 0], [151, 1]]) {
+    const fx = policyFixture('moved', lines, { exempt: false })
+    try {
+      assert.notEqual(fx.E, fx.B)
+      assert.notEqual(fx.B, fx.T)
+      assert.equal(git(fx.repo, ['merge-base', fx.H, fx.T]), fx.E, 'H branches at E')
+      assert.deepEqual(git(fx.repo, ['rev-list', '--parents', '-n', '1', fx.M]).split(' '), [fx.M, fx.B, fx.H])
+      const base = { ...jobEnv(fx), PATH: process.env.PATH }
+      const verify = runStep(fx, VERIFY, base)
+      assert.equal(verify.status, 0, `${lines}: ${verify.out}`)
+      assert.deepEqual(handoff(fx), { B: fx.B }, 'VERIFY exports exactly B = first parent of M')
+      const verdict = runStep(fx, VERDICT, { ...base, ...handoff(fx) })
+      assert.equal(verdict.status, status, verdict.out)
+      assert.match(verdict.out, new RegExp(`Production lines added: ${lines} \\(limit 150\\)`))
+      assert.doesNotMatch(verdict.out, /Exemption applied|fixture review/, 'no exemption consumed')
+      const tree = join(fx.env.RUNNER_TEMP, 'prod-lines-base')
+      assert.equal(readFileSync(join(tree, 'POLICY'), 'utf8'), 'B-policy\n', 'B owns the verdict')
+      assert.deepEqual(JSON.parse(readFileSync(join(tree, 'scripts/prod-lines-exemptions.json'), 'utf8')), { exemptions: [] })
+    } finally { cleanup(fx) }
+  }
+})
+
 for (const shape of ['moved', 'stale']) {
   test(`${shape} main: B is M's first parent, not E, and B's policy wins over E's and T's`, () => {
     const fx = policyFixture(shape)
@@ -359,7 +400,7 @@ for (const shape of ['moved', 'stale']) {
       assert.match(verify.out, new RegExp(`E=${fx.E} B=${fx.B} H=${fx.H} M=${fx.M} T=${fx.T}`))
       const verdict = runStep(fx, VERDICT, handoff(fx))
       assert.equal(verdict.status, 0, verdict.out)
-      assert.match(verdict.out, /B-policy/)
+      assert.match(verdict.out, /Exemption applied: .*B-policy fixture review/)
       assert.equal(readFileSync(join(fx.env.RUNNER_TEMP, 'prod-lines-base', 'POLICY'), 'utf8'), 'B-policy\n')
       // Counter-witness: E's and T's policies alone would fail this diff.
       for (const other of [fx.E, fx.T]) {
