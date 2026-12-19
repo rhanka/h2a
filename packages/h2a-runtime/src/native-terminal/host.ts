@@ -791,10 +791,7 @@ function consumeRedactFile(path: string): string {
   }
 }
 type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
-/**
- * First step of a create: consume the one-shot file (unlinked even if the create is refused afterwards) into a secret
- * stream scrubber whose sink is bound once the PTY relay exists; built before spawn so a refusal spawns nothing.
- */
+/** First create step, before spawn: consume the one-shot file (unlinked even on refusal) into a late-bound scrubber. */
 function redactScrubber({ redactFile }: NativeTerminalCreateOptions): BoundScrubber | undefined {
   if (redactFile === undefined) return undefined;
   let sink = (_text: string): void => {};
