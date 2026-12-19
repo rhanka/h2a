@@ -18,6 +18,7 @@ function frame(pid: number) {
 type Launch = { leader: number; entry: string; invocation: string; cwd: string; run: string; host: string;
   launchId: string; sessionClass: string; pane?: string | undefined; group: number; origin: string[];
   pin?: string | undefined; generation?: string | undefined; incarnation?: string | undefined };
+const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PIN_FLAG: Record<string, string> = { claude: "--session-id", codex: "resume" };
 // One explicit h2a launch pin, accepted only where no parser can read it otherwise: Claude `--session-id <uuid>` as the
@@ -27,6 +28,12 @@ function pinOf(host: string, args: readonly string[]): string | undefined {
   const end = args.indexOf("--"), rest = args.slice(2, end < 0 ? undefined : end);
   const banned = host === "claude" ? /^(-[^-]*[rc]|--(resume|continue|fork-session|session-id)(=|$))/ : /^(--last|--all|resume|fork|exec|e)$/;
   return PIN_FLAG[host] && args[0] === PIN_FLAG[host] && UUID.test(args[1] ?? "") && !rest.some(a => banned.test(a)) ? args[1] : undefined;
+}
+// The arguments after the program token, only when that token names the launched provider (one cmdline read).
+function argsOf(launch: { entry: string; host: string }, exe: string, argv: readonly string[]) {
+  const node = exe === realpathSync(process.execPath), program = node ? argv[1] : argv[0];
+  return program && (node ? program.startsWith("/") && realpathSync(program) === launch.entry : exe === launch.entry && basename(program) === launch.host)
+    ? argv.slice(node ? 2 : 1) : undefined;
 }
 function observe(launch: Launch) {
   const { leader, entry, invocation, cwd, group } = launch, root = readPtyProcess(leader)!;
@@ -38,9 +45,8 @@ function observe(launch: Launch) {
     const p = readPtyProcess(pid)!, path = `/proc/${pid}`;
     if (p.parent !== parent || p.session !== leader || p.tty !== root.tty || p.foregroundProcessGroup !== group) throw Error();
     const exe = readlinkSync(path + "/exe"), argv = readFileSync(path + "/cmdline", "utf8").split("\0").slice(0, -1);
-    const node = exe === realpathSync(process.execPath), program = node ? argv[1] : argv[0];
-    if (p.processGroup === group && program && (node ? program.startsWith("/") && realpathSync(program) === entry : exe === entry && basename(program) === launch.host) &&
-        digest(argv.slice(node ? 2 : 1)) === invocation && readlinkSync(path + "/cwd") === cwd) {
+    const args = argsOf(launch, exe, argv);
+    if (p.processGroup === group && args && digest(args) === invocation && readlinkSync(path + "/cwd") === cwd) {
       candidates.push({ agentProcessIdentity: frame(pid), parent, parentBirth: readPtyProcess(parent)!.birth, exe });
     } else if (pid === leader || parent === leader) queue.push(...launchChildren(pid).map(child => ({ pid: child, parent: pid })));
   }
@@ -67,7 +73,7 @@ export function providerLaunch(host: string, command: string, args: readonly str
   type Native = { readonly id: string; readonly generation: string; readonly incarnation: string };
   return (leader: number, terminal: string | Foreground | ((timeoutMs: number) => Foreground), native?: Native) => {
     // The native host reply must name this run; only then are its generation and incarnation bound to the record.
-    const bound = native?.id === run && native.generation && native.incarnation ? { generation: native.generation, incarnation: native.incarnation } : {};
+    const bound = native?.id === run && text(native.generation) && text(native.incarnation) ? { generation: native.generation, incarnation: native.incarnation } : {};
     try {
       if (basename(command) !== host || !["claude", "muse", "codex", "agy", "vibe", "gemini", "opencode"].includes(host)) return;
       const entry = realpathSync(command.includes("/") ? command : env.PATH!.split(":").map(d => join(d, command)).find(existsSync)!);
@@ -115,10 +121,10 @@ function ownFile(path: string): string {
     return readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
 }
-// The build is the running executable read through /proc/<pid>/exe, cached per process birth (a running image cannot
-// be rewritten). An interpreted provider has no such association with its script, so it is never qualified.
-const builds = new Map<string, string>();
-const runningBuild = (key: string, pid: number) => builds.get(key) ?? createHash("sha256").update(readFileSync(`/proc/${pid}/exe`)).digest("hex");
+// The build is the running executable, read through /proc/<pid>/exe on every scan: an execve keeps the PID and birth
+// but replaces the image. An interpreted provider has no such association with its script, so it is never qualified.
+const runningBuild = (pid: number) => createHash("sha256").update(readFileSync(`/proc/${pid}/exe`)).digest("hex");
+const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
 // Established absence of the /proc entry is no run; any other read or parse failure leaves the scan unprovable.
 function birth(pid: number) {
   try { readFileSync(`/proc/${pid}/stat`); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; }
@@ -136,19 +142,22 @@ export function readPinnedProviderRuns(root: string): { readonly complete: boole
     let names: string[];
     try { names = readdirSync(dir); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return { complete: true, runs }; throw e; }
     const { bootId, pidNamespace } = readProcessFrame();
-    if (!bootId || !pidNamespace) return refused;
+    if (!UUID.test(bootId ?? "") || !/^\d+$/.test(pidNamespace ?? "")) return refused;
     for (const name of names) {
       const bytes = ownFile(join(dir, name)), launch = JSON.parse(bytes), p = launch.agentProcessIdentity;
+      // Only a well-formed frame can establish a different boot, namespace or birth; anything else is unprovable.
+      if (!UUID.test(p.bootId) || !/^\d+$/.test(p.pidNamespace) || !count(p.pid) || !count(p.startTime)) return refused;
+      if ([launch.generation, launch.incarnation].some(v => v !== undefined && !text(v))) return refused;
       // Gone, reborn under the same PID, or from another boot or namespace: not a live run.
       if (p.bootId !== bootId || p.pidNamespace !== pidNamespace || birth(p.pid) !== String(p.startTime)) continue;
       // tmux, unbound, unpinned or delegated launches are never Remote candidates.
       if (launch.pane !== undefined || !launch.pin || !launch.generation || !launch.incarnation || !Array.isArray(launch.origin) || launch.origin.length) continue;
-      // The invocation and the pin are both checked on this one final argv read.
+      // The program, the invocation and the pin are all checked on this one final argv read.
       const observed = JSON.stringify(observe(launch)), argv = readFileSync(`/proc/${p.pid}/cmdline`, "utf8").split("\0").slice(0, -1);
-      const native = launch.exe === launch.entry, build = native ? runningBuild(name, p.pid) : undefined, identity = frame(p.pid), args = argv.slice(native ? 1 : 2);
+      const build = launch.exe === launch.entry ? runningBuild(p.pid) : undefined, identity = frame(p.pid);
+      const args = argsOf(launch, readlinkSync(`/proc/${p.pid}/exe`), argv);
       if (observed !== bytes || name !== basename(file(root, identity)) || JSON.stringify(identity) !== JSON.stringify(p) ||
-          digest(args) !== launch.invocation || pinOf(launch.host, args) !== launch.pin) return refused;
-      if (build) builds.set(name, build);
+          !args || digest(args) !== launch.invocation || pinOf(launch.host, args) !== launch.pin) return refused;
       if (build && qualifiedBuild(launch.host, PIN_FLAG[launch.host]!, build)) runs.push({ evidence: launch, pin: launch.pin, nativeId: launch.run, generation: launch.generation,
         incarnation: launch.incarnation, leader: launch.leader });
     }
