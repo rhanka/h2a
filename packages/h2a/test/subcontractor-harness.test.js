@@ -1,3 +1,4 @@
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,7 +14,6 @@ import { readOperatorJournal } from '../dist/runtime/identity/operator-grant.js'
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace } from '../dist/runtime/identity/workspace-id.js';
 import { observeProcess } from '../dist/runtime/handover/admission.js';
 import { readBootId } from '../dist/runtime/handover/proc-identity.js';
-import { appendConductorClaim } from '../dist/runtime/governance/claims.js';
 import { readTrustLedgerSync } from '../../h2a-runtime/dist/trust-ledger.js';
 import { createMcpServer } from '../dist/runtime/mcp/server.js';
 import { deriveTrustWorkspaceId } from '../dist/runtime/onboarding-core.js';
@@ -48,9 +48,7 @@ function fixture(t) {
     assert.equal(git.status, 0, git.stderr);
     // A commit binds the repo for the role proof (#913 inc 7): an unborn HEAD
     // has no local repo binding, so no presence could ever prove the role.
-    const commit = spawnSync('git', ['-C', path, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
-      'commit', '--allow-empty', '-qm', 'fixture'], { encoding: 'utf8' });
-    assert.equal(commit.status, 0, commit.stderr);
+    fixtureCommit(path);
   }
   mkdirSync(home);
   const env = { HOME: home, CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(dir, 'config'),
@@ -80,7 +78,7 @@ function fixture(t) {
   addActor(HOLDER, NAME, workspace);
   const holderBinding = resolveLocalRepoBinding(workspace, machine);
   assert.ok(holderBinding && !holderBinding.isLinkedWorktree, 'holder main-root binding');
-  appendConductorClaim(root, { type: 'claim', workspaceId: holderBinding.workspaceId, instance: HOLDER, at,
+  seedClaimHistory(root, { type: 'claim', workspaceId: holderBinding.workspaceId, instance: HOLDER, at,
     gitCommonDir: holderBinding.gitCommonDir });
   addActor(OTHER, 'Other-Conductor', foreign);
   addActor(OFFICER, 'Test-Swarm', control);
@@ -411,11 +409,7 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
   for (const repo of [workspace, otherRepo, rogueNested]) {
     mkdirSync(repo, { recursive: true });
     assert.equal(spawnSync('git', ['init', '--quiet', repo], { encoding: 'utf8' }).status, 0);
-    assert.equal(
-      spawnSync('git', ['-C', repo, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
-        'commit', '--allow-empty', '-qm', `init-${repo}`], { encoding: 'utf8' }).status,
-      0,
-    );
+    fixtureCommit(repo, "init-" + repo);
   }
   assert.equal(spawnSync('git', ['-C', workspace, 'worktree', 'add', '--detach', wtInternal, 'HEAD'], { encoding: 'utf8' }).status, 0);
   assert.equal(spawnSync('git', ['-C', workspace, 'worktree', 'add', '--detach', wtExternal, 'HEAD'], { encoding: 'utf8' }).status, 0);
@@ -477,7 +471,7 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
   writeHarnessGrant(store, paths, owner, at, { identity: ctx, capability: 'folder.trust', expiresAt });
   const mainBinding = resolveLocalRepoBinding(workspace, machine);
   assert.ok(mainBinding && !mainBinding.isLinkedWorktree, 'main-root binding');
-  appendConductorClaim(root, { type: 'claim', workspaceId: mainBinding.workspaceId, instance: HOLDER, at,
+  seedClaimHistory(root, { type: 'claim', workspaceId: mainBinding.workspaceId, instance: HOLDER, at,
     gitCommonDir: mainBinding.gitCommonDir });
   const trustDeps = { env, machineId: machine, now: () => now, trustPolicy: TRUST_POLICY_BASE, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') };
   const callTrust = (target, profile = 'codex') =>
@@ -559,11 +553,7 @@ test('issue #911 review fixes: fail closed on git failure/damaged .git and scrub
   for (const repo of [repoA, repoB, damagedHeadRepo, damagedObjectsRepo]) {
     mkdirSync(repo, { recursive: true });
     assert.equal(spawnSync('git', ['init', '--quiet', repo], { encoding: 'utf8' }).status, 0);
-    assert.equal(
-      spawnSync('git', ['-C', repo, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
-        'commit', '--allow-empty', '-qm', `init-${repo}`], { encoding: 'utf8' }).status,
-      0,
-    );
+    fixtureCommit(repo, "init-" + repo);
   }
   writeFileSync(join(damagedHeadRepo, '.git', 'HEAD'), 'corrupt-head\n');
   writeFileSync(join(damagedGitFileRepo, '.git'), `gitdir: ${join(dir, 'missing-gitdir')}\n`);
@@ -708,11 +698,7 @@ test('issue #911 review fix 2: GIT_DIR and GIT_WORK_TREE in process.env or env d
   for (const repo of [repoA, repoB]) {
     mkdirSync(repo, { recursive: true });
     assert.equal(spawnSync('git', ['init', '--quiet', repo], { encoding: 'utf8' }).status, 0);
-    assert.equal(
-      spawnSync('git', ['-C', repo, '-c', 'user.email=fixture@example.test', '-c', 'user.name=fixture',
-        'commit', '--allow-empty', '-qm', `init-${repo}`], { encoding: 'utf8' }).status,
-      0,
-    );
+    fixtureCommit(repo, "init-" + repo);
   }
   const env = { HOME: home, CODEX_HOME: join(home, '.codex'), XDG_CONFIG_HOME: join(dir, 'config'),
     XDG_STATE_HOME: join(dir, 'state'), XDG_RUNTIME_DIR: join(dir, 'run'), H2A_ROOT: root, H2A_SESSION_CLASS: 'agent' };

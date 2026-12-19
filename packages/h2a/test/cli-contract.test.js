@@ -1052,10 +1052,8 @@ function buildHappyArgv(verb, ctx) {
       // Read-only resolver; workspace defaults to cwd (no flags needed).
       return ["conductor", "--root", root];
     case "conductor claim":
-      // Claim by instance; workspace defaults to cwd.
       return ["conductor", "claim", "--instance", "claude:test:aaaaaaaaaaaa", "--root", root];
     case "conductor release":
-      // Release is a no-op when no prior claim exists; still exits 0.
       return ["conductor", "release", "--instance", "claude:test:aaaaaaaaaaaa", "--root", root];
     case "conductor-launch-check":
       // DRY-RUN: track may be absent in CI (trackAvailable=false is graceful).
@@ -1923,6 +1921,11 @@ for (const contract of H2A_CLI_VERB_CONTRACTS) {
               }
             : undefined
         );
+      }
+      if (["conductor claim", "conductor release"].includes(contract.verb)) {
+        assert.equal(rc, 2);
+        assert.match(streams.stderrText, /conductor-unverified-writer/);
+        return;
       }
       assert.equal(
         rc,

@@ -35,7 +35,7 @@ import { checkCatalogue } from "./handover/catalogue.js";
 import { inspectInstalledPayload, npmLayoutOf } from "./handover/unmanaged-install.js";
 import { centralMcpMarkerPath, markerDirectory, readCentralClientMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralDaemonEnvironment } from "./mcp-central-start.js";
-import { centralSettings } from "./mcp-central-policy.js";
+import { centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
 
 export const UNMANAGED_HANDOVER_DEFAULTS = Object.freeze({
   drainTimeoutMs: 10_000,
@@ -312,6 +312,13 @@ async function waitDead(identity: Identity | undefined, timeoutMs: number): Prom
 function versionOf(marker: Marker | undefined): string | null { return typeof marker?.packageVersion === "string" ? marker.packageVersion : null; }
 
 export async function runUnmanagedHandover(options: UnmanagedHandoverOptions = {}): Promise<UnmanagedHandoverResult> {
+  try {
+    if (isMemoryConfigured(options.env ?? process.env)) {
+      return { ok: false, state: "FAILED", path: "none", reason: "memory_central_deployment_managed" };
+    }
+  } catch {
+    return { ok: false, state: "FAILED", path: "none", reason: "memory_central_config_invalid" };
+  }
   const paths = options.paths ?? {};
   const log = options.log ?? (() => {});
   const trigger: HandoverTrigger = options.trigger ?? "cli";

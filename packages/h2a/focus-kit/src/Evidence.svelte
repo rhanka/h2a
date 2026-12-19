@@ -53,7 +53,7 @@
   <p>{volume.sources} sources · {volume.bytes} octets · consultation estimée : {volume.consultationMinutes} minute(s), à six octets par mot, hors budget {dossier.kind === 'report' ? 'de lecture principal' : 'de décision'}.</p>
   <section aria-label="Sources" class="bibliography">
     <h3>Sources</h3>
-    <ol>{#each bibliography(dossier) as entry}<li id={entry.anchorId} tabindex="-1">
+    <ol>{#each bibliography(dossier) as entry}<li id={entry.anchorId} data-anchor-id={entry.citation.id} tabindex="-1">
       {entry.citation.label} · {entry.source.title} · <button class="source-location" onclick={() => openSource(entry.source.id, entry.citation.locator)}>{entry.location}</button> ·
       {#if target === 'artifact'}
         <a href={`data:application/octet-stream;base64,${entry.source.data}`} target="_blank" rel="noopener">Ouvrir dans un nouvel onglet</a> ·
@@ -63,12 +63,12 @@
       <button class="citation-return" onclick={() => returnToCitation(entry.anchorId)}>Retour au texte</button>
     </li>{/each}</ol>
   </section>
-  <details open><summary>Catalogue des sources</summary><ul>{#each dossier.sources as source}<li><button onclick={() => openSource(source.id)}>Consulter {source.title}</button> · {source.size} octets</li>{/each}</ul></details>
-  {#each dossier.evidenceGroups as group}<article><ReportProse markdown={group.summary} />
+  <details open><summary>Catalogue des sources</summary><ul>{#each dossier.sources as source}<li data-anchor-id={source.id}><button onclick={() => openSource(source.id)}>Consulter {source.title}</button> · {source.size} octets</li>{/each}</ul></details>
+  {#each dossier.evidenceGroups as group}<article data-anchor-id={group.id}><ReportProse markdown={group.summary} />
     {#each group.citationRefs as id}<Citation {dossier} {id} />{/each}
     {#each group.sourceRefs as id}<button onclick={() => openSource(id)}>Source : {dossier.sources.find(s => s.id === id).title}</button>{/each}
   </article>{/each}
-  {#each dossier.annexes as annex}<details ontoggle={e => { if (e.currentTarget.open) expanded.add(annex.id); else expanded.delete(annex.id); }}><summary><span>{annex.title}</span> — <InlineProse text={annex.summary} /></summary>
+  {#each dossier.annexes as annex}<details data-anchor-id={annex.id} ontoggle={e => { if (e.currentTarget.open) expanded.add(annex.id); else expanded.delete(annex.id); }}><summary><span>{annex.title}</span> — <InlineProse text={annex.summary} /></summary>
     {#if expanded.has(annex.id)}
     {#each annex.blocks as block}
       {#if block.kind === 'text'}<ReportProse markdown={block.text} />
