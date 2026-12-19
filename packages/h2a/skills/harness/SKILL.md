@@ -36,6 +36,10 @@ Read `using-harness/SKILL.md` first in a sentropic repository. Then read only th
 - `track-report/SKILL.md` for a track report, status, or advancement report — rendered in session, no AI subprocess.
 - `adopt/SKILL.md` when bringing the method to a new repository.
 
+For owner requests, apply **Owner-request role boundary** in the h2a skill: the conductor collects,
+traces, and relays verbatim; a separate max-effort analyst qualifies the need and prepares any
+question or dossier.
+
 For piloting, apply **Owner gates across sessions** in the h2a skill. A blocking owner decision gets
 a native question in the required session now. A status table never replaces it. Use
 `present-decision` (shipped by Track) for the short dossier. Use h2a only for the initial

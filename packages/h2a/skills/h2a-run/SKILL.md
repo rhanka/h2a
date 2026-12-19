@@ -39,8 +39,10 @@ This plugin's PreToolUse hook (`packages/h2a/hooks/deny-manual-h2a-cli.mjs`) blo
 None of these require knowing a provider model id up front:
 
 1. **Profile** — `claude`, `codex`, `agy`, `muse`, or `vibe` (which CLI to launch). Default to whichever CLI the user is already in if unstated; ask if genuinely ambiguous.
-2. **Model flavor** — a nickname like *terra*, *astra*, *sol*, *fable*, *luna*, *carbon* (`gemini-4-carbon`), *argon* (`gemini-4-argon-low` / `gemini-4-argon-medium` / `gemini-4-argon-high`), or unstated (→ the CLI's own default model). Resolves to a `--model` / `model` value (Step 2).
+2. **Model flavor** — a nickname like *terra*, *astra*, *sol*, *fable*, *luna*, *carbon* (`gemini-4-carbon`), *argon* (`gemini-4-argon-low` / `gemini-4-argon-medium` / `gemini-4-argon-high`), or unstated (→ the CLI's own default model). Resolves to a `--model` / `model` value (Step 2). Preserve an explicit model or version pin verbatim; never silently substitute another version or seat.
 3. **Effort** — `low | medium | high | xhigh`, plus `max` for Codex and Muse. Codex forwards `max` as `model_reasoning_effort="max"` for models that support it. Muse forwards it as `--reasoning-effort max`. Translate Claude's "max" intent to `xhigh`. AGY accepts only `low | medium | high` and rejects `xhigh` (`gemini-4-carbon` refuses `max`; `claude-opus-5-5` and `claude-sonnet-5-5` map `max` to `high`). Vibe resolves thinking level from its own config (`/thinking`), so effort is not a launch argument for it.
+
+For owner-request analysis (see **Owner-request role boundary** in the h2a skill), require literal `max` on a permitted model and honour any explicit model/version pin: if unavailable, leave analysis waiting and never silently substitute `xhigh` or another model.
 
 ## Step 2 — resolve the model flavor (source-of-truth caveat)
 

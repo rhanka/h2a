@@ -1,6 +1,6 @@
-# Vocabulary — V1.9 (REVISED 2026-05-20)
+# Vocabulary — V1.10 (REVISED 2026-12-18)
 
-> **Status**: §1-5 (Actors, substrate, default flows, exceptional flows, non-actors) **FROZEN V1.7** after user validation (DEC-007 to DEC-009), MANDATAIRE clarification (DEC-013), `alert` routing (DEC-014), multi-human/EXECUTIF/POLICY framing (DEC-015/016), EXECUTIF as a separate role (DEC-017), CONTRACT/POLICY/ENGAGEMENT (DEC-018), REGISTRY/NEGOTIATION (DEC-019), signing by mandated authority (DEC-021), stabilization without mediator (DEC-022), CONTROL/ENFORCEMENT_PLAN distinction (DEC-023), and escalation to scope authority (DEC-024). §3 adds the multi-human taxonomy from DEC-042. §7 (Contractual stack) **REVISED V1.2** (DEC-018/023). §6 stays open by design; the protocol / policy / implementation boundary is now drawn by DEC-043.
+> **Status**: §1-5 (Actors, substrate, default flows, exceptional flows, non-actors) **FROZEN V1.7** after user validation (DEC-007 to DEC-009), MANDATAIRE clarification (DEC-013), `alert` routing (DEC-014), multi-human/EXECUTIF/POLICY framing (DEC-015/016), EXECUTIF as a separate role (DEC-017), CONTRACT/POLICY/ENGAGEMENT (DEC-018), REGISTRY/NEGOTIATION (DEC-019), signing by mandated authority (DEC-021), stabilization without mediator (DEC-022), CONTROL/ENFORCEMENT_PLAN distinction (DEC-023), escalation to scope authority (DEC-024), and CONDUCTOR/AGENTS owner-request boundary (DEC-120). §3 adds the multi-human taxonomy from DEC-042. §7 (Contractual stack) **REVISED V1.3** (DEC-018/023/120). §6 stays open by design; the protocol / policy / implementation boundary is now drawn by DEC-043.
 >
 > **Why this document exists**: during brainstorming, several concepts had been conflated (notably "consultation" between agents, agent→conductor, agent→human). This page restarts from `INTENTION.md` to lay down a clean glossary that supports every downstream spec.
 >
@@ -52,6 +52,7 @@ Six actor types. Each has a **default presence** (where they live in the loop) a
   - Supervises execution, consolidates outputs.
   - Decides operational matters.
   - **Default channel** between PRINCIPAL and herd: anything from the PRINCIPAL lands at the conductor, and the conductor is what reaches back to the PRINCIPAL.
+  - **Owner requests (DEC-120)**: collects, traces, and relays authorized PRINCIPAL wording verbatim; never interprets, summarizes, translates, selects an extract (owner-only), classifies, proposes solutions, or drafts questions/dossiers for an owner request — dispatches those to a separate max-effort analyst (AGENTS) and relays their questions and decision dossiers unchanged.
   - Proposes most ordinary amendments (DEC-004).
 - **Synonyms considered**: `conductor`, `chef-d-orchestre`, `lead`, `pilot-delegate`. **Open question**: one conductor per engagement, or several (co-conduction)?
 
@@ -76,6 +77,7 @@ Six actor types. Each has a **default presence** (where they live in the loop) a
   - Receive assignments from the conductor (vertical).
   - **Collaborate peer-to-peer** (horizontal) — this is explicitly the "collab between CLIs" of the intention.
   - Report to the conductor (status, deliverable, blockage).
+  - When bound as a separate max-effort analyst for an owner request (DEC-120), qualifies the need, disambiguates, and drafts proposals, questions, and decision dossiers for the PRINCIPAL.
   - May, in defined cases, ask the PRINCIPAL for a decision via escalation.
 
 #### 1.3.bis SUBAGENTS — the reserved depth (DEC-008)
@@ -244,7 +246,7 @@ Not to be confused with actors:
 ### 7.2 SPECIFICATION — the measurable what
 
 - **Definition**: translation of an intention into **verifiable requirements**, classified (functional, non-functional, CONTROL constraints).
-- **Source**: drafted by PRINCIPAL, EXECUTIF or CONDUCTOR; reviewed by CONTROL for domain constraints; ratified by the appropriate authority.
+- **Source**: drafted by PRINCIPAL, EXECUTIF, a separate max-effort analyst (AGENTS) for owner requests (DEC-120), or CONDUCTOR for operational specs outside owner-request qualification; reviewed by CONTROL for domain constraints; ratified by the appropriate authority.
 - **Properties**: numbered, traceable, validatable, ideally testable.
 - **Not directly executable**, but serves as acceptance criterion and reference for contractual artefacts.
 
