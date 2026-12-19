@@ -48,6 +48,7 @@ test("the plugin file listing contains the new skill and both manifests still va
     assert.equal(typeof manifest.version, "string");
   }
   const text = readSkill();
+  assert.match(text, /h2a cluster enroll --confirm enroll/);
   assert.match(text, /^---\n/, "skill must carry frontmatter");
   assert.match(text, /^name:\s*remote\b/m, "skill must be named remote");
 });
@@ -154,11 +155,12 @@ test("a handler call for the gated verbs is refused as unknown by construction",
 
 test("the skill prints the terminal commands for the gated verbs instead of running them", () => {
   const text = readSkill();
-  for (const verb of ["enrol", "up", "on", "revoke"]) {
+  assert.match(text, /h2a cluster enroll --confirm enroll/);
+  for (const verb of ["up", "on", "revoke"]) {
     assert.match(text, new RegExp(`h2a remote ${verb}`), `skill must print the terminal command for ${verb}`);
   }
   assert.match(text, /h2a remote on <session> --confirm on/, "skill must print the required <session> target for on");
-  for (const verb of ["enrol", "up", "on"]) {
+  for (const verb of ["up", "on"]) {
     assert.match(text, new RegExp(`--confirm ${verb}`), `skill must name the typed confirmation for ${verb}`);
   }
   assert.match(text, /[Ss]ite-side approval/, "skill must name the site-side approval as the human boundary");
@@ -170,6 +172,7 @@ test("the skill prints the terminal commands for the gated verbs instead of runn
 
 test("the skill text and tool descriptions never offer the gated verbs as actions", () => {
   const text = readSkill();
+  assert.match(text, /h2a cluster enroll --confirm enroll/);
   assert.equal(/h2a_remote_(enrol|up|on)\b/.test(text), false, "skill must not name gated MCP tools");
   for (const descriptor of H2A_CLI_MCP_TOOL_DESCRIPTORS) {
     if (!NEW_TOOLS.includes(descriptor.name)) continue;
