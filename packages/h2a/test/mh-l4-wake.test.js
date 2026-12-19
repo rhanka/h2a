@@ -165,3 +165,26 @@ test('should not keep a process alive on a pending wake deadline timer (B2, #938
  assert.ok(elapsed<2_500,`child lingered ${elapsed}ms on the ref'd deadline timer`);
  assert.equal(stdout.includes('settled'),false,'child exited before the deadline instead of being held by it');
 });
+
+for (const guard of ['helper-expired', 'helper-unknown']) {
+  test(`${guard} leaves an unknown wake without pinning the drain`, async t => {
+    const directory = fs.mkdtempSync(join(tmpdir(), 'wake-uncertain-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const registry = new OwnershipRegistry({ directory, generation: marker().generation, processIdentity: identity });
+    const token = registry.claim({ attachmentId: 'a', presenceSessionId: 's', expectedInstance: 'i' });
+    const ledger = new OperationLedger(registry);
+    const journal = new WakeJournal({ registry, token, ledger });
+    const inbox = [];
+    const handler = createInboxWakeHandler({
+      instance: 'i', readInbox: () => inbox, journal,
+      privateKeyPem: generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+      driver: { drive(request) { request.onGuard?.(guard); return false; } }
+    });
+    inbox.push(envelope('e'));
+    assert.equal(await handler(), false);
+    assert.equal(journal.snapshot().intents[0].state, 'unknown');
+    assert.deepEqual(journal.eligibleEnvelopeIds(['e', 'next']), ['next']);
+    assert.equal(ledger.drain().complete, true);
+    assert.equal(ledger.drain().effects, 0);
+  });
+}
