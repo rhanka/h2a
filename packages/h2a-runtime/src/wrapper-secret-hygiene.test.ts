@@ -4,8 +4,8 @@
  * `.vibe/.env` is poisoned, a fake Vibe CLI that prefers `$VIBE_HOME/.env` over `$MISTRAL_API_KEY`, and a
  * fake `h2a` presence sidecar. No tmux server, no keyring, no owner state. Every value is fictitious.
  */
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,6 +53,11 @@ exit 7
   // Fake presence sidecar: dumps its env (no secret may be in it), then drains the PID line.
   writeFileSync(join(bin, "h2a"), '#!/bin/bash\nenv > "$H2A_TEST_SIDECAR_ENV"\ncat >/dev/null\n');
   chmodSync(join(bin, "h2a"), 0o755);
+  // Helper probes: every rm/stat the wrapper execs records its environment (the credential must never be in it).
+  for (const tool of ["rm", "stat"]) {
+    writeFileSync(join(bin, tool), `#!/bin/bash\nenv >> "$H2A_TEST_HELPER_ENV"\nexec /usr/bin/${tool} "$@"\n`);
+    chmodSync(join(bin, tool), 0o755);
+  }
   vi.stubEnv("XDG_RUNTIME_DIR", join(base, "runtime"));
 });
 
@@ -75,7 +80,8 @@ function runWrapper(wrapper: string, args: readonly string[], env: Record<string
   const prefix = `exit() { if [ "$BASHPID" = "$$" ]; then env > "${postEnv}"; fi; builtin exit "$@"; }\n`;
   const r = spawnSync("/bin/bash", ["-lc", `${prefix}${wrapper}`, ...args], {
     encoding: "utf8",
-    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, H2A_TEST_SIDECAR_ENV: join(base, "sidecar-env"), ...env },
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, H2A_TEST_SIDECAR_ENV: join(base, "sidecar-env"),
+      H2A_TEST_HELPER_ENV: join(base, "helper-env"), XDG_RUNTIME_DIR: join(base, "runtime"), ...env },
   });
   return { status: r.status, stderr: r.stderr ?? "", postEnv: existsSync(postEnv) ? readFileSync(postEnv, "utf8") : undefined };
 }
@@ -93,7 +99,7 @@ const CASES: Case[] = [
     structured: true, native: true, presence: true },
 ];
 
-function launch(c: Case, cred: LaneCredentialInjection, extraEnv: Record<string, string> = {}) {
+function launch(c: Case, cred: LaneCredentialInjection, extraEnv: Record<string, string> = {}, drop: readonly string[] = []) {
   const report = join(base, "report");
   const cliArgs = [report, cred.secretFile, cred.envPairsFile ?? ""];
   const presence = c.presence ? ["vibe", "lane-3b", "binding-fixture"] : [];
@@ -104,6 +110,7 @@ function launch(c: Case, cred: LaneCredentialInjection, extraEnv: Record<string,
   const env: Record<string, string> = { ...cred.env, ...extraEnv,
     ...(c.native ? { H2A_NATIVE_TERMINAL: "1", H2A_NATIVE_PTY_SESSION: "lane-3b" } : {}),
     ...(c.record ? { H2A_EXIT_RECORD_DIR: recordDir } : {}) };
+  for (const key of drop) delete env[key];
   const out = runWrapper(c.wrapper, args, env);
   return { ...out, report: existsSync(report) ? readFileSync(report, "utf8") : "" };
 }
@@ -194,5 +201,107 @@ describe("interactive wrapper one-shot credential handoff", () => {
       expect(out.status, `${c.name}: ${out.stderr}`).toBe(7);
       expect(readFileSync(report, "utf8"), c.name).toContain("SRC=dotenv\n");
     }
+  });
+});
+
+describe("interactive wrapper handoff boundaries (#1191 review)", () => {
+  const TOKEN = "fixture-keyring-token-3b-review";
+  const refused = (c: Case, label: string, out: ReturnType<typeof launch>) => {
+    expect(out.status, `${c.name} / ${label}: ${out.stderr}`).toBe(126);
+    expect(out.report, `${c.name} / ${label}: CLI never ran`).toBe("");
+  };
+  const WRAPPERS = [CASES[0]!, CASES[1]!, CASES[3]!, CASES[4]!];
+
+  it("keeps the credential out of every helper process env, even with an exported `val` or allexport in the login shell", () => {
+    for (const profile of ["export val=fixture-ambient-val\n", "set -a\n"]) {
+      writeFileSync(join(home, ".bash_profile"), profile);
+      for (const c of WRAPPERS) {
+        rmSync(join(base, "helper-env"), { force: true });
+        const cred = inject(TOKEN);
+        const out = launch(c, cred);
+        const helperEnv = existsSync(join(base, "helper-env")) ? readFileSync(join(base, "helper-env"), "utf8") : "";
+        expect(helperEnv, `${c.name} / ${profile}: helper ran`).not.toBe("");
+        expect(helperEnv, `${c.name} / ${profile}`).not.toContain(TOKEN);
+        expect(out.status, `${c.name} / ${profile}: ${out.stderr}`).toBe(7);
+        expect(out.report, `${c.name} / ${profile}`).toContain(`KEY=[${TOKEN}]\n`);
+      }
+    }
+  });
+
+  it("refuses a valid-looking handoff outside the approved runtime base, under a symlinked ancestor, or with permissive modes", () => {
+    const outside = join(base, "elsewhere", "h2a-lane-auth", `lane-3b-${"c".repeat(16)}`);
+    mkdirSync(join(outside, "vibe-home"), { recursive: true, mode: 0o700 });
+    chmodSync(join(base, "elsewhere", "h2a-lane-auth"), 0o700);
+    chmodSync(outside, 0o700);
+    writeFileSync(join(outside, "secret"), "fixture-outside-token\n", { mode: 0o600 });
+    writeFileSync(join(outside, "env-pairs"), `VIBE_HOME=${outside}/vibe-home\n`, { mode: 0o600 });
+    symlinkSync(join(base, "runtime"), join(base, "runtime-link"));
+    const cases: [string, (cred: LaneCredentialInjection) => Record<string, string>, boolean][] = [
+      ["outside-base lookalike", () => ({ H2A_CRED_DIR: outside, H2A_CRED_FILE: join(outside, "secret"),
+        H2A_CRED_ENV_FILE: join(outside, "env-pairs") }), true],
+      ["symlinked ancestor", (cred) => {
+        const linked = cred.laneAuthDir.replace(join(base, "runtime"), join(base, "runtime-link"));
+        return { XDG_RUNTIME_DIR: join(base, "runtime-link"), H2A_CRED_DIR: linked, H2A_CRED_FILE: join(linked, "secret"),
+          H2A_CRED_ENV_FILE: join(linked, "env-pairs") };
+      }, true],
+      ["group-accessible lane dir", (cred) => { chmodSync(cred.laneAuthDir, 0o750); return {}; }, true],
+      ["world-readable secret", (cred) => { chmodSync(cred.secretFile, 0o644); return {}; }, false],
+      ["world-readable env-pairs", (cred) => { chmodSync(cred.envPairsFile!, 0o644); return {}; }, false],
+    ];
+    for (const c of WRAPPERS) {
+      for (const [label, mutate, kept] of cases) {
+        const cred = inject(TOKEN);
+        refused(c, label, launch(c, cred, mutate(cred)));
+        expect(readFileSync(join(outside, "secret"), "utf8"), label).toBe("fixture-outside-token\n");
+        expect(existsSync(join(outside, "env-pairs")), label).toBe(true);
+        if (kept) expect(readFileSync(cred.secretFile, "utf8"), `${c.name} / ${label}: out-of-bound kept`).toBe(`${TOKEN}\n`);
+        chmodSync(cred.laneAuthDir, 0o700);
+        cred.cleanup();
+      }
+    }
+  });
+
+  it("fails closed on an incomplete Vibe handoff or an environment change Bash refuses, with a poisoned ambient VIBE_HOME", () => {
+    const ambient = { MISTRAL_API_KEY: AMBIENT, VIBE_HOME: join(home, ".vibe") };
+    const cases: [string, (cred: LaneCredentialInjection) => readonly string[], string?][] = [
+      ["missing env-pairs metadata", () => ["H2A_CRED_ENV_FILE"]],
+      ["empty env-pairs", (cred) => { writeFileSync(cred.envPairsFile!, ""); return []; }],
+      ["readonly VIBE_HOME", () => [], `readonly VIBE_HOME=${join(home, ".vibe")}\n`],
+      ["readonly conflicting key", () => [], `readonly MISTRAL_API_KEY=${AMBIENT}\n`],
+    ];
+    for (const c of WRAPPERS) {
+      for (const [label, mutate, profile] of cases) {
+        writeFileSync(join(home, ".bash_profile"), profile ?? "");
+        const cred = inject(TOKEN);
+        refused(c, label, launch(c, cred, ambient, mutate(cred)));
+        cred.cleanup();
+      }
+    }
+  });
+
+  it("refuses malformed secret records and lets at most one consumer launch", async () => {
+    const cases: [string, (cred: LaneCredentialInjection) => void][] = [
+      ["trailing record", (cred) => writeFileSync(cred.secretFile, `${TOKEN}\nfixture-second-record\n`)],
+      ["embedded NUL", (cred) => writeFileSync(cred.secretFile, `fixture-to\u0000ken\n`)],
+      ["handoff already being consumed", (cred) => mkdirSync(join(cred.laneAuthDir, "consumed"), { mode: 0o700 })],
+    ];
+    for (const c of WRAPPERS) {
+      for (const [label, mutate] of cases) {
+        const cred = inject(TOKEN);
+        mutate(cred);
+        refused(c, label, launch(c, cred));
+        cred.cleanup();
+      }
+    }
+    const cred = inject(TOKEN);
+    const runs = await Promise.all([0, 1, 2].map((i) => new Promise<string>((done) => {
+      const report = join(base, `race-${i}`);
+      const child = spawn("/bin/bash", ["-lc", STRUCTURED_LOCAL_WRAPPER, join(bin, "fake-vibe"), report, "", ""], {
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, H2A_TEST_HELPER_ENV: join(base, "helper-env"),
+          XDG_RUNTIME_DIR: join(base, "runtime"), ...cred.env }, stdio: "ignore" });
+      child.on("close", () => done(existsSync(report) ? readFileSync(report, "utf8") : ""));
+    })));
+    expect(runs.filter((r) => r.includes(`KEY=[${TOKEN}]`)).length).toBeLessThanOrEqual(1);
+    cred.cleanup();
   });
 });
