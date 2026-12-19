@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scopedMkdtemp } from '../packages/h2a-runtime/src/scoped-temp.mjs';
@@ -16,6 +16,7 @@ import {
   loadExemptions,
   parseNumstatZ,
 } from './check-prod-lines.mjs';
+import { readNumstatZ } from './prod-lines-diff.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'check-prod-lines.mjs');
@@ -115,6 +116,50 @@ describe('parseNumstatZ', () => {
   });
 });
 
+describe('readNumstatZ (G1a strict Git stream)', () => {
+  it('reads rich rows: spaces, tabs, newlines, renames and agreeing binary columns', () => {
+    const text = ['3\t1\tsrc/sp ace.js', '2\t0\tsrc/t\tab.js', '1\t4\tsrc/new\nline.js',
+      '-\t-\tassets/logo.png', '5\t2\t', 'old\tname.js', 'new\nname.js', ''].join('\0');
+    assert.deepEqual(readNumstatZ(text), [
+      { path: 'src/sp ace.js', oldPath: null, additions: 3, deletions: 1, binary: false },
+      { path: 'src/t\tab.js', oldPath: null, additions: 2, deletions: 0, binary: false },
+      { path: 'src/new\nline.js', oldPath: null, additions: 1, deletions: 4, binary: false },
+      { path: 'assets/logo.png', oldPath: null, additions: 0, deletions: 0, binary: true },
+      { path: 'new\nname.js', oldPath: 'old\tname.js', additions: 5, deletions: 2, binary: false },
+    ]);
+    assert.deepEqual(readNumstatZ(''), []);
+  });
+  const malformed = {
+    'truncated record (no terminating NUL)': '3\t1\tsrc/a.js',
+    'truncated after a full record': '3\t1\tsrc/a.js\x002\t0\tsrc/b',
+    'interior empty record': '3\t1\tsrc/a.js\0\x002\t0\tsrc/b.js\0',
+    'separator padding': '3\t1\tsrc/a.js\0\0',
+    'lone NUL': '\0',
+    'non-numeric count': 'x\t1\tsrc/a.js\0',
+    'missing path column': '3\t1\0',
+    'binary additions only': '-\t1\tsrc/a.bin\0',
+    'binary deletions only': '1\t-\tsrc/a.bin\0',
+    'overflowing additions': '9007199254740993\t0\tsrc/a.js\0',
+    'overflowing deletions': '0\t99999999999999999999\tsrc/a.js\0',
+    'missing rename destination': '0\t0\t\0old.js\0',
+    'empty rename destination': '0\t0\t\0old.js\0\0',
+    'empty rename source': '0\t0\t\0\0new.js\0',
+  };
+  for (const [name, text] of Object.entries(malformed)) {
+    it(`rejects ${name}`, () => assert.throws(() => readNumstatZ(text), /numstat/));
+  }
+});
+
+describe('parseNumstatZ compatibility wrapper (G1a)', () => {
+  it('projects exactly { path, oldPath, additions } with no rich fields', () => {
+    const rows = parseNumstatZ('1\t2\tsrc/a.js\0-\t-\tb.png\0');
+    assert.deepEqual(rows.map((r) => Object.keys(r)), [['path', 'oldPath', 'additions'], ['path', 'oldPath', 'additions']]);
+  });
+  for (const text of ['x\t1\tsrc/a.js\0', '-\t1\tsrc/a.bin\0', '0\t0\t\0old.js\0', '3\t1\tsrc/a.js']) {
+    it(`throws on malformed nonempty input ${JSON.stringify(text)}`, () => assert.throws(() => parseNumstatZ(text), /numstat/));
+  }
+});
+
 describe('evaluate', () => {
   const entries = [
     { path: 'src/a.js', additions: 100 },
@@ -187,6 +232,24 @@ describe('CLI against a throwaway git lab', () => {
     commitAll(lab, 'rename');
     return { lab, base };
   }
+
+  it('exits 2 when the Git numstat stream is malformed or padded (strict CLI input, G1a)', () => {
+    const { lab, base } = labWith([['src/a.js', 1]], [['src/a.js', 2]]);
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    const shimDir = join(lab, 'shim');
+    mkdirSync(shimDir);
+    try {
+      for (const stream of ['9\\t0\\tsrc/a.js\\0\\0', 'x\\t0\\tsrc/a.js\\0', '-\\t9\\tsrc/a.js\\0']) {
+        writeFileSync(join(shimDir, 'git'), `#!/bin/sh\nif [ "$1" = diff ]; then printf '${stream}'; exit 0; fi\nexec "${realGit}" "$@"\n`);
+        chmodSync(join(shimDir, 'git'), 0o755);
+        const r = spawnSync(process.execPath, [SCRIPT, '--base', base], {
+          cwd: lab, encoding: 'utf8', env: { ...process.env, PATH: `${shimDir}:${process.env.PATH}` },
+        });
+        assert.equal(r.status, 2, `${stream}: ${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /numstat/);
+      }
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
 
   it('passes at exactly 150 production lines, ignoring tests and docs', () => {
     const { lab, base } = labWith(
