@@ -10,15 +10,20 @@ export interface SecretStreamScrubberOptions {
   emit: (text: string) => void;
 }
 
+/** Thrown by a feed()/end() issued while the sink runs; the scrubber is then terminal. */
+export class SecretScrubberReentrancyError extends Error {
+  constructor() { super("secret-scrubber: feed()/end() called from inside the sink"); }
+}
+
 export interface SecretStreamScrubber {
   /**
    * Text chunks only: callers holding bytes must decode them incrementally (StringDecoder) first.
-   * Non-reentrant: a feed()/end() issued while the sink runs is queued and processed, in order,
-   * only after the sink returns, so each emission and its state commit are atomic to the sink.
-   * A sink that throws ends the scrubber: nothing is emitted after the error.
+   * The sink must not call feed()/end() synchronously; defer with queueMicrotask if needed. Such a
+   * call throws SecretScrubberReentrancyError and ends the scrubber (held chars dropped, timer
+   * cancelled, nothing emitted afterwards). A sink that throws also ends it.
    */
   feed(chunk: string): void;
-  /** Terminal: replace any held prefix by the marker, cancel the timer, drop later feeds. Queued like feed(). */
+  /** Terminal: replace any held prefix by the marker, cancel the timer, drop later feeds. */
   end(): void;
 }
 
@@ -97,19 +102,16 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
   let masked = 0; // leading chars of `held` already behind the last emitted marker
   let ended = false;
   let timer: NodeJS.Timeout | undefined;
-  const queue: Array<() => void> = []; // queue[0] is the running op: non-empty means busy
+  let busy = false; // an op (and so possibly the sink) is running
   const emit = (text: string) => { if (text) options.emit(text); };
   const clear = () => { clearTimeout(timer); timer = undefined; };
-  // Serializes feed()/end()/idle flush: an op issued from the sink waits until the current op returns.
+  const stop = () => { [ended, held, masked] = [true, "", 0]; clear(); };
+  // Non-reentrant, O(1): a feed()/end() issued from the sink is refused and ends the scrubber.
   const run = (op: () => void) => {
-    if (ended || queue.push(op) > 1) return;
-    try {
-      for (; queue.length > 0; queue.shift()) if (!ended) queue[0]?.();
-    } catch (error) {
-      [ended, queue.length] = [true, 0]; // a failed sink is terminal
-      clear();
-      throw error;
-    }
+    if (busy) { stop(); throw new SecretScrubberReentrancyError(); }
+    if (ended) return;
+    busy = true;
+    try { op(); } catch (error) { stop(); throw error; } finally { busy = false; }
   };
   const flush = () => run(mask);
   const mask = () => {
@@ -141,7 +143,7 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
       emit(out);
     }),
     end: () => run(() => {
-      ended = true; // queued feed()/end() from the sink below are dropped
+      ended = true;
       mask();
       held = "";
     }),
