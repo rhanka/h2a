@@ -331,7 +331,9 @@ export function parseSentropicUserConfig(raw: unknown): SentropicFederationCatal
     const trimmed = nonEmpty(section.defaultFederation);
     if (trimmed === undefined) throw configError("defaultFederation in config.json must not be empty");
     defaultFederation = assertFederationName(trimmed, "defaultFederation");
-    if (!federations.some((entry) => entry.name === defaultFederation)) {
+    // The retired built-in default of a stored config is dropped, never resolved implicitly; any other unknown default fails closed.
+    if (defaultFederation === SENTROPIC_BUILTIN_FEDERATION && !seen.has(defaultFederation)) defaultFederation = undefined;
+    else if (!federations.some((entry) => entry.name === defaultFederation)) {
       const known = federations.map((entry) => entry.name).join(", ");
       throw configError(`defaultFederation "${defaultFederation}" is not declared (known federations: ${known})`);
     }

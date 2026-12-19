@@ -265,7 +265,7 @@ function workspaceTable(entries: readonly WorkspaceEntry[], bound: string | unde
 /** One redacted authentication line for a federation: subject and tenant, never a token. */
 export function authStateLine(deps: SentropicCliDeps, federation: string): string {
   try {
-    const session = readSession(makeRuntime(deps, resolvePublishConfig(deps.env, deps.homeDir(), { federation })));
+    const session = readSession(makeRuntime(deps, resolvePublishConfig(deps.env, deps.homeDir(), { federation })), true);
     const tenant = session.tenantId !== undefined ? ` (tenant ${session.tenantId})` : "";
     return !session.loggedIn ? "not signed in" : `signed in as ${session.subject ?? "unknown subject"}${tenant}${session.expired ? ", token expired" : ""}`;
   } catch {
