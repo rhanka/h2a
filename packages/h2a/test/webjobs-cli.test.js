@@ -191,6 +191,64 @@ test("webjob-enqueue", async t => {
   });
 });
 
+/* H1b: the schema v2 keys reach the journal only through the schema's own rules. */
+const noEnqueueJournaled = () => !existsSync(webjobPaths(root).journal) ||
+  !/"event":"enqueue"/u.test(readFileSync(webjobPaths(root).journal, "utf8"));
+
+test("webjob-v2-flags", async t => {
+  await t.test("refuses an email-shaped --account with 64 and journals nothing", async () => {
+    beforeGranted();
+    const r = await run(ENQUEUE({ "--account": "someone@example.invalid" }));
+    assert.equal(r.code, 64);
+    assert.ok(!`${r.out.join("")}${r.err.join("")}`.includes("example.invalid"), "the value was echoed");
+    assert.ok(noEnqueueJournaled(), "an address reached the journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses --slot 13 with 64 and journals nothing", async () => {
+    beforeGranted();
+    assert.equal((await run(ENQUEUE({ "--slot": "13" }))).code, 64);
+    assert.ok(noEnqueueJournaled(), "an out-of-range slot reached the journal");
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("refuses --slot and --account on a verb the schema does not give them, with 64", async () => {
+    beforeGranted();
+    assert.equal((await run(["heartbeat", "--key", key(), "--seq", "1", "--pid", PID, "--slot", "3"])).code, 64);
+    assert.equal((await run(["start", "--key", key(), "--pid", PID, "--account", "trash"])).code, 64);
+    assert.equal((await run(ENQUEUE({ "--hold-reason": "quota" }))).code, 64);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("journals --queue gemini-helium --slot 3 --account trash on a v2 enqueue line", async () => {
+    beforeGranted();
+    const r = await run(ENQUEUE({ "--queue": "gemini-helium", "--model": "gemini-helium", "--slot": "3",
+      "--account": "trash" }));
+    assert.equal(r.code, 0);
+    const line = readFileSync(webjobPaths(root).journal, "utf8").split("\n").filter(Boolean)
+      .map(raw => JSON.parse(raw)).find(event => event.event === "enqueue");
+    assert.deepEqual({ v: line.v, queue: line.queue, slot: line.slot, account: line.account },
+      { v: 2, queue: "gemini-helium", slot: 3, account: "trash" });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await t.test("journals --hold-reason on an end line and refuses one outside the schema set", async () => {
+    beforeGranted();
+    const jobKey = key();
+    assert.equal((await run(ENQUEUE({ "--key": jobKey }))).code, 0);
+    assert.equal((await run(["start", "--key", jobKey, "--pid", PID])).code, 0);
+    assert.equal((await run(["end", "--key", jobKey, "--pid", PID, "--exit-code", "75",
+      "--hold-reason", "not-a-reason"])).code, 64);
+    assert.equal((await run(["end", "--key", jobKey, "--pid", PID, "--exit-code", "75",
+      "--hold-reason", "quota"])).code, 0);
+    const line = readFileSync(webjobPaths(root).journal, "utf8").split("\n").filter(Boolean)
+      .map(raw => JSON.parse(raw)).find(event => event.event === "end");
+    assert.deepEqual({ v: line.v, outcome: line.outcome, holdReason: line.holdReason },
+      { v: 2, outcome: "quota", holdReason: "quota" });
+    rmSync(root, { recursive: true, force: true });
+  });
+});
+
 test("webjob-enrolled-key-door", async t => {
   await t.test("refuses a request signed by a key the instance never enrolled, with 77", async () => {
     beforeGranted();
