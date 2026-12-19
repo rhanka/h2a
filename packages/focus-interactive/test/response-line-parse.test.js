@@ -125,3 +125,24 @@ test('an option label whose "(commentaire :" uses odd spacing or case never forg
     assert.deepEqual(parseResponseLine(line), [{ code: 'D1', option: 'A', label: shown, note: null }], JSON.stringify(line));
   }
 });
+
+// F-4: every Focus dossier and the Track owner table ask for the copyable line
+// « Réponse : D1 A · D2 B »; the « Réponse : » label is optional and read once, first.
+test('the dossier answer line « Réponse : D1 A · D2 B » reads back, its label optional', () => {
+  const both = [{ code: 'D1', option: 'A', label: null, note: null }, { code: 'D2', option: 'B', label: null, note: null }];
+  for (const text of ['Réponse : D1 A · D2 B', 'D1 A · D2 B', '  Réponse : D1 A · D2 B  ', 'Réponse\u00a0: D1 A · D2 B',
+    'Réponse\u202f:\u00a0D1 A · D2 B', 'réponse : D1 A · D2 B', 'Reponse: D1 A · D2 B', 'Réponse :\nD1 A\nD2 B']) {
+    assert.deepEqual(parseResponseLine(text), both, JSON.stringify(text));
+  }
+  const line = responseLine(questions, sets, new Map([['one', 'one-a']]), new Map([['one', 'Réponse : D2 B']]));
+  assert.deepEqual(parseResponseLine(`Réponse : ${line}`), parseResponseLine(line));
+  assert.equal(parseResponseLine(line).length, 3);
+});
+
+test('the « Réponse : » label never makes prose, a repeated or misplaced label an answer', () => {
+  for (const text of ['Réponse :', 'Réponse : ', 'Réponse : merci', 'Réponse : D1 A · Réponse : D2 B', 'Réponse : Réponse : D1 A',
+    'D1 A · Réponse : D2 B', 'D1 A\nRéponse : D2 B', 'Ma réponse : D1 A', 'Réponse D1 A', 'Réponses : D1 A', 'Re: D1 A',
+    'Réponse : D1 A merci', 'Réponse : D1 a', 'Réponse ; D1 A', 'Réponse :: D1 A', 'RéponseD1 A']) {
+    assert.deepEqual(parseResponseLine(text), [], JSON.stringify(text));
+  }
+});
