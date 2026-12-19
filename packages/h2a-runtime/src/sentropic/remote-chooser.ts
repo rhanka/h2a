@@ -7,7 +7,8 @@
  * profile kind. A binding is never retargeted.
  *
  * Source-gap P: Sentropic #1281 defines no client profile distribution, so the caller supplies the candidate
- * bytes and trust. Nothing calls this module yet (rows 03 and 04 wire it). The legacy Pages publish catalog
+ * bytes, trust and the authority of that trust (one profile kind on one cluster): a company key cannot vouch
+ * for Sentropic production. Nothing calls this module yet (rows 03 and 04 wire it). The legacy Pages publish catalog
  * (publish-config.ts) keeps its own built-in entries and is not an input here.
  */
 import { SentropicPublishError } from "./publish-errors.js";
@@ -16,6 +17,8 @@ import { verifyRemoteProfile, type RemoteClientProfile, type RemoteProfileTrust 
 export interface RemoteProfileCandidate {
   readonly bytes: Uint8Array;
   readonly trust: RemoteProfileTrust;
+  /** What the caller's independent pin or key may vouch for. A profile outside it is never offered. */
+  readonly authority: { readonly profile: RemoteClientProfile["profile"]; readonly clusterId: string };
 }
 /** The human's explicit pick. `qualification: true` is required for, and only accepted on, a qualification cluster. */
 export interface RemoteClusterChoice {
@@ -39,28 +42,36 @@ export function chooseRemoteCluster(candidates: readonly RemoteProfileCandidate[
   if (!Array.isArray(candidates)) refuse("candidates are required");
   if (choice !== undefined && (typeof choice?.clusterId !== "string" ||
       !["boolean", "undefined"].includes(typeof choice.qualification))) refuse("malformed choice");
-  const offers = new Map<string, { profile: RemoteClientProfile; candidate: RemoteProfileCandidate }>();
+  const offers = new Map<string, RemoteClientProfile>();
   for (const candidate of candidates) {
     let profile: RemoteClientProfile;
+    let snapshot: { bytes: Uint8Array; trust: RemoteProfileTrust };
     try {
-      profile = verifyRemoteProfile(candidate?.bytes, candidate?.trust, { now });
+      // One read of the caller's candidate: this private snapshot is the only one verified, checked and returned.
+      const { bytes, trust, authority } = candidate;
+      if (!(bytes instanceof Uint8Array)) continue;
+      snapshot = { bytes: new Uint8Array(bytes), trust: { ...trust } };
+      const scope = { profile: authority.profile, clusterId: authority.clusterId };
+      profile = verifyRemoteProfile(snapshot.bytes, snapshot.trust, { now });
+      if (profile.profile !== scope.profile || profile.clusterId !== scope.clusterId) continue; // Outside the trust authority.
     } catch {
       continue; // Unverified bytes are never offered.
     }
     if (offers.has(profile.clusterId)) refuse("two verified profiles name the same cluster");
-    offers.set(profile.clusterId, { profile, candidate });
+    // Continuity: the bound cluster is re-verified on the same snapshot against its accepted profile.
+    offers.set(profile.clusterId, profile.clusterId === bound?.clusterId
+      ? verifyRemoteProfile(snapshot.bytes, snapshot.trust, { now, previous: bound }) : profile);
   }
   const target = choice?.clusterId ?? bound?.clusterId;
   if (bound !== undefined && target !== bound.clusterId) refuse("this workstation is bound to another cluster; a binding is never retargeted");
   if (target === undefined) {
-    return { kind: "menu", offers: [...offers.values()].map(({ profile }) => profile).filter(({ profile }) => profile !== "qualification") };
+    return { kind: "menu", offers: [...offers.values()].filter(({ profile }) => profile !== "qualification") };
   }
-  const found = offers.get(target) ?? refuse("the cluster has no verified profile");
-  const isQualification = found.profile.profile === "qualification";
-  if (choice !== undefined && isQualification !== (choice.qualification === true)) {
+  const profile = offers.get(target) ?? refuse("the cluster has no verified profile");
+  // Decided on the returned profile, including an existing qualification binding: never an implicit qualification target.
+  const isQualification = profile.profile === "qualification";
+  if (isQualification !== (choice?.qualification === true)) {
     refuse(isQualification ? "a qualification cluster needs an explicit qualification choice" : "this is not a qualification cluster");
   }
-  const profile = bound === undefined ? found.profile
-    : verifyRemoteProfile(found.candidate.bytes, found.candidate.trust, { now, previous: bound });
   return { kind: "chosen", profile };
 }

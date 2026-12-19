@@ -33,6 +33,7 @@ import {
 import { PUBLISH_SCOPES } from "./oauth-pkce.js";
 import {
   SENTROPIC_ENV_VARS,
+  SENTROPIC_ENVIRONMENTS,
   readSentropicUserConfig,
   resolveAllPublishConfigs,
   resolvePublishConfig,
@@ -282,7 +283,13 @@ export function registerClusterAuthVerbs(
     .option("--tenant <id>", "the sentropic organization (tid) to sign in to, for an account in several")
     .option("--timeout <seconds>", "how long to wait for the browser sign-in (default 300)")
     .option("--no-refresh", "do not ask for a refresh token even when the server offers one")
-    .action((opts: { cluster?: string; federation?: string; browser: boolean; tenant?: string; timeout?: string; refresh: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
+    .option("--preprod", "explicit qualification choice: sign in to the built-in preprod cluster")
+    .action((opts: { cluster?: string; federation?: string; preprod?: boolean; browser: boolean; tenant?: string; timeout?: string; refresh: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
+        // Remote V6 P: no silent preprod. The built-in preprod address is reached only on the explicit --preprod choice.
+        const preprod = SENTROPIC_ENVIRONMENTS.preprod;
+        if (opts.preprod !== true && (rt.config.issuer === preprod.issuer || rt.config.mcpUrl === preprod.mcpUrl)) {
+          throw new SentropicPublishError("usage", "the built-in preprod cluster needs an explicit qualification choice: h2a cluster login --preprod");
+        }
         const timeoutSeconds = parseTimeout(opts.timeout);
         const browser = opts.browser && deps.env.H2A_NO_BROWSER !== "1" ? deps.openBrowser : undefined;
         const result = await login(rt, {
