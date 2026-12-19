@@ -322,6 +322,7 @@ describe("15b-1 review fixes", () => {
     expect(await read({ incarnation: 7 })).toEqual(none);
     expect(await read({ incarnation: "" })).toEqual(none);
     if (path === "startNativeSession") expect(await read({ generation: 7 })).toEqual(none);
+    expect(await read({ incarnation: undefined })).toEqual(none);
   });
 });
 
@@ -372,5 +373,73 @@ describe("15b-1 review fix 2", () => {
       writeFileSync(file, JSON.stringify({ ...record, ...fields }), { mode: 0o600 });
       expect(readPinnedProviderRuns(root)).toEqual(refused);
     }
+  });
+});
+
+describe("15b-1 final ruling", () => {
+  const rewrite = (fields: Record<string, unknown>, drop?: string) => {
+    const file = recordPath(), record = { ...JSON.parse(readFileSync(file, "utf8")), ...fields };
+    if (drop) delete record[drop];
+    writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
+  };
+
+  test("beside a valid run, a malformed live namespace link refuses the scan instead of reading its digits", () => {
+    launch(ARGS); qualify(); sibling();
+    for (const [link, value] of [["/proc/self/ns/pid", `garbage:[${NS}]`], ["/proc/self/ns/net", `garbage:[${NET}]`], ["/proc/self/ns/pid", "pid:[0]"]]) {
+      live("claude", ARGS); vfs.links.set(link!, value!);
+      expect(readPinnedProviderRuns(root), value).toEqual(refused);
+    }
+  });
+
+  test("beside a valid run, array or malformed recorded namespaces refuse the scan", () => {
+    launch(ARGS); qualify();
+    const record = JSON.parse(readFileSync(recordPath(), "utf8")), frame = { ...record.agentProcessIdentity, pid: Q };
+    for (const identity of [{ ...frame, pidNamespace: [NS] }, { ...frame, nsNet: [NET] }, { ...frame, nsNet: "net" }, { ...frame, pidNamespace: 4026531836 }]) {
+      writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
+      expect(readPinnedProviderRuns(root), JSON.stringify(identity)).toEqual(refused);
+    }
+  });
+
+  test("beside a valid run, a zero live birth refuses the scan instead of reading as another process", () => {
+    launch(ARGS); qualify(); sibling();
+    vfs.files.set(`/proc/${Q}/stat`, stat(Q, L, Q, 0));
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("a missing or unknown origin, a blank pin or a half binding refuses the scan instead of skipping it", () => {
+    launch(ARGS); qualify();
+    const bytes = readFileSync(recordPath(), "utf8");
+    for (const [fields, drop] of [[{}, "origin"], [{ origin: ["UNKNOWN"] }], [{ origin: "[]" }], [{ pin: "" }], [{ pin: [PIN] }], [{}, "incarnation"]] as const) {
+      writeFileSync(recordPath(), bytes, { mode: 0o600 });
+      rewrite(fields, drop);
+      expect(readPinnedProviderRuns(root), JSON.stringify([fields, drop])).toEqual(refused);
+    }
+  });
+
+  test("a record with mode 0700 refuses the scan", () => {
+    launch(ARGS); qualify();
+    chmodSync(recordPath(), 0o700);
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("a same-basename program path change refuses the scan, at observation and on the final read", () => {
+    launch(ARGS); qualify();
+    const path = `/proc/${P}/cmdline`, moved = cmdline([join(dir, "elsewhere", "claude"), ...ARGS]), original = vfs.files.get(path)!;
+    vfs.files.set(path, moved);
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    vfs.files.set(path, original);
+    let reads = 0;
+    vfs.hook = p => { if (p === path && ++reads === 2) vfs.files.set(path, moved); };
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    expect(reads).toBeGreaterThanOrEqual(2);
+  });
+
+  test("a same-path image replacement during the scan refuses it", () => {
+    launch(ARGS); qualify();
+    const path = `/proc/${P}/exe`;
+    let reads = 0;
+    vfs.hook = p => { if (p === path && ++reads === 2) vfs.files.set(path, "\x7fELF replaced image\n"); };
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    expect(reads).toBe(2);
   });
 });
