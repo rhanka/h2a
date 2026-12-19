@@ -31,6 +31,9 @@ const sender = "codex:juniper:111111111111";
 // phase-level evidence for the barrier and launch ceilings below.
 const phases = [];
 const phase = (label, started) => phases.push(label + "=" + (Date.now() - started));
+// Diagnostics only: set by launch() so a failed barrier carries presence rows,
+// per-role tick counts, process liveness and any recorded tick error.
+let barrierContext;
 
 // Provisional 30 s barrier ceiling: only whole-test walls were measured so far
 // (ci-shard3 report, 2026-12-19); re-derive it from the emitted phase timings.
@@ -46,7 +49,9 @@ async function until(label, read, timeout = 30_000) {
     await delay(20);
   } while (Date.now() < end);
   phase(label + "!", started);
-  assert.fail("fixture barrier failed: " + label);
+  let context = "";
+  try { context = barrierContext ? "\n" + barrierContext() : ""; } catch (error) { context = "\ncontext failed: " + error; }
+  assert.fail("fixture barrier failed: " + label + context);
 }
 
 async function launch(t, mode) {
@@ -95,6 +100,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   host.stderr.on("data", chunk => { errors += chunk; });
   let client;
   t.after(async () => {
+    barrierContext = undefined;
     t.diagnostic("phase ms: " + phases.splice(0).join(" "));
     client?.close();
     // Pin-before-SIGTERM, stop from privatePins, then remove: see the helper
@@ -135,6 +141,16 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
+  const alive = pid => {
+    if (!pid) return "no-pid";
+    try { process.kill(pid, 0); return "alive"; } catch (error) { return error.code; }
+  };
+  barrierContext = () => [
+    "rows: " + JSON.stringify(rows()),
+    ...["provider", "reader", "companion"].map(role => role + ": ticks=" + read(role + ".ticks").length
+      + " pid=" + (read(role + ".pid") || "none") + " kill0=" + alive(Number(read(role + ".pid")))
+      + " retired=" + existsSync(file(role + ".retired")) + " tick-error=" + JSON.stringify(read(role + ".tick-error"))),
+  ].join("\n");
   const addresses = () => {
     const result = spawnSync(process.execPath, [bin, "sessions", "--muse", terminal],
       hardStopSync({ cwd: work, env, encoding: "utf8", timeout: 10_000 }));

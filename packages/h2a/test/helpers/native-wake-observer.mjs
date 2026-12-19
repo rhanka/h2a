@@ -23,6 +23,8 @@ if (process.argv[2] === "mcp-serve") writeFileSync(role + ".launch", JSON.string
   cli: process.env.H2A_NATIVE_PRESENCE_PID,
   target: process.env.H2A_NATIVE_TARGET_SESSION,
 }));
+// Diagnostics only: lets a failed fixture barrier report this process liveness.
+if (process.argv[2] === "mcp-serve") writeFileSync(role + ".pid", String(process.pid));
 if (role === "reader") {
   if (existsSync("wake-auto")) process.argv[process.argv.indexOf("native")] = "auto";
   process.stdin.once("end", () => writeFileSync("reader.eof", ""));
@@ -48,7 +50,13 @@ NotificationDispatcher.prototype.tick = function (...args) {
     process.env.H2A_NATIVE_TARGET_SESSION = "h2a-elsewhere";
     writeFileSync("changed", "");
   }
-  tick.apply(this, args);
+  try {
+    tick.apply(this, args);
+  } catch (error) {
+    // Diagnostics only: record, then rethrow unchanged.
+    appendFileSync(role + ".tick-error", String(error?.stack ?? error) + "\n");
+    throw error;
+  }
   const [own] = this.followedSessions;
   if (own && !opened) {
     opened = own;
