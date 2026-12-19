@@ -275,12 +275,17 @@ function matrixLegs(job) {
     .reduce((legs, [key, values]) => legs.flatMap((leg) => values.map((value) => ({ ...leg, [key]: value }))), [{}]);
 }
 
-// Check-run name of one scheduled leg. No explicit name in the C1b fallback:
-// GitHub publishes the job id plus the matrix values.
+// Check-run name of one scheduled leg. The C1b fallback allows only a static
+// explicit name: a skipped job publishes its raw name text unevaluated (hosted on #1180).
+// GitHub appends the matrix values to the id or to the static name.
 function legName(id, job, matrix) {
-  assert.equal(job.name, undefined, `${id}: C1b fallback keeps no explicit job name`);
+  if (job.name !== undefined) {
+    assert.equal(typeof job.name, 'string', `${id}: static name only`);
+    assert.ok(!job.name.includes('${{'), `${id}: no expression in a job name (C1b fallback)`);
+  }
   const values = Object.values(matrix);
-  return values.length ? `${id} (${values.join(', ')})` : id;
+  const base = job.name ?? id;
+  return values.length ? `${base} (${values.join(', ')})` : base;
 }
 
 function scheduledGraph(workflow, github) {
@@ -509,7 +514,7 @@ function assertC1aEventContract(source) {
   assert.equal(pushGraph.triggered, true);
   assert.deepEqual(pushGraph.jobs, EXPECTED_ALL_JOBS.filter((id) => id !== 'prod-lines'));
   assert.equal(pushGraph.legs, 18);
-  assert.deepEqual([...pushGraph.names].sort(), EXPECTED_FULL_CONTEXTS.filter((n) => n !== "prod-lines").sort());
+  assert.deepEqual([...pushGraph.names].sort(), EXPECTED_FULL_CONTEXTS.filter((n) => n !== 'prod-lines').sort());
   assert.equal(evaluateWorkflowField(workflow.concurrency.group, { github: pushMain }), 'ci-run-50439629726');
   assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github: pushMain }), false);
   assert.equal(evaluateWorkflowField(workflow['run-name'], { github: pushMain }), `ci-v1/push/main/${SHA_PUSH}`);
@@ -519,10 +524,10 @@ function assertC1aEventContract(source) {
   assert.equal(scheduledGraph(workflow, pushFeature).triggered, false);
 
   // C1b fallback: no job is gated or renamed on the metadata predicate; there is no workflow-level if.
-  assert.equal(workflow.if, undefined, "there is no workflow-level if");
+  assert.equal(workflow.if, undefined, 'there is no workflow-level if');
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    assert.ok(!String(job.if ?? "").includes(META_PREDICATE), `${id}: no metadata suppression guard (C1b fallback)`);
-    assert.ok(!String(job.name ?? "").includes("metadata-only"), `${id}: no metadata-only check name (C1b fallback)`);
+    assert.ok(!String(job.if ?? '').includes(META_PREDICATE), `${id}: no metadata suppression guard (C1b fallback)`);
+    assert.ok(!String(job.name ?? '').includes('metadata-only'), `${id}: no metadata-only check name (C1b fallback)`);
   }
 
   // prod-lines binds E (audit-only), H, M and PR from the pull_request event through env only;
@@ -582,9 +587,11 @@ test('C1b fallback negative controls reject metadata suppression, substitute nam
     ['suppress security-debt on metadata edits', (src) => src.replace(
       '  security-debt:\n', `  security-debt:\n    if: \${{ ${metaGuard} }}\n`)],
     ['suppress the build matrix on metadata edits', (src) => src.replace(
-      '  build-and-test:\n', `  build-and-test:\n    if: \${{ always() && ${metaGuard} }}\n`)],
+      /(\n  build-and-test:\n[\s\S]*?\n    if: )\$\{\{ always\(\) \}\}\n/, `$1\${{ always() && ${metaGuard} }}\n`)],
     ['rename security-debt to a metadata-only name', (src) => src.replace(
       '  security-debt:\n', "  security-debt:\n    name: 'metadata-only / security-debt'\n")],
+    ['give security-debt an expression name', (src) => src.replace(
+      '  security-debt:\n', "  security-debt:\n    name: ${{ github.event_name == 'pull_request' && 'security-debt' || 'security-debt' }}\n")],
     ['exclude a required build leg', (src) => src.replace(
       '        node: ["22", "24"]\n    steps:', '        node: ["22", "24"]\n        exclude:\n          - node: "22"\n    steps:')],
   ];
