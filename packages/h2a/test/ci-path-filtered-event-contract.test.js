@@ -287,10 +287,10 @@ const companions = (workflow, github) => {
   return sim && sim.ran.filter((id) => id !== 'edit-gate');
 };
 
-function pr({ action = 'opened', baseRef = 'main', changes, number = 1148, runId = '50423800875', runNumber, files } = {}) {
-  const event = { action, pull_request: { number, base: { ref: baseRef, sha: '1'.repeat(40) }, head: { sha: 'a'.repeat(40) } } };
+function pr({ action = 'opened', baseRef = 'main', baseSha = '1'.repeat(40), merge = 'c'.repeat(40), changes, number = 1148, runId = '50423800875', runNumber, files } = {}) {
+  const event = { action, pull_request: { number, base: { ref: baseRef, sha: baseSha }, head: { sha: 'a'.repeat(40) } } };
   if (changes !== undefined) event.changes = changes;
-  return { event_name: 'pull_request', ref: `refs/pull/${number}/merge`, run_id: runId, run_number: runNumber ?? Number(runId.slice(-4)), sha: 'c'.repeat(40), event, files };
+  return { event_name: 'pull_request', ref: `refs/pull/${number}/merge`, run_id: runId, run_attempt: 1, run_number: runNumber ?? Number(runId.slice(-4)), sha: merge, event, files };
 }
 
 const RETARGET = { base: { ref: { from: 'feat/remote-h1-identity' }, sha: { from: '2'.repeat(40) } } };
@@ -363,37 +363,86 @@ function acquisitions(wf, github) {
   }
   return out;
 }
-// GitHub concurrency: a newer waiter evicts a pending holder of the same group
-// even without cancellation; cancel-in-progress also stops a running holder.
-function contend(steps) {
+// GitHub concurrency, with the holder state explicit: an arrival in a group
+// evicts a pending holder even without cancellation, cancels a running holder
+// under cancel-in-progress, and otherwise waits behind it (no loss).
+function contend(steps, state) {
   const held = new Map();
   const lost = [];
-  for (const { run, group } of steps) {
+  for (const { run, group, cancel } of steps) {
     const prev = held.get(group);
-    if (prev && prev !== run) lost.push({ run: prev, by: run, group });
-    held.set(group, run);
+    if (prev && prev !== run && (state === 'pending' || cancel)) lost.push({ run: prev, by: run, group, state });
+    if (!prev || prev === run || state === 'pending' || cancel) held.set(group, run);
   }
   return lost;
 }
 
-// Reference model of the r2 conductor: per PR, the last event that enters
-// exactly `main` with a successful gate and run=true wins; META keeps the
-// winner; any event whose base is not exactly `main` clears it. Retries are not
-// events. Run numbers that disagree with event order hold.
+// Reference model of the r2 conductor (r4): per PR, select the last applicable
+// event first, by its payload alone: a non-edit event, or an edit that changes
+// the base or is ambiguous. META leaves the selection unchanged; retries (same
+// run ID) are not events and only rebind the attempt. Then check that event's
+// own evidence: a selection whose base is not exactly `main` is ineligible
+// (null); missing, pending, failed or stale (another merge SHA) evidence holds,
+// even if an older event is green. Run numbers that disagree with event order
+// hold. Eligibility binds run ID, attempt, base SHA, H and merge M.
 function eligible(wf, history) {
-  let winner = null;
-  const seen = new Set();
-  for (let i = 0; i < history.length; i++) {
-    if (seen.has(history[i].run_id)) continue; // a retry (new attempt) is not an event
-    seen.add(history[i].run_id);
-    if (i > 0 && history[i].run_number <= history[i - 1].run_number) return 'hold';
-    const sim = simulate(wf, history[i]);
-    const gate = sim?.needs['edit-gate'];
-    const base = history[i].event.pull_request.base.ref;
-    if (base !== 'main') winner = null;
-    else if (gate?.result === 'success' && gate.outputs.run === 'true') winner = history[i].run_id;
+  let pick = null;
+  const seen = new Map();
+  let last = -Infinity;
+  for (const g of history) {
+    const prior = seen.get(g.run_id);
+    if (prior) { if (pick === prior.g) pick = prior.g = { ...prior.g, ...g }; continue; }
+    if (g.run_number <= last) return 'hold';
+    last = g.run_number;
+    const c = g.event.changes;
+    const meta = g.event.action === 'edited' && !c?.base && Boolean(c?.title || c?.body);
+    seen.set(g.run_id, { g });
+    if (!meta) pick = g;
   }
-  return winner;
+  if (!pick) return null;
+  if (pick.event.pull_request.base.ref !== 'main') return null;
+  if (pick.evidence === 'missing' || pick.evidence === 'pending') return 'hold';
+  if ((pick.evidenceSha ?? pick.sha) !== pick.sha) return 'hold';
+  const gate = simulate(wf, pick)?.needs['edit-gate'];
+  if (pick.evidence === 'failure' || gate?.result !== 'success' || gate.outputs.run !== 'true') return 'hold';
+  return { run_id: pick.run_id, run_attempt: pick.run_attempt, base: pick.event.pull_request.base.sha, head: pick.event.pull_request.head.sha, merge: pick.sha };
+}
+
+// Docker replay (r4): a feature-base open, then a retarget into main at the same
+// H with distinct base and merge SHAs. Pending and running replays, in order and
+// with the older gate completing last; then conductor eligibility.
+function assertReplay(name, wf, withFiles) {
+  const H = 'a'.repeat(40);
+  const feature = withFiles(pr({ baseRef: 'feat/parent', baseSha: '3'.repeat(40), merge: 'e'.repeat(40), runId: '9001' }));
+  const retarget = withFiles(pr({ action: 'edited', changes: RETARGET, baseSha: '1'.repeat(40), merge: 'f'.repeat(40), runId: '9002' }));
+  const M = { run_id: '9002', run_attempt: 1, base: '1'.repeat(40), head: H, merge: 'f'.repeat(40) };
+  const tagged = (g) => acquisitions(wf, g).map((a) => ({ run: g.run_id, ...a }));
+  const [a, b] = [tagged(feature), tagged(retarget)];
+  const late = (xs) => xs.filter((x) => x.phase !== 'entry');
+  const entry = (xs) => xs.filter((x) => x.phase === 'entry');
+  const replays = ['pending', 'running'].flatMap((state) => [['in order', [...a, ...b]], ['older gate last', [...entry(a), ...entry(b), ...late(b), ...late(a)]]]
+    .map(([label, order]) => [`${label}, newer ${state}`, contend(order, state)]));
+  for (const [label, lost] of replays) assert.deepEqual(lost.filter((l) => l.run === '9002'), [], `${name} ${label}: run 9002 is neither evicted nor cancelled`);
+  for (const [label, lost] of replays) assert.deepEqual(lost, [], `${name} ${label}: no eviction or cancellation`);
+  const meta = withFiles(pr({ action: 'edited', changes: { title: { from: 'x' } }, merge: 'f'.repeat(40), runId: '9003' }));
+  const away = withFiles(pr({ action: 'edited', baseRef: 'feat/other', changes: FROM_MAIN, baseSha: '4'.repeat(40), merge: '5'.repeat(40), runId: '9004' }));
+  const sync = withFiles(pr({ action: 'synchronize', merge: '6'.repeat(40), runId: '9005' }));
+  assert.notEqual(feature.sha, retarget.sha, 'distinct synthetic merge SHAs');
+  assert.deepEqual(eligible(wf, [feature, retarget]), M, `${name}: only the new merge M of run 9002 is eligible`);
+  assert.deepEqual(eligible(wf, [feature, retarget, meta]), M, `${name}: META keeps M`);
+  assert.deepEqual(eligible(wf, [feature, retarget, { ...feature, run_attempt: 2 }]), M, `${name}: retrying the old run does not advance it`);
+  assert.deepEqual(eligible(wf, [feature, retarget, { ...retarget, run_attempt: 2 }]), { ...M, run_attempt: 2 }, `${name}: a retry of M rebinds its attempt`);
+  assert.equal(eligible(wf, [feature, retarget, { ...retarget, run_attempt: 2, evidence: 'pending' }]), 'hold', `${name}: a pending retry of M holds`);
+  assert.equal(eligible(wf, [feature, retarget, meta, away]), null, `${name}: leaving main clears eligibility`);
+  assert.equal(eligible(wf, [retarget, { ...feature, run_number: 9006 }]), null, `${name}: a feature-base event clears it`);
+  assert.equal(eligible(wf, [feature, { ...retarget, run_number: 9000 }]), 'hold', `${name}: run numbers out of order hold`);
+  assert.equal(eligible(wf, [feature, { ...retarget, evidence: 'pending' }]), 'hold', `${name}: pending evidence for M holds`);
+  assert.equal(eligible(wf, [feature, { ...retarget, evidence: 'missing' }]), 'hold', `${name}: missing evidence for M holds`);
+  assert.equal(eligible(wf, [feature, { ...retarget, evidenceSha: feature.sha }]), 'hold', `${name}: stale evidence from the old merge holds`);
+  for (const evidence of ['failure', 'pending', 'missing']) {
+    assert.equal(eligible(wf, [feature, retarget, { ...sync, evidence }]), 'hold', `${name}: ${evidence} newer event holds, no fallback to the older green M`);
+  }
+  assert.deepEqual(eligible(wf, [feature, retarget, sync]), { ...M, run_id: '9005', merge: '6'.repeat(40) }, `${name}: a green newer event replaces M`);
 }
 
 function assertReleaseCaller(source = read('release.yml')) {
@@ -432,32 +481,19 @@ function assertC2bContract(name, source) {
   assert.equal(simulate(wf, pr({ files: [spec.miss] })), null, `${name}: a path miss does not trigger`);
   assert.deepEqual(simulate(wf, pr({ files: [spec.miss, spec.hit] }))?.ran, spec.prJobs, `${name}: any path hit triggers`);
 
-  // Supersession: PR runs are isolated at entry, no job holds a group.
-  for (const [id, job] of Object.entries(wf.jobs)) assert.equal(job.concurrency, undefined, `${name}/${id}: no job group`);
+  for (const [label, github] of [['retarget path miss', pr({ action: 'edited', changes: RETARGET, files: [spec.miss] })]]) {
+    assert.equal(simulate(wf, github), null, `${name} ${label}: does not trigger`);
+  }
+  assert.deepEqual(simulate(wf, pr({ action: 'edited', changes: RETARGET, files: [spec.miss, spec.hit] }))?.ran, spec.prJobs, `${name}: a retarget path hit triggers`);
+
+  // Supersession behavior: replay first, then PR isolation at entry.
+  if (spec.refGroup) assertReplay(name, wf, withFiles);
   for (const [label, github] of [...QUALIFYING, ...NONQUALIFYING, ...FAIL_CLOSED]) {
     const keys = acquisitions(wf, withFiles(github));
     const want = spec.refGroup ? [{ phase: 'entry', group: `${wf.name}-run-${github.run_id}`, cancel: false }] : [];
     assert.deepEqual(keys, want, `${name} ${label}: PR isolation`);
   }
   if (spec.refGroup) {
-    const feature = withFiles(pr({ baseRef: 'feat/parent', runId: '9001' }));
-    const retarget = withFiles(pr({ action: 'edited', changes: RETARGET, runId: '9002' }));
-    const meta = withFiles(pr({ action: 'edited', changes: { title: { from: 'x' } }, runId: '9003' }));
-    const away = withFiles(pr({ action: 'edited', baseRef: 'feat/other', changes: FROM_MAIN, runId: '9004' }));
-    const tagged = (g) => acquisitions(wf, g).map((a) => ({ run: g.run_id, ...a }));
-    const [a, b] = [tagged(feature), tagged(retarget)];
-    const late = (xs) => xs.filter((x) => x.phase !== 'entry');
-    const entry = (xs) => xs.filter((x) => x.phase === 'entry');
-    // In order, and with the older gate completing last (newer work pending or running).
-    for (const order of [[...a, ...b], [...entry(a), ...entry(b), ...late(b), ...late(a)]]) {
-      assert.deepEqual(contend(order), [], `${name}: no eviction or cancellation between the two events`);
-    }
-    assert.equal(eligible(wf, [feature, retarget]), '9002', `${name}: only the retarget's run is eligible`);
-    assert.equal(eligible(wf, [feature, retarget, meta]), '9002', `${name}: META keeps the winner`);
-    assert.equal(eligible(wf, [feature, retarget, { ...feature, run_attempt: 2 }]), '9002', `${name}: retrying the old run does not advance it`);
-    assert.equal(eligible(wf, [feature, retarget, meta, away]), null, `${name}: leaving main clears eligibility`);
-    assert.equal(eligible(wf, [retarget, { ...feature, run_number: 9005 }]), null, `${name}: a feature-base event clears it`);
-    assert.equal(eligible(wf, [feature, { ...retarget, run_number: 9000 }]), 'hold', `${name}: run numbers out of order hold`);
     for (const [label, g] of [['tag push', { event_name: 'push', ref: 'refs/tags/v1.2.3', run_id: '8001', event: {} }],
       ['dispatch', { event_name: 'workflow_dispatch', ref: 'refs/heads/main', run_id: '8002', event: {} }]]) {
       assert.deepEqual(acquisitions(wf, g), [{ phase: 'entry', group: `${spec.refGroup}-${g.ref}`, cancel: true }], `${name} ${label}: original ref group`);
@@ -483,6 +519,7 @@ function assertC2bContract(name, source) {
   }
 
   // Inventory after behavior.
+  for (const [id, job] of Object.entries(wf.jobs)) assert.equal(job.concurrency, undefined, `${name}/${id}: no job group`);
   const on = wf.on ?? {};
   assert.equal(on.pull_request_target, undefined, `${name}: pull_request_target is forbidden`);
   assert.deepEqual(Object.keys(on).sort(), ['pull_request', ...Object.keys(spec.otherTriggers)].sort(), `${name}: triggers`);
@@ -536,12 +573,17 @@ test('C2b negative controls: each loosening or tightening of the event contract 
     ['docker.yml', 'change the image tags', (s) => s.replace(':latest\n', ':edge\n')],
     ['docker.yml', 'escalate permissions', (s) => s.replace('  packages: write', '  packages: write\n  pull-requests: write')],
     ['docker.yml', 'switch to pull_request_target', (s) => s.replace('  pull_request:\n', '  pull_request_target:\n')],
+    // The 37a38b48e shape: no entry group, a job-level ref group under the gate.
+    // It must fail on the replay (newer pending evicted, newer running cancelled).
+    ['docker.yml', 'restore the 37a38b48e job-level group', (s) => s.replace(/^concurrency:\n(?: {2}.*\n)+/m, '').replace('    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n',
+      "    concurrency:\n      group: docker-${{ needs.edit-gate.outputs.run == 'true' && github.ref || format('run-{0}', github.run_id) }}\n      cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n"),
+    /older gate last, newer (pending|running): run 9002 is neither evicted nor cancelled/],
   ];
-  for (const [name, label, mutate] of mutations) {
+  for (const [name, label, mutate, message] of mutations) {
     const source = read(name);
     const mutated = mutate(source);
     assert.notEqual(mutated, source, `negative control "${name}: ${label}" must mutate the workflow`);
-    assert.throws(() => assertC2bContract(name, mutated), `negative control "${name}: ${label}" must fail`);
+    assert.throws(() => assertC2bContract(name, mutated), message ?? Error, `negative control "${name}: ${label}" must fail`);
   }
 });
 
