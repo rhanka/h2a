@@ -13,6 +13,7 @@ name: Native recovery qualification
 #   lands; until then the release workflow requires (a) + incidents only.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'packages/h2a-runtime/src/native-terminal/**'
       - 'packages/h2a/test/*startup*'
@@ -38,6 +39,9 @@ permissions:
 # Track: 01M6VTPX93E083FX480N9MF5FY.
 jobs:
   startup-matrix:
+    if: >-
+      !(github.event_name == 'pull_request' && github.event.action == 'edited'
+      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -92,6 +96,9 @@ jobs:
         shell: bash
         run: if [ -n "${TMPDIR:-}" ]; then rm -rf "$TMPDIR"; fi
   effective-cgroups:
+    if: >-
+      !(github.event_name == 'pull_request' && github.event.action == 'edited'
+      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
