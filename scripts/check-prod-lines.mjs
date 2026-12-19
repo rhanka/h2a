@@ -83,6 +83,7 @@ function validateExemption(entry, index) {
   assertRule(Number.isInteger(entry.ceiling) && entry.ceiling >= 1, `${tag}.ceiling must be a positive integer`);
   assertRule(typeof entry.review === 'string' && entry.review.trim(), `${tag}.review must be a non-empty string`);
   assertRule(Array.isArray(entry.paths) && entry.paths.length > 0, `${tag}.paths must be a non-empty array`);
+  assertRule(entry.paths.every((p) => typeof p === 'string' && p), `${tag}.paths must hold non-empty strings`);
   const paths = entry.paths.map(normalizePath);
   const validPaths = new Set(paths).size === paths.length && paths.every((p) => isProductionPath(p));
   assertRule(validPaths, `${tag}.paths must list unique production paths`);
