@@ -2,13 +2,20 @@ name: native host equipment
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # C2a: only a qualifying event (non-edit, retarget into main, ambiguous edit
+  # into main) supersedes the PR run; other edits stay in their own run group.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request'
+    && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null))
+    && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null)) }}
 
 jobs:
   scoped-hosts:
+    if: github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
