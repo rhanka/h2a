@@ -89,6 +89,8 @@ export interface CreateLocalStoreOptions {
   root: string;
   /** Emit every consent verification measurement (MCP server); CLI defaults to alerts only. */
   alwaysEmitConsentBudget?: boolean;
+  /** Consent telemetry sink; defaults to console.error. */
+  consentTelemetry?: (line: string) => void;
   /** Start full consent history maintenance on the first periodic pass. */
   deferConsentHistoryVerification?: boolean;
   /**
@@ -455,12 +457,15 @@ function cacheConsentIndex(key: string, index: SharedConsentCacheEntry): void {
 }
 
 // Keep the timer outside the store closure so it cannot keep a dead store alive.
-function scheduleConsentMaintenance(historyRef: WeakRef<{ verifyAsync(ms: number): Promise<void> }>): void {
+function scheduleConsentMaintenance(
+  historyRef: WeakRef<{ verifyAsync(ms: number): Promise<void> }>,
+  telemetry: (line: string) => void
+): void {
   const historyTimer = setInterval(() => {
     const maintenance = historyRef.deref();
     if (maintenance) {
       void maintenance.verifyAsync(8).catch((error) => {
-        console.error(JSON.stringify({
+        telemetry(JSON.stringify({
           event: "drive-consent.verification-error",
           stage: "timer",
           code: (error as NodeJS.ErrnoException)?.code ?? null,
@@ -1863,7 +1868,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     const track = '01M39VC11XBNSE8W2ASMQRRKZV';
     // Emit independently of marker persistence, including on EACCES/EROFS roots.
     if (options.alwaysEmitConsentBudget || durationMs >= alertThresholdMs) {
-      console.error(JSON.stringify({event:'drive-consent.full-verification',durationMs,
+      (options.consentTelemetry ?? console.error)(JSON.stringify({event:'drive-consent.full-verification',durationMs,
         alertThresholdMs,thresholdMs,budgetFraction,identityDeadlineMs:MCP_IDENTITY_TIMEOUT_MS,
         due,track,action:due ? 'ESCALATE debt -> due' : 'observe'}));
     }
@@ -1877,7 +1882,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     // Replay before rechecking: even a recovered store reports its outstanding crossing.
     try {
       const marker = JSON.parse(readFileSync(markerPath,'utf8'));
-      console.error(JSON.stringify({...marker,event:'drive-consent.full-verification',
+      (options.consentTelemetry ?? console.error)(JSON.stringify({...marker,event:'drive-consent.full-verification',
         due:true,replayed:true,action:'ESCALATE debt -> due'}));
     } catch { /* Observability must never make a read-only store unavailable. */ }
   }
@@ -1912,7 +1917,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
         dirs = await fsPromises.readdir(paths.negotiations);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-        console.error(JSON.stringify({
+        (options.consentTelemetry ?? console.error)(JSON.stringify({
           event: "drive-consent.verification-error",
           stage: "readdir",
           code: (error as NodeJS.ErrnoException).code ?? null,
@@ -1945,7 +1950,7 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
     }
   }
   if (!options.deferConsentHistoryVerification) verifyConsentHistory();
-  scheduleConsentMaintenance(new WeakRef(consentMaintenance));
+  scheduleConsentMaintenance(new WeakRef(consentMaintenance), options.consentTelemetry ?? console.error);
 
   // Scan/rebuild before taking registryLock, then check the file stamp under
   // the original registry -> pair lock order. Never scan under registryLock.

@@ -4,7 +4,7 @@
  * Scenarios:
  * 1. Two live in-workspace AGENTS (no CONDUCTOR role) → conductor null, 2 candidates, live true.
  *    Documents the honest current state: agents auto-register as AGENTS, not CONDUCTOR.
- * 2. One candidate promoted to CONDUCTOR → conductor = that instance.
+ * 2. One candidate promoted to CONDUCTOR → still requires a claim.
  * 3. No live session for the workspace → conductor null, candidates [], live false.
  * 4. A session in a DIFFERENT workspace is NOT a candidate.
  * 5. CLI `h2a conductor --workspace <id> --root <root>` returns the JSON resource shape.
@@ -114,9 +114,9 @@ test("conductorFor: 2 AGENTS in workspace → conductor null, candidates 2, live
 });
 
 // ---------------------------------------------------------------------------
-// Test 2: One candidate promoted to CONDUCTOR → conductor = that instance
+// Test 2: One candidate promoted to CONDUCTOR → still requires a claim
 // ---------------------------------------------------------------------------
-test("conductorFor: one CONDUCTOR role → conductor = that instance", () => {
+test("conductorFor: one CONDUCTOR role alone is diagnostic", () => {
   const root = tmpRoot("h2a-gov-t2-");
   try {
     const store = createLocalStore({ root });
@@ -140,7 +140,7 @@ test("conductorFor: one CONDUCTOR role → conductor = that instance", () => {
     }));
 
     const result = conductorFor({ root, workspaceId: WS_A });
-    assert.equal(result.conductor, conductor, "conductor instance must be identified");
+    assert.equal(result.conductor, null, "registration alone cannot elect");
     assert.equal(result.candidates.length, 2, "both sessions are candidates");
     assert.equal(result.live, true);
   } finally {
@@ -234,9 +234,9 @@ test("CLI h2a conductor returns a resource JSON with conductor/candidates/live/w
 });
 
 // ---------------------------------------------------------------------------
-// Test 5b: CLI with a promoted CONDUCTOR returns conductor !== null
+// Test 5b: CLI with a promoted CONDUCTOR returns conductor = null
 // ---------------------------------------------------------------------------
-test("CLI h2a conductor with CONDUCTOR role returns conductor instance", () => {
+test("CLI h2a conductor with CONDUCTOR role alone returns no conductor", () => {
   const root = tmpRoot("h2a-gov-cli2-");
   const dir = root.replace("/.h2a", "");
   try {
@@ -253,7 +253,7 @@ test("CLI h2a conductor with CONDUCTOR role returns conductor instance", () => {
     const rc = runCli(["conductor", "--workspace", WS_A, "--root", root], streams);
     assert.equal(rc, 0);
     const result = JSON.parse(streams.stdoutText);
-    assert.equal(result.conductor, conductor);
+    assert.equal(result.conductor, null);
     assert.equal(result.live, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
