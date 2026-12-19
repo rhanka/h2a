@@ -116,7 +116,16 @@ export type TerminalControlAcquireResult =
       readonly controllerEpoch: number;
     };
 
+type ChatLeaseRequest = {
+  readonly sid: string;
+  readonly epoch: number;
+  readonly grantExpiresAtMs: number;
+} & ({ operation: "sx.input"; decision?: never } |
+  { operation: "sx.permission"; decision: "allow-once" | "allow-always" | "deny" });
+
 export interface TerminalControlPort {
+  validateRemoteOperation?(lease: TerminalControlLease, operation: ChatLeaseRequest["operation"],
+    decision?: ChatLeaseRequest["decision"]): Promise<boolean>;
   acquire(id: string, controllerId: string, activityWindowMs: number): Promise<TerminalControlAcquireResult>;
   write(lease: TerminalControlLease, data: string): Promise<void>;
   resize(lease: TerminalControlLease, cols: number, rows: number): Promise<void>;
@@ -164,6 +173,7 @@ export interface TerminalInputOptions {
   readonly connectControlPort?: TerminalControlPortFactory | null;
   readonly isKilled?: () => boolean;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly withLiveChatAllowed?: (sid: string, revision: string, enqueue: () => void) => ShareAllowedResult;
   readonly withShareAllowed: (
     sid: string,
     enqueue: () => void,
@@ -217,6 +227,8 @@ export interface TerminalInputChannelAttachment {
 }
 
 export interface TerminalInputModule {
+  /** Synchronous handoff under live consent. Never cache this verdict across an await. */
+  withChatLease(ch: number, request: ChatLeaseRequest, enqueue: (lease: TerminalControlLease) => void): Promise<boolean>;
   attachChannel(attachment: TerminalInputChannelAttachment): void;
   onRecord(ch: number, record: TrunkTerminalRecord): void;
   onChannelClose(ch: number, reason: TerminalChannelCloseReason): void;
@@ -249,6 +261,7 @@ export interface TerminalInputModule {
 }
 
 interface AttachedChannelState {
+  readonly allocation: symbol;
   readonly ch: number;
   readonly sid: string;
   readonly nativeId: string;
@@ -275,6 +288,7 @@ interface ActiveLeaseState {
   readonly incarnation: string;
   /** P1-2: the revision the channel opened under, carried into every lease check. */
   readonly shareRevision?: string;
+  allocation: symbol;
   boundCh: number | null;
   ctx: TrunkChannelContext | null;
   queue: Promise<void>;
@@ -311,6 +325,7 @@ export async function defaultConnectNativeControlPort(
           controllerId: string,
           activityWindowMs: number
         ): Promise<TerminalControlAcquireResult>;
+        validateRemoteOperation?: TerminalControlPort["validateRemoteOperation"];
         write(lease: TerminalControlLease, data: string): Promise<void>;
         resize(lease: TerminalControlLease, cols: number, rows: number): Promise<void>;
         releaseController(lease: TerminalControlLease): Promise<unknown>;
@@ -336,6 +351,7 @@ export async function defaultConnectNativeControlPort(
   return {
     acquire: (id, controllerId, activityWindowMs) =>
       client.acquireRemoteControllerIfNoRecentHuman(id, controllerId, activityWindowMs),
+    validateRemoteOperation: client.validateRemoteOperation?.bind(client),
     write: (lease, data) => client.write(lease, data),
     resize: (lease, cols, rows) => client.resize(lease, cols, rows),
     release: (lease) => client.releaseController(lease),
@@ -1060,6 +1076,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           generation: chState.generation,
           incarnation: chState.incarnation,
           ...(chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}),
+          allocation: chState.allocation,
           boundCh: chState.ch,
           ctx: chState.ctx,
           queue: Promise.resolve(),
@@ -1400,6 +1417,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       }
       if (liveLease.boundCh === null) {
         clearGraceTimer(liveLease);
+        liveLease.allocation = chState.allocation;
         liveLease.boundCh = chState.ch;
         liveLease.ctx = chState.ctx;
       }
@@ -1755,6 +1773,53 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   }
 
   return {
+    async withChatLease(ch, { sid, epoch, operation, decision, grantExpiresAtMs }, enqueue) {
+      const channel = channels.get(ch);
+      const held = leasesBySid.get(sid);
+      const live = options.withLiveChatAllowed;
+      if (!channel || !held || !live || !Number.isSafeInteger(ch) || ch < 2 ||
+          !Number.isSafeInteger(epoch) || epoch < 1 ||
+          !Number.isSafeInteger(grantExpiresAtMs)) return false;
+      if (operation === "sx.input" ? decision !== undefined :
+          operation !== "sx.permission" || !["allow-once", "allow-always", "deny"].includes(decision)) return false;
+      const { generation, incarnation, shareRevision } = channel;
+      const { lease, leaseExpiresAtMs, port } = held;
+      if (!shareRevision || shareRevision !== held.shareRevision ||
+          leaseExpiresAtMs === null || !Number.isSafeInteger(leaseExpiresAtMs) ||
+          !matchesChannelIncarnation(channel, held) || channel.nativeId !== lease.id || lease.epoch !== epoch) return false;
+      const current = () => !disposed && !channel.closed && channels.get(ch) === channel &&
+        leasesBySid.get(sid) === held && !held.closing && !held.incarnationEnded &&
+        held.boundCh === ch && held.allocation === channel.allocation && lease.epoch === epoch;
+      const readClock = options.readDeadlineClock ?? (() => options.deadlineClock);
+      let clock: LeaseDeadlineClock | undefined;
+      try { clock = readClock(); } catch { return false; }
+      if (!current() || !clock) return false;
+      const deadline = Math.min(leaseExpiresAtMs, grantExpiresAtMs);
+      const timely = () => readClock() === clock && clock.earliestExpired() === null &&
+        !clock.expired(deadline) && clock.checkDeadline(deadline).state === "valid";
+
+      const result = held.queue.then(async () => {
+        checkClockContinuity();
+        if (!current() || !timely() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
+        if (await port.validateRemoteOperation?.(lease, operation, decision) !== true) return false;
+        checkClockContinuity();
+        if (!current() || checkLocalControlGuard(sid, shareRevision) !== null) return false;
+        if (!askRunnerAuthority(runnerAuthority, {
+          sid, generation, incarnation, operation, epoch: String(epoch), shareRevision, leaseExpiresAtMs, grantExpiresAtMs
+        }).allowed) return false;
+
+        let admitted = false;
+        live(sid, shareRevision, () => {
+          if (!current() || isKilled() || !timely()) return;
+          enqueue(lease);
+          admitted = true;
+        });
+        return admitted;
+      }).catch(() => false);
+      held.queue = result.then(() => {});
+      return result;
+    },
+
     attachChannel(attachment: TerminalInputChannelAttachment): void {
       if (disposed) return;
       const existingLease = leasesBySid.get(attachment.sid);
@@ -1780,6 +1845,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         attachment.incarnation
       );
       channels.set(attachment.ch, {
+        allocation: Symbol(),
         ch: attachment.ch,
         sid: attachment.sid,
         nativeId: attachment.nativeId,
