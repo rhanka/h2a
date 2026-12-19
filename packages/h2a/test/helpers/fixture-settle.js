@@ -67,3 +67,60 @@ export async function removeFixtureTree(dir, { rm = rmSync, retries = 10, retryD
     }
   }
 }
+
+/**
+ * spawnSync options with a hard timeout. With the default SIGTERM, spawnSync
+ * waits for a child that ignores it and may then report status 0 alongside
+ * ETIMEDOUT; SIGKILL bounds the call to the timeout.
+ */
+export function hardStopSync(options = {}) {
+  return { ...options, killSignal: "SIGKILL" };
+}
+
+/** Reject a spawn error (ETIMEDOUT, ENOENT) independently of the exit status. */
+export function assertSpawnSucceeded(result, label = "spawn") {
+  if (result.error) assert.fail(label + ": " + (result.error.code ?? "") + " " + result.error.message + "\n" + (result.stderr ?? ""));
+  assert.equal(result.status, 0, label + ": " + result.stderr);
+}
+
+const settled = (promise, ms) => {
+  let timer;
+  return Promise.race([promise.then(() => true),
+    new Promise((resolve) => { timer = setTimeout(resolve, ms, false); })]).finally(() => clearTimeout(timer));
+};
+
+/**
+ * Track a fixture host from spawn time. teardown() sends SIGTERM, waits a
+ * bounded time for the host to exit, then stops the fixture's owned processes
+ * whether or not the host or its pipe-holding descendants are still alive,
+ * hard-kills a surviving host, waits a bounded time for its stdio to close,
+ * and always attempts removal. Every failure is collected and rethrown.
+ */
+export function trackFixtureHost(host) {
+  const exited = new Promise((resolve) => host.once("exit", resolve));
+  const closed = new Promise((resolve) => host.once("close", resolve));
+  const dead = () => host.exitCode !== null || Boolean(host.signalCode);
+  return {
+    async teardown({ stopOwned, waitOwned, remove, exitTimeout = 5_000, closeTimeout = 5_000 }) {
+      const errors = [];
+      const step = async (fn) => { try { await fn(); } catch (error) { errors.push(error); } };
+      await step(async () => {
+        if (!dead()) host.kill("SIGTERM");
+        if (!dead()) await settled(exited, exitTimeout);
+      });
+      await step(stopOwned);
+      await step(waitOwned);
+      await step(async () => {
+        if (!dead()) host.kill("SIGKILL");
+        if (!dead() && !await settled(exited, exitTimeout)) throw new Error("fixture host did not exit after SIGKILL");
+        if (!await settled(closed, closeTimeout)) {
+          host.stderr?.destroy();
+          throw new Error("fixture host did not close its stdio within " + closeTimeout + "ms");
+        }
+      });
+      await step(remove);
+      if (errors.length === 1) throw errors[0];
+      if (errors.length) throw new AggregateError(errors, "fixture teardown failed: " + errors.map((error) => error.message).join("; "));
+    },
+  };
+}

@@ -10,7 +10,9 @@ import {
   spawnIsolatedNative as spawn, spawnSyncIsolatedNative as spawnSync,
   stopPrivateNativeProcesses, waitForPrivateNativeProcesses,
 } from "./helpers/native-isolation.js";
-import { removeFixtureTree, untilSoleOwner } from "./helpers/fixture-settle.js";
+import {
+  assertSpawnSucceeded, hardStopSync, removeFixtureTree, trackFixtureHost, untilSoleOwner,
+} from "./helpers/fixture-settle.js";
 import {
   createLocalStore, createMcpServer, createReplayGuard, listPresence,
   parseSignedDriveInstruction, verifySignedDriveInstruction,
@@ -88,24 +90,22 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const host = spawn(process.execPath, [hostBin, "--socket", env.H2A_NATIVE_SOCKET,
     "--generation", "saffron-fixture", "--registry-path", join(dir, "registry.json")],
   { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
-  const closed = once(host, "close");
+  const tracked = trackFixtureHost(host);
   let errors = "";
   host.stderr.on("data", chunk => { errors += chunk; });
   let client;
   t.after(async () => {
     t.diagnostic("phase ms: " + phases.splice(0).join(" "));
     client?.close();
-    try {
-      if (host.exitCode === null && !host.signalCode) host.kill("SIGTERM");
-      await closed;
-    } finally {
-      // The host's grandchildren (reader, provider, sidecar) outlive it and
-      // still write into dir (ENOTEMPTY, job 155615761805): stop every private
-      // process of this fixture first, then remove with transient retries.
-      await stopPrivateNativeProcesses(env);
-      await waitForPrivateNativeProcesses(env);
-      await removeFixtureTree(dir);
-    }
+    // The host's grandchildren (reader, provider, sidecar) outlive it, hold
+    // its stderr pipe and still write into dir (ENOTEMPTY, job 155615761805).
+    // Bounded SIGTERM wait, then stop every private process of this fixture
+    // even while the host is alive, then remove with transient retries.
+    await tracked.teardown({
+      stopOwned: () => stopPrivateNativeProcesses(env),
+      waitOwned: () => waitForPrivateNativeProcesses(env),
+      remove: () => removeFixtureTree(dir),
+    });
   });
   client = await until("host", () => {
     assert.equal(host.exitCode, null, errors);
@@ -131,9 +131,9 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   // report, 2026-12-19); the "launch" phase timing below measures this call.
   const launchStarted = Date.now();
   const launch = spawnSync(process.execPath, [bin, "run", "muse", work, "--name", "saffron",
-    "--no-attach", ...options, "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: stock || custom ? 60_000 : 40_000 });
+    "--no-attach", ...options, "--no-gw"], hardStopSync({ cwd: work, env, encoding: "utf8", timeout: stock || custom ? 60_000 : 40_000 }));
   phase("launch", launchStarted);
-  assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
+  assertSpawnSucceeded(launch, "launch");
   // The launcher inventories tmux session names synchronously. Start recording
   // wake fallback after that probe, while the reader is still gated on start-reader.
   if (auto) writeFileSync(file("fallback"), "");
@@ -142,8 +142,8 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
   const addresses = () => {
     const result = spawnSync(process.execPath, [bin, "sessions", "--muse", terminal],
-      { cwd: work, env, encoding: "utf8", timeout: 10_000 });
-    assert.equal(result.status, 0, result.stderr);
+      hardStopSync({ cwd: work, env, encoding: "utf8", timeout: 10_000 }));
+    assertSpawnSucceeded(result, "sessions");
     return JSON.parse(result.stdout);
   };
   let companion;
@@ -428,6 +428,6 @@ test("replacement proof rejects foreign owners, forks and stale incarnations", a
   const [pids] = await once(cli.stdout, "data");
   const result = spawnSync(process.execPath,
     [join(import.meta.dirname, "helpers/native-wake-proofs.mjs"), String(cli.pid), String(pids).trim()],
-    { cwd: root, env, encoding: "utf8", timeout: 15_000 });
-  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    hardStopSync({ cwd: root, env, encoding: "utf8", timeout: 15_000 }));
+  assertSpawnSucceeded(result, "replacement proofs");
 });
