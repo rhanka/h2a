@@ -176,8 +176,9 @@ export function isVibeSignInDeprecationDialog(capture: string): boolean {
 }
 
 export const MODAL_CHOICE = /(^|\n)\s*[›>❯]?\s*1\.\s+\S/;
-export const MODAL_CONFIRM = /(?:press\s+)?(?:enter|return)(?:\s+to\s+(?:continue|confirm|select)|\s+(?:continue|confirm|select))/i;
-const MODAL_DIALOG_CONTROL = /(?:(?:←\s*\/?\s*→|↑\s*\/?\s*↓)\s*(?:to\s+)?navigate|\besc\b(?:\s*(?:=|to|:))?\s+(?:cancel|back|exit|quit|later|dismiss|close))/i;
+export const MODAL_CONFIRM = /(?:press\s+)?(?:enter|return)(?:\s+to\s+(?:continue|confirm|select)|\s+(?:continue|confirm))/i;
+const VIBE_DIALOG_CONTROL = /(?:←\s*\/?\s*→\s*(?:to\s+)?navigate|\besc\b(?:\s*(?:=|to|:))?\s+(?:cancel|back|exit|quit|later|dismiss|close))/i;
+const VIBE_DIALOG_CONFIRM = /(?:press\s+)?(?:enter|return)(?:\s+to)?\s+(?:continue|confirm|select)/i;
 export const BLOCKING_ACTIVITY =
   /\b(?:compacting conversation|summarizing conversation|generating summary)\b|\besc to interrupt\b|\bctrl\+c to cancel\b|press up to edit queued messages/i;
 
@@ -468,8 +469,12 @@ export function detectHostModal(capture: string, profile?: string): HostModal | 
   const named = detectNamedHostModal(capture, profile);
   if (named !== undefined) return named;
   const activeRegion = captureTailLines(capture.length > 4096 ? captureTailLines(capture, 50) : capture, 25);
-  const choiceMatch = MODAL_CHOICE.exec(activeRegion) ?? MODAL_DIALOG_CONTROL.exec(activeRegion);
-  const confirmMatch = MODAL_CONFIRM.exec(activeRegion);
+  let choiceMatch = MODAL_CHOICE.exec(activeRegion);
+  let confirmMatch = choiceMatch ? MODAL_CONFIRM.exec(activeRegion) : null;
+  if ((!choiceMatch || !confirmMatch) && (profile === "vibe" || profile === undefined)) {
+    choiceMatch = VIBE_DIALOG_CONTROL.exec(activeRegion);
+    confirmMatch = choiceMatch ? VIBE_DIALOG_CONFIRM.exec(activeRegion) : null;
+  }
   if (!choiceMatch || !confirmMatch) {
     return undefined;
   }
