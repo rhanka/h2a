@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +30,7 @@ import { renderH2aMcpServer } from "../dist/hosts/codex.js";
 
 import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
 import { currentIdentity } from "../dist/runtime/handover/admission.js";
+import { createDistinctPortAllocator } from "./helpers/fixture-settle.js";
 
 async function seedDeadMarker(runtimeBase, root) {
   const server = await startCentralMcpServer({ runtimeBase, root, env: {} });
@@ -63,14 +63,12 @@ function fixture() {
   };
 }
 
+// Endpoints are pairwise distinct for the whole file: a released ephemeral
+// port can be reissued by the kernel (job 155690327118: two "divergent"
+// endpoints were both 127.0.0.1:33995).
+const allocatePort = createDistinctPortAllocator();
 async function endpoint() {
-  const listener = createServer();
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const address = listener.address();
-  assert.ok(address && typeof address === "object");
-  await new Promise((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
-  return `http://127.0.0.1:${address.port}/mcp`;
+  return `http://127.0.0.1:${await allocatePort()}/mcp`;
 }
 
 function envFor(value) {
