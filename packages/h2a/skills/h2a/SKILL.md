@@ -28,15 +28,9 @@ reports the caller's count even when filtered to a sibling. Never infer self fro
 
 ## Owner-request role boundary
 
-**When conducting an owner request, collect and trace it.** Relay the authorized words verbatim,
-with their source. Never interpret, summarize, translate, select an extract, classify, propose a
-solution or draft a question. Only the owner selects an extract when boundaries are unclear; an
-instruction to send an extract never expands permission to the surrounding turn. Send
-qualification, analysis, proposals and disambiguation to a separate max-effort analyst running at
-literal `max` on a permitted model (if none is available, leave work waiting even when an `xhigh`
-seat is free). Relay that analyst's questions and decision dossiers unchanged. Track the owner's
-exact reply. If a source or route is missing, report the pending reference and reason. Continue
-authorized operational coordination.
+**When conducting an owner request, collect and trace it.** Relay the authorized words verbatim, with their source. Never interpret, summarize, translate, select an extract, classify, propose a solution or draft a question. Send qualification, analysis, proposals and disambiguation to a separate max-effort analyst. Relay that analyst's questions and decision dossiers unchanged. Track the owner's exact reply. If a source or route is missing, report the pending reference and reason. Continue authorized operational coordination.
+
+**Owner decisions (DEC-120):** Q1 (« A : max littéral ») — require literal `max` on a permitted model; if none is available, work waits even when an `xhigh` seat is free (never silently substitute `xhigh`). Q2 (« A : toi seul ») — only the owner selects an extract when boundaries are unclear; an instruction to send an extract never expands permission to the surrounding turn.
 
 ## Questions for the human
 

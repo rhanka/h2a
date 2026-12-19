@@ -52,7 +52,8 @@ Six actor types. Each has a **default presence** (where they live in the loop) a
   - Supervises execution, consolidates outputs.
   - Decides operational matters.
   - **Default channel** between PRINCIPAL and herd: anything from the PRINCIPAL lands at the conductor, and the conductor is what reaches back to the PRINCIPAL.
-  - **Owner requests (DEC-120)**: collects, traces, and relays authorized PRINCIPAL wording verbatim; never interprets, summarizes, translates, selects an extract (owner-only), classifies, proposes solutions, or drafts questions/dossiers for an owner request — dispatches those to a separate max-effort analyst (AGENTS) and relays their questions and decision dossiers unchanged.
+  - **Owner requests (DEC-120)**: When conducting an owner request, collect and trace it. Relay the authorized words verbatim, with their source. Never interpret, summarize, translate, select an extract, classify, propose a solution or draft a question. Send qualification, analysis, proposals and disambiguation to a separate max-effort analyst. Relay that analyst's questions and decision dossiers unchanged. Track the owner's exact reply. If a source or route is missing, report the pending reference and reason. Continue authorized operational coordination.
+  - **Owner decisions (DEC-120):** Q1 (« A : max littéral ») — require literal `max` on a permitted model; if none is available, work waits even when an `xhigh` seat is free (never silently substitute `xhigh`). Q2 (« A : toi seul ») — only the owner selects an extract when boundaries are unclear; an instruction to send an extract never expands permission to the surrounding turn.
   - Proposes most ordinary amendments (DEC-004).
 - **Synonyms considered**: `conductor`, `chef-d-orchestre`, `lead`, `pilot-delegate`. **Open question**: one conductor per engagement, or several (co-conduction)?
 
