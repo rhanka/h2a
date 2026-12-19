@@ -415,7 +415,6 @@ describe('CLI against a throwaway git lab', () => {
     try {
       const ev = eventFile(lab, { base, head, pr: 7 });
       const ok = ['--base', base, '--head', head, '--pr', '7'];
-      const other = git(lab, ['rev-parse', 'HEAD~1']);
       const exFile = writeExemptions(lab, [exemptionEntry(head, { pr: 7, paths: ['src/a.js'], ceiling: 300 })]);
       const cases = [
         [...ok, '--limit', '300'],
@@ -428,14 +427,17 @@ describe('CLI against a throwaway git lab', () => {
         ['--head', head, '--pr', '7'],
         ['--base', 'main', '--head', head, '--pr', '7'],
         ['--base', base, '--head', head, '--pr', '0'],
-        ['--base', other, '--head', head, '--pr', '7'],
-        ['--base', base, '--head', other, '--pr', '7'],
         ['--base', base, '--head', head, '--pr', '8'],
       ];
       for (const args of cases) {
         const r = runCi(lab, ['--ci', ...args], ev);
         assert.equal(r.status, 2, `${args.join(' ')}\n${r.stdout}${r.stderr}`);
         assert.doesNotMatch(r.stdout, /Production lines added/, args.join(' '));
+      }
+      for (const swapped of [{ base: head, head, pr: 7 }, { base, head: base, pr: 7 }]) {
+        const r = runCi(lab, ['--ci', ...ok], eventFile(lab, swapped));
+        assert.equal(r.status, 2, `event ${JSON.stringify(swapped)}\n${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /do not match the pull_request event/);
       }
       assert.equal(runCi(lab, ['--ci', ...ok], undefined).status, 2, 'missing event payload');
       assert.equal(runCi(lab, ['--ci', ...ok], join(lab, 'absent.json')).status, 2, 'unreadable event payload');
