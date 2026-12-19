@@ -88,6 +88,172 @@ test("rehearsal triggers on every PR to main, plus dispatch", () => {
   assert.equal(on.pull_request["paths-ignore"], undefined);
 });
 
+// C2a (sota-150 gate r2 §1 "C2 — companion coverage"): the host, rehearsal, Focus
+// and smoke workflows qualify a base edit into main (or an ambiguous edit
+// targeting main) as a fresh merge, isolate every other edit from cancellation,
+// and keep PR-only packaging, published smoke, push and dispatch behavior.
+const WORKFLOWS_DIR = resolve(REPO_ROOT, ".github", "workflows");
+const readWorkflow = (file) => readFileSync(resolve(WORKFLOWS_DIR, file), "utf8");
+const COMPANIONS = {
+  native: { file: "native-host-equipment.yml", on: ["pull_request"], mainOnly: true, jobs: ["scoped-hosts"] },
+  rehearsal: { file: "publish-rehearsal.yml", on: ["pull_request", "workflow_dispatch"], mainOnly: true, jobs: ["rehearse-publish"], permissions: { contents: "read" } },
+  focus: { file: "focus-dossier.yml", on: ["pull_request", "push"], mainOnly: false, jobs: ["portable-focus"], permissions: { contents: "read" } },
+  smoke: { file: "smoke.yml", on: ["pull_request", "push", "workflow_dispatch"], mainOnly: false, jobs: ["build-candidate", "smoke-install"] },
+};
+const companionSources = () => Object.fromEntries(Object.entries(COMPANIONS).map(([key, spec]) => [key, readWorkflow(spec.file)]));
+
+// Minimal GitHub expression evaluator: quoted literals, github/needs lookups
+// (missing → null), !, ==, !=, &&, ||, grouping, format() and always().
+function gha(expr, ctx) {
+  const at = (path) => path.split(".").reduce((v, k) => (v != null && Object.hasOwn(v, k) ? v[k] : null), ctx);
+  const format = (template, ...args) => String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[i] ?? ""));
+  const js = expr.split(/('(?:[^']|'')*')/).map((part, i) => (i % 2
+    ? JSON.stringify(part.slice(1, -1).replaceAll("''", "'"))
+    : part.replace(/\b(?:github|needs)(?:\.[A-Za-z_][\w-]*)+/g, (path) => `at(${JSON.stringify(path)})`))).join("");
+  assert.doesNotMatch(js.replace(/"(?:[^"\\]|\\.)*"/g, ""), /[^\s!=&|()a-z,.0-9]/i, `unsupported expression: ${expr}`);
+  return new Function("at", "format", "always", `return (${js});`)(at, format, () => true);
+}
+function field(raw, ctx) {
+  if (typeof raw !== "string") return raw;
+  const whole = /^\$\{\{([\s\S]*)\}\}$/.exec(raw.trim());
+  if (whole && !whole[1].includes("${{")) return gha(whole[1], ctx);
+  return raw.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, inner) => String(gha(inner, ctx) ?? ""));
+}
+function triggers(workflow, github) {
+  if (!Object.hasOwn(workflow.on ?? {}, github.event_name)) return false;
+  const trigger = workflow.on[github.event_name] ?? {};
+  if (github.event_name === "push") return !trigger.branches || trigger.branches.includes(github.ref_name);
+  if (github.event_name !== "pull_request") return true;
+  const types = trigger.types ?? ["opened", "synchronize", "reopened"];
+  return types.includes(github.event.action)
+    && (!trigger.branches || trigger.branches.includes(github.event.pull_request.base.ref));
+}
+function scheduled(workflow, github) {
+  const ctx = { github, needs: {} };
+  const jobs = [];
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    const raw = job.if === undefined ? "${{ true }}" : String(job.if).includes("${{") ? job.if : `\${{ ${job.if} }}`;
+    const runs = Boolean(field(raw, ctx));
+    ctx.needs[id] = { result: runs ? "success" : "skipped" };
+    if (runs) jobs.push(id);
+  }
+  return jobs;
+}
+function companionContext(workflow, { event = "pull_request", action = "opened", baseRef = "main", changes, ref } = {}) {
+  const number = 1177;
+  const run_id = "50500000001";
+  if (event !== "pull_request") {
+    return { workflow: workflow.name, event_name: event, ref: ref ?? "refs/heads/main", ref_name: (ref ?? "refs/heads/main").replace(/^refs\/heads\//, ""), run_id, event: {} };
+  }
+  const payload = { action, pull_request: { number, base: { ref: baseRef }, head: { ref: "feat/example" } } };
+  if (changes !== undefined) payload.changes = changes;
+  return { workflow: workflow.name, event_name: event, ref: `refs/pull/${number}/merge`, ref_name: `${number}/merge`, run_id, event: payload };
+}
+const concurrencyOf = (workflow, github) => [
+  field(workflow.concurrency.group, { github }),
+  field(workflow.concurrency["cancel-in-progress"], { github }),
+];
+const prGroup = (key, workflow, github) => (key === "smoke" ? `smoke-${github.ref}` : `${workflow.name}-pr-${github.event.pull_request.number}`);
+const runGroup = (key, workflow, github) => (key === "smoke" ? `smoke-${github.run_id}` : `${workflow.name}-run-${github.run_id}`);
+
+const RETARGET = { base: { ref: { from: "feat/parent" }, sha: { from: "1".repeat(40) } } };
+const QUALIFYING_PR = [
+  ["opened", {}],
+  ["synchronize", { action: "synchronize" }],
+  ["reopened", { action: "reopened" }],
+  ["retarget into main", { action: "edited", changes: RETARGET }],
+  ["retarget + title into main", { action: "edited", changes: { ...RETARGET, title: { from: "old" } } }],
+  ["retarget + body into main", { action: "edited", changes: { ...RETARGET, body: { from: "old" } } }],
+  ["ambiguous edit (no changes)", { action: "edited" }],
+  ["ambiguous edit (empty changes)", { action: "edited", changes: {} }],
+  ["ambiguous edit (unknown key)", { action: "edited", changes: { unknown_field: { from: "x" } } }],
+];
+const NONQUALIFYING_EDITS = [
+  ["title-only into main", { action: "edited", changes: { title: { from: "old" } } }],
+  ["body-only into main", { action: "edited", changes: { body: { from: null } } }],
+  ["title+body into main", { action: "edited", changes: { title: { from: "a" }, body: { from: "b" } } }],
+  ["retarget between feature branches", { action: "edited", baseRef: "feat/other", changes: RETARGET }],
+  ["edited away from main", { action: "edited", baseRef: "feat/other", changes: { base: { ref: { from: "main" } } } }],
+  ["ambiguous edit targeting a feature branch", { action: "edited", baseRef: "feat/other" }],
+];
+
+function assertCompanionContract(sources) {
+  for (const [key, spec] of Object.entries(COMPANIONS)) {
+    const workflow = YAML.parse(sources[key]);
+    assert.deepEqual(Object.keys(workflow.on ?? {}).sort(), [...spec.on].sort(), `${key}: triggers`);
+    assert.deepEqual(workflow.on.pull_request.types, ["opened", "synchronize", "reopened", "edited"], `${key}: PR types`);
+    assert.deepEqual(workflow.on.pull_request.branches, spec.mainOnly ? ["main"] : undefined, `${key}: PR targets`);
+    assert.deepEqual(workflow.permissions, spec.permissions, `${key}: permissions`);
+    for (const [label, opts] of QUALIFYING_PR) {
+      const github = companionContext(workflow, opts);
+      assert.equal(triggers(workflow, github), true, `${key} ${label}: triggers`);
+      assert.deepEqual(scheduled(workflow, github), spec.jobs, `${key} ${label}: qualifies the new merge`);
+      assert.deepEqual(concurrencyOf(workflow, github), [prGroup(key, workflow, github), true], `${key} ${label}: supersedes`);
+    }
+    for (const [label, opts] of NONQUALIFYING_EDITS) {
+      const github = companionContext(workflow, opts);
+      if (!triggers(workflow, github)) {
+        assert.ok(spec.mainOnly && opts.baseRef, `${key} ${label}: must trigger`);
+        continue;
+      }
+      assert.deepEqual(scheduled(workflow, github), [], `${key} ${label}: no qualification`);
+      assert.deepEqual(concurrencyOf(workflow, github), [runGroup(key, workflow, github), false], `${key} ${label}: isolated`);
+      for (const [id, job] of Object.entries(workflow.jobs)) {
+        const needs = Object.fromEntries(Object.keys(workflow.jobs).map((name) => [name, { result: "success" }]));
+        const raw = String(job.if).includes("${{") ? job.if : `\${{ ${job.if} }}`;
+        assert.equal(Boolean(field(raw, { github, needs })), false, `${key} ${label}: ${id} must guard itself`);
+      }
+    }
+    const away = companionContext(workflow, { baseRef: "feat/other" });
+    if (spec.mainOnly) assert.equal(triggers(workflow, away), false, `${key}: never runs off main`);
+    else {
+      assert.deepEqual(scheduled(workflow, away), spec.jobs, `${key}: keeps non-edit PR targets`);
+      assert.deepEqual(concurrencyOf(workflow, away), [prGroup(key, workflow, away), true]);
+    }
+  }
+  const focus = YAML.parse(sources.focus);
+  const focusPush = companionContext(focus, { event: "push" });
+  assert.deepEqual(scheduled(focus, focusPush), ["portable-focus"]);
+  assert.deepEqual(concurrencyOf(focus, focusPush), [`${focus.name}-run-${focusPush.run_id}`, false]);
+  const rehearsal = YAML.parse(sources.rehearsal);
+  const dispatch = companionContext(rehearsal, { event: "workflow_dispatch" });
+  assert.deepEqual(scheduled(rehearsal, dispatch), ["rehearse-publish"]);
+  assert.deepEqual(concurrencyOf(rehearsal, dispatch), [`publish-rehearsal-run-${dispatch.run_id}`, false]);
+  const smoke = YAML.parse(sources.smoke);
+  for (const event of ["push", "workflow_dispatch"]) {
+    const github = companionContext(smoke, { event });
+    assert.deepEqual(scheduled(smoke, github), ["smoke-install"], `smoke ${event}: published smoke only`);
+    assert.deepEqual(concurrencyOf(smoke, github), ["smoke-refs/heads/main", true], `smoke ${event}: concurrency`);
+  }
+  const download = smoke.jobs["smoke-install"].steps.filter((step) => String(step.uses ?? "").startsWith("actions/download-artifact"));
+  assert.deepEqual(download.map((step) => step.if), ["github.event_name == 'pull_request'"], "PR-only candidate download");
+  assert.ok(smoke.jobs["build-candidate"].steps.some((step) => String(step.run ?? "").includes("pack-candidate.mjs")));
+}
+
+test("C2a: host, rehearsal, Focus and smoke workflows qualify base edits into main and isolate other edits", () => {
+  assertCompanionContract(companionSources());
+  const scanner = YAML.parse(readWorkflow("no-coauthor-trailer.yml"));
+  assert.ok(scanner.on.pull_request.types.includes("edited"), "metadata scanning keeps every edit");
+});
+
+test("C2a negative controls reject lost retargets, shared metadata cancellation and unguarded smoke", () => {
+  const sources = companionSources();
+  const mutations = [
+    ["native drops edited", "native", (src) => src.replace("types: [opened, synchronize, reopened, edited]", "types: [opened, synchronize, reopened]")],
+    ["rehearsal metadata edit shares the PR group", "rehearsal", (src) => src.replace(/group: [\s\S]*?\n  cancel-in-progress/, "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}\n  cancel-in-progress")],
+    ["focus qualifies edits off main", "focus", (src) => src.replaceAll("github.event.pull_request.base.ref == 'main' && ", "")],
+    ["focus treats metadata as qualifying", "focus", (src) => src.replaceAll("github.event.changes.base != null || ", "")],
+    ["smoke-install loses its guard", "smoke", (src) => src.replace("github.event_name != 'pull_request') && (", "github.event_name != 'pull_request') || (")],
+    ["smoke cancels on metadata edits", "smoke", (src) => src.replace(/cancel-in-progress: .*/, "cancel-in-progress: true")],
+    ["smoke drops published push smoke", "smoke", (src) => src.replace("|| github.event_name != 'pull_request'", "")],
+  ];
+  for (const [label, key, mutate] of mutations) {
+    const mutated = mutate(sources[key]);
+    assert.notEqual(mutated, sources[key], `negative control "${label}" must mutate ${key}`);
+    assert.throws(() => assertCompanionContract({ ...sources, [key]: mutated }), `negative control "${label}" must fail`);
+  }
+});
+
 test("the rehearsal stamps a unique CI version after build and before packing", () => {
   const steps = REHEARSAL.jobs["rehearse-publish"].steps;
   const stamp = steps.findIndex((step) => step.run === "node scripts/rehearsal-version.mjs");
