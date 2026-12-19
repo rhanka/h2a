@@ -82,6 +82,8 @@ import { buildLaunchIndex } from "./runtime/local-files/launch-index.js";
 import { renderCommandMap } from "./cli-command-map.js";
 import { HostConfigConflict, writeHostMcpEntry } from "./hosts/config-writer.js";
 import { cmdHostedLock, cmdRegistry, cmdRegistryBridge, type BridgeServeDeps } from "./registry/cli-registry.js";
+import { MEMORY_PROVIDER_ID } from "./registry/memory-provider.js";
+import { configuredMemoryRegistry } from "./memory/host-adapter.js";
 import { runCentralShim } from "./runtime/mcp-central-shim.js";
 import { canonicalCentralRoot, centralAttachOnly } from "./runtime/mcp-central-policy.js";
 import { centralStateDirectory } from "./runtime/mcp-central-discovery.js";
@@ -2864,6 +2866,8 @@ export async function runCentralMcpServe(
     probeOptions?: CentralProbeOptions;
     evictionOptions?: CentralEvictionOptions;
     onStateChange?: (state: "ACQUIRING" | "STANDBY" | "SERVING" | "STOPPING") => void;
+    /** Require the deployment's bound memory provider and its validated lock at startup. */
+    requireMemory?: boolean;
     /** Test seam for the supervised re-exec after a committed unmanaged handover. */
     reexec?: () => boolean;
   } = { stderr: process.stderr }
@@ -2873,11 +2877,25 @@ export async function runCentralMcpServe(
   const supervised = flags.supervised === "true";
   const root = supervised ? (flags.root ? resolveRoot(flags, cwd) : canonicalCentralRoot(env)) : resolveRoot(flags, cwd);
   const runtimeBaseFlag = flags["runtime-base"];
+  let registry: Awaited<ReturnType<typeof configuredMemoryRegistry>>;
+  try {
+    registry = await configuredMemoryRegistry(env);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stderr.write(`h2a mcp-central-serve: memory is not configured: ${message}\n`);
+    if (io.requireMemory === true) return 1;
+  }
+  if (io.requireMemory === true &&
+      (!registry?.memory || !registry.lock?.selection.some(selected => selected.id === MEMORY_PROVIDER_ID))) {
+    io.stderr.write("h2a mcp-central-serve: requireMemory needs a bound h2a.memory provider and a bridgeLockPath selecting sentropic.engram.memory\n");
+    return 1;
+  }
   try {
     if (!supervised) {
       const started = await startCentralMcpServer({
         root,
         env,
+        registry,
         automatic: flags["auto-start"] === "true",
         ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),
         ...(io.probeOptions ? { probeOptions: io.probeOptions } : {}),
@@ -2927,6 +2945,7 @@ export async function runCentralMcpServe(
         const started = await startCentralMcpServer({
           root,
           env,
+          registry,
           automatic: true,
           idleTimeoutMs: 0,
           ...(io.physicalPrefix ? { physicalPrefix: io.physicalPrefix } : {}),

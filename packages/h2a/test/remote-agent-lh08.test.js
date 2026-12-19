@@ -597,6 +597,13 @@ test("LH-08 open & authority: size 103x39, holderKind human/none, v1 host-upgrad
     assert.equal(postState.lastHumanActivityAt, 1_700_000_000_123);
     assert.equal(postState.holderKind, "human");
     assert.equal(rx2.text, "hello\n");
+    // A terminal-only workstation consumes the extension sequence without starting a feed.
+    assert.equal(conn.decodedClientRecords.some(r => r.t.startsWith("sx.")), false);
+    peer.sendRecord(conn, { t: "x-sx-watch", ch: 2, sid: sidX, producer: null, afterCliSeq: 0,
+      receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 });
+    await clock.flushMicrotasks();
+    assert.equal(conn.decodedClientRecords.some(r => r.t.startsWith("sx.")), false);
+    assert.deepEqual(bridge.openChannels(sidX), [2]);
     peer.sendTermClose(conn, 2, sidX);
 
     // 1b. Open without holder -> holderKind="none"
