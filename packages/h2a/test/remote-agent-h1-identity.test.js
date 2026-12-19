@@ -14,14 +14,14 @@ const expected = {
   completePermissionContext: "contract-only", literalInput: "unavailable", permissionResponse: "unavailable"
 };
 
-async function fixture(t, presenceOnly = false) {
+async function fixture(t, presenceOnly = false, liveChat = true) {
   const root = mkdtempSync(join(process.env.TMPDIR, "remote-h1-"));
   const native = {
     id: "private-pty", generation: "gen-a", incarnation: "inc-a", socketPath: "private.sock",
     pid: 4321, startedAt: 9000, status: "running", cols: 90, rows: 24, holderKind: "none", latestSeq: 0
   };
   const sid = nativeCatalogueSid(native.id);
-  const share = () => setShareOptIn({ sid, hostGeneration: native.generation, incarnation: native.incarnation, configDir: root });
+  const share = () => setShareOptIn({ liveChat, sid, hostGeneration: native.generation, incarnation: native.incarnation, configDir: root });
   const { shareRevision } = share().entry;
   const presence = {
     sessionId: "presence-a", instance: "fixture", host: "claude", name: "same", state: "live",
@@ -69,7 +69,7 @@ async function fixture(t, presenceOnly = false) {
   assert.equal(sent[0].t, presenceOnly ? "err" : "term.opened");
   const watch = { t: "x-sx-watch", v: 1, ch: 2, sid };
   const project = (override = {}) => bridge.captureCapabilities({ ...watch, ...override });
-  return { native, launch, observed, receipts, capabilities, evidence, sent, share, project, bridge, inventory };
+  return { native, launch, observed, receipts, capabilities, evidence, sent, share, project, bridge, inventory, catalogue };
 }
 
 test("H1 binds the opened allocation to its launch and native thread and projects only five states", async t => {
@@ -162,4 +162,22 @@ test("H1 refuses missing host proof, producer substitution and invalid capabilit
   f.receipts.ptyBytes.producerRef = f.capabilities.bits.ptyBytes.producerRef;
   f.capabilities.bits.extra = "private";
   assert.equal(await f.project(), null);
+});
+
+test("H2 terminal-only consent blocks even a supported watch before reading capture evidence", async t => {
+  const f = await fixture(t, false, false);
+  let reads = 0;
+  Object.defineProperty(f.evidence, 0, { get() { reads++; return null; } });
+  assert.equal(await f.project(), null);
+  assert.equal(reads, 0);
+  assert.deepEqual(f.sent.map(r => r.t), ["term.opened"]);
+});
+
+test("H2 mixed versions keep a terminal-only catalogue and unknown watch versions silent", async t => {
+  const f = await fixture(t);
+  assert.equal(await f.project({ v: undefined }), null);
+  assert.equal(await f.project({ v: 2 }), null);
+  delete f.catalogue.withLiveChatAllowed;
+  assert.equal(await f.project(), null);
+  assert.deepEqual(f.sent.map(r => r.t), ["term.opened"]);
 });
