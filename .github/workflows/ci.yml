@@ -86,26 +86,51 @@ jobs:
     # Increment A0 (rhanka/h2a#826, design section 6): fail a PR adding more
     # than 150 production lines. Tests, fixtures, docs and generated bundles
     # are excluded by scripts/check-prod-lines.mjs. PR-only by design.
+    # C4b (sota-150 gate): the verdict comes from the base B's own checker,
+    # exemptions and .gitattributes in a clean worktree, before any candidate
+    # step; candidate self-tests then run on M. Pinned by prod-lines-ci.test.js.
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      B: ${{ github.event.pull_request.base.sha }}
+      H: ${{ github.event.pull_request.head.sha }}
+      M: ${{ github.sha }}
+      PR: ${{ github.event.pull_request.number }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Verify the event merge M = (B, H)
+        run: |
+          for sha in "$B" "$H" "$M"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid event SHA"; exit 2; }
+          done
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid PR number"; exit 2; }
+          [ "$(git rev-parse HEAD)" = "$M" ] || { echo "::error::checkout is not the event merge"; exit 2; }
+          [ "$(git rev-list --parents -n 1 "$M")" = "$M $B $H" ] || { echo "::error::merge parents are not B,H"; exit 2; }
+      - name: Base-owned 150 verdict from B
+        run: |
+          tree="$RUNNER_TEMP/prod-lines-base"
+          git -c core.hooksPath=/dev/null worktree add --detach "$tree" "$B"
+          cd "$tree"
+          [ -f scripts/check-prod-lines.mjs ] || { echo "::error::base checker missing at B"; exit 2; }
+          node scripts/check-prod-lines.mjs --ci --base "$B" --head "$H" --pr "$PR"
       - name: Prepare D16 confinement barrier
         run: node scripts/test-sandbox.mjs --prepare-ci
-      - name: Fail above 150 added production lines
-        run: >-
-          node scripts/check-prod-lines.mjs
-          --base ${{ github.event.pull_request.base.sha }}
-          --head ${{ github.event.pull_request.head.sha }}
-          --pr ${{ github.event.pull_request.number }}
       - name: Guard self-tests
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test scripts/check-prod-lines.test.mjs
+      - name: Remove the base worktree
+        if: ${{ always() }}
+        run: |
+          tree="$RUNNER_TEMP/prod-lines-base"
+          if [ -e "$tree" ]; then git worktree remove --force "$tree"; fi
 
   host-oracle:
     # The two independent review legs of PR #94 converged on this: configuration tests

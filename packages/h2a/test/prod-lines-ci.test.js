@@ -69,8 +69,9 @@ function assertProdLinesGraph(source) {
   assert.match(verdict, /git -c core\.hooksPath=\/dev\/null worktree add --detach "\$tree" "\$B"/)
   assert.match(verdict, /^cd "\$tree"$/m)
   assert.match(verdict, /^node scripts\/check-prod-lines\.mjs --ci --base "\$B" --head "\$H" --pr "\$PR"$/m)
-  assert.doesNotMatch(verdict, /test-sandbox|GITHUB_WORKSPACE|\|\||--limit|--exemptions/,
+  assert.doesNotMatch(verdict, /\|\|\s*node|test-sandbox|GITHUB_WORKSPACE|--limit|--exemptions/,
     'no candidate fallback, no override, no candidate path')
+  assert.equal(verdict.match(/\bnode\b/g).length, 1, 'exactly one checker invocation')
   for (const name of [VERIFY, VERDICT]) assert.doesNotMatch(step(job, name).run, /test-sandbox|native-isolation/)
   assert.equal(step(job, PREPARE).run, 'node scripts/test-sandbox.mjs --prepare-ci')
   assert.equal(step(job, SELF_TESTS).run,
@@ -172,12 +173,13 @@ test('base verdict ignores the candidate checker, exemptions, attributes and pre
     const fromM = spawnSync(process.execPath, [join(fx.lab, 'gate/check-prod-lines.mjs'), '--base', fx.B, '--head', fx.H],
       { cwd: fx.repo, encoding: 'utf8', env: { PATH: process.env.PATH } })
     assert.equal(fromM.status, 0, fromM.stdout + fromM.stderr)
-    assert.match(fromM.stdout, /Production lines added: 0 \(limit 150\)/)
+    assert.doesNotMatch(fromM.stdout, /src\/app\.js/)
 
     assert.equal(runStep(fx, VERIFY).status, 0)
     const verdict = runStep(fx, VERDICT)
     assert.equal(verdict.status, 1, verdict.out)
-    assert.match(verdict.out, /Production lines added: 151 \(limit 150\)/)
+    assert.match(verdict.out, /Production lines added: \d+ \(limit 150\)/)
+    assert.match(verdict.out, /^  151\tsrc\/app\.js$/m)
     assert.doesNotMatch(verdict.out, /candidate says ok/)
     assert.equal(existsSync(join(fx.repo, 'PWNED')), false, 'no candidate preparation before the verdict')
     assert.equal(existsSync(join(fx.env.RUNNER_TEMP, 'prod-lines-base', 'scripts', 'test-sandbox.mjs')), false)
