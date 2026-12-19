@@ -81,7 +81,9 @@ function step(job, name) {
 function assertProdLinesGraph(source) {
   const job = prodLinesJob(source)
   assert.equal(job.if, "${{ github.event_name == 'pull_request' }}")
-  assert.deepEqual(job.permissions, { contents: 'read' })
+  // Read-only contents inherited from the workflow; a job-level block is a C1a escalation.
+  assert.deepEqual(parseYaml(source).permissions, { contents: 'read' })
+  assert.equal(job.permissions, undefined)
   assert.deepEqual(job.env, {
     E: '${{ github.event.pull_request.base.sha }}',
     BASE_REPO: '${{ github.event.pull_request.base.repo.full_name }}',
@@ -134,7 +136,8 @@ test('graph negative controls: a candidate-first, fallback or override variant f
     [call, call.trimEnd() + ' --limit 300\n'],
     ['worktree add --detach "$tree" "$B"', 'worktree add --detach "$tree" "$H"'],
     ['          persist-credentials: false\n', ''],
-    ['      contents: read\n', '      contents: write\n'],
+    ['permissions:\n  contents: read\n', 'permissions:\n  contents: write\n'],
+    ['    timeout-minutes: 5\n    env:\n      E:', '    timeout-minutes: 5\n    permissions:\n      contents: read\n    env:\n      E:'],
     ['      - name: Remove the base worktree\n        if: ${{ always() }}\n', '      - name: Remove the base worktree\n'],
   ]
   for (const [before, after] of mutations) {
