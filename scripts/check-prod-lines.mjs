@@ -107,7 +107,8 @@ export function evaluate(entries, limit = MAX_PRODUCTION_LINES, options = {}) {
     .filter((entry) => isProductionPath(entry.path) && entry.additions > 0)
     .sort((a, b) => b.additions - a.additions || a.path.localeCompare(b.path));
   const total = files.reduce((sum, entry) => sum + entry.additions, 0);
-  const rawTotal = entries.reduce((sum, entry) => sum + (entry.rawAdditions ?? entry.additions), 0);
+  // T (design r2 section 1): raw textual additions plus deletions across all paths, before move correction.
+  const rawTotal = entries.reduce((sum, entry) => sum + (entry.rawAdditions ?? entry.additions) + (entry.deletions ?? 0), 0);
   assertRule(Number.isSafeInteger(total) && Number.isSafeInteger(rawTotal), 'production line totals overflow a safe integer');
   if (total <= limit) return { total, rawTotal, limit, ok: true, files, exemption: null };
   const paths = files.map((file) => file.path);
