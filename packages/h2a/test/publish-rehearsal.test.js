@@ -337,16 +337,37 @@ function assertCompanionContract(sources) {
 }
 
 // r4 "newest qualifying event wins", replayed offline (hosted replay remains a
-// source-gap). A step is [event, phase, status?, attempt?]. On `enter` a run
-// starts waiting in its workflow group: a cancelling group drops its running and
-// pending runs, a non-cancelling one evicts its pending run. `start` and `done`
-// move the run's check evidence (pending → running → success or failure).
+// source-gap). Evidence is a set of records, one gate record (the classifier
+// job) and one check record (the consumer checks) per run attempt, each bound to
+// its run ID, attempt, base SHA, head H and merge M, keyed `kind:run_id#attempt`.
+// A replay step is [event, phase, status?, attempt?]. On `enter` a run starts
+// waiting in its workflow group: a cancelling group drops its running and
+// pending runs, a non-cancelling one evicts its pending run. `gate` completes
+// the classifier with its own status (and the shell's run output); `start`
+// and `done` move the checks (pending → running → success or failure) and
+// `done` releases the group.
+const evidenceKey = (kind, runId, attempt) => `${kind}:${runId}#${attempt}`;
+const record = (ev, kind, status, extra = {}) => ({ kind, run_id: ev.run_id, attempt: ev.attempt ?? 1, base: ev.base, head: ev.H, merge: ev.M, status, ...extra });
+const evidenceOf = (records) => new Map(records.map((r) => [evidenceKey(r.kind, r.run_id, r.attempt), r]));
+// Green gate and check records for each event's latest attempt; the gate
+// record carries the run output the real shell emits for that payload.
+const green = (workflow, ...evs) => evidenceOf(evs.flatMap((ev) => [
+  record(ev, "gate", "success", { run: cleanGate(workflow, ev).outputs.run }),
+  record(ev, "check", "success"),
+]));
+const amend = (evidence, kind, ev, patch) => {
+  const out = new Map(evidence);
+  const key = evidenceKey(kind, ev.run_id, ev.attempt ?? 1);
+  if (patch === null) out.delete(key);
+  else out.set(key, { ...out.get(key), ...patch });
+  return out;
+};
 function replay(workflow, events, steps) {
   const groups = new Map();
   const lost = [];
   const evidence = new Map();
   for (const [name, phase, status, attempt = 1] of steps) {
-    const ev = events[name];
+    const ev = { ...events[name], attempt };
     const run = `${ev.run_id}#${attempt}`;
     if (phase === "enter") {
       const [group, cancel] = concurrencyOf(workflow, companionContext(workflow, { ...ev.opts, run_id: ev.run_id }));
@@ -355,22 +376,35 @@ function replay(workflow, events, steps) {
       else if (!g.running) g.running = run;
       else { if (g.pending) lost.push(g.pending); g.pending = run; }
       groups.set(group, g);
+      evidence.set(evidenceKey("gate", ev.run_id, attempt), record(ev, "gate", "pending"));
+      evidence.set(evidenceKey("check", ev.run_id, attempt), record(ev, "check", "pending"));
     }
-    if (phase === "done") for (const g of groups.values()) if (g.running === run) { g.running = g.pending; g.pending = null; }
-    evidence.set(run, { enter: "pending", start: "running", done: status }[phase]);
+    if (phase === "gate") {
+      const run = status === "success" ? { run: cleanGate(workflow, ev).outputs.run } : {};
+      evidence.set(evidenceKey("gate", ev.run_id, attempt), record(ev, "gate", status, run));
+    }
+    if (phase === "start") evidence.set(evidenceKey("check", ev.run_id, attempt), record(ev, "check", "running"));
+    if (phase === "done") {
+      for (const g of groups.values()) if (g.running === run) { g.running = g.pending; g.pending = null; }
+      evidence.set(evidenceKey("check", ev.run_id, attempt), record(ev, "check", status));
+    }
   }
   return { groups, lost, evidence };
 }
-// The r2 conductor over PR history, as ruled for C2a. Selection replays the
-// events in source order through the extracted pr-edit-gate.yml shell, with the
-// caller inputs and YAML-derived env, on clean payloads, before any evidence or
-// injected failure is read: a base other than exactly main clears; on main a
-// green run=true selects, a green run=false keeps the winner, and a classifier
-// error selects that event so it blocks. Only then is the selected event's own
-// evidence required: its classifier must succeed with run=true and its latest
-// attempt's checks must succeed. Missing, pending or failed evidence blocks; it
-// never falls back to an older green event. Run numbers against event order
-// hold. Retries are attempts, never events.
+// The r2 conductor over PR history, as ruled for C2a. Ordering comes first:
+// every event needs a positive integer run number, strictly increasing in
+// history order, or landing holds. Selection replays the events in source
+// order through the extracted pr-edit-gate.yml shell, with the caller inputs
+// and YAML-derived env, on clean payloads, before any evidence or injected
+// failure is read: a base other than exactly main clears; on main only an
+// explicit green `run=false` keeps the winner, and anything else (green
+// `run=true`, a classifier error, or a missing or invalid run output) selects
+// that event, so a broken classifier blocks. Then the selected event's own
+// evidence is required for the latest attempt the history names (`attempt`,
+// default 1): a successful gate record with run=true and a successful check
+// record, both bound to that run ID, attempt, base, head H and merge M.
+// Missing, pending, failed or stale evidence blocks; it never falls back to an
+// older green event, and the attempt is never inferred from the records.
 const cleanGate = (workflow, ev) => schedule(workflow, companionContext(workflow, { ...ev.opts, run_id: ev.run_id })).ctx.needs["edit-gate"];
 function conduct(workflow, history, evidence) {
   let win = null;
@@ -381,86 +415,129 @@ function conduct(workflow, history, evidence) {
     if (gate.result !== "success" || gate.outputs.run === "true") win = ev;
   }
   if (!win) return null;
-  // `classifier` injects the selected event's gate evidence (failure, pending
-  // or missing) after selection; otherwise its clean gate result stands.
-  const gate = { ...cleanGate(workflow, win) };
-  if (win.classifier) gate.result = win.classifier === "missing" ? undefined : win.classifier;
+  const gate = cleanGate(workflow, win);
   if (gate.result !== "success" || gate.outputs.run !== "true") return "blocked";
-  const attempt = Math.max(1, ...[...evidence.keys()].filter((k) => k.startsWith(`${win.run_id}#`)).map((k) => Number(k.split("#")[1])));
-  if (evidence.get(`${win.run_id}#${attempt}`) !== "success") return "blocked";
-  return { run_id: win.run_id, attempt, H: win.H, M: win.M };
+  const attempt = Math.max(1, ...[...evidence.values()].filter((r) => r.run_id === win.run_id).map((r) => r.attempt));
+  if (evidence.get(evidenceKey("gate", win.run_id, attempt))?.status !== "success") return "blocked";
+  if (evidence.get(evidenceKey("check", win.run_id, attempt))?.status !== "success") return "blocked";
+  return { run_id: win.run_id, attempt, base: win.base, H: win.H, M: win.M };
 }
 // Negative control: a conductor that falls back to an older green event.
 function staleFallback(workflow, history, evidence) {
   const verdict = conduct(workflow, history, evidence);
-  const green = history.find((ev) => evidence.get(`${ev.run_id}#1`) === "success");
-  return verdict === "blocked" && green ? { run_id: green.run_id, attempt: 1, H: green.H, M: green.M } : verdict;
+  const old = history.find((ev) => evidence.get(evidenceKey("check", ev.run_id, 1))?.status === "success");
+  return verdict === "blocked" && old ? { run_id: old.run_id, attempt: 1, base: old.base, H: old.H, M: old.M } : verdict;
+}
+// Runs `fn` with a mutated extracted classifier (gateSource), then restores it.
+function withGate(mutate, fn) {
+  const clean = gateSource;
+  gateSource = mutate(clean);
+  assert.notEqual(gateSource, clean, "the classifier mutation applies");
+  try { return fn(); } finally { gateSource = clean; }
 }
 function assertSupersession(key, workflow, decide = conduct) {
-  // Feature-base open (A, merge M1), then a retarget into main at unchanged H (B, merge M2).
+  // Feature-base open (A, base SHA X1, merge M1), then a retarget into main at
+  // unchanged H (B, base SHA X2, merge M2).
   const H = "a".repeat(40);
-  const A = { run_id: "101", run_number: 11, H, M: "1".repeat(40), opts: { baseRef: "feat/parent" } };
-  const B = { run_id: "102", run_number: 12, H, M: "2".repeat(40), opts: { action: "edited", changes: RETARGET } };
-  const C = { run_id: "103", run_number: 13, H, M: "3".repeat(40), opts: { action: "edited", changes: { title: { from: "old" } } } };
+  const A = { run_id: "101", run_number: 11, base: "d".repeat(40), H, M: "1".repeat(40), opts: { baseRef: "feat/parent" } };
+  const B = { run_id: "102", run_number: 12, base: "e".repeat(40), H, M: "2".repeat(40), opts: { action: "edited", changes: RETARGET } };
+  const C = { run_id: "103", run_number: 13, base: "e".repeat(40), H, M: "3".repeat(40), opts: { action: "edited", changes: { title: { from: "old" } } } };
   const events = { A, B, C };
+  const bind = (ev, attempt = 1) => ({ run_id: ev.run_id, attempt, base: ev.base, H: ev.H, M: ev.M });
   // r4c: after a green open into main, a title + unknown_field edit runs the
   // gate green with run=false, starts no consumer and keeps the same winner.
-  const P = { run_id: "301", run_number: 31, H, M: "7".repeat(40), opts: {} };
-  const T = { run_id: "302", run_number: 32, H, M: "8".repeat(40), opts: { action: "edited", changes: { title: { from: "old" }, unknown_field: { from: "x" } } } };
+  const P = { run_id: "301", run_number: 31, base: "e".repeat(40), H, M: "7".repeat(40), opts: {} };
+  const T = { run_id: "302", run_number: 32, base: "e".repeat(40), H, M: "8".repeat(40), opts: { action: "edited", changes: { title: { from: "old" }, unknown_field: { from: "x" } } } };
   const tGithub = companionContext(workflow, { ...T.opts, run_id: T.run_id });
   const tGate = schedule(workflow, tGithub).ctx.needs["edit-gate"];
   assert.deepEqual([tGate.result, tGate.outputs.run, scheduled(workflow, tGithub)], ["success", "false", ["edit-gate"]], `${key} r4c: title + unknown_field is a green no-run gate`);
-  const pt = new Map([["301#1", "success"], ["302#1", "success"]]);
+  const pt = green(workflow, P, T);
   assert.deepEqual(decide(workflow, [P, T], pt), decide(workflow, [P], pt), `${key} r4c: title + unknown_field keeps the prior winner`);
-  const WIN = { run_id: "102", attempt: 1, H, M: B.M };
+  const WIN = bind(B);
   const start = [["A", "enter"], ["A", "start"], ["B", "enter"]];
-  // The old gate completes late, with the retarget pending, then running.
+  // The old gate completes late, with the retarget pending, then running; the
+  // gate and the checks of each run complete as separate records.
   for (const [label, prefix] of [["pending", start], ["running", [...start, ["B", "start"]]]]) {
-    const late = [...prefix, ["A", "done", "success"]];
+    const late = [...prefix, ["A", "gate", "success"], ["A", "done", "success"]];
     const r = replay(workflow, events, late);
     assert.equal(r.groups.size, 2, `${key} ${label}: distinct groups per PR run`);
     assert.deepEqual(r.lost, [], `${key} ${label}: no eviction or cancellation`);
     assert.equal(decide(workflow, [A, B], r.evidence), "blocked", `${key} ${label}: a late green old gate cannot land M1`);
-    assert.equal(decide(workflow, [A, B], new Map([["101#1", "success"]])), "blocked", `${key} ${label}: missing evidence blocks`);
-    assert.equal(decide(workflow, [A, B], replay(workflow, events, [...late, ["B", "start"], ["B", "done", "failure"]]).evidence), "blocked", `${key} ${label}: failed evidence blocks`);
-    const green = [...late, ["B", "start"], ["B", "done", "success"]];
-    assert.deepEqual(decide(workflow, [A, B], replay(workflow, events, green).evidence), WIN, `${key} ${label}: only M2 is eligible`);
+    assert.equal(decide(workflow, [A, B], green(workflow, A)), "blocked", `${key} ${label}: missing evidence blocks`);
+    const bGate = [...late, ["B", "gate", "success"]];
+    assert.equal(decide(workflow, [A, B], replay(workflow, events, bGate).evidence), "blocked", `${key} ${label}: a green gate without finished checks blocks`);
+    assert.equal(decide(workflow, [A, B], replay(workflow, events, [...bGate, ["B", "start"], ["B", "done", "failure"]]).evidence), "blocked", `${key} ${label}: failed checks block`);
+    assert.equal(decide(workflow, [A, B], replay(workflow, events, [...late, ["B", "gate", "failure"], ["B", "start"], ["B", "done", "success"]]).evidence), "blocked", `${key} ${label}: a failed gate record blocks`);
+    assert.equal(decide(workflow, [A, B], replay(workflow, events, [...late, ["B", "start"], ["B", "done", "success"]]).evidence), "blocked", `${key} ${label}: a pending gate record blocks`);
+    const greenSteps = [...bGate, ["B", "start"], ["B", "done", "success"]];
+    const ok = replay(workflow, events, greenSteps).evidence;
+    assert.deepEqual(decide(workflow, [A, B], ok), WIN, `${key} ${label}: only M2 is eligible`);
+    // Evidence bound to another base, head or merge is stale and blocks.
+    for (const kind of ["gate", "check"]) {
+      for (const [field, value] of [["base", A.base], ["head", "f".repeat(40)], ["merge", A.M]]) {
+        assert.equal(decide(workflow, [A, B], amend(ok, kind, B, { [field]: value })), "blocked", `${key} ${label}: a ${kind} record with a stale ${field} blocks`);
+      }
+      assert.equal(decide(workflow, [A, B], amend(ok, kind, B, null)), "blocked", `${key} ${label}: a missing ${kind} record blocks`);
+    }
+    // The history names attempt 2 of B: attempt 1 evidence never stands in.
+    const B2 = { ...B, attempt: 2 };
+    assert.equal(decide(workflow, [A, B2], ok), "blocked", `${key} ${label}: no record for the latest attempt blocks`);
+    const retryB = [...greenSteps, ["B", "enter", undefined, 2], ["B", "gate", "success", 2], ["B", "start", undefined, 2]];
+    assert.equal(decide(workflow, [A, B2], replay(workflow, events, retryB).evidence), "blocked", `${key} ${label}: green attempt 1 checks cannot stand for running attempt 2`);
+    const retriedB = replay(workflow, events, [...retryB, ["B", "done", "success", 2]]).evidence;
+    assert.deepEqual(decide(workflow, [A, B2], retriedB), bind(B, 2), `${key} ${label}: a green latest attempt rebinds the attempt`);
+    assert.equal(decide(workflow, [A, B2], amend(retriedB, "gate", B2, null)), "blocked", `${key} ${label}: green checks with only an older attempt's gate block`);
+    assert.equal(decide(workflow, [A, B2], amend(retriedB, "check", B2, null)), "blocked", `${key} ${label}: a green gate with only an older attempt's checks blocks`);
+    assert.equal(decide(workflow, [A, B2], amend(retriedB, "gate", B2, { attempt: 1 })), "blocked", `${key} ${label}: a gate record from the wrong attempt blocks`);
     // The old run retries and completes late: no eviction, M2 stays bound.
-    const retried = replay(workflow, events, [...green, ["A", "enter", undefined, 2], ["A", "start", undefined, 2], ["A", "done", "success", 2]]);
+    const retried = replay(workflow, events, [...greenSteps, ["A", "enter", undefined, 2], ["A", "start", undefined, 2], ["A", "gate", "success", 2], ["A", "done", "success", 2]]);
     assert.deepEqual([retried.groups.size, retried.lost], [2, []], `${key} ${label}: retrying the old run evicts nothing`);
-    assert.deepEqual(decide(workflow, [A, B], retried.evidence), WIN, `${key} ${label}: a retry cannot replace M2`);
-    const meta = replay(workflow, events, [...green, ["C", "enter"], ["C", "start"], ["C", "done", "success"]]);
+    assert.deepEqual(decide(workflow, [{ ...A, attempt: 2 }, B], retried.evidence), WIN, `${key} ${label}: a retry cannot replace M2`);
+    const meta = replay(workflow, events, [...greenSteps, ["C", "enter"], ["C", "gate", "success"], ["C", "start"], ["C", "done", "success"]]);
     assert.deepEqual(decide(workflow, [A, B, C], meta.evidence), WIN, `${key} ${label}: META leaves the winner`);
-    const away = { run_id: "104", run_number: 14, H, M: "4".repeat(40), opts: { action: "edited", baseRef: "feat/other", changes: { base: { ref: { from: "main" } } } } };
+    const away = { run_id: "104", run_number: 14, base: "c".repeat(40), H, M: "4".repeat(40), opts: { action: "edited", baseRef: "feat/other", changes: { base: { ref: { from: "main" } } } } };
     assert.equal(decide(workflow, [A, B, away], retried.evidence), null, `${key} ${label}: editing away clears eligibility`);
     assert.equal(decide(workflow, [A, { ...B, run_number: 10 }], retried.evidence), "hold", `${key} ${label}: run numbers against event order hold`);
   }
   // An older eligible green open into main (O, merge M5), then a newest
   // qualifying ambiguous edit on main at unchanged H (E, merge M6) whose own
   // classifier fails, is pending or left no evidence: landing holds, never O.
-  const O = { run_id: "201", run_number: 21, H, M: "5".repeat(40), opts: {} };
-  const E = { run_id: "202", run_number: 22, H, M: "6".repeat(40), opts: { action: "edited" } };
-  const both = new Map([["201#1", "success"], ["202#1", "success"]]);
-  assert.deepEqual(decide(workflow, [O], both), { run_id: "201", attempt: 1, H, M: O.M }, `${key}: the older open is eligible alone`);
-  for (const classifier of ["failure", "pending", "missing"]) {
-    assert.equal(decide(workflow, [O, { ...E, classifier }], both), "blocked", `${key}: a ${classifier} classifier on the newest event cannot fall back to M5`);
-    assert.equal(decide(workflow, [O, { ...E, classifier }], new Map([["201#1", "success"]])), "blocked", `${key}: a ${classifier} classifier without checks cannot fall back to M5`);
+  const O = { run_id: "201", run_number: 21, base: "e".repeat(40), H, M: "5".repeat(40), opts: {} };
+  const E = { run_id: "202", run_number: 22, base: "e".repeat(40), H, M: "6".repeat(40), opts: { action: "edited" } };
+  const both = green(workflow, O, E);
+  assert.deepEqual(decide(workflow, [O], both), bind(O), `${key}: the older open is eligible alone`);
+  for (const [classifier, patch] of [["failure", { status: "failure", run: undefined }], ["pending", { status: "pending", run: undefined }], ["missing", null]]) {
+    assert.equal(decide(workflow, [O, E], amend(both, "gate", E, patch)), "blocked", `${key}: a ${classifier} classifier on the newest event cannot fall back to M5`);
+    assert.equal(decide(workflow, [O, E], amend(amend(both, "gate", E, patch), "check", E, null)), "blocked", `${key}: a ${classifier} classifier without checks cannot fall back to M5`);
   }
-  assert.deepEqual(decide(workflow, [O, E], both), { run_id: "202", attempt: 1, H, M: E.M }, `${key}: a green newest edit binds M6`);
-  assert.equal(decide(workflow, [O, E], new Map([["201#1", "success"], ["202#1", "failure"]])), "blocked", `${key}: failed checks on the newest edit block`);
+  assert.deepEqual(decide(workflow, [O, E], both), bind(E), `${key}: a green newest edit binds M6`);
+  assert.equal(decide(workflow, [O, E], amend(both, "check", E, { status: "failure" })), "blocked", `${key}: failed checks on the newest edit block`);
   // A failing fail-closed action on main (EDITED) is still the newest event.
   assert.equal(decide(workflow, [O, { ...E, opts: { action: "EDITED" } }], both), "blocked", `${key}: a fail-closed gate on the newest event blocks`);
+  // Ordering evidence is required: a missing or invalid run number holds.
+  for (const run_number of [undefined, null, "22", 0, 22.5]) {
+    assert.equal(decide(workflow, [O, { ...E, run_number }], both), "hold", `${key}: run number ${String(run_number)} on the newest event holds`);
+    assert.equal(decide(workflow, [{ ...O, run_number }], both), "hold", `${key}: run number ${String(run_number)} on a lone event holds`);
+  }
+  // A classifier that exits 0 without a valid run output never keeps a winner.
+  const runLine = /echo "run=\$run" >> "\$GITHUB_OUTPUT"/;
+  for (const [label, line] of [["no run output", ""], ["an invalid run output", 'echo "run=maybe" >> "$GITHUB_OUTPUT"'], ["an empty run output", 'echo "run=" >> "$GITHUB_OUTPUT"']]) {
+    withGate((src) => src.replace(runLine, line), () => {
+      assert.equal(decide(workflow, [O, E], both), "blocked", `${key}: ${label} on the newest event blocks, never M5`);
+      assert.equal(decide(workflow, [O, { ...E, opts: { action: "edited", changes: { title: { from: "old" } } } }], both), "blocked", `${key}: ${label} on a META edit blocks, never M5`);
+    });
+  }
   // Explicit r4 expectations on the extracted shell, after the green open P:
   // a qualifying event on main runs and is selected, a META edit on main is a
   // green no-run gate that keeps P, leaving main clears, a fail-closed gate blocks.
-  const PWIN = { run_id: "301", attempt: 1, H, M: P.M };
+  const PWIN = bind(P);
   const expect = (label, opts, gate, verdict) => {
     const ev = { ...T, opts };
     const g = cleanGate(workflow, ev);
     assert.deepEqual([g.result, g.outputs.run], gate, `${key} ${label}: gate`);
-    assert.deepEqual(decide(workflow, [P, ev], pt), verdict, `${key} ${label}: selection`);
+    assert.deepEqual(decide(workflow, [P, ev], green(workflow, P, ev)), verdict, `${key} ${label}: selection`);
   };
-  for (const [label, opts] of QUALIFYING_PR) expect(label, opts, ["success", "true"], { run_id: "302", attempt: 1, H, M: T.M });
+  for (const [label, opts] of QUALIFYING_PR) expect(label, opts, ["success", "true"], bind(T));
   for (const [label, opts] of NONQUALIFYING_EDITS) {
     if ((opts.baseRef ?? "main") === "main") expect(label, opts, ["success", "false"], PWIN);
     else assert.equal(decide(workflow, [P, { ...T, opts }], pt), null, `${key} ${label}: leaving main clears`);
