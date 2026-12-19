@@ -18,13 +18,7 @@ export interface DossierReturnSpec {
   readonly claimOk?: readonly string[];
 }
 
-interface PublishedRelease {
-  readonly federation: string;
-  readonly workspaceRef: string;
-  readonly artifactId: string;
-  readonly releaseId?: string;
-  readonly digest?: string;
-}
+type PublishedRelease = { federation: string; workspaceRef: string; artifactId: string; releaseId?: string; digest?: string };
 
 type Node = { kind?: string; id?: string; questionId?: string; question?: string; context?: string;
   options?: { id: string; label?: string; body?: string }[] };
@@ -92,11 +86,7 @@ export function writeDossierLedger(root: string, input: {
   if (!SAFE_ID.test(publish.artifactId) || typeof publish.releaseId !== "string") return undefined;
   const path = dossierLedgerPath(root, publish.artifactId);
   let previous: { releases?: { releaseId: string }[] } = {};
-  try {
-    previous = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    previous = {};
-  }
+  try { previous = JSON.parse(readFileSync(path, "utf8")); } catch { /* first release of this artifact */ }
   const release = {
     releaseId: publish.releaseId,
     documentDigest: publish.digest ?? null,
