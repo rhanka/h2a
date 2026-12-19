@@ -20,12 +20,14 @@ export type Verb = (typeof VERBS)[number];
 const FLAGS = { key: { type: "string" }, queue: { type: "string" }, model: { type: "string" },
   label: { type: "string" }, order: { type: "string" }, pid: { type: "string" }, seq: { type: "string" },
   source: { type: "string" }, "conductor-uuid": { type: "string" }, "exit-code": { type: "string" },
-  outcome: { type: "string" }, active: { type: "boolean" },
+  outcome: { type: "string" }, active: { type: "boolean" }, slot: { type: "string" }, account: { type: "string" }, "hold-reason": { type: "string" },
   /* Consumed by the outer CLI (`resolveRoot` / caller identity), accepted and never re-read. */
   root: { type: "string" }, as: { type: "string" } } as const;
 /* The flags the signature covers, in the order the envelope carries them. */
 const ARG_NAMES = ["key", "queue", "model", "label", "order", "pid", "seq", "source", "conductor-uuid",
-  "exit-code", "outcome", "active"];
+  "exit-code", "outcome", "active", "slot", "account", "hold-reason"];
+/* Schema v2 keys (H1b), each on the one verb whose line may carry it; the schema judges the value. */
+const V2_FLAG_VERB: Readonly<Record<string, Verb>> = { slot: "enqueue", account: "enqueue", "hold-reason": "end" };
 
 /** A refusal: the exit code, plus a static reason the caller may see. */
 export class Refusal extends Error {
@@ -60,6 +62,7 @@ export function parseVerb(argv: readonly string[]): { verb: Verb; values: Record
     throw new Refusal(64, (error as Error).name === "TypeError" ? "unknown flag" : "malformed flag value");
   }
   if (parsed.positionals.length > 0) throw new Refusal(64, "unexpected positional argument");
+  if (Object.entries(V2_FLAG_VERB).some(([flag, on]) => parsed.values[flag] !== undefined && on !== verb)) throw new Refusal(64, "a flag is not accepted on this verb");
   return { verb, values: parsed.values };
 }
 
@@ -85,7 +88,7 @@ export function mutationFor(verb: Verb, values: Record<string, unknown>,
     const conductorUuid = text(values["conductor-uuid"]) ?? identity.agentUuid;
     return { ...base, kind: "enqueue", source: "web-queue", queue: need(values.queue, "--queue") as WebjobMutation["queue"],
       model: need(values.model, "--model") as WebjobMutation["model"], label: need(values.label, "--label") as WebjobMutation["label"],
-      order: need(values.order, "--order"), conductorUuid, reporterKeyId: identity.keyId,
+      order: need(values.order, "--order"), conductorUuid, slot: num(values.slot), account: text(values.account) as WebjobMutation["account"], reporterKeyId: identity.keyId,
       authScope: scopeFor(identity.agentUuid, conductorUuid) };
   }
   if (verb === "start") {
@@ -105,7 +108,7 @@ export function mutationFor(verb: Verb, values: Record<string, unknown>,
   /* r4 §2.2(3): the outcome is DERIVED from the exit code, so a supplied one is a conflict. */
   const exitCode = num(values["exit-code"]);
   if (text(values.outcome) !== undefined) throw new Refusal(64, "an outcome is derived from the exit code");
-  return { ...base, kind: "end", ...(exitCode === undefined ? {} : { exitCode }) };
+  return { ...base, kind: "end", ...(exitCode === undefined ? {} : { exitCode }), holdReason: text(values["hold-reason"]) as WebjobMutation["holdReason"] };
 }
 
 /** `ExternalJobListResponseV1`: `conductorName` is resolved at read time from enrolment. */

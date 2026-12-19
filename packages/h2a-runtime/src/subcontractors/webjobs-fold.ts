@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 
 import { parseJournal, readJournal } from "./webjobs-journal.js";
-import { KEY, isActive, mapExitCode, parseWebjobEvent } from "./webjobs-schema.js";
+import { KEY, QUEUES, isActive, mapExitCode, parseWebjobEvent } from "./webjobs-schema.js";
 import type { ExternalJobRecord, ExternalJobState, ProcessIdentity, StaleReason, TombstoneEvent,
   WebjobMutation } from "./webjobs-schema.js";
 
@@ -24,21 +24,24 @@ export const registerHash = (parts: readonly unknown[]) => createHash("sha256").
 /** Build the event one mutation appends; `start`/`heartbeat` carry no registration metadata. */
 export function mutationEvent(mutation: WebjobMutation, ids: { scopedKey: string; jobId: string; at: string }): unknown {
   const proc = mutation.proc!, monoMs = Date.parse(ids.at);
+  /* Schema v2 (H1b): a v2 key, queue or model makes a v2 line; the schema alone judges each value. */
+  const extra = Object.fromEntries((["slot", "account", "holdReason"] as const).flatMap(name => mutation[name] === undefined ? [] : [[name, mutation[name]]]));
+  const v = Object.keys(extra).length > 0 || [mutation.model, mutation.queue].some(id => id !== undefined && !QUEUES.includes(id as never)) ? 2 : 1;
   if (mutation.kind === "end") {
-    return { v: 1, event: "end", scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, reporterUuid: mutation.reporterUuid,
-      outcome: mapExitCode(mutation.exitCode!), ...(mutation.exitCode === undefined ? {} : { exitCode: mutation.exitCode }) };
+    return { v, event: "end", scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, reporterUuid: mutation.reporterUuid,
+      outcome: mapExitCode(mutation.exitCode!, v), ...(mutation.exitCode === undefined ? {} : { exitCode: mutation.exitCode }), ...extra };
   }
   if (mutation.kind === "start" || mutation.kind === "heartbeat") {
     const tail = { scopedKey: ids.scopedKey, jobId: ids.jobId, at: ids.at, monoMs, reporterUuid: mutation.reporterUuid, proc };
-    return mutation.kind === "start" ? { v: 1, event: "start", ...tail } : { v: 1, event: "heartbeat", seq: mutation.seq, ...tail };
+    return mutation.kind === "start" ? { v, event: "start", ...tail } : { v, event: "heartbeat", seq: mutation.seq, ...tail };
   }
   const source = mutation.source ?? "web-queue";
-  const base = { v: 1, event: mutation.kind, scopedKey: ids.scopedKey, jobId: ids.jobId,
+  const base = { v, event: mutation.kind, scopedKey: ids.scopedKey, jobId: ids.jobId,
     regHash: registerHash([mutation.reporterUuid, mutation.conductorUuid, source, mutation.queue ?? null, mutation.model,
       mutation.label, mutation.order ?? null, proc, mutation.authScope]),
     source, at: ids.at, monoMs, conductorUuid: mutation.conductorUuid, reporterUuid: mutation.reporterUuid,
     reporterKeyId: mutation.reporterKeyId, authScope: mutation.authScope, model: mutation.model, label: mutation.label, proc };
-  return mutation.kind === "enqueue" ? { ...base, queue: mutation.queue, order: mutation.order }
+  return mutation.kind === "enqueue" ? { ...base, queue: mutation.queue, order: mutation.order, ...extra }
     : { ...base, ...(mutation.order === undefined ? {} : { order: mutation.order }) };
 }
 
