@@ -12,8 +12,7 @@ function count(raw, index) {
   return value;
 }
 
-// Streams are split byte-exact: latin1 maps each byte to one code unit. Endpoints are returned
-// as Buffers with { bytes: true } (for the join), otherwise decoded as UTF-8.
+// Byte-exact split (latin1 = one code unit per byte); endpoints are Buffers with { bytes }, else UTF-8.
 function split(input, kind) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input));
   if (buf.length === 0) return [];
@@ -42,12 +41,10 @@ export function readNumstatZ(text, { padding = false, bytes = false } = {}) {
   return rows;
 }
 
-// G1b (design r2 section 2.1-2.2): `git diff --raw -z` reader, numstat/raw join and the full
-// inventory. Every row is retained (deletions, zero additions, binary, mode/type changes,
-// excluded paths, both rename endpoints); a disagreement or an ambiguous merge base throws.
-// Tree-to-tree `--raw -z --no-abbrev --find-renames`: blob/symlink/gitlink modes, full object IDs of
-// one length, null side iff mode 000000; A/D one null side; M/T/R both live; T iff the type changes;
-// a three-digit score <= 100 only on R. Copies (C), unmerged (U) and unknown (X) are rejected.
+// G1b (design r2 section 2.1-2.2): raw reader, join and full inventory; every row is retained and a
+// disagreement or an ambiguous merge base throws. Tree-to-tree raw header: blob/link/gitlink modes, one
+// full object ID length, null side iff mode 000000; A/D one null side; M/T/R both live; T iff the type
+// changes; a three-digit score <= 100 only on R. C, U and X cannot occur and are rejected.
 const RAW = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([ADMRT])(\d{3})?$/;
 const KIND = { 100644: 'file', 100755: 'file', 120000: 'link', 160000: 'gitlink' };
 const side = (mode, id) => (mode === '000000' && /^0+$/.test(id) ? false : KIND[mode] && !/^0+$/.test(id) ? true : null);
@@ -76,10 +73,10 @@ export function readRawZ(text, { bytes = false } = {}) {
   return rows;
 }
 
-// Endpoints are compared and deduplicated as raw bytes, then decoded once; `lossy` records any
-// endpoint whose bytes are not valid UTF-8 (risk evidence; classification sees the decoded text).
+// Endpoints are compared as raw bytes, then decoded once; `lossy` keeps invalid-UTF-8 risk evidence.
+const text = (v) => (v === null ? null : Buffer.from(v).toString('utf8'));
 const hex = (v) => (v === null ? '-' : Buffer.from(v).toString('hex'));
-const lossy = (v) => v !== null && !Buffer.from(Buffer.from(v).toString('utf8')).equals(Buffer.from(v));
+const lossy = (v) => v !== null && !Buffer.from(text(v)).equals(Buffer.from(v));
 
 export function joinInventory(numstat, raw) {
   const seen = new Set();
@@ -88,7 +85,6 @@ export function joinInventory(numstat, raw) {
     const key = `${hex(row.oldPath)}/${hex(row.path)}`;
     if (`${hex(raw[i].oldPath)}/${hex(raw[i].path)}` !== key || seen.has(key)) throw new Error(`diff inventory mismatch at row ${i}`);
     seen.add(key);
-    const text = (v) => (v === null ? null : Buffer.from(v).toString('utf8'));
     return { ...raw[i], ...row, path: text(row.path), oldPath: text(row.oldPath),
       lossy: lossy(row.path) || lossy(row.oldPath), rawAdditions: row.additions };
   });
