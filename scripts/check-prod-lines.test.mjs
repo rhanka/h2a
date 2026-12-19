@@ -1119,7 +1119,7 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
     for (const p of ['packages/h2a-runtime/src/cli-help-groups.tsx', 'packages/h2a-runtime/src/human-output/catalog-de.ts',
       'packages/track/src/report/friendly/a.ts', 'packages/Track/src/report/friendly.ts', 'packages/focus/src/render/terminal.ts.bak',
       'packages/h2a/src/admission.js', 'BRANCH.MD', 'plan/BRANCH_x.md']) {
-      const r = await classify([M('packages/track/src/report/friendly.ts'), M(p)]);
+      const r = await classify([M('packages/track/src/report/owner-table-strings.ts'), M(p)]);
       assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'unknown', [p]], p);
     }
   });
