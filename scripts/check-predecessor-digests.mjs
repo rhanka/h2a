@@ -1,12 +1,7 @@
 #!/usr/bin/env node
-// Predecessor-digest completeness gate (MCP reliability MR-07, INV-3).
-// Every version of @sentropic/h2a and @sentropic/track published on `latest` or `next` that
-// precedes the candidate inside the compatibility window must have its registry entry digest
-// in the PRIOR_SHIPPED_ENTRY_DIGESTS allow-list compiled into the candidate h2a tarball.
-// Window: published in the last 14 days, the current `latest`/`next` carriers, and N-1.
-// Digests are recomputed from each published tarball after its sha512 integrity check.
-// Usage: node scripts/check-predecessor-digests.mjs --tarballs <dir> [--now <ISO>] [--days 14]
-// Exit 0 complete, 1 missing or unverified digest, 2 usage or registry error.
+// MR-07 (INV-3): every predecessor of the candidate on latest/next inside the window (last 14 days,
+// latest/next carriers, N-1) must have its entry digest, recomputed from its integrity-verified
+// tarball, in the candidate h2a tarball allow-list. --tarballs <dir> [--now ISO] [--days N]; exit 0/1/2.
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
@@ -17,8 +12,6 @@ import { canonicalJsonValue } from './release.mjs'
 
 export const GATED_PACKAGES = ['@sentropic/h2a', '@sentropic/track']
 const ENTRIES_PATH = 'package/registry/entries.v1.json'
-const BRIDGE_LOCK_PATH = 'package/dist/registry/bridge-lock.js'
-const DAY_MS = 24 * 60 * 60 * 1000
 
 /** One regular file from a gzipped ustar archive, or null. */
 export function readTarFile(tgz, wanted) {
@@ -37,16 +30,11 @@ export function readTarFile(tgz, wanted) {
   return null
 }
 
-/** True when one sha512 entry of the SRI string matches the bytes. */
-export function verifyIntegrity(bytes, integrity) {
-  const actual = `sha512-${createHash('sha512').update(bytes).digest('base64')}`
-  return typeof integrity === 'string' && integrity.split(/\s+/).includes(actual)
-}
+export const verifyIntegrity = (bytes, integrity) =>
+  String(integrity ?? '').split(/\s+/).includes(`sha512-${createHash('sha512').update(bytes).digest('base64')}`)
 
 /** sha256 of the canonical first registry entry, as scripts/release.mjs derives it. */
-export function entryDigest(entriesText) {
-  return createHash('sha256').update(canonicalJsonValue(JSON.parse(entriesText).entries[0]), 'utf8').digest('hex')
-}
+export const entryDigest = (text) => createHash('sha256').update(canonicalJsonValue(JSON.parse(text).entries[0]), 'utf8').digest('hex')
 
 /** The digests inside the PRIOR_SHIPPED_ENTRY_DIGESTS map of a bridge-lock source (.ts or .js). */
 export function allowListDigests(source) {
@@ -59,8 +47,7 @@ export function allowListDigests(source) {
 /** Published predecessors of `candidate` inside the compatibility window, ascending. */
 export function windowVersions(packument, candidate, { now, days = 14 }) {
   const before = Object.keys(packument.versions ?? {}).filter((v) => compareVersions(v, candidate) < 0).sort(compareVersions)
-  const tags = packument['dist-tags'] ?? {}
-  const since = now.getTime() - days * DAY_MS
+  const tags = packument['dist-tags'] ?? {}, since = now.getTime() - days * 86_400_000
   return before.filter((v) => v === before.at(-1) || v === tags.latest || v === tags.next || Date.parse(packument.time?.[v]) >= since)
 }
 
@@ -74,16 +61,9 @@ export async function checkPredecessorDigests({ candidate, allowed, readPackumen
       const dist = packument.versions[version].dist ?? {}
       const bytes = await fetchTarball(dist.tarball)
       const text = bytes && verifyIntegrity(bytes, dist.integrity) ? readTarFile(bytes, ENTRIES_PATH) : null
-      if (!text) {
-        unverified.push({ name, version, reason: bytes ? 'integrity mismatch or no registry entry' : 'tarball unavailable' })
-        log(`::error::${name}@${version} could not be verified (integrity or ${ENTRIES_PATH}); refusing to publish on an unverified predecessor.`)
-        continue
-      }
-      const digest = entryDigest(text.toString('utf8'))
-      if (!allowed.has(digest)) {
-        missing.push({ name, version, digest })
-        log(`::error::${name}@${version} digest ${digest} is missing from PRIOR_SHIPPED_ENTRY_DIGESTS of ${candidate}; bridges pinned on it would be refused (INV-3).`)
-      }
+      const digest = text && entryDigest(text.toString('utf8'))
+      if (!text) { unverified.push({ name, version }); log(`::error::${name}@${version} failed integrity or has no ${ENTRIES_PATH}; refusing an unverified predecessor.`) }
+      else if (!allowed.has(digest)) { missing.push({ name, version, digest }); log(`::error::${name}@${version} digest ${digest} is missing from PRIOR_SHIPPED_ENTRY_DIGESTS of ${candidate}; bridges pinned on it would be refused (INV-3).`) }
     }
   }
   const summary = { candidate, checked, missing, unverified, failed: missing.length + unverified.length > 0 }
@@ -106,7 +86,7 @@ async function main(argv) {
   const registry = (process.env.npm_config_registry || 'https://registry.npmjs.org/').replace(/\/?$/, '/')
   const summary = await checkPredecessorDigests({
     candidate: JSON.parse(readTarFile(h2a, 'package/package.json')).version,
-    allowed: allowListDigests((readTarFile(h2a, BRIDGE_LOCK_PATH) ?? '').toString('utf8')),
+    allowed: allowListDigests(String(readTarFile(h2a, 'package/dist/registry/bridge-lock.js') ?? '')),
     readPackument: (name) => readUrl(`${registry}${name.replace('/', '%2f')}`, 'json'),
     fetchTarball: (url) => readUrl(url, 'bytes').catch(() => null),
     now: args.now ? new Date(args.now) : new Date(),
