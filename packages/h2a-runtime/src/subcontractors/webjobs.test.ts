@@ -24,6 +24,7 @@ import {
   admit,
   appendLine,
   commitWebjob,
+  createJournal,
   compactWebjobs,
   foldWebjobs,
   jobIdFor,
@@ -823,5 +824,109 @@ describe("increment 2: an unsafe journal is never folded as empty", () => {
     const view = foldWebjobs(root, { nowMs: T0, ...alive });
     expect(view.unsafe).toBe(true);
     expect(view.records.size).toBe(0);
+  });
+});
+
+describe("web lanes H1: webjobs schema v2", () => {
+  /* A v2 line names its version: new queues, slot, account alias, hold reason, v2 outcome table. */
+  const V2_REG = { ...MAX_REG, v: 2, model: "gemini-helium", label: "carbon-review" };
+  const v2Enqueue = (extra: Record<string, unknown> = {}) =>
+    ({ ...V2_REG, event: "enqueue", source: "web-queue", queue: "gemini-helium", slot: 12, account: "primary", ...extra });
+  const v2End = (extra: Record<string, unknown> = {}) => ({ v: 2, event: "end", scopedKey: MAX_SCOPED, jobId: MAX_JOB,
+    at: at(T0 + 60_000), reporterUuid: REPORTER, outcome: "no-model", exitCode: 69, holdReason: "browser-down", ...extra });
+  const append = (...events: unknown[]) => {
+    expect(createJournal(root, T0).code).toBe(0);
+    for (const event of events) {
+      const serialized = serializeWebjobEvent(event);
+      if (!serialized.ok) throw new Error("fixture refused");
+      expect(appendLine(root, serialized.line)).toBe(0);
+    }
+  };
+
+  it("should accept the helium and Sol queues, a slot and an account alias on a v2 line", () => {
+    expect(serializeWebjobEvent(v2Enqueue()).ok).toBe(true);
+    expect(serializeWebjobEvent(v2Enqueue({ queue: "chatgpt-6.2-sol", model: "chatgpt-6.2-sol", slot: 1, account: "trash" })).ok).toBe(true);
+    /* v1 queues stay readable on both versions. */
+    expect(serializeWebjobEvent(v2Enqueue({ queue: "chatgpt-6.2-xhigh", model: "chatgpt-6.2-xhigh" })).ok).toBe(true);
+    const { slot: _slot, account: _account, ...bare } = v2Enqueue();
+    expect(serializeWebjobEvent(bare).ok).toBe(true);
+  });
+
+  it("should refuse an email-shaped or unknown account, an out-of-range slot and an unknown key (64)", () => {
+    for (const account of ["owner@example.test", "Primary", "", "secondary", 1])
+      expect(serializeWebjobEvent(v2Enqueue({ account }))).toEqual({ ok: false, code: 64 });
+    for (const slot of [0, 13, 1.5, "3", -1]) expect(serializeWebjobEvent(v2Enqueue({ slot }))).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent(v2Enqueue({ email: "owner@example.test" }))).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent(v2End({ holdReason: "owner@example.test" }))).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent(v2End({ account: "trash" }))).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent({ ...v2Enqueue(), v: 3 })).toEqual({ ok: false, code: 64 });
+  });
+
+  it("should keep the v1 shape closed: no v2 key, queue or outcome on a v1 line", () => {
+    expect(serializeWebjobEvent({ ...v2Enqueue(), v: 1 })).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent({ ...MAX_FIXTURES.enqueue, queue: "gemini-helium", model: "gemini-helium" })).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent({ ...MAX_FIXTURES.enqueue, slot: 1 })).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent({ ...MAX_FIXTURES.end, outcome: "no-model" })).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent({ ...MAX_FIXTURES.end, holdReason: "quota" })).toEqual({ ok: false, code: 64 });
+  });
+
+  it("should map v2 exit codes on the v2 table and leave the v1 table untouched", () => {
+    expect(mapExitCode(69, 2)).toBe("no-model");
+    expect(mapExitCode(3, 2)).toBe("done-degraded");
+    expect(mapExitCode(4, 2)).toBe("wrong-model");
+    expect(mapExitCode(71, 2)).toBe("browser-down");
+    expect(mapExitCode(0, 2)).toBe("done");
+    expect(mapExitCode(75, 2)).toBe("quota");
+    expect(mapExitCode(77, 2)).toBe("signin");
+    expect(mapExitCode(143, 2)).toBe("incomplete");
+    expect(mapExitCode(69)).toBe("no-browser");
+    expect(mapExitCode(69, 1)).toBe("no-browser");
+    expect(mapExitCode(3, 1)).toBe("incomplete");
+    expect(mapExitCode(256, 2)).toBeUndefined();
+  });
+
+  it("should fold a v2 job with its slot, account alias, outcome and hold reason", () => {
+    append(v2Enqueue({ at: MAX_AT }), { v: 1, event: "start", scopedKey: MAX_SCOPED, jobId: MAX_JOB, at: MAX_AT, monoMs: T0,
+      reporterUuid: REPORTER, proc: PROC }, v2End());
+    const record = foldWebjobs(root, { nowMs: T0 + 60_000, ...alive }).records.get(MAX_JOB)!;
+    expect(record).toMatchObject({ queue: "gemini-helium", slot: 12, account: "primary", state: "no-model",
+      outcome: "no-model", exitCode: 69, holdReason: "browser-down" });
+  });
+
+  it("should fold a v1 fixture journal unchanged", () => {
+    const ticket = key(7);
+    expect(commit(enqueue({ key: ticket }), T0).code).toBe(0);
+    expect(commit({ kind: "start", key: ticket, reporterUuid: REPORTER, proc: PROC }, T0 + 5_000).code).toBe(0);
+    expect(commit({ kind: "end", key: ticket, reporterUuid: REPORTER, exitCode: 69 }, T0 + 65_000).code).toBe(0);
+    expect(journalText().split("\n").filter(Boolean).every(line => JSON.parse(line).v === 1)).toBe(true);
+    const scopedKey = scoped(REPORTER, ticket), jobId = jobIdFor(scopedKey);
+    const record = foldWebjobs(root, { nowMs: T0 + 65_000, ...alive }).records.get(jobId)!;
+    expect(record).toEqual({ jobId, scopedKey, regHash: record.regHash, source: "web-queue", conductorUuid: CONDUCTOR,
+      reporterUuid: REPORTER, reporterKeyId: KEY_ID, authScope: "webjob.report", queue: "gemini-carbon", order: "11.87",
+      model: "gemini-carbon", label: "carbon-review", proc: PROC, lastSeq: 0, enqueuedAt: at(T0), state: "no-browser",
+      startedAt: at(T0 + 5_000), lastSeenAt: at(T0 + 5_000), outcome: "no-browser", endedAt: at(T0 + 65_000),
+      effectiveEndAt: at(T0 + 65_000), exitCode: 69, durationMs: 60_000 });
+    expect(compactWebjobs(root, { nowMs: T0 + 70_000, bootId: BOOT, force: true })).toBe(0);
+    expect(journalText().split("\n").filter(Boolean).every(line => JSON.parse(line).v === 1)).toBe(true);
+    expect(foldWebjobs(root, { nowMs: T0 + 70_000, ...alive }).records.get(jobId)).toEqual(record);
+  });
+
+  it("should compact a v2 record as a v2 snapshot and tombstone that fold back", () => {
+    append(v2Enqueue({ at: MAX_AT }), v2End());
+    const before = foldWebjobs(root, { nowMs: T0 + 60_000, ...alive }).records.get(MAX_JOB)!;
+    expect(compactWebjobs(root, { nowMs: T0 + 61_000, bootId: BOOT, force: true })).toBe(0);
+    const kinds = journalText().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(line => line.event !== "watermark");
+    expect(kinds.map(line => [line.event, line.v])).toEqual([["snapshot", 2], ["tombstone", 2]]);
+    expect(foldWebjobs(root, { nowMs: T0 + 61_000, ...alive }).records.get(MAX_JOB)).toEqual(before);
+  });
+
+  it("should refuse a v2 line above 1536 bytes and fit the max-bound v2 lines under it", () => {
+    for (const event of [v2Enqueue(), v2End({ exitCode: 255 })])
+      expect(Buffer.byteLength(`${JSON.stringify(event)}\n`, "utf8")).toBeLessThanOrEqual(MAX_EVENT_BYTES);
+    const snapshot = { v: 2, event: "snapshot", record: { ...MAX_RECORD, queue: "chatgpt-6.2-sol", model: "chatgpt-6.2-sol",
+      state: "done-degraded", outcome: "done-degraded", slot: 12, account: "primary", holdReason: "browser-down" } };
+    expect(serializeWebjobEvent(snapshot).ok).toBe(true);
+    expect(serializeWebjobEvent({ ...snapshot, v: 1 })).toEqual({ ok: false, code: 64 });
+    expect(serializeWebjobEvent({ ...v2Enqueue(), pad: "x".repeat(MAX_EVENT_BYTES) })).toEqual({ ok: false, code: 64 });
   });
 });

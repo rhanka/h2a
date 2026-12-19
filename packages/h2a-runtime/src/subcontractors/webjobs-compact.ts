@@ -10,7 +10,7 @@ import { constants, closeSync, fdatasyncSync, fsyncSync, openSync, renameSync, r
 import { join } from "node:path";
 
 import { webjobPaths } from "./webjobs-journal.js";
-import { isActive, keyEpochMs, mapExitCode, watermarkEvent } from "./webjobs-schema.js";
+import { isActive, keyEpochMs, mapExitCode, recordVersion, watermarkEvent } from "./webjobs-schema.js";
 import type { ExternalJobRecord, TombstoneEvent } from "./webjobs-schema.js";
 
 export const MAX_JOURNAL_RECORDS = 8_192, SOFT_JOURNAL_RECORDS = 6_144, MAX_ACTIVE_JOBS = 256;
@@ -23,10 +23,10 @@ export type Tombstone = TombstoneEvent;
 export const lineBytes = (value: unknown) => Buffer.byteLength(`${JSON.stringify(value)}\n`, "utf8");
 
 /** Compacted projection of one record; timestamps are already resolved by the fold. */
-export const snapshotOf = (record: ExternalJobRecord) => ({ v: 1, event: "snapshot", record });
+export const snapshotOf = (record: ExternalJobRecord) => ({ v: recordVersion(record), event: "snapshot", record });
 /** A compacted job survives as one tombstone until `max(keyEpochMs, terminal) + 24h + 5m`. */
 export const tombstoneOf = (record: ExternalJobRecord, expiresAt: string): Tombstone => ({
-  v: 1, event: "tombstone", scopedKey: record.scopedKey, jobId: record.jobId, source: record.source,
+  v: recordVersion(record), event: "tombstone", scopedKey: record.scopedKey, jobId: record.jobId, source: record.source,
   reporterUuid: record.reporterUuid, authScope: record.authScope, regHash: record.regHash, lastSeq: record.lastSeq,
   /* Only a terminal record retires: compaction skips every live one first. */
   state: record.state as Tombstone["state"], ...(record.outcome === undefined ? {} : { outcome: record.outcome }),
