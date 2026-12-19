@@ -227,3 +227,63 @@ test("a valid request pauses locally and grants nothing until the human approves
     assert.match(result.message, /human/);
   });
 });
+
+test("on a lazy stdio bridge, h2a_remote_rc never starts identity activation, whatever the arguments or gates", async () => {
+  for (const gates of [{ flag: "1" }, { flag: undefined }, { flag: "1", off: "1" }, { flag: "1", kill: true }]) {
+    await withServer(gates.flag, async (_server, { root, store }) => {
+      if (gates.off) process.env.H2A_REMOTE_OFF = gates.off;
+      if (gates.kill) setRemoteControlKillFlag(root);
+      let activations = 0;
+      const identityWorkerGate = {
+        limit: 1,
+        tryAcquire() { activations++; return undefined; },
+        acquire() { activations++; return Promise.resolve(undefined); }
+      };
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const lines = [];
+      let buffered = "";
+      stdout.on("data", (chunk) => {
+        buffered += chunk.toString("utf8");
+        for (let i; (i = buffered.indexOf("\n")) >= 0; buffered = buffered.slice(i + 1)) {
+          const line = buffered.slice(0, i).trim();
+          if (line) lines.push(JSON.parse(line));
+        }
+      });
+      const ac = new AbortController();
+      const serving = runMcpStdio({
+        root, workspaceRoot: root, store, stdin, stdout, stderr: new PassThrough(), signal: ac.signal,
+        lazyAutoOpen: true, identityWorkerGate,
+        identityRequest: { root, host: "claude", cwd: root, name: "v6-14-lazy" }
+      });
+      const reply = async (id) => {
+        for (const deadline = Date.now() + 10_000; Date.now() < deadline; await new Promise((r) => setTimeout(r, 10))) {
+          const found = lines.find((l) => l.id === id);
+          if (found) return found;
+        }
+        throw new Error(`no response for id ${id}`);
+      };
+      try {
+        stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "v6-14", version: "1" } } })}\n`);
+        await reply(1);
+        let id = 10;
+        for (const params of [{}, { arguments: {} }, ...MALFORMED.map((args) => ({ arguments: args })), { arguments: { approve: true } }]) {
+          stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: TOOL, ...params } })}\n`);
+          const res = await reply(id++);
+          const body = JSON.parse(res.result?.content?.[0]?.text ?? "{}");
+          if (gates.flag === "1" && !gates.off && !gates.kill && (params.arguments === undefined || JSON.stringify(params.arguments) === "{}")) {
+            assert.deepEqual([body.requested, body.approved, body.state, body.reason], [true, false, "paused", "workspace-not-linked"]);
+          } else {
+            assert.equal(res.result?.isError, true, JSON.stringify({ gates, params, body }));
+            assert.equal(body.requested, undefined);
+          }
+          assert.equal(activations, 0, `identity activation started for ${JSON.stringify({ gates, params })}`);
+        }
+      } finally {
+        ac.abort();
+        stdin.end();
+        await Promise.race([serving.catch(() => {}), new Promise((r) => setTimeout(r, 3_000))]);
+      }
+    });
+  }
+});
