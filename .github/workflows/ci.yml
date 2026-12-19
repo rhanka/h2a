@@ -117,7 +117,8 @@ jobs:
     permissions:
       contents: read
     env:
-      B: ${{ github.event.pull_request.base.sha }}
+      E: ${{ github.event.pull_request.base.sha }}
+      BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
       H: ${{ github.event.pull_request.head.sha }}
       M: ${{ github.sha }}
       PR: ${{ github.event.pull_request.number }}
@@ -129,22 +130,42 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # r3: B is M's first parent (E = pull_request.base.sha is audit-only and
+      # goes stale when main moves); M's second parent is H; B must be on the
+      # base repository's fetched main tip T. Fail closed with 2.
       - name: Verify the event merge M = (B, H)
         run: |
-          for sha in "$B" "$H" "$M"; do
-            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid event SHA"; exit 2; }
+          set -eo pipefail
+          [[ $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == main ]] || exit 2
+          [[ -n $BASE_REPO && $BASE_REPO == "$GITHUB_REPOSITORY" ]] || exit 2
+          [[ $PR =~ ^[1-9][0-9]*$ && $GITHUB_REF == "refs/pull/$PR/merge" ]] || exit 2
+          for sha in "$E" "$H" "$M"; do
+            [[ $sha =~ ^[0-9a-f]{40}$ ]] || exit 2
           done
-          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid PR number"; exit 2; }
-          head=$(git rev-parse HEAD) || { echo "::error::cannot read the checkout"; exit 2; }
-          [ "$head" = "$M" ] || { echo "::error::checkout is not the event merge"; exit 2; }
-          parents=$(git rev-list --parents -n 1 "$M") || { echo "::error::cannot read M parents"; exit 2; }
-          [ "$parents" = "$M $B $H" ] || { echo "::error::merge parents are not B,H"; exit 2; }
+          head=$(git rev-parse HEAD) || exit 2
+          [[ $head == "$M" && $M == "$GITHUB_SHA" ]] || exit 2
+          parents=$(git rev-list --parents -n 1 "$M") || exit 2
+          [[ $parents =~ ^"$M "([0-9a-f]{40})" $H"$ ]] || exit 2
+          B=${BASH_REMATCH[1]}
+          [[ $B != "$H" ]] || exit 2
+          git cat-file -e "$H^{commit}" || exit 2
+          T=$(git show-ref --verify --hash refs/remotes/origin/main) || exit 2
+          [[ $T =~ ^[0-9a-f]{40}$ ]] || exit 2
+          git merge-base --is-ancestor "$B" "$T" || exit 2
+          printf 'E=%s B=%s H=%s M=%s T=%s\n' "$E" "$B" "$H" "$M" "$T"
+          printf 'B=%s\n' "$B" >> "$GITHUB_ENV" || exit 2
       - name: Base-owned 150 verdict from B
         run: |
+          set -eo pipefail
+          first=$(git rev-parse --verify "$GITHUB_SHA^1") || exit 2
+          [[ $B =~ ^[0-9a-f]{40}$ && $B == "$first" && -n $RUNNER_TEMP ]] || exit 2
           tree="$RUNNER_TEMP/prod-lines-base"
-          git -c core.hooksPath=/dev/null worktree add --detach "$tree" "$B"
-          cd "$tree"
-          [ -f scripts/check-prod-lines.mjs ] || { echo "::error::base checker missing at B"; exit 2; }
+          git -c core.hooksPath=/dev/null worktree add --detach "$tree" "$B" || exit 2
+          cd "$tree" || exit 2
+          [[ -f scripts/check-prod-lines.mjs ]] || {
+            echo "::error::base checker missing at B"
+            exit 2
+          }
           node scripts/check-prod-lines.mjs --ci --base "$B" --head "$H" --pr "$PR"
       - name: Prepare D16 confinement barrier
         run: node scripts/test-sandbox.mjs --prepare-ci
