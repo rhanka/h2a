@@ -227,7 +227,7 @@ describe("prepareLaneCredentialInjection", () => {
     expect(walk(join(runtimeBase, "h2a-lane-auth"))).toEqual([]);
   });
 
-  it("reports account-source-cleanup-failed with the lane dir as recovery handle when rollback after a credential write fails", () => {
+  it("unlinks each credential file when rollback directory removal fails and keeps the lane dir as recovery handle", () => {
     faults.failOpen = p => basename(p) === "redact";
     faults.failRm = p => basename(dirname(p)) === "h2a-lane-auth";
     let caught: unknown;
@@ -237,10 +237,35 @@ describe("prepareLaneCredentialInjection", () => {
     expect(error.reason).toBe("account-source-cleanup-failed");
     expect(error.message).not.toContain(TOKEN);
     expect(relative(join(runtimeBase, "h2a-lane-auth"), error.laneAuthDir!)).toMatch(/^lane-fx-1-[0-9a-f]{16}$/);
-    expect(existsSync(join(error.laneAuthDir!, "secret"))).toBe(true);
+    expect(existsSync(join(error.laneAuthDir!, "secret"))).toBe(false);
+    expect(existsSync(join(error.laneAuthDir!, "redact"))).toBe(false);
     faults.failRm = () => false;
     rmSync(error.laneAuthDir!, { recursive: true, force: true });
     expect(walk(join(runtimeBase, "h2a-lane-auth"))).toEqual([]);
+  });
+
+  it("unlinks both credential files on success-path cleanup when directory removal fails, then reports the lane dir", () => {
+    const injection = prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) }));
+    faults.failRm = p => p === injection.laneAuthDir;
+    let caught: unknown;
+    try { injection.cleanup(); } catch (error) { caught = error; }
+    expect(existsSync(injection.secretFile)).toBe(false);
+    expect(existsSync(injection.redactFile)).toBe(false);
+    expect((caught as LaneAccountSourceError).reason).toBe("account-source-cleanup-failed");
+    expect((caught as { laneAuthDir?: string }).laneAuthDir).toBe(injection.laneAuthDir);
+    faults.failRm = () => false;
+    injection.cleanup();
+    expect(walk(join(runtimeBase, "h2a-lane-auth"))).toEqual([]);
+  });
+
+  it("uses a whitespace-bearing VIBE_HOME verbatim instead of trimming it", () => {
+    const spaced = join(base, " fx vibe home ");
+    mkdirSync(spaced, { mode: 0o700 });
+    writeFileSync(join(spaced, "hooks.toml"), "hooks = []\n");
+    const injection = prepareLaneCredentialInjection("vibe", MATERIAL,
+      opts({ verifiedProfiles: new Set(["vibe"]), configEnv: { HOME: home, VIBE_HOME: spaced } }));
+    expect(walk(injection.pairs.VIBE_HOME!)).toEqual(["hooks.toml"]);
+    injection.cleanup();
   });
 
   it("pins per-lane 0700 dirs and 0600 handoff files (same-UID residual documented in arch-1140-r5 §2)", () => {
