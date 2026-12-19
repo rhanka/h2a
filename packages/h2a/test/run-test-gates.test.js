@@ -640,7 +640,7 @@ test('CI companion negative controls reject skipped-green dependencies and stale
     ['    if: ${{ always() }}\n    runs-on: ${{ matrix.os == \'ubuntu-latest\' && \'ubuntu-24.04\' || matrix.os }}', '    if: ${{ success() }}\n    runs-on: ${{ matrix.os == \'ubuntu-latest\' && \'ubuntu-24.04\' || matrix.os }}'],
     ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification]'],
     ['run: test "$SHARDS_RESULT" = success', 'run: true'],
-    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]\n    if: ${{ always() }}', 'needs: []\n    if: ${{ always() }}'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard]\n    if: ${{ always() }}', 'needs: []\n    if: ${{ always() }}'],
     ['run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js\n      - name: Require both complete M17 qualifications\n        env:\n          M17_RESULT: ${{ needs.m17-qualification.result }}\n        run: test "$M17_RESULT" = success',
       'run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js\n      - name: Require both complete M17 qualifications\n        env:\n          M17_RESULT: ${{ needs.m17-qualification.result }}\n        run: true'],
     ['name: m17-${{ github.run_id }}-node22', 'name: m17-last-success-node22'],
