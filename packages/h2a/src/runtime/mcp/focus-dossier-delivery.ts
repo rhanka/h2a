@@ -94,8 +94,9 @@ export async function deliverDossierAnswers(store: LocalStore, artifactId: strin
     .map(f => ({ path: join(outbox, f), e: readJson<Entry>(join(outbox, f), {} as Entry) })).filter(x => x.e.comment)
     .sort((x, y) => activity(x.e).localeCompare(activity(y.e)));
   for (const item of load().filter(x => x.e.state === "pulled")) {
-    const { e } = item, c = e.comment, decisions = bindDecisions(ledger, c), codes = decisions.map(d => d.code), entries = load();
-    // A newer allowed answer on a code already delivered supersedes that entry (C6, notice "newer-answer").
+    const { e } = item, c = e.comment, decisions = bindDecisions(ledger, c), entries = load();
+    // C6.1: only `bound` codes take part in cross-comment supersede (notice "newer-answer").
+    const codes = decisions.filter(d => d.binding === "bound").map(d => d.code);
     const older = e.supersedes ? undefined : entries.filter(x => x.e.state === "deposited" && x.e.comment.commentId !== c.commentId
       && activity(x.e) <= activity(e) && (x.e.codes ?? []).some(k => codes.includes(k))).at(-1);
     let body = Buffer.from(c.body, "utf8").subarray(0, BODY_CAP).toString("utf8");

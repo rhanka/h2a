@@ -23,6 +23,7 @@ type Cursor = { since?: string; others?: Record<string, string> };
 
 const PAGE = 100;
 const MAX_PAGES = 50;
+const OVERLAP_MS = 120_000;
 const SAFE_ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
 const running = new Set<string>();
 
@@ -51,7 +52,8 @@ function allowed(ledger: Ledger, c: PagesComment): boolean {
   return who === "owner" ? c.isOwner === true : Array.isArray(who) && who.includes(c.principal);
 }
 
-/** Writes one allowed comment as a `pulled` entry (C6); an edit supersedes the previous entry. */
+/** Writes one allowed comment as a `pulled` entry (C6); an edit or archive supersedes the previous entry of the same
+ * comment, pulled or already deposited (C6.1). */
 function deposit(outbox: string, c: PagesComment, nowMs: number): void {
   const key = dedupeKey(c);
   const path = join(outbox, entryFile(key));
@@ -59,7 +61,7 @@ function deposit(outbox: string, c: PagesComment, nowMs: number): void {
   const prefix = `${entryFile(`${c.commentId}@`).slice(0, -5)}`;
   const previous = existsSync(outbox) ? readdirSync(outbox).filter(f => f.startsWith(prefix) && f.endsWith(".json"))
     .map(f => ({ f, e: readJson<{ state?: string; comment?: PagesComment }>(join(outbox, f), {}) }))
-    .filter(p => p.e.state === "pulled" && p.e.comment) : [];
+    .filter(p => ["pulled", "deposited"].includes(p.e.state ?? "") && p.e.comment) : [];
   const older = previous.sort((a, b) => activity(a.e.comment!).localeCompare(activity(b.e.comment!))).at(-1);
   writeDurable(path, {
     v: 1, state: "pulled", pulledAt: new Date(nowMs).toISOString(), dedupeKey: key, comment: c,
@@ -101,8 +103,9 @@ export async function pollDossierOnce(root: string, artifactId: string, client: 
         if (!others[dedupeKey(c)]) { others[dedupeKey(c)] = activity(c); newOthers++; }
       }
       const since = result.nextCursor ?? cursor.since;
-      // Only keys still inside the overlap window can be redelivered; older ones are pruned.
-      const kept = Object.fromEntries(Object.entries(others).filter(([, at]) => !since || at >= since));
+      // The cursor is opaque (Pages: base64url [1, t, c]); prune against the newest activity seen minus 2 x overlap.
+      const floor = Math.max(...[...Object.values(others), ...result.items.map(activity)].map(Date.parse)) - 2 * OVERLAP_MS;
+      const kept = Object.fromEntries(Object.entries(others).filter(([, at]) => Date.parse(at) >= floor));
       writeDurable(cursorPath, { ...(since ? { since } : {}), others: kept });
     });
     if (newOthers || result.truncated || ledger.authRequired) {
