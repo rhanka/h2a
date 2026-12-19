@@ -411,6 +411,21 @@ function assertSupersession(key, workflow, decide = conduct) {
     assert.equal(decide(workflow, [A, B, away], retried.evidence), null, `${key} ${label}: editing away clears eligibility`);
     assert.equal(decide(workflow, [A, { ...B, run_number: 10 }], retried.evidence), "hold", `${key} ${label}: run numbers against event order hold`);
   }
+  // An older eligible green open into main (O, merge M5), then a newest
+  // qualifying ambiguous edit on main at unchanged H (E, merge M6) whose own
+  // classifier fails, is pending or left no evidence: landing holds, never O.
+  const O = { run_id: "201", run_number: 21, H, M: "5".repeat(40), opts: {} };
+  const E = { run_id: "202", run_number: 22, H, M: "6".repeat(40), opts: { action: "edited" } };
+  const both = new Map([["201#1", "success"], ["202#1", "success"]]);
+  assert.deepEqual(decide(workflow, [O], both), { run_id: "201", attempt: 1, H, M: O.M }, `${key}: the older open is eligible alone`);
+  for (const classifier of ["failure", "pending", "missing"]) {
+    assert.equal(decide(workflow, [O, { ...E, classifier }], both), "blocked", `${key}: a ${classifier} classifier on the newest event cannot fall back to M5`);
+    assert.equal(decide(workflow, [O, { ...E, classifier }], new Map([["201#1", "success"]])), "blocked", `${key}: a ${classifier} classifier without checks cannot fall back to M5`);
+  }
+  assert.deepEqual(decide(workflow, [O, E], both), { run_id: "202", attempt: 1, H, M: E.M }, `${key}: a green newest edit binds M6`);
+  assert.equal(decide(workflow, [O, E], new Map([["201#1", "success"], ["202#1", "failure"]])), "blocked", `${key}: failed checks on the newest edit block`);
+  // A failing fail-closed action on main (EDITED) is still the newest event.
+  assert.equal(decide(workflow, [O, { ...E, opts: { action: "EDITED" } }], both), "blocked", `${key}: a fail-closed gate on the newest event blocks`);
 }
 
 // C2a review: scheduling smoke-install is not evidence of smoke. A qualifying PR
