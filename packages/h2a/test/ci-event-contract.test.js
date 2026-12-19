@@ -457,7 +457,7 @@ function assertC1aEventContract(source) {
   ];
   const sameHeadGroups = sameHead.map((github) => {
     assert.equal(github.event.pull_request.head.sha, SHA_H1);
-    assert.equal(scheduledGraph(workflow, github).legs, 19);
+    assert.equal(scheduledGraph(workflow, github).legs, 19, 'same-head event: C1b fallback keeps C1a full CI');
     assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github }), false,
       'r4: same-head events never cancel each other');
     return evaluateWorkflowField(workflow.concurrency.group, { github });
