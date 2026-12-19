@@ -13158,6 +13158,7 @@ export { loadRegistry as readTempAuditRegistry } from "./registry.js";
 
 export { openConsentedTranscript, type TranscriptRecord } from "./native-terminal/unmanaged-transcript.js";
 export { NativeTerminalClient } from "./native-terminal/client.js";
+export { boundedTerminalPaint, type ScreenFrame } from "./native-terminal/screen-shadow.js";
 export {
   listNativeInventoryForRemote,
   REMOTE_NATIVE_INVENTORY_CONNECT_TIMEOUT_MS,
@@ -13175,6 +13176,7 @@ export {
 export type {
   NativeTerminalControllerLease,
   NativeTerminalCreateOptions,
+  NativeTerminalScreenSnapshot,
   NativeTerminalSessionState,
 } from "./native-terminal/host.js";
 
