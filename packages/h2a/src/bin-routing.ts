@@ -375,7 +375,7 @@ export const shouldDispatchRemote = shouldDispatchRuntime;
 /** Capability contract between the leaf core and the optional heavy runtime. */
 export const H2A_RUNTIME_CLI_API_VERSION = 1;
 
-export type H2aRuntimeDispatch = (argv: readonly string[], authorizeVibe?: (lane: string, main: string) => void) => Promise<number>;
+export type H2aRuntimeDispatch = (argv: readonly string[], authorizeVibe?: (lane: string, main: string) => void, workstation?: import("@sentropic/h2a-runtime").WorkstationCommand) => Promise<number>;
 
 /**
  * Resolve the canonical runtime dispatcher without executing it. Missing,
@@ -645,6 +645,10 @@ export async function dispatchRuntime(
   if (verb === "run") {
     const { authorizeCliVibeDelegation } = await import("./runtime/governance/vibe-delegation.js");
     return dispatch(argv, authorizeCliVibeDelegation);
+  }
+  if (verb === "cluster") {
+    const { createWorkstationCommand } = await import("./runtime/workstation.js");
+    return dispatch(argv, undefined, createWorkstationCommand());
   }
   return dispatch(argv);
 }

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { Command } from "commander";
+import { createRequire } from "node:module";
+const { Command } = createRequire(new URL("../../h2a-runtime/package.json", import.meta.url))("commander");
 import { registerClusterCommand } from "../../h2a-runtime/dist/sentropic/cluster-registry.js";
 import { writeAuth } from "../../h2a-runtime/dist/sentropic/auth-token.js";
 import { loadNodeKey } from "../dist/runtime/remote-agent/node-key.js";
@@ -50,7 +51,7 @@ async function fixture(t) {
     await program.parseAsync(["cluster", "enroll", ...args], { from: "user" });
     return {output, code};
   }
-  return {run, seed, calls, configDir, journal, clusters};
+  return {run, seed, calls, configDir, journal, clusters, home, path};
 }
 
 test("cluster enroll gates before key creation and never selects an implicit site", async t => {
@@ -94,4 +95,23 @@ test("cluster enroll binds the login to explicit then default site and journals 
     assert.deepEqual(row, {server: site.server, userId: site.userId, fingerprint: key.fingerprint, outcome: "failed"});
   }
   if (process.platform !== "win32") assert.equal(statSync(fx.journal).mode & 0o777, 0o600);
+});
+
+test("predefined preprod derives the sibling site from its registered issuer after login and use", async t => {
+  const fx = await fixture(t);
+  rmSync(fx.path);
+  const {loadClusterRegistry} = await import("../../h2a-runtime/dist/sentropic/cluster-registry.js");
+  const registry = loadClusterRegistry(fx.path);
+  const {issuer, resources} = registry.clusters.find(entry => entry.alias === "preprod");
+  writeFileSync(fx.path, JSON.stringify({...registry, defaultAlias: "preprod"}));
+  assert.match((await fx.run(["--confirm","enroll"])).output, /cluster login/);
+  assert.equal(fx.calls.length, 0);
+  writeAuth({ issuer, federation: "preprod", subject: "fixture-user", server: resources.mcp, resource: resources.mcp,
+    expiresAt: new Date(Date.now() + 600000).toISOString(), accessToken: "fixture-secret" }, join(fx.home, ".sentropic"));
+  const result = await fx.run(["--confirm","enroll"]);
+  assert.equal(fx.calls.length, 1, result.output);
+  const { site } = fx.calls[0];
+  assert.equal(site.meshId, "remote-preprod");
+  assert.equal(site.tenantId, "sentropic");
+  assert.equal(site.server, issuer.replace(".auth.", ".remote."));
 });
