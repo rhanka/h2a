@@ -29,7 +29,7 @@ const COMMAND = "/h2a:rc";
 const PKG = new URL("../", import.meta.url);
 const readJson = (rel) => JSON.parse(readFileSync(new URL(rel, PKG), "utf8"));
 const ENV_KEYS = ["H2A_REMOTE_CONTROL", "H2A_REMOTE_OFF", "XDG_CONFIG_HOME", "HOME"];
-const MALFORMED = [null, [], [{}], "approve", 1, true];
+const MALFORMED = [null, [], [{}], "approve", 1, true, { extra: 1 }];
 
 function withServer(flag, fn) {
   const base = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "v6-14-"));
@@ -106,6 +106,9 @@ test("/h2a:rc skill text states the request-only contract and the narrowed host 
   assert.match(text, /[Oo]nly the human approves/);
   assert.match(text, /source-gap/, "live host resolution of the slash command stays an explicit source-gap");
   assert.equal(/h2a_remote_(enrol|up|on)\b/.test(text), false, "skill must not name gated MCP tools");
+  const refusalRow = text.split("\n").find((line) => line.startsWith("| `invalid-arguments`")) ?? "";
+  assert.ok(refusalRow, "the answer table describes invalid-arguments");
+  assert.equal(/\b(call|try|retry)\b/i.test(refusalRow), false, `a refusal row must not instruct another call: ${refusalRow}`);
 });
 
 test("both CLIs launch the same h2a MCP server, which exposes the tool once", () => {
