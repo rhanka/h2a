@@ -13,6 +13,7 @@ import {
 import {
   assertSpawnSucceeded, hardStopSync, nativeHostTeardownOptions, trackFixtureHost, untilSoleOwner,
 } from "./helpers/fixture-settle.js";
+import { boundedContext, contextFromWorker } from "./helpers/wake-diagnostics.mjs";
 import {
   createLocalStore, createMcpServer, createReplayGuard, listPresence,
   parseSignedDriveInstruction, verifySignedDriveInstruction,
@@ -49,8 +50,8 @@ async function until(label, read, timeout = 30_000) {
     await delay(20);
   } while (Date.now() < end);
   phase(label + "!", started);
-  let context = "";
-  try { context = barrierContext ? "\n" + barrierContext() : ""; } catch (error) { context = "\ncontext failed: " + error; }
+  // Bounded in time and size, never rejects: the assertion below is always reached.
+  const context = barrierContext ? await boundedContext(barrierContext) : "";
   assert.fail("fixture barrier failed: " + label + context);
 }
 
@@ -141,16 +142,9 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
-  const alive = pid => {
-    if (!pid) return "no-pid";
-    try { process.kill(pid, 0); return "alive"; } catch (error) { return error.code; }
-  };
-  barrierContext = () => [
-    "rows: " + JSON.stringify(rows()),
-    ...["provider", "reader", "companion"].map(role => role + ": ticks=" + read(role + ".ticks").length
-      + " pid=" + (read(role + ".pid") || "none") + " kill0=" + alive(Number(read(role + ".pid")))
-      + " retired=" + existsSync(file(role + ".retired")) + " tick-error=" + JSON.stringify(read(role + ".tick-error"))),
-  ].join("\n");
+  // Collected in a worker so a stalled read cannot hold the barrier or its cleanup.
+  barrierContext = () => contextFromWorker({ root, work, roles: ["provider", "reader", "companion"] })
+    .then(text => text.trimStart());
   const addresses = () => {
     const result = spawnSync(process.execPath, [bin, "sessions", "--muse", terminal],
       hardStopSync({ cwd: work, env, encoding: "utf8", timeout: 10_000 }));

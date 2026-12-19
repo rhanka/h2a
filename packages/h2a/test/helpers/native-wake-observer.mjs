@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import "../../dist/index.js";
 import { NotificationDispatcher } from "../../dist/runtime/mcp/notifications.js";
 import { SessionRegistry } from "../../dist/runtime/mcp/sessions.js";
+import { applyRecordingErrors, writePidLater } from "./wake-diagnostics.mjs";
 
 // Observe the real helper invocation and result without replacing its driver.
 const spawn = ChildProcess.prototype.spawn;
@@ -23,8 +24,9 @@ if (process.argv[2] === "mcp-serve") writeFileSync(role + ".launch", JSON.string
   cli: process.env.H2A_NATIVE_PRESENCE_PID,
   target: process.env.H2A_NATIVE_TARGET_SESSION,
 }));
-// Diagnostics only: lets a failed fixture barrier report this process liveness.
-if (process.argv[2] === "mcp-serve") writeFileSync(role + ".pid", String(process.pid));
+// Diagnostics only, best effort and off the startup path: lets a failed
+// fixture barrier probe this process.
+if (process.argv[2] === "mcp-serve") writePidLater(role + ".pid", process.pid);
 if (role === "reader") {
   if (existsSync("wake-auto")) process.argv[process.argv.indexOf("native")] = "auto";
   process.stdin.once("end", () => writeFileSync("reader.eof", ""));
@@ -50,13 +52,8 @@ NotificationDispatcher.prototype.tick = function (...args) {
     process.env.H2A_NATIVE_TARGET_SESSION = "h2a-elsewhere";
     writeFileSync("changed", "");
   }
-  try {
-    tick.apply(this, args);
-  } catch (error) {
-    // Diagnostics only: record, then rethrow unchanged.
-    appendFileSync(role + ".tick-error", String(error?.stack ?? error) + "\n");
-    throw error;
-  }
+  // Diagnostics only: rethrows the exact original value; the capped record is deferred.
+  applyRecordingErrors(tick, this, args, role + ".tick-error");
   const [own] = this.followedSessions;
   if (own && !opened) {
     opened = own;
