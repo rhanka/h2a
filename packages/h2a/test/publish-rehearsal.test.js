@@ -357,20 +357,35 @@ function replay(workflow, events, steps) {
   }
   return { groups, lost, evidence };
 }
-// The r2 conductor over PR history: the last applicable event wins before any
-// success check (its gate on exactly main says run=true; META leaves it; a base
-// off main clears it). Bind its run ID, latest attempt, H and M; missing,
-// pending or failed evidence for that attempt blocks. Run numbers against event
-// order hold. Retries are attempts, never events.
+// The r2 conductor over PR history: the last applicable event is selected from
+// the exact payloads and their order alone, before any evidence is read (a base
+// other than exactly main clears; a title/body-only edit leaves the selection;
+// any other event on main, including an unknown action, is selected). Only then
+// is the selected event's own evidence required: its classifier must succeed
+// with run=true and its latest attempt's checks must succeed. Missing, pending
+// or failed evidence blocks; it never falls back to an older green event. Run
+// numbers against event order hold. Retries are attempts, never events.
+const META_KEYS = new Set(["title", "body"]);
+function applicability(ev) {
+  if ((ev.opts.baseRef ?? "main") !== "main") return "clear";
+  if ((ev.opts.action ?? "opened") !== "edited") return "select";
+  const keys = Object.keys(ev.opts.changes ?? {});
+  return keys.length && keys.every((k) => META_KEYS.has(k)) ? "keep" : "select";
+}
 function conduct(workflow, history, evidence) {
   let win = null;
   for (const [i, ev] of history.entries()) {
     if (i && history[i - 1].run_number >= ev.run_number) return "hold";
-    const gate = schedule(workflow, companionContext(workflow, { ...ev.opts, run_id: ev.run_id })).ctx.needs["edit-gate"];
-    if ((ev.opts.baseRef ?? "main") !== "main") win = null;
-    else if (gate.result === "success" && gate.outputs.run === "true") win = ev;
+    const verdict = applicability(ev);
+    if (verdict === "clear") win = null;
+    else if (verdict === "select") win = ev;
   }
   if (!win) return null;
+  // `classifier` pins the selected event's gate evidence (failure, pending or
+  // missing); otherwise the real gate runs on its payload.
+  const gate = { ...schedule(workflow, companionContext(workflow, { ...win.opts, run_id: win.run_id })).ctx.needs["edit-gate"] };
+  if (win.classifier) gate.result = win.classifier === "missing" ? undefined : win.classifier;
+  if (gate.result !== "success" || gate.outputs.run !== "true") return "blocked";
   const attempt = Math.max(1, ...[...evidence.keys()].filter((k) => k.startsWith(`${win.run_id}#`)).map((k) => Number(k.split("#")[1])));
   if (evidence.get(`${win.run_id}#${attempt}`) !== "success") return "blocked";
   return { run_id: win.run_id, attempt, H: win.H, M: win.M };
@@ -388,6 +403,10 @@ function assertSupersession(key, workflow, decide = conduct) {
   const B = { run_id: "102", run_number: 12, H, M: "2".repeat(40), opts: { action: "edited", changes: RETARGET } };
   const C = { run_id: "103", run_number: 13, H, M: "3".repeat(40), opts: { action: "edited", changes: { title: { from: "old" } } } };
   const events = { A, B, C };
+  // Payload selection agrees with the real gate on every qualifying and
+  // non-qualifying fixture.
+  for (const [label, opts] of QUALIFYING_PR) assert.equal(applicability({ opts }), "select", `${key} ${label}: selected`);
+  for (const [label, opts] of NONQUALIFYING_EDITS) assert.notEqual(applicability({ opts }), "select", `${key} ${label}: not selected`);
   const WIN = { run_id: "102", attempt: 1, H, M: B.M };
   const start = [["A", "enter"], ["A", "start"], ["B", "enter"]];
   // The old gate completes late, with the retarget pending, then running.
