@@ -1,9 +1,17 @@
+import { runInNewContext } from "node:vm";
+import { setFlagsFromString } from "node:v8";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSecretStreamScrubber, scrubSecret } from "../dist/secret-scrubber.js";
 
 // Fictitious values only: never a real credential.
 const KEY = "fict-KEY-0123456789abcdef";
 const OTHER = "zz-other-fictitious-token";
+
+function collect(secrets: readonly string[]) {
+  const out: string[] = [];
+  const scrubber = createSecretStreamScrubber(secrets, { flushMs: 25, emit: (text) => out.push(text) });
+  return { out, scrubber, text: () => out.join("") };
+}
 
 describe("secret-scrubber", () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -13,8 +21,7 @@ describe("secret-scrubber", () => {
     expect(scrubSecret(`a ${KEY} b ${KEY}`, KEY)).toBe("a [REDACTED] b [REDACTED]");
     expect(scrubSecret("unchanged", undefined)).toBe("unchanged");
 
-    const out: string[] = [];
-    const scrubber = createSecretStreamScrubber([KEY, OTHER, ""], { flushMs: 25, emit: (text) => out.push(text) });
+    const { out, scrubber } = collect([KEY, OTHER, ""]);
 
     // A chunk that does not end in any secret prefix is emitted on the same feed() call.
     scrubber.feed("hello world\n");
@@ -33,10 +40,9 @@ describe("secret-scrubber", () => {
 
     // One character at a time, with both secrets interleaved: nothing leaks.
     out.length = 0;
-    for (const char of `x${KEY}y${OTHER}${KEY}z`) scrubber.feed(char);
-    scrubber.end();
+    for (const char of `x${KEY}y${OTHER}${KEY}!`) scrubber.feed(char);
     const joined = out.join("");
-    expect(joined).toBe("x[REDACTED]y[REDACTED][REDACTED]z");
+    expect(joined).toBe("x[REDACTED]y[REDACTED][REDACTED]!");
     expect(joined).not.toContain(KEY.slice(0, 6));
 
     // A self-overlapping false start ("ff" before "fict-") holds only the real prefix tail.
@@ -46,29 +52,101 @@ describe("secret-scrubber", () => {
     scrubber.feed(`ict-KEY-0123456789abcdef!`);
     expect(out.join("")).toBe("f[REDACTED]!");
 
-    // A trailing partial prefix that never completes is flushed after the 25 ms idle window.
-    out.length = 0;
-    scrubber.feed("tail fict-K");
-    expect(out.join("")).toBe("tail ");
-    vi.advanceTimersByTime(24);
-    expect(out.join("")).toBe("tail ");
-    vi.advanceTimersByTime(1);
-    expect(out.join("")).toBe("tail fict-K");
-
-    // end() flushes a held prefix immediately and cancels the pending timer.
-    out.length = 0;
-    scrubber.feed("last z");
-    expect(out.join("")).toBe("last ");
-    scrubber.end();
-    expect(out.join("")).toBe("last z");
-    vi.advanceTimersByTime(100);
-    expect(out.join("")).toBe("last z");
-
     // No secret configured: chunks pass through untouched and nothing is held.
-    const plain: string[] = [];
-    const passthrough = createSecretStreamScrubber([], { flushMs: 25, emit: (text) => plain.push(text) });
-    passthrough.feed("fict-");
-    expect(plain).toEqual(["fict-"]);
+    const plain = collect([]);
+    plain.scrubber.feed("fict-");
+    expect(plain.out).toEqual(["fict-"]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("fails closed on idle flush: a held prefix becomes a marker within 25 ms and a late continuation never completes the secret", () => {
+    const { scrubber, text } = collect(["fict-KEY"]);
+    scrubber.feed("tail fict-");
+    expect(text()).toBe("tail ");
+    vi.advanceTimersByTime(24);
+    expect(text()).toBe("tail ");
+    vi.advanceTimersByTime(1);
+    expect(text()).toBe("tail [REDACTED]");
+    scrubber.feed("KEY done");
+    expect(text()).toBe("tail [REDACTED] done");
+    expect(text()).not.toContain("KEY");
+
+    // A held prefix that turns out not to be a secret stays masked (lossy, never leaky).
+    const lossy = collect(["fict-KEY"]);
+    lossy.scrubber.feed("fict-");
+    vi.advanceTimersByTime(25);
+    lossy.scrubber.feed("K");
+    vi.advanceTimersByTime(25);
+    lossy.scrubber.feed("Xok");
+    expect(lossy.text()).toBe("[REDACTED]Xok");
+  });
+
+  it("end() is terminal: a held prefix becomes a marker and later feeds are dropped", () => {
+    const { scrubber, text } = collect(["fict-KEY"]);
+    scrubber.feed("last fict-");
+    scrubber.end();
+    expect(text()).toBe("last [REDACTED]");
+    scrubber.feed("KEY");
+    scrubber.feed("plain");
+    vi.advanceTimersByTime(100);
+    expect(text()).toBe("last [REDACTED]");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tracks nested and boundary-overlapping secrets on the original stream", () => {
+    for (const [secrets, chunks] of [
+      [["abcd", "bc"], ["abc", "d"]],
+      [["abc", "bcd"], ["abc", "d"]],
+      [["abc", "bcd"], ["a", "b", "c", "d"]],
+      [["abcd", "bc"], ["abcd"]],
+    ] as const) {
+      const { scrubber, text } = collect(secrets);
+      for (const chunk of chunks) scrubber.feed(chunk);
+      expect(text(), `${secrets.join("|")} fed ${chunks.join("|")}`).toBe("[REDACTED]");
+    }
+  });
+
+  it("never lets the redaction marker carry a configured secret", () => {
+    for (const secrets of [["REDACTED", "x"], ["A"], ["fict-KEY", "D]"], ["fict-KEY", "x[R"]]) {
+      const { scrubber, text } = collect(secrets);
+      scrubber.feed("x fict-KEY A x");
+      scrubber.end();
+      for (const secret of secrets) expect(text(), secrets.join("|")).not.toContain(secret);
+    }
+    // Every fallback marker collides: refuse to build a scrubber rather than leak.
+    expect(() => createSecretStreamScrubber(["A", "e", "*", "#"], { emit: () => {} })).toThrow(/marker/);
+    // The standalone helper keeps the Vibe behaviour.
+    expect(scrubSecret("A", "A")).toBe("[REDACTED]");
+  });
+
+  it("does not retain the backing allocation of a large chunk in the held suffix", () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    const scrubber = createSecretStreamScrubber([KEY], { emit: () => {} });
+    let chunk: string | undefined = `${"q".repeat(16 * 1024 * 1024)}${KEY.slice(0, 20)}`;
+    scrubber.feed(chunk);
+    chunk = undefined;
+    gc();
+    const retained = process.memoryUsage().heapUsed - before;
+    expect(retained).toBeLessThan(4 * 1024 * 1024);
+    scrubber.end();
+  });
+
+  it("handles Unicode secrets, empty-only lists and a noncolliding one-character secret", () => {
+    const secret = "fict-\u00e9\u{1f511}-key";
+    for (let cut = 1; cut < secret.length; cut++) {
+      const { scrubber, text } = collect([secret]);
+      scrubber.feed(`<${secret.slice(0, cut)}`);
+      scrubber.feed(`${secret.slice(cut)}>`);
+      expect(text()).toBe("<[REDACTED]>");
+    }
+    const empty = collect(["", ""]);
+    empty.scrubber.feed("abc");
+    expect(empty.text()).toBe("abc");
+    const one = collect(["x"]);
+    one.scrubber.feed("axb");
+    expect(one.text()).toBe("a[REDACTED]b");
   });
 });
