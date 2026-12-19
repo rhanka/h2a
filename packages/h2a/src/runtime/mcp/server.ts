@@ -317,6 +317,9 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   // LH-03: remote-control status is a read; off and kill stay
   // identity-gated.
   "h2a_remote_status",
+  // Row 14: request-only; validates its arguments and gates itself, so a lazy
+  // bridge must never start identity activation for it.
+  "h2a_remote_rc",
   // Unmanaged central handover: status and check are reads. execute guards
   // the caller identity and role inside the handler (identity_pending is
   // reported there as a retryable refusal).
