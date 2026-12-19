@@ -7,7 +7,9 @@
  * and refuses all active control/input/resize/stop operations.
  */
 
+import { projectCapture, type CaptureEvidence, type CaptureProjection, type CaptureWatch } from "./capture-identity.js";
 import type {
+  ResolvedOpenTarget,
   CatalogueProjector,
   CatalogueUnavailableEvent
 } from "./catalogue-watch.js";
@@ -44,6 +46,7 @@ export interface NativeObserverSessionState {
   readonly generation: string;
   readonly incarnation: string;
   readonly pid?: number;
+  readonly startedAt?: number;
   readonly cols?: number;
   readonly rows?: number;
   readonly status: string;
@@ -96,6 +99,7 @@ export interface TerminalBridgeAuditEvent {
 }
 
 export interface TerminalBridgeOptions {
+  readonly readCaptureEvidence?: (target: ResolvedOpenTarget) => readonly CaptureEvidence[];
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
@@ -128,6 +132,7 @@ export interface TerminalBridgeOptions {
 }
 
 export interface TerminalBridge extends TrunkTerminalConsumer {
+  captureCapabilities(watch: CaptureWatch): Promise<CaptureProjection | null>;
   readonly rangeIndex: CoalescedRangeIndex;
   activeChannelCount(): number;
   /**
@@ -252,6 +257,9 @@ interface ChannelState {
   exitSent: boolean;
   awaitingInitialReplay: boolean;
   readInFlight: boolean;
+  capture?: { threadId: string; originAgentSessionId: string };
+  pid?: number;
+  startedAt?: number;
   nativeId?: string;
   socketPath?: string;
   generation?: string;
@@ -817,6 +825,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
+    chState.pid = rawState.pid;
+    chState.startedAt = rawState.startedAt;
     const effectiveAfterSeq = chState.open.afterSeq ?? 0;
     if (chState.open.afterSeq !== null && chState.open.afterSeq > validState.latestSeq) {
       abortChannelWithErr(chState, "resume-unavailable", false, false);
@@ -866,6 +876,28 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
   return {
     rangeIndex,
+
+    async captureCapabilities({ t, v, ch, sid }) {
+      const channel = channels.get(ch);
+      const revision = channel?.open.shareRevision;
+      if (t !== "x-sx-watch" || v !== 1 || ch < 2 || !channel?.openedSent || channel.sid !== sid ||
+          !revision || !options.readCaptureEvidence || !isSafePosInt(channel.pid) || !isSafePosInt(channel.startedAt)) return null;
+      const target = await catalogue.resolveOpen(sid);
+      if (!target.ok || channel.closed || channels.get(ch) !== channel ||
+          target.nativeId !== channel.nativeId || target.socketPath !== channel.socketPath ||
+          target.generation !== channel.generation || target.incarnation !== channel.incarnation ||
+          target.pid !== channel.pid || target.startedAt !== channel.startedAt) return null;
+      let projection: CaptureProjection | null = null;
+      const gate = catalogue.withShareAllowed(sid, () => {
+        const matches = options.readCaptureEvidence!(target);
+        if (matches.length !== 1) return;
+        const { threadId, originAgentSessionId } = matches[0].launch;
+        if (channel.capture && (channel.capture.threadId !== threadId || channel.capture.originAgentSessionId !== originAgentSessionId)) return;
+        projection = projectCapture(target, revision, matches[0], clock.now());
+        if (projection) channel.capture = { threadId, originAgentSessionId };
+      }, { shareRevision: revision });
+      return gate.allowed ? projection : null;
+    },
 
     activeChannelCount(): number {
       return channels.size;

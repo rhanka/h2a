@@ -19,6 +19,7 @@
  * UPDATES the row idempotently and keeps it claimable, and an explicit close
  * is never undone by a later open.
  */
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -26,7 +27,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
 import { conductorFor } from "../dist/runtime/governance/conductor.js";
 import { createMcpServer } from "../dist/runtime/mcp/server.js";
 import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
@@ -37,7 +37,7 @@ import { localStorePaths, presenceFile } from "../dist/runtime/local-files/paths
 const INSTANCE = "codex:stp-apps:aaaaaaaaaaaa";
 
 function fixture(t) {
-  const scratch = join(process.cwd(), ".tmp");
+  const scratch = join(process.cwd(), "tmp");
   mkdirSync(scratch, { recursive: true });
   const root = realpathSync(mkdtempSync(join(scratch, "session-open-binding-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -47,7 +47,7 @@ function fixture(t) {
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
   const git = (...args) => execFileSync("git", args, { cwd: main, env, stdio: "pipe" });
   git("init", "-q");
-  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "root");
+  fixtureCommit(main);
   const lane = join(main, ".tmp", "builder");
   git("worktree", "add", "-q", "-b", "builder", lane);
   return { root, bus, main, lane, git };
@@ -97,8 +97,8 @@ test("h2a_session_open binds the presence to the identity workspace and it is cl
   const [row] = sessions(bus);
   assert.equal(row.workspace?.id, expectedId, "the row on disk carries the workspace");
 
-  appendConductorClaim(bus, {
-    type: "claim",
+  seedClaimHistory(bus, {
+    type: "claim", gitCommonDir: join(main, ".git"),
     workspaceId: expectedId,
     instance: INSTANCE,
     at: new Date().toISOString()
@@ -135,8 +135,8 @@ test("a swept presence is repaired by reopening the owner's sessionId (idempoten
   assert.ok(!("error" in third));
   assert.equal(sessions(bus).length, 1);
 
-  appendConductorClaim(bus, {
-    type: "claim",
+  seedClaimHistory(bus, {
+    type: "claim", gitCommonDir: join(main, ".git"),
     workspaceId: durableWorkspaceId(main),
     instance: INSTANCE,
     at: new Date().toISOString()
@@ -144,13 +144,13 @@ test("a swept presence is repaired by reopening the owner's sessionId (idempoten
   assert.equal(conductorFor({ root: bus, workspaceId: durableWorkspaceId(main) }).conductor, INSTANCE);
 });
 
-test("a path that resolved before the sweep resolves again after the repair", (t) => {
+test("a linked path stays ineligible across presence repair", (t) => {
   const { bus, main, lane } = fixture(t);
   const server = boundServer(bus, main);
   t.after(() => server.sessions.closeAll());
   const laneId = durableWorkspaceId(lane);
-  const claim = (workspaceId) => appendConductorClaim(bus, {
-    type: "claim",
+  const claim = (workspaceId) => seedClaimHistory(bus, {
+    type: "claim", gitCommonDir: join(main, ".git"),
     workspaceId,
     instance: INSTANCE,
     at: new Date().toISOString()
@@ -163,8 +163,8 @@ test("a path that resolved before the sweep resolves again after the repair", (t
   assert.ok(!("error" in opened));
   assert.equal(opened.session.workspace?.id, laneId);
   claim(laneId);
-  assert.equal(laneServer.callTool("h2a_conductor", { workspacePath: lane }).conductor, INSTANCE);
-  assert.equal(laneServer.callTool("h2a_conductor", { workspaceId: laneId }).conductor, INSTANCE);
+  assert.equal(laneServer.callTool("h2a_conductor", { workspacePath: lane }).conductor, null);
+  assert.equal(laneServer.callTool("h2a_conductor", { workspaceId: laneId }).conductor, null);
 
   // Sweep, then repair over MCP with the owner's sessionId.
   rmSync(presencePath(bus, opened.session.sessionId));
@@ -175,7 +175,7 @@ test("a path that resolved before the sweep resolves again after the repair", (t
     sessionId: opened.session.sessionId
   });
   assert.ok(!("error" in repaired), JSON.stringify(repaired));
-  assert.equal(laneServer.callTool("h2a_conductor", { workspacePath: lane }).conductor, INSTANCE);
+  assert.equal(laneServer.callTool("h2a_conductor", { workspacePath: lane }).conductor, null);
 
   // The main checkout never resolved for this session and stays unresolved.
   assert.equal(conductorFor({ root: bus, workspaceId: durableWorkspaceId(main) }).conductor, null);

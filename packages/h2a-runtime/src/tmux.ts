@@ -1,3 +1,4 @@
+import { providerLaunch } from "./provider-evidence.js";
 import { assertWorkPath, scopedMkdtemp, scopedLaunchEnv, tmuxSocketEnv } from "./scoped-temp.mjs";
 /**
  * tmux-backed session management.
@@ -74,6 +75,7 @@ import {
   withAgyStartQueueSync,
 } from "./onboarding-core.js";
 import { guardPaneBeforeAutomatedInput, type PaneGuardDecision, type PaneGuardMode } from "./prompt-delivery.js";
+import { detectComposerDraft } from "./composer-draft.js";
 import type { TunnelConfig } from "./config.js";
 import {
   statusFromSpawnResult,
@@ -1278,6 +1280,7 @@ export function startLocalSession(
     };
   }
 
+  const observeProvider = providerLaunch(profile, command, args, effectiveCwd, name, sessionClass ?? "background");
   const scopedCliArgs = isAgy
     ? assertAgyTmuxSliceAndWrapArgs([command, ...args], sessionClass)
     : [command, ...args];
@@ -1388,6 +1391,7 @@ export function startLocalSession(
     persistLaunchContext(name, buildLaunchContext({ profile, cwd: effectiveCwd, label, ...launchMetadata }));
     installH2aStatusSurface(name);
     const workerPid = agentPane ? localSessionPanePid(agentPane) : undefined;
+    if (workerPid && capturedPane && capturedPane === agentPane) observeProvider(workerPid, capturedPane);
     return {
       result: { name, slug, ...(agentPane ? { agentPane } : {}) },
       ...(workerPid !== undefined ? { workerPid } : {}),
@@ -2828,13 +2832,23 @@ export function guardTmuxPaneBeforeInput(
   target: string,
   mode: PaneGuardMode,
   explicitProfile?: string,
+  draftHolds?: Set<string>,
 ): PaneGuardDecision {
   const sessionName = resolveTmuxSessionNameForLedger(target) ?? tmuxSessionNameFromTarget(target);
   const profile =
     explicitProfile ??
     (sessionName ? readSessionOption(sessionName, "@profile") : undefined);
   const capture = capturePaneVisible(target);
-  return guardPaneBeforeAutomatedInput(capture, profile, mode);
+  const guard = guardPaneBeforeAutomatedInput(capture, profile, mode);
+  if (draftHolds && capture !== undefined && (guard.ok || !guard.modal)) {
+    const draft = detectComposerDraft(capture, profile === "agent" ? undefined : profile);
+    if (draft === "occupied" || (draft !== "clear" && draftHolds.has(target))) {
+      draftHolds.add(target);
+      return { ok: false, outcome: "deferred", reason: "draft" };
+    }
+    if (guard.ok) draftHolds.delete(target);
+  }
+  return guard;
 }
 
 export function relaunchInSession(
