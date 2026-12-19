@@ -129,3 +129,26 @@ export function trackFixtureHost(host) {
     },
   };
 }
+
+/**
+ * Teardown options of the native PTY wake host (pty-native-wake-ownership
+ * call site). The host's grandchildren (reader, provider, sidecar) outlive it,
+ * hold its stderr pipe and still write into dir (ENOTEMPTY, job 155615761805).
+ * captureOwned pins the host tree BEFORE SIGTERM: once the host exits, its
+ * grandchildren are reparented out of its tree, and only those survivor pins
+ * (privatePins) let isolation.stopPrivateNativeProcesses reach them before
+ * removal (REVIEW-1169c B1, REVIEW-1169d). `isolation` is the native-isolation
+ * API; `remove` defaults to the retried fixture-tree removal.
+ */
+export function nativeHostTeardownOptions({ host, env, dir, isolation, remove = () => removeFixtureTree(dir) }) {
+  return {
+    captureOwned: () => {
+      try { return isolation.pinPrivateNativeProcess(host.pid, env); }
+      catch (error) { if (!["ENOENT", "ESRCH"].includes(error.code)) throw error; }
+    },
+    stopOwned: () => isolation.stopPrivateNativeProcesses(env),
+    waitOwned: () => isolation.waitForPrivateNativeProcesses(env),
+    releaseOwned: (release) => release?.(),
+    remove,
+  };
+}
