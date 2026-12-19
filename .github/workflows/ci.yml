@@ -1,14 +1,36 @@
 name: ci
 
+run-name: >-
+  ${{ github.event_name == 'pull_request'
+  && format('ci-v1/{0}/{1}/{2}/{3}/{4}',
+  (github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) && 'pr-meta' || 'pr',
+  github.event.pull_request.number,
+  github.event.pull_request.base.sha,
+  github.event.pull_request.head.sha,
+  github.sha)
+  || format('ci-v1/{0}/{1}/{2}', github.event_name, github.ref_name, github.sha) }}
+
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request'
+    && github.event.pull_request.number != null
+    && !(github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+    && format('pr-{0}', github.event.pull_request.number)
+    || format('run-{0}', github.run_id) }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request'
+    && github.event.pull_request.number != null
+    && !(github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
+
+permissions:
+  contents: read
 
 # Runner image pin (2026-11-07): GitHub flipped ubuntu-latest to ubuntu-26.04
 # (systemd >= 258, image 20261101.186) between 2026-11-05 19:52Z and
