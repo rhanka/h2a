@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 import test from 'node:test';
-import { createLocalStore, createMcpServer, listPresence, readPresence, runMcpStdio, writePresence } from '../dist/index.js';
+import { createLocalStore, createMcpServer, deletePresence, listPresence, readPresence, runMcpStdio, writePresence } from '../dist/index.js';
 import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
 import { handleSend } from '../dist/runtime/mcp/handlers.js';
 import { withIdentityFence, withIdentityFenceSync } from '../dist/runtime/local-files/identity-fence.js';
@@ -42,6 +42,39 @@ test('session open retries a transient governance lock collision before publishi
   assert.equal(readPresence(root, opened.sessionId).instance, opened.instance);
   sessions.close(opened.sessionId);
 });
+
+// Two registries share one instance/workspace. A's heartbeat stages its write,
+// then waits for the governance lock; B supersedes A in that window.
+for (const mode of ['sync', 'async']) {
+  test(`a delayed ${mode} heartbeat never restores a presence row superseded during its lock wait`, async t => {
+    const root = rootFor(t);
+    const instance = 'claude:supersede:111111111111';
+    const registry = () => createMcpServer({ root, sessions: { autoHeartbeat: false } }).sessions;
+    const [a, b] = [registry(), registry()];
+    const first = a.open({ instance });
+    const lock = join(root, 'governance', '.lock');
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() }));
+    const ids = () => listPresence(root).map(row => row.sessionId);
+    let second;
+    let during;
+    await observeLocks(({ lock: domain, event }) => {
+      if (domain !== 'governance' || event !== 'wait' || second) return;
+      rmSync(lock);
+      second = b.open({ instance });
+      during = ids();
+    }, () => (mode === 'sync' ? a.touch(first.sessionId) : a.touchAsync(first.sessionId)));
+    // Asserted here: the lock layer swallows observer errors.
+    assert.deepEqual(during, [second.sessionId]);
+    assert.deepEqual(ids(), [second.sessionId]);
+    assert.equal(a.touch(first.sessionId), undefined, 'the superseded owner no longer holds its place');
+    assert.deepEqual(readdirSync(join(root, 'presence')).filter(name => name.includes('.tmp-')), []);
+    // A genuine sweep without a successor still lets the owner repair its row.
+    deletePresence(root, second.sessionId);
+    assert.equal((await b.touchAsync(second.sessionId))?.sessionId, second.sessionId);
+    assert.deepEqual(ids(), [second.sessionId]);
+    b.close(second.sessionId);
+  });
+}
 
 test('heartbeat survives a transient write failure in a real MCP session process', { timeout: 6000 }, async t => {
   const root = rootFor(t);

@@ -1,3 +1,4 @@
+import { reserveChat, type Command } from "./chat-control.js";
 import { assertWorkPath } from "../scoped-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs";
@@ -54,6 +55,7 @@ import {
 import { NativeTerminalPublicationRefusal } from "./publication-refusal.js";
 
 type ConnectionContext = {
+  chat?: { lease: NativeTerminalControllerLease; ticket: string; apply(): boolean };
   readonly abort: AbortController;
   pendingOperation?: Promise<void>;
   pendingRequests: number;
@@ -385,6 +387,22 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
       const result = host.releaseController(lease);
       context.leases.delete(lease.id);
       return result;
+    }
+    case "chat-control": {
+      const lease = ownedLease(context, params);
+      const { action } = requiredRecord(params, "params");
+      const pending = context.chat;
+      delete context.chat;
+      if (typeof action === "string") return pending?.ticket === action && sameLease(pending.lease, lease) && pending.apply();
+      const current = () => {
+        try { return !context.socket.destroyed && host.isCurrentRemoteController(lease); }
+        catch { return false; }
+      };
+      return reserveChat(host.chatControl, lease, action as Command, current).then(apply => {
+        if (!apply || !current()) return false;
+        context.chat = { lease, ticket: randomUUID(), apply };
+        return context.chat.ticket;
+      });
     }
     case "validate-remote-operation": {
       const record = requiredRecord(params, "params");
