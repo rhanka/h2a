@@ -51,7 +51,7 @@ const refuse = (reason: string): never => {
 };
 // Site rules (Sentropic #1281 packages/remote/src/config/startup.ts clusterIdentifier, httpsUrl, preprod).
 const id = (value: unknown): boolean => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value);
-const PREPROD = /(?:^|[._-])preprod(?:[._-]|$)/iu;
+export const PREPROD_MARKER = /(?:^|[._-])preprod(?:[._-]|$)/iu;
 function httpsUrl(value: unknown): URL | undefined {
   if (typeof value !== "string" || !value.startsWith("https://") || /[\\?#\s]/u.test(value)) return undefined;
   const url = URL.parse(value);
@@ -105,7 +105,7 @@ export function verifyRemoteProfile(bytes: Uint8Array, trust: RemoteProfileTrust
       !Number.isFinite(expires) || new Date(expires).toISOString() !== data.expiresAt) refuse("malformed field");
   if (!origin || !httpsUrl(data.publicOrigin) || origin.origin !== data.publicOrigin) refuse("public origin is not a bare HTTPS origin");
   if (data.trunkUrl !== `wss://${origin!.host}/trunk/v1`) refuse("WSS pin drifts from the public origin");
-  if ([data.meshId as string, origin!.hostname, issuer!.hostname].some((value) => PREPROD.test(value)) &&
+  if ([data.meshId as string, origin!.hostname, issuer!.hostname].some((value) => PREPROD_MARKER.test(value)) &&
       data.profile !== "qualification") refuse("preprod marker requires the qualification profile");
   if (expires <= now) refuse("expired");
   const profile = data as unknown as RemoteClientProfile;
