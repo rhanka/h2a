@@ -217,4 +217,62 @@ describe("secret-scrubber", () => {
       expect(text(), `cut ${cut}`).toBe("<[REDACTED]>");
     }
   });
+
+  it("queues a feed() issued by the sink before it appends the idle marker (reviewer example)", () => {
+    const out: string[] = [];
+    let reenter = true;
+    const scrubber = createSecretStreamScrubber(["ab", "fict-KEY"], {
+      flushMs: 25,
+      emit: (text) => {
+        if (reenter && text === "[REDACTED]") { reenter = false; scrubber.feed("KEYb"); }
+        out.push(text);
+      },
+    });
+    scrubber.feed("afict-");
+    vi.advanceTimersByTime(25);
+    expect(out.join("")).toBe("a[REDACTED]b");
+  });
+
+  it("makes a sink failure terminal: no later feed can emit after the sink threw", () => {
+    const out: string[] = [];
+    const scrubber = createSecretStreamScrubber(["ab", "fict-KEY"], {
+      flushMs: 25,
+      emit: (text) => { if (text === "[REDACTED]") throw new Error("sink down"); out.push(text); },
+    });
+    scrubber.feed("afict-");
+    expect(() => vi.advanceTimersByTime(25)).toThrow("sink down");
+    scrubber.feed("KEYb");
+    scrubber.end();
+    expect(out.join("")).toBe("a");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never exposes a configured secret when the sink feeds back before or after appending (seeded property)", () => {
+    let seed = 0x1140;
+    const rand = () => { seed = (seed * 1103515245 + 12345) >>> 0; return seed / 2 ** 32; };
+    const pick = (alphabet: string, max: number) =>
+      Array.from({ length: 1 + Math.floor(rand() * max) }, () => alphabet[Math.floor(rand() * alphabet.length)]).join("");
+    for (let run = 0; run < 3000; run++) {
+      const secrets = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick("ab-c", 5)).filter((s) => s.length > 1);
+      const out: string[] = [];
+      let budget = 6;
+      const scrubber = createSecretStreamScrubber(secrets, {
+        flushMs: 25,
+        emit: (text) => {
+          const before = rand() < 0.5;
+          const again = budget > 0 && rand() < 0.6 ? (budget--, pick("ab-c", 4)) : undefined;
+          if (before && again) scrubber.feed(again);
+          out.push(text);
+          if (!before && again) scrubber.feed(again);
+        },
+      });
+      for (let step = 0; step < 6; step++) {
+        scrubber.feed(pick("ab-c", 4));
+        if (rand() < 0.4) vi.advanceTimersByTime(25);
+      }
+      scrubber.end();
+      const text = out.join("");
+      for (const secret of secrets) expect(text, `run ${run} secrets ${JSON.stringify(secrets)}`).not.toContain(secret);
+    }
+  });
 });
