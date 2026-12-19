@@ -57,6 +57,9 @@ const ENDPOINT = "wss://remote.sent-tech.ca/trunk/v1";
 const FIXTURE_HOME = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "lh07-home-"));
 const FIXTURE_DIRS = { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: join(FIXTURE_HOME, ".config") };
 test.after(() => rmSync(FIXTURE_HOME, { recursive: true, force: true }));
+// Regression guard for that leak: config dirs a cwd-relative resolution would create.
+const CHECKOUT_CONFIG_DIRS = [...new Set([resolve(".config"), resolve(new URL("../.config", import.meta.url).pathname)])];
+const PREEXISTING_CHECKOUT_CONFIG = CHECKOUT_CONFIG_DIRS.filter((dir) => existsSync(dir));
 const TEST_ENV = { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
 
 function makeIsolation() {
@@ -2848,4 +2851,12 @@ test("R11 inc-6 gate 19: empty image preserves previously persisted revocation t
   } finally {
     cleanup(dirs);
   }
+});
+
+test("no fixture in this file writes a config dir into the checkout (package or cwd .config)", (t) => {
+  if (PREEXISTING_CHECKOUT_CONFIG.length > 0) {
+    t.skip(`remove the stale ${PREEXISTING_CHECKOUT_CONFIG.join(", ")} first`);
+    return;
+  }
+  assert.deepEqual(CHECKOUT_CONFIG_DIRS.filter((dir) => existsSync(dir)), [], "a fixture env resolved the config dir relative to the checkout");
 });
