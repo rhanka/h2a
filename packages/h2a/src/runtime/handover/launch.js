@@ -42,7 +42,7 @@ export function centralMaxOldSpaceMb(environment = process.env) {
 }
 
 /** @param {*} options */
-export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs, acquirePreclaim: acquirePreclaimFn = acquirePreclaim }) {
+export async function launchCentral({ directory, root, installation, physicalPrefix, fallbackEntry, environment, kind = 'shim', allowSpawn = true, onSpawn, logPath, probeOptions, evictionOptions, scopeOptions, stderr, handoverFrom, startupBudgetMs, acquirePreclaim: acquirePreclaimFn = acquirePreclaim }) {
   const identity = currentIdentity();
   const authority = await prepareAuthority({ directory, root, physicalPrefix: installation?.canonicalPrefix ?? physicalPrefix, frame: identity });
   let plan, child, ticket, startupLog, candidate;
@@ -72,6 +72,12 @@ export async function launchCentral({ directory, root, installation, physicalPre
   if (!handoverFrom) {
     const live = await tryReuseLiveMarker();
     if (live) return live;
+  }
+  if (!allowSpawn) {
+    throw Object.assign(
+      new Error('memory_central_deployment_managed: h2a.memory is configured; auto-start of unbound h2a mcp-central-serve is refused (start the central via its deployment host launcher)'),
+      { code: 'memory_central_deployment_managed' }
+    );
   }
   let waitDeadline = Date.now() + (startupBudgetMs ?? 10_000);
   const hasLiveReservation = () => {
