@@ -68,7 +68,7 @@ export function laneKeyringConfig(configEnv: Readonly<NodeJS.ProcessEnv>): { own
     keyringDir: configEnv.SENTROPIC_LLM_MESH_KEYRING_DIR?.trim() || join(configEnv.HOME?.trim() || homedir(), ".sentropic", "llm-mesh-keyring") };
 }
 
-// Native AccountTransportAcquireError codes of @sentropic/llm-mesh@0.38.18.
+// Native AccountTransportAcquireError codes of the llm-mesh facade (0.38.18), reached via ./llm-mesh-accounts.js.
 const ACQUIRE_REASONS: Record<string, LaneAccountSourceFailureReason> = { no_account: "account-source-missing",
   "account-removed": "account-source-removed", "scope-mismatch": "account-source-scope-mismatch",
   "access-unavailable": "account-source-expired", no_active_account: "account-source-expired" };
