@@ -240,7 +240,7 @@ describe('CLI against a throwaway git lab', () => {
     mkdirSync(shimDir);
     try {
       for (const stream of ['9\\t0\\tsrc/a.js\\0\\0', 'x\\t0\\tsrc/a.js\\0', '-\\t9\\tsrc/a.js\\0']) {
-        writeFileSync(join(shimDir, 'git'), `#!/bin/sh\nif [ "$1" = diff ]; then printf '${stream}'; exit 0; fi\nexec "${realGit}" "$@"\n`);
+        writeFileSync(join(shimDir, 'git'), `#!/bin/sh\nif [ "$1" = diff ]; then printf '%b' '${stream}'; exit 0; fi\nexec "${realGit}" "$@"\n`);
         chmodSync(join(shimDir, 'git'), 0o755);
         const r = spawnSync(process.execPath, [SCRIPT, '--base', base], {
           cwd: lab, encoding: 'utf8', env: { ...process.env, PATH: `${shimDir}:${process.env.PATH}` },
@@ -597,6 +597,7 @@ describe('CLI against a throwaway git lab', () => {
         git(lab, ['init', '-q', '-b', 'main']);
         writeLines(lab, 'src/a.js', 'base\n');
         writeLines(lab, 'gate/check-prod-lines.mjs', readFileSync(SCRIPT, 'utf8'));
+        writeLines(lab, 'gate/prod-lines-diff.mjs', readFileSync(join(HERE, 'prod-lines-diff.mjs'), 'utf8'));
         // The fork precedes H, so its E-policy cannot name H: a visibly distinct, non-matching ceiling.
         gate([exemptionEntry('e'.repeat(40), { pr: 7, lot: 'E-policy', paths: ['src/a.js'], ceiling: 400 })]);
         const fork = commitAll(lab, 'fork');
@@ -648,6 +649,7 @@ describe('CLI against a throwaway git lab', () => {
       const script = join(lab, 'gate', 'check-prod-lines.mjs');
       mkdirSync(dirname(script), { recursive: true });
       writeFileSync(script, readFileSync(SCRIPT));
+      writeFileSync(join(lab, 'gate', 'prod-lines-diff.mjs'), readFileSync(join(HERE, 'prod-lines-diff.mjs')));
       writeFileSync(join(lab, 'gate', 'prod-lines-exemptions.json'),
         JSON.stringify({ exemptions: [exemptionEntry(head, { pr: 7 })] }));
       const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], eventFile(lab, { base, head, pr: 7 }), { sha: merge, script });
