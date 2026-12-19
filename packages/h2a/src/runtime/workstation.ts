@@ -21,7 +21,7 @@ function workstationKey(configDir: string, create = true) {
 }
 
 type Refusal = "invalid site binding" | "invalid challenge" | "invalid approval URL" | "invalid poll"
-  | "expired" | "denied" | "poll failed" | `${"open" | "poll"} refused (HTTP ${number})`;
+  | "unknown" | "expired" | "denied" | "poll failed" | `${"open" | "poll"} refused (HTTP ${number})`;
 
 export type Admission = (site: Parameters<WorkstationCommand["run"]>[0],
   key: NonNullable<ReturnType<typeof workstationKey>>) => Promise<Refusal | { enrollmentRef: string }>;
@@ -55,6 +55,7 @@ export function createWorkstationCommand(
         const row = { at: new Date().toISOString(), userId, server, fingerprint: key?.fingerprint ?? null, outcome };
         appendDurable(join(configDir, "enrollment.jsonl"), JSON.stringify(row) + "\n", () => true);
       }
+      if (outcome === "unknown") return `request unknown or expired, run h2a cluster ${WORKSTATION_VERB} again`;
       return outcome;
     }
   };

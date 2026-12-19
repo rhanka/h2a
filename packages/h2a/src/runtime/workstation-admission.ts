@@ -58,6 +58,7 @@ export const requestAdmission: Admission = async (site, key) => {
       const reply = await post("poll", { ceremonyRef, pollNonce }, expiry);
       expiry.throwIfAborted();
       if (typeof reply === "string") return reply;
+      if (reply.status === "unknown" && only(reply, ["status"])) return "unknown";
       const extra = reply.status === "enrolled" ? ["enrolmentRef", "hardExpiresAt", "refreshExpiresAt"] : [];
       if (!only(reply, ["status", "pollNonce", ...extra])) return "invalid poll";
       if (!nonce(reply.pollNonce) || reply.pollNonce === pollNonce) return "invalid poll";
