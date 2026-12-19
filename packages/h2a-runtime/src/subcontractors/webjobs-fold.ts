@@ -101,6 +101,8 @@ export function foldWebjobs(root: string, options: FoldOptions): ProjectionSnaps
         conductorUuid: event.conductorUuid, reporterUuid: event.reporterUuid, reporterKeyId: event.reporterKeyId,
         authScope: event.authScope, ...(event.event === "enqueue" ? { queue: event.queue } : {}),
         ...(event.order === undefined ? {} : { order: event.order }),
+        ...(event.event === "enqueue" && event.slot !== undefined ? { slot: event.slot } : {}),
+        ...(event.event === "enqueue" && event.account !== undefined ? { account: event.account } : {}),
         model: event.model, label: event.label, proc: event.proc, lastSeq: 0, enqueuedAt: event.at,
         state: mesh ? "running" : "queued", ...(mesh ? { startedAt: event.at } : {}), lastSeenAt: event.at, durationMs: 0 });
       continue;
@@ -110,7 +112,8 @@ export function foldWebjobs(root: string, options: FoldOptions): ProjectionSnaps
     else if (event.event === "heartbeat") Object.assign(record, { lastSeq: event.seq, lastSeenAt: event.at });
     else if (event.event === "stale") Object.assign(record, { state: "stale", staleReason: event.reason, effectiveEndAt: event.effectiveEndAt });
     else Object.assign(record, { state: event.outcome, outcome: event.outcome, endedAt: event.at, effectiveEndAt: event.at,
-      ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }) });
+      ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
+      ...(event.holdReason === undefined ? {} : { holdReason: event.holdReason }) });
   }
   for (const record of records.values()) {
     const anchor = record.startedAt ?? record.enqueuedAt, seenMs = Date.parse(record.lastSeenAt);

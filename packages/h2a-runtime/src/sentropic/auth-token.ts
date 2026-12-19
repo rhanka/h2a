@@ -418,7 +418,7 @@ function findScopedEntry(
   return undefined;
 }
 
-function migrateLegacyAuthIfPossible(scope: SentropicFederationScope, legacyToken: SentropicAuthToken, dir?: string): SentropicAuthToken {
+function migrateLegacyAuthIfPossible(scope: SentropicFederationScope, legacyToken: SentropicAuthToken, dir?: string, readOnly = false): SentropicAuthToken {
   const normResource = normalizeEndpointKey(scope.resource);
   const normIssuer = normalizeEndpointKey(scope.issuer);
   const origin = serverKey(normResource);
@@ -430,6 +430,7 @@ function migrateLegacyAuthIfPossible(scope: SentropicFederationScope, legacyToke
     federation: scope.federation,
     resource: normResource,
   };
+  if (readOnly) return migrated;
   const path = authFilePath(dir);
   try {
     withWriterLock(path, (lock) => {
@@ -452,15 +453,16 @@ function migrateLegacyAuthIfPossible(scope: SentropicFederationScope, legacyToke
 /**
  * The token bound to `server` (or federation `scope`), or undefined. SECURITY: only ever returns
  * a token whose stored `server` (and federation/resource when scoped) matches the requested target.
- * Legacy single-server records matching the federation's issuer and resource are safely migrated.
+ * Legacy single-server records matching the federation's issuer and resource are safely migrated,
+ * unless `readOnly` (status): then the migrated view is returned and the store is not written.
  */
-export function readAuth(target: AuthTarget, dir?: string): SentropicAuthToken | undefined {
+export function readAuth(target: AuthTarget, dir?: string, readOnly = false): SentropicAuthToken | undefined {
   const scope = resolveFederationScope(target);
   const file = readFile(dir);
   if (scope !== undefined) {
     const found = findScopedEntry(file, scope);
     if (found === undefined) return undefined;
-    if (found.shouldMigrate) return migrateLegacyAuthIfPossible(scope, found.token, dir);
+    if (found.shouldMigrate) return migrateLegacyAuthIfPossible(scope, found.token, dir, readOnly);
     return found.token;
   }
   const key = serverKey(target as string);
