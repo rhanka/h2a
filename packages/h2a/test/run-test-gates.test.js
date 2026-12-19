@@ -61,6 +61,16 @@ const {
   listRuntimeSuiteFiles,
 } = await import(RUNNER)
 
+// C3: only build-and-test binds the base-owned 150 verdict; the trust root
+// keeps its independent producer list.
+const CONSUMER_NEEDS = {
+  'build-and-test': ['m17-qualification', 'bulk-qualification', 'node-shard', 'prod-lines'],
+  'npm-test-trust-root': ['m17-qualification', 'bulk-qualification', 'node-shard'],
+}
+const VERDICT_GATE = { name: 'Require the base-owned 150 verdict',
+  env: { EVENT: '${{ github.event_name }}', PROD_LINES_RESULT: '${{ needs.prod-lines.result }}' },
+  run: 'test "$EVENT/$PROD_LINES_RESULT" = pull_request/success || test "$EVENT/$PROD_LINES_RESULT" = push/skipped' }
+
 function workflowJobBlock(source, id) {
   const marker = `  ${id}:\n`
   const start = source.indexOf(marker)
@@ -518,12 +528,22 @@ function assertM17CiGraph(source) {
     const block = workflowJobBlock(source, id)
     // Both consumers verify same-run shard evidence; the trust root also
     // checks the runner independently before executing every production gate.
-    assert.deepEqual(jobs[id].needs, ['m17-qualification', 'bulk-qualification', 'node-shard'])
+    assert.deepEqual(jobs[id].needs, CONSUMER_NEEDS[id])
     assert.equal(jobs[id].if, '${{ always() }}')
+    const verdicts = jobs[id].steps.filter(step => step.name === VERDICT_GATE.name)
+    if (id === 'build-and-test') {
+      assert.deepEqual(verdicts, [VERDICT_GATE], 'both build legs require the size verdict')
+      const at = jobs[id].steps.indexOf(verdicts[0])
+      const checkout = jobs[id].steps.findIndex(step => step.uses === 'actions/checkout@v4')
+      assert.ok(at >= 0 && checkout > at, 'the size verdict is required before checkout')
+    } else {
+      assert.deepEqual(verdicts, [])
+      assert.doesNotMatch(block, /prod-lines/, 'the trust root stays independent of the size job')
+    }
     const gates = jobs[id].steps.filter(step => step.name === 'Require both complete M17 qualifications')
     assert.deepEqual(gates, [{ name: 'Require both complete M17 qualifications',
       env: { M17_RESULT: '${{ needs.m17-qualification.result }}' }, run: 'test "$M17_RESULT" = success' }])
-    assert.match(block, /^    needs: \[m17-qualification, bulk-qualification, node-shard\]$/m)
+    assert.match(block, new RegExp('^    needs: \\[' + CONSUMER_NEEDS[id].join(', ') + '\\]$', 'm'))
     assert.match(block, /^    if: \$\{\{ always\(\) \}\}$/m,
       'failed producers must yield FAILED required consumers, never skipped-green')
     assert.match(block, /M17_RESULT: \$\{\{ needs\.m17-qualification\.result \}\}\n\s+run: test "\$M17_RESULT" = success/)
@@ -587,12 +607,40 @@ function assertM17CiGraph(source) {
 test('CI exposes an independent, stable npm-test-trust-root job with a closed M17 companion proof', () => {
   assertM17CiGraph(CI_WORKFLOW)
 })
+test('the size verdict admits only a successful PR run or the intentional push skip', () => {
+  for (const [event, result, ok] of [
+    ['pull_request', 'success', true], ['push', 'skipped', true],
+    ['pull_request', 'failure', false], ['pull_request', 'cancelled', false], ['pull_request', 'skipped', false],
+    ['pull_request', '', false], ['push', 'success', false], ['push', 'failure', false], ['push', 'cancelled', false],
+    ['push', '', false], ['', 'success', false], ['workflow_dispatch', 'skipped', false],
+  ]) {
+    const run = spawnSync('bash', ['-c', VERDICT_GATE.run], { env: { PATH: process.env.PATH, EVENT: event, PROD_LINES_RESULT: result } })
+    assert.equal(run.status === 0, ok, `${event}/${result}`)
+  }
+})
 test('CI companion negative controls reject skipped-green dependencies and stale or optional evidence', () => {
+  const build = workflowJobBlock(CI_WORKFLOW, 'build-and-test')
+  for (const [before, after] of [
+    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification, node-shard]'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification, prod-lines]'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, node-shard, prod-lines]'],
+    ['needs.prod-lines.result', 'needs.prod-lines.outputs.optional'],
+    ['= pull_request/success', '= pull_request/failure'],
+    [' || test "$EVENT/$PROD_LINES_RESULT" = push/skipped', ' || true'],
+    ['      - name: Require the base-owned 150 verdict\n', '      - name: Require the base-owned 150 verdict\n        if: false\n'],
+    ['      - name: Require the base-owned 150 verdict\n', '      - name: Require the base-owned 150 verdict\n        continue-on-error: true\n'],
+  ]) {
+    assert.ok(build.includes(before), before)
+    assert.throws(() => assertM17CiGraph(CI_WORKFLOW.replace(build, build.replace(before, after))), before)
+  }
+  const trust = workflowJobBlock(CI_WORKFLOW, 'npm-test-trust-root')
+  assert.throws(() => assertM17CiGraph(CI_WORKFLOW.replace(trust, trust.replace('node-shard]', 'node-shard, prod-lines]'))),
+    'the trust root never depends on the size job')
   for (const [before, after] of [
     ['    if: ${{ always() }}\n    runs-on: ${{ matrix.os == \'ubuntu-latest\' && \'ubuntu-24.04\' || matrix.os }}', '    if: ${{ success() }}\n    runs-on: ${{ matrix.os == \'ubuntu-latest\' && \'ubuntu-24.04\' || matrix.os }}'],
-    ['needs: [m17-qualification, bulk-qualification, node-shard]', 'needs: [m17-qualification, bulk-qualification]'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification]'],
     ['run: test "$SHARDS_RESULT" = success', 'run: true'],
-    ['needs: [m17-qualification, bulk-qualification, node-shard]\n    if: ${{ always() }}', 'needs: []\n    if: ${{ always() }}'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]\n    if: ${{ always() }}', 'needs: []\n    if: ${{ always() }}'],
     ['run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js\n      - name: Require both complete M17 qualifications\n        env:\n          M17_RESULT: ${{ needs.m17-qualification.result }}\n        run: test "$M17_RESULT" = success',
       'run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js\n      - name: Require both complete M17 qualifications\n        env:\n          M17_RESULT: ${{ needs.m17-qualification.result }}\n        run: true'],
     ['name: m17-${{ github.run_id }}-node22', 'name: m17-last-success-node22'],
