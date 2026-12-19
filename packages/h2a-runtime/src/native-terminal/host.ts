@@ -751,8 +751,7 @@ export type NativeTerminalCreateOptions = Readonly<{
   redactFile?: string;
 }>;
 
-/** Largest redact file read (bytes); the secret is one line, so a larger file is refused. */
-const REDACT_FILE_MAX_BYTES = 65_536;
+const REDACT_FILE_MAX_BYTES = 65_536; // the secret is one line, so a larger file is refused
 const privateDir = (path: string): boolean => { // owned by this uid, 0700, never a symlink
   const stat = lstatSync(path, { throwIfNoEntry: false });
   return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
@@ -791,9 +790,11 @@ function consumeRedactFile(path: string): string {
     unlinkSync(path);
   }
 }
-/** A secret stream scrubber whose sink is bound once the PTY relay exists; built before spawn so a refusal spawns nothing. */
 type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
-/** First step of a create: the one-shot file is consumed (and unlinked) even when the create is refused afterwards. */
+/**
+ * First step of a create: consume the one-shot file (unlinked even if the create is refused afterwards) into a secret
+ * stream scrubber whose sink is bound once the PTY relay exists; built before spawn so a refusal spawns nothing.
+ */
 function redactScrubber({ redactFile }: NativeTerminalCreateOptions): BoundScrubber | undefined {
   if (redactFile === undefined) return undefined;
   let sink = (_text: string): void => {};
