@@ -11,7 +11,7 @@ import {
   stopPrivateNativeProcesses, waitForPrivateNativeProcesses,
 } from "./helpers/native-isolation.js";
 import {
-  assertSpawnSucceeded, hardStopSync, removeFixtureTree, trackFixtureHost, untilSoleOwner,
+  assertSpawnSucceeded, hardStopSync, nativeHostTeardownOptions, trackFixtureHost, untilSoleOwner,
 } from "./helpers/fixture-settle.js";
 import {
   createLocalStore, createMcpServer, createReplayGuard, listPresence,
@@ -97,22 +97,10 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   t.after(async () => {
     t.diagnostic("phase ms: " + phases.splice(0).join(" "));
     client?.close();
-    // The host's grandchildren (reader, provider, sidecar) outlive it, hold
-    // its stderr pipe and still write into dir (ENOTEMPTY, job 155615761805).
-    // Pin the host tree BEFORE SIGTERM: once the host exits, the guard drops
-    // it and its grandchildren are reparented out of reach (REVIEW-1169c B1).
-    // The pins feed stopPrivateNativeProcesses, which runs after a bounded
-    // SIGTERM wait whether the host is alive or not; then remove with retries.
-    await tracked.teardown({
-      captureOwned: () => {
-        try { return pinPrivateNativeProcess(host.pid, env); }
-        catch (error) { if (!["ENOENT", "ESRCH"].includes(error.code)) throw error; }
-      },
-      stopOwned: () => stopPrivateNativeProcesses(env),
-      waitOwned: () => waitForPrivateNativeProcesses(env),
-      releaseOwned: release => release?.(),
-      remove: () => removeFixtureTree(dir),
-    });
+    // Pin-before-SIGTERM, stop from privatePins, then remove: see the helper
+    // and its real-process regression in fixture-settle.test.js.
+    await tracked.teardown(nativeHostTeardownOptions({ host, env, dir,
+      isolation: { pinPrivateNativeProcess, stopPrivateNativeProcesses, waitForPrivateNativeProcesses } }));
   });
   client = await until("host", () => {
     assert.equal(host.exitCode, null, errors);

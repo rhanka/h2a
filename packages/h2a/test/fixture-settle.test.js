@@ -10,13 +10,14 @@
  * Every case below is deterministic: the race is injected, never awaited.
  */
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  assertSpawnSucceeded, bindEphemeralPort, createDistinctPortAllocator, hardStopSync, removeFixtureTree,
+  assertSpawnSucceeded, bindEphemeralPort, createDistinctPortAllocator, hardStopSync, nativeHostTeardownOptions, removeFixtureTree,
   trackFixtureHost, untilSoleOwner,
 } from "./helpers/fixture-settle.js";
 
@@ -248,4 +249,49 @@ test("fixture host teardown stops a pipe-holding grandchild of a host that exits
   assert.ok(!seen.reachable.includes(grandchild), "the grandchild is no longer reachable from the exited host");
   assert.equal(seen.grandchildAtRemove, false, "removal must not run while the grandchild is alive");
   assert.equal(alive(grandchild), false);
+});
+
+// REVIEW-1169d: the same scenario through the ACTUAL PTY wake path, i.e. the
+// nativeHostTeardownOptions call of pty-native-wake-ownership.test.js and the
+// real native-isolation-core pin (privatePins) and stopPrivateNativeProcesses.
+// The grandchild keeps writing into the fixture dir: without the pre-SIGTERM
+// pin, nothing reaches it after the host exits and removal races a live writer.
+test("PTY wake teardown pins the host tree and stops the reparented pipe holder before removal", { timeout: 15_000 }, async (t) => {
+  const pty = readFileSync(join(import.meta.dirname, "pty-native-wake-ownership.test.js"), "utf8");
+  assert.match(pty, /tracked\.teardown\(nativeHostTeardownOptions\(\{ host, env, dir,\s+isolation: \{ pinPrivateNativeProcess, stopPrivateNativeProcesses, waitForPrivateNativeProcesses \} \}\)\)/,
+    "the PTY wake fixture must tear down through nativeHostTeardownOptions with the real isolation API");
+  const root = mkdtempSync(join(import.meta.dirname, "../../../tmp/fixture-settle-iso-"));
+  const pids = [];
+  t.after(() => { killAll(pids); rmSync(root, { recursive: true, force: true }); });
+  const { createNativeIsolationApi } = await import("./helpers/native-isolation-core.js");
+  const isolation = createNativeIsolationApi({ root, preloadUrl: "file:///unused-preload.mjs" });
+  const dir = isolation.createPrivateTestDirectory("wo");
+  const env = isolation.nativeTestEnvironment(dir);
+  const late = join(dir, "late");
+  const host = spawn(process.execPath, ["-e", `
+const c=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(`process.on("SIGTERM",()=>{});const fs=require("node:fs");setInterval(()=>{try{fs.mkdirSync(${JSON.stringify(late)},{recursive:true})}catch{}process.stderr.write(".")},20)`)}],{stdio:['ignore','ignore','inherit']});
+process.stdout.write(String(c.pid));setInterval(()=>{},1e3)`], { stdio: ["ignore", "pipe", "pipe"] });
+  pids.push(host.pid);
+  const tracked = trackFixtureHost(host);
+  let out = "";
+  host.stdout.on("data", (chunk) => { out += chunk; });
+  host.stderr.resume();
+  await poll("grandchild pid", () => out);
+  const grandchild = Number(out);
+  pids.push(grandchild);
+  await poll("grandchild parented by the host and writing", () => childrenOf(host.pid).includes(grandchild) && existsSync(late));
+  const seen = {};
+  const failure = await tracked.teardown({ closeTimeout: 1_000, ...nativeHostTeardownOptions({ host, env, dir,
+    isolation: { ...isolation, stopPrivateNativeProcesses: (stopEnv) => {
+      seen.hostAlive = alive(host.pid);
+      seen.reachable = reachableTree(host.pid).filter(alive);
+      return isolation.stopPrivateNativeProcesses(stopEnv);
+    } },
+    remove: async () => { seen.grandchildAtRemove = alive(grandchild); await removeFixtureTree(dir); } }) }).then(() => null, (error) => error);
+  assert.equal(seen.hostAlive, false, "the host must have exited before the owned stop");
+  assert.ok(!seen.reachable.includes(grandchild), "the grandchild is no longer reachable from the exited host");
+  assert.equal(seen.grandchildAtRemove, false, "the pinned stop must end the reparented pipe holder before removal");
+  assert.equal(failure, null);
+  await delay(100);
+  assert.equal(existsSync(dir), false, "no late writer may recreate the removed fixture dir");
 });
