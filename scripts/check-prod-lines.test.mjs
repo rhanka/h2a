@@ -534,7 +534,8 @@ describe('CLI against a throwaway git lab', () => {
         git(lab, ['init', '-q', '-b', 'main']);
         writeLines(lab, 'src/a.js', 'base\n');
         writeLines(lab, 'gate/check-prod-lines.mjs', readFileSync(SCRIPT, 'utf8'));
-        gate([]);
+        // The fork precedes H, so its E-policy cannot name H: a visibly distinct, non-matching ceiling.
+        gate([exemptionEntry('e'.repeat(40), { pr: 7, lot: 'E-policy', paths: ['src/a.js'], ceiling: 400 })]);
         const fork = commitAll(lab, 'fork');
         git(lab, ['checkout', '-q', '-b', 'feature']);
         writeLines(lab, 'src/a.js', 'x\n'.repeat(200));
@@ -542,7 +543,9 @@ describe('CLI against a throwaway git lab', () => {
         git(lab, ['checkout', '-q', 'main']);
         const policy = (lot) => [exemptionEntry(head, { pr: 7, lot, paths: ['src/a.js'], ceiling: 300 })];
         const shas = {};
-        const steps = shape === 'moved' ? [['B', policy('B-policy')], ['T', []]] : [['B', policy('B-policy')], ['E', []], ['T', []]];
+        const steps = shape === 'moved'
+          ? [['B', policy('B-policy')], ['T', policy('T-policy')]]
+          : [['B', policy('B-policy')], ['E', policy('E-policy')], ['T', policy('T-policy')]];
         if (shape === 'moved') shas.E = fork;
         for (const [name, entries] of steps) {
           gate(entries);
