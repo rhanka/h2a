@@ -21,7 +21,9 @@ test('verify, rehearsal and cross-platform smoke consume the same closed candida
     assert.ok(!String(producers[0].run).includes('--ignore-scripts'));
     if (workflow === 'smoke') {
       assert.equal(parsed.jobs['build-candidate']['runs-on'], 'ubuntu-latest');
-      assert.equal(parsed.jobs['smoke-install'].needs, 'build-candidate');
+      // RULING-C2a-2: every PR consumer, smoke included, waits on the shared edit gate.
+      assert.deepEqual(parsed.jobs['smoke-install'].needs, ['edit-gate', 'build-candidate']);
+      assert.equal(parsed.jobs['build-candidate'].needs, 'edit-gate');
       assert.ok(parsed.jobs['smoke-install'].steps.some(step => step.uses === 'actions/download-artifact@v4'));
     }
   }
