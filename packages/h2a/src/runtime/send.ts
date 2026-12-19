@@ -62,7 +62,29 @@ export interface SendLocalMessageResult {
   readonly resolution: RecipientResolution["kind"] | "registered-name";
   readonly dormant: boolean;
   readonly reason?: string;
+  /** Present only when no live session can surface the envelope (stored, never pushed). */
+  readonly surfaced?: false;
+  readonly delivery?: "stored_unsurfaced";
+  readonly notice?: string;
   readonly envelope: H2AEnvelope<H2ASendMessageBody>;
+}
+
+/**
+ * Claude hosts arm no inbox-wake and Claude Code drops the custom
+ * `notifications/h2a` push, so an envelope stored for them is never surfaced
+ * into the running conversation. Report that explicitly instead of a silent
+ * success.
+ */
+const UNSURFACED_HOSTS: ReadonlySet<string> = new Set(["claude"]);
+
+function unsurfacedStatus(recipient: string, sessions: readonly { readonly host?: string }[]) {
+  if (sessions.length === 0 || !sessions.every((s) => s.host !== undefined && UNSURFACED_HOSTS.has(s.host))) return {};
+  return {
+    surfaced: false as const,
+    delivery: "stored_unsurfaced" as const,
+    notice: `stored in ${recipient}'s inbox but not surfaced: its live host has no inbox push; ` +
+      "the recipient sees it only after its own h2a_inbox read. Do not assume it was read."
+  };
 }
 
 function requiredText(value: string, label: string): string {
@@ -184,6 +206,7 @@ function prepareMessage(input: SendLocalMessageInput): SendLocalMessageResult {
     resolution: resolutionKind,
     dormant: liveRecipient.length === 0,
     ...(reason ? { reason } : {}),
+    ...unsurfacedStatus(recipient, liveRecipient),
     envelope
   };
 }
