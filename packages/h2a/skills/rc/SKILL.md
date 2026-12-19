@@ -16,7 +16,7 @@ description: Request remote control of this session from the remote-control site
 |---|---|
 | `remote-control-disabled` | `H2A_REMOTE_CONTROL=1` is not set on the workstation. |
 | `killed` | The remote kill switch is on. Recovery is a terminal action for the human. |
-| `invalid-arguments` | An argument was passed. Call again with none. |
+| `invalid-arguments` | An argument was passed. The request was refused and nothing was filed. |
 | `state: "paused"`, `reason: "workspace-not-linked"` | Nothing is shared and nothing is approved. In this increment every accepted request answers this way; linked-workspace resumption and the human consent prompt are later increments. |
 
 ## What you never do
@@ -27,5 +27,5 @@ description: Request remote control of this session from the remote-control site
 
 ## Open gaps
 
-- **Host source-gap (live only)**: CI checks the on-disk layout both CLIs load (`name: h2a` plugin manifests pointing at `./skills/`, `rc/SKILL.md` named `rc`, the same rule that gives the shipped `/h2a:remote`) and the single `h2a_remote_rc` target. A live run of the literal `/h2a:rc` in an installed Claude Code or Codex is `unverified`: it cannot run in CI. If a host does not resolve it, the h2a native host must register the command before model input.
+- **Host source-gap (live only)**: CI checks the on-disk layout both CLIs load (`name: h2a` plugin manifests pointing at `./skills/`, `rc/SKILL.md` named `rc`, the same rule that gives the shipped `/h2a:remote`) and the single `h2a_remote_rc` target. A live run of the literal `/h2a:rc` in an installed Claude Code or Codex is `unverified`: it cannot run in CI. Release stays blocked until redacted traces from both installed hosts show `/h2a:rc` recognized as a command and exactly one argument-free call to `h2a_remote_rc`; if a host does not resolve it, the h2a native host must register the command before model input.
 - **Site source-gap W**: the site has no workspace-binding API yet, so every request pauses with `workspace-not-linked`. The trusted local consent prompt is a later increment.
