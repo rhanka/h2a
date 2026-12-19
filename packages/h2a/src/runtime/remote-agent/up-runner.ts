@@ -14,7 +14,8 @@
  */
 
 import { WORKSTATION_VERB } from "../workstation-verb.js";
-import { loadNodeKey } from "./node-key.js";
+import { readEnrollment } from "../workstation-record.js";
+import { loadNodeKey, resolveNodeKeyDir } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
@@ -39,7 +40,7 @@ import {
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import type { CatalogueClock } from "./catalogue-watch.js";
 
-/** Environment names of the enrolment record, resolved once by `up`. */
+/** Environment names of the enrollment record, resolved once by `up`. */
 export const REMOTE_UP_ENROLMENT_ENV = {
   meshId: "H2A_REMOTE_MESH_ID",
   tenantId: "H2A_REMOTE_TENANT_ID",
@@ -79,7 +80,7 @@ const TIER_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const WSS_ENDPOINT =
   /^wss:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?\/[A-Za-z0-9._~\-/]*$/;
 
-/** The tier the workstation is enrolled for, as the enrolment recorded it. */
+/** The tier the workstation is enrolled for, as the enrollment recorded it. */
 export interface RemoteUpTier {
   readonly meshId: string;
   readonly tenantId: string;
@@ -91,7 +92,7 @@ export interface RemoteUpTier {
  * claimed. Only the configured trusted WSS endpoint with normal TLS
  * verification is acceptable — a plaintext `ws://`, another host, a different
  * path or an extra query would each mean the workstation serves effects for a
- * tier the enrolment never named.
+ * tier the enrollment never named.
  *
  * The values are configuration, not secrets, so a refusal may quote them.
  */
@@ -100,7 +101,7 @@ export function validateRemoteUpEndpoints(input: {
   readonly tenantId: string;
   readonly endpoint: string;
   /**
-   * The tier the enrolment record pinned. When supplied, the configured values
+   * The tier the enrollment record pinned. When supplied, the configured values
    * must match it EXACTLY: a well-formed `wss://` endpoint on another host is
    * still not the configured trusted one.
    */
@@ -193,7 +194,7 @@ export function ownerAccessWarningLines(
 export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   /**
-   * The tier the enrolment pinned, when a caller has it. Configured values must
+   * The tier the enrollment pinned, when a caller has it. Configured values must
    * then equal it exactly: a well-formed `wss://` endpoint on another host is
    * still not the trusted gate the workstation was enrolled against.
    */
@@ -201,7 +202,7 @@ export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
 }
 
 /**
- * Resolve the enrolment from the environment and the node identity from the
+ * Resolve the saved enrollment or legacy environment and the node identity from the
  * keyring. A missing value is a named refusal, never a default: `up` must not
  * invent a mesh, a tenant or an endpoint.
  */
@@ -211,10 +212,16 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     const value = env[name];
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   };
-  const meshId = read(REMOTE_UP_ENROLMENT_ENV.meshId);
-  const tenantId = read(REMOTE_UP_ENROLMENT_ENV.tenantId);
-  const endpoint = read(REMOTE_UP_ENROLMENT_ENV.endpoint);
-  const enrolmentRef = read(REMOTE_UP_ENROLMENT_ENV.enrolmentRef);
+  const saved = readEnrollment(resolveNodeKeyDir({ configDir: options.configDir, env }));
+  if (saved === null) return { ok: false, reason: "requires-enrolment", message: "Invalid workstation enrollment." };
+  const meshId = read(REMOTE_UP_ENROLMENT_ENV.meshId) ?? saved?.meshId ?? null;
+  const tenantId = read(REMOTE_UP_ENROLMENT_ENV.tenantId) ?? saved?.tenantId ?? null;
+  const endpoint = read(REMOTE_UP_ENROLMENT_ENV.endpoint) ?? saved?.endpoint ?? null;
+  const enrolmentRef = read(REMOTE_UP_ENROLMENT_ENV.enrolmentRef) ?? saved?.enrollmentRef ?? null;
+  if (saved && (meshId !== saved.meshId || tenantId !== saved.tenantId ||
+      endpoint !== saved.endpoint || enrolmentRef !== saved.enrollmentRef)) {
+    return { ok: false, reason: "endpoint-not-trusted", message: "Environment conflicts with workstation enrollment." };
+  }
   const missing = [
     meshId === null ? REMOTE_UP_ENROLMENT_ENV.meshId : null,
     tenantId === null ? REMOTE_UP_ENROLMENT_ENV.tenantId : null,
@@ -225,7 +232,7 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     return {
       ok: false,
       reason: "requires-enrolment",
-      message: `Workstation enrollment required. ${missing.join(", ")} unset (run \`h2a cluster ${WORKSTATION_VERB}\` first)`
+      message: `Workstation enrollment required. ${missing.join(", ")} unset (run \`h2a cluster ${WORKSTATION_VERB} --confirm ${WORKSTATION_VERB}\` first)`
     };
   }
   // The tier is validated before the keyring: a configuration error is what the
@@ -240,11 +247,13 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     return { ok: false, reason: tier.reason, message: tier.message };
   }
   const key = loadNodeKey({ configDir: options.configDir, env });
+  if (key.state === "present" && saved && (saved.nodeId !== key.nodeId || saved.fingerprint !== key.fingerprint))
+    return { ok: false, reason: "requires-node-key", message: "Workstation key differs from the approved key." };
   if (key.state !== "present") {
     return {
       ok: false,
       reason: "requires-node-key",
-      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`h2a cluster ${WORKSTATION_VERB}\` first`
+      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`h2a cluster ${WORKSTATION_VERB} --confirm ${WORKSTATION_VERB}\` first`
     };
   }
   return {
