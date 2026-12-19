@@ -47,7 +47,7 @@ import { HandoverGate, handoverRefusal } from "./handover/unmanaged-gate.js";
 import { DriftSensor } from "./handover/unmanaged-install.js";
 import { acquirePreclaim } from "./handover/authority.js";
 import { classifyDurableProcFrame } from "./handover/proc-identity.js";
-import { centralConfigPath, centralSettings } from "./mcp-central-policy.js";
+import { centralConfigPath, centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
 import { BrowserDriver, browserDisabled, readBrowserEndpoints } from "./browser/driver.js";
 import { isBrowserTool } from "./browser/tools.js";
 import {
@@ -1283,8 +1283,11 @@ export async function startCentralMcpServer(
   let standbyCoordinator: { pid: number; startTime: number } | undefined;
   let standbyHardDeadline = 0;
   const autoHandover = (() => {
-    if (options.autoHandover) return { enabled: options.autoHandover.enabled, stableMs: options.autoHandover.stableMs ?? 60_000 };
     try {
+      if (Boolean(registry?.memory) || isMemoryConfigured(env as NodeJS.ProcessEnv)) {
+        return { enabled: false, stableMs: 60_000 };
+      }
+      if (options.autoHandover) return { enabled: options.autoHandover.enabled, stableMs: options.autoHandover.stableMs ?? 60_000 };
       const settings = centralSettings(env as NodeJS.ProcessEnv) as { autoHandover?: unknown; autoHandoverStableMs?: unknown };
       return { enabled: settings.autoHandover === true,
         stableMs: typeof settings.autoHandoverStableMs === "number" && settings.autoHandoverStableMs >= 1_000 ? settings.autoHandoverStableMs : 60_000 };
