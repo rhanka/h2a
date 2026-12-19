@@ -7,14 +7,34 @@ on:
   push:
     branches: [main]
 
-concurrency:
-  # C2a: a non-qualifying edit never joins or cancels the PR/ref group.
-  group: smoke-${{ (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null)) && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null) }}
-
 jobs:
+  edit-gate:
+    # Expressions compare strings case-insensitively (MAIN == main), so the
+    # exact base test runs in shell on env-passed values: an edit qualifies only
+    # as a retarget or ambiguous edit into exactly main.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          ACTION: ${{ github.event.action }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HAS_BASE: ${{ github.event.changes.base != null }}
+          HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
+        run: |
+          run=true
+          if [ "$ACTION" = edited ] && { [ "$BASE" != main ] || { [ "$HAS_BASE" != true ] && [ "$HAS_META" = true ]; }; }; then run=false; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   build-candidate:
-    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null))
+    needs: edit-gate
+    if: github.event_name == 'pull_request' && needs.edit-gate.outputs.run == 'true'
+    # Only a qualifying event joins and cancels the ref group; others get a run group.
+    concurrency:
+      group: smoke-build-${{ needs.edit-gate.outputs.run == 'true' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,10 +54,11 @@ jobs:
           if-no-files-found: error
 
   smoke-install:
-    needs: build-candidate
-    if: >-
-      always() && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')
-      && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null))
+    needs: [edit-gate, build-candidate]
+    if: always() && needs.edit-gate.outputs.run == 'true' && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')
+    concurrency:
+      group: smoke-${{ matrix.os }}-${{ needs.edit-gate.outputs.run == 'true' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

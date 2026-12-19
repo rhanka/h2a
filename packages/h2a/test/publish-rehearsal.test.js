@@ -295,10 +295,14 @@ test("C2a negative controls reject lost retargets, shared metadata cancellation 
   const mutations = [
     ["native drops edited", "native", (src) => src.replace("types: [opened, synchronize, reopened, edited]", "types: [opened, synchronize, reopened]")],
     ["rehearsal metadata edit shares the PR group", "rehearsal", (src) => src.replace(/group: [\s\S]*?\n  cancel-in-progress/, "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}\n  cancel-in-progress")],
-    ["focus qualifies edits off main", "focus", (src) => src.replaceAll("github.event.pull_request.base.ref == 'main' && ", "")],
-    ["focus treats metadata as qualifying", "focus", (src) => src.replaceAll("github.event.changes.base != null || ", "")],
-    ["smoke-install loses its guard", "smoke", (src) => src.replace(/\n {6}&& \(github\.event\.action[^\n]*/, "")],
-    ["smoke cancels on metadata edits", "smoke", (src) => src.replace(/cancel-in-progress: .*/, "cancel-in-progress: true")],
+    ["focus qualifies edits off main", "focus", (src) => src.replace('[ "$BASE" != main ] || ', "")],
+    ["focus gate folds case", "focus", (src) => src.replace('[ "$BASE" != main ]', '[ "${BASE,,}" != main ]')],
+    ["focus decides in an expression again", "focus", (src) => src.replace("if: needs.edit-gate.outputs.run == 'true'", "if: github.event.action != 'edited' || github.event.pull_request.base.ref == 'main'")],
+    ["focus drops retarget+metadata qualification", "focus", (src) => src.replace('[ "$HAS_BASE" != true ] && ', "")],
+    ["focus schedules a metadata-only edit", "focus", (src) => src.replace('[ "$HAS_META" = true ]', "false")],
+    ["smoke-install loses its guard", "smoke", (src) => src.replace("if: always() && needs.edit-gate.outputs.run == 'true' && ", "if: always() && ")],
+    ["smoke cancels on metadata edits", "smoke", (src) => src.replace("cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}", "cancel-in-progress: true")],
+    ["smoke group folds MAIN", "smoke", (src) => src.replace("smoke-${{ matrix.os }}-${{ needs.edit-gate.outputs.run == 'true'", "smoke-${{ matrix.os }}-${{ github.event.pull_request.base.ref == 'main'")],
     ["smoke drops published push smoke", "smoke", (src) => src.replace("|| github.event_name != 'pull_request'", "")],
   ];
   for (const [label, key, mutate] of mutations) {
