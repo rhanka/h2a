@@ -112,8 +112,8 @@ export function needsNewToken(token: SentropicAuthToken, now: number): boolean {
   return token.expiresAt === undefined || isExpired(token, now + EXPIRY_MARGIN_MS);
 }
 
-function storedToken(rt: PublishRuntime): SentropicAuthToken | undefined {
-  return readAuth(configAuthScope(rt.config), rt.config.stateDir);
+function storedToken(rt: PublishRuntime, readOnly = false): SentropicAuthToken | undefined {
+  return readAuth(configAuthScope(rt.config), rt.config.stateDir, readOnly);
 }
 
 /**
@@ -324,8 +324,8 @@ export interface SessionView {
 }
 
 /** The local session, read-only, no network. Never returns a token. */
-export function readSession(rt: PublishRuntime): SessionView {
-  const token = storedToken(rt);
+export function readSession(rt: PublishRuntime, readOnly = false): SessionView {
+  const token = storedToken(rt, readOnly);
   if (token === undefined) {
     return {
       loggedIn: false, subject: undefined, tenantId: undefined, scope: undefined,
@@ -757,15 +757,15 @@ export function unbindWorkspace(rt: PublishRuntime, localWorkspace: string | und
   return removeBinding(configAuthScope(rt.config), localWorkspace, rt.config.stateDir);
 }
 
-export function readWorkspaceBinding(rt: PublishRuntime, localWorkspace: string | undefined): WorkspaceBinding | undefined {
+export function readWorkspaceBinding(rt: PublishRuntime, localWorkspace: string | undefined, readOnly = false): WorkspaceBinding | undefined {
   if (localWorkspace === undefined) return undefined;
   let subject: string | undefined;
   try {
-    subject = storedToken(rt)?.subject;
+    subject = storedToken(rt, readOnly)?.subject;
   } catch {
     subject = undefined;
   }
-  return readBinding(configAuthScope(rt.config, subject), localWorkspace, rt.config.stateDir);
+  return readBinding(configAuthScope(rt.config, subject), localWorkspace, rt.config.stateDir, readOnly);
 }
 
 // ---- MCP probe --------------------------------------------------------------------------------

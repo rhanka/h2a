@@ -62,3 +62,11 @@ test('U10 should reject a sibling runtime whose exact version differs from the c
   const f = fixture(t); f.pkg.dependencies['@sentropic/h2a-runtime'] = '0.98.6'; f.runtime.version = '0.98.6'; f.lock.packages['node_modules/@sentropic/h2a-runtime'].version = '0.98.6'; f.seal();
   assert.throws(() => verifyPublishablePayload(f.root), /release_runtime_not_lockstep/);
 });
+test('U10 should accept an optional edge only as an exact pinned dependency mirrored in the shrinkwrap', t => {
+  const f = fixture(t); f.pkg.optionalDependencies = { fixture: '1.2.3' }; f.lock.packages[''] = { ...f.pkg }; f.seal();
+  assert.doesNotThrow(() => verifyPublishablePayload(f.root));
+  f.lock.packages[''] = { ...f.pkg, optionalDependencies: undefined }; f.seal();
+  assert.throws(() => verifyPublishablePayload(f.root), /release_dependency_metadata_invalid/);
+  f.pkg.optionalDependencies = { extra: '1.0.0' }; f.lock.packages[''] = { ...f.pkg }; f.seal();
+  assert.throws(() => verifyPublishablePayload(f.root), /release_dependency_metadata_invalid/);
+});
