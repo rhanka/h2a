@@ -5,6 +5,7 @@ on:
     tags:
       - "v*.*.*"
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths:
       - Dockerfile
       - apps/control-plane/Dockerfile
@@ -12,8 +13,13 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    docker-${{ github.event_name == 'pull_request' && github.event.action == 'edited'
+    && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+    && format('run-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: >-
+    ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited'
+    && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))) }}
 
 permissions:
   contents: read
@@ -24,7 +30,10 @@ jobs:
     # Node 26 evidence (B3/B4b of the minimal-images review): no container build
     # or pull happens on the owner's hosts, so this runner is the only place
     # both Dockerfiles and their shell-less entrypoints are ever exercised.
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request'
+      && !(github.event.action == 'edited'
+      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

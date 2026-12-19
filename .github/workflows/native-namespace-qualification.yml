@@ -1,6 +1,7 @@
 name: Native namespace qualification
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'packages/h2a-runtime/src/native-terminal/**'
       - 'packages/h2a-runtime/qualification/**'
@@ -16,6 +17,9 @@ permissions:
   contents: read
 jobs:
   native-namespaces:
+    if: >-
+      !(github.event_name == 'pull_request' && github.event.action == 'edited'
+      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

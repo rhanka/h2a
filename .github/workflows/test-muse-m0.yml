@@ -2,6 +2,7 @@ name: Muse M0 offline tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'packages/h2a/test/muse-m0/**'
       - '.github/workflows/test-muse-m0.yml'
@@ -13,6 +14,9 @@ permissions:
 
 jobs:
   offline:
+    if: >-
+      !(github.event_name == 'pull_request' && github.event.action == 'edited'
+      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
