@@ -8,7 +8,12 @@
 // no job and must never join or cancel a ref-keyed concurrency group. Path
 // filters, non-edit PR targets, tags, release calls, dispatch and granted
 // permissions stay exactly as they were.
+//
+// GitHub expressions compare strings case-insensitively, so the exact-`main`
+// decision lives in a shell step of an `edit-gate` job (values passed by env);
+// companion jobs need it, and docker keys its job-level group on its output.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -23,14 +28,15 @@ const DEFAULT_PR_TYPES = ['opened', 'synchronize', 'reopened'];
 const REQUIRED_PR_TYPES = ['opened', 'synchronize', 'reopened', 'edited'];
 
 // Pinned pre-C2b trigger, permission and job inventory: C2b may add the edited
-// type and job guards only.
+// type, the edit-gate job and job guards only.
 const CONTRACT = {
   'docker.yml': {
     paths: ['Dockerfile', 'apps/control-plane/Dockerfile', '.github/workflows/docker.yml'],
     permissions: { contents: 'read', packages: 'write' },
     otherTriggers: { push: { tags: ['v*.*.*'] }, workflow_dispatch: null },
-    prJobs: ['build-and-smoke'],
-    jobs: ['build-and-smoke', 'build-and-push'],
+    prJobs: ['edit-gate', 'build-and-smoke'],
+    gateJobs: ['edit-gate'],
+    jobs: ['edit-gate', 'build-and-smoke', 'build-and-push'],
     refGroup: true,
   },
   'native-namespace-qualification.yml': {
@@ -47,8 +53,9 @@ const CONTRACT = {
     ],
     permissions: { contents: 'read' },
     otherTriggers: { workflow_dispatch: null },
-    prJobs: ['native-namespaces'],
-    jobs: ['native-namespaces'],
+    prJobs: ['edit-gate', 'native-namespaces'],
+    gateJobs: ['edit-gate'],
+    jobs: ['edit-gate', 'native-namespaces'],
   },
   'native-recovery.yml': {
     paths: [
@@ -64,15 +71,17 @@ const CONTRACT = {
       workflow_call: { inputs: { ref: { required: true, type: 'string' } } },
       workflow_dispatch: null,
     },
-    prJobs: ['startup-matrix', 'effective-cgroups'],
-    jobs: ['startup-matrix', 'effective-cgroups'],
+    prJobs: ['edit-gate', 'startup-matrix', 'effective-cgroups'],
+    gateJobs: ['edit-gate'],
+    jobs: ['edit-gate', 'startup-matrix', 'effective-cgroups'],
   },
   'test-muse-m0.yml': {
     paths: ['packages/h2a/test/muse-m0/**', '.github/workflows/test-muse-m0.yml', 'scripts/test-sandbox*.mjs'],
     permissions: { contents: 'read' },
     otherTriggers: { workflow_dispatch: null },
-    prJobs: ['offline'],
-    jobs: ['offline'],
+    prJobs: ['edit-gate', 'offline'],
+    gateJobs: ['edit-gate'],
+    jobs: ['edit-gate', 'offline'],
   },
 };
 
@@ -202,8 +211,25 @@ function field(raw, contexts) {
   return raw.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, inner) => (evaluate(inner, contexts) ?? '').toString());
 }
 
-const jobEnabled = (job, github) =>
-  job.if === undefined || truthy(field(String(job.if).includes('${{') ? job.if : `\${{ ${job.if} }}`, { github, inputs: {} }));
+const jobEnabled = (job, contexts) =>
+  job.if === undefined || truthy(field(String(job.if).includes('${{') ? job.if : `\${{ ${job.if} }}`, contexts));
+
+// Runs the id'd shell steps of a job that declares outputs (the edit gate),
+// exactly as bash would, with env values rendered from expressions.
+function jobOutputs(job, contexts) {
+  if (!job.outputs) return {};
+  const steps = {};
+  for (const step of job.steps ?? []) {
+    if (!step.id || typeof step.run !== 'string') continue;
+    const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, String(field(v, contexts) ?? '')]));
+    const out = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run],
+      { env: { ...env, PATH: process.env.PATH, GITHUB_OUTPUT: '/dev/stdout' }, encoding: 'utf8' });
+    assert.equal(out.status, 0, `step ${step.id} failed: ${out.stderr}`);
+    const outputs = Object.fromEntries(out.stdout.split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+    steps[step.id] = { outputs };
+  }
+  return Object.fromEntries(Object.entries(job.outputs).map(([k, v]) => [k, String(field(v, { ...contexts, steps }) ?? '')]));
+}
 
 // Paths filters are not simulated here: every PR fixture is a PR whose diff
 // matches the filter, and the filter list itself is pinned above.
@@ -217,10 +243,22 @@ function triggered(workflow, github) {
   return !Array.isArray(pr.branches) || pr.branches.includes(github.event.pull_request.base.ref);
 }
 
-function scheduled(workflow, github) {
+// Returns the ran job ids and the needs context, or null if not triggered.
+function simulate(workflow, github) {
   if (!triggered(workflow, github)) return null;
-  return Object.entries(workflow.jobs).filter(([, job]) => jobEnabled(job, github)).map(([id]) => id);
+  const needs = {};
+  const ran = [];
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    const deps = [job.needs ?? []].flat();
+    const ctx = { github, inputs: {}, needs: Object.fromEntries(deps.map((d) => [d, needs[d]])) };
+    if (deps.every((d) => needs[d]?.result === 'success') && jobEnabled(job, ctx)) {
+      needs[id] = { result: 'success', outputs: jobOutputs(job, ctx) };
+      ran.push(id);
+    } else needs[id] = { result: 'skipped', outputs: {} };
+  }
+  return { ran, needs };
 }
+const scheduled = (workflow, github) => simulate(workflow, github)?.ran ?? null;
 
 function pr({ action = 'opened', baseRef = 'main', changes, number = 1148, runId = '50423800875' } = {}) {
   const event = { action, pull_request: { number, base: { ref: baseRef, sha: '1'.repeat(40) }, head: { sha: 'a'.repeat(40) } } };
@@ -249,6 +287,9 @@ const NONQUALIFYING = [
   ['title edit on a feature base', pr({ action: 'edited', baseRef: 'feat/parent', changes: { title: { from: 'a' } }, runId: '7004' })],
   ['ambiguous edit on a feature base', pr({ action: 'edited', baseRef: 'feat/parent', runId: '7005' })],
   ['edited away from main', pr({ action: 'edited', baseRef: 'feat/other', changes: { base: { ref: { from: 'main' } } }, runId: '7006' })],
+  // Expressions would treat MAIN as main; the base guard must be exact.
+  ['retarget to MAIN (distinct base, case only)', pr({ action: 'edited', baseRef: 'MAIN', changes: RETARGET, runId: '7007' })],
+  ['ambiguous edit on MAIN', pr({ action: 'edited', baseRef: 'MAIN', runId: '7008' })],
 ];
 
 function assertC2bContract(name, source) {
@@ -262,19 +303,23 @@ function assertC2bContract(name, source) {
     `${name}: pull_request adds edited, keeps its path filter and no branch filter`);
   assert.deepEqual(wf.permissions, spec.permissions, `${name}: granted permissions preserved`);
   assert.deepEqual(Object.keys(wf.jobs), spec.jobs, `${name}: job inventory preserved`);
-  for (const [id, job] of Object.entries(wf.jobs)) assert.equal(job.permissions, undefined, `${name}/${id}: no escalation`);
+  for (const [id, job] of Object.entries(wf.jobs)) {
+    assert.ok(job.permissions === undefined || (id === 'edit-gate' && Object.keys(job.permissions).length === 0), `${name}/${id}: no escalation`);
+  }
 
   for (const [label, github] of QUALIFYING) {
     assert.deepEqual(scheduled(wf, github), spec.prJobs, `${name} ${label}: runs the PR jobs`);
   }
   for (const [label, github] of NONQUALIFYING) {
     const jobs = scheduled(wf, github);
-    assert.ok(jobs === null || jobs.length === 0, `${name} ${label}: runs no job (got ${jobs})`);
+    assert.ok(jobs === null || jobs.every((id) => spec.gateJobs.includes(id)), `${name} ${label}: runs no companion job (got ${jobs})`);
   }
 
   if (spec.refGroup) {
-    const group = (github) => field(wf.concurrency.group, { github });
-    const cancel = (github) => truthy(field(String(wf.concurrency['cancel-in-progress']), { github }));
+    assert.equal(wf.concurrency, undefined, `${name}: no workflow-level group (it cannot see the exact gate)`);
+    const at = (job, github) => ({ github, needs: Object.fromEntries([wf.jobs[job].needs ?? []].flat().map((d) => [d, simulate(wf, github).needs[d]])) });
+    const group = (github, job = 'build-and-smoke') => field(wf.jobs[job].concurrency.group, at(job, github));
+    const cancel = (github, job = 'build-and-smoke') => truthy(field(String(wf.jobs[job].concurrency['cancel-in-progress']), at(job, github)));
     for (const [label, github] of QUALIFYING) {
       assert.equal(group(github), `docker-${github.ref}`, `${name} ${label}: ref group preserved`);
       assert.equal(cancel(github), true, `${name} ${label}: supersedes obsolete runs`);
@@ -284,11 +329,11 @@ function assertC2bContract(name, source) {
       assert.equal(cancel(github), false, `${name} ${label}: never cancels`);
     }
     const tag = { event_name: 'push', ref: 'refs/tags/v1.2.3', run_id: '8001', event: {} };
-    assert.equal(group(tag), 'docker-refs/tags/v1.2.3');
-    assert.equal(cancel(tag), true);
+    assert.equal(group(tag, 'build-and-push'), 'docker-refs/tags/v1.2.3');
+    assert.equal(cancel(tag, 'build-and-push'), true);
     assert.deepEqual(scheduled(wf, tag), ['build-and-push'], 'tag push still builds and pushes only');
     const dispatch = { event_name: 'workflow_dispatch', ref: 'refs/heads/main', run_id: '8002', event: {} };
-    assert.equal(group(dispatch), 'docker-refs/heads/main');
+    assert.equal(group(dispatch, 'build-and-push'), 'docker-refs/heads/main');
   } else {
     assert.equal(wf.concurrency, undefined, `${name}: no cancellation group to share with edits`);
     for (const event_name of ['workflow_dispatch', 'push']) {
@@ -306,20 +351,22 @@ for (const name of Object.keys(CONTRACT)) {
 }
 
 test('C2b negative controls: each loosening or tightening of the event contract fails', () => {
-  const guard = /\n {4}if: >-\n(?: {6}.*\n)+/;
+  const guard = "    if: needs.edit-gate.outputs.run == 'true'\n";
   const mutations = [
     ['docker.yml', 'drop edited type', (s) => s.replace('types: [opened, synchronize, reopened, edited]', 'types: [opened, synchronize, reopened]')],
     ['test-muse-m0.yml', 'drop edited type', (s) => s.replace('types: [opened, synchronize, reopened, edited]', 'types: [opened, synchronize, reopened]')],
     ['native-namespace-qualification.yml', 'add a main branch filter', (s) => s.replace('  pull_request:\n', '  pull_request:\n    branches: [main]\n')],
     ['native-recovery.yml', 'drop a path', (s) => s.replace("      - 'scripts/owner-lab/**'\n", '')],
-    ['native-recovery.yml', 'unguard effective-cgroups', (s) => s.replace(/(effective-cgroups:)\n {4}if: >-\n(?: {6}.*\n)+/, '$1\n')],
+    ['native-recovery.yml', 'unguard effective-cgroups', (s) => s.replace(/(effective-cgroups:\n {4}needs: edit-gate\n) {4}if: .*\n/, '$1')],
     ['native-namespace-qualification.yml', 'unguard the job', (s) => s.replace(guard, '\n')],
     ['test-muse-m0.yml', 'unguard the job', (s) => s.replace(guard, '\n')],
-    ['docker.yml', 'treat base+title edits as metadata', (s) => s.replaceAll('!github.event.changes.base && ', '')],
-    ['docker.yml', 'treat ambiguous edits as metadata', (s) => s.replaceAll(' && (github.event.changes.title != null || github.event.changes.body != null)', '')],
-    ['native-recovery.yml', 'qualify edits away from main', (s) => s.replaceAll("github.event.pull_request.base.ref != 'main' || ", '')],
-    ['docker.yml', 'cancel on every event', (s) => s.replace(/cancel-in-progress: >-\n(?: {4}.*\n)+/, 'cancel-in-progress: true\n')],
-    ['docker.yml', 'static ref group', (s) => s.replace(/group: >-\n(?: {4}.*\n)+/, 'group: docker-${{ github.ref }}\n')],
+    ['docker.yml', 'treat base+title edits as metadata', (s) => s.replace('[ "$HAS_BASE" != true ] && ', '')],
+    ['docker.yml', 'treat ambiguous edits as metadata', (s) => s.replace(' && [ "$HAS_META" = true ]', '')],
+    ['native-recovery.yml', 'qualify edits away from main', (s) => s.replace('[ "$BASE" != main ] || ', '')],
+    ['test-muse-m0.yml', 'compare the base case-insensitively', (s) => s.replace('[ "$BASE" != main ]', '[ "${BASE,,}" != main ]')],
+    ['docker.yml', 'guard in an expression again', (s) => s.replace("if: needs.edit-gate.outputs.run == 'true'", "if: github.event.pull_request.base.ref == 'main'")],
+    ['docker.yml', 'cancel on every event', (s) => s.replace(/cancel-in-progress: \$\{\{.*\n/, 'cancel-in-progress: true\n')],
+    ['docker.yml', 'static ref group', (s) => s.replace(/group: docker-\$\{\{ needs.*\n/, 'group: docker-${{ github.ref }}\n')],
     ['docker.yml', 'escalate permissions', (s) => s.replace('  packages: write', '  packages: write\n  pull-requests: write')],
     ['docker.yml', 'switch to pull_request_target', (s) => s.replace('  pull_request:\n', '  pull_request_target:\n')],
   ];
