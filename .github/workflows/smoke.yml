@@ -77,19 +77,27 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           name: smoke-candidate
-          path: dist-tarballs
+          # A dedicated empty directory outside the checkout.
+          path: ${{ runner.temp }}/smoke-candidate
 
       - name: Install this run's verified candidate globally
         if: github.event_name == 'pull_request'
         shell: bash
+        env:
+          CANDIDATE_DIR: ${{ runner.temp }}/smoke-candidate
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          cd "$CANDIDATE_DIR"
           # One npm transaction, so unreleased lockstep deps resolve from this run.
           tarballs=()
           for name in track h2a-runtime h2a h2a-cli focus; do
-            found=("$PWD/dist-tarballs/sentropic-$name-"[0-9]*.tgz)
-            test "${#found[@]}" -eq 1 && test -f "${found[0]}"
-            tarballs+=("${found[0]}")
+            found=(sentropic-$name-[0-9]*.tgz)
+            if [ "${#found[@]}" -ne 1 ] || [ ! -f "${found[0]}" ] || [ -L "${found[0]}" ]; then
+              echo "::error::expected exactly one sentropic-$name tarball, found ${#found[@]}"
+              exit 1
+            fi
+            tarballs+=("$PWD/${found[0]}")
           done
           npm i -g "${tarballs[@]}"
           h2a --help

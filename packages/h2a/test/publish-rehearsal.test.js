@@ -442,7 +442,7 @@ function assertSmokeInstalls(smoke) {
   } finally { rmSync(lab, { recursive: true, force: true }); }
   // A failed candidate build still schedules smoke-install, which then fails.
   const stepIf = (step, ctx) => step.if !== undefined && Boolean(field(`\${{ ${step.if} }}`, ctx));
-  const failing = (ctx) => steps.filter((s) => stepIf(s, ctx) && /^\s*exit 1\s*$/m.test(s.run ?? ""));
+  const failing = (ctx) => steps.filter((s) => stepIf(s, ctx) && /^exit 1\s*$/m.test(s.run ?? ""));
   const pr = companionContext(smoke, {});
   const broken = schedule(smoke, pr, { "build-candidate": "failure" });
   assert.ok(broken.jobs.includes("smoke-install"), "a failed candidate cannot skip the consumer to green");
