@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  createPrivateTestDirectory, nativeTestEnvironment, setupNativeTestEnvironment,
+  createPrivateTestDirectory, nativeTestEnvironment, pinPrivateNativeProcess, setupNativeTestEnvironment,
   spawnIsolatedNative as spawn, spawnSyncIsolatedNative as spawnSync,
   stopPrivateNativeProcesses, waitForPrivateNativeProcesses,
 } from "./helpers/native-isolation.js";
@@ -99,11 +99,18 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     client?.close();
     // The host's grandchildren (reader, provider, sidecar) outlive it, hold
     // its stderr pipe and still write into dir (ENOTEMPTY, job 155615761805).
-    // Bounded SIGTERM wait, then stop every private process of this fixture
-    // even while the host is alive, then remove with transient retries.
+    // Pin the host tree BEFORE SIGTERM: once the host exits, the guard drops
+    // it and its grandchildren are reparented out of reach (REVIEW-1169c B1).
+    // The pins feed stopPrivateNativeProcesses, which runs after a bounded
+    // SIGTERM wait whether the host is alive or not; then remove with retries.
     await tracked.teardown({
+      captureOwned: () => {
+        try { return pinPrivateNativeProcess(host.pid, env); }
+        catch (error) { if (!["ENOENT", "ESRCH"].includes(error.code)) throw error; }
+      },
       stopOwned: () => stopPrivateNativeProcesses(env),
       waitOwned: () => waitForPrivateNativeProcesses(env),
+      releaseOwned: release => release?.(),
       remove: () => removeFixtureTree(dir),
     });
   });

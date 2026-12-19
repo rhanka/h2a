@@ -90,8 +90,10 @@ const settled = (promise, ms) => {
 };
 
 /**
- * Track a fixture host from spawn time. teardown() sends SIGTERM, waits a
- * bounded time for the host to exit, then stops the fixture's owned processes
+ * Track a fixture host from spawn time. teardown() first captures the owned
+ * process tree while the host still parents it (a host that exits on SIGTERM
+ * reparents its pipe-holding descendants out of reach), sends SIGTERM, waits a
+ * bounded time for the host to exit, then stops the captured owned processes
  * whether or not the host or its pipe-holding descendants are still alive,
  * hard-kills a surviving host, waits a bounded time for its stdio to close,
  * and always attempts removal. Every failure is collected and rethrown.
@@ -101,15 +103,17 @@ export function trackFixtureHost(host) {
   const closed = new Promise((resolve) => host.once("close", resolve));
   const dead = () => host.exitCode !== null || Boolean(host.signalCode);
   return {
-    async teardown({ stopOwned, waitOwned, remove, exitTimeout = 5_000, closeTimeout = 5_000 }) {
+    async teardown({ captureOwned, stopOwned, waitOwned, releaseOwned, remove, exitTimeout = 5_000, closeTimeout = 5_000 }) {
       const errors = [];
       const step = async (fn) => { try { await fn(); } catch (error) { errors.push(error); } };
+      let captured;
+      if (captureOwned) await step(async () => { captured = await captureOwned(); });
       await step(async () => {
         if (!dead()) host.kill("SIGTERM");
         if (!dead()) await settled(exited, exitTimeout);
       });
-      await step(stopOwned);
-      await step(waitOwned);
+      await step(() => stopOwned(captured));
+      await step(() => waitOwned(captured));
       await step(async () => {
         if (!dead()) host.kill("SIGKILL");
         if (!dead() && !await settled(exited, exitTimeout)) throw new Error("fixture host did not exit after SIGKILL");
@@ -118,6 +122,7 @@ export function trackFixtureHost(host) {
           throw new Error("fixture host did not close its stdio within " + closeTimeout + "ms");
         }
       });
+      if (releaseOwned) await step(() => releaseOwned(captured));
       await step(remove);
       if (errors.length === 1) throw errors[0];
       if (errors.length) throw new AggregateError(errors, "fixture teardown failed: " + errors.map((error) => error.message).join("; "));
