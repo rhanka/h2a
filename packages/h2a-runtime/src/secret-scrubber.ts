@@ -4,16 +4,29 @@ export function scrubSecret(text: string, secret: string | undefined): string {
 }
 
 export interface SecretStreamScrubberOptions {
-  /** Idle window after which a held trailing prefix is released as-is. */
+  /** Idle window after which a held trailing prefix is replaced by the marker. */
   flushMs?: number;
   /** Receives scrubbed text, synchronously from feed()/end() or later from the idle flush. */
   emit: (text: string) => void;
 }
 
 export interface SecretStreamScrubber {
+  /** Text chunks only: callers holding bytes must decode them incrementally (StringDecoder) first. */
   feed(chunk: string): void;
-  /** Release any held prefix now and cancel the idle timer. */
+  /** Terminal: replace any held prefix by the marker, cancel the timer, drop later feeds. */
   end(): void;
+}
+
+/** First marker that no configured secret can overlap in the output; [REDACTED] keeps Vibe parity. */
+const MARKERS = ["[REDACTED]", "<redacted>", "***", "###"];
+
+/** True when `secret` could appear in output across a `marker`: inside it, around it, or sharing a border. */
+function overlapsMarker(secret: string, marker: string): boolean {
+  if (marker.includes(secret) || secret.includes(marker)) return true;
+  for (let n = 1; n < Math.min(secret.length, marker.length); n++) {
+    if (secret.endsWith(marker.slice(0, n)) || secret.startsWith(marker.slice(-n))) return true;
+  }
+  return false;
 }
 
 /** KMP failure table: fail[i] = length of the longest proper border of secret[0..i]. */
@@ -39,42 +52,95 @@ function heldPrefixLength(text: string, secret: string, fail: number[]): number 
 }
 
 /**
- * Chunk-boundary-safe redaction for a live stream. A chunk is emitted on the
- * same feed() call unless it ends in a partial prefix of a secret; only those
- * trailing bytes are held, until the next chunk decides them or `flushMs` of
- * idle time elapses. Residual boundary: a secret interrupted by an escape
- * sequence, or echoed in a derived form (masked, encoded, truncated), is not
- * matched.
+ * Every occurrence of every secret in the original text, overlapping ones
+ * merged into one span. The first `masked` chars already sit behind an
+ * emitted marker: that span, and anything overlapping it, is flagged emitted.
+ */
+function redactionSpans(text: string, secrets: readonly string[], masked: number): Array<[number, number, boolean]> {
+  const found: Array<[number, number]> = [];
+  for (const secret of secrets) {
+    for (let i = text.indexOf(secret); i >= 0; i = text.indexOf(secret, i + 1)) found.push([i, i + secret.length]);
+  }
+  found.sort((a, b) => a[0] - b[0]);
+  const spans: Array<[number, number, boolean]> = masked > 0 ? [[0, masked, true]] : [];
+  for (const [start, end] of found) {
+    const last = spans[spans.length - 1];
+    if (last && start < last[1]) last[1] = Math.max(last[1], end);
+    else spans.push([start, end, false]);
+  }
+  return spans;
+}
+
+/** Fresh flat copy, so a held tail never pins the backing store of the chunk it came from. */
+function detach(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i += 4096) {
+    const codes: number[] = [];
+    for (let j = i; j < Math.min(text.length, i + 4096); j++) codes.push(text.charCodeAt(j));
+    out += String.fromCharCode(...codes);
+  }
+  return out;
+}
+
+/**
+ * Chunk-boundary-safe redaction for a live stream. Matching runs on the
+ * original text, so nested or overlapping secrets are redacted as one span.
+ * A chunk is emitted on the same feed() call unless it ends in a partial
+ * prefix of a secret; only those trailing chars are held (fewer than the
+ * longest secret). Fail-closed idle flush: after `flushMs` the held chars are
+ * replaced by the marker, and a later continuation of that prefix stays
+ * behind it. Residual boundary: a secret interrupted by an escape sequence,
+ * or echoed in a derived form (masked, encoded, truncated), is not matched.
  */
 export function createSecretStreamScrubber(secrets: readonly string[], options: SecretStreamScrubberOptions): SecretStreamScrubber {
   const flushMs = options.flushMs ?? 25;
-  const tables = [...new Set(secrets.filter((secret) => secret.length > 0))]
-    .sort((a, b) => b.length - a.length)
-    .map((secret) => ({ secret, fail: failureTable(secret) }));
+  const list = [...new Set(secrets.filter((secret) => secret.length > 0))];
+  const marker = MARKERS.find((candidate) => !list.some((secret) => overlapsMarker(secret, candidate)));
+  if (marker === undefined) throw new Error("secret-scrubber: every redaction marker collides with a configured secret");
+  const tables = list.map((secret) => ({ secret, fail: failureTable(secret) }));
   let held = "";
+  let masked = 0; // leading chars of `held` already behind the last emitted marker
+  let ended = false;
   let timer: NodeJS.Timeout | undefined;
-  const scrub = (text: string) => tables.reduce((acc, { secret }) => scrubSecret(acc, secret), text);
   const emit = (text: string) => { if (text) options.emit(text); };
-  const release = () => {
+  const clear = () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
-    const text = held;
-    held = "";
-    emit(text);
+  };
+  const mask = () => {
+    clear();
+    if (held.length > masked && masked === 0) emit(marker);
+    masked = held.length;
   };
   return {
     feed(chunk: string): void {
-      if (timer) clearTimeout(timer);
-      timer = undefined;
-      const pending = scrub(held + chunk);
-      const hold = tables.reduce((max, { secret, fail }) => Math.max(max, heldPrefixLength(pending, secret, fail)), 0);
-      held = pending.slice(pending.length - hold);
-      emit(pending.slice(0, pending.length - hold));
-      if (hold > 0) {
-        timer = setTimeout(release, flushMs);
+      if (ended) return;
+      clear();
+      const text = held + chunk;
+      const hold = tables.reduce((max, { secret, fail }) => Math.max(max, heldPrefixLength(text, secret, fail)), 0);
+      const cut = text.length - hold;
+      let out = "";
+      let pos = 0;
+      for (const [start, end, emitted] of redactionSpans(text, list, masked)) {
+        if (start >= cut && !emitted) break;
+        out += text.slice(pos, start) + (emitted ? "" : marker);
+        pos = end;
+      }
+      out += text.slice(pos, cut);
+      masked = Math.max(0, pos - cut);
+      held = detach(text.slice(cut));
+      emit(out);
+      if (held.length > masked) {
+        timer = setTimeout(mask, flushMs);
         timer.unref?.();
       }
     },
-    end: release,
+    end(): void {
+      if (ended) return;
+      mask();
+      ended = true;
+      held = "";
+      masked = 0;
+    },
   };
 }
