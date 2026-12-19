@@ -5,26 +5,61 @@ on:
     tags:
       - "v*.*.*"
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths:
       - Dockerfile
       - apps/control-plane/Dockerfile
       - .github/workflows/docker.yml
   workflow_dispatch:
 
+# Every PR run is isolated at entry (no cancellation, so an older event can
+# neither evict nor cancel a newer one); tags and dispatch keep the ref group.
 concurrency:
-  group: docker-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('{0}-run-{1}', github.workflow, github.run_id) || format('docker-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 
 permissions:
   contents: read
   packages: write
 
 jobs:
+  edit-gate:
+    # GitHub expressions compare strings case-insensitively (MAIN == main), so
+    # exact action and base tests run in shell on env-passed values. Edits run
+    # the companion jobs only for a retarget or ambiguous edit into exactly main;
+    # on PRs a missing identity or unknown action fails closed (exit 2).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HAS_BASE: ${{ github.event.changes.base != null }}
+          HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
+        run: |
+          run=true
+          if [ -z "$EVENT" ]; then exit 2; fi
+          if [ "$EVENT" = pull_request ]; then
+            if [ -z "$ACTION" ] || [ -z "$BASE" ]; then exit 2; fi
+            case "$ACTION" in
+              opened|synchronize|reopened) ;;
+              edited) [ "$BASE" = main ] && { [ "$HAS_BASE" = true ] || [ "$HAS_META" != true ]; } || run=false ;;
+              *) exit 2 ;;
+            esac
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   build-and-smoke:
     # Node 26 evidence (B3/B4b of the minimal-images review): no container build
     # or pull happens on the owner's hosts, so this runner is the only place
     # both Dockerfiles and their shell-less entrypoints are ever exercised.
-    if: github.event_name == 'pull_request'
+    needs: edit-gate
+    if: needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
