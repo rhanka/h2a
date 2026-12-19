@@ -3,7 +3,6 @@ import { closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync, ope
   writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { launchChildren } from "./native-terminal/application-facet.js";
 import { readPtyProcess } from "./proc-cpu.js";
 import { readProcessFrame } from "./proc-identity.js";
 import { qualifiedBuild } from "./provider-qualification.js";
@@ -11,6 +10,16 @@ const sha = (data: string | Buffer) => createHash("sha256").update(data).digest(
 const NS = /^[1-9]\d*$/, is = (re: RegExp, v: unknown): v is string => typeof v === "string" && re.test(v);
 // A birth tick is a positive safe integer recorded as its canonical decimal string.
 const tick = (v: unknown): v is string => is(NS, v) && Number.isSafeInteger(+v);
+// Exact writer formats: SHA-256 lowercase hex, machine-id 32 lowercase hex, absolute paths, known hosts and session classes.
+const HEX = /^[0-9a-f]{64}$/, abs = (v: unknown): v is string => typeof v === "string" && v.startsWith("/") && !v.includes("\0");
+const HOSTS = ["claude", "muse", "codex", "agy", "vibe", "gemini", "opencode"], KEYS = ("leader entry invocation cwd run host launchId sessionClass pane " +
+  "group origin pin generation incarnation leaderBirth tty agentProcessIdentity parent parentBirth exe argv").split(" ");
+// One cmdline read: the raw bytes and the NUL-terminated argv the kernel prints; anything else is unknown evidence.
+function cmd(pid: number) {
+  const raw = readFileSync(`/proc/${pid}/cmdline`);
+  if (raw.at(-1) !== 0) throw Error("unterminated cmdline");
+  return { raw, argv: raw.toString().split("\0").slice(0, -1) };
+}
 // A namespace is read only from an exact `pid:[N]` or `net:[N]` link; any other link is unknown evidence.
 function ns(pid: number | "self", kind: "pid" | "net") {
   const n = /^(pid|net):\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/ns/${kind}`));
@@ -19,7 +28,7 @@ function ns(pid: number | "self", kind: "pid" | "net") {
 }
 function frame(pid: number) {
   const p = readPtyProcess(pid), { machineId, bootId } = readProcessFrame(), pidNamespace = ns("self", "pid"), nsNet = ns("self", "net");
-  if (!p || !Number.isSafeInteger(+p.birth) || +p.birth <= 0 || /[TtZxX]/.test(p.state) || !machineId || !is(BOOT, bootId) ||
+  if (!p || !tick(p.birth) || /[TtZxX]/.test(p.state) || !is(/^[0-9a-f]{32}$/, machineId) || !is(BOOT, bootId) ||
       ns(pid, "pid") !== pidNamespace || ns(pid, "net") !== nsNet)
     throw Error("unknown provider frame");
   return { machineId, bootId, pidNamespace, nsNet, pid, startTime: Number(p.birth) };
@@ -54,14 +63,18 @@ function observe(launch: Launch) {
     if (queue.length > 16) throw Error();
     const p = readPtyProcess(pid)!, path = `/proc/${pid}`;
     if (p.parent !== parent || p.session !== leader || p.tty !== root.tty || p.foregroundProcessGroup !== group) throw Error();
-    const exe = readlinkSync(path + "/exe"), raw = readFileSync(path + "/cmdline"), argv = raw.toString().split("\0").slice(0, -1);
-    const args = argsOf(launch, exe, argv);
+    const exe = readlinkSync(path + "/exe"), { raw, argv } = cmd(pid), args = abs(exe) ? argsOf(launch, exe, argv) : undefined;
     if (p.processGroup === group && args && digest(args) === invocation && readlinkSync(path + "/cwd") === cwd) {
       // A pinned launch also binds the digest of its full NUL-delimited argv, program path included.
       const parentBirth = readPtyProcess(parent)!.birth;
       if (!tick(parentBirth)) throw Error();
       candidates.push({ agentProcessIdentity: frame(pid), parent, parentBirth, exe, ...(launch.pin ? { argv: sha(raw) } : {}) });
-    } else if (pid === leader || parent === leader) queue.push(...launchChildren(pid).map(child => ({ pid: child, parent: pid })));
+    } else if (pid === leader || parent === leader) {
+      // The kernel prints each child as "<pid> "; any other children file is unknown evidence.
+      const kids = readFileSync(`${path}/task/${pid}/children`, "latin1");
+      if (!/^(?:[1-9]\d* )*$/.test(kids)) throw Error();
+      queue.push(...kids.split(" ").slice(0, -1).map(child => ({ pid: +child, parent: pid })));
+    }
   }
   if (candidates.length !== 1) throw Error();
   return { ...launch, leaderBirth: root.birth, tty: root.tty, ...candidates[0]! };
@@ -87,7 +100,7 @@ export function providerLaunch(host: string, command: string, args: readonly str
     // The native host reply must name this run; only then are its generation and incarnation bound to the record.
     const bound = native?.id === run && text(native.generation) && text(native.incarnation) ? { generation: native.generation, incarnation: native.incarnation } : {};
     try {
-      if (basename(command) !== host || !["claude", "muse", "codex", "agy", "vibe", "gemini", "opencode"].includes(host)) return;
+      if (basename(command) !== host || !HOSTS.includes(host)) return;
       const entry = realpathSync(command.includes("/") ? command : env.PATH!.split(":").map(d => join(d, command)).find(existsSync)!);
       const pane = typeof terminal === "string" ? terminal : undefined, birth = readPtyProcess(leader)?.birth;
       if (!birth || (pane !== undefined && !/^%\d+$/.test(pane)) || !observable(entry)) return;
@@ -105,7 +118,8 @@ export function providerLaunch(host: string, command: string, args: readonly str
             if (state.applicationFacet !== "cli" || state.foregroundProcessGroup !== group) continue;
           }
         } catch { continue; }
-        if (record.leaderBirth !== birth || JSON.stringify(observe(record)) !== JSON.stringify(record) || performance.now() >= deadline) return;
+        if (record.leaderBirth !== birth || JSON.stringify(observe(record)) !== JSON.stringify(record) || !wellFormed(record, record.agentProcessIdentity) ||
+            performance.now() >= deadline) return;
         mkdirSync(join(root, "provider-launches"), { recursive: true, mode: 0o700 });
         const fd = openSync(file(root, record.agentProcessIdentity), "wx", 0o600);
         try { fchmodSync(fd, 0o600); writeFileSync(fd, JSON.stringify(record)); } finally { closeSync(fd); }
@@ -140,9 +154,12 @@ const runningBuild = (pid: number) => createHash("sha256").update(readFileSync(`
 // Every field the reader relies on is validated before any exclusion: malformed evidence is never read as a mismatch.
 // `[]` is the only direct origin; only an omitted pin, pane or binding means none.
 function wellFormed(l: Record<string, any>, p: Record<string, any>) {
-  return [l.entry, l.invocation, l.cwd, l.run, l.host, l.launchId, l.sessionClass, l.exe, p.machineId].every(text) && tick(l.leaderBirth) && tick(l.parentBirth) &&
+  return Object.keys(l).every(k => KEYS.includes(k)) && Object.keys(p).join() === "machineId,bootId,pidNamespace,nsNet,pid,startTime" &&
+    [l.entry, l.cwd, l.exe].every(abs) && is(HEX, l.invocation) && text(l.run) && HOSTS.includes(l.host) && is(BOOT, l.launchId) &&
+    ["human", "background"].includes(l.sessionClass) && is(/^[0-9a-f]{32}$/, p.machineId) && tick(l.leaderBirth) && tick(l.parentBirth) &&
     [l.leader, l.group, l.parent, l.tty, p.pid, p.startTime].every(count) && is(BOOT, p.bootId) && is(NS, p.pidNamespace) && is(NS, p.nsNet) &&
-    Array.isArray(l.origin) && l.origin.every(o => ORIGIN.includes(o)) && (l.pin === undefined ? l.argv === undefined : is(UUID, l.pin) && is(/^[0-9a-f]{64}$/, l.argv)) &&
+    Array.isArray(l.origin) && JSON.stringify(ORIGIN.filter(o => l.origin.includes(o))) === JSON.stringify(l.origin) &&
+    (l.pin === undefined ? l.argv === undefined : is(UUID, l.pin) && is(HEX, l.argv)) &&
     (l.pane === undefined || is(/^%\d+$/, l.pane)) && (l.generation === undefined ? l.incarnation === undefined : text(l.generation) && text(l.incarnation));
 }
 const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
@@ -150,7 +167,7 @@ const count = (value: unknown) => Number.isSafeInteger(value) && (value as numbe
 function birth(pid: number) {
   try { readFileSync(`/proc/${pid}/stat`); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; }
   const p = readPtyProcess(pid);
-  if (!p || !count(+p.birth)) throw Error("unreadable provider stat");
+  if (!p || !tick(p.birth)) throw Error("unreadable provider stat");
   return p.birth;
 }
 export type PinnedProviderRun = { readonly evidence: ReturnType<typeof observe>; readonly pin: string; readonly nativeId: string;
@@ -165,6 +182,7 @@ export function readPinnedProviderRuns(root: string): { readonly complete: boole
     const { bootId } = readProcessFrame(), pidNamespace = ns("self", "pid");
     if (!is(BOOT, bootId)) return refused;
     for (const name of names) {
+      if (!HEX.test(name)) return refused;
       const bytes = ownFile(join(dir, name)), launch = JSON.parse(bytes), p = launch.agentProcessIdentity;
       // Only a well-formed record can establish a different boot, namespace or birth, or be skipped as ineligible.
       if (!p || !wellFormed(launch, p)) return refused;
@@ -175,8 +193,7 @@ export function readPinnedProviderRuns(root: string): { readonly complete: boole
       // A native image is hashed before and after the final frame, executable link and argv checks; the full argv digest,
       // the invocation and the pin are all checked on this one final cmdline read.
       const native = launch.exe === launch.entry, build = native ? runningBuild(p.pid) : undefined, observed = JSON.stringify(observe(launch));
-      const raw = readFileSync(`/proc/${p.pid}/cmdline`), identity = frame(p.pid);
-      const args = argsOf(launch, readlinkSync(`/proc/${p.pid}/exe`), raw.toString().split("\0").slice(0, -1));
+      const { raw, argv } = cmd(p.pid), identity = frame(p.pid), args = argsOf(launch, readlinkSync(`/proc/${p.pid}/exe`), argv);
       if (observed !== bytes || name !== basename(file(root, identity)) || JSON.stringify(identity) !== JSON.stringify(p) || sha(raw) !== launch.argv ||
           !args || digest(args) !== launch.invocation || pinOf(launch.host, args) !== launch.pin || (native && runningBuild(p.pid) !== build)) return refused;
       if (build && qualifiedBuild(launch.host, PIN_FLAG[launch.host]!, build)) runs.push({ evidence: launch, pin: launch.pin, nativeId: launch.run, generation: launch.generation,
