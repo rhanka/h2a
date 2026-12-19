@@ -337,7 +337,6 @@ async function startNativeTarget() {
     ...process.env,
     H2A_NATIVE_SOCKET: socketPath,
     REMOTE_CLI_CONFIG_HOME: configHome,
-    H2A_WAKE_DEFER_ACTIVITY_MS: "0",
   };
   const host = spawn(
     setsid,
@@ -501,7 +500,8 @@ function recordingDriver(base, { loseReceipt = false } = {}) {
     requests,
     driver: {
       async drive(request) {
-        requests.push(structuredClone(request));
+        // The guard callback is local to the driver and cannot be cloned.
+        requests.push({ instructionLine: request.instructionLine });
         const acted = await base.drive(request);
         return loseReceipt && acted ? false : acted;
       },
@@ -633,8 +633,6 @@ function registerState(root, publicKeyPem, state, launchContext) {
 
 test("should characterize M04 envelope selection and exact signed wake on local-tmux Target-A", async () => {
   const target = await startTmuxTarget();
-  const previousActivity = process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-  process.env.H2A_WAKE_DEFER_ACTIVITY_MS = "0";
   try {
     const { privateKeyPem, publicKeyPem } = keyPair();
     const boot = envelope("m04-boot");
@@ -727,16 +725,12 @@ test("should characterize M04 envelope selection and exact signed wake on local-
     assert.equal(await handler(), false, "the selected envelope is deduplicated in-process");
     assert.equal(terminalInputs(readCapture(target.capturePath)).length, 1);
   } finally {
-    if (previousActivity === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-    else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = previousActivity;
     await target.close();
   }
 });
 
 test("signed send reaches inbox-wake through native-to-real-tmux chain fallback", async () => {
   const target = await startTmuxTarget();
-  const previousActivity = process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-  process.env.H2A_WAKE_DEFER_ACTIVITY_MS = "0";
   const root = freshDirectory("signed-send-chain");
   try {
     const store = createLocalStore({ root });
@@ -809,10 +803,9 @@ test("signed send reaches inbox-wake through native-to-real-tmux chain fallback"
       now: NOW,
     });
     assert.equal(verifiedWake.ok, true, "wake line is separately signed by the receiver");
+    assert.equal(verifiedWake.payload.instruction, "h2a inbox has pending mail.");
     assert.deepEqual(captured.subarray(-2), Buffer.from("\r\r"));
   } finally {
-    if (previousActivity === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-    else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = previousActivity;
     await target.close();
     rmSync(root, { recursive: true, force: true });
   }
@@ -930,19 +923,18 @@ test("should fail closed without native wake mutation for controls, oversized in
   const target = await startNativeTarget();
   try {
     const { privateKeyPem } = keyPair();
-    for (const [scenario, topic] of [
+    for (const [scenario, instructionLine] of [
       ["escape control", "RELANCE\u001b[31m"],
       ["buffer overflow", "x".repeat(256 * 1024)],
     ]) {
-      const inbox = [];
       const recorded = recordingDriver(nativeOperationDriver(target));
-      const handler = wakeHandler({ inbox, privateKeyPem, driver: recorded.driver });
-      inbox.push(envelope(`m04-${scenario.replaceAll(" ", "-")}`, { topic }));
+      // Exercise the transport directly. Inbox topics never reach the terminal.
+      const handler = () => recorded.driver.drive({ to: INSTANCE, host: "codex", instructionLine });
       const result = await runTwinTargetScenario({
         scenario: `M04 native ${scenario}`,
         phase: "pre-admission-refusal",
         hostKind: "local-native",
-        input: { topicBytes: Buffer.byteLength(topic, "utf8") },
+        input: { instructionBytes: Buffer.byteLength(instructionLine, "utf8") },
         native: terminalAdapter(target, handler, recorded.requests),
       });
       assertScenarioPhase(result);
@@ -996,8 +988,6 @@ test("should fail closed without native wake mutation for controls, oversized in
 
 test("should characterize alive, wakeable, unavailable, stale, and key-revoked native registration states", async () => {
   const target = await startTmuxTarget();
-  const previousActivity = process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-  process.env.H2A_WAKE_DEFER_ACTIVITY_MS = "0";
   try {
     const { privateKeyPem, publicKeyPem } = keyPair();
     const observed = {};
@@ -1051,8 +1041,6 @@ test("should characterize alive, wakeable, unavailable, stale, and key-revoked n
       revoked: { woken: true, terminalInputs: 1, activeKeys: 0 },
     });
   } finally {
-    if (previousActivity === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-    else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = previousActivity;
     await target.close();
   }
 });
@@ -1126,8 +1114,6 @@ for (const hostKind of ["local-tmux", "local-native"]) {
     const target = hostKind === "local-tmux"
       ? await startTmuxTarget()
       : await startNativeTarget();
-    const previousActivity = process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-    process.env.H2A_WAKE_DEFER_ACTIVITY_MS = "0";
     try {
       const { privateKeyPem } = keyPair();
       const inbox = [];
@@ -1195,8 +1181,6 @@ for (const hostKind of ["local-tmux", "local-native"]) {
       assert.equal(recorded.requests.length, 2, "two overlapping retries emit one additional wake");
       assert.notEqual(recorded.requests[0].instructionLine, recorded.requests[1].instructionLine);
     } finally {
-      if (previousActivity === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-      else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = previousActivity;
       await target.close();
     }
   });

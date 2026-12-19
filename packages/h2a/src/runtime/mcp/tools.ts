@@ -864,7 +864,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_run",
     description:
-      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe delegated builds run headless by default in a dedicated linked Git worktree with an authorized conductor or swarm, MCP disabled and a worktree-local temp directory. Pass headless:false for an interactive Vibe session. Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
+      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe delegated builds run headless by default (and headless Vibe also accepts role review) in a dedicated linked Git worktree with an authorized conductor or swarm, MCP disabled and a worktree-local temp directory. Pass headless:false for an interactive Vibe session. Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
     inputSchema: {
       type: "object",
       properties: {
@@ -897,7 +897,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         },
         h2aSidecar: { type: "boolean" },
         idleTimeoutMs: { type: "integer", minimum: 1000, maximum: 899999, description: "Headless Vibe idle watchdog delay. Defaults to 120000 ms. Independent of maxDurationMs: a run may idle up to this delay many times inside its total budget." },
-        maxDurationMs: { type: "integer", minimum: 1, maximum: 10800000, description: "Headless Vibe total run budget in milliseconds. Defaults to 3600000 (60 min) for role build. The hard ceiling is 10800000 (180 min) and longer or non-positive values are refused. Independent of idleTimeoutMs; the effective limit is reported in result.json and in every repeated h2a_run status." },
+        maxDurationMs: { type: "integer", minimum: 1, maximum: 10800000, description: "Headless Vibe total run budget in milliseconds. Defaults to 3600000 (60 min) for role build and headless role review. The hard ceiling is 10800000 (180 min) and longer or non-positive values are refused. Independent of idleTimeoutMs; the effective limit is reported in result.json and in every repeated h2a_run status." },
         agent: {
           type: "string",
           pattern: "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",
@@ -912,7 +912,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
           enum: ["low", "medium", "high", "xhigh", "max"],
           description: "AGY accepts low, medium or high, maps max to high (except gemini-4-carbon, which refuses max), and rejects xhigh with a typed error. Other profiles accept low|medium|high|xhigh. Codex also accepts max for models that support it. Muse accepts max and maps effort to its native --reasoning-effort."
         },
-        role: { type: "string", enum: ["review", "challenge", "build"], description: "AGY Claude credits: reviews and adversarial challenges first; build requires allowClaudeBuild:true." },
+        role: { type: "string", enum: ["review", "challenge", "build"], description: "AGY Claude credits: reviews and adversarial challenges first; build requires allowClaudeBuild:true. Headless Vibe accepts build (default headless) and review (with headless:true)." },
         allowClaudeBuild: { type: "boolean", description: "Explicit opt-in to spend the reserved AGY Claude pool on a build role." },
         outputFile: { type: "string", description: "Absolute expected AGY Claude headless artifact path. Completion reports missing or unchanged output separately from captured logs." },
         bare: {

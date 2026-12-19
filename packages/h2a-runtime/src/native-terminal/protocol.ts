@@ -54,6 +54,8 @@ export const NATIVE_TERMINAL_MAX_REPLAY_BYTES_PER_SESSION = 4 * 1024 * 1024;
 export const NATIVE_TERMINAL_MAX_FRAME_BYTES = 32 * 1024 * 1024;
 export const NATIVE_TERMINAL_DEFAULT_MAX_SESSIONS = 256;
 export const NATIVE_TERMINAL_MAX_SESSIONS = 256;
+/** The helper sends this minimum to older hosts. New hosts also enforce it for older callers. */
+export const NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS = 4_000;
 export const NATIVE_TERMINAL_DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
 /**
  * Soft child respawn may wait up to a bounded graceful-stop timeout plus

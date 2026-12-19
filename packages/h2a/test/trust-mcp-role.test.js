@@ -20,6 +20,7 @@
  * Every root lives under the worktree `tmp/` (never `/tmp`, never the real
  * host trust state) so no test can observe or mutate `~/.gemini`.
  */
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
@@ -32,7 +33,6 @@ import { h2aTrustApprovalsPath, h2aTrustAuditPath } from "../dist/runtime/onboar
 import { captureCentralAttachment, parseCentralAttachment } from "../dist/runtime/mcp-central-context.js";
 import { identityKeyPaths } from "../dist/runtime/identity/live.js";
 import { ensureDurableDirectory } from "../dist/runtime/identity/durable.js";
-import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
 import { resolveLocalRepoBinding } from "../dist/runtime/identity/workspace-id.js";
 import { observeProcess } from "../dist/runtime/handover/admission.js";
 import { readBootId } from "../dist/runtime/handover/proc-identity.js";
@@ -78,14 +78,14 @@ function makeBox(t, options = {}) {
   const repo = join(base, "repo");
   mkdirSync(repo, { recursive: true });
   git(repo, ["init", "--quiet"]);
-  git(repo, ["-c", "user.name=Fixture Author", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
+  fixtureCommit(repo);
   const wtInternal = join(repo, "tmp", "wt-internal");
   mkdirSync(join(repo, "tmp"), { recursive: true });
   git(repo, ["worktree", "add", "--quiet", wtInternal, "HEAD"]);
   const otherRepo = join(base, "repo-other");
   mkdirSync(otherRepo, { recursive: true });
   git(otherRepo, ["init", "--quiet"]);
-  git(otherRepo, ["-c", "user.name=Fixture Author", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
+  fixtureCommit(otherRepo);
 
   const env = {
     PATH: process.env.PATH,
@@ -109,7 +109,7 @@ function makeBox(t, options = {}) {
 
   const claimFor = options.claimFor === undefined ? HOLDER : options.claimFor;
   if (claimFor !== null) {
-    appendConductorClaim(storeRoot, {
+    seedClaimHistory(storeRoot, {
       type: "claim", workspaceId: binding.workspaceId, instance: claimFor, at, gitCommonDir: binding.gitCommonDir,
     });
   }

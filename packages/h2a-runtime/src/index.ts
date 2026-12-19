@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { assertWorkPath, scopedLaunchEnv, scopedTempDir, tmuxSocketEnv } from "./scoped-temp.mjs";
+import { deferTmuxActivity } from "./tmux-activity.js";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -6851,6 +6852,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.stdout.isTTY === true,
           inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]),
         });
+        // #1135 (D2 kept): a detached resume of a recorded-human row is
+        // downgraded to background; say so before the repo silently loses
+        // its claimable conductor.
+        if (opts.attach !== true && registryEntry?.sessionClass === "human") {
+          const conv = explicitProfile && entry.convId ? ` --${explicitProfile} ${entry.convId}` : "";
+          process.stderr.write(
+            `[h2a] warning: ${resumeSlug} was recorded as a human session; this detached resume relaunches it as background, so the repository will have no claimable conductor.\n` +
+              `[h2a] To keep it claimable, run from your operator terminal: h2a resume ${resumeSlug}${conv} --attach\n`,
+          );
+        }
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
         if (profile === "agy") {
@@ -7200,8 +7211,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           return;
         }
         if (vibeHeadless) {
-          if (opts.role !== undefined && opts.role !== "build") {
-            process.stderr.write("[h2a] Vibe headless is reserved for delegated builds\n");
+          if (opts.role !== undefined && opts.role !== "build" && opts.role !== "review") {
+            process.stderr.write("[h2a] Vibe headless is reserved for delegated builds and reviews\n");
             process.exitCode = 2;
             return;
           }
@@ -9849,6 +9860,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
    *     → mark envelope .processed.
    * Returns the count of panes woken this pass.
    */
+  const draftHolds = new Set<string>();
   const wakeRequestPass = (localRoot: string): number => {
     const envelopeFiles = readWakeEnvelopeFiles(localRoot);
     let woken = 0;
@@ -9875,16 +9887,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         );
         continue;
       }
-      // Guard (h2a 0.74.0 parity): defer send-keys if a human was active in the
-      // pane's tmux session within the last 4s (client_activity, agnostic to TUI).
-      // Fail-open: any probe failure (no clients, detached, error) proceeds normally.
-      // The envelope is NOT marked .processed on defer — the watcher retries next tick.
+      // Probe the same socket used for input. A deferral leaves mail pending.
+      const envOptions = { encoding: "utf8", env: tmuxSocketEnv() } as const;
+      let clients: string | undefined;
       let tmuxSessionName: string | undefined;
       {
         const displayRes = spawnSync(
           "tmux",
           ["display-message", "-p", "-t", pane, "#{session_name}"],
-          { encoding: "utf8" },
+          envOptions,
         );
         if (displayRes.status === 0 && displayRes.stdout?.trim()) {
           const sessionName = displayRes.stdout.trim();
@@ -9892,24 +9903,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           const clientsRes = spawnSync(
             "tmux",
             ["list-clients", `-t=${sessionName}`, "-F", "#{client_activity}"],
-            { encoding: "utf8" },
+            envOptions,
           );
-          if (clientsRes.status === 0 && clientsRes.stdout?.trim()) {
-            const maxActivity = Math.max(
-              ...clientsRes.stdout
-                .trim()
-                .split("\n")
-                .map((s) => Number.parseInt(s.trim(), 10) * 1000)
-                .filter((n) => !Number.isNaN(n)),
-            );
-            if (maxActivity > now - 4000) {
-              process.stderr.write(
-                `[h2a] wake-request: deferring ${target} — human active ${Math.round((now - maxActivity) / 1000)}s ago, retrying next pass\n`,
-              );
-              continue;
-            }
-          }
+          if (clientsRes.status === 0) clients = clientsRes.stdout;
         }
+      }
+      if (deferTmuxActivity(program, pane, clients)) {
+        process.stderr.write(`[h2a] wake-request: deferring ${target} — client activity, retrying next pass\n`);
+        continue;
       }
       // F1: send a real instruction line via -l (literal, no shell expansion) then
       // Enter — Codex ignores empty send-keys submits; a real instruction forces a
@@ -9921,7 +9922,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         (env as { body?: { request?: { instructionLine?: string } } }).body
           ?.request?.instructionLine ??
         `h2a inbox read --instance ${target} --root ${localRoot}`;
-      const paneGuard = guardTmuxPaneBeforeInput(pane, "cli-input");
+      const paneGuard = guardTmuxPaneBeforeInput(pane, "cli-input", undefined, draftHolds);
       if (!paneGuard.ok) {
         process.stderr.write(
           `[h2a] wake-request: blocking ${target} (${paneGuard.reason}; zero keystrokes sent)\n`,
@@ -9931,14 +9932,16 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       if (tmuxSessionName) {
         recordInjectionBestEffort(`tmux:${tmuxSessionName}`, instructionLine);
       }
-      spawnSync("tmux", ["send-keys", "-t", pane, "-l", instructionLine], {
+      const literal = spawnSync("tmux", ["send-keys", "-t", pane, "-l", instructionLine], {
         env: tmuxSocketEnv(),
         stdio: "ignore",
       });
-      spawnSync("tmux", ["send-keys", "-t", pane, "Enter"], {
+      if (literal.status !== 0) continue;
+      const submit = spawnSync("tmux", ["send-keys", "-t", pane, "Enter"], {
         env: tmuxSocketEnv(),
         stdio: "ignore",
       });
+      if (submit.status !== 0) continue;
       // F2: mark envelope processed so it does not re-fire on future passes.
       markLaunchEnvelopeProcessed(envelopePath, `woke ${target}`);
       writeWakeStampMs(localRoot, target, now);
@@ -13153,7 +13156,9 @@ export { projectStatusForH2a };
 export { isExactConversationId, resolveRegistryPath, writePortfolioPin };
 export { loadRegistry as readTempAuditRegistry } from "./registry.js";
 
+export { openConsentedTranscript, type TranscriptRecord } from "./native-terminal/unmanaged-transcript.js";
 export { NativeTerminalClient } from "./native-terminal/client.js";
+export { boundedTerminalPaint, type ScreenFrame } from "./native-terminal/screen-shadow.js";
 export {
   listNativeInventoryForRemote,
   REMOTE_NATIVE_INVENTORY_CONNECT_TIMEOUT_MS,
@@ -13171,6 +13176,7 @@ export {
 export type {
   NativeTerminalControllerLease,
   NativeTerminalCreateOptions,
+  NativeTerminalScreenSnapshot,
   NativeTerminalSessionState,
 } from "./native-terminal/host.js";
 
