@@ -308,10 +308,11 @@ describe("interactive wrapper handoff boundaries (#1191 review)", () => {
 
 describe("interactive wrapper handoff fail-closed contract (#1191 review 2)", () => {
   const TOKEN = "fixture-keyring-token-3b-review2";
-  const refusedClean = (c: Case, label: string, out: ReturnType<typeof launch>) => {
+  // A refused handoff whose scrub succeeded may still reach the clean persistent shell; a refused scrub never does.
+  const refusedClean = (c: Case, label: string, out: ReturnType<typeof launch>, scrubRefused = false) => {
     expect(out.status, `${c.name} / ${label}: ${out.stderr}`).toBe(126);
     expect(out.report, `${c.name} / ${label}: CLI never ran`).toBe("");
-    expect(out.stdout, `${c.name} / ${label}: no fallback shell`).not.toContain("shell on");
+    if (scrubRefused) expect(out.stdout, `${c.name} / ${label}: no fallback shell`).not.toContain("shell on");
   };
 
   for (const name of ["H2A_CRED_FILE", "H2A_CRED_UNSET"]) {
@@ -320,7 +321,7 @@ describe("interactive wrapper handoff fail-closed contract (#1191 review 2)", ()
       for (const c of CASES) {
         rmSync(join(base, "sidecar-env"), { force: true });
         const cred = inject(TOKEN);
-        refusedClean(c, name, launch(c, cred));
+        refusedClean(c, name, launch(c, cred), true);
         if (existsSync(join(base, "sidecar-env"))) {
           expect(readFileSync(join(base, "sidecar-env"), "utf8"), c.name).not.toMatch(/^H2A_CRED_[A-Z_]*=/m);
         }
