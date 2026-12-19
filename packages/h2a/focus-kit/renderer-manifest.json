@@ -42,7 +42,7 @@
     "../../focus/src/render/presentation.ts": "c03d55184c1652d5147448b73a41460afdb4ade8681da35ac38e6c360c8a564c",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/render/prose.ts": "cc7e415a753bd91df479e1c8002818398a4f8c5024da4ea5391032d1f0e9a66c",
-    "../../focus-interactive/src/response-line.ts": "8e8b7709b5bb10dba3017fd284d2546086f220a00cb8a5ef745a3c202ab02c1e",
+    "../../focus-interactive/src/response-line.ts": "c5f88d954a9519791bf282401329af48b20e291dc2644d4664953e50a8320a75",
     "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
     "src/App.svelte": "a829a53c81c964ece23ec653797c8a3ae4892b1f5b42137ac2775f93465b64fd",
     "src/Canvas.svelte": "8adb1a8a947641f46d0fd0af888d53038cb8f9ba56f6c45ad2cd2e371387a289",
@@ -61,7 +61,7 @@
     "src/themes.js": "d11b2016ea27678bfa2a35986389c189147cc86a1bb99de41d3f454e79d50caf",
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
-  "html": "5c8649aaa1ca1c1cf2e3d3b428c05d2c91db8a82e85378d9bdc365097094de8d",
+  "html": "7c85e5b218d8ee5f226362a99061e76d41d2f125313634aa823bdac85afd4967",
   "validator": "6142e1bd811fb3da5d7541ebe076cce3dac7603da4d2f39b87528281b473160f",
   "diagramViews": "7a64d4707ff5ce04f0ed95bf1a45991b02fbc3106dcd5e21b2255f965410a6bc",
   "diagramRenderer": {

@@ -25,9 +25,24 @@ export function decisionCodes(questions: readonly { id: string }[]): string[] {
  * fold to spaces, `·` (the decision separator) becomes `/` and the parentheses
  * that close the comment become brackets.
  */
+const UNSAFE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * An option label as copied into the response line. Like a comment it must not cut
+ * the line: control and BiDi characters fold to spaces, `·` becomes `/`, every
+ * whitespace run (any Unicode space: NBSP, U+202F, tab...) collapses to one space and
+ * the edges are trimmed; only then does any `(commentaire :` opener, whatever its case
+ * or spacing, become `[commentaire :`, so no label can forge a comment and
+ * `parseResponseLine()` reads back exactly this text.
+ */
+export function formatOptionLabel(label: string | undefined): string {
+  return (label ?? '').replace(UNSAFE, ' ').replace(/·/g, '/')
+    .replace(/\s+/g, ' ').trim().replace(/\((?=\s*commentaire\s*:)/gi, '[');
+}
+
 export function formatAnswerComment(comment: string | undefined): string {
   const text = (comment ?? '')
-    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(UNSAFE, ' ')
     .replace(/[()]/g, bracket => bracket === '(' ? '[' : ']')
     .replace(/·/g, '/')
     .replace(/\s+/g, ' ')
@@ -90,8 +105,45 @@ export function responseLine(
   return questions.map((q, i) => {
     const options = optionSets.filter(s => s.questionId === q.id).flatMap(s => s.options);
     const index = options.findIndex(o => o.id === selections.get(q.id));
-    const label = index < 0 ? '' : options[index]!.label;
+    const label = index < 0 ? '' : formatOptionLabel(options[index]!.label);
     const comment = index < 0 ? '' : formatAnswerComment(comments.get(q.id));
     return `${codes[i]} ${index < 0 ? '—' : optionCode(index)}${label ? ` — ${label}` : ''}${comment}`;
   }).join(' · ');
+}
+
+/** One decision read back from an owner response line; `option: null` means `—` (unanswered). */
+export interface ParsedAnswer {
+  code: string;
+  option: string | null;
+  label: string | null;
+  note: string | null;
+}
+
+const ANSWER = /^(D[1-9]\d*) (?:([A-Z]+)|—)(?: — (.+?))?(?: \(commentaire : ([^()]*)\))?$/i;
+const OPTION = /^[A-Z]+$/;
+const SEPARATOR = / · (?=D[1-9]\d* (?:[A-Z]+|—)(?: |$))/i;
+/** The dossier's copyable answer label « Réponse : », read once before the first answer (any spacing). */
+const LABEL = /^\s*r[ée]ponse\s*:/i;
+
+/**
+ * Inverse of `responseLine()`: answers separated by ` · ` or line breaks, each
+ * `CODE OPTION|— [— LABEL] [(commentaire : NOTE)]`, optionally after one leading
+ * `Réponse :` label (the dossier answer line). Codes are case-insensitive,
+ * option codes are not. Any segment that is not an answer makes the whole text
+ * prose, which yields no decision: a partial read never binds.
+ */
+export function parseResponseLine(text: string): ParsedAnswer[] {
+  const segments = text.replace(LABEL, '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).flatMap(line => line.split(SEPARATOR));
+  const answers: ParsedAnswer[] = [];
+  for (const segment of segments) {
+    const match = ANSWER.exec(segment);
+    if (!match || (match[2] !== undefined && !OPTION.test(match[2]))) return [];
+    answers.push({
+      code: match[1]!.toUpperCase(),
+      option: match[2] ?? null,
+      label: match[3] ?? null,
+      note: match[4] ?? null,
+    });
+  }
+  return answers;
 }
