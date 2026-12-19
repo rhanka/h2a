@@ -856,7 +856,7 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
       git(lab, ['mv', 'src/old.ts', 'src/new.ts']);
       write(lab, 'assets/logo.bin', '\0\x01\x02');
       const head = commit(lab, 'head');
-      const inv = diff.readInventory(base, head, { cwd: lab });
+      const inv = diff.readInventory(base, head, { cwd: lab, isProductionPath });
       assert.equal(inv.mergeBase, base);
       const byPath = Object.fromEntries(inv.rows.map((r) => [r.path, r]));
       assert.deepEqual(Object.keys(byPath).sort(), ['assets/logo.bin', 'bin/run.sh', 'docs/keys.ts',
@@ -875,7 +875,8 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
       assert.deepEqual([byPath['src/new.ts'].oldPath, byPath['src/new.ts'].additions], ['src/old.ts', 0]);
       assert.deepEqual([byPath['assets/logo.bin'].binary, byPath['assets/logo.bin'].status, byPath['assets/logo.bin'].additions], [true, 'A', 0]);
       const result = evaluate(inv.rows);
-      assert.deepEqual([result.total, result.rawTotal], [3, 1]);
+      // P = 3 (moved seed) + 1 (symlink target line); T keeps the raw stream: 1 (symlink) + 0.
+      assert.deepEqual([result.total, result.rawTotal], [4, 1]);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
@@ -891,7 +892,7 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
       git(lab, ['checkout', '-q', ancestor]);
       write(lab, 'src/b.ts', 'y\n'.repeat(4));
       const head = commit(lab, 'pr');
-      const inv = diff.readInventory(baseTip, head, { cwd: lab });
+      const inv = diff.readInventory(baseTip, head, { cwd: lab, isProductionPath });
       assert.equal(inv.mergeBase, ancestor);
       assert.deepEqual(inv.rows.map((r) => [r.path, r.status, r.additions]), [['src/b.ts', 'A', 4]]);
     } finally { rmSync(lab, { recursive: true, force: true }); }
@@ -912,7 +913,7 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
       git(lab, ['checkout', '-q', a1]);
       git(lab, [...ID, 'merge', '-q', '--no-edit', b1]);
       const a2 = git(lab, ['rev-parse', 'HEAD']);
-      assert.throws(() => diff.readInventory(a2, b2, { cwd: lab }), /merge base/);
+      assert.throws(() => diff.readInventory(a2, b2, { cwd: lab, isProductionPath }), /merge base/);
       const r = spawnSync(process.execPath, [SCRIPT, '--base', a2, '--head', b2], { cwd: lab, encoding: 'utf8' });
       assert.equal(r.status, 2, r.stdout + r.stderr);
       assert.match(r.stderr, /merge base/);
