@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   closeSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -126,10 +127,13 @@ function readBootTimeMs(): number | undefined {
  * JSON document (the session owns its own file, so writer contention is
  * not expected, but we keep the rename anyway for partial-write safety).
  */
- function writePresenceUnfenced(
+ function writePresenceUnfenced(root: string, session: H2ASession, updateOnly: true): PresenceWriteResult | undefined;
+function writePresenceUnfenced(root: string, session: H2ASession): PresenceWriteResult;
+function writePresenceUnfenced(
   root: string,
-  session: H2ASession
-): PresenceWriteResult {
+  session: H2ASession,
+  updateOnly = false
+): PresenceWriteResult | undefined {
   if (!isH2ASession(session)) {
     throw new TypeError("writePresence: argument is not a valid H2ASession");
   }
@@ -166,7 +170,19 @@ function readBootTimeMs(): number | undefined {
     } finally {
       closeSync(fd);
     }
-    withGovernanceLock(root, () => renameSync(tmpPath, finalPath), PRESENCE_GOVERNANCE_WAIT_MS);
+    // An update never recreates its target: a superseding owner may have deleted
+    // the row during our lock wait. Only ENOENT confirms absence; other errors throw.
+    const renamed = withGovernanceLock(root, () => {
+      if (updateOnly) {
+        try { lstatSync(finalPath); } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+          throw err;
+        }
+      }
+      renameSync(tmpPath, finalPath);
+      return true;
+    }, PRESENCE_GOVERNANCE_WAIT_MS);
+    if (!renamed) return undefined;
     // Keep addressing evidence independently of TTL, explicit close and reap.
     // Best-effort only: a failed hint must not prevent activation or heartbeat.
     rememberRecipient(root, session);
@@ -466,8 +482,8 @@ export function hasLivePresenceOwner(
     // Empty-string guard: never blank out a name that is already correct.
     ...(patch.name ? { name: patch.name } : {})
   };
-  writePresenceUnfenced(root, next);
-  return next;
+  // Undefined sends the caller through its republish and supersession check.
+  return writePresenceUnfenced(root, next, true) ? next : undefined;
 }
 
 /**
