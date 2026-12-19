@@ -595,7 +595,7 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
     path: checkout,
     tmuxSession: delegation.delegatorTmuxSession,
   });
-  appendConductorClaim(bus, { type: "claim", workspaceId: wsId, instance: delegation.delegatorInstance, at });
+  seedClaimHistory(bus, { type: "claim", workspaceId: wsId, instance: delegation.delegatorInstance, at });
 
   const runInLane = async (name, role, lane) => {
     const captureFile = join(fixtureRoot, `${name}.capture`);
