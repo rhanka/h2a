@@ -14,7 +14,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -144,7 +144,7 @@ function fixture({ baseTool = true } = {}) {
   write(repo, 'scripts/check-prod-lines.mjs', "console.log('candidate says ok'); process.exit(0)\n")
   write(repo, 'scripts/prod-lines-exemptions.json', '{ not json')
   write(repo, '.gitattributes', 'src/** binary\n')
-  write(repo, 'scripts/test-sandbox.mjs', "require('fs').writeFileSync('PWNED', '1')\n")
+  write(repo, 'scripts/test-sandbox.mjs', "import { writeFileSync } from 'node:fs'\nwriteFileSync('PWNED', '1')\n")
   const H = commit(repo, 'candidate')
   git(repo, ['checkout', '-q', '--detach', B])
   git(repo, [...GIT_ID, 'merge', '-q', '--no-ff', '-m', 'merge', H])
@@ -183,6 +183,11 @@ test('base verdict ignores the candidate checker, exemptions, attributes and pre
     assert.doesNotMatch(verdict.out, /candidate says ok/)
     assert.equal(existsSync(join(fx.repo, 'PWNED')), false, 'no candidate preparation before the verdict')
     assert.equal(existsSync(join(fx.env.RUNNER_TEMP, 'prod-lines-base', 'scripts', 'test-sandbox.mjs')), false)
+
+    // Positive control: the candidate preparation marker does fire once its step runs.
+    const prepare = runStep(fx, PREPARE)
+    assert.equal(prepare.status, 0, prepare.out)
+    assert.equal(existsSync(join(fx.repo, 'PWNED')), true, 'the preparation marker is a working witness')
 
     const cleanup = runStep(fx, CLEANUP)
     assert.equal(cleanup.status, 0, cleanup.out)
@@ -234,4 +239,24 @@ test('a missing base tool or a failing base check stops the job with no candidat
     runStep(mismatch, CLEANUP)
     rmSync(mismatch.lab, { recursive: true, force: true })
   }
+})
+
+test('a Git read that fails stops the job even when its stdout matches', () => {
+  const fx = fixture()
+  try {
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+    const bin = join(fx.lab, 'fakebin')
+    write(bin, 'git', `#!/bin/bash\nif [ "$*" = "$FAKE_ARGS" ]; then echo "$FAKE_OUT"; exit 128; fi\nexec "${realGit}" "$@"\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const PATH = `${bin}:${process.env.PATH}`
+    assert.equal(runStep(fx, VERIFY, { PATH, FAKE_ARGS: 'none' }).status, 0, 'the wrapper alone is transparent')
+    const cases = [
+      { FAKE_ARGS: 'rev-parse HEAD', FAKE_OUT: fx.M },
+      { FAKE_ARGS: `rev-list --parents -n 1 ${fx.M}`, FAKE_OUT: `${fx.M} ${fx.B} ${fx.H}` },
+    ]
+    for (const c of cases) {
+      const r = runStep(fx, VERIFY, { PATH, ...c })
+      assert.notEqual(r.status, 0, `${c.FAKE_ARGS} exited 128 with the expected stdout\n${r.out}`)
+    }
+  } finally { rmSync(fx.lab, { recursive: true, force: true }) }
 })
