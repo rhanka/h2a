@@ -6,6 +6,9 @@
 // and that a skipped job publishes its raw unevaluated `name:` expression. So a
 // title/body-only edit keeps C1a's full CI, with the exact 19 contexts, in its
 // separate run-ID group.
+// r4 (DESIGN-r4-amendment.md, supersession): every PR run, not only a metadata edit, is
+// isolated at workflow entry in its own run-ID group with cancellation off and no job
+// groups, so no event can cancel or evict another's pending work.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -44,6 +47,7 @@ const EXPECTED_FULL_CONTEXTS = [
   'build-and-test (ubuntu-latest, 22)', 'build-and-test (ubuntu-latest, 24)',
   'npm-test-trust-root',
 ];
+const R4_CONCURRENCY = { group: '${{ github.workflow }}-run-${{ github.run_id }}', 'cancel-in-progress': false };
 const META_PREDICATE = "github.event.action == 'edited' && !github.event.changes.base";
 
 const SHA_B1 = '1'.repeat(40);
@@ -356,7 +360,7 @@ function assertC1aEventContract(source) {
   assert.equal(workflow.name, 'ci');
   assert.equal(workflow.on?.pull_request_target, undefined, 'pull_request_target is forbidden');
   assert.deepEqual(workflow.on?.push?.branches, ['main']);
-  assert.deepEqual(workflow.on?.pull_request?.branches, ['main']);
+  assert.deepEqual(workflow.on?.pull_request?.branches, ['main'], 'PR branch filter is exactly [main]');
   assert.deepEqual(workflow.on?.pull_request?.types, REQUIRED_PR_TYPES,
     'pull_request must explicitly include edited alongside opened, synchronize, reopened');
 
@@ -367,15 +371,21 @@ function assertC1aEventContract(source) {
     assert.equal(job.permissions, undefined, `job ${id} must not escalate workflow permissions`);
   }
 
+  assert.deepEqual(workflow.concurrency, R4_CONCURRENCY, 'r4: one run-ID group per run, cancellation off');
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    assert.equal(job.concurrency, undefined, `r4: no job concurrency groups (${id})`);
+  }
+
   assert.equal(typeof workflow['run-name'], 'string', 'ci.yml must define an event-based run-name');
   assert.doesNotMatch(workflow['run-name'], /pull_request\.(title|body)|changes\.(title|body)\.from|head_commit\.message/i,
     'run-name must never interpolate PR titles, bodies, or commit messages');
 
   const qualifyingPrCases = [
-    ['opened', makePrContext({ action: 'opened' })],
-    ['reopened', makePrContext({ action: 'reopened' })],
-    ['synchronize', makePrContext({ action: 'synchronize', headSha: SHA_H2, mergeSha: SHA_M2 })],
+    ['opened', makePrContext({ runId: '50423800000', action: 'opened' })],
+    ['reopened', makePrContext({ runId: '50423800001', action: 'reopened' })],
+    ['synchronize', makePrContext({ runId: '50423800002', action: 'synchronize', headSha: SHA_H2, mergeSha: SHA_M2 })],
     ['edited base-only (retarget, unchanged head)', makePrContext({
+      runId: '50423800005',
       action: 'edited',
       baseSha: SHA_B2,
       headSha: SHA_H1,
@@ -383,6 +393,7 @@ function assertC1aEventContract(source) {
       changes: { base: { ref: { from: 'feat/remote-h1-identity' }, sha: { from: SHA_B1 } } },
     })],
     ['edited base+body (base takes priority)', makePrContext({
+      runId: '50423800006',
       action: 'edited',
       baseSha: SHA_B2,
       mergeSha: SHA_M2,
@@ -392,6 +403,7 @@ function assertC1aEventContract(source) {
       },
     })],
     ['edited base+title (base takes priority)', makePrContext({
+      runId: '50423800007',
       action: 'edited',
       baseSha: SHA_B2,
       mergeSha: SHA_M2,
@@ -400,9 +412,10 @@ function assertC1aEventContract(source) {
         title: { from: 'previous title' },
       },
     })],
-    ['edited ambiguous (no changes payload)', makePrContext({ action: 'edited' })],
-    ['edited ambiguous (empty changes object)', makePrContext({ action: 'edited', changes: {} })],
+    ['edited ambiguous (no changes payload)', makePrContext({ runId: '50423800003', action: 'edited' })],
+    ['edited ambiguous (empty changes object)', makePrContext({ runId: '50423800004', action: 'edited', changes: {} })],
     ['edited ambiguous (unknown changes key)', makePrContext({
+      runId: '50423800008',
       action: 'edited',
       changes: { unknown_field: { from: 'x' } },
     })],
@@ -418,8 +431,8 @@ function assertC1aEventContract(source) {
 
     const group = evaluateWorkflowField(workflow.concurrency.group, { github });
     const cancel = evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github });
-    assert.equal(group, `ci-pr-${github.event.pull_request.number}`, `${label}: must share PR concurrency group`);
-    assert.equal(cancel, true, `${label}: must cancel obsolete PR runs`);
+    assert.equal(group, `ci-run-${github.run_id}`, `${label}: r4 isolates every PR run in its own run-ID group`);
+    assert.equal(cancel, false, `${label}: r4 never cancels a PR run`);
 
     const runName = evaluateWorkflowField(workflow['run-name'], { github });
     assert.equal(
@@ -428,6 +441,28 @@ function assertC1aEventContract(source) {
       `${label}: run-name must pin PR, B, H, and M`,
     );
   }
+
+  // r4 supersession: qualifying events at the same head H, including a retarget and an
+  // ambiguous edit, with distinct run IDs resolve to independent groups, none cancelling.
+  const sameHead = [
+    makePrContext({ action: 'opened', baseRef: 'main', runId: '50500000001' }),
+    makePrContext({ action: 'synchronize', mergeSha: SHA_M2, runId: '50500000002' }),
+    makePrContext({ action: 'reopened', runId: '50500000003' }),
+    makePrContext({
+      action: 'edited', baseSha: SHA_B2, mergeSha: SHA_M2, runId: '50500000004',
+      changes: { base: { ref: { from: 'feat/parent' }, sha: { from: SHA_B1 } } },
+    }),
+    makePrContext({ action: 'edited', runId: '50500000005' }),
+    makePrContext({ action: 'edited', changes: { title: { from: 'old' } }, runId: '50500000006' }),
+  ];
+  const sameHeadGroups = sameHead.map((github) => {
+    assert.equal(github.event.pull_request.head.sha, SHA_H1);
+    assert.equal(scheduledGraph(workflow, github).legs, 19);
+    assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github }), false,
+      'r4: same-head events never cancel each other');
+    return evaluateWorkflowField(workflow.concurrency.group, { github });
+  });
+  assert.equal(new Set(sameHeadGroups).size, sameHead.length, 'r4: same-head events never share a group');
 
   // B/H/M identity sensitivity: retarget (B/M change with same H) and sync (H/M change) produce distinct run-names.
   const openRunName = evaluateWorkflowField(workflow['run-name'], {
@@ -489,7 +524,7 @@ function assertC1aEventContract(source) {
     assert.notEqual(runName, openRunName, 'metadata edit must never share full PR run-name prefix');
   }
 
-  // Missing PR number fails closed out of the PR concurrency group (cannot collide or cancel).
+  // Missing PR number stays in its own run-ID group (cannot collide or cancel).
   const missingPrNumber = makePrContext({ action: 'edited', number: null, runId: '50423877777' });
   assert.equal(evaluateWorkflowField(workflow.concurrency.group, { github: missingPrNumber }), 'ci-run-50423877777');
   assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github: missingPrNumber }), false);
@@ -497,6 +532,12 @@ function assertC1aEventContract(source) {
   // Away cases: PR targeting another branch or edited away from main never qualifies main.
   for (const [label, github] of [
     ['open targeting non-main', makePrContext({ action: 'opened', baseRef: 'feat/parent' })],
+    // r4: exact base matching at dispatch; a case-folded `MAIN` or `Main` never qualifies main.
+    ['open targeting MAIN', makePrContext({ action: 'opened', baseRef: 'MAIN' })],
+    ['retarget to MAIN', makePrContext({
+      action: 'edited', baseRef: 'MAIN', changes: { base: { ref: { from: 'main' }, sha: { from: SHA_B1 } } },
+    })],
+    ['ambiguous edit on Main', makePrContext({ action: 'edited', baseRef: 'Main' })],
     ['edited away from main', makePrContext({
       action: 'edited',
       baseRef: 'feat/other',
@@ -539,6 +580,7 @@ function assertC1aEventContract(source) {
     H: '${{ github.event.pull_request.head.sha }}',
     M: '${{ github.sha }}',
     PR: '${{ github.event.pull_request.number }}',
+    ACTION: '${{ github.event.action }}',
   });
   const prodLinesSteps = prodLines.steps.map((s) => String(s.run ?? '')).join('\n');
   assert.doesNotMatch(prodLinesSteps, /\$\{\{/);
@@ -549,34 +591,30 @@ test('C1a: ci.yml restores retarget coverage, isolates metadata edits, and pins 
   assertC1aEventContract(CI_WORKFLOW_SOURCE);
 });
 
-test('C1a negative controls reject missing retargets, metadata cancellation, shared prefixes, and privilege escalation', () => {
+test('C1a and r4 negative controls reject missing retargets, PR cancellation, shared groups, shared prefixes, and privilege escalation', () => {
   const mutations = [
-    ['drop edited type', (src) => src.replace('types: [opened, synchronize, reopened, edited]', 'types: [opened, synchronize, reopened]')],
-    ['switch to pull_request_target', (src) => src.replace('  pull_request:\n', '  pull_request_target:\n')],
-    ['drop main branch filter on PR', (src) => src.replace('  pull_request:\n    branches: [main]', '  pull_request:\n    branches: [main, dev]')],
-    ['cancel on metadata edit', (src) => src.replace(
-      "cancel-in-progress: >-\n    ${{ github.event_name == 'pull_request'\n    && github.event.pull_request.number != null\n    && !(github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}",
-      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-    )],
-    ['share PR concurrency group on metadata edit', (src) => src.replace(
-      "group: >-\n    ${{ github.workflow }}-${{ github.event_name == 'pull_request'\n    && github.event.pull_request.number != null\n    && !(github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))\n    && format('pr-{0}', github.event.pull_request.number)\n    || format('run-{0}', github.run_id) }}",
-      "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}",
-    )],
-    ['treat base+body edit as metadata', (src) => src.replaceAll('&& !github.event.changes.base ', '')],
-    ['treat ambiguous edit as metadata', (src) => src.replaceAll('&& (github.event.changes.title != null || github.event.changes.body != null)', '')],
-    ['reuse full PR run-name prefix for metadata', (src) => src.replace("'pr-meta'", "'pr'")],
-    ['drop base SHA from run-name', (src) => src.replace('github.event.pull_request.base.sha,', "'static-base',")],
-    ['drop head SHA from run-name', (src) => src.replace('github.event.pull_request.head.sha,', "'static-head',")],
-    ['drop merge SHA from run-name', (src) => src.replace('github.sha)', "'static-merge')")],
-    ['interpolate PR title in run-name', (src) => src.replace('github.event.pull_request.base.sha,', 'github.event.pull_request.title,')],
-    ['escalate workflow permissions to write', (src) => src.replace('permissions:\n  contents: read', 'permissions:\n  contents: write')],
-    ['omit explicit read-only permissions', (src) => src.replace('permissions:\n  contents: read\n', '')],
+    ['drop edited type', (src) => src.replace('types: [opened, synchronize, reopened, edited]', 'types: [opened, synchronize, reopened]'), /must explicitly include edited/],
+    ['switch to pull_request_target', (src) => src.replace('  pull_request:\n', '  pull_request_target:\n'), /pull_request_target is forbidden/],
+    ['drop main branch filter on PR', (src) => src.replace('  pull_request:\n    branches: [main]', '  pull_request:\n    branches: [main, dev]'), /PR branch filter is exactly \[main\]/],
+    ['cancel PR runs', (src) => src.replace('  cancel-in-progress: false\n', "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"), /r4: one run-ID group/],
+    ['share a PR concurrency group', (src) => src.replace('  group: ${{ github.workflow }}-run-${{ github.run_id }}\n',
+      "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}\n"), /r4: one run-ID group/],
+    ['add a job concurrency group', (src) => src.replace('  security-debt:\n', '  security-debt:\n    concurrency:\n      group: security-debt\n'), /r4: no job concurrency groups/],
+    ['treat base+body edit as metadata', (src) => src.replaceAll('&& !github.event.changes.base ', ''), /run-name must pin/],
+    ['treat ambiguous edit as metadata', (src) => src.replaceAll('&& (github.event.changes.title != null || github.event.changes.body != null)', ''), /run-name must pin/],
+    ['reuse full PR run-name prefix for metadata', (src) => src.replace("'pr-meta'", "'pr'"), /distinct metadata run-name prefix/],
+    ['drop base SHA from run-name', (src) => src.replace('github.event.pull_request.base.sha,', "'static-base',"), /run-name must pin/],
+    ['drop head SHA from run-name', (src) => src.replace('github.event.pull_request.head.sha,', "'static-head',"), /run-name must pin/],
+    ['drop merge SHA from run-name', (src) => src.replace('github.sha)', "'static-merge')"), /run-name must pin/],
+    ['interpolate PR title in run-name', (src) => src.replace('github.event.pull_request.base.sha,', 'github.event.pull_request.title,'), /never interpolate/],
+    ['escalate workflow permissions to write', (src) => src.replace('permissions:\n  contents: read', 'permissions:\n  contents: write'), /read-only contents permission/],
+    ['omit explicit read-only permissions', (src) => src.replace('permissions:\n  contents: read\n', ''), /read-only contents permission/],
   ];
 
-  for (const [label, mutate] of mutations) {
+  for (const [label, mutate, expected] of mutations) {
     const mutated = mutate(CI_WORKFLOW_SOURCE);
     assert.notEqual(mutated, CI_WORKFLOW_SOURCE, `negative control "${label}" must actually mutate ci.yml`);
-    assert.throws(() => assertC1aEventContract(mutated), `negative control "${label}" must fail`);
+    assert.throws(() => assertC1aEventContract(mutated), expected, `negative control "${label}" must fail with ${expected}`);
   }
 });
 
@@ -585,19 +623,19 @@ test('C1b fallback negative controls reject metadata suppression, substitute nam
     + ' && (github.event.changes.title != null || github.event.changes.body != null))';
   const mutations = [
     ['suppress security-debt on metadata edits', (src) => src.replace(
-      '  security-debt:\n', `  security-debt:\n    if: \${{ ${metaGuard} }}\n`)],
+      '  security-debt:\n', `  security-debt:\n    if: \${{ ${metaGuard} }}\n`), /keeps C1a full CI/],
     ['suppress the build matrix on metadata edits', (src) => src.replace(
-      /(\n  build-and-test:\n[\s\S]*?\n    if: )\$\{\{ always\(\) \}\}\n/, `$1\${{ always() && ${metaGuard} }}\n`)],
+      /(\n  build-and-test:\n[\s\S]*?\n    if: )\$\{\{ always\(\) \}\}\n/, `$1\${{ always() && ${metaGuard} }}\n`), /keeps C1a full CI/],
     ['rename security-debt to a metadata-only name', (src) => src.replace(
-      '  security-debt:\n', "  security-debt:\n    name: 'metadata-only / security-debt'\n")],
+      '  security-debt:\n', "  security-debt:\n    name: 'metadata-only / security-debt'\n"), /exact existing check contexts/],
     ['give security-debt an expression name', (src) => src.replace(
-      '  security-debt:\n', "  security-debt:\n    name: ${{ github.event_name == 'pull_request' && 'security-debt' || 'security-debt' }}\n")],
+      '  security-debt:\n', "  security-debt:\n    name: ${{ github.event_name == 'pull_request' && 'security-debt' || 'security-debt' }}\n"), /no expression in a job name/],
     ['exclude a required build leg', (src) => src.replace(
-      '        node: ["22", "24"]\n    steps:', '        node: ["22", "24"]\n        exclude:\n          - node: "22"\n    steps:')],
+      '        node: ["22", "24"]\n    steps:', '        node: ["22", "24"]\n        exclude:\n          - node: "22"\n    steps:'), /matrix exclude is not modelled/],
   ];
-  for (const [label, mutate] of mutations) {
+  for (const [label, mutate, expected] of mutations) {
     const mutated = mutate(CI_WORKFLOW_SOURCE);
     assert.notEqual(mutated, CI_WORKFLOW_SOURCE, `negative control "${label}" must actually mutate ci.yml`);
-    assert.throws(() => assertC1aEventContract(mutated), `negative control "${label}" must fail`);
+    assert.throws(() => assertC1aEventContract(mutated), expected, `negative control "${label}" must fail with ${expected}`);
   }
 });
