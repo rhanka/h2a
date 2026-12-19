@@ -1064,7 +1064,7 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
 describe('G2 path policy (structural low-risk eligibility only; no gate relaxation)', () => {
   const load = () => import('./prod-lines-policy.mjs');
   const M = (path, extra = {}) => ({ path, oldPath: null, status: 'M', oldMode: '100644', newMode: '100644', binary: false, lossy: false, ...extra });
-  const classify = async (rows) => (await load()).classifyPaths(rows, { isProductionPath });
+  const classify = async (rows, baseMode = () => '100644') => (await load()).classifyPaths(rows, { isProductionPath, baseMode });
   const ROOT = join(HERE, '..');
   // At least one real path per sensitive row of design r2 section 3 (several hit only their own row's rule).
   const SENSITIVE_ROWS = {
@@ -1116,6 +1116,12 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
     assert.equal(isSensitive('packages/x/.gitattributes'), true);
     assert.equal(isSensitive('apps/focus/src/routes/a/b.ts'), true);
     assert.equal(isSensitive('packages/x/Trust.ts'), false);
+    // Global named-boundary rule alone: a real leaf name, and a sensitive directory component over an ordinary leaf.
+    assert.equal(readFileSync(join(ROOT, 'docs/governance/agent-release-policy.md')).length >= 0, true);
+    for (const p of ['docs/governance/agent-release-policy.md', 'docs/plan/security/notes.md']) {
+      const r = await classify([M('packages/track/src/report/friendly.ts'), M(p)]);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'sensitive', [p]], p);
+    }
     for (const p of ['packages/h2a-runtime/src/cli-help-groups.tsx', 'packages/h2a-runtime/src/human-output/catalog-de.ts',
       'packages/track/src/report/friendly/a.ts', 'packages/Track/src/report/friendly.ts', 'packages/focus/src/render/terminal.ts.bak',
       'packages/h2a/src/admission.js', 'BRANCH.MD', 'plan/BRANCH_x.md']) {
@@ -1155,18 +1161,34 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
   it('requires modified regular non-executable text on both sides: new, deleted, renamed, mode, binary, link and gitlink rows fail', async () => {
     const src = 'packages/track/src/report/friendly.ts', test = 'packages/track/src/report/audit.test.ts';
     for (const extra of [{ status: 'A', oldMode: '000000' }, { status: 'D', newMode: '000000' }, { newMode: '100755' },
-      { binary: true }, { status: 'T', newMode: '120000' }, { oldMode: '160000', newMode: '160000' }, { status: 'R', oldPath: 'packages/track/src/report/old.ts' }]) {
+      { binary: true }, { status: 'T', newMode: '120000' }, { oldMode: '160000', newMode: '160000' }]) {
       for (const [p, other] of [[src, test], [test, src]]) {
         const r = await classify([M(other), M(p, extra)]);
         assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', [p]], `${p} ${JSON.stringify(extra)}`);
       }
     }
+    // Same-role renames (source to source, companion to companion) are still not modifications.
+    for (const [p, old, other] of [[src, 'packages/track/src/report/stage-status-lexicon.ts', test], [test, 'packages/track/src/report/old.test.ts', src]]) {
+      const r = await classify([M(other), M(p, { status: 'R', oldPath: old })]);
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', [p]], p);
+    }
+  });
+  it('requires every source and companion to exist on the verified base B as a regular file, whatever the diff rows say', async () => {
+    const rows = [M('packages/track/src/report/friendly.ts'), M('docs/plan/notes.md')];
+    assert.equal((await classify(rows)).eligible, true);
+    for (const [p, mode] of [['docs/plan/notes.md', null], ['packages/track/src/report/friendly.ts', null], ['docs/plan/notes.md', '100755']]) {
+      const r = await classify(rows, (x) => (x === p ? mode : '100644'));
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', [p]], p);
+    }
+    const { classifyPaths } = await load();
+    assert.throws(() => classifyPaths(rows, { isProductionPath }), /baseMode/);
   });
   it('rejects unsafe names: backslash, control characters, lossy decode and case/Unicode alias collisions', async () => {
     const src = M('packages/track/src/report/friendly.ts');
     for (const rows of [[src, M('docs/plan/a\\b.md')], [src, M('docs/plan/a\nb.md')], [src, M('docs/plan/a\x7fb.md')],
       [src, M('docs/plan/\ufffd.md', { lossy: true })], [src, M('docs/plan/Note.md'), M('docs/plan/note.md')],
-      [src, M('docs/plan/caf\u00e9.md'), M('docs/plan/cafe\u0301.md')]]) {
+      [src, M('docs/plan/caf\u00e9.md'), M('docs/plan/cafe\u0301.md')], [src, M('docs/plan/a\u0085b.md')], [src, M('docs/plan/a\u009bb.md')],
+      [src, M('docs/plan/\u03c3.md'), M('docs/plan/\u03c2.md')], [src, M('docs/plan/\u00e9t\u00e9.md')]]) {
       const r = await classify(rows);
       assert.deepEqual([r.eligible, r.reason], [false, 'unsafe-path'], JSON.stringify(rows.map((x) => x.path)));
     }
@@ -1182,8 +1204,11 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
     const into = M('packages/h2a/src/envelope.ts', { status: 'R', oldPath: 'docs/plan/envelope.md' });
     assert.deepEqual((await classify([src, out])).paths, ['packages/h2a/src/authority.ts']);
     assert.deepEqual((await classify([src, into])).paths, ['packages/h2a/src/envelope.ts']);
-    const cross = M('packages/track/src/report/friendly.ts', { status: 'R', oldPath: 'packages/h2a-runtime/src/cli-help-groups.ts' });
-    assert.equal((await classify([cross])).eligible, false);
+    // A rename across families or roles is mixed and reports both endpoints.
+    for (const old of ['packages/h2a-runtime/src/cli-help-groups.ts', 'packages/track/src/report/audit.test.ts', 'docs/plan/friendly.md', 'packages/track/src/report/old.ts']) {
+      const cross = M('packages/track/src/report/friendly.ts', { status: 'R', oldPath: old });
+      assert.deepEqual(await classify([cross]), { eligible: false, family: null, reason: 'mixed', paths: [old, cross.path] }, old);
+    }
   });
   it('classifies a real Git inventory: deleted signer wins over an eligible edit; the edit alone is eligible', async () => {
     const lab = scopedMkdtemp('prod-lines-policy-', process.cwd(), 'tests');
@@ -1201,9 +1226,36 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
       unlinkSync(join(lab, 'packages/h2a/src/signature.ts'));
       g(['commit', '-qam', 'delete signer']);
       const read = (head) => diff.readInventory(base, head, { cwd: lab, isProductionPath }).rows;
-      assert.deepEqual(await classify(read(edit)), { eligible: true, family: 'track-display', reason: 'eligible', paths: [] });
-      const r = await classify(read(g(['rev-parse', 'HEAD'])));
+      const { readBaseModes } = await load();
+      const onBase = readBaseModes(base, { cwd: lab });
+      assert.deepEqual(await classify(read(edit), onBase), { eligible: true, family: 'track-display', reason: 'eligible', paths: [] });
+      const r = await classify(read(g(['rev-parse', 'HEAD'])), onBase);
       assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'sensitive', ['packages/h2a/src/signature.ts']]);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+  it('moved base: B deleted a companion after the branch point; same three-dot rows, eligibility follows B (real Git)', async () => {
+    const lab = scopedMkdtemp('prod-lines-policy-', process.cwd(), 'tests');
+    const g = (args) => { const r = spawnSync('git', ['-C', lab, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+    const put = (p, c) => { mkdirSync(join(lab, dirname(p)), { recursive: true }); writeFileSync(join(lab, p), c); };
+    try {
+      g(['init', '-q', '-b', 'main']);
+      put('packages/track/src/report/friendly.ts', 'a\n');
+      put('docs/plan/notes.md', 'n\n');
+      g(['add', '-A']); g(['commit', '-qm', 'E']);
+      const e = g(['rev-parse', 'HEAD']);
+      g(['rm', '-q', 'docs/plan/notes.md']); g(['commit', '-qm', 'B deletes notes']);
+      const b = g(['rev-parse', 'HEAD']);
+      g(['checkout', '-q', '-b', 'pr', e]);
+      put('packages/track/src/report/friendly.ts', 'a\nb\n'); put('docs/plan/notes.md', 'n\nm\n');
+      g(['commit', '-qam', 'H']);
+      const h = g(['rev-parse', 'HEAD']);
+      const { readBaseModes } = await load();
+      const rows = diff.readInventory(b, h, { cwd: lab, isProductionPath }).rows;
+      assert.deepEqual(rows, diff.readInventory(e, h, { cwd: lab, isProductionPath }).rows);
+      assert.equal((await classify(rows, readBaseModes(e, { cwd: lab }))).eligible, true);
+      const r = await classify(rows, readBaseModes(b, { cwd: lab }));
+      assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'not-modified-regular', ['docs/plan/notes.md']]);
+      assert.throws(() => readBaseModes('0'.repeat(40), { cwd: lab }), /base tree/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 });
