@@ -8,6 +8,7 @@ import { readBootId } from "../proc-identity.js";
 import { sweepExpiredWebjobs } from "../subcontractors/webjobs-proc.js";
 import type { SweepResult } from "../subcontractors/webjobs-proc.js";
 import type { ExternalJobState } from "../subcontractors/webjobs-schema.js";
+import type { WebLaneRow, WebLaneUsage } from "../subcontractors/webjobs-lanes.js";
 import { panelDisplayColumns } from "./right-panel.js";
 
 /** The ruling's cadence: five seconds, not a test constant to drift. */
@@ -139,4 +140,12 @@ export function formatSubcontractedRow(child: WebjobRowChild, budgetCols: number
   if (fitted.trim() !== "") return fitted;
   for (const candidate of [truncateDisplayCols(child.label, budgetCols), ...(rawOrder === undefined ? [] : [ellipsizeDisplayCols(rawOrder, budgetCols)]), ...(rawBadge === undefined ? [] : [ellipsizeDisplayCols(rawBadge, budgetCols)])]) if (candidate.trim() !== "") return candidate;
   return truncateDisplayCols("\u2026", budgetCols);
+}
+/** Web lanes H2: the pane's lane block, one line per lane then one per (model, alias); empty ledger, no block. */
+export function webLaneLines(projection: { lanes: readonly WebLaneRow[]; usage: readonly WebLaneUsage[] }): string[] {
+  if (projection.lanes.length === 0 && projection.usage.length === 0) return [];
+  return ["WEB LANES",
+    ...projection.lanes.map(row => [row.lane, row.account, row.state, formatWebjobDuration(row.elapsedMs),
+      ...(row.holdReason === null ? [] : [`hold:${row.holdReason}`])].join(" ")),
+    ...projection.usage.map(item => `${item.model} ${item.account} 3h:${item.last3h} 24h:${item.last24h} cost:${item.cost}`)];
 }

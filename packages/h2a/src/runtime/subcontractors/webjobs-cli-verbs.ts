@@ -9,7 +9,7 @@
 import { parseArgs } from "node:util";
 
 import { deriveWebjobSigner } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-import { foldWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import { foldWebjobs, projectWebLanes } from "@sentropic/h2a-runtime/subcontractors/webjobs";
 import type { ExternalJobRecord, ProcessIdentity, WebjobCode, WebjobMutation }
   from "@sentropic/h2a-runtime/subcontractors/webjobs";
 
@@ -128,11 +128,13 @@ export function listBody(deps: ListBodyDeps, values: Record<string, unknown>) {
     reporterUuid: record.reporterUuid, queue: record.queue ?? null, model: record.model, label: record.label,
     order: record.order ?? null, state: record.state, staleReason: record.staleReason ?? null,
     exitCode: record.exitCode ?? null, enqueuedAt: record.enqueuedAt, startedAt: record.startedAt ?? null,
-    endedAt: record.endedAt ?? null, effectiveEndAt: record.effectiveEndAt ?? null, durationMs: record.durationMs });
+    endedAt: record.endedAt ?? null, effectiveEndAt: record.effectiveEndAt ?? null, durationMs: record.durationMs,
+    slot: record.slot ?? null, account: record.account ?? null, holdReason: record.holdReason ?? null });
   /* `--conductor-uuid` and `--active` are query filters, never an isolation boundary (r2 §0). */
   const conductorUuid = values["conductor-uuid"];
   const jobs = [...folded.records.values()]
     .filter(record => (values.active !== true || record.state === "queued" || record.state === "running") &&
       (conductorUuid === undefined || record.conductorUuid === conductorUuid)).map(row);
-  return { ok: true, v: 1, generatedAt: new Date(deps.nowMs).toISOString(), jobs };
+  /* Web lanes H2: lanes and usage cover the whole ledger, like the pane, whatever the filters. */
+  return { ok: true, v: 1, generatedAt: new Date(deps.nowMs).toISOString(), jobs, ...projectWebLanes(folded, deps.nowMs) };
 }
