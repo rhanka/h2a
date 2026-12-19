@@ -29,13 +29,15 @@ const UNSAFE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
 
 /**
  * An option label as copied into the response line. Like a comment it must not cut
- * the line: control and BiDi characters fold to spaces, `·` becomes `/`, a
- * `(commentaire :` opener becomes `[commentaire :`, whitespace collapses and the
- * edges are trimmed, so `parseResponseLine()` reads back exactly this text.
+ * the line: control and BiDi characters fold to spaces, `·` becomes `/`, every
+ * whitespace run (any Unicode space: NBSP, U+202F, tab...) collapses to one space and
+ * the edges are trimmed; only then does any `(commentaire :` opener, whatever its case
+ * or spacing, become `[commentaire :`, so no label can forge a comment and
+ * `parseResponseLine()` reads back exactly this text.
  */
 export function formatOptionLabel(label: string | undefined): string {
   return (label ?? '').replace(UNSAFE, ' ').replace(/·/g, '/')
-    .replace(/\((?=commentaire :)/gi, '[').replace(/\s+/g, ' ').trim();
+    .replace(/\s+/g, ' ').trim().replace(/\((?=\s*commentaire\s*:)/gi, '[');
 }
 
 export function formatAnswerComment(comment: string | undefined): string {
