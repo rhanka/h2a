@@ -10,8 +10,7 @@ import { HOST_FAULT_COUNTERS, recordHostFault } from "./fault-counters.js";
 import {
   NativeTerminalHost,
   defaultOwnerHostProbe,
-  redactScrubber,
-  type BoundScrubber,
+  redactScrubber, type BoundScrubber,
   readProcessStartTime,
   type NativeTerminalControllerActivity,
   type NativeTerminalControllerLease,
@@ -195,9 +194,6 @@ function createOptions(params: unknown): NativeTerminalCreateOptions {
   if (sessionClass !== undefined && sessionClass !== "human" && sessionClass !== "background") {
     throw new TypeError("terminal sessionClass must be human or background");
   }
-  if (options.redactFile !== undefined && typeof options.redactFile !== "string") {
-    throw new TypeError("terminal redactFile must be a path string");
-  }
   return {
     ...(options.launchFence !== undefined ? { launchFence: {
       generation: requiredIdentifier(requiredRecord(options.launchFence, "launch fence").generation, "launch generation"),
@@ -212,7 +208,6 @@ function createOptions(params: unknown): NativeTerminalCreateOptions {
     rows: requiredInteger(options.rows, "terminal rows"),
     ...(memoryPolicy !== undefined ? { memoryPolicy } : {}),
     ...(sessionClass !== undefined ? { sessionClass } : {}),
-    ...(options.redactFile !== undefined ? { redactFile: options.redactFile as string } : {}),
   };
 }
 
@@ -261,8 +256,7 @@ function releaseConnectionLeases(host: NativeTerminalHost, context: ConnectionCo
   context.leases.clear();
 }
 
-function dispatch(host: NativeTerminalHost, context: ConnectionContext, request: NativeTerminalRequest,
-  scrubber?: BoundScrubber): unknown {
+function dispatch(host: NativeTerminalHost, context: ConnectionContext, request: NativeTerminalRequest, scrubber?: BoundScrubber): unknown {
   const params = request.params;
   switch (request.operation) {
     case "ping":
@@ -604,10 +598,7 @@ function consumeFrames(host: NativeTerminalHost, context: ConnectionContext, chu
       continue;
     }
     let scrubber: BoundScrubber | undefined; // #1140: consumed at parse, so no later exit leaves the one-shot file
-    try {
-      const file = request.operation === "create" ? request.params?.redactFile : undefined;
-      scrubber = redactScrubber(typeof file === "string" ? file : undefined);
-    } catch (error) {
+    try { scrubber = request.operation === "create" ? redactScrubber(request.params?.redactFile) : undefined; } catch (error) {
       if (!writeError(context, request.id, "operation-failed", error)) return;
       continue;
     }
