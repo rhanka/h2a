@@ -7200,8 +7200,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           return;
         }
         if (vibeHeadless) {
-          if (opts.role !== undefined && opts.role !== "build") {
-            process.stderr.write("[h2a] Vibe headless is reserved for delegated builds\n");
+          if (opts.role !== undefined && opts.role !== "build" && opts.role !== "review") {
+            process.stderr.write("[h2a] Vibe headless is reserved for delegated builds and reviews\n");
             process.exitCode = 2;
             return;
           }
