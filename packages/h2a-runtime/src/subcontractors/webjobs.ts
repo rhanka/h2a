@@ -15,6 +15,7 @@ import type { ExternalJobRecord, ExternalJobSource, ExternalJobState, StaleReaso
 export * from "./webjobs-schema.js";
 export * from "./webjobs-compact.js";
 export * from "./webjobs-fold.js";
+export * from "./webjobs-lanes.js";
 export { appendLine, createJournal, parseJournal, readJournal, recoverTail, syncAll, webjobPaths,
   withJournalLock } from "./webjobs-journal.js";
 
