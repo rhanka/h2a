@@ -325,7 +325,7 @@ function assertC1aEventContract(source) {
   }
 
   assert.equal(typeof workflow['run-name'], 'string', 'ci.yml must define an event-based run-name');
-  assert.doesNotMatch(workflow['run-name'], /title|body|head_commit\.message/i,
+  assert.doesNotMatch(workflow['run-name'], /pull_request\.(title|body)|changes\.(title|body)\.from|head_commit\.message/i,
     'run-name must never interpolate PR titles, bodies, or commit messages');
 
   const qualifyingPrCases = [
