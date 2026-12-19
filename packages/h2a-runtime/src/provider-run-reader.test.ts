@@ -48,7 +48,8 @@ createServer(c => { let buf = ""; c.setEncoding("utf8").on("data", d => { buf +=
   .listen(socket, () => chmodSync(socket, 0o600));
 `;
 
-const { providerLaunch, readPinnedProviderRuns } = await import("./provider-evidence.js");
+const { providerLaunch, readPinnedProviderRuns, wellFormed } = await import("./provider-evidence.js");
+const { readBootId, readMachineId } = await import("./proc-identity.js");
 const { startNativeSession, startNativeSessionSingleShot } = await import("./native-host.js");
 
 const L = 4100, P = 4101, Q = 4200, TTY = 34816, NS = "4026531836", NET = "4026531992";
@@ -70,8 +71,16 @@ const entry = (host: string) => join(dir, host);
 const launches = () => join(root, "provider-launches");
 const recordPath = () => join(launches(), readdirSync(launches())[0]!);
 const cmdline = (argv: readonly string[]) => argv.join("\0") + "\0";
-/** A sibling record carries a writer-shaped file name. */
-const SIB = "5".repeat(64);
+/** A sibling record is stored under the name the writer derives from its own frame, so only validation can refuse it. */
+const nameOf = (p: { bootId?: unknown; pidNamespace?: unknown; pid?: unknown; startTime?: unknown }) =>
+  digest([p.bootId, p.pidNamespace, String(p.pid), String(p.startTime)] as string[]);
+let placed = "";
+function put(record: { agentProcessIdentity: Record<string, unknown> }) {
+  if (placed) rmSync(placed, { force: true });
+  placed = join(launches(), nameOf(record.agentProcessIdentity));
+  writeFileSync(placed, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+  return placed;
+}
 
 function live(host: string, args: readonly string[], interpreted = false) {
   vfs.files.set("/etc/machine-id", "0123456789abcdef0123456789abcdef\n");
@@ -111,11 +120,12 @@ const runRow = (r: { pin: string; nativeId: string; generation: string; incarnat
 /** A second record for another pid, beside the valid one; only the prefilter sees it before refusal. */
 function sibling() {
   const record = JSON.parse(readFileSync(recordPath(), "utf8"));
-  writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, agentProcessIdentity: { ...record.agentProcessIdentity, pid: Q } }), { mode: 0o600 });
+  put({ ...record, agentProcessIdentity: { ...record.agentProcessIdentity, pid: Q } });
 }
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "prr-")));
+  placed = "";
   cwd = dir;
   birth = births += 10;
   root = join(dir, "store");
@@ -261,7 +271,7 @@ describe("15b-1 review fixes", () => {
 
   test("a FIFO among the records is refused promptly, without blocking on open", () => {
     launch(ARGS); qualify();
-    const fifo = join(launches(), "fifo");
+    const fifo = join(launches(), "f".repeat(64));
     execFileSync("mkfifo", ["-m", "600", fifo]);
     // Bounded: a blocking open is released by this writer after two seconds.
     children.push(spawn("timeout", ["5", "sh", "-c", 'sleep 2; : > "$0"', fifo], { stdio: "ignore" }));
@@ -357,7 +367,7 @@ describe("15b-1 review fix 2", () => {
     expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
     const record = JSON.parse(readFileSync(recordPath(), "utf8")), { bootId: _drop, ...frame } = record.agentProcessIdentity;
     for (const identity of [frame, { ...frame, bootId: "not-a-boot" }, { ...frame, pid: "4200" }, { ...frame, startTime: -1 }]) {
-      writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
+      put({ ...record, agentProcessIdentity: identity });
       expect(readPinnedProviderRuns(root), JSON.stringify(identity)).toEqual(refused);
     }
   });
@@ -397,7 +407,7 @@ describe("15b-1 final ruling", () => {
     launch(ARGS); qualify();
     const record = JSON.parse(readFileSync(recordPath(), "utf8")), frame = { ...record.agentProcessIdentity, pid: Q };
     for (const identity of [{ ...frame, pidNamespace: [NS] }, { ...frame, nsNet: [NET] }, { ...frame, nsNet: "net" }, { ...frame, pidNamespace: 4026531836 }]) {
-      writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
+      put({ ...record, agentProcessIdentity: identity });
       expect(readPinnedProviderRuns(root), JSON.stringify(identity)).toEqual(refused);
     }
   });
@@ -452,7 +462,7 @@ describe("15b-1 final ruling fix 2", () => {
     const record = JSON.parse(readFileSync(recordPath(), "utf8")), { argv: _drop, ...noArgv } = record, frame = { ...record.agentProcessIdentity, pid: Q };
     for (const row of [noArgv, { ...record, leaderBirth: "0" }, { ...record, parentBirth: "abc" }, { ...record, leaderBirth: 500 },
       { ...record, parentBirth: "0500" }, { ...record, leaderBirth: "99999999999999999999" }]) {
-      writeFileSync(join(launches(), SIB), JSON.stringify({ ...row, agentProcessIdentity: frame }), { mode: 0o600 });
+      put({ ...row, agentProcessIdentity: frame });
       expect(readPinnedProviderRuns(root), JSON.stringify(row)).toEqual(refused);
     }
   });
@@ -499,17 +509,17 @@ describe("15b-1 final ruling fix 3 (exhaustive validation sweep)", () => {
       ["frame key", {}, { extra: 1 }], ["startTime", {}, { startTime: "600" }],
     ];
     for (const [label, fields, identity] of rows) {
-      writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, ...fields, agentProcessIdentity: { ...frame, ...identity } }), { mode: 0o600 });
+      put({ ...record, ...fields, agentProcessIdentity: { ...frame, ...identity } });
       expect(readPinnedProviderRuns(root), label).toEqual(refused);
     }
-    rmSync(join(launches(), SIB));
+    rmSync(placed);
     expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
   });
 
   test("beside a valid run, a record whose file name is not a writer digest refuses the scan", () => {
     launch(ARGS); qualify(); sibling();
-    writeFileSync(join(launches(), "sibling"), readFileSync(join(launches(), SIB)), { mode: 0o600 });
-    rmSync(join(launches(), SIB));
+    writeFileSync(join(launches(), "sibling"), readFileSync(placed), { mode: 0o600 });
+    rmSync(placed);
     expect(readPinnedProviderRuns(root)).toEqual(refused);
   });
 
@@ -565,5 +575,128 @@ describe("15b-1 final ruling fix 3 (exhaustive validation sweep)", () => {
     expect(providerLaunch("claude", entry("claude"), ARGS, cwd, RUN, "other", { PATH: dir })(L, CLI, BOUND)).toBeUndefined();
     expect(providerLaunch("claude", entry("claude"), ARGS, cwd, "", "human", { PATH: dir })(L, CLI, BOUND)).toBeUndefined();
     expect(existsSync(launches())).toBe(false);
+  });
+});
+
+describe("15b-1 final ruling fix 4 (shared validators)", () => {
+  const M = 4150, OTHER_BOOT = "1f1e1d1c-1b1a-4918-9716-151413121110";
+  const raw = (pid: number, tail: string) => `${pid} (fix) ture) ${tail}`;
+  const ok = (ppid: number, pgrp: number, birth: string | number) => `S ${ppid} ${pgrp} ${L} ${TTY} ${P} 0 0 0 0 0 0 0 0 0 20 0 1 0 ${birth} 0 0`;
+  const stored = () => JSON.parse(readFileSync(recordPath(), "utf8"));
+
+  test("beside a valid run, an all-zero machine id in a writer-named record refuses the scan, as the writer's machine-id reader does", () => {
+    launch(ARGS); qualify();
+    const record = stored();
+    put({ ...record, agentProcessIdentity: { ...record.agentProcessIdentity, pid: Q, machineId: "0".repeat(32) } });
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    vfs.files.set("/etc/machine-id", `${"0".repeat(32)}\n`);
+    expect(readMachineId()).toBeUndefined();
+  });
+
+  test("beside a valid run, a valid record under another digest-shaped name refuses the scan before its absence is read", () => {
+    launch(ARGS); qualify();
+    const record = stored(), sib = { ...record, agentProcessIdentity: { ...record.agentProcessIdentity, pid: Q } };
+    writeFileSync(join(launches(), "a".repeat(64)), JSON.stringify(sib), { mode: 0o600 });
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    rmSync(join(launches(), "a".repeat(64)));
+    put(sib);
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+  });
+
+  test("beside a valid run, the provider stat sample that decides absence is the one parsed and validated", () => {
+    launch(ARGS); qualify(); sibling();
+    const path = `/proc/${Q}/stat`;
+    vfs.files.set(path, `${Q} (fixture`);
+    let reads = 0;
+    vfs.hook = p => { if (p === path && ++reads === 2) vfs.files.set(path, stat(Q, L, Q, 999)); };
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    vfs.hook = undefined;
+    vfs.files.set(path, stat(Q, L, Q, 999).replace("(fixture)", "fixture)"));
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    vfs.files.set(path, stat(Q, L, Q, 999));
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+  });
+
+  test("a padded, unterminated or doubly terminated kernel boot id refuses the scan instead of reading as another boot", () => {
+    launch(ARGS); qualify();
+    for (const boot of [` ${OTHER_BOOT}\n`, BOOT, `${BOOT}\n\n`, `${BOOT} \n`]) {
+      live("claude", ARGS); vfs.files.set("/proc/sys/kernel/random/boot_id", boot);
+      expect(readPinnedProviderRuns(root), JSON.stringify(boot)).toEqual(refused);
+    }
+    live("claude", ARGS);
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+  });
+
+  test("a relative executable link on the PTY leader or a zero birth on a noncandidate descendant refuses the scan", () => {
+    launch(ARGS); qualify();
+    live("claude", ARGS); vfs.links.set(`/proc/${L}/exe`, "bash");
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    for (const [b, expected] of [[0, refused], [700, undefined]] as const) {
+      live("claude", ARGS);
+      vfs.files.set(`/proc/${L}/task/${L}/children`, `${P} ${M} `).set(`/proc/${M}/stat`, raw(M, ok(L, M, b)))
+        .set(`/proc/${M}/cmdline`, "bash\0-c\0fixture\0").set(`/proc/${M}/task/${M}/children`, "");
+      vfs.links.set(`/proc/${M}/exe`, "/usr/bin/bash").set(`/proc/${M}/cwd`, cwd);
+      if (expected) expect(readPinnedProviderRuns(root), String(b)).toEqual(expected);
+      else expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    }
+  });
+
+  test("a foreground group change visible only on the final provider stat read refuses the scan", () => {
+    launch(ARGS); qualify();
+    const path = `/proc/${P}/stat`;
+    let total = 0;
+    vfs.hook = p => { if (p === path) total++; };
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    let reads = 0;
+    vfs.hook = p => { if (p === path && ++reads === total) vfs.files.set(path, stat(P, L, P, birth).replace(` ${TTY} ${P} `, ` ${TTY} ${Q} `)); };
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    expect(reads).toBe(total);
+  });
+
+  test("differential: for every field, the writer's acceptance function and the reader refuse exactly the same values", () => {
+    launch(ARGS); qualify();
+    const record = stored(), frame = { ...record.agentProcessIdentity, pid: Q };
+    const fields: [string, unknown[]][] = [
+      ["invocation", [record.invocation, "not-a-sha256", record.invocation.toUpperCase(), 7]], ["entry", [record.entry, "claude", "", 1]],
+      ["cwd", [record.cwd, "relative", "/a\0b"]], ["exe", [record.exe, "", "claude"]], ["run", [RUN, "", 1]],
+      ["host", ["claude", "codex", "unknown"]], ["launchId", [record.launchId, "not-a-uuid", record.launchId.toUpperCase()]],
+      ["sessionClass", ["human", "background", "other"]], ["pane", [undefined, "%1", "%x", 1]],
+      ["origin", [[], ["H2A_JOB_ID"], ["REMOTE_JOB_ID", "H2A_JOB_ID"], ["H2A_JOB_ID", "H2A_JOB_ID"], ["UNKNOWN"], "[]", undefined]],
+      ["pin", [PIN, OTHER, "", [PIN], undefined]], ["argv", [record.argv, record.argv.toUpperCase(), undefined]],
+      ["generation", ["gen-fixture", "", 7, undefined]], ["incarnation", ["inc-fixture", "", true, undefined]],
+      ["leader", [L, "4100", 0, -1, 1.5]], ["group", [P, 0, "4101"]], ["parent", [L, -1, 2 ** 53]], ["tty", [TTY, String(TTY), 0]],
+      ["leaderBirth", ["500", "0", "0500", 500, "99999999999999999999", "5e2"]], ["parentBirth", ["500", "abc", "0x1f4"]], ["extra", [undefined, 1]],
+    ];
+    const ids: [string, unknown[]][] = [
+      ["machineId", [frame.machineId, "0".repeat(32), "0123456789ABCDEF0123456789ABCDEF", "invalid", ` ${frame.machineId}`]],
+      ["bootId", [BOOT, OTHER_BOOT, BOOT.toUpperCase(), "not-a-boot", ` ${BOOT}`, undefined]],
+      ["pidNamespace", [NS, "0", [NS], 4026531836, "net"]], ["nsNet", [NET, "x", [NET]]], ["startTime", [600, "600", 0, -1]], ["pid", [Q, "4200", 0]],
+      ["extra", [undefined, 1]],
+    ];
+    const rows = [...fields.flatMap(([k, vs]) => vs.map(v => [`${k}=${JSON.stringify(v)}`, { ...record, [k]: v, agentProcessIdentity: frame }] as const)),
+      ...ids.flatMap(([k, vs]) => vs.map(v => [`id.${k}=${JSON.stringify(v)}`, { ...record, agentProcessIdentity: { ...frame, [k]: v } }] as const))];
+    let accepted = 0, refusedRows = 0;
+    for (const [label, value] of rows) {
+      const row = JSON.parse(JSON.stringify(value)), writer = wellFormed(row, row.agentProcessIdentity);
+      put(row);
+      const reader = readPinnedProviderRuns(root);
+      expect(reader.complete, label).toBe(writer);
+      if (writer) { accepted++; expect(reader.runs.map(r => r.pin), label).toEqual([PIN]); } else { refusedRows++; expect(reader, label).toEqual(refused); }
+    }
+    expect(accepted).toBeGreaterThan(20); expect(refusedRows).toBeGreaterThan(40);
+    // The live machine-id and boot readers the writer's frame uses accept a value exactly when the record validator does.
+    for (const [path, read, key] of [["/etc/machine-id", readMachineId, "machineId"], ["/proc/sys/kernel/random/boot_id", readBootId, "bootId"]] as const) {
+      for (const v of ids.find(([k]) => k === key)![1].filter((v): v is string => typeof v === "string")) {
+        vfs.files.set(path, `${v}\n`);
+        expect(read() === v, `${key} ${v}`).toBe(wellFormed(record, { ...record.agentProcessIdentity, [key]: v }));
+      }
+    }
+    // The real writer refuses to store exactly what the reader would refuse, here for the caller-supplied run and class.
+    for (const [run, sessionClass] of [[RUN, "background"], ["", "human"], [RUN, "other"]] as const) {
+      process.env.H2A_ROOT = join(dir, `w-${sessionClass}-${run.length}`);
+      live("claude", ARGS);
+      const out = providerLaunch("claude", entry("claude"), ARGS, cwd, run, sessionClass, { PATH: dir })(L, CLI, BOUND);
+      expect(out !== undefined, `${run}/${sessionClass}`).toBe(wellFormed({ ...record, run, sessionClass }, record.agentProcessIdentity));
+    }
   });
 });
