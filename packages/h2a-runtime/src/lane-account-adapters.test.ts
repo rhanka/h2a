@@ -1,8 +1,26 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+  writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Fault injection: record every created file and fail chosen opens/removals in the adapter module graph.
+const faults = vi.hoisted(() => ({ created: [] as string[], failOpen: (_: string) => false, failRm: (_: string) => false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const openSync = ((path: string, flags: number, mode?: number) => {
+    if (typeof flags === "number" && (flags & real.constants.O_CREAT) !== 0) {
+      if (faults.failOpen(String(path))) throw Object.assign(new Error("injected open fault"), { code: "EIO" });
+      faults.created.push(String(path));
+    }
+    return real.openSync(path, flags, mode);
+  }) as typeof real.openSync;
+  const rmSync = ((path: string, options?: Parameters<typeof real.rmSync>[1]) => {
+    if (faults.failRm(String(path))) throw Object.assign(new Error("injected rm fault"), { code: "EBUSY" });
+    return real.rmSync(path, options);
+  }) as typeof real.rmSync;
+  return { ...real, default: { ...real, openSync, rmSync }, openSync, rmSync };
+});
 import { LaneAccountSourceError, PROVIDER_ACCOUNT_SPECS, type LaneCredentialMaterial } from "../dist/lane-account-source.js";
 import { prepareLaneCredentialInjection } from "../dist/lane-account-adapters.js";
 
@@ -27,8 +45,13 @@ beforeEach(() => {
   writeFileSync(join(home, ".vibe", ".env"), `MISTRAL_API_KEY=${STALE}\n`);
   writeFileSync(join(home, ".vibe", "work.env"), `MISTRAL_API_KEY=${STALE}\n`);
   vi.stubEnv("XDG_RUNTIME_DIR", runtimeBase);
+  faults.created.length = 0;
+  faults.failOpen = () => false;
+  faults.failRm = () => false;
 });
 afterEach(() => {
+  faults.failOpen = () => false;
+  faults.failRm = () => false;
   vi.unstubAllEnvs();
   rmSync(base, { recursive: true, force: true });
 });
@@ -36,6 +59,14 @@ afterEach(() => {
 function walk(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
+}
+
+/** True when the canonical path or an ancestor holds a .git entry (a Git checkout or worktree). */
+function insideCheckout(path: string): boolean {
+  for (let dir = realpathSync(path); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return true;
+    if (dir === dirname(dir)) return false;
+  }
 }
 
 function reasonOf(run: () => unknown): string | undefined {
@@ -66,7 +97,11 @@ describe("prepareLaneCredentialInjection", () => {
     expect(reasonOf(() => prepareLaneCredentialInjection("gemini-cli", MATERIAL, opts({ verifiedProfiles: new Set(["gemini-cli"]) }))))
       .toBe("account-source-invalid");
     const verified = { verifiedProfiles: new Set(["vibe"]) };
-    expect(reasonOf(() => prepareLaneCredentialInjection("vibe", { ...MATERIAL, accessToken: `${TOKEN}\n` }, opts(verified))))
+    for (const accessToken of [`${TOKEN}\n`, "", undefined]) {
+      expect(reasonOf(() => prepareLaneCredentialInjection("vibe", { ...MATERIAL, accessToken } as LaneCredentialMaterial, opts(verified))))
+        .toBe("account-source-malformed");
+    }
+    expect(reasonOf(() => prepareLaneCredentialInjection("vibe", undefined as unknown as LaneCredentialMaterial, opts(verified))))
       .toBe("account-source-malformed");
     for (const laneId of ["", "..", "a/b", "lane\nx", "x".repeat(65)]) {
       expect(reasonOf(() => prepareLaneCredentialInjection("vibe", MATERIAL, opts({ ...verified, laneId })))).toBe("account-source-invalid");
@@ -81,7 +116,8 @@ describe("prepareLaneCredentialInjection", () => {
     const dir = injection.laneAuthDir;
     expect(relative(join(runtimeBase, "h2a-lane-auth"), dir)).toMatch(/^lane-fx-1-[0-9a-f]{16}$/);
     expect(dir.startsWith("/tmp/")).toBe(false);
-    expect(dir.startsWith(fileURLToPath(new URL(".", import.meta.url)))).toBe(false);
+    // The success fixture lives outside any Git checkout (the adapter refuses one; see the worktree test below).
+    expect(insideCheckout(dir)).toBe(false);
     const mode = (path: string) => statSync(path).mode & 0o777;
     expect(mode(dir)).toBe(0o700);
     expect(injection.secretFile).toBe(join(dir, "secret"));
@@ -145,5 +181,82 @@ describe("prepareLaneCredentialInjection", () => {
     expect(reasonOf(() => prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) }))))
       .toBe("account-source-unreadable");
     expect(walk(join(runtimeBase, "h2a-lane-auth"))).toEqual([]);
+  });
+
+  it("refuses an owner-matching runtime dir inside a Git checkout or worktree with account-source-runtime-in-worktree before writing any credential", () => {
+    expect(insideCheckout(base)).toBe(false);
+    for (const marker of ["dir", "file"] as const) {
+      const checkout = join(base, `checkout-${marker}`);
+      mkdirSync(checkout, { mode: 0o700 });
+      if (marker === "dir") mkdirSync(join(checkout, ".git"));
+      else writeFileSync(join(checkout, ".git"), "gitdir: /fixture/not-a-repo/.git/worktrees/fx\n");
+      const runtime = join(checkout, "nested", "run");
+      mkdirSync(runtime, { recursive: true, mode: 0o700 });
+      vi.stubEnv("XDG_RUNTIME_DIR", runtime);
+      expect(reasonOf(() => prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) }))))
+        .toBe("account-source-runtime-in-worktree");
+      expect(walk(checkout).filter(n => n.includes("h2a-lane-auth"))).toEqual([]);
+      expect(faults.created.filter(p => ["secret", "redact"].includes(basename(p)))).toEqual([]);
+    }
+  });
+
+  it("writes the secret and redact files last, after the isolated VIBE_HOME copies and env-pairs", () => {
+    const injection = prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) }));
+    const order = faults.created.filter(p => p.startsWith(injection.laneAuthDir)).map(p => relative(injection.laneAuthDir, p));
+    expect(order).toEqual(["vibe-home/config.toml", "vibe-home/trusted_folders.toml", "env-pairs", "secret", "redact"]);
+    injection.cleanup();
+  });
+
+  it("never opens a credential file when a non-secret preparation step fails", () => {
+    symlinkSync(join(home, ".vibe", ".env"), join(home, ".vibe", "hooks.toml"));
+    expect(reasonOf(() => prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) }))))
+      .toBe("account-source-unreadable");
+    faults.failOpen = p => basename(p) === "env-pairs";
+    rmSync(join(home, ".vibe", "hooks.toml"));
+    expect(reasonOf(() => prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) }))))
+      .toBe("account-source-unreadable");
+    expect(faults.created.filter(p => ["secret", "redact"].includes(basename(p)))).toEqual([]);
+    expect(walk(join(runtimeBase, "h2a-lane-auth"))).toEqual([]);
+  });
+
+  it("removes the lane dir, including the written secret, when a late credential write fails", () => {
+    faults.failOpen = p => basename(p) === "redact";
+    expect(reasonOf(() => prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) }))))
+      .toBe("account-source-unreadable");
+    expect(faults.created.some(p => basename(p) === "secret")).toBe(true);
+    expect(walk(join(runtimeBase, "h2a-lane-auth"))).toEqual([]);
+  });
+
+  it("reports account-source-cleanup-failed with the lane dir as recovery handle when rollback after a credential write fails", () => {
+    faults.failOpen = p => basename(p) === "redact";
+    faults.failRm = p => basename(dirname(p)) === "h2a-lane-auth";
+    let caught: unknown;
+    try { prepareLaneCredentialInjection("vibe", MATERIAL, opts({ verifiedProfiles: new Set(["vibe"]) })); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(LaneAccountSourceError);
+    const error = caught as LaneAccountSourceError & { laneAuthDir?: string };
+    expect(error.reason).toBe("account-source-cleanup-failed");
+    expect(error.message).not.toContain(TOKEN);
+    expect(relative(join(runtimeBase, "h2a-lane-auth"), error.laneAuthDir!)).toMatch(/^lane-fx-1-[0-9a-f]{16}$/);
+    expect(existsSync(join(error.laneAuthDir!, "secret"))).toBe(true);
+    faults.failRm = () => false;
+    rmSync(error.laneAuthDir!, { recursive: true, force: true });
+    expect(walk(join(runtimeBase, "h2a-lane-auth"))).toEqual([]);
+  });
+
+  it("pins per-lane 0700 dirs and 0600 handoff files (same-UID residual documented in arch-1140-r5 §2)", () => {
+    const verified = { verifiedProfiles: new Set(["vibe"]) };
+    const a = prepareLaneCredentialInjection("vibe", MATERIAL, opts({ ...verified, laneId: "lane-fx-a" }));
+    const b = prepareLaneCredentialInjection("vibe", MATERIAL, opts({ ...verified, laneId: "lane-fx-b" }));
+    const mode = (path: string) => statSync(path).mode & 0o777;
+    expect(mode(join(runtimeBase, "h2a-lane-auth"))).toBe(0o700);
+    expect(a.laneAuthDir).not.toBe(b.laneAuthDir);
+    for (const lane of [a, b]) {
+      expect(mode(lane.laneAuthDir)).toBe(0o700);
+      for (const file of [lane.secretFile, lane.redactFile, lane.envPairsFile!]) expect(mode(file)).toBe(0o600);
+      expect(statSync(lane.secretFile).uid).toBe(process.geteuid!());
+    }
+    a.cleanup();
+    expect(existsSync(b.secretFile)).toBe(true);
+    b.cleanup();
   });
 });
