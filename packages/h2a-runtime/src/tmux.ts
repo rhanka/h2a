@@ -161,6 +161,56 @@ const SCOPED_LAUNCH_PRELUDE = `if [ -n "$H2A_LAUNCH_TMPDIR" ]; then
   export HOME="$H2A_LAUNCH_HOME"
 fi`;
 
+// One-shot credential handoff for explicit-account lanes (#1140 §2). h2a_apply_cred_handoff runs only inside the CLI
+// subshell right before exec: it reads the secret, unlinks its file and exports it, so the outer wrapper, presence
+// sidecar and fallback shell never hold it. Any malformed, oversized or replayed handoff exits 126 before the CLI runs.
+// Cleanup removes only a dir shaped like the launcher handoff (<abs>/h2a-lane-auth/<lane>-<16 hex>, owned, not a link).
+const CREDENTIAL_HANDOFF_HELPERS = `
+h2a_cred_present() { [ -n "\${H2A_CRED_DIR:-}\${H2A_CRED_FILE:-}\${H2A_CRED_VAR:-}\${H2A_CRED_ENV_FILE:-}\${H2A_CRED_UNSET:-}" ]; }
+h2a_cred_dir_ok() {
+  [[ "\${H2A_CRED_DIR:-}" =~ ^/.+/h2a-lane-auth/[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$ && "$H2A_CRED_DIR" != *//* \\
+    && "$H2A_CRED_DIR" != */./* && "$H2A_CRED_DIR" != */../* ]] && [ -d "$H2A_CRED_DIR" ] && [ ! -L "$H2A_CRED_DIR" ] && [ -O "$H2A_CRED_DIR" ]
+}
+h2a_cred_unset_conflicts() {
+  local rest="\${H2A_CRED_UNSET:-}," name rc=0
+  while [ -n "$rest" ]; do
+    name="\${rest%%,*}"; rest="\${rest#*,}"
+    if [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]{0,63}$ && "$name" != H2A_CRED_* ]]; then unset "$name"; elif [ -n "$name" ]; then rc=1; fi
+  done
+  return "$rc"
+}
+h2a_cleanup_cred_handoff() {
+  if h2a_cred_dir_ok; then rm -rf -- "$H2A_CRED_DIR"; fi
+  h2a_cred_unset_conflicts || true
+  unset H2A_CRED_DIR H2A_CRED_FILE H2A_CRED_VAR H2A_CRED_ENV_FILE H2A_CRED_UNSET
+}
+h2a_cred_fail() { printf '[h2a] credential handoff refused\\n' >&2; h2a_cleanup_cred_handoff; exit 126; }
+h2a_apply_cred_handoff() {
+  set +x
+  h2a_cred_present || return 0
+  local val key line="" n=0
+  h2a_cred_dir_ok && [ "\${H2A_CRED_FILE:-}" = "$H2A_CRED_DIR/secret" ] && [[ "\${H2A_CRED_VAR:-}" =~ ^[A-Z][A-Z0-9_]{1,63}$ ]] \\
+    && [[ "$H2A_CRED_VAR" != H2A_CRED_* ]] && [ "\${H2A_CRED_ENV_FILE-$H2A_CRED_DIR/env-pairs}" = "$H2A_CRED_DIR/env-pairs" ] \\
+    && h2a_cred_unset_conflicts || h2a_cred_fail
+  if [ -n "\${H2A_CRED_ENV_FILE:-}" ]; then
+    [ -f "$H2A_CRED_ENV_FILE" ] && [ ! -L "$H2A_CRED_ENV_FILE" ] || h2a_cred_fail
+    while IFS= read -r -n 4097 line; do
+      key="\${line%%=*}"; (( \${#line} <= 4096 && ++n <= 16 )) || h2a_cred_fail
+      [[ "$line" == *=* && "$key" =~ ^[A-Z][A-Z0-9_]{1,63}$ && "$key" != H2A_CRED_* && "$key" != "$H2A_CRED_VAR" \\
+        && "\${line#*=}" == "$H2A_CRED_DIR"/* && "\${line#*=}" != */../* && "\${line#*=}" != */.. ]] || h2a_cred_fail
+      export "$key=\${line#*=}"; line=""
+    done < "$H2A_CRED_ENV_FILE" && [ -z "$line" ] || h2a_cred_fail
+    rm -f -- "$H2A_CRED_ENV_FILE"; [ ! -e "$H2A_CRED_ENV_FILE" ] || h2a_cred_fail
+  fi
+  [ -f "$H2A_CRED_FILE" ] && [ ! -L "$H2A_CRED_FILE" ] && IFS= read -r -n 65537 val < "$H2A_CRED_FILE" && [ -n "$val" ] \\
+    && (( \${#val} <= 65536 )) && [[ "$val" != *[[:cntrl:]]* ]] || h2a_cred_fail
+  rm -f -- "$H2A_CRED_FILE"; [ ! -e "$H2A_CRED_FILE" ] || h2a_cred_fail
+  export "$H2A_CRED_VAR=$val"; unset val
+  unset H2A_CRED_DIR H2A_CRED_FILE H2A_CRED_VAR H2A_CRED_ENV_FILE H2A_CRED_UNSET
+}
+trap h2a_cleanup_cred_handoff EXIT
+`;
+
 // The MCP reader sees EOF when the foreground CLI exits. Its input writer
 // stays with the wrapper, so neither the CLI nor its children can prolong
 // presence. The CLI sends its PID before exec so the reader can publish the
@@ -172,7 +222,7 @@ h2a_run_native_agent() {
   local -x H2A_NATIVE_PRESENCE_NAME="$h2a_presence_name" H2A_NATIVE_PRESENCE_BINDING="$h2a_presence_binding"
   exec {presence_fd}> >(
     IFS= read -r H2A_NATIVE_PRESENCE_PID || exit 0
-    export H2A_NATIVE_PRESENCE_PID
+    export H2A_NATIVE_PRESENCE_PID; h2a_cred_unset_conflicts; unset \${!H2A_CRED_@}
     H2A_MCP_CENTRAL=0 H2A_NATIVE_TARGET_SESSION="$H2A_NATIVE_PTY_SESSION" \\
       exec h2a mcp-serve --auto-open --host "$h2a_presence_profile" --wake native >/dev/null
   )
@@ -180,6 +230,7 @@ h2a_run_native_agent() {
     export ${APPLICATION_ROLE_ENV}=cli:$BASHPID H2A_NATIVE_PRESENCE_PID="$BASHPID"
     printf '%s\\n' "$H2A_NATIVE_PRESENCE_PID" >&"$presence_fd"
     exec {presence_fd}>&-
+    h2a_apply_cred_handoff
     exec "$@"
   )
   code=$?
@@ -199,13 +250,13 @@ function localWrapper(nativePresence: boolean): string {
   return `${SCOPED_LAUNCH_PRELUDE}
 ${DIRECT_ROUTING_SCRUB_PRELUDE}
 ${CALLER_SESSION_SCRUB_PRELUDE}
-${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}relaunch="$0"; cli="$1"; shift
+${CREDENTIAL_HANDOFF_HELPERS}${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}relaunch="$0"; cli="$1"; shift
 ${nativePresence ? RUN_NATIVE_AGENT : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
-  (export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; exec "$cli" "$@")
+  (export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; h2a_apply_cred_handoff; exec "$cli" "$@")
 else
-  "$cli" "$@"
+  (h2a_apply_cred_handoff; exec "$cli" "$@")
 fi`}
-code=$?
+code=$?; h2a_cleanup_cred_handoff
 if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then
   printf '\\033]777;h2a-reset\\007'
   export ${APPLICATION_ROLE_ENV}=shell:$BASHPID
@@ -238,9 +289,9 @@ function structuredLocalWrapper(nativePresence: boolean): string {
   return `${SCOPED_LAUNCH_PRELUDE}
 ${DIRECT_ROUTING_SCRUB_PRELUDE}
 ${CALLER_SESSION_SCRUB_PRELUDE}
-${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}cli="$0"
+${CREDENTIAL_HANDOFF_HELPERS}${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}cli="$0"
 ${nativePresence ? "" : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi\n`}if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
-  ${nativePresence ? RUN_NATIVE_AGENT : '"$cli" "$@"'}; code=$?
+  ${nativePresence ? RUN_NATIVE_AGENT : '(h2a_apply_cred_handoff; exec "$cli" "$@")'}; code=$?; h2a_cleanup_cred_handoff
   tail=""
   if [ -n "\${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
     tail="$(tmux capture-pane -p -t "$TMUX_PANE" -S -50 2>/dev/null | tail -n 50)"
@@ -254,7 +305,8 @@ ${nativePresence ? "" : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${A
   fi
   exit "$code"
 fi
-${nativePresence ? RUN_NATIVE_AGENT : 'exec "$cli" "$@"'}`;
+${nativePresence ? RUN_NATIVE_AGENT
+  : 'if h2a_cred_present; then (h2a_apply_cred_handoff; exec "$cli" "$@"); code=$?; h2a_cleanup_cred_handoff; exit "$code"; fi\nexec "$cli" "$@"'}`;
 }
 
 export const STRUCTURED_LOCAL_WRAPPER = structuredLocalWrapper(false);
