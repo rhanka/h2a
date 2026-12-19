@@ -249,6 +249,13 @@ export class NativeTerminalClient {
     await this.#request("submit-claude-exit", { lease, expected });
   }
 
+  async validateRemoteOperation(
+    lease: NativeTerminalControllerLease, operation: "sx.input" | "sx.permission",
+    decision?: "allow-once" | "allow-always" | "deny",
+  ): Promise<boolean> {
+    return await this.#request("validate-remote-operation", { lease, operation, decision }) === true;
+  }
+
   async write(lease: NativeTerminalControllerLease, data: string): Promise<void> {
     await this.#request("write", { lease, data });
   }

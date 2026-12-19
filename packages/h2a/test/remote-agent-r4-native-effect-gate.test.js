@@ -399,3 +399,27 @@ test("RA-R4-04: the client carries the runner gate to the terminal bridge", asyn
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
+
+for (const operation of ["sx.input", "sx.permission"]) {
+  test(`H11 ${operation} requires live consent, epoch and both qualified deadlines at the runner gate`, t => {
+    const fx = fixture();
+    t.after(() => rmSync(fx.base, { recursive: true }));
+    publishAuthority(fx.options, { runnerIncarnation: claimRunner(fx.options) });
+    const gate = createNativeEffectGate({ ...fx.options, identity: IDS });
+    const request = {
+      sid: SID, generation: "gen-1", incarnation: "inc-1", operation, epoch: "1",
+      leaseExpiresAtMs: NOW + 30_000, grantExpiresAtMs: NOW + 10_000,
+      shareRevision: optIn(fx.options).entry.shareRevision
+    };
+    assert.equal(gate(request).allowed, false);
+    request.shareRevision = optIn(fx.options, { liveChat: true }).entry.shareRevision;
+    assert.equal(gate(request).allowed, true);
+    for (const patch of [
+      { shareRevision: undefined }, { epoch: undefined }, { epoch: "0" }, { epoch: "2.2" },
+      { leaseExpiresAtMs: NOW }, { grantExpiresAtMs: NOW + 5 },
+      { leaseExpiresAtMs: undefined }, { grantExpiresAtMs: undefined }
+    ]) {
+      assert.equal(gate({ ...request, ...patch }).allowed, false, Object.keys(patch)[0]);
+    }
+  });
+}
