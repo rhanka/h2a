@@ -2,9 +2,10 @@
  * #1140 Increment 3a: native PTY inline secret scrubbing through a one-shot `redactFile`, and the Layer-1
  * fail-closed respawn guard. Fictitious secrets only; fake PTY spawner; fixtures in a private dir under TMPDIR.
  */
-import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { acquireFileLock, releaseFileLock } from "./file-lock.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PtyHandle, PtySpawner } from "./pty.js";
 import { NativeTerminalClient } from "./native-terminal/client.js";
@@ -49,8 +50,17 @@ function makeHost() {
   return { host, spawned };
 }
 
-function redactFile(name = "redact", content = `${SECRET}\n`, mode = 0o600): string {
-  const path = join(dir, name);
+/** A lane-auth handoff fixture: `<dir>/h2a-lane-auth/<lane>-<16 hex>/redact`, each in its own private lane dir. */
+let lanes = 0;
+function laneDir(): string {
+  const lane = join(dir, "h2a-lane-auth", `lane-${String(lanes++).padStart(16, "0")}`);
+  mkdirSync(lane, { recursive: true, mode: 0o700 });
+  chmodSync(dirname(lane), 0o700);
+  chmodSync(lane, 0o700);
+  return lane;
+}
+function redactFile(content = `${SECRET}\n`, mode = 0o600, name = "redact", lane = laneDir()): string {
+  const path = join(lane, name);
   writeFileSync(path, content, { mode });
   chmodSync(path, mode);
   return path;
@@ -109,22 +119,67 @@ describe("native PTY secret scrubbing (#1140 inc 3a)", () => {
 
   it("refuses a symlinked, shared, oversized, empty or multi-line redactFile before spawning, and still unlinks it", () => {
     const { host, spawned } = makeHost();
-    const target = redactFile("target");
-    const link = join(dir, "link");
+    const target = redactFile(undefined, undefined, "target");
+    const link = join(laneDir(), "redact");
     symlinkSync(target, link);
     const cases = [
       link,
-      redactFile("shared", `${SECRET}\n`, 0o640),
-      redactFile("big", `${"x".repeat(70_000)}\n`),
-      redactFile("empty", "\n"),
-      redactFile("multi", `${SECRET}\nsecond\n`),
-      "relative/redact",
+      redactFile(`${SECRET}\n`, 0o640),
+      redactFile(`${"x".repeat(70_000)}\n`),
+      redactFile("\n"),
+      redactFile(`${SECRET}\nsecond\n`),
     ];
     for (const [index, path] of cases.entries()) {
       expect(() => host.create(createOptions(`h2a-bad-${index}`, { redactFile: path }))).toThrow();
-      if (path.startsWith("/")) expect(existsSync(path)).toBe(false);
+      expect(existsSync(path)).toBe(false);
     }
+    expect(() => host.create(createOptions("h2a-bad-rel", { redactFile: "relative/redact" }))).toThrow();
     expect(existsSync(target)).toBe(true); // a symlink is removed, never its target
+    expect(spawned).toHaveLength(0);
+    expect(host.list()).toHaveLength(0);
+  });
+
+  it("refuses a redactFile outside the <lane-auth>/<lane>/redact handoff before opening it, preserves it and spawns nothing", () => {
+    const { host, spawned } = makeHost();
+    const lane = laneDir();
+    const shared = join(dir, "h2a-lane-auth", "lane-shared00000000");
+    mkdirSync(shared, { mode: 0o755 });
+    chmodSync(shared, 0o755);
+    const realLane = laneDir();
+    const linkedLane = join(dir, "h2a-lane-auth", "lane-linked00000000");
+    symlinkSync(realLane, linkedLane);
+    redactFile(undefined, undefined, "redact", realLane);
+    const outside = [
+      redactFile(undefined, undefined, "secret", lane), // the sibling wrapper handoff
+      redactFile(undefined, undefined, "redact", dir), // not under a lane dir
+      redactFile(undefined, undefined, "redact", mkdtempSync(join(dir, "plain-"))), // lane dir not under h2a-lane-auth
+      redactFile(undefined, undefined, "redact", shared), // group/other-accessible lane dir
+      join(linkedLane, "redact"), // symlinked lane component
+      `${lane}/../${lane.split("/").pop()}/redact`, // non-normalized path
+    ];
+    for (const [index, path] of outside.entries()) {
+      expect(() => host.create(createOptions(`h2a-out-${index}`, { redactFile: path }))).toThrow(/redactFile/u);
+      expect(existsSync(path)).toBe(true);
+    }
+    expect(existsSync(join(realLane, "redact"))).toBe(true);
+    expect(spawned).toHaveLength(0);
+  });
+
+  it("still unlinks the one-shot redactFile when a create is aborted while queued for the registry turn", async () => {
+    const { host, spawned } = makeHost();
+    const path = redactFile();
+    const registryPath = join(dir, "registry.json");
+    const fd = acquireFileLock(registryPath);
+    expect(fd).toBeDefined();
+    try {
+      const abort = new AbortController();
+      const pending = host.createAsync(createOptions("h2a-queued", { redactFile: path }), abort.signal);
+      abort.abort(new Error("socket closed"));
+      await expect(pending).rejects.toThrow();
+    } finally {
+      releaseFileLock(fd!, registryPath);
+    }
+    expect(existsSync(path)).toBe(false);
     expect(spawned).toHaveLength(0);
     expect(host.list()).toHaveLength(0);
   });
