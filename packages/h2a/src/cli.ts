@@ -494,7 +494,8 @@ const CLI_HOSTS = [
 const REMOTE_CONTROL_MCP_TOOL_NAMES = new Set<string>([
   "h2a_remote_status",
   "h2a_remote_off",
-  "h2a_remote_kill"
+  "h2a_remote_kill",
+  "h2a_remote_rc"
 ]);
 
 export function renderCliHelp(
