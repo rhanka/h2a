@@ -157,6 +157,7 @@ async function ceremony(t, scenario) {
         pollNonce: nonce, expiresAt: new Date(Date.now() + (scenario === "timeout" ? 50 : 60000)).toISOString()
       }));
     }
+    if (typeof scenario === "object" && requests.length === 2) return res.end(JSON.stringify(scenario));
     if (scenario === "approved" && requests.length === 2) return res.end(JSON.stringify({status:"pending", pollNonce:nonce}));
     if (scenario === "mixed") return res.end(JSON.stringify({status:"enrolled",pollNonce:nonce,enrolmentRef:"er_fixture",code:"denied"}));
     if (scenario === "denied") return res.end(JSON.stringify({status:"denied", pollNonce:nonce}));
@@ -236,6 +237,29 @@ test("signed open and rotating polls wait for a human before durable enrollment 
   writeFileSync(fx.recordPath, "{");
   assert.equal(up({}).ok, false);
 });
+
+for (const [reply, outcome] of [
+  [{status: "unknown"}, "unknown"],
+  [{status: "unknown", pollNonce: "seed2"}, "invalid poll"],
+  [{status: "unknown", enrolmentRef: "er_fixture"}, "invalid poll"],
+  [{status: "expired", pollNonce: "seed2"}, "expired"],
+  [{status: "pending"}, "invalid poll"],
+  [{status: "denied"}, "invalid poll"],
+  [{status: "expired"}, "invalid poll"],
+  [{status: "enrolled", enrolmentRef: "er_fixture"}, "invalid poll"]
+]) {
+  test("terminal poll " + JSON.stringify(reply) + " journals " + outcome, async t => {
+    const fx = await ceremony(t, reply);
+    assert.equal(fx.code, 1);
+    assert.deepEqual(fx.requests.map(r => r.url), ["/enrolment/v1/ceremony/open", "/enrolment/v1/ceremony/poll"]);
+    assert.equal(existsSync(fx.recordPath), false);
+    assert.equal(JSON.parse(readFileSync(fx.journal, "utf8")).outcome, outcome);
+    if (outcome === "unknown") {
+      assert.match(fx.output, /enrollment request unknown or expired, run h2a cluster enroll again/);
+      assert.doesNotMatch(fx.output, /invalid poll|Workstation enrolled/);
+    }
+  });
+}
 
 for (const scenario of ["denied","mixed","unmounted","foreign","different key","redirect","timeout","replay"]) {
   test("admission fails closed without saving a grant on " + scenario, async t => {
