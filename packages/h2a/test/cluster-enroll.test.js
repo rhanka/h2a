@@ -13,7 +13,7 @@ test("remote rejects the retired spelling and has no replacement alias", () => {
   for (const verb of ["enrol", "enroll"]) assert.equal(isRemoteControlVerb(verb), false);
 });
 
-async function fixture(t) {
+async function fixture(t, liveAdapter = false) {
   const { createWorkstationCommand } = await import("../dist/runtime/workstation.js");
   const home = mkdtempSync(join(process.env.TMPDIR, "cluster-enroll-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -46,7 +46,7 @@ async function fixture(t) {
     const program = new Command().exitOverride();
     const write = line => { output += line; };
     registerClusterCommand(program, { path, out: write, err: write, setExitCode: value => { code = value; },
-      workstation: createWorkstationCommand(fakeSite, () => tty),
+      workstation: createWorkstationCommand(liveAdapter ? undefined : fakeSite, () => tty),
       sentropic: { env: { HOME: home }, homeDir: () => home, clientVersion: "fixture" } });
     await program.parseAsync(["cluster", "enroll", ...args], { from: "user" });
     return {output, code};
@@ -115,3 +115,115 @@ test("predefined preprod derives the sibling site from its registered issuer aft
   assert.equal(site.tenantId, "sentropic");
   assert.equal(site.server, issuer.replace(".auth.", ".remote."));
 });
+
+import { createServer } from "node:http";
+import { verify } from "node:crypto";
+import { once } from "node:events";
+import { resolveRemoteUpPaths } from "../dist/runtime/remote-agent/up-runner.js";
+
+async function ceremony(t, scenario) {
+  const fx = await fixture(t, true);
+  const recordPath = join(fx.configDir, "enrollment.json");
+  const requests = [];
+  const origin = "https://site.blue.example.test";
+  const ceremonyRef = "cerem_abcdefghijklmnopqrstuv";
+  const approvalUrl = origin + "/enrolment/approve?ceremonyRef=" + ceremonyRef;
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    const {sig, ...body} = JSON.parse(text);
+    const key = loadNodeKey(fx);
+    const action = "enrol.ceremony-" + req.url.split("/").at(-1);
+    const payload = {action, ...body};
+    const fields = [...new Set([...Object.keys(payload), ...Object.keys(body.clientMeta ?? {})])].sort();
+    const valid = verify(null, Buffer.from(JSON.stringify(payload, fields)), key.publicKeyPem, Buffer.from(sig, "base64"));
+    requests.push({url: req.url, body, valid, headers: req.headers, persisted: existsSync(recordPath)});
+    res.setHeader("Content-Type", "application/json");
+    const nonce = "seed" + requests.length;
+    if (scenario === "redirect") {
+      res.writeHead(302, {Location: origin + "/untrusted"});
+      return res.end("fixture-secret");
+    }
+    if (requests.length === 1) {
+      return res.end(JSON.stringify({
+        ceremonyRef, approvalUrl: scenario === "foreign" ? "https://foreign.example.test/" : approvalUrl,
+        code: "ABCD234567", fingerprint: scenario === "different key" ? "wrong" : key.fingerprint,
+        pollNonce: nonce, expiresAt: new Date(Date.now() + (scenario === "timeout" ? 50 : 60000)).toISOString()
+      }));
+    }
+    if (scenario === "approved" && requests.length === 2) return res.end(JSON.stringify({status:"pending", pollNonce:nonce}));
+    if (scenario === "denied") return res.end(JSON.stringify({status:"denied", pollNonce:nonce}));
+    if (scenario === "replay") return res.end(JSON.stringify({status:"pending", pollNonce:body.pollNonce}));
+    res.end(JSON.stringify({status:"enrolled", pollNonce:nonce, enrolmentRef:"er_abcdefghijklmnopqrstuv"}));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const localFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    assert.equal(new URL(url).origin, origin);
+    assert.equal(init.redirect, "error");
+    assert.ok(init.signal instanceof AbortSignal);
+    return localFetch("http://127.0.0.1:" + server.address().port + new URL(url).pathname, init);
+  });
+  const result = await fx.run(["--confirm","enroll"]);
+  return {...fx, ...result, requests, recordPath, approvalUrl, origin};
+}
+
+test("signed open and rotating polls wait for a human before durable enrollment and remote up", async t => {
+  const fx = await ceremony(t, "approved");
+  assert.equal(fx.code, 0, fx.output);
+  assert.ok(fx.output.includes(fx.approvalUrl));
+  assert.match(fx.output, /ABCD234567/);
+  const key = loadNodeKey(fx);
+  assert.ok(fx.output.includes(key.fingerprint));
+  assert.deepEqual(fx.requests.map(r => r.url), ["open","poll","poll"].map(x => "/enrolment/v1/ceremony/" + x));
+  for (const {valid, persisted, headers} of fx.requests) {
+    assert.equal(valid, true);
+    assert.equal(persisted, false);
+    for (const header of ["authorization","cookie","origin"]) assert.equal(headers[header], undefined);
+  }
+  const [open, first, second] = fx.requests.map(r => r.body);
+  assert.equal(open.nodeId, key.nodeId);
+  assert.equal(open.userId, "user-blue");
+  assert.equal(open.publicKey, Buffer.from(key.publicKeyPem.split("\n")[1], "base64").subarray(-32).toString("base64"));
+  assert.equal(open.endpoint, "wss://site.blue.example.test/trunk/v1");
+  assert.equal(open.workspaceScope, "personal");
+  assert.deepEqual(open.instances, []);
+  assert.deepEqual(open.usages, ["sessions.observe"]);
+  assert.equal(first.pollNonce, "seed1");
+  assert.equal(second.pollNonce, "seed2");
+  assert.equal(second.ceremonyRef, first.ceremonyRef);
+  const saved = readFileSync(fx.recordPath, "utf8");
+  const log = readFileSync(fx.journal,"utf8");
+  assert.doesNotMatch(saved + log, /seed|ABCD234567|fixture-secret|PRIVATE KEY|sessions.observe|cerem_/);
+  assert.equal(JSON.parse(log).outcome, "enrolled");
+  const record = JSON.parse(saved);
+  assert.deepEqual(record.acceptedServices, []);
+  assert.equal(record.server, fx.origin);
+  if (process.platform !== "win32") assert.equal(statSync(fx.recordPath).mode & 0o777, 0o600);
+  const up = env => resolveRemoteUpPaths({configDir:fx.configDir, env});
+  const paths = up({});
+  assert.equal(paths.ok, true);
+  assert.deepEqual(paths.enrolment, {nodeId:key.nodeId, meshId:open.meshId, tenantId:open.tenantId,
+    enrolmentRef:"er_abcdefghijklmnopqrstuv", endpoint:open.endpoint});
+  assert.equal(up({H2A_REMOTE_ENDPOINT:"wss://elsewhere.example.test/trunk/v1"}).ok, false);
+  writeFileSync(fx.recordPath, JSON.stringify({...record, fingerprint:"changed"}));
+  assert.equal(up({}).ok, false);
+  writeFileSync(fx.recordPath, "{");
+  assert.equal(up({}).ok, false);
+});
+
+for (const scenario of ["denied","foreign","different key","redirect","timeout","replay"]) {
+  test("admission fails closed without saving a grant on " + scenario, async t => {
+    const fx = await ceremony(t, scenario);
+    assert.equal(fx.code, 1);
+    assert.equal(fx.requests.length, ["denied","replay"].includes(scenario) ? 2 : 1);
+    assert.equal(existsSync(fx.recordPath), false);
+    assert.doesNotMatch(fx.output, /foreign.example.test|fixture-secret|seed1/);
+    const log = readFileSync(fx.journal, "utf8");
+    assert.doesNotMatch(log, /ABCD234567|seed|fixture-secret|PRIVATE KEY/);
+    assert.notEqual(JSON.parse(log).outcome, "enrolled");
+    if (scenario === "denied") assert.match(fx.output, /denied/);
+  });
+}
