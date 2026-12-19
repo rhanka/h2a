@@ -32,7 +32,10 @@ export function verifyPublishablePayload(directory) {
     const scriptsOk = metadata.scripts === undefined ||
       JSON.stringify(metadata.scripts) === JSON.stringify({ install: "node-gyp-build" });
     if (record.name !== metadata.name || record.version !== metadata.version || !scriptsOk ||
-      ['peerDependencies', 'peerDependenciesMeta', 'optionalDependencies', 'devDependencies'].some(field => metadata[field] !== undefined) ||
+      ['peerDependencies', 'peerDependenciesMeta', 'devDependencies'].some(field => metadata[field] !== undefined) ||
+      // An optional edge only relaxes an exact pinned dependency; it never adds one.
+      JSON.stringify(record.optionalDependencies) !== JSON.stringify(metadata.optionalDependencies) ||
+      Object.entries(metadata.optionalDependencies ?? {}).some(([name, version]) => metadata.dependencies?.[name] !== version) ||
       JSON.stringify(record.dependencies ?? {}) !== JSON.stringify(metadata.dependencies ?? {})) throw Error('release_dependency_metadata_invalid');
     for (const [name, version] of Object.entries(metadata.dependencies ?? {})) {
       const target = dependencyPath(path, name);
