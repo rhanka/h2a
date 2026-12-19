@@ -22,7 +22,7 @@ import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
 import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
 import { centralHandoverTool, runUnmanagedHandover, handoverTracePath } from "../dist/runtime/unmanaged-handover.js";
-import { provisionBridgeLock } from "../dist/registry/bridge-lock.js";
+import { provisionBridgeLock, readBridgeLock } from "../dist/registry/bridge-lock.js";
 import { configuration as memoryConfiguration, entry as memoryEntry, fixture as memoryFixture } from "./helpers/engram-memory-contract.js";
 import { ColdAdministration } from "../dist/runtime/handover/administration.js";
 import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanaged-gate.js";
@@ -1413,13 +1413,14 @@ test("ensureCentralForRoot refuses to spawn plain central when h2a.memory is con
     // In-process registry.memory also forces autoHandover off even without h2a.memory in config.
     writeCentralConfig(registryWorld, { h2a: { central: { autoHandover: true } } });
     const lockPath = join(registryWorld.dir, "memory.lock.json");
-    const lock = provisionBridgeLock({
+    provisionBridgeLock({
       lockPath,
       host: "claude",
       profile: "default",
       bridge: { command: "h2a", args: [] },
       memory: { entry: memoryEntry, config: memoryConfiguration }
     });
+    const lock = readBridgeLock(lockPath, memoryEntry);
     registryServer = await startCentralMcpServer({
       root: registryWorld.root,
       runtimeBase: registryWorld.runtime,
