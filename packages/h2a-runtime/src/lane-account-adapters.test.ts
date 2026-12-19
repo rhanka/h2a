@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaneAccountSourceError, PROVIDER_ACCOUNT_SPECS, type LaneCredentialMaterial } from "../dist/lane-account-source.js";
 import { prepareLaneCredentialInjection } from "../dist/lane-account-adapters.js";
@@ -80,7 +81,7 @@ describe("prepareLaneCredentialInjection", () => {
     const dir = injection.laneAuthDir;
     expect(relative(join(runtimeBase, "h2a-lane-auth"), dir)).toMatch(/^lane-fx-1-[0-9a-f]{16}$/);
     expect(dir.startsWith("/tmp/")).toBe(false);
-    expect(relative(process.cwd(), dir).startsWith("..")).toBe(true);
+    expect(dir.startsWith(fileURLToPath(new URL(".", import.meta.url)))).toBe(false);
     const mode = (path: string) => statSync(path).mode & 0o777;
     expect(mode(dir)).toBe(0o700);
     expect(injection.secretFile).toBe(join(dir, "secret"));
