@@ -509,13 +509,16 @@ export function resolveAllPublishConfigs(
     envName !== undefined ? envName === selectedEntry.name : catalog.defaultFederation === selectedEntry.name;
   const applyEnvToActive = flagName === undefined || (selectedEntry.builtIn && envTargetsSelected);
   const active = buildConfigForEntry(selectedEntry, catalog.federations, stateDir, env, applyEnvToActive);
-  // Remote V6 P: the selected target is never preprod from config or env (only qualificationPublishConfig); other entries stay inert.
-  if ([active.federation, new URL(active.issuer).hostname, new URL(active.mcpUrl).hostname].some((value) => PREPROD_MARKER.test(value))) {
+  // Remote V6 P: a preprod target comes only from qualificationPublishConfig. The selected one is refused; the others
+  // are dropped, so no read-only verb (status) reads, migrates or rewrites their credentials or bindings.
+  const preprod = (config: SentropicPublishConfig) =>
+    [config.federation, new URL(config.issuer).hostname, new URL(config.mcpUrl).hostname].some((value) => PREPROD_MARKER.test(value));
+  if (preprod(active)) {
     throw new SentropicPublishError("usage", `federation "${active.federation}" is a preprod target: it needs a verified qualification profile (h2a cluster login --preprod <clusterId>)`);
   }
-  const federations = catalog.federations.map((entry) =>
-    entry.name === active.federation ? active : buildConfigForEntry(entry, catalog.federations, stateDir, env, false),
-  );
+  const federations = catalog.federations
+    .map((entry) => (entry.name === active.federation ? active : buildConfigForEntry(entry, catalog.federations, stateDir, env, false)))
+    .filter((config) => !preprod(config));
 
   return {
     active,
