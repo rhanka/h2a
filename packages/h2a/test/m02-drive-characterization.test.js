@@ -445,7 +445,6 @@ async function startNativeTarget() {
     ...process.env,
     H2A_NATIVE_SOCKET: socketPath,
     REMOTE_CLI_CONFIG_HOME: configHome,
-    H2A_WAKE_DEFER_ACTIVITY_MS: "0",
   };
   const host = spawn(
     setsid,
@@ -594,7 +593,6 @@ function nativeAdapter(target, args, { expectedEffect = true } = {}) {
       const previous = {
         socket: process.env.H2A_NATIVE_SOCKET,
         configHome: process.env.REMOTE_CLI_CONFIG_HOME,
-        activity: process.env.H2A_WAKE_DEFER_ACTIVITY_MS,
       };
       Object.assign(process.env, target.env);
       let exitCode;
@@ -605,8 +603,6 @@ function nativeAdapter(target, args, { expectedEffect = true } = {}) {
         else process.env.H2A_NATIVE_SOCKET = previous.socket;
         if (previous.configHome === undefined) delete process.env.REMOTE_CLI_CONFIG_HOME;
         else process.env.REMOTE_CLI_CONFIG_HOME = previous.configHome;
-        if (previous.activity === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-        else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = previous.activity;
       }
       if (cap.out()) {
         const output = JSON.parse(cap.out());
@@ -644,8 +640,6 @@ function assertHeadlessOpenPty(target) {
 
 test("should characterize exact M02 delivery and zero-effect refusal on local-tmux Target-A", async () => {
   const target = await startTmuxTarget();
-  const previousActivity = process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-  process.env.H2A_WAKE_DEFER_ACTIVITY_MS = "0";
   try {
     const refusedArgs = driveArgs({
       root: target.storeRoot,
@@ -693,8 +687,6 @@ test("should characterize exact M02 delivery and zero-effect refusal on local-tm
       reason: MESH_TARGET_B_PENDING_REASON,
     });
   } finally {
-    if (previousActivity === undefined) delete process.env.H2A_WAKE_DEFER_ACTIVITY_MS;
-    else process.env.H2A_WAKE_DEFER_ACTIVITY_MS = previousActivity;
     await target.close();
   }
 });
