@@ -119,7 +119,7 @@ function gha(expr, ctx, { fold = true } = {}) {
   const format = (template, ...args) => String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[i] ?? ""));
   const js = expr.split(/('(?:[^']|'')*')/).map((part, i) => (i % 2
     ? JSON.stringify(low(part.slice(1, -1).replaceAll("''", "'")))
-    : part.replace(/\b(?:github|needs|matrix|inputs)(?:\.[A-Za-z_][\w-]*)+/g, (path) => `at(${JSON.stringify(path)})`))).join("");
+    : part.replace(/\b(?:github|needs|matrix|inputs|runner)(?:\.[A-Za-z_][\w-]*)+/g, (path) => `at(${JSON.stringify(path)})`))).join("");
   assert.doesNotMatch(js.replace(/"(?:[^"\\]|\\.)*"/g, ""), /[^\s!=&|()a-z,.0-9]/i, `unsupported expression: ${expr}`);
   return new Function("at", "format", "always", `return (${js});`)(at, format, () => true);
 }
@@ -387,8 +387,8 @@ function assertSupersession(key, workflow) {
 // must install its own run's candidate, push and dispatch the published package,
 // every event must drive the installed CLI, and a failed candidate must fail.
 const CANDIDATES = ["track", "h2a-runtime", "h2a", "h2a-cli", "focus"];
-function runStep(step, cwd, bin) {
-  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], { cwd, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, NPM_LOG: resolve(cwd, "npm.log") } });
+function runStep(step, cwd, bin, env = {}) {
+  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], { cwd, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, NPM_LOG: resolve(cwd, "npm.log"), ...env } });
 }
 function assertSmokeInstalls(smoke) {
   const steps = smoke.jobs["smoke-install"].steps;
@@ -403,23 +403,41 @@ function assertSmokeInstalls(smoke) {
     assert.ok(runs(verbs).includes(verb), `CLI checks run ${verb}`);
   }
   assert.match(runs(published), /\bh2a --help\b/, "published binary runs");
-  // Execute the PR install step against a fixture candidate directory.
+  // The artifact lands in a dedicated directory outside the checkout, and the
+  // install reads only that directory.
+  const dirExpr = steps[download].with?.path;
+  assert.match(String(dirExpr), /^\$\{\{ runner\.temp \}\}\/[\w-]+$/, "candidate downloads outside the checkout");
+  assert.equal(steps[prInstall].env?.CANDIDATE_DIR, dirExpr, "install reads the download directory");
+  // Execute the PR install step against a fixture candidate directory, with
+  // decoy tarballs in the checkout.
   const lab = mkdtempSync(resolve(tmpdir(), "c2a-smoke-"));
   try {
     const bin = resolve(lab, "bin");
     const work = resolve(lab, "work");
+    const candidate = String(field(dirExpr, { runner: { temp: resolve(lab, "runner-temp") } }, { fold: false }));
+    const env = { CANDIDATE_DIR: candidate };
     mkdirSync(bin);
     mkdirSync(resolve(work, "dist-tarballs"), { recursive: true });
+    mkdirSync(candidate, { recursive: true });
     writeFileSync(resolve(bin, "npm"), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$NPM_LOG"\n', { mode: 0o755 });
     writeFileSync(resolve(bin, "h2a"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    for (const name of [...CANDIDATES, "cli"]) writeFileSync(resolve(work, "dist-tarballs", `sentropic-${name}-0.98.13-rc.9.tgz`), "");
-    const ok = runStep(steps[prInstall], work, bin);
+    for (const name of [...CANDIDATES, "cli"]) {
+      writeFileSync(resolve(candidate, `sentropic-${name}-0.98.13-rc.9.tgz`), "");
+      writeFileSync(resolve(work, "dist-tarballs", `sentropic-${name}-0.0.1-decoy.tgz`), "");
+    }
+    writeFileSync(resolve(work, "sentropic-h2a-0.0.2-decoy.tgz"), "");
+    const ok = runStep(steps[prInstall], work, bin, env);
     assert.equal(ok.status, 0, `PR install: ${ok.stderr}`);
     const args = readFileSync(resolve(work, "npm.log"), "utf8").trim().split("\n");
-    assert.deepEqual(args, ["i", "-g", ...CANDIDATES.map((name) => resolve(work, "dist-tarballs", `sentropic-${name}-0.98.13-rc.9.tgz`))], "one transaction over this run's candidate");
+    assert.deepEqual(args, ["i", "-g", ...CANDIDATES.map((name) => resolve(candidate, `sentropic-${name}-0.98.13-rc.9.tgz`))], "one transaction over this run's candidate only");
     rmSync(resolve(work, "npm.log"));
-    rmSync(resolve(work, "dist-tarballs", "sentropic-h2a-cli-0.98.13-rc.9.tgz"));
-    assert.notEqual(runStep(steps[prInstall], work, bin).status, 0, "a missing candidate fails the install");
+    // Ambiguity: two matches for one package fail before npm runs.
+    writeFileSync(resolve(candidate, "sentropic-h2a-0.98.12.tgz"), "");
+    assert.notEqual(runStep(steps[prInstall], work, bin, env).status, 0, "a duplicate candidate fails the install");
+    assert.throws(() => readFileSync(resolve(work, "npm.log")), "nothing installed from an ambiguous candidate");
+    rmSync(resolve(candidate, "sentropic-h2a-0.98.12.tgz"));
+    rmSync(resolve(candidate, "sentropic-h2a-cli-0.98.13-rc.9.tgz"));
+    assert.notEqual(runStep(steps[prInstall], work, bin, env).status, 0, "a missing candidate fails the install");
     assert.throws(() => readFileSync(resolve(work, "npm.log")), "nothing installed without the full candidate");
   } finally { rmSync(lab, { recursive: true, force: true }); }
   // A failed candidate build still schedules smoke-install, which then fails.
@@ -466,7 +484,9 @@ test("C2a negative controls reject folded bases, open gates, shared or job-level
     ["smoke PR joins the ref group", "smoke", (src) => src.replace("github.event_name == 'pull_request' && format('{0}-run-{1}', github.workflow, github.run_id) || ", "")],
     ["smoke drops published push smoke", "smoke", (src) => src.replace("npm i -g @sentropic/h2a@latest", "true")],
     ["smoke drops the candidate install", "smoke", (src) => src.replace('npm i -g "${tarballs[@]}"', "true")],
-    ["smoke tolerates a missing candidate tarball", "smoke", (src) => src.replace('test "${#found[@]}" -eq 1 && test -f "${found[0]}"', "true")],
+    ["smoke tolerates a missing candidate tarball", "smoke", (src) => src.replace('[ "${#found[@]}" -ne 1 ] || ', "")],
+    ["smoke installs from the checkout", "smoke", (src) => src.replace("path: ${{ runner.temp }}/smoke-candidate", "path: dist-tarballs")],
+    ["smoke installs the first of several matches", "smoke", (src) => src.replace('if [ "${#found[@]}" -ne 1 ] ||', 'if [ "${#found[@]}" -lt 1 ] ||')],
     ["smoke installs every candidate tarball", "smoke", (src) => src.replace("for name in track h2a-runtime h2a h2a-cli focus; do", "for name in track h2a-runtime h2a h2a-cli focus cli; do")],
     ["smoke drops the CLI checks", "smoke", (src) => src.replace(/\n {6}- name: CLI verbs exit 0[\s\S]*$/, "\n")],
     ["smoke skips the consumer on a failed candidate", "smoke", (src) => src.replace(`if: always() && ${GUARD}`, `if: always() && ${GUARD} && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')`)],
