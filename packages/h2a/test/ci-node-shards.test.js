@@ -67,6 +67,32 @@ test('shard durations are fresh: every key exists in discovery, every weight pos
   }
 })
 
+// ci-shard3 report §2/§4: on a 4-vCPU runner pty-native-wake-ownership
+// flaked while co-scheduled with the heaviest native files. Its weight must
+// keep it out of their shard on the CI inventory (discovery minus the M17 and
+// bulk files imported from their qualification jobs). LPT places files in
+// descending weight order, so default-weight additions never move these.
+const PTY_WAKE = 'packages/h2a/test/pty-native-wake-ownership.test.js'
+const PTY_WAKE_NEIGHBOURS = ['native-inventory-absence', 'central-unmanaged-handover', 'workspace-scope-hosts']
+  .map((name) => `packages/h2a/test/${name}.test.js`)
+
+function ciShardInventory() {
+  const companions = new Set([M17_FILE, ...BULK_FILES])
+  return discoverTestFiles().filter((file) => !companions.has(file))
+}
+
+function ptyWakeNeighbours(durations) {
+  const shard = partitionNodeFilesByDuration(ciShardInventory(), durations).find((candidate) => candidate.files.includes(PTY_WAKE))
+  return PTY_WAKE_NEIGHBOURS.filter((file) => shard.files.includes(file))
+}
+
+test('shard durations keep pty-native-wake-ownership away from the heavy native files', () => {
+  const inventory = ciShardInventory()
+  for (const file of [PTY_WAKE, ...PTY_WAKE_NEIGHBOURS]) assert.ok(inventory.includes(file), `${file} must stay in the shard inventory`)
+  assert.deepEqual(ptyWakeNeighbours(loadShardDurations(REPO_ROOT)), [],
+    'pty-native-wake-ownership must not share a shard with native-inventory-absence, central-unmanaged-handover or workspace-scope-hosts')
+})
+
 function assertShardGraph(source) {
   const { jobs } = parseYaml(source)
   const producer = jobs['node-shard']
