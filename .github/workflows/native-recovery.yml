@@ -38,10 +38,32 @@ permissions:
 # move these runs-on back to ubuntu-latest while it is still offered.
 # Track: 01M6VTPX93E083FX480N9MF5FY.
 jobs:
+  edit-gate:
+    # GitHub expressions compare strings case-insensitively (MAIN == main), so
+    # the exact base-ref test runs in shell on env-passed values. Edits run the
+    # companion jobs only for a retarget or ambiguous edit into exactly main.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HAS_BASE: ${{ github.event.changes.base != null }}
+          HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$ACTION" = edited ]; then
+            if [ "$BASE" != main ] || { [ "$HAS_BASE" != true ] && [ "$HAS_META" = true ]; }; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   startup-matrix:
-    if: >-
-      !(github.event_name == 'pull_request' && github.event.action == 'edited'
-      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
+    needs: edit-gate
+    if: needs.edit-gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -96,9 +118,8 @@ jobs:
         shell: bash
         run: if [ -n "${TMPDIR:-}" ]; then rm -rf "$TMPDIR"; fi
   effective-cgroups:
-    if: >-
-      !(github.event_name == 'pull_request' && github.event.action == 'edited'
-      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
+    needs: edit-gate
+    if: needs.edit-gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -12,28 +12,45 @@ on:
       - .github/workflows/docker.yml
   workflow_dispatch:
 
-concurrency:
-  group: >-
-    docker-${{ github.event_name == 'pull_request' && github.event.action == 'edited'
-    && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
-    && format('run-{0}', github.run_id) || github.ref }}
-  cancel-in-progress: >-
-    ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited'
-    && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))) }}
-
 permissions:
   contents: read
   packages: write
 
 jobs:
+  edit-gate:
+    # GitHub expressions compare strings case-insensitively (MAIN == main), so
+    # the exact base-ref test runs in shell on env-passed values. Edits run the
+    # companion jobs only for a retarget or ambiguous edit into exactly main.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HAS_BASE: ${{ github.event.changes.base != null }}
+          HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$ACTION" = edited ]; then
+            if [ "$BASE" != main ] || { [ "$HAS_BASE" != true ] && [ "$HAS_META" = true ]; }; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   build-and-smoke:
     # Node 26 evidence (B3/B4b of the minimal-images review): no container build
     # or pull happens on the owner's hosts, so this runner is the only place
     # both Dockerfiles and their shell-less entrypoints are ever exercised.
-    if: >-
-      github.event_name == 'pull_request'
-      && !(github.event.action == 'edited'
-      && (github.event.pull_request.base.ref != 'main' || !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)))
+    needs: edit-gate
+    if: needs.edit-gate.outputs.run == 'true'
+    # Nonqualifying edits use an isolated run-ID group and never cancel.
+    concurrency:
+      group: docker-${{ needs.edit-gate.outputs.run == 'true' && github.ref || format('run-{0}', github.run_id) }}
+      cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -58,6 +75,9 @@ jobs:
 
   build-and-push:
     if: startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: docker-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
