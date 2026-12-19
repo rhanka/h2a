@@ -66,7 +66,7 @@ function captureStreams() {
 test("every new verb parses and reaches its service behind the flag", async () => {
   const dirs = makeRoot();
   try {
-    assert.deepEqual([...REMOTE_CONTROL_VERBS], ["enrol", "up", "down", "status", "off", "on", "kill", "reactivate", "revoke"]);
+    assert.deepEqual([...REMOTE_CONTROL_VERBS], ["up", "down", "status", "off", "on", "kill", "reactivate", "revoke"]);
     // `off` clears an opt-in the store must already hold, so the session is
     // shared first; the verb then reaches its service and reports the removal.
     assert.equal(
@@ -94,7 +94,7 @@ test("every new verb parses and reaches its service behind the flag", async () =
     // cannot confirm the cleanup acknowledgement, and only a fresh interactive
     // `up` clears that latch. Sharing first then un-sharing is also the order a
     // real operator uses.
-    const order = ["enrol", "up", "down", "status", "on", "off", "kill", "reactivate", "revoke"];
+    const order = ["up", "down", "status", "on", "off", "kill", "reactivate", "revoke"];
     assert.deepEqual([...order].sort(), [...REMOTE_CONTROL_VERBS].sort(), "every declared verb is exercised");
     for (const verb of order) {
       const result = await runVerb(verb, {
@@ -184,10 +184,10 @@ test("flag off means no new verb starts and every verb refuses", async () => {
   }
 });
 
-test("enrol, up and on refuse without an interactive terminal or typed confirmation", async () => {
+test("up and on refuse without an interactive terminal or typed confirmation", async () => {
   const dirs = makeRoot();
   try {
-    for (const verb of ["enrol", "up", "on", "reactivate"]) {
+    for (const verb of ["up", "on", "reactivate"]) {
       const sessionOpt = verb === "on" ? { session: "lh02-sess-1" } : {};
       // piped / non-tty caller
       const noTty = runRemoteControlVerb(verb, { root: dirs.root, env: dirs.ENABLED, isInteractive: false, confirm: verb, ...sessionOpt });
@@ -202,7 +202,7 @@ test("enrol, up and on refuse without an interactive terminal or typed confirmat
       assert.equal(wrong.ok, false, `${verb} must refuse a wrong confirmation`);
     }
     // CLI in the test process (never interactive) refuses the gated verbs
-    for (const verb of ["enrol", "up", "on", "reactivate"]) {
+    for (const verb of ["up", "on", "reactivate"]) {
       const { streams, err } = captureStreams();
       const save = process.env.H2A_REMOTE_CONTROL;
       process.env.H2A_REMOTE_CONTROL = "1";
