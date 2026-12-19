@@ -75,7 +75,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
           <summary>Glossaire ({{ dossier.readability.glossary.length }} {{ dossier.readability.glossary.length === 1 ? 'terme' : 'termes' }})</summary>
           <dl><template v-for="entry in dossier.readability.glossary" :key="entry.term"><dt :id="`glossary-${encodeURIComponent(entry.term)}`">{{ entry.term }}</dt><dd>{{ entry.definition }}</dd></template></dl>
         </details></aside>
-        <section v-for="section in sections" :id="section.id" :key="section.id" class="dossier-section">
+        <section v-for="section in sections" :id="section.id" :data-anchor-id="section.id" :key="section.id" class="dossier-section">
           <Prose v-if="section.kind === 'prose'" :markdown="section.markdown" />
           <template v-else-if="section.kind === 'question'">
             <h2>{{ questionHeading(section) }}</h2><Prose :markdown="section.context" />
@@ -93,7 +93,7 @@ onUnmounted(() => window.removeEventListener('hashchange', revealTerm));
           <template v-else-if="section.kind === 'optionSet'">
             <h3 v-if="section.title">{{ section.title }}</h3>
             <div class="options" role="group" :aria-label="section.title ?? 'Options'">
-              <button v-for="option in section.options" :id="option.id" :key="option.id" class="option-card"
+              <button v-for="option in section.options" :id="option.id" :data-anchor-id="option.id" :key="option.id" class="option-card"
                 :class="{ selected: selections.get(section.questionId) === option.id }" :disabled="mode === 'report'"
                 :aria-pressed="selections.get(section.questionId) === option.id" @click="selections.set(section.questionId, option.id)">
                 <Card><strong>{{ optionCode(optionIndex(section, option)) }} · {{ option.label }}</strong><Badge v-if="recommended(section, option)" tone="success">Recommandée</Badge>
