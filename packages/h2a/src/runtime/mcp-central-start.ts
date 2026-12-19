@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { centralMcpMarkerPath, readCentralClientMarker, readCentralMcpMarker, type CentralMcpMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralPausePath } from "./mcp-central-operator.js";
-import { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, centralSettings } from "./mcp-central-policy.js";
+import { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
 import type { CentralEvictionOptions, CentralProbeOptions } from "./mcp-central.js";
 
 export function centralDaemonEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -36,6 +36,7 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   const entry = fileURLToPath(new URL("../bin.js", import.meta.url));
   const installation = installationForEntry(entry);
   const env = paths.env ?? process.env;
+  const memoryConfigured = isMemoryConfigured(env);
   const endpoint = env.H2A_MCP_CENTRAL_ENDPOINT ?? centralSettings(env).endpoint;
   // The daemon belongs to the shared store. Its first attachment must not
   // create project files or make that workspace's scratchpad a daemon default.
@@ -46,6 +47,7 @@ export async function ensureCentralForRoot(root: string, paths: CentralMcpPathsO
   const result = await launchCentral({ directory: markerDirectory(paths), root, installation,
     physicalPrefix: physicalPrefixForEntry(entry) ?? fileURLToPath(new URL("../../", import.meta.url)), fallbackEntry: entry,
     environment: { ...centralDaemonEnvironment(env), ...temporary, H2A_MCP_CENTRAL: "1", ...(endpoint ? { H2A_MCP_CENTRAL_ENDPOINT: endpoint } : {}) },
+    allowSpawn: !memoryConfigured,
     onSpawn: paths.onSpawn, logPath: paths.logPath, probeOptions: paths.probeOptions,
     evictionOptions: paths.evictionOptions, scopeOptions: paths.scopeOptions });
   return result.marker;

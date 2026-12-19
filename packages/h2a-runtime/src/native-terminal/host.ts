@@ -55,6 +55,7 @@ import {
   type ApplicationForegroundReader,
 } from "./application-facet.js";
 import {
+  NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
   NATIVE_TERMINAL_DEFAULT_MAX_SESSIONS,
   NATIVE_TERMINAL_MAX_IDENTIFIER_CHARS,
   NATIVE_TERMINAL_MAX_SESSIONS,
@@ -1620,7 +1621,8 @@ export class NativeTerminalHost {
     if (record.controllerId !== null) {
       throw new Error(`terminal session already has a controller: ${id}`);
     }
-    if (this.#hasRecentHumanActivity(record, activityWindowMs)) {
+    const windowMs = Math.max(activityWindowMs, NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS);
+    if (this.#hasRecentHumanActivity(record, windowMs)) {
       throw new Error(`terminal session has recent human activity: ${id}`);
     }
     return this.acquireController(id, controllerId, "automation");
