@@ -2,7 +2,7 @@
  * EVO-1 inbox-wake handler (durable bug #3) — the glue between the pure
  * `decideInboxWake` (core) and a `H2ADriver`. On each call it reads the inbox,
  * decides whether anything is new, and if so injects a **signed** drive line
- * carrying the h2a-tagged wake prompt via the injected driver.
+ * carrying only the fixed inbox hint via the injected driver.
  *
  * Driver-injected → unit-testable with `loggingDriver`/a fake; the real wake
  * (waking a live claude/codex) is the `nativeBackchannelDriver` + a live-host
@@ -11,7 +11,7 @@
  */
 import { decideInboxWake, type H2AEnvelope, type H2ALaunchContext } from "@sentropic/h2a";
 
-import { formatSignedDriveInstruction, type H2ADriveRequest } from "./index.js";
+import { formatSignedDriveInstruction, type DriveGuard, type H2ADriveRequest } from "./index.js";
 import { injectWithinDeadline, WAKE_INJECT_DEADLINE_MS, WAKE_SELF_UNREACHABLE } from "../handover/wake.js";
 import type { WakeJournal, WakeDriveResult } from "../handover/wake.js";
 
@@ -43,7 +43,7 @@ export interface InboxWakeHandlerDeps {
    * addressed to `instance`; only the transport target uses this volatile id.
    */
   readonly resolveNativeSessionId?: () => string | undefined;
-  /** Clock (drive nonce/at + wake tag). Defaults to `Date.now`. */
+  /** Clock for the signed drive timestamp. Defaults to `Date.now`. */
   readonly now?: () => number;
   /**
    * Hard bound on one injection (ms), applied only when no `journal` is
@@ -78,8 +78,7 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     const eligible = deps.journal ? new Set(deps.journal.eligibleEnvelopeIds(inbox.map(e => e.id))) : undefined;
     const decision = decideInboxWake({
       seen,
-      inbox: eligible ? inbox.filter(e => eligible.has(e.id)) : inbox,
-      nowIso: new Date(now()).toISOString()
+      inbox: eligible ? inbox.filter(e => eligible.has(e.id)) : inbox
     });
     if (!decision) { deps.wakeTrace?.("decision", "idle"); return false; }
     const ids = deps.wakeTrace && decision.fresh.map(e => e.id);
@@ -92,13 +91,18 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     });
     const launchContext = deps.resolveLaunchContext?.();
     const nativeSessionId = deps.resolveNativeSessionId?.();
-    const inject = (line: string) => deps.driver.drive({
+    let guard: DriveGuard | undefined;
+    const inject = (line: string) => Promise.resolve(deps.driver.drive({
+      onGuard: reason => { guard = reason; },
       to: nativeSessionId && nativeSessionId.length > 0
         ? nativeSessionId
         : deps.instance,
       instructionLine: line,
       ...(deps.host ? { host: deps.host } : {}),
       ...(launchContext ? { launchContext } : {})
+    })).then(ok => {
+      if (guard === "helper-expired" || guard === "helper-unknown") return "unknown" as const;
+      return guard === "draft" ? "deferred" as const : ok;
     });
     let ok: boolean;
     let failureDetail = "";
@@ -139,7 +143,7 @@ export function createInboxWakeHandler(deps: InboxWakeHandlerDeps): (() => Promi
     // tmux hiccup) must leave the envelope fresh so the next tick retries it,
     // instead of marking it seen and never waking on it again.
     if (ok) seen = decision.seen;
-    deps.wakeTrace?.("receipt", ok ? "ok" : "failed", ids);
+    deps.wakeTrace?.("receipt", ok ? "ok" : guard ?? "failed", ids);
     deps.log?.(`inbox-wake: ${decision.fresh.length} new envelope(s) → drive ${ok ? "ok" : `failed${failureDetail}`}`);
     return ok;
   };
