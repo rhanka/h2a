@@ -144,8 +144,8 @@ describe("h2a cluster login — no built-in preprod and no fallback", () => {
     mkdirSync(join(HOME, ".config", "sentropic", "h2a"), { recursive: true });
     writeFileSync(join(HOME, ".config", "sentropic", "h2a", "config.json"), JSON.stringify({ sentropic: { federations: [qual] } }));
     // A legacy origin-keyed record that a read of "qual" would migrate into the qual namespace.
-    writeAuth({ server: serverKey(qual.mcpUrl), issuer: qual.issuer, federation: "qual", resource: qual.mcpUrl,
-      accessToken: "qual-legacy-token", expiresAt: "2099-01-01T00:00:00.000Z", subject: "user-fixture" }, HOME);
+    writeFileSync(authFilePath(HOME), `${JSON.stringify({ [serverKey(qual.mcpUrl)]: { server: serverKey(qual.mcpUrl), issuer: qual.issuer, federation: "qual",
+      resource: qual.mcpUrl, accessToken: "qual-legacy-token", expiresAt: "2099-01-01T00:00:00.000Z", subject: "user-fixture" } }, null, 2)}\n`, { mode: 0o600 });
     const before = readFileSync(authFilePath(HOME), "utf8");
     const run = await login(["--federation", "prod", "--json"], { verb: "status" });
     expect(run.code).toBe(0);
