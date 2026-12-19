@@ -1,22 +1,27 @@
 // Fixture diagnostics for pty-native-wake-ownership (test-only).
-// Every export is best-effort: it never throws, never replaces the error it
-// records, and bounds what it reads and emits. A failed or stalled diagnostic
-// degrades to a fixed fallback string.
-import * as nodeFs from "node:fs";
-import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+// Every export is best effort: it never throws, never replaces the error it
+// records, and bounds what it reads and emits. All diagnostic I/O goes through
+// fs.promises (never synchronous on the observed event loop) and its failure is
+// ignored. A failed or stalled collection degrades to a fixed fallback string.
+import assert from "node:assert/strict";
+import { promises as nodeFsp } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const LIMITS = Object.freeze({
-  entryChars: 1024, // one formatted value (error stack, rows JSON)
+  entryChars: 1024, // one formatted value (error stack, presence row)
   fileBytes: 2048, // bytes read from any one diagnostic file
-  files: 12, // diagnostic files opened or stat-ed per collection
-  rows: 16, // presence rows serialized
-  totalChars: 8192, // whole context appended to a barrier failure
-  tickErrorBytes: 4096, // size cap of a <role>.tick-error log
+  files: 12, // per-role diagnostic file operations per collection
+  maxPid: 2 ** 31 - 1, // largest value handed to the signal-zero probe
+  pendingRecords: 8, // tick-error records waiting on the first size check
+  rows: 16, // presence files read (each capped at fileBytes)
+  tickErrorBytes: 4096, // UTF-8 size cap of a <role>.tick-error log
   timeoutMs: 3000, // wall bound of one collection
+  totalChars: 8192, // whole context appended to a barrier failure
 });
 export const UNAVAILABLE = "\ncontext: unavailable";
 const TIMEOUT = Symbol("timeout");
-
+const ignore = () => {};
 const cap = (text, max) => text.length > max ? text.slice(0, max) + "...[truncated]" : text;
 
 // Format any thrown value without letting a hostile getter or toString escape.
@@ -29,25 +34,36 @@ export function describe(value, max = LIMITS.entryChars) {
   } catch { return "<unformattable>"; }
 }
 
-// Write this process PID off the synchronous startup path; a failure is dropped.
-export function writePidLater(path, pid, { fs = nodeFs, schedule = setImmediate } = {}) {
-  try {
-    schedule(() => { try { fs.writeFileSync(path, String(pid)); } catch { /* diagnostic only */ } })?.unref?.();
-  } catch { /* diagnostic only */ }
+// Fire-and-forget: the write starts on a later microtask, its failure is ignored.
+export function writePidLater(path, pid, { fsp = nodeFsp } = {}) {
+  Promise.resolve().then(() => fsp.writeFile(path, String(pid))).catch(ignore);
 }
 
-// Append a capped description of a tick error after the error has escaped.
-export function recordTickErrorLater(path, error, { fs = nodeFs, schedule = setImmediate } = {}) {
-  try {
-    schedule(() => {
-      try {
-        let size = 0;
-        try { size = fs.statSync(path).size; } catch { size = 0; }
-        if (size >= LIMITS.tickErrorBytes) return;
-        fs.appendFileSync(path, describe(error).slice(0, LIMITS.tickErrorBytes - size - 1) + "\n");
-      } catch { /* diagnostic only */ }
-    })?.unref?.();
-  } catch { /* diagnostic only */ }
+// Fire-and-forget, capped in UTF-8 bytes. The existing size is read once per
+// path (async); later records reserve their bytes synchronously, so concurrent
+// records cannot exceed the cap. While that first size check is pending, at
+// most LIMITS.pendingRecords records wait; further ones are dropped.
+const logs = new Map();
+export function recordTickErrorLater(path, error, { fsp = nodeFsp } = {}) {
+  Promise.resolve().then(() => {
+    let log = logs.get(path);
+    if (!log) {
+      log = { used: LIMITS.tickErrorBytes, pending: 0 };
+      log.ready = Promise.resolve().then(() => fsp.stat(path))
+        .then(stat => Number(stat?.size) || 0, () => 0)
+        .then(size => { log.used = size; });
+      logs.set(path, log);
+    }
+    if (log.pending >= LIMITS.pendingRecords) return;
+    log.pending += 1;
+    return log.ready.then(() => {
+      const room = LIMITS.tickErrorBytes - log.used;
+      if (room <= 0) return;
+      const bytes = Buffer.from(describe(error) + "\n").subarray(0, room);
+      log.used += bytes.length;
+      return fsp.appendFile(path, bytes);
+    }).finally(() => { log.pending -= 1; });
+  }).catch(ignore);
 }
 
 // Call fn; on throw, schedule the record and rethrow the exact original value.
@@ -67,69 +83,91 @@ export async function boundedContext(start, { timeoutMs = LIMITS.timeoutMs, maxC
     const timeout = new Promise(resolve => { timer = setTimeout(resolve, timeoutMs, TIMEOUT); });
     const value = await Promise.race([Promise.resolve().then(start), timeout]);
     if (value === TIMEOUT) return "\ncontext: timed out after " + timeoutMs + " ms";
+    if (value === "") return "";
     return typeof value === "string" ? "\n" + cap(value, maxChars) : UNAVAILABLE;
   } catch { return UNAVAILABLE; } finally { clearTimeout(timer); }
 }
 
-function readCapped(fs, path, max) {
-  let fd;
+// The barrier poll of pty-native-wake-ownership: unchanged predicate, 20 ms
+// poll and deadline. Only after the deadline, the bounded context is appended
+// to the failure message; it cannot make the barrier pass.
+export async function pollBarrier(label, read, timeout, { phase = ignore, context, contextTimeoutMs } = {}) {
+  const started = Date.now();
+  const end = started + timeout;
+  do {
+    const value = await read();
+    if (value) {
+      phase(label, started);
+      return value;
+    }
+    await delay(20);
+  } while (Date.now() < end);
+  phase(label + "!", started);
+  const text = context ? await boundedContext(context, { timeoutMs: contextTimeoutMs }) : "";
+  assert.fail("fixture barrier failed: " + label + text);
+}
+
+async function readCapped(fsp, path, max) {
+  let handle;
   try {
-    fd = fs.openSync(path, "r");
+    handle = await fsp.open(path, "r");
     const buffer = Buffer.alloc(max);
-    return buffer.toString("utf8", 0, fs.readSync(fd, buffer, 0, max, 0));
+    const { bytesRead } = await handle.read(buffer, 0, max, 0);
+    return buffer.toString("utf8", 0, bytesRead);
   } catch (error) {
     return error?.code === "ENOENT" ? "" : "<read failed>";
   } finally {
-    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* diagnostic only */ }
+    handle?.close().catch(ignore);
   }
 }
 
-// Presence rows plus, per role, tick count, PID signal-zero probe, retired marker
-// and the capped tick-error log. At most LIMITS.files file operations.
-export async function collectContext({ root, work, roles }, { fs = nodeFs, list, kill = process.kill } = {}) {
-  const lines = [];
+// At most LIMITS.rows presence files, each read capped (never the full scan
+// of listPresence). A truncated or malformed file is shown as capped raw text.
+async function presenceRows(fsp, root) {
+  const rows = [];
+  let more = false;
   try {
-    list ??= (await import("../../dist/index.js")).listPresence;
-    const rows = list(root, { includeExpired: true, sweep: false });
-    lines.push("rows(" + rows.length + "): " + cap(JSON.stringify(rows.slice(0, LIMITS.rows)), LIMITS.entryChars));
-  } catch { lines.push("rows: <failed>"); }
+    for await (const entry of await fsp.opendir(join(root, "presence"))) {
+      if (!entry.name.endsWith(".json")) continue;
+      if (rows.length >= LIMITS.rows) { more = true; break; }
+      const raw = await readCapped(fsp, join(root, "presence", entry.name), LIMITS.fileBytes);
+      let row;
+      try { row = JSON.stringify(JSON.parse(raw)); } catch { row = JSON.stringify(raw); }
+      rows.push(cap(row, LIMITS.entryChars));
+    }
+  } catch (error) {
+    if (error?.code !== "ENOENT") return "rows: <failed>";
+  }
+  return cap("rows(" + rows.length + (more ? "+" : "") + "): [" + rows.join(",") + "]", LIMITS.totalChars / 2);
+}
+
+function probePid(raw, kill) {
+  if (!raw) return "no-pid";
+  if (!/^[1-9]\d{0,9}$/.test(raw) || Number(raw) > LIMITS.maxPid) return "invalid-pid";
+  try { kill(Number(raw), 0); return "signal0-ok"; } catch (error) {
+    return typeof error?.code === "string" ? error.code : "signal0-failed";
+  }
+}
+
+// Per role (first, so rows cannot crowd it out), tick count, PID signal-zero probe, retired marker
+// and the capped tick-error log, then presence rows (capped at half the output).
+// At most LIMITS.files per-role file operations.
+export async function collectContext({ root, work, roles }, { fsp = nodeFsp, kill = process.kill } = {}) {
+  const lines = [];
   let budget = LIMITS.files;
   const take = op => budget-- > 0 ? op() : "<file cap>";
-  const join = name => work + "/" + name;
+  const file = name => join(work, name);
   for (const role of roles) {
     try {
-      const ticks = take(() => { try { return String(fs.statSync(join(role + ".ticks")).size); } catch { return "0"; } });
-      const raw = take(() => readCapped(fs, join(role + ".pid"), 32)).trim();
-      let probe = "no-pid";
-      if (/^[1-9]\d{0,9}$/.test(raw)) {
-        try { kill(Number(raw), 0); probe = "signal0-ok"; } catch (error) { probe = typeof error?.code === "string" ? error.code : "signal0-failed"; }
-      } else if (raw) probe = "invalid-pid";
-      const retired = take(() => { try { return String(fs.existsSync(join(role + ".retired"))); } catch { return "unknown"; } });
-      const tickError = take(() => readCapped(fs, join(role + ".tick-error"), LIMITS.fileBytes));
+      const ticks = await take(() => fsp.stat(file(role + ".ticks")).then(stat => String(stat.size), () => "0"));
+      const raw = String(await take(() => readCapped(fsp, file(role + ".pid"), 32))).trim();
+      const probe = raw === "<file cap>" ? raw : probePid(raw, kill);
+      const retired = await take(() => fsp.access(file(role + ".retired")).then(() => "true", () => "false"));
+      const tickError = await take(() => readCapped(fsp, file(role + ".tick-error"), LIMITS.fileBytes));
       lines.push(role + ": ticks=" + ticks + " pid=" + cap(raw || "none", 32) + " probe=" + probe
         + " retired=" + retired + " tick-error=" + JSON.stringify(tickError));
     } catch { lines.push(role + ": <failed>"); }
   }
+  lines.push(await presenceRows(fsp, root));
   return cap(lines.join("\n"), LIMITS.totalChars);
-}
-
-// Run collectContext in a worker so a stalled synchronous read cannot block the
-// failing barrier or its cleanup; the worker is terminated once bounded.
-export async function contextFromWorker(data, options) {
-  let worker;
-  try {
-    return await boundedContext(() => new Promise((resolve, reject) => {
-      worker = new Worker(new URL(import.meta.url), { workerData: { wakeDiagnostics: data }, stdout: true, stderr: true });
-      worker.unref();
-      worker.once("message", resolve);
-      worker.once("error", reject);
-      worker.once("exit", reject);
-    }), options);
-  } finally {
-    try { worker?.terminate().catch(() => {}); } catch { /* diagnostic only */ }
-  }
-}
-
-if (!isMainThread && workerData?.wakeDiagnostics) {
-  parentPort.postMessage(await collectContext(workerData.wakeDiagnostics).catch(() => "rows: <failed>"));
 }

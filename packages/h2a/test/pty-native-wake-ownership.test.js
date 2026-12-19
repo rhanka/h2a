@@ -13,7 +13,7 @@ import {
 import {
   assertSpawnSucceeded, hardStopSync, nativeHostTeardownOptions, trackFixtureHost, untilSoleOwner,
 } from "./helpers/fixture-settle.js";
-import { boundedContext, contextFromWorker } from "./helpers/wake-diagnostics.mjs";
+import { collectContext, pollBarrier } from "./helpers/wake-diagnostics.mjs";
 import {
   createLocalStore, createMcpServer, createReplayGuard, listPresence,
   parseSignedDriveInstruction, verifySignedDriveInstruction,
@@ -38,22 +38,10 @@ let barrierContext;
 
 // Provisional 30 s barrier ceiling: only whole-test walls were measured so far
 // (ci-shard3 report, 2026-12-19); re-derive it from the emitted phase timings.
-async function until(label, read, timeout = 30_000) {
-  const started = Date.now();
-  const end = started + timeout;
-  do {
-    const value = await read();
-    if (value) {
-      phase(label, started);
-      return value;
-    }
-    await delay(20);
-  } while (Date.now() < end);
-  phase(label + "!", started);
-  // Bounded in time and size, never rejects: the assertion below is always reached.
-  const context = barrierContext ? await boundedContext(barrierContext) : "";
-  assert.fail("fixture barrier failed: " + label + context);
-}
+// The loop (predicate, 20 ms poll, deadline, assertion) lives in pollBarrier so
+// its failure path is covered by pty-wake-diagnostics.test.js.
+const until = (label, read, timeout = 30_000) =>
+  pollBarrier(label, read, timeout, { phase, context: () => barrierContext ? barrierContext() : "" });
 
 async function launch(t, mode) {
   const auto = mode === "human-auto" || mode === "draft";
@@ -142,9 +130,8 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
-  // Collected in a worker so a stalled read cannot hold the barrier or its cleanup.
-  barrierContext = () => contextFromWorker({ root, work, roles: ["provider", "reader", "companion"] })
-    .then(text => text.trimStart());
+  // Async, capped and raced against a short timer by pollBarrier.
+  barrierContext = () => collectContext({ root, work, roles: ["provider", "reader", "companion"] });
   const addresses = () => {
     const result = spawnSync(process.execPath, [bin, "sessions", "--muse", terminal],
       hardStopSync({ cwd: work, env, encoding: "utf8", timeout: 10_000 }));
