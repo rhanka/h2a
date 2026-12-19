@@ -1,16 +1,16 @@
 // Remote V6 increment 15b-1 · trusted provider run reader (RULING-15b, 15b-1 and native binding).
 // Raw /proc files and links are substituted beneath frame/observe and the parent/child reads, and raw host
-// replies beneath both native launch paths. The launch records are real 0600 files. Qualification is a
+// replies from a fake host process beneath both native launch paths. The launch records are real 0600 files. Qualification is a
 // source-gap in production; the fixtures substitute its module to model a qualified build.
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const vfs = vi.hoisted(() => ({ files: new Map<string, string>(), links: new Map<string, string>(), denied: new Set<string>(),
-  qualified: new Set<string>(), hook: undefined as ((path: string) => void) | undefined, reply: undefined as unknown }));
+  qualified: new Set<string>(), hook: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
   const virtual = (p: unknown): p is string => typeof p === "string" && (p.startsWith("/proc/") || /^\/(etc|var\/lib\/dbus)\/machine-id$/.test(p));
@@ -33,19 +33,20 @@ vi.mock("node:fs", async original => {
 vi.mock("./provider-qualification.js", () => ({
   qualifiedBuild: (host: string, mode: string, build: string) => vfs.qualified.has(JSON.stringify([host, mode, build])),
 }));
-// Raw native host replies: the synchronous path parses the op child's stdout, the single-shot path its emitted payload.
-vi.mock("node:child_process", async original => {
-  const cp = await original<typeof import("node:child_process")>();
-  return { ...cp, spawnSync: (command: never, argv: never, options: never) => {
-    const op = (argv as string[] | undefined)?.[1];
-    if (op !== "probe" && op !== "create") return cp.spawnSync(command, argv, options);
-    return { status: 0, signal: null, stderr: "", stdout: `${JSON.stringify(op === "probe" ? { verdict: "dead" } : vfs.reply)}\n` };
-  } };
-});
-vi.mock("./native-terminal/op.js", () => ({
-  runNativeTerminalOp: async (_argv: string[], emit: (value: unknown) => void) => { emit(vfs.reply); return 0; },
-  closeAllNativeTerminalOpClients: () => {}, probeNativeSession: async () => ({ verdict: "dead" }),
-}));
+// A fake native host in its own process writes raw protocol frames on a private socket. Both launch paths reach it
+// through the real op transport and parser: the synchronous path in the op child, the single-shot path in-process.
+// Each create reply echoes the --id the host received, then applies the test's field overrides from a file.
+const FAKE_HOST = `
+import { createServer } from "node:net"; import { appendFileSync, chmodSync, readFileSync } from "node:fs";
+const [socket, overrides, seen] = process.argv.slice(1);
+const result = (op, params) => op === "ping" ? { protocolVersion: 1, generation: "gen-native", hostPid: process.pid, launchFence: true }
+  : op === "list" ? [] : op === "create" ? (appendFileSync(seen, params.id + "\\n"),
+    { id: params.id, generation: "gen-native", status: "running", exit: null, applicationIncarnation: "app-native", foregroundRevision: 1, ...JSON.parse(readFileSync(overrides, "utf8")) }) : null;
+createServer(c => { let buf = ""; c.setEncoding("utf8").on("data", d => { buf += d;
+  for (let i; (i = buf.indexOf("\\n")) >= 0; buf = buf.slice(i + 1)) { const r = JSON.parse(buf.slice(0, i));
+    c.write(JSON.stringify({ version: 1, id: r.id, ok: true, result: result(r.operation, r.params) }) + "\\n"); } }); })
+  .listen(socket, () => chmodSync(socket, 0o600));
+`;
 
 const { providerLaunch, readPinnedProviderRuns } = await import("./provider-evidence.js");
 const { startNativeSession, startNativeSessionSingleShot } = await import("./native-host.js");
@@ -62,7 +63,6 @@ const sha = (text: string) => createHash("sha256").update(Buffer.from(text)).dig
 const stat = (pid: number, ppid: number, pgrp: number, birth: number) =>
   `${pid} (fixture) S ${ppid} ${pgrp} ${L} ${TTY} ${P} 0 0 0 0 0 0 0 0 0 20 0 1 0 ${birth} 0 0`;
 
-// Each test gets its own provider birth, so the reader's per-birth build cache never carries across tests.
 let dir = "", root = "", cwd = "", birth = 600, births = 600;
 const saved: Record<string, string | undefined> = {};
 const children: ChildProcess[] = [];
@@ -124,7 +124,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const child of children.splice(0)) child.kill("SIGKILL");
   for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
-  vfs.files.clear(); vfs.links.clear(); vfs.denied.clear(); vfs.qualified.clear(); vfs.hook = undefined; vfs.reply = undefined;
+  vfs.files.clear(); vfs.links.clear(); vfs.denied.clear(); vfs.qualified.clear(); vfs.hook = undefined;
   vi.unstubAllEnvs();
   chmodSync(dir, 0o700);
   rmSync(dir, { recursive: true, force: true });
@@ -281,10 +281,6 @@ describe("15b-1 review fixes", () => {
     expect(readPinnedProviderRuns(root)).toEqual(none);
     qualify();
     expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
-    // The running build is cached per process birth, so the denial is shown on a new birth.
-    rmSync(launches(), { recursive: true, force: true });
-    birth += 1;
-    launch(ARGS);
     vfs.denied.add(`/proc/${P}/exe`);
     expect(readPinnedProviderRuns(root)).toEqual(refused);
   });
@@ -301,23 +297,80 @@ describe("15b-1 review fixes", () => {
     expect(readPinnedProviderRuns(root)).toEqual(none);
   });
 
-  test.each(["startNativeSession", "startNativeSessionSingleShot"])("%s stores the host reply's run, generation, incarnation and PTY leader", async path => {
+  test.each(["startNativeSession", "startNativeSessionSingleShot"])("%s binds the raw host reply to the --id it sent; malformed reply fields bind nothing", async path => {
     for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "REMOTE_CLI_CONFIG_HOME"]) vi.stubEnv(key, dir);
+    const hostDir = join(dir, "h"), socket = join(hostDir, "fake.sock"), overrides = join(dir, "reply.json"), seen = join(dir, "seen");
+    mkdirSync(hostDir, { mode: 0o700 });
+    writeFileSync(overrides, "{}"); writeFileSync(seen, "");
+    children.push(spawn(process.execPath, ["--input-type=module", "-e", FAKE_HOST, socket, overrides, seen], { stdio: "ignore" }));
+    for (let i = 0; i < 100 && !existsSync(socket); i++) await new Promise(r => setTimeout(r, 20));
+    vi.stubEnv("H2A_NATIVE_SOCKET", socket);
     const name = "h2a-native-fixture";
-    const reply = { id: name, generation: "gen-native", incarnation: "inc-native", pid: L, status: "running", exit: null, ...CLI };
     const start = path === "startNativeSession" ? startNativeSession : startNativeSessionSingleShot;
     qualify();
-    const read = async (value: unknown) => {
+    const read = async (fields: Record<string, unknown>) => {
       rmSync(launches(), { recursive: true, force: true });
       live("claude", ARGS);
-      vfs.reply = value;
+      writeFileSync(overrides, JSON.stringify({ incarnation: "inc-native", pid: L, ...CLI, ...fields }));
       await start("claude", entry("claude"), cwd, ARGS, "native-fixture", { sessionClass: "human" });
       expect(readdirSync(launches())).toHaveLength(1);
       return readPinnedProviderRuns(root);
     };
-    expect((await read(reply)).runs.map(runRow)).toEqual([[PIN, name, "gen-native", "inc-native", L, P]]);
-    expect(await read({ ...reply, id: "h2a-other-run" })).toEqual(none);
-    expect(await read({ ...reply, incarnation: undefined })).toEqual(none);
-    expect(await read({ ...reply, generation: "" })).toEqual(none);
+    expect((await read({})).runs.map(runRow)).toEqual([[PIN, name, "gen-native", "inc-native", L, P]]);
+    expect(readFileSync(seen, "utf8")).toBe(`${name}\n`);
+    expect(await read({ id: "h2a-other-run" })).toEqual(none);
+    expect(await read({ incarnation: 7 })).toEqual(none);
+    expect(await read({ incarnation: "" })).toEqual(none);
+    if (path === "startNativeSession") expect(await read({ generation: 7 })).toEqual(none);
+  });
+});
+
+describe("15b-1 review fix 2", () => {
+  test("same birth, replaced image: an execve that keeps PID, birth, path and argv is read afresh and not qualified", () => {
+    launch(ARGS); qualify();
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    vfs.files.set(`/proc/${P}/exe`, "\x7fELF replaced image\n");
+    expect(readPinnedProviderRuns(root)).toEqual(none);
+  });
+
+  test("same birth, running image denied after a qualified scan refuses the scan", () => {
+    launch(ARGS); qualify();
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    vfs.denied.add(`/proc/${P}/exe`);
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("a program token change on the final cmdline read refuses the scan even with the same arguments", () => {
+    launch(ARGS); qualify();
+    const path = `/proc/${P}/cmdline`;
+    let reads = 0;
+    vfs.hook = p => { if (p === path && ++reads === 2) vfs.files.set(path, cmdline(["/usr/bin/other", ...ARGS])); };
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    expect(reads).toBeGreaterThanOrEqual(2);
+  });
+
+  test("a record added after a successful scan is enumerated; malformed record frame evidence beside a valid run refuses", () => {
+    launch(ARGS); qualify();
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    const record = JSON.parse(readFileSync(recordPath(), "utf8")), { bootId: _drop, ...frame } = record.agentProcessIdentity;
+    for (const identity of [frame, { ...frame, bootId: "not-a-boot" }, { ...frame, pid: "4200" }, { ...frame, startTime: -1 }]) {
+      writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
+      expect(readPinnedProviderRuns(root), JSON.stringify(identity)).toEqual(refused);
+    }
+  });
+
+  test("a malformed live boot id refuses the scan instead of reading every record as another boot", () => {
+    launch(ARGS); qualify();
+    vfs.files.set("/proc/sys/kernel/random/boot_id", "not-a-boot\n");
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("a non-string generation or incarnation in a record refuses the scan", () => {
+    launch(ARGS); qualify();
+    const file = recordPath(), record = JSON.parse(readFileSync(file, "utf8"));
+    for (const fields of [{ generation: 7 }, { incarnation: true }]) {
+      writeFileSync(file, JSON.stringify({ ...record, ...fields }), { mode: 0o600 });
+      expect(readPinnedProviderRuns(root)).toEqual(refused);
+    }
   });
 });
