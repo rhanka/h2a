@@ -42,7 +42,7 @@
     "../../focus/src/render/presentation.ts": "c03d55184c1652d5147448b73a41460afdb4ade8681da35ac38e6c360c8a564c",
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/render/prose.ts": "cc7e415a753bd91df479e1c8002818398a4f8c5024da4ea5391032d1f0e9a66c",
-    "../../focus-interactive/src/response-line.ts": "b8e3cc7ae267c40a2bf4936b77694f5984cd91b1d01bed98ac60c56282751e1c",
+    "../../focus-interactive/src/response-line.ts": "c5f88d954a9519791bf282401329af48b20e291dc2644d4664953e50a8320a75",
     "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
     "src/App.svelte": "a829a53c81c964ece23ec653797c8a3ae4892b1f5b42137ac2775f93465b64fd",
     "src/Canvas.svelte": "8adb1a8a947641f46d0fd0af888d53038cb8f9ba56f6c45ad2cd2e371387a289",

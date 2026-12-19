@@ -7,6 +7,7 @@ import type { LocalStore } from "../local-files/store.js";
 import { depositRelayEnvelope, type H2ASendSigner } from "../send.js";
 import { dossierLedgerPath } from "./focus-dossier-ledger.js";
 import { readJson, writeDurable, type PagesComment } from "./focus-dossier-poller.js";
+import { parseResponseLine } from "../../vendor/focus-interactive/response-line.js";
 
 type Question = { code: string; questionId: string; trackDecisionId: string | null; proof: string; options: { code: string; optionId: string }[] };
 type Ledger = { federation: string; workspaceRef: string; relay: string; currentReleaseId: string; otherComments?: number;
@@ -20,18 +21,9 @@ const TOP = "kind v source federation workspaceRef artifactId ledgerReleaseId re
 const COMMENT = "commentId threadId anchor threadReleaseId principal isOwner attribution via createdAt editedAt archived body";
 const DECISION = "code optionCode questionId optionId trackDecisionId note binding proof";
 
-// Copy of H-1 `parseResponseLine()` (focus-interactive is private, not an h2a dependency); parity-tested against its dist.
-const ANSWER = /^(D[1-9]\d*) (?:([A-Z]+)|—)(?: — (.+?))?(?: \(commentaire : ([^()]*)\))?$/i;
-const SEPARATOR = / · (?=D[1-9]\d* (?:[A-Z]+|—)(?: |$))/i;
-export function parseResponseLine(text: string): { code: string; option: string | null; label: string | null; note: string | null }[] {
-  const answers = [];
-  for (const segment of text.split(/\r?\n/).map(l => l.trim()).filter(Boolean).flatMap(l => l.split(SEPARATOR))) {
-    const m = ANSWER.exec(segment);
-    if (!m || (m[2] !== undefined && !/^[A-Z]+$/.test(m[2]))) return [];
-    answers.push({ code: m[1]!.toUpperCase(), option: m[2] ?? null, label: m[3] ?? null, note: m[4] ?? null });
-  }
-  return answers;
-}
+// H-1 `parseResponseLine()` itself: focus-interactive is private, so h2a ships a byte-for-byte
+// mirror of its source (test-enforced), never a second grammar.
+export { parseResponseLine };
 
 // C7 deterministic id: one inbox file per (artifactId, commentId, editedAt), so redeliveries collapse.
 export const decisionAnswerEnvelopeId = (artifactId: string, commentId: string, editedAt: string | null) =>
