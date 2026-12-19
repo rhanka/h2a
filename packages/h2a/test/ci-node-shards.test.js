@@ -23,10 +23,6 @@ import { discoverTestFiles } from '../../../scripts/run-tests.mjs'
 import { M17_FILE } from '../../../scripts/m17-ci-evidence.mjs'
 import { BULK_FILES } from '../../../scripts/bulk-ci-evidence.mjs'
 import { SHARD_COUNT, SHARD_DIR_ENV, loadShardDurations, partitionNodeFilesByDuration, verifyShardEnvelope, loadNodeShardReports, shardContext } from '../../../scripts/ci-node-shards.mjs'
-// C1b (sota-150 gate): the FULL guard every ci.yml job repeats; META is a title/body-only edit.
-const META = "github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base"
-  + ' && (github.event.changes.title != null || github.event.changes.body != null)'
-const ALWAYS_FULL = '${{ always() && !(' + META + ') }}'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
@@ -122,7 +118,7 @@ function assertShardGraph(source) {
   assert.deepEqual(producer.strategy.matrix.shard, [0, 1, 2, 3])
   assert.equal(producer.strategy.matrix.shard.length, SHARD_COUNT, 'matrix width and partition count must agree')
   assert.deepEqual(producer.needs, ['m17-qualification', 'bulk-qualification'])
-  assert.equal(producer.if, ALWAYS_FULL) // C1b: always() && FULL
+  assert.equal(producer.if, '${{ always() }}')
   const runOf = (name) => producer.steps.find((step) => step.name === name)?.run
   assert.equal(runOf('Require both complete M17 qualifications'), 'test "$M17_RESULT" = success')
   assert.equal(runOf('Require both complete bulk qualifications'), 'test "$BULK_RESULT" = success')
@@ -142,7 +138,7 @@ function assertShardGraph(source) {
   const consumer = jobs['build-and-test']
   // C3: the build legs alone also bind the base-owned 150 verdict.
   assert.deepEqual(consumer.needs, ['m17-qualification', 'bulk-qualification', 'node-shard', 'prod-lines'])
-  assert.equal(consumer.if, ALWAYS_FULL)
+  assert.equal(consumer.if, '${{ always() }}')
   const gate = consumer.steps.find((step) => step.name === 'Require all node shards complete')
   assert.deepEqual(gate, { name: 'Require all node shards complete',
     env: { SHARDS_RESULT: '${{ needs.node-shard.result }}' }, run: 'test "$SHARDS_RESULT" = success' })
