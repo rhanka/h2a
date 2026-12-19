@@ -61,7 +61,11 @@ function textAt(fd: number, position: number, count: number): Buffer {
 }
 
 function header(path: string, roots: readonly string[], whole = false, matches?: (record: RecordValue) => boolean): RecordValue {
-  return withTranscriptFile(path, roots, (fd, stat) => {
+  return withTranscriptFile(path, roots, headerReader(whole, matches)) ?? {};
+}
+
+function headerReader(whole: boolean, matches?: (record: RecordValue) => boolean) {
+  return (fd: number, stat: Stats): RecordValue => {
     if (whole && stat.size > MAX_BYTES) return {};
     const prefix = textAt(fd, 0, Math.min(whole ? MAX_BYTES : 32 * 1024, stat.size)).toString("utf8");
     if (whole) return parse(prefix) ?? {};
@@ -70,7 +74,7 @@ function header(path: string, roots: readonly string[], whole = false, matches?:
       if (record && (!matches || matches(record))) return record;
     }
     return {};
-  }) ?? {};
+  };
 }
 
 function safeRead(path: string): string | undefined {
@@ -141,7 +145,7 @@ function isAgyChat(tool: string): boolean {
   return tool === "agy" || tool === "gemini";
 }
 
-function procSources(row: UnmanagedLiveSession, base: string, roots: readonly string[], agyRoot: string): {
+function procSources(row: UnmanagedLiveSession, base: string, roots: readonly string[], agyRoot: string, strict = false): {
   transcript?: Source; stdout?: Source; agyId?: string;
 } {
   const dir = join(base, "fd");
@@ -150,22 +154,28 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
   const stdoutRoots = isAgyChat(row.tool) ? [...roots, agyRoot] : roots;
   let stdout: Source | undefined;
   try {
-    usingEntries(dir, (name) => {
+    const complete = usingEntries(dir, (name) => {
       if (!/^\d+$/.test(name)) return;
       const path = join(dir, name);
-      const target = link(path)?.replace(/ \(deleted\)$/, "");
+      const descriptor = link(path);
+      if (strict && !descriptor) throw new Error("incomplete descriptor scan");
+      const target = descriptor?.replace(/ \(deleted\)$/, "");
       if (!target || !isAbsolute(target)) return;
       if (row.tool === "agy" && dirname(target) === join(agyRoot, "conversations") && /^[\da-f-]{36}\.db$/i.test(basename(target))) {
         if (sourceAt(path, "agy-db", [agyRoot], true)) agyIds.add(basename(target, ".db"));
         return;
       }
       const flags = /^flags:\s*([0-7]+)/m.exec(safeRead(join(base, "fdinfo", name)) ?? "")?.[1];
+      if (strict && transcriptName(row.tool, target) && inTranscriptStore(target, roots) && (!flags || descriptor !== target)) {
+        throw new Error("unknown or deleted transcript writer");
+      }
       if (!flags || !(Number.parseInt(flags, 8) & 3)) return; // only descriptors opened to write
       if (transcriptName(row.tool, target) && inTranscriptStore(target, roots)) {
         // Claude may hold both the main transcript and a child's file open.
         if (row.tool === "claude" && !roots.includes(dirname(target))) return;
         if (row.tool === "muse" && !roots.some((root) => target.slice(root.length + 1).split("/").length === 5)) return;
         const candidate = sourceAt(path, sourceFormat(target), roots, true);
+        if (!candidate && strict) throw new Error("unverified transcript descriptor");
         if (!candidate) return;
         const conversationId = isAgyChat(row.tool) ? metadata(row.tool, target, roots).id : undefined;
         if (isAgyChat(row.tool) && !conversationId) return;
@@ -176,7 +186,8 @@ function procSources(row: UnmanagedLiveSession, base: string, roots: readonly st
         stdout = sourceAt(path, "stdout", stdoutRoots, true);
       }
     }, performance.now() + 70);
-  } catch { /* kernel access can be unavailable, even for the same uid */ }
+    if (strict && !complete) return {};
+  } catch { if (strict) return {}; }
   return {
     ...(matches.length === 1 ? { transcript: matches[0]! } : {}),
     ...(stdout ? { stdout } : {}),
@@ -526,19 +537,26 @@ function emptyTail(): Tail {
   return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, messages: [], privateKey: false };
 }
 
-function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
+function readTail(fd: number, stat: Stats, source: Source, before: Tail, onLine?: (line: string) => void): Tail {
   const { format } = source;
   if (stat.size === before.offset && stat.mtimeMs === before.mtime) return before;
   if (format === "json" && stat.size > MAX_BYTES) return { ...emptyTail(), offset: stat.size, mtime: stat.mtimeMs };
   const append = format !== "json" && stat.size > before.offset &&
     stat.size - before.offset <= MAX_BYTES &&
     textAt(fd, before.offset - before.proof.length, before.proof.length).equals(before.proof);
+  if (onLine && (!append || before.pending.length + stat.size - before.offset > MAX_BYTES)) {
+    throw new Error("discontinuous or oversized transcript");
+  }
   const start = append ? before.offset : Math.max(0, stat.size - MAX_BYTES);
   const bytes = textAt(fd, start, stat.size - start);
+  if (onLine && start + bytes.length !== stat.size) throw new Error("short transcript read");
   const tail = append ? { ...before, messages: [...before.messages] } : emptyTail();
   tail.offset = start + bytes.length;
   tail.mtime = stat.mtimeMs;
   tail.proof = textAt(fd, Math.max(0, tail.offset - 64), Math.min(64, tail.offset));
+  if (onLine && !tail.proof.equals(Buffer.concat([before.proof, bytes]).subarray(-64))) {
+    throw new Error("transcript changed during read");
+  }
   if (format === "json") {
     for (const line of messages(parse(bytes.toString("utf8")) ?? {})) appendMessage(tail, line);
   } else {
@@ -546,7 +564,11 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
     let cursor = 0;
     let skipLine = tail.skipLine || start > 0 && !append;
     for (let end = buffer.indexOf(10); end >= 0; end = buffer.indexOf(10, cursor)) {
-      if (!skipLine) appendLine(tail, buffer.subarray(cursor, end).toString("utf8"), source);
+      if (!skipLine) {
+        const line = buffer.subarray(cursor, end).toString("utf8");
+        if (onLine) onLine(line);
+        else appendLine(tail, line, source);
+      }
       skipLine = false;
       cursor = end + 1;
     }
@@ -555,6 +577,76 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail): Tail {
   }
   tail.messages = tail.messages.slice(-MAX_MESSAGES);
   return tail;
+}
+
+export type TranscriptRecord = Readonly<RecordValue & { type: string }>;
+
+/**
+ * Local, untrusted JSONL only. The caller pins the verified thread and checks
+ * both consent and subscription. Acknowledge offset before calling poll().
+ * False permanently closes this tail. Never fall back to display discovery.
+ */
+export function openConsentedTranscript(
+  processRow: UnmanagedLiveSession, options: TranscriptEnvironment, threadId: string,
+  active: () => boolean, emit: (records: readonly TranscriptRecord[]) => void,
+): { offset: number; poll(): boolean } | undefined {
+  const row = { ...processRow };
+  const { tool, cwd } = row;
+  if (!cwd || (tool !== "claude" && tool !== "codex") || !SAFE_ID.test(threadId)) return;
+  if (row.resumeSessionId && row.resumeSessionId !== threadId) return;
+  const proc = options.proc ?? "/proc";
+  const roots = rootsFor(tool, cwd, options);
+  const base = join(proc, String(row.pid));
+  function writer() {
+    if (active() !== true || !currentProcess(row, proc)) return;
+    return procSources(row, base, roots, "", true).transcript;
+  }
+  const source = writer();
+  if (!source || source.format !== "jsonl") return;
+  const valid = () => {
+    const next = writer();
+    return next?.path === source.path && next.dev === source.dev && next.ino === source.ino;
+  };
+  const initial = withTranscriptFile(source.path, roots, (fd, stat, path) => {
+    if (stat.dev !== source.dev || stat.ino !== source.ino || link(source.path) !== path || !valid()) return;
+    const claudeHeader = (r: RecordValue) => typeof r.sessionId === "string" && typeof r.cwd === "string";
+    const first = headerReader(false, tool === "claude" ? claudeHeader : undefined)(fd, stat);
+    const meta = tool === "claude" ? first : obj(first.payload);
+    const id = tool === "claude" ? meta.sessionId : first.type === "session_meta" && meta.id;
+    if (id !== threadId || meta.cwd !== cwd) return;
+    const proof = textAt(fd, Math.max(0, stat.size - 64), Math.min(64, stat.size));
+    if (proof.length !== Math.min(64, stat.size)) return;
+    const skipLine = proof.length > 0 && proof.at(-1) !== 10;
+    const tail = { ...emptyTail(), offset: stat.size, mtime: stat.mtimeMs, proof, skipLine };
+    return { path, tail };
+  }, true);
+  if (!initial || !valid()) return;
+  let tail: Tail | undefined = initial.tail;
+  return {
+    offset: tail.offset,
+    poll() {
+      const before = tail;
+      tail = undefined;
+      if (!before || !valid()) return false;
+      const batch: TranscriptRecord[] = [];
+      const next = withTranscriptFile(source.path, roots, (fd, stat, path) => {
+        if (stat.dev !== source.dev || stat.ino !== source.ino || path !== initial.path) return;
+        return readTail(fd, stat, source, before, line => {
+          const record = parse(line);
+          if (!record || typeof record.type !== "string" || batch.length >= MAX_MESSAGES ||
+              (record.sessionId !== undefined && record.sessionId !== threadId) ||
+              (record.type === "session_meta" && obj(record.payload).id !== threadId)) {
+            throw new Error("invalid or ambiguous transcript batch");
+          }
+          batch.push({ ...record, type: record.type });
+        });
+      }, true);
+      if (!next || !valid() || link(source.path) !== initial.path) return false;
+      if (batch.length) emit(batch);
+      tail = next;
+      return true;
+    },
+  };
 }
 
 /** One selected source, with a bounded initial tail and byte-offset appends. */
