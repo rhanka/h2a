@@ -361,33 +361,29 @@ function replay(workflow, events, steps) {
   }
   return { groups, lost, evidence };
 }
-// The r2 conductor over PR history: the last applicable event is selected from
-// the exact payloads and their order alone, before any evidence is read (a base
-// other than exactly main clears; a title/body-only edit leaves the selection;
-// any other event on main, including an unknown action, is selected). Only then
-// is the selected event's own evidence required: its classifier must succeed
-// with run=true and its latest attempt's checks must succeed. Missing, pending
-// or failed evidence blocks; it never falls back to an older green event. Run
-// numbers against event order hold. Retries are attempts, never events.
-const META_KEYS = new Set(["title", "body"]);
-function applicability(ev) {
-  if ((ev.opts.baseRef ?? "main") !== "main") return "clear";
-  if ((ev.opts.action ?? "opened") !== "edited") return "select";
-  const keys = Object.keys(ev.opts.changes ?? {});
-  return keys.length && keys.every((k) => META_KEYS.has(k)) ? "keep" : "select";
-}
+// The r2 conductor over PR history, as ruled for C2a. Selection replays the
+// events in source order through the extracted pr-edit-gate.yml shell, with the
+// caller inputs and YAML-derived env, on clean payloads, before any evidence or
+// injected failure is read: a base other than exactly main clears; on main a
+// green run=true selects, a green run=false keeps the winner, and a classifier
+// error selects that event so it blocks. Only then is the selected event's own
+// evidence required: its classifier must succeed with run=true and its latest
+// attempt's checks must succeed. Missing, pending or failed evidence blocks; it
+// never falls back to an older green event. Run numbers against event order
+// hold. Retries are attempts, never events.
+const cleanGate = (workflow, ev) => schedule(workflow, companionContext(workflow, { ...ev.opts, run_id: ev.run_id })).ctx.needs["edit-gate"];
 function conduct(workflow, history, evidence) {
   let win = null;
   for (const [i, ev] of history.entries()) {
     if (i && history[i - 1].run_number >= ev.run_number) return "hold";
-    const verdict = applicability(ev);
-    if (verdict === "clear") win = null;
-    else if (verdict === "select") win = ev;
+    if ((ev.opts.baseRef ?? "main") !== "main") { win = null; continue; }
+    const gate = cleanGate(workflow, ev);
+    if (gate.result !== "success" || gate.outputs.run === "true") win = ev;
   }
   if (!win) return null;
-  // `classifier` pins the selected event's gate evidence (failure, pending or
-  // missing); otherwise the real gate runs on its payload.
-  const gate = { ...schedule(workflow, companionContext(workflow, { ...win.opts, run_id: win.run_id })).ctx.needs["edit-gate"] };
+  // `classifier` injects the selected event's gate evidence (failure, pending
+  // or missing) after selection; otherwise its clean gate result stands.
+  const gate = { ...cleanGate(workflow, win) };
   if (win.classifier) gate.result = win.classifier === "missing" ? undefined : win.classifier;
   if (gate.result !== "success" || gate.outputs.run !== "true") return "blocked";
   const attempt = Math.max(1, ...[...evidence.keys()].filter((k) => k.startsWith(`${win.run_id}#`)).map((k) => Number(k.split("#")[1])));
@@ -416,10 +412,6 @@ function assertSupersession(key, workflow, decide = conduct) {
   assert.deepEqual([tGate.result, tGate.outputs.run, scheduled(workflow, tGithub)], ["success", "false", ["edit-gate"]], `${key} r4c: title + unknown_field is a green no-run gate`);
   const pt = new Map([["301#1", "success"], ["302#1", "success"]]);
   assert.deepEqual(decide(workflow, [P, T], pt), decide(workflow, [P], pt), `${key} r4c: title + unknown_field keeps the prior winner`);
-  // Payload selection agrees with the real gate on every qualifying and
-  // non-qualifying fixture.
-  for (const [label, opts] of QUALIFYING_PR) assert.equal(applicability({ opts }), "select", `${key} ${label}: selected`);
-  for (const [label, opts] of NONQUALIFYING_EDITS) assert.notEqual(applicability({ opts }), "select", `${key} ${label}: not selected`);
   const WIN = { run_id: "102", attempt: 1, H, M: B.M };
   const start = [["A", "enter"], ["A", "start"], ["B", "enter"]];
   // The old gate completes late, with the retarget pending, then running.
@@ -458,6 +450,22 @@ function assertSupersession(key, workflow, decide = conduct) {
   assert.equal(decide(workflow, [O, E], new Map([["201#1", "success"], ["202#1", "failure"]])), "blocked", `${key}: failed checks on the newest edit block`);
   // A failing fail-closed action on main (EDITED) is still the newest event.
   assert.equal(decide(workflow, [O, { ...E, opts: { action: "EDITED" } }], both), "blocked", `${key}: a fail-closed gate on the newest event blocks`);
+  // Explicit r4 expectations on the extracted shell, after the green open P:
+  // a qualifying event on main runs and is selected, a META edit on main is a
+  // green no-run gate that keeps P, leaving main clears, a fail-closed gate blocks.
+  const PWIN = { run_id: "301", attempt: 1, H, M: P.M };
+  const expect = (label, opts, gate, verdict) => {
+    const ev = { ...T, opts };
+    const g = cleanGate(workflow, ev);
+    assert.deepEqual([g.result, g.outputs.run], gate, `${key} ${label}: gate`);
+    assert.deepEqual(decide(workflow, [P, ev], pt), verdict, `${key} ${label}: selection`);
+  };
+  for (const [label, opts] of QUALIFYING_PR) expect(label, opts, ["success", "true"], { run_id: "302", attempt: 1, H, M: T.M });
+  for (const [label, opts] of NONQUALIFYING_EDITS) {
+    if ((opts.baseRef ?? "main") === "main") expect(label, opts, ["success", "false"], PWIN);
+    else assert.equal(decide(workflow, [P, { ...T, opts }], pt), null, `${key} ${label}: leaving main clears`);
+  }
+  for (const [label, opts] of FAIL_CLOSED.slice(0, 2)) expect(label, opts, ["failure", undefined], "blocked");
 }
 
 // C2a review: scheduling smoke-install is not evidence of smoke. A qualifying PR
