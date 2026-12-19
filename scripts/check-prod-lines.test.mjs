@@ -459,6 +459,7 @@ describe('CLI against a throwaway git lab', () => {
         assert.equal(r.status, 2, `event ${JSON.stringify(bad)}\n${r.stdout}${r.stderr}`);
         assert.match(r.stderr, /do not match the pull_request event/);
       }
+      eventFile(lab, { base, head, pr: 7 });
       assert.equal(runCi(lab, ['--ci', ...ok], ev, { sha: merge, repo: '' }).status, 2, 'missing GITHUB_REPOSITORY');
       assert.equal(runCi(lab, ['--ci', ...ok], ev, { sha: merge, repo: 'example-org/fork' }).status, 2, 'other repository');
       assert.equal(runCi(lab, ['--ci', ...ok], undefined, { sha: merge }).status, 2, 'missing event payload');

@@ -132,7 +132,8 @@ function countHeadLines(head, path) {
   return text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
-/** Strict `--ci` inputs: no overrides, no defaults, verified against the event payload. */
+/** Strict `--ci` inputs: no overrides, no defaults, verified against the event payload and
+ * the event merge GITHUB_SHA = (--base, --head). GITHUB_SHA must resolve from this worktree. */
 export function parseCiArgs(argv, env = process.env) {
   const values = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -145,9 +146,17 @@ export function parseCiArgs(argv, env = process.env) {
   assertRule(HEX_SHA_40.test(base ?? '') && HEX_SHA_40.test(head ?? ''), '--ci requires --base and --head as 40-char hex SHAs');
   assertRule(/^[1-9]\d*$/.test(pr ?? ''), '--ci requires a positive --pr');
   assertRule(env.GITHUB_EVENT_PATH, '--ci requires GITHUB_EVENT_PATH');
+  const merge = env.GITHUB_SHA ?? '';
+  assertRule(HEX_SHA_40.test(merge), '--ci requires GITHUB_SHA as a 40-char hex SHA');
+  assertRule(typeof env.GITHUB_REPOSITORY === 'string' && env.GITHUB_REPOSITORY, '--ci requires GITHUB_REPOSITORY');
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')).pull_request ?? {};
-  const matches = event.base?.sha === base && event.head?.sha === head && event.number === Number(pr);
+  // --base is B, the first parent of the event merge; the event base SHA (E) is audit-only.
+  const matches = HEX_SHA_40.test(event.base?.sha ?? '') && event.base?.ref === 'main'
+    && event.base?.repo?.full_name === env.GITHUB_REPOSITORY && event.head?.sha === head && event.number === Number(pr);
   assertRule(matches, '--ci inputs do not match the pull_request event payload');
+  assertRule(git(['rev-parse', '--verify', 'HEAD^{commit}']).trim() === base, '--ci requires the worktree HEAD to equal --base');
+  const parents = git(['rev-list', '--parents', '-n', '1', merge]).trim();
+  assertRule(parents === `${merge} ${base} ${head}`, '--ci requires GITHUB_SHA to be the merge of --base then --head');
   return { base, head, pr: Number(pr) };
 }
 
