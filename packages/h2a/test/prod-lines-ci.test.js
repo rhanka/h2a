@@ -14,6 +14,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -27,6 +28,12 @@ const CI_WORKFLOW = readFileSync(resolve(REPO_ROOT, '.github', 'workflows', 'ci.
 const CHECKER = readFileSync(resolve(REPO_ROOT, 'scripts', 'check-prod-lines.mjs'))
 const DIFF_READER = readFileSync(resolve(REPO_ROOT, 'scripts', 'prod-lines-diff.mjs'))
 const EXEMPTIONS = readFileSync(resolve(REPO_ROOT, 'scripts', 'prod-lines-exemptions.json'))
+const POLICY = readFileSync(resolve(REPO_ROOT, 'scripts', 'prod-lines-policy.mjs'), 'utf8')
+/** G3: the base policy module pins the Git blob of the exemptions it ships beside the checker. */
+function pinnedPolicy(text) {
+  const blob = createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0`).update(text).digest('hex')
+  return POLICY.replace(/EXEMPTIONS_BLOB = '[0-9a-f]{40}'/, `EXEMPTIONS_BLOB = '${blob}'`)
+}
 
 const VERIFY = 'Verify the event merge M = (B, H)'
 const VERDICT = 'Base-owned 150 verdict from B'
@@ -225,6 +232,7 @@ function fixture({ baseTool = true } = {}) {
     write(repo, 'scripts/check-prod-lines.mjs', CHECKER)
     write(repo, 'scripts/prod-lines-diff.mjs', DIFF_READER)
     write(repo, 'scripts/prod-lines-exemptions.json', EXEMPTIONS)
+    write(repo, 'scripts/prod-lines-policy.mjs', POLICY)
   }
   const B = commit(repo, 'base')
   git(repo, ['checkout', '-qb', 'feature'])
@@ -254,6 +262,7 @@ function policyFixture(shape, lines = 151, { exempt = true } = {}) {
   write(repo, 'scripts/check-prod-lines.mjs', CHECKER)
   write(repo, 'scripts/prod-lines-diff.mjs', DIFF_READER)
   write(repo, 'scripts/prod-lines-exemptions.json', exemptions([]))
+  write(repo, 'scripts/prod-lines-policy.mjs', pinnedPolicy(exemptions([])))
   write(repo, 'src/app.js', 'base\n')
   const fork = commit(repo, 'fork')
   git(repo, ['checkout', '-qb', 'feature'])
@@ -261,9 +270,11 @@ function policyFixture(shape, lines = 151, { exempt = true } = {}) {
   const H = commit(repo, 'candidate')
   git(repo, ['checkout', '-q', 'main'])
   const policy = (lot, ceiling) => {
-    write(repo, 'scripts/prod-lines-exemptions.json', exemptions(ceiling ? [{
+    const text = exemptions(ceiling ? [{
       pr: 7, lot, headSha: H, paths: ['src/app.js'], ceiling, review: `${lot} fixture review`,
-    }] : []))
+    }] : [])
+    write(repo, 'scripts/prod-lines-exemptions.json', text)
+    write(repo, 'scripts/prod-lines-policy.mjs', pinnedPolicy(text))
     write(repo, 'POLICY', `${lot}\n`)
     return commit(repo, lot)
   }
@@ -335,6 +346,7 @@ test('base verdict ignores the candidate checker, exemptions, attributes and pre
     write(fx.lab, 'gate/check-prod-lines.mjs', CHECKER)
     write(fx.lab, 'gate/prod-lines-diff.mjs', DIFF_READER)
     write(fx.lab, 'gate/prod-lines-exemptions.json', EXEMPTIONS)
+    write(fx.lab, 'gate/prod-lines-policy.mjs', POLICY)
     const fromM = spawnSync(process.execPath, [join(fx.lab, 'gate/check-prod-lines.mjs'), '--base', fx.B, '--head', fx.H],
       { cwd: fx.repo, encoding: 'utf8', env: { PATH: process.env.PATH } })
     assert.equal(fromM.status, 0, fromM.stdout + fromM.stderr)
