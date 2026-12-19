@@ -372,15 +372,9 @@ test("should route each by-name operation to the observed owner across real hist
       assert.equal((await op(fixture, ["state", "--id", id])).payload.socketPath, socketPath);
       assert.equal((await op(fixture, ["probe", "--id", id])).payload.state.socketPath, socketPath);
       assert.equal((await op(fixture, ["pid", "--id", id])).payload.pid, state.pid);
-      for (const [verb, flags] of [["write", ["--b64", Buffer.from("route-write").toString("base64")]],
-        ["enter", []], ["paste", ["--b64", Buffer.from("route-paste").toString("base64")]],
-        ["enter", []], ["resize", ["--cols", "91", "--rows", "27"]]]) {
-        const result = await op(fixture, [verb, "--id", id, ...flags]);
-        assert.equal(result.status, 0, `${verb} ${id}: ${result.stderr}`);
-      }
-      assert.match((await op(fixture, ["capture", "--id", id])).payload.text, /route-write/);
+      // Exercise both automation routes on a fresh PTY before human writes stamp activity.
       const driven = await op(fixture, ["drive", "--id", id, "--target", id,
-        "--b64", Buffer.from("route-drive").toString("base64")], { H2A_WAKE_DEFER_ACTIVITY_MS: "0" });
+        "--b64", Buffer.from("route-drive").toString("base64")]);
       assert.equal(driven.payload.outcome, "driven", JSON.stringify(driven));
       await eventually(() => client.readOutput(id, 0), output => output.chunks.some(chunk => chunk.data.includes("echo:route-drive")));
       const actuatorSource = `import {createH2aPtyActuator,resolveActuationTarget} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/drive/pty-actuator.js")).href)};
@@ -389,13 +383,20 @@ test("should route each by-name operation to the observed owner across real hist
         const result=await actuator.actuate({action:"drive",registration:{actuatorRef:ref},resolvedInstruction:{instructionLine:"route-actuator"}});
         console.log(JSON.stringify({target,result}));`;
       const actuator = start(process.execPath, ["--input-type=module", "-e", actuatorSource],
-        { ...fixture.env, H2A_NATIVE_SOCKET: "", H2A_WAKE_DEFER_ACTIVITY_MS: "0" });
+        { ...fixture.env, H2A_NATIVE_SOCKET: "" });
       fixture.children.push(actuator);actuator.child.stdin.end();
       const actuation = await actuator.closed;
       assert.equal(actuation.status, 0, actuation.stderr);
       assert.equal(JSON.parse(actuation.stdout).target.socketPath, socketPath);
       assert.equal(JSON.parse(actuation.stdout).result.outcome, "acted");
       await eventually(() => client.readOutput(id, 0), output => output.chunks.some(chunk => chunk.data.includes("echo:route-actuator")));
+      for (const [verb, flags] of [["write", ["--b64", Buffer.from("route-write").toString("base64")]],
+        ["enter", []], ["paste", ["--b64", Buffer.from("route-paste").toString("base64")]],
+        ["enter", []], ["resize", ["--cols", "91", "--rows", "27"]]]) {
+        const result = await op(fixture, [verb, "--id", id, ...flags]);
+        assert.equal(result.status, 0, `${verb} ${id}: ${result.stderr}`);
+      }
+      assert.match((await op(fixture, ["capture", "--id", id])).payload.text, /route-write/);
       const sidecarSource = `import {startNativeH2aSidecar} from ${JSON.stringify(pathToFileURL(runtime).href)};
         const started=startNativeH2aSidecar(${JSON.stringify(id)},${JSON.stringify(fixture.workspace)},"read -r line");
         console.log(JSON.stringify({started}));`;

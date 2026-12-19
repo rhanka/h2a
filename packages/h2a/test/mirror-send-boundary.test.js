@@ -189,6 +189,8 @@ function workspaceRef() {
  */
 function baitedSession(overrides = {}) {
   return {
+    providerTransport: "stdio",
+    providerEvidence: { cwd: BAIT_CWD, agentProcessIdentity: { pid: BAIT_PID } },
     sessionId: SESSION_ID,
     instance: INSTANCE,
     host: "claude",
