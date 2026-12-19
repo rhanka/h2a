@@ -103,7 +103,7 @@ const SHAPES: Readonly<Record<string, readonly string[]>> = {
 /** `init-start` may omit `order` (r2 §135, r3 §134): its absence is not a conflict. */
 const OPTIONAL: Readonly<Record<string, readonly string[]>> = { "init-start": ["order"], watermark: [], snapshot: [], tombstone: ["outcome", "exitCode"] };
 /** Keys only a v2 line may carry, always optional. */
-const V2_KEYS: Readonly<Record<string, readonly string[]>> = { enqueue: ["slot", "account"], end: ["holdReason"] };
+export const V2_KEYS: Readonly<Record<string, readonly string[]>> = { enqueue: ["slot", "account"], end: ["holdReason"] };
 const int = (value: unknown, low: number, high: number) =>
   Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= high;
 const pick = <T extends string>(values: readonly T[]) => (value: unknown) => values.some(entry => entry === value);
