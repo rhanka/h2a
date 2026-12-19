@@ -134,6 +134,8 @@ export interface CatalogueProjector {
     enqueue: () => void,
     frame?: { readonly shareRevision?: string }
   ): ShareAllowedResult;
+  /** Check the current live grant at each synchronous read or enqueue. */
+  withLiveChatAllowed(sid: string, shareRevision: string, enqueue: () => void): ShareAllowedResult;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
   getProjection(): CatalogueProjection | null;
 }
@@ -933,6 +935,16 @@ export function createCatalogueProjector(
     setInstanceStatus,
     resolveOpen,
     withShareAllowed,
+    withLiveChatAllowed(sid, shareRevision, enqueue) {
+      const target = privateIndex.get(sid);
+      if (!target || target.ambiguous || target.status !== "running") {
+        return { allowed: false, reason: "stale-incarnation" };
+      }
+      return withShareGateDecision({
+        sid, shareRevision, liveChat: true, configDir, env, aliases: sidAliases.get(sid) ?? [],
+        hostGeneration: target.generation, incarnation: target.incarnation
+      }, enqueue);
+    },
     onUnavailable,
     getProjection
   };
