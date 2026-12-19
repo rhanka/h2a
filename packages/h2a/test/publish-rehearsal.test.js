@@ -282,6 +282,57 @@ function assertCompanionContract(sources) {
   const download = smoke.jobs["smoke-install"].steps.filter((step) => String(step.uses ?? "").startsWith("actions/download-artifact"));
   assert.deepEqual(download.map((step) => step.if), ["github.event_name == 'pull_request'"], "PR-only candidate download");
   assert.ok(smoke.jobs["build-candidate"].steps.some((step) => String(step.run ?? "").includes("pack-candidate.mjs")));
+  assertSmokeInstalls(smoke);
+}
+
+// C2a review: scheduling smoke-install is not evidence of smoke. A qualifying PR
+// must install its own run's candidate, push and dispatch the published package,
+// every event must drive the installed CLI, and a failed candidate must fail.
+const CANDIDATES = ["track", "h2a-runtime", "h2a", "h2a-cli", "focus"];
+function runStep(step, cwd, bin) {
+  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], { cwd, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, NPM_LOG: resolve(cwd, "npm.log") } });
+}
+function assertSmokeInstalls(smoke) {
+  const steps = smoke.jobs["smoke-install"].steps;
+  const find = (cond, label) => { const i = steps.findIndex(cond); assert.ok(i >= 0, `smoke-install: ${label}`); return i; };
+  const runs = (i) => String(steps[i].run ?? "");
+  const download = find((s) => String(s.uses ?? "").startsWith("actions/download-artifact"), "candidate download");
+  const prInstall = find((s) => s.if === "github.event_name == 'pull_request'" && /npm i(nstall)? -g/.test(s.run ?? ""), "PR candidate install");
+  const published = find((s) => s.if === "github.event_name != 'pull_request'" && /npm i(nstall)? -g @sentropic\/h2a@latest/.test(s.run ?? ""), "published install");
+  const verbs = find((s) => s.if === undefined && /\bh2a version\b/.test(s.run ?? ""), "CLI verbs on every event");
+  assert.ok(download < prInstall && prInstall < verbs && published < verbs, "install before the CLI checks");
+  for (const verb of ["h2a --help", "h2a --version", "h2a hosts", "h2a mcp-tools", "h2a init", "h2a register", "h2a discover", "h2a host setup", "h2a doctor"]) {
+    assert.ok(runs(verbs).includes(verb), `CLI checks run ${verb}`);
+  }
+  assert.match(runs(published), /\bh2a --help\b/, "published binary runs");
+  // Execute the PR install step against a fixture candidate directory.
+  const lab = mkdtempSync(resolve(tmpdir(), "c2a-smoke-"));
+  try {
+    const bin = resolve(lab, "bin");
+    const work = resolve(lab, "work");
+    mkdirSync(bin);
+    mkdirSync(resolve(work, "dist-tarballs"), { recursive: true });
+    writeFileSync(resolve(bin, "npm"), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$NPM_LOG"\n', { mode: 0o755 });
+    writeFileSync(resolve(bin, "h2a"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    for (const name of [...CANDIDATES, "cli"]) writeFileSync(resolve(work, "dist-tarballs", `sentropic-${name}-0.98.13-rc.9.tgz`), "");
+    const ok = runStep(steps[prInstall], work, bin);
+    assert.equal(ok.status, 0, `PR install: ${ok.stderr}`);
+    const args = readFileSync(resolve(work, "npm.log"), "utf8").trim().split("\n");
+    assert.deepEqual(args, ["i", "-g", ...CANDIDATES.map((name) => resolve(work, "dist-tarballs", `sentropic-${name}-0.98.13-rc.9.tgz`))], "one transaction over this run's candidate");
+    rmSync(resolve(work, "npm.log"));
+    rmSync(resolve(work, "dist-tarballs", "sentropic-h2a-cli-0.98.13-rc.9.tgz"));
+    assert.notEqual(runStep(steps[prInstall], work, bin).status, 0, "a missing candidate fails the install");
+    assert.throws(() => readFileSync(resolve(work, "npm.log")), "nothing installed without the full candidate");
+  } finally { rmSync(lab, { recursive: true, force: true }); }
+  // A failed candidate build still schedules smoke-install, which then fails.
+  const stepIf = (step, ctx) => step.if !== undefined && Boolean(field(`\${{ ${step.if} }}`, ctx));
+  const failing = (ctx) => steps.filter((s) => stepIf(s, ctx) && /^\s*exit 1\s*$/m.test(s.run ?? ""));
+  const pr = companionContext(smoke, {});
+  const broken = schedule(smoke, pr, { "build-candidate": "failure" });
+  assert.ok(broken.jobs.includes("smoke-install"), "a failed candidate cannot skip the consumer to green");
+  assert.equal(failing(broken.ctx).length, 1, "a failed candidate fails smoke-install");
+  assert.equal(failing(schedule(smoke, pr).ctx).length, 0, "a built candidate does not fail");
+  assert.equal(failing(schedule(smoke, companionContext(smoke, { event: "push" })).ctx).length, 0, "push does not fail");
 }
 
 test("C2a: host, rehearsal, Focus and smoke workflows qualify base edits into main and isolate other edits", () => {
