@@ -27,17 +27,18 @@ function profile(overrides: Record<string, unknown> = {}): Record<string, unknow
     ...overrides,
   };
 }
-const text = (value: unknown) => JSON.stringify(value);
-const pinned = (bytes: string): RemoteProfileTrust => ({ kind: "pinned", sha256: createHash("sha256").update(bytes).digest("hex") });
+const text = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
+const pinned = (bytes: Uint8Array | string): RemoteProfileTrust => ({ kind: "pinned", sha256: createHash("sha256").update(bytes).digest("hex") });
 
 const keys = generateKeyPairSync("ed25519");
 const rawPublicKey = (keys.publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
-const signed = (bytes: string): RemoteProfileTrust => ({
+const signed = (bytes: Uint8Array): RemoteProfileTrust => ({
   kind: "signed", publicKey: rawPublicKey, signature: sign(null, Buffer.from(bytes), keys.privateKey).toString("base64"),
 });
 
-function refuses(bytes: string, trust: RemoteProfileTrust, previous?: RemoteClientProfile): void {
-  expect(() => verifyRemoteProfile(bytes, trust, { now: NOW, previous })).toThrow(/profile/iu);
+function refuses(bytes: Uint8Array, trust: RemoteProfileTrust, previous?: RemoteClientProfile, reason: RegExp = /profile refused/u,
+  now = NOW): void {
+  expect(() => verifyRemoteProfile(bytes, trust, { now, previous })).toThrow(reason);
 }
 
 describe("verifyRemoteProfile — stale or forged pins (RED)", () => {
@@ -64,16 +65,16 @@ describe("verifyRemoteProfile — stale or forged pins (RED)", () => {
       "wss://remote.acme.example:8443/trunk/v1?x=1",
     ]) {
       const bytes = text(profile({ trunkUrl }));
-      refuses(bytes, pinned(bytes));
+      refuses(bytes, pinned(bytes), undefined, /WSS pin drifts/u);
     }
   });
 
   it("refuses an expired profile and a revision older than the accepted one", () => {
     const expired = text(profile({ expiresAt: "2026-12-19T12:00:00.000Z" }));
-    refuses(expired, pinned(expired));
+    refuses(expired, pinned(expired), undefined, /expired/u);
     const current = verifyRemoteProfile(text(profile()), pinned(text(profile())), { now: NOW });
     const older = text(profile({ revision: 2 }));
-    refuses(older, pinned(older), current);
+    refuses(older, pinned(older), current, /older than the accepted/u);
   });
 
   it("never retargets: identity drift from the accepted profile is refused", () => {
@@ -82,9 +83,61 @@ describe("verifyRemoteProfile — stale or forged pins (RED)", () => {
       { clusterId: "acme-cluster-2" }, { meshId: "mesh-other" }, { tenantId: "tenant-other" }, { profile: "production" },
       { publicOrigin: "https://other.example", trunkUrl: "wss://other.example/trunk/v1", audience: "https://other.example" },
       { issuer: "https://id.other.example" },
+      // Binding-relevant: a newer revision may not remap the account, the OAuth client or the audience.
+      { subjectClaim: "employeeId" }, { oauthClientId: "h2a-remote-2" }, { audience: "https://remote.acme.example:8443/api" },
     ]) {
       const bytes = text(profile({ revision: 4, ...drift }));
-      refuses(bytes, pinned(bytes), current);
+      refuses(bytes, pinned(bytes), current, /identity or binding differs/u);
+    }
+  });
+
+  it("refuses a same-revision profile with changed content but accepts an identical replay", () => {
+    const current = verifyRemoteProfile(text(profile()), pinned(text(profile())), { now: NOW });
+    const changed = text(profile({ scopes: ["openid"] }));
+    refuses(changed, pinned(changed), current, /older than the accepted/u);
+    expect(verifyRemoteProfile(text(profile()), pinned(text(profile())), { now: NOW, previous: current }).revision).toBe(3);
+  });
+
+  it("authenticates the original bytes, never decoded and re-encoded text", () => {
+    const compact = text(profile());
+    const pretty = Buffer.from(JSON.stringify(profile(), null, 2));
+    refuses(pretty, pinned(compact), undefined, /neither pinned nor signed/u);
+    refuses(pretty, signed(compact), undefined, /neither pinned nor signed/u);
+    expect(verifyRemoteProfile(pretty, pinned(pretty), { now: NOW }).revision).toBe(3);
+    // A lone 0xff decodes to U+FFFD: a pin over the lossy re-encoding must not authenticate the original bytes.
+    const raw = Buffer.from(JSON.stringify(profile({ oauthClientId: "h2a-remote" })).replace("h2a-remote\"", "h2a-remote\u00ff\""), "latin1");
+    refuses(raw, pinned(Buffer.from(raw.toString("utf8"))), undefined, /neither pinned nor signed/u);
+    refuses(raw, pinned(raw), undefined, /not JSON/u);
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), compact]);
+    refuses(bom, pinned(bom), undefined, /not JSON/u);
+    expect(() => verifyRemoteProfile(compact.toString() as unknown as Uint8Array, pinned(compact), { now: NOW }))
+      .toThrow(/bytes are required/u);
+  });
+
+  it("rejects an unsupported trust kind and an invalid clock with the fixed configuration error", () => {
+    const bytes = text(profile());
+    refuses(bytes, { ...signed(bytes), kind: "sigstore" } as unknown as RemoteProfileTrust, undefined, /unsupported trust kind/u);
+    for (const now of [Number.NaN, Number.POSITIVE_INFINITY, "now" as unknown as number]) {
+      const expired = text(profile({ expiresAt: "2026-12-19T12:00:00.000Z" }));
+      refuses(expired, pinned(expired), undefined, /invalid clock/u, now);
+    }
+  });
+
+  it("matches the site rules for mesh, tenant, issuer and preprod detection", () => {
+    for (const bad of [
+      { meshId: "mesh:acme" }, { tenantId: "tenant:acme" }, { meshId: "m".repeat(129) }, { clusterId: "acme:1" },
+      { issuer: "https://id.acme.example/realms/main?" }, { issuer: "https://id.acme.example/realms/main#" },
+      { issuer: "https://ID.acme.example/realms/main" },
+    ]) {
+      const bytes = text(profile(bad));
+      refuses(bytes, pinned(bytes), undefined, /malformed field/u);
+    }
+    for (const ok of [
+      { meshId: "preproduction-services" }, { meshId: "m".repeat(128) }, { tenantId: "tenant.acme_2" },
+      { issuer: "https://login.preprodigy.example" },
+    ]) {
+      const bytes = text(profile({ profile: "production", ...ok }));
+      expect(verifyRemoteProfile(bytes, pinned(bytes), { now: NOW }).profile).toBe("production");
     }
   });
 
@@ -92,10 +145,10 @@ describe("verifyRemoteProfile — stale or forged pins (RED)", () => {
     for (const marker of [
       { meshId: "mesh-preprod" },
       { publicOrigin: "https://preprod.remote.example", trunkUrl: "wss://preprod.remote.example/trunk/v1" },
-      { issuer: "https://preprod.id.example" },
+      { issuer: "https://preprod.id.example" }, { meshId: "acme_PREPROD" },
     ]) {
       const production = text(profile({ profile: "production", ...marker }));
-      refuses(production, pinned(production));
+      refuses(production, pinned(production), undefined, /qualification profile/u);
       const qualification = text(profile({ profile: "qualification", ...marker }));
       expect(verifyRemoteProfile(qualification, pinned(qualification), { now: NOW }).profile).toBe("qualification");
     }
@@ -111,7 +164,7 @@ describe("verifyRemoteProfile — stale or forged pins (RED)", () => {
       const bytes = text(profile(bad));
       refuses(bytes, pinned(bytes));
     }
-    refuses("not json", pinned("not json"));
+    refuses(Buffer.from("not json"), pinned("not json"), undefined, /not JSON/u);
   });
 });
 
