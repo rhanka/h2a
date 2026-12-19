@@ -42,6 +42,7 @@ import {
   handleRemoteKillAsync,
   handleRemoteOff,
   handleRemoteOffAsync,
+  handleRemoteRc,
   handleRemoteStatus,
   handleRemoteStatusAsync,
   handleEscalate,
@@ -863,6 +864,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return handleRemoteOff(store.paths.root, args as never);
       case "h2a_remote_kill":
         return handleRemoteKill(store.paths.root);
+      case "h2a_remote_rc":
+        return handleRemoteRc(store.paths.root, args);
       case "h2a_central_status":
         return import("../unmanaged-handover.js").then(({ centralStatusReport }) => centralStatusReport({}))
           .then(result => result, (error: unknown) => ({ error: `h2a_central_status: ${error instanceof Error ? error.message : String(error)}` }));
@@ -960,6 +963,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     // the state of the workstation.
     if (name === "h2a_remote_kill") return revealRemoteVerb(handleRemoteKillAsync(store.paths.root));
     if (name === "h2a_remote_status") return handleRemoteStatusAsync(store.paths.root, context?.waitFor);
+    if (name === "h2a_remote_rc") return handleRemoteRc(store.paths.root, args);
     if (name === "h2a_remote_off") {
       return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
     }
