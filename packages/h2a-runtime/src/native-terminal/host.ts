@@ -1,6 +1,8 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, readdirSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { LaneAccountSourceError, validCredentialValue } from "../lane-account-source.js";
+import { createSecretStreamScrubber, type SecretStreamScrubber } from "../secret-scrubber.js";
 
 import { writeHostLogLine } from "./crash-safe-log.js";
 import { HOST_FAULT_COUNTERS, recordHostFault } from "./fault-counters.js";
@@ -745,7 +747,47 @@ export type NativeTerminalCreateOptions = Readonly<{
   rows: number;
   memoryPolicy?: NativeMemoryPolicy;
   sessionClass?: NativeSessionClass;
+  /** Absolute path of a private one-shot file holding a secret to scrub from all output (#1140); never the secret itself. */
+  redactFile?: string;
 }>;
+
+/** Largest redact file read (bytes); the secret is one line, so a larger file is refused. */
+const REDACT_FILE_MAX_BYTES = 65_536;
+
+/**
+ * Read the single-line secret of a redact file and unlink it whatever happens, so the secret never crosses the socket
+ * and never outlives the create call on disk. Refuses a symlink, a non-regular, foreign or group/other-accessible
+ * file, an oversized one, and an empty or multi-line value. The read is bounded.
+ */
+function consumeRedactFile(path: string): string {
+  if (!isAbsolute(path)) throw new TypeError("terminal redactFile must be an absolute path");
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
+      throw new Error("terminal redactFile must be a private regular file");
+    }
+    const buffer = Buffer.alloc(REDACT_FILE_MAX_BYTES + 1);
+    let size = 0;
+    for (let n = 1; n > 0 && size < buffer.length; size += n) n = readSync(fd, buffer, size, buffer.length - size, size);
+    if (size > REDACT_FILE_MAX_BYTES) throw new Error("terminal redactFile is too large");
+    const text = buffer.toString("utf8", 0, size);
+    buffer.fill(0);
+    return validCredentialValue(text.endsWith("\n") ? text.slice(0, -1) : text);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    unlinkSync(path);
+  }
+}
+
+/** A secret stream scrubber whose sink is bound once the PTY relay exists; built before spawn so a refusal spawns nothing. */
+type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
+function boundScrubber(secret: string): BoundScrubber {
+  let sink = (_text: string): void => {};
+  const scrubber = createSecretStreamScrubber([secret], { emit: (text) => sink(text) });
+  return { feed: scrubber.feed, end: scrubber.end, bind: (next) => { sink = next; } };
+}
 
 /**
  * Outcome of asking a host to reap a session BY ID from its persisted pgid —
@@ -902,6 +944,8 @@ export class NativeTerminalHost {
   readonly #sessions = new Map<string, SessionRecord>();
   /** Pane display: live screen, launch time and history render of each session. */
   readonly #screens = new WeakMap<SessionRecord, SessionScreen>();
+  /** Private, never serialized: the output scrubber of each session created with a redactFile (#1140). */
+  readonly #scrubbers = new Map<string, BoundScrubber>();
   readonly #registryPath: string | undefined;
   readonly #socketPath: string | undefined;
   readonly #reaper: NativeTerminalProcessGroupReaper;
@@ -1145,6 +1189,8 @@ export class NativeTerminalHost {
   }
 
   create(options: NativeTerminalCreateOptions): NativeTerminalSessionState {
+    // First: the one-shot file is unlinked even when this create is refused below.
+    const scrubber = options.redactFile === undefined ? undefined : boundScrubber(consumeRedactFile(options.redactFile));
     if (options.launchFence && (options.launchFence.generation !== this.#generation ||
         typeof options.launchFence.incarnation !== "string" ||
         !/^[0-9a-f-]{36}$/.test(options.launchFence.incarnation))) {
@@ -1287,9 +1333,17 @@ export class NativeTerminalHost {
     };
     this.#sessions.set(record.id, record);
     this.#screens.set(record, { startedAt: Date.now(), shadowCols: 0, shadowRows: 0, historyQueue: Promise.resolve() });
+    if (scrubber) this.#scrubbers.set(record.id, scrubber);
     this.#attachPtyListeners(record, pty);
 
     return this.#snapshot(record);
+  }
+
+  /** End (masking any held prefix) and drop a session's scrubber; on real exit and #forget only. */
+  #dropScrubber(record: SessionRecord): void {
+    const scrubber = this.#scrubbers.get(record.id);
+    this.#scrubbers.delete(record.id);
+    scrubber?.end();
   }
 
   #attachPtyListeners(record: SessionRecord, pty: PtyHandle): void {
@@ -1303,10 +1357,20 @@ export class NativeTerminalHost {
         return record.replay.resetSequence();
       },
     );
+    // Scrub before the relay: replay scrollback, shadow screen and every reader see only redacted output. The sink
+    // never throws into the scrubber's idle timer; a failure costs this session its output relay, like the data callback.
+    const scrubber = this.#scrubbers.get(record.id);
+    scrubber?.bind((text) => {
+      try { resetRelay.feed(text); } catch (error) {
+        recordHostFault(HOST_FAULT_COUNTERS.ptyDataCallbackContained);
+        record.dataSubscription?.dispose();
+        this.#reportSessionCallbackFailure("data", record, error);
+      }
+    });
     record.dataSubscription = pty.onData((data) => {
       try {
         if (record.pty !== pty || record.exit !== null || data.length === 0) return;
-        resetRelay.feed(data);
+        if (scrubber) scrubber.feed(data); else resetRelay.feed(data);
         // Respond to Device Status Report cursor queries (ESC[6n) immediately
         // only when no interactive TTY responder owns this session (or if the
         // attached terminal proved mute/frozen); otherwise queue FIFO pending
@@ -1339,6 +1403,7 @@ export class NativeTerminalHost {
           return;
         }
         if (record.exit !== null) return;
+        this.#dropScrubber(record);
         resetRelay.flush();
         // A durable row exists to make this session reapable after THIS host
         // dies. Once the group is confirmed empty the row can no longer make
@@ -1926,6 +1991,12 @@ export class NativeTerminalHost {
     const record = this.#requireControllableSession(options.id);
     if (record.incarnation !== options.incarnation) {
       throw new Error("stale terminal session incarnation");
+    }
+    // Layer 1 (#1140): the one-shot handoff and redactFile are gone; a respawn would run unscrubbed on ambient
+    // credentials. Refuse before any state change or signal; the running PTY and its scrubber stay as they are.
+    if (this.#scrubbers.has(record.id)) {
+      throw new LaneAccountSourceError("account-source-respawn-unsupported", `account-source-respawn-unsupported: terminal session ${
+        options.id} was launched with an explicit account source; in-place respawn is refused (stop and relaunch with h2a run --account)`);
     }
     if (record.status !== "running") {
       throw new Error(`terminal session is not running: ${options.id}`);
@@ -2856,6 +2927,7 @@ export class NativeTerminalHost {
   }
 
   #forget(record: SessionRecord): void {
+    this.#dropScrubber(record);
     this.#disposeScreen(record);
     this.#clearPendingDsrQueue(record);
     record.dataSubscription?.dispose();

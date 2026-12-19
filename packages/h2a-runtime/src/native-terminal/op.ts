@@ -3031,6 +3031,11 @@ export async function runNativeTerminalOp(
       const sessionClass: NativeSessionClass | undefined =
         rawSessionClass === "human" ? "human" : rawSessionClass === "background" ? "background" : undefined;
       const ping = await client.ping();
+      const redactFile = parsed.flags.get("redact-file");
+      if (redactFile !== undefined && ping.redactFile !== true) {
+        client.close();
+        throw new Error("selected native host does not support redactFile; refusing an unscrubbed credential launch");
+      }
       if (memoryPolicy === "agy" && !verifyNativeHostScopeFromProc(ping.hostPid, ping.hostIsolated === true)) {
         client.close();
         emit({
@@ -3079,6 +3084,7 @@ export async function runNativeTerminalOp(
           rows,
           ...(memoryPolicy !== undefined ? { memoryPolicy } : {}),
           ...(sessionClass !== undefined ? { sessionClass } : {}),
+          ...(redactFile !== undefined ? { redactFile } : {}),
         });
         client.close();
         emit(state);
@@ -3122,6 +3128,10 @@ export async function runNativeTerminalOp(
       try {
         checkDeadline();
         const ping = await client.ping();
+        const redactFile = parsed.flags.get("redact-file");
+        if (redactFile !== undefined && ping.redactFile !== true) {
+          throw new Error("selected native host does not support redactFile; refusing an unscrubbed credential launch");
+        }
         if (fenced && ping.launchFence !== true) {
           emit({ code: "native-host-capability-mismatch", socketPath: launchSocket,
             hostPid: ping.hostPid, generation: ping.generation, launchFence: false });
@@ -3159,13 +3169,14 @@ export async function runNativeTerminalOp(
         }
         const existing = inventory.sessions.find(session => session.id === id && session.status !== "exited" &&
           session.socketPath === launchSocket);
-        if (existing && parsed.flags.get("refuse-existing") !== "true") {
+        // A credential launch never adopts: the existing session holds neither this handoff nor its scrubber.
+        if (existing && parsed.flags.get("refuse-existing") !== "true" && redactFile === undefined) {
           const { socketPath: _droppedSocket, ...existingRest } = existing;
           emit({ ...existingRest, hostPid: ping.hostPid, socketPath: launchSocket, generation: ping.generation,
             launchFence: ping.launchFence === true, adopted: true });
           return 0;
         }
-        if (existing && parsed.flags.get("refuse-existing") === "true") {
+        if (existing) {
           emit({ code: "native-name-collision", id: existing.id, socketPath: launchSocket,
             hostPid: ping.hostPid, generation: ping.generation, launchFence: ping.launchFence === true });
           return 0;
@@ -3198,6 +3209,7 @@ export async function runNativeTerminalOp(
             rows,
             ...(memoryPolicy !== undefined ? { memoryPolicy } : {}),
             ...(sessionClass !== undefined ? { sessionClass } : {}),
+            ...(redactFile !== undefined ? { redactFile } : {}),
           });
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
