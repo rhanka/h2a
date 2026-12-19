@@ -3,6 +3,9 @@
 // globs: braces are finite alternatives, `*` stays within one component, `**` is zero or more components.
 import { spawnSync } from 'node:child_process';
 
+// G3: Git blob of the reviewed scripts/prod-lines-exemptions.json; --ci refuses any other bytes.
+export const EXEMPTIONS_BLOB = '698c4ab00c32976eecb89c9feacab676ea8153e6';
+
 const WORDS = '{trust,security,protocol,identity,signing,signature,policy}';
 export const SENSITIVE = [
   `**/*${WORDS}*`, `**/*${WORDS}*/**`,

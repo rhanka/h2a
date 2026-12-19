@@ -12,14 +12,16 @@
 // CI (increment C4a): --ci --base <sha> --head <sha> --pr <n>, each exactly once. --base is the
 // first parent of the event merge $GITHUB_SHA (--head its second); --head and --pr equal the
 // pull_request payload at $GITHUB_EVENT_PATH, whose base SHA is audit-only. Fixed 150 limit,
-// script-relative exemptions.
+// script-relative exemptions whose bytes must match the blob pinned in prod-lines-policy.mjs (G3).
 // Base defaults to $GITHUB_BASE_SHA, then $PROD_LINES_BASE, then origin/main.
 // Exit: 0 at or under the limit (or matching an audited exemption), 1 above it, 2 on errors.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readInventory, readNumstatZ } from './prod-lines-diff.mjs';
+import { EXEMPTIONS_BLOB } from './prod-lines-policy.mjs';
 
 export const MAX_PRODUCTION_LINES = 150;
 export const DEFAULT_EXEMPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), 'prod-lines-exemptions.json');
@@ -63,9 +65,18 @@ function assertRule(ok, message) {
   if (!ok) throw new Error(message);
 }
 
+const ENTRY_KEYS = ['pr', 'lot', 'headSha', 'ceiling', 'review', 'paths'];
+
+/** Git blob SHA-1 of raw bytes (`git hash-object` without filters). */
+export function gitBlobSha(bytes) {
+  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+}
+
 function validateExemption(entry, index) {
   const tag = `exemption[${index}]`;
-  assertRule(entry && typeof entry === 'object', `${tag} must be an object`);
+  assertRule(entry && typeof entry === 'object' && !Array.isArray(entry), `${tag} must be an object`);
+  const unknown = Object.keys(entry).filter((key) => !ENTRY_KEYS.includes(key));
+  assertRule(unknown.length === 0, `${tag} has unexpected keys: ${unknown.join(', ')}`);
   assertRule(Number.isInteger(entry.pr) && entry.pr >= 1, `${tag}.pr must be a positive integer`);
   assertRule(typeof entry.lot === 'string' && entry.lot.trim(), `${tag}.lot must be a non-empty string`);
   assertRule(typeof entry.headSha === 'string' && HEX_SHA_40.test(entry.headSha), `${tag}.headSha must be 40-char hex`);
@@ -85,10 +96,18 @@ function validateExemption(entry, index) {
   };
 }
 
-export function loadExemptions(filePath = DEFAULT_EXEMPTIONS_PATH) {
-  const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-  assertRule(parsed && Array.isArray(parsed.exemptions), `exemptions file ${filePath} requires an exemptions array`);
-  return parsed.exemptions.map(validateExemption);
+/** With `blob`, the bytes read must hash to that pinned Git blob before they are parsed (G3). */
+export function loadExemptions(filePath = DEFAULT_EXEMPTIONS_PATH, { blob = null } = {}) {
+  const bytes = readFileSync(filePath);
+  const actual = gitBlobSha(bytes);
+  assertRule(blob === null || actual === blob, `exemptions file ${filePath} is blob ${actual}, pinned ${blob}`);
+  const parsed = JSON.parse(bytes.toString('utf8'));
+  const shape = parsed && typeof parsed === 'object' && Array.isArray(parsed.exemptions);
+  assertRule(shape && Object.keys(parsed).length === 1, `exemptions file ${filePath} requires only an exemptions array`);
+  const entries = parsed.exemptions.map(validateExemption);
+  const keys = new Set(entries.map((e) => `${e.pr}:${e.headSha}`));
+  assertRule(keys.size === entries.length, `exemptions file ${filePath} repeats a PR/head exemption key`);
+  return entries;
 }
 
 export function findExemption(exemptions, { pr, headSha, paths }) {
@@ -153,11 +172,11 @@ export function parseCiArgs(argv, env = process.env) {
   return { base, head, pr: Number(pr) };
 }
 
-export function main(argv = process.argv.slice(2), env = process.env) {
+export function main(argv = process.argv.slice(2), env = process.env, blob = null) {
   if (argv[0] === '--ci') {
     try {
       const ci = parseCiArgs(argv.slice(1), env);
-      return main(['--base', ci.base, '--head', ci.head, '--pr', String(ci.pr)], {});
+      return main(['--base', ci.base, '--head', ci.head, '--pr', String(ci.pr)], {}, EXEMPTIONS_BLOB);
     } catch (error) {
       console.error(`check-prod-lines: ${error.message}`);
       return 2;
@@ -193,7 +212,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     return 2;
   }
   try {
-    const exemptions = loadExemptions(exemptionsPath);
+    const exemptions = loadExemptions(exemptionsPath, { blob });
     const { head: headSha, rows: entries } = readInventory(base, head, { isProductionPath });
     const result = evaluate(entries, limit, { pr, headSha, exemptions });
     console.log(`Production lines added: ${result.total} (limit ${result.limit})`);
