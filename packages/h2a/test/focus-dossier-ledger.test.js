@@ -137,3 +137,15 @@ test("H-2: a failed publish or a publish without requester writes no ledger", as
   await publishOnce(t, root, input, fakeWorker(root, { ok: true, releaseId: "rel-y" }), undefined);
   assert.equal(existsSync(ledger), false);
 });
+
+test("H-2: ledger codes match focus-interactive decisionCodes()/optionCode() (drift guard)", async (t) => {
+  const { decisionCodes, optionCode } = await import("../../focus-interactive/dist/response-line.js");
+  const { root, input, ledger } = fixtureRoot(t);
+  await publishOnce(t, root, input, fakeWorker(root, { ok: true, releaseId: "rel-1" }), { requester: REQUESTER });
+  const doc = JSON.parse(readFileSync(ledger, "utf8"));
+  const questions = dossier().sections.filter((s) => s.kind === "question");
+  assert.deepEqual(doc.releases[0].questions.map((q) => q.code), decisionCodes(questions));
+  for (const q of doc.releases[0].questions) {
+    assert.deepEqual(q.options.map((o) => o.code), q.options.map((_, i) => optionCode(i)));
+  }
+});
