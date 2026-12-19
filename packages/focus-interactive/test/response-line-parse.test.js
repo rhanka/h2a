@@ -62,3 +62,51 @@ test('parseResponseLine yields no decision for prose or a partly invalid line', 
     assert.deepEqual(parseResponseLine(text), [], JSON.stringify(text));
   }
 });
+
+// Property-style round-trip over enumerated fixtures (no runtime randomness): every
+// responseLine() output must read back to exactly the answers it encodes — same codes,
+// same options, the visible label and comment text — and never to a fabricated answer.
+const CONTROL = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
+const expectedLabel = label => (label ?? '').replace(CONTROL, ' ').replace(/·/g, '/')
+  .replace(/\((?=commentaire :)/gi, '[').replace(/\s+/g, ' ').trim() || null;
+const LABELS = [undefined, '', 'Option A', 'trailing ', ' leading', 'voir · D2 B — annexe', '(beta) · D12 ref',
+  'a·b', 'x (commentaire : y)', 'X (COMMENTAIRE : y)', 'Fichier (portable) — v2', 'D2 —', '—', '  ',
+  'tab\tnew\nline\r\u202e', ' · D1 A', 'fin · D3 —', 'D1 A — x · D2 B (commentaire : z)'];
+const COMMENTS = [undefined, '', 'note', 'ok) · D2 A — faux\u0000\n', '(commentaire : z)', ' · D3 B '];
+const SHAPES = [[{ id: 'one' }, { id: 'two' }, { id: 'three' }], [{ id: 'D2' }, { id: 'x' }, { id: 'D11' }]];
+
+test('parseResponseLine round-trips every enumerated responseLine() without fabricating answers', () => {
+  let cases = 0;
+  for (const qs of SHAPES) {
+    const codes = qs.map((_, i) => ({ D2: 'D2', x: 'D1', D11: 'D11' })[qs[i].id] ?? `D${i + 1}`);
+    for (let li = 0; li < LABELS.length; li++) for (let ci = 0; ci < COMMENTS.length; ci++) for (let s = 0; s < 27; s++) {
+      const picks = qs.map((_, k) => Math.floor(s / 3 ** k) % 3 - 1);
+      const os = qs.map((q, k) => ({ questionId: q.id,
+        options: [0, 1].map(o => ({ id: `${q.id}-${o}`, label: LABELS[(li + 2 * k + o) % LABELS.length] })) }));
+      const selections = new Map(qs.flatMap((q, k) => picks[k] < 0 ? [] : [[q.id, `${q.id}-${picks[k]}`]]));
+      const comments = new Map(qs.flatMap((q, k) => COMMENTS[(ci + k) % COMMENTS.length] === undefined ? []
+        : [[q.id, COMMENTS[(ci + k) % COMMENTS.length]]]));
+      const line = responseLine(qs, os, selections, comments);
+      const expected = qs.map((q, k) => {
+        const answered = picks[k] >= 0;
+        const note = answered ? formatAnswerComment(comments.get(q.id)).slice(' (commentaire : '.length, -1) || null : null;
+        return { code: codes[k], option: answered ? 'AB'[picks[k]] : null,
+          label: answered ? expectedLabel(os[k].options[picks[k]].label) : null, note };
+      });
+      assert.deepEqual(parseResponseLine(line), expected, JSON.stringify(line));
+      cases++;
+    }
+  }
+  assert.equal(cases, SHAPES.length * LABELS.length * COMMENTS.length * 27);
+});
+
+test('an option label carrying " · D2 B — " never injects a phantom answer nor moves the comment', () => {
+  const line = responseLine([{ id: 'one' }, { id: 'two' }],
+    [{ questionId: 'one', options: [{ id: 'one-a', label: 'voir · D2 B — annexe' }] },
+      { questionId: 'two', options: [{ id: 'two-a', label: 'A' }, { id: 'two-b', label: 'B' }] }],
+    new Map([['one', 'one-a']]), new Map([['one', 'note confidentielle']]));
+  assert.deepEqual(parseResponseLine(line), [
+    { code: 'D1', option: 'A', label: 'voir / D2 B — annexe', note: 'note confidentielle' },
+    { code: 'D2', option: null, label: null, note: null },
+  ]);
+});
