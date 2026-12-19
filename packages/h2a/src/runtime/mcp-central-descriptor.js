@@ -1832,6 +1832,15 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "h2a_remote_rc",
+    "description": "Remote-control /h2a:rc (request-only). Asks to share the caller's attached session from a linked workspace; it never approves, starts the agent or shares anything. Only the human approves, on a trusted local prompt; until the workspace is linked the request pauses locally. Takes no argument; needs H2A_REMOTE_CONTROL=1.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "h2a_central_status",
     "description": "Shared MCP central status (read-only): running generation, attachments, durable operator pause, and the passive version drift of an unmanaged npm -g install (servedVersion = version the central process runs, installedVersion = version now on disk, driftDetected, entry digests), plus any unmanaged handover in progress. Same data as the `h2a central status` CLI verb.",
     "inputSchema": {
@@ -2740,4 +2749,4 @@ export const embeddedTools = [
     }
   }
 ];
-export const embeddedPackageVersion = "0.98.13-rc.9";
+export const embeddedPackageVersion = "0.98.13-rc.10";
