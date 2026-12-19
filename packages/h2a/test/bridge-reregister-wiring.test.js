@@ -10,18 +10,17 @@
  * drive the heartbeat tick and `resume()` only — never `reassertAsync` or
  * `reassertPresence` directly.
  */
+import { seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
-  appendConductorClaim,
   listConductorClaims
 } from "../dist/runtime/governance/claims.js";
 import { conductorFor } from "../dist/runtime/governance/conductor.js";
 import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { computeDurableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
 import { readPresence, writePresence } from "../dist/runtime/local-files/presence.js";
 import { localStorePaths, presenceFile } from "../dist/runtime/local-files/paths.js";
 
@@ -31,17 +30,12 @@ const OTHER = "claude:swarm:dddddddddddd";
 const flush = async () => { for (let i = 0; i < 60; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
 function fixture(t) {
-  const scratch = join(process.cwd(), ".tmp");
+  const scratch = join(process.cwd(), "tmp");
   mkdirSync(scratch, { recursive: true });
   const root = realpathSync(mkdtempSync(join(scratch, "bridge-wiring-")));
   const bus = join(root, "bus", ".h2a");
   const workspace = root;
-  // Deterministic fixture id: the pure derivation over fixed inputs keeps the
-  // production `ws:<hex>` shape with no live `git` call, so the id resolves
-  // identically inside the D16 sandbox (where the outer checkout is unreadable
-  // to git) and outside it.
-  const workspaceId = computeDurableWorkspaceId("ci-705-bridge-wiring-fixture", "");
-  assert.match(workspaceId, /^ws:[a-f0-9]{64}$/);
+  const workspaceId = "ws:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa";
   // Capture the heartbeat timers the registry arms so ticks are driven
   // manually: no real time passes, no load-dependent sleeps.
   const ticks = [];
@@ -92,7 +86,7 @@ function selfClaims(bus) {
 test("a swept row comes back on the next heartbeat tick with no manual call", async (t) => {
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
-  appendConductorClaim(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
   assert.equal(conductorFor({ root: bus, workspaceId }).conductor, INSTANCE);
 
   sweep(bus, row.sessionId);
@@ -109,7 +103,7 @@ test("a swept row comes back on the next heartbeat tick with no manual call", as
 test("a stale `opening` row a sweep left parked returns live on the next tick", async (t) => {
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
-  appendConductorClaim(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
 
   // The stall case: the row is still there but no longer fresh, parked in
   // `opening` because the handshake never completed. A blind touch keeps it
@@ -133,7 +127,7 @@ test("a stale `opening` row a sweep left parked returns live on the next tick", 
 test("after a central reconnect, resume() re-registers and re-asserts with no manual call", async (t) => {
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
-  appendConductorClaim(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
 
   // The reconnect case: the row the central regenerated its consumers from is
   // gone while this bridge still holds the session.
@@ -153,21 +147,21 @@ test("the wired repair never steals a live adverse claim", async (t) => {
   open(session, workspace, workspaceId, OTHER);
   // The rival established its claim well before: it is the live holder the
   // repair must never take over.
-  appendConductorClaim(bus, { type: "claim", workspaceId, instance: OTHER, at: new Date(Date.now() - 300_000).toISOString() });
-  appendConductorClaim(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  seedClaimHistory(bus, { type: "claim", workspaceId, instance: OTHER, at: new Date(Date.now() - 300_000).toISOString() });
+  seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
 
   sweep(bus, row.sessionId);
   tick();
   await flush();
 
   assert.equal(readPresence(bus, row.sessionId)?.workspace?.id, workspaceId, "the own presence is still repaired");
-  assert.equal(conductorFor({ root: bus, workspaceId }).conductor, OTHER, "the live rival keeps the role");
+  assert.equal(conductorFor({ root: bus, workspaceId }).conductor, null, "two standing claims freeze election");
 });
 
 test("once repaired, later ticks append no further claim (no per-tick storm)", async (t) => {
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
-  appendConductorClaim(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
 
   sweep(bus, row.sessionId);
   tick();

@@ -1,3 +1,4 @@
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -17,7 +18,6 @@ import test from "node:test";
 import { createLocalStore } from "../dist/index.js";
 import {
   activeConductorClaims,
-  appendConductorClaim,
   foldActiveClaims,
   reassertHeldConductorClaim,
 } from "../dist/runtime/governance/claims.js";
@@ -78,16 +78,7 @@ function git(cwd, args, env = process.env) {
 function initCommittedRepo(dir, msg = "fixture init") {
   mkdirSync(dir, { recursive: true });
   git(dir, ["init", "--quiet"]);
-  git(dir, [
-    "-c",
-    "user.name=Fixture Author",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "--allow-empty",
-    "-qm",
-    msg,
-  ]);
+  fixtureCommit(dir, msg);
 }
 
 function expectedCloneKey(machineId, gitCommonDir) {
@@ -275,15 +266,7 @@ test("topology refusals: external worktree, nested repo, submodule, symlink esca
     { encoding: "utf8", env: scrubbedGitEnv(), timeout: GIT_TEST_TIMEOUT_MS },
   );
   assert.equal(submodAdd.status, 0, submodAdd.stderr);
-  git(repoA, [
-    "-c",
-    "user.name=Fixture Author",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "-qm",
-    "add submodule",
-  ]);
+  fixtureCommit(repoA, "add submodule");
   const submodTarget = join(repoA, "submod");
 
   const symlinkEscape = join(repoA, "escape-link");
@@ -338,7 +321,7 @@ test("topology refusals: external worktree, nested repo, submodule, symlink esca
   );
 });
 
-test("conductorFor & ConductorClaimEvent: two clones isolated by gitCommonDir and legacy claims still honoured", { timeout: 30_000 }, (t) => {
+test("conductorFor & ConductorClaimEvent: two clones isolated by gitCommonDir and unscoped legacy claims frozen", { timeout: 30_000 }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "h2a-inc1-elect-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -389,14 +372,14 @@ test("conductorFor & ConductorClaimEvent: two clones isolated by gitCommonDir an
   );
 
   // Claims stamped with each clone's gitCommonDir stay strictly isolated even on shared workspaceId.
-  appendConductorClaim(root, {
+  seedClaimHistory(root, {
     type: "claim",
     workspaceId: bindA.workspaceId,
     instance: instA,
     at: "2026-01-01T00:00:00.000Z",
     gitCommonDir: bindA.gitCommonDir,
   });
-  appendConductorClaim(root, {
+  seedClaimHistory(root, {
     type: "claim",
     workspaceId: bindB.workspaceId,
     instance: instB,
@@ -430,12 +413,12 @@ test("conductorFor & ConductorClaimEvent: two clones isolated by gitCommonDir an
     [instB],
   );
 
-  // Legacy claim (no gitCommonDir) for instA is still honoured in clone A and never leaks to clone B.
+  // Legacy claim (no gitCommonDir) for instA cannot elect in either clone.
   const legacyRoot = join(dir, "legacy-store");
   createLocalStore({ root: legacyRoot });
   seedConductor(legacyRoot, instA, "Cond-A", repoA, bindA.workspaceId, at);
   seedConductor(legacyRoot, instB, "Cond-B", repoB, bindB.workspaceId, at);
-  appendConductorClaim(legacyRoot, {
+  seedClaimHistory(legacyRoot, {
     type: "claim",
     workspaceId: bindA.workspaceId,
     instance: instA,
@@ -447,8 +430,8 @@ test("conductorFor & ConductorClaimEvent: two clones isolated by gitCommonDir an
     gitCommonDir: bindA.gitCommonDir,
     now,
   });
-  assert.equal(legA.conductor, instA);
-  assert.equal(legA.claimedBy, instA);
+  assert.equal(legA.conductor, null);
+  assert.equal(legA.claimedBy, null);
   const legB = conductorFor({
     root: legacyRoot,
     workspaceId: bindB.workspaceId,
@@ -795,7 +778,7 @@ test("B3: malformed, empty, or relative gitCommonDir fails closed in claims.ts a
   seedConductor(root, instB, "Cond-B", repoA, bindA.workspaceId, at);
   store.registerInstance({ id: instB, roles: ["CONDUCTOR"] });
 
-  appendConductorClaim(root, {
+  seedClaimHistory(root, {
     type: "claim",
     workspaceId: bindA.workspaceId,
     instance: instA,
@@ -804,7 +787,7 @@ test("B3: malformed, empty, or relative gitCommonDir fails closed in claims.ts a
   });
   // Inject malformed JSONL claim lines (non-string, empty, relative).
   for (const badDir of [null, 123, "", "."]) {
-    appendConductorClaim(root, {
+    seedClaimHistory(root, {
       type: "claim",
       workspaceId: bindA.workspaceId,
       instance: instB,
@@ -813,10 +796,10 @@ test("B3: malformed, empty, or relative gitCommonDir fails closed in claims.ts a
     });
   }
 
-  // Malformed event must be ignored, preserving instA's valid claim (not swallowed to role-based instB).
+  // Malformed history blocks both claims and role fallback.
   const res = conductorFor({ root, workspaceId: bindA.workspaceId, gitCommonDir: bindA.gitCommonDir, now });
-  assert.equal(res.conductor, instA);
-  assert.equal(res.claimedBy, instA);
+  assert.equal(res.conductor, null);
+  assert.equal(res.claimedBy, null);
 
   // Empty or relative opts.gitCommonDir must fail closed, even if process.cwd() were a repo.
   for (const badOpt of ["", "."]) {
@@ -828,7 +811,7 @@ test("B3: malformed, empty, or relative gitCommonDir fails closed in claims.ts a
       candidates: [],
       live: false,
     });
-    assert.deepEqual(activeConductorClaims(root, bindA.workspaceId, [], { gitCommonDir: badOpt }), []);
+    assert.throws(() => activeConductorClaims(root, bindA.workspaceId, [], { gitCommonDir: badOpt }));
     assert.deepEqual(foldActiveClaims([], bindA.workspaceId, [], { gitCommonDir: badOpt }), []);
   }
 });
@@ -875,19 +858,19 @@ test("M1 & M3: trailing spaces preserved in resolveLocalRepoBinding and reassert
     undefined,
   );
 
-  // M3: reassertHeldConductorClaim for swept Clone A succeeds even while Clone B is live on same workspaceId.
+  // M3: reassertHeldConductorClaim for swept Clone A cannot append, and Clone B creates no false conflict.
   const root = join(dir, "store");
   createLocalStore({ root });
   const instA = "codex:clone-a:121212121212";
   const instB = "codex:clone-b:343434343434";
-  appendConductorClaim(root, {
+  seedClaimHistory(root, {
     type: "claim",
     workspaceId: bindMain.workspaceId,
     instance: instA,
     at: "2026-01-01T00:00:00.000Z",
     gitCommonDir: bindMain.gitCommonDir,
   });
-  appendConductorClaim(root, {
+  seedClaimHistory(root, {
     type: "claim",
     workspaceId: bindB.workspaceId,
     instance: instB,
@@ -900,5 +883,5 @@ test("M1 & M3: trailing spaces preserved in resolveLocalRepoBinding and reassert
     instance: instA,
     isLive: (c) => c === instB,
   });
-  assert.deepEqual(res, { reasserted: true });
+  assert.deepEqual(res, { reasserted: false });
 });

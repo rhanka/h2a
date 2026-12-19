@@ -22,7 +22,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runMcpStdio } from "../dist/runtime/mcp/index.js";
+import { createMcpServer, runMcpStdio } from "../dist/runtime/mcp/index.js";
 import * as diagnosticLog from "../dist/runtime/mcp/diagnostic-log.js";
 import { createDiagnosticWriter, wrapDiagnosticStream } from "../dist/runtime/mcp/diagnostic-log.js";
 import { createMcpTrace, setActiveMcpTrace, TRACE_LINE_PREFIX } from "../dist/runtime/mcp/phase-trace.js";
@@ -123,13 +123,100 @@ test("persistent log sink is removed: no path helper, env override or cap export
   assert.equal(diagnosticLog.MCP_SERVE_DIAGNOSTIC_LOG_MAX_BYTES, undefined);
 });
 
+const CONSENT_LINE = /^\{"event":"drive-consent\./;
+
 test("non-TTY stderr: human lines are byte-identical complete output", async () => {
   const stderr = new PassThrough(); // pipe: isTTY undefined, as hosts/probe/worker forwarding use
   try {
     const { errText } = await bootAutoOpen({ stderr, stderrIsTTY: false });
-    assert.equal(errText(), "h2a mcp-serve: auto-opened session for muse:fake-proj\n");
+    const lines = errText().split("\n").filter(Boolean);
+    // Consent telemetry now follows the same injected stream (one JSON line each).
+    const human = lines.filter((line) => !CONSENT_LINE.test(line));
+    assert.deepEqual(human, ["h2a mcp-serve: auto-opened session for muse:fake-proj"]);
+    assert.ok(lines.some((line) => CONSENT_LINE.test(line)), "consent telemetry reaches the injected pipe");
+    assert.ok(errText().endsWith("\n"), "every line is newline-terminated");
   } finally {
     setActiveMcpTrace(undefined);
+  }
+});
+
+async function captureProcessStderr(fn, { isTTY } = {}) {
+  const originalWrite = process.stderr.write;
+  const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  let captured = "";
+  process.stderr.write = (chunk) => { captured += String(chunk); return true; };
+  if (isTTY !== undefined) Object.defineProperty(process.stderr, "isTTY", { value: isTTY, configurable: true, writable: true });
+  try {
+    await fn();
+  } finally {
+    process.stderr.write = originalWrite;
+    if (ttyDescriptor) Object.defineProperty(process.stderr, "isTTY", ttyDescriptor);
+    else delete process.stderr.isTTY;
+    setActiveMcpTrace(undefined);
+  }
+  return captured;
+}
+
+test("TTY stderr: consent telemetry never reaches the injected TTY nor process.stderr", async () => {
+  const { stream, captured } = fakeTTY();
+  let errText;
+  const leaked = await captureProcessStderr(async () => {
+    ({ errText } = await bootAutoOpen({ stderr: stream }));
+  }, { isTTY: false });
+  assert.equal(errText(), "");
+  assert.equal(captured(), "");
+  assert.equal(CONSENT_LINE.test(leaked) || leaked.includes("drive-consent"), false,
+    "consent telemetry must follow the injected stderr route, not process.stderr");
+});
+
+test("stderrIsTTY: true discards consent telemetry on a pipe; false keeps it when process.stderr is a TTY", async () => {
+  const forcedTTY = new PassThrough();
+  let forcedText;
+  const leakedA = await captureProcessStderr(async () => {
+    ({ errText: forcedText } = await bootAutoOpen({ stderr: forcedTTY, stderrIsTTY: true }));
+  }, { isTTY: false });
+  assert.equal(forcedText(), "", "an injected TTY verdict wins over the stream");
+  assert.equal(leakedA.includes("drive-consent"), false);
+
+  const pipe = new PassThrough();
+  let pipeText;
+  const leakedB = await captureProcessStderr(async () => {
+    ({ errText: pipeText } = await bootAutoOpen({ stderr: pipe, stderrIsTTY: false }));
+  }, { isTTY: true });
+  assert.ok(pipeText().split("\n").some((line) => CONSENT_LINE.test(line)),
+    "a TTY process.stderr must not drop telemetry routed to a non-TTY injected stream");
+  assert.equal(leakedB.includes("drive-consent"), false);
+});
+
+test("createMcpServer: an injected consentTelemetry sink receives the store measurement", async () => {
+  const dir = scratch();
+  const lines = [];
+  try {
+    const leaked = await captureProcessStderr(() => {
+      createMcpServer({ root: join(dir, "store"), consentTelemetry: (line) => lines.push(line) }).sessions.closeAll();
+    });
+    assert.ok(lines.some((line) => CONSENT_LINE.test(line)));
+    assert.equal(leaked.includes("drive-consent"), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createMcpServer default: consent telemetry is discarded on a TTY process.stderr, byte-identical off-TTY", async () => {
+  const dir = scratch();
+  try {
+    const onTTY = await captureProcessStderr(() => {
+      createMcpServer({ root: join(dir, "tty") }).sessions.closeAll();
+    }, { isTTY: true });
+    assert.equal(onTTY, "", "zero bytes on an inherited TTY");
+    const offTTY = await captureProcessStderr(() => {
+      createMcpServer({ root: join(dir, "pipe") }).sessions.closeAll();
+    }, { isTTY: false });
+    const lines = offTTY.split("\n").filter(Boolean);
+    assert.ok(lines.length > 0 && lines.every((line) => CONSENT_LINE.test(line)), offTTY);
+    assert.ok(offTTY.endsWith("\n"), "same framing as console.error");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

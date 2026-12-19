@@ -133,8 +133,8 @@ test("core writer enforces 0700/0600 modes, stores no raw text, and hook reader 
     try {
       const calls = [];
       const rt = {
-        capture() {
-          return "❯ Ready\n";
+        capture(_, args) {
+          if (args[0] === "capture-pane") return "❯\n  claude · ~/orchard\n";
         },
         run(file, args) {
           calls.push([file, ...args]);
