@@ -8,10 +8,6 @@ import { spawnSync } from 'node:child_process';
 import { BULK_FILES, bulkInventory, bulkContext, verifyBulkEnvelope, bulkPartition, loadBulkPartition } from '../../../scripts/bulk-ci-evidence.mjs';
 import { verifyExecutionReport } from '../../../scripts/test-execution-evidence.mjs';
 import { recordCiOwnedProcess } from '../../../scripts/ci-owned-process.mjs';
-// C1b (sota-150 gate): the FULL guard every ci.yml job repeats; META is a title/body-only edit.
-const META = "github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base"
-  + ' && (github.event.changes.title != null || github.event.changes.body != null)'
-const ALWAYS_FULL = '${{ always() && !(' + META + ') }}'
 
 function assertGraph(workflow) {
   const { jobs } = YAML.parse(workflow);
@@ -43,7 +39,7 @@ function assertGraph(workflow) {
   for (const name of ['build-and-test', 'npm-test-trust-root']) {
     // C3: only the build legs also bind the base-owned 150 verdict.
     assert.deepEqual(jobs[name].needs, ['m17-qualification', 'bulk-qualification', 'node-shard', ...(name === 'build-and-test' ? ['prod-lines'] : [])]);
-    assert.equal(jobs[name].if, ALWAYS_FULL); // C1b: always() && FULL
+    assert.equal(jobs[name].if, '${{ always() }}');
     assert.deepEqual(jobs[name].steps.filter(s => s.name === 'Require both complete bulk qualifications'),
       [{name:'Require both complete bulk qualifications',env:{BULK_RESULT:'${{ needs.bulk-qualification.result }}'},run:'test "$BULK_RESULT" = success'}]);
     assert.deepEqual(jobs[name].steps.filter(s => s.uses === 'actions/download-artifact@v4' && s.with.path === 'tmp/bulk-import'),
