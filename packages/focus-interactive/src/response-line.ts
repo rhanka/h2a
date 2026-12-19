@@ -25,9 +25,22 @@ export function decisionCodes(questions: readonly { id: string }[]): string[] {
  * fold to spaces, `·` (the decision separator) becomes `/` and the parentheses
  * that close the comment become brackets.
  */
+const UNSAFE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * An option label as copied into the response line. Like a comment it must not cut
+ * the line: control and BiDi characters fold to spaces, `·` becomes `/`, a
+ * `(commentaire :` opener becomes `[commentaire :`, whitespace collapses and the
+ * edges are trimmed, so `parseResponseLine()` reads back exactly this text.
+ */
+export function formatOptionLabel(label: string | undefined): string {
+  return (label ?? '').replace(UNSAFE, ' ').replace(/·/g, '/')
+    .replace(/\((?=commentaire :)/gi, '[').replace(/\s+/g, ' ').trim();
+}
+
 export function formatAnswerComment(comment: string | undefined): string {
   const text = (comment ?? '')
-    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(UNSAFE, ' ')
     .replace(/[()]/g, bracket => bracket === '(' ? '[' : ']')
     .replace(/·/g, '/')
     .replace(/\s+/g, ' ')
@@ -90,7 +103,7 @@ export function responseLine(
   return questions.map((q, i) => {
     const options = optionSets.filter(s => s.questionId === q.id).flatMap(s => s.options);
     const index = options.findIndex(o => o.id === selections.get(q.id));
-    const label = index < 0 ? '' : options[index]!.label;
+    const label = index < 0 ? '' : formatOptionLabel(options[index]!.label);
     const comment = index < 0 ? '' : formatAnswerComment(comments.get(q.id));
     return `${codes[i]} ${index < 0 ? '—' : optionCode(index)}${label ? ` — ${label}` : ''}${comment}`;
   }).join(' · ');
