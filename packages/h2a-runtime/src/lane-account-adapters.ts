@@ -1,6 +1,7 @@
 /** Per-profile credential injection for an explicit lane account (#1140): private one-shot handoff files, fail-closed. */
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readSync, rmSync, unlinkSync,
+  writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolvePrivateRuntimeRoot } from "./claude-code-cli-isolation.js";
@@ -19,7 +20,7 @@ export interface LaneCredentialInjection {
   env: Readonly<Record<string, string>>;
   /** Non-secret child env pairs, also written to `envPairsFile` (e.g. VIBE_HOME). */
   pairs: Readonly<Record<string, string>>;
-  /** Remove the lane auth dir; idempotent. */
+  /** Remove the lane auth dir; idempotent. Throws LaneCredentialCleanupError (credential files unlinked) if the dir stays. */
   cleanup(): void;
 }
 
@@ -40,11 +41,18 @@ const MAX_COPY_BYTES = 1 << 20;
 
 function fail(reason: LaneAccountSourceFailureReason, message: string): never { throw new LaneAccountSourceError(reason, message); }
 
-/** Rollback after a credential write failed: the lane dir is the recovery handle (path only, never the secret). */
+/** Incomplete removal of a lane handoff: the lane dir is the recovery handle (path only, never the secret). */
 export class LaneCredentialCleanupError extends LaneAccountSourceError {
   constructor(readonly laneAuthDir: string) {
-    super("account-source-cleanup-failed", `the lane credential handoff could not be removed after a failed preparation: ${laneAuthDir}`);
+    super("account-source-cleanup-failed", `the lane credential handoff could not be fully removed: ${laneAuthDir}`);
   }
+}
+
+/** Remove a lane dir; when recursive removal fails, unlink each credential file independently, then report the dir. */
+function removeLaneDir(dir: string): void {
+  try { rmSync(dir, { recursive: true, force: true }); return; } catch { /* fall back to per-file unlink */ }
+  for (const file of ["secret", "redact"]) try { unlinkSync(join(dir, file)); } catch { /* absent or stuck: dir reported */ }
+  throw new LaneCredentialCleanupError(dir);
 }
 
 /** Refuse a runtime dir whose canonical path or any ancestor holds a .git entry (checkout or worktree; design §2). */
@@ -76,8 +84,8 @@ export const PROVIDER_ACCOUNT_ADAPTERS: Readonly<Record<LaneAccountProfile, Prov
   vibe: {
     credentialVar: "MISTRAL_API_KEY", unsetVars: Object.freeze(["MISTRAL_API_KEY", "mistral_api_key", "H2A_VIBE_ENV_FILE"]),
     materialize(laneAuthDir, configEnv) {
-      // Isolated non-secret VIBE_HOME: an ambient $VIBE_HOME/.env (or any *.env) is never copied, so it cannot shadow the key.
-      const source = configEnv.VIBE_HOME?.trim() || join(configEnv.HOME?.trim() || homedir(), ".vibe");
+      // Caller paths verbatim (design §2). Isolated VIBE_HOME: an ambient .env or *.env is never copied, so it cannot shadow the key.
+      const source = configEnv.VIBE_HOME || join(configEnv.HOME || homedir(), ".vibe");
       const vibeHome = join(laneAuthDir, "vibe-home");
       ensurePrivateSeatDirectory(vibeHome);
       for (const name of VIBE_HOME_FILES) copyRegularFile(join(source, name), join(vibeHome, name));
@@ -127,9 +135,9 @@ export function prepareLaneCredentialInjection(profile: string, material: LaneCr
       credentialVar: adapter.credentialVar, unsetVars: adapter.unsetVars, pairs,
       env: { H2A_CRED_DIR: laneAuthDir, H2A_CRED_FILE: secretFile, H2A_CRED_VAR: adapter.credentialVar,
         H2A_CRED_UNSET: adapter.unsetVars.join(","), ...(envPairsFile ? { H2A_CRED_ENV_FILE: envPairsFile } : {}) },
-      cleanup: () => rmSync(laneAuthDir, { recursive: true, force: true }) };
+      cleanup: () => removeLaneDir(laneAuthDir) };
   } catch (error) {
-    if (dir) try { rmSync(dir, { recursive: true, force: true }); } catch { throw new LaneCredentialCleanupError(dir); }
+    if (dir) removeLaneDir(dir);
     if (error instanceof LaneAccountSourceError) throw error;
     return fail("account-source-unreadable", "the lane credential handoff could not be prepared privately");
   }
