@@ -206,7 +206,7 @@ test("over the stdio transport, malformed or consent-bearing arguments fail clos
       for (const params of [{}, { arguments: {} }]) {
         const { isError, body } = await call(id++, params);
         assert.equal(isError, false, JSON.stringify(body));
-        assert.deepEqual([body.requested, body.approved, body.state], [true, false, "paused"]);
+        assert.deepEqual([body.requested, body.approved, body.state, body.reason], [true, false, "paused", "workspace-not-linked"]);
       }
     } finally {
       ac.abort();
