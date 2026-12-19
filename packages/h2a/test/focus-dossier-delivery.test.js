@@ -259,11 +259,25 @@ test("H-4: body capped at 8 KiB with bodyTruncated; otherCommentsSinceLast count
   assert.deepEqual(readdirSync(fx.outbox).filter((f) => f.includes(".tmp.")), []);
 });
 
-test("H-4: parseResponseLine copy matches focus-interactive (drift guard)", async () => {
-  const reference = await import("../../focus-interactive/dist/response-line.js");
-  const samples = [
-    "D1 A — Keep the plan · D2 B (commentaire : fine)", "d1 a", "D1 A\nD2 —", "D3 AB — x · y", "prose only",
-    "D1 A (commentaire : a [b] c)", "D12 C — label — with dash", "", "D1 A · not an answer"
-  ];
-  for (const s of samples) assert.deepEqual(parseResponseLine(s), reference.parseResponseLine(s), s);
+test("F-4: the real owner answer « Réponse : D1 A · D2 B » binds both decisions", async (t) => {
+  const fx = fixture(t);
+  fx.pull(comment("c-real", T0, { body: "Réponse : D1 A · D2 B" }));
+  fx.pull(comment("c-prose", T0 + 1, { body: "Réponse : merci" }));
+  const result = await deliverDossierAnswers(fx.store, ARTIFACT_ID, fx.signer, T0 + 5_000);
+  const by = Object.fromEntries(fx.inbox().map((e) => [e.body.comment.commentId, e.body]));
+  assert.deepEqual(by["c-real"].decisions.map((d) => [d.code, d.optionCode, d.optionId, d.binding]),
+    [["D1", "A", "opt-alpha-1", "bound"], ["D2", "B", "opt-beta-2", "bound"]]);
+  assert.deepEqual(by["c-prose"].decisions, []);
+  assert.deepEqual(result.recordRequests.map((r) => r.optionId), ["opt-alpha-1"]);
+});
+
+test("F-4: h2a reads answers with the H-1 parser itself, mirrored byte for byte (single source)", async () => {
+  const source = new URL("../../focus-interactive/src/response-line.ts", import.meta.url);
+  const mirror = new URL("../src/vendor/focus-interactive/response-line.ts", import.meta.url);
+  assert.equal(readFileSync(mirror, "utf8"), readFileSync(source, "utf8"),
+    "stale mirror: cp packages/focus-interactive/src/response-line.ts packages/h2a/src/vendor/focus-interactive/response-line.ts");
+  const delivery = readFileSync(new URL("../src/runtime/mcp/focus-dossier-delivery.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(delivery, /const (ANSWER|SEPARATOR) =/, "focus-dossier-delivery must not carry its own parser");
+  const vendored = await import("../dist/vendor/focus-interactive/response-line.js");
+  assert.equal(parseResponseLine, vendored.parseResponseLine);
 });
