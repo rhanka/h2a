@@ -95,3 +95,37 @@ export function responseLine(
     return `${codes[i]} ${index < 0 ? '—' : optionCode(index)}${label ? ` — ${label}` : ''}${comment}`;
   }).join(' · ');
 }
+
+/** One decision read back from an owner response line; `option: null` means `—` (unanswered). */
+export interface ParsedAnswer {
+  code: string;
+  option: string | null;
+  label: string | null;
+  note: string | null;
+}
+
+const ANSWER = /^(D[1-9]\d*) (?:([A-Z]+)|—)(?: — (.+?))?(?: \(commentaire : ([^()]*)\))?$/i;
+const OPTION = /^[A-Z]+$/;
+const SEPARATOR = / · (?=D[1-9]\d* (?:[A-Z]+|—)(?: |$))/i;
+
+/**
+ * Inverse of `responseLine()`: answers separated by ` · ` or line breaks, each
+ * `CODE OPTION|— [— LABEL] [(commentaire : NOTE)]`. Codes are case-insensitive,
+ * option codes are not. Any segment that is not an answer makes the whole text
+ * prose, which yields no decision: a partial read never binds.
+ */
+export function parseResponseLine(text: string): ParsedAnswer[] {
+  const segments = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).flatMap(line => line.split(SEPARATOR));
+  const answers: ParsedAnswer[] = [];
+  for (const segment of segments) {
+    const match = ANSWER.exec(segment);
+    if (!match || (match[2] !== undefined && !OPTION.test(match[2]))) return [];
+    answers.push({
+      code: match[1]!.toUpperCase(),
+      option: match[2] ?? null,
+      label: match[3] ?? null,
+      note: match[4] ?? null,
+    });
+  }
+  return answers;
+}
