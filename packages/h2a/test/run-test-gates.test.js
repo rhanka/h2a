@@ -33,6 +33,10 @@ import { readInventory, inventoryFailures, verifyExecutionReport, readTrainRequi
 import { declarationFailures } from '../../../scripts/test-inventory.mjs'
 import { observeNodeTrackEntry } from './helpers/node-track-observation-lab.js'
 import { parse as parseYaml } from 'yaml'
+// C1b (sota-150 gate): the FULL guard every ci.yml job repeats; META is a title/body-only edit.
+const META = "github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base"
+  + ' && (github.event.changes.title != null || github.event.changes.body != null)'
+const ALWAYS_FULL = '${{ always() && !(' + META + ') }}'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
@@ -529,7 +533,7 @@ function assertM17CiGraph(source) {
     // Both consumers verify same-run shard evidence; the trust root also
     // checks the runner independently before executing every production gate.
     assert.deepEqual(jobs[id].needs, CONSUMER_NEEDS[id])
-    assert.equal(jobs[id].if, '${{ always() }}')
+    assert.equal(jobs[id].if, ALWAYS_FULL) // C1b: always() && FULL
     const verdicts = jobs[id].steps.filter(step => step.name === VERDICT_GATE.name)
     if (id === 'build-and-test') {
       assert.deepEqual(verdicts, [VERDICT_GATE], 'both build legs require the size verdict')
@@ -544,7 +548,7 @@ function assertM17CiGraph(source) {
     assert.deepEqual(gates, [{ name: 'Require both complete M17 qualifications',
       env: { M17_RESULT: '${{ needs.m17-qualification.result }}' }, run: 'test "$M17_RESULT" = success' }])
     assert.match(block, new RegExp('^    needs: \\[' + CONSUMER_NEEDS[id].join(', ') + '\\]$', 'm'))
-    assert.match(block, /^    if: \$\{\{ always\(\) \}\}$/m,
+    assert.ok(block.includes('\n    if: ' + ALWAYS_FULL + '\n'),
       'failed producers must yield FAILED required consumers, never skipped-green')
     assert.match(block, /M17_RESULT: \$\{\{ needs\.m17-qualification\.result \}\}\n\s+run: test "\$M17_RESULT" = success/)
     assert.doesNotMatch(block, /continue-on-error:|if:.*(?:success\(\)|!cancelled)/)
@@ -637,10 +641,10 @@ test('CI companion negative controls reject skipped-green dependencies and stale
   assert.throws(() => assertM17CiGraph(CI_WORKFLOW.replace(trust, trust.replace('node-shard]', 'node-shard, prod-lines]'))),
     'the trust root never depends on the size job')
   for (const [before, after] of [
-    ['    if: ${{ always() }}\n    runs-on: ${{ matrix.os == \'ubuntu-latest\' && \'ubuntu-24.04\' || matrix.os }}', '    if: ${{ success() }}\n    runs-on: ${{ matrix.os == \'ubuntu-latest\' && \'ubuntu-24.04\' || matrix.os }}'],
+    ['    if: ${{ always() && !(', '    if: ${{ success() && !('],
     ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification]'],
     ['run: test "$SHARDS_RESULT" = success', 'run: true'],
-    ['needs: [m17-qualification, bulk-qualification, node-shard]\n    if: ${{ always() }}', 'needs: []\n    if: ${{ always() }}'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard]\n    if: ${{ always() && !(', 'needs: []\n    if: ${{ always() && !('],
     ['run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js\n      - name: Require both complete M17 qualifications\n        env:\n          M17_RESULT: ${{ needs.m17-qualification.result }}\n        run: test "$M17_RESULT" = success',
       'run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js\n      - name: Require both complete M17 qualifications\n        env:\n          M17_RESULT: ${{ needs.m17-qualification.result }}\n        run: true'],
     ['name: m17-${{ github.run_id }}-node22', 'name: m17-last-success-node22'],
@@ -659,7 +663,7 @@ test('trust-root rejects a missing, optional or foreign shard and cannot bypass 
   const job = workflowJobBlock(CI_WORKFLOW, 'npm-test-trust-root')
   for (const [before, after] of [
     ['needs: [m17-qualification, bulk-qualification, node-shard]', 'needs: [m17-qualification, bulk-qualification]'],
-    ['if: ${{ always() }}', 'if: ${{ success() }}'],
+    ['if: ${{ always() && !(', 'if: ${{ success() && !('],
     ['run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/run-test-gates.test.js', 'run: true'],
     ['run: test "$SHARDS_RESULT" = success', 'run: true'],
     ['name: node-shard-${{ github.run_id }}-node22-shard0', 'name: node-shard-last-success-node22-shard0'],

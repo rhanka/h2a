@@ -1,6 +1,8 @@
-// Graph and event-contract tests for .github/workflows/ci.yml (increment C1a).
+// Graph and event-contract tests for .github/workflows/ci.yml (increments C1a, C1b).
 // Pins trigger filtering, event-based B/H/M run identity, concurrency isolation
 // for metadata-only edits, push/away behavior, and read-only gate permissions.
+// C1b: a title/body-only edit schedules no job, and every job resolves to a
+// disjoint metadata-only name on META and to the exact existing context on FULL.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -26,6 +28,33 @@ const EXPECTED_ALL_JOBS = [
   'build-and-test',
   'npm-test-trust-root',
 ];
+
+// The 19 PR check contexts; the matrix labels are part of the required names.
+const EXPECTED_FULL_CONTEXTS = [
+  'security-debt',
+  'zero-python',
+  'prod-lines',
+  'host-oracle',
+  'm17-qualification (22)', 'm17-qualification (24)',
+  'bulk-qualification (22)', 'bulk-qualification (24)',
+  ...['22', '24'].flatMap((node) => [0, 1, 2, 3].map((shard) => `node-shard (${node}, ${shard})`)),
+  'build-and-test (ubuntu-latest, 22)', 'build-and-test (ubuntu-latest, 24)',
+  'npm-test-trust-root',
+];
+const META_EXPR = "github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base"
+  + ' && (github.event.changes.title != null || github.event.changes.body != null)';
+const FULL_IF = `!(${META_EXPR})`;
+const EXPECTED_JOB_IF = {
+  'security-debt': '${{ ' + FULL_IF + ' }}',
+  'zero-python': '${{ ' + FULL_IF + ' }}',
+  'prod-lines': "${{ github.event_name == 'pull_request' && " + FULL_IF + ' }}',
+  'host-oracle': '${{ ' + FULL_IF + ' }}',
+  'm17-qualification': '${{ ' + FULL_IF + ' }}',
+  'bulk-qualification': '${{ ' + FULL_IF + ' }}',
+  'node-shard': '${{ always() && ' + FULL_IF + ' }}',
+  'build-and-test': '${{ always() && ' + FULL_IF + ' }}',
+  'npm-test-trust-root': '${{ always() && ' + FULL_IF + ' }}',
+};
 
 const SHA_B1 = '1'.repeat(40);
 const SHA_B2 = '2'.repeat(40);
@@ -247,9 +276,28 @@ function matrixLegCount(job) {
     .reduce((product, [, values]) => product * (Array.isArray(values) ? values.length : 1), 1);
 }
 
+function matrixLegs(job) {
+  const matrix = job.strategy?.matrix;
+  if (!matrix) return [{}];
+  return Object.entries(matrix)
+    .filter(([key]) => key !== 'include' && key !== 'exclude')
+    .reduce((legs, [key, values]) => legs.flatMap((leg) => values.map((value) => ({ ...leg, [key]: value }))), [{}]);
+}
+
+// Check-run name of one leg: an explicit name is evaluated with github and matrix;
+// GitHub appends the matrix values when no name (or a name without matrix) is set.
+function legName(id, job, github, matrix) {
+  const values = Object.values(matrix);
+  const suffix = values.length ? ` (${values.join(', ')})` : '';
+  if (job.name === undefined) return id + suffix;
+  const name = String(evaluateWorkflowField(job.name, { github, matrix }));
+  return String(job.name).includes('matrix.') ? name : name + suffix;
+}
+
 function scheduledGraph(workflow, github) {
   if (!matchesWorkflowTrigger(workflow, github)) return { triggered: false, jobs: [], legs: 0 };
   const jobs = [];
+  const names = [];
   let legs = 0;
   for (const [id, job] of Object.entries(workflow.jobs)) {
     const rawIf = job.if;
@@ -261,9 +309,10 @@ function scheduledGraph(workflow, github) {
     if (enabled) {
       jobs.push(id);
       legs += matrixLegCount(job);
+      for (const matrix of matrixLegs(job)) names.push(legName(id, job, github, matrix));
     }
   }
-  return { triggered: true, jobs, legs };
+  return { triggered: true, jobs, legs, names };
 }
 
 function makePrContext({
@@ -370,6 +419,8 @@ function assertC1aEventContract(source) {
     assert.equal(graph.triggered, true, `${label}: must trigger ci.yml`);
     assert.deepEqual(graph.jobs, EXPECTED_ALL_JOBS, `${label}: must schedule all 9 PR jobs`);
     assert.equal(graph.legs, 19, `${label}: must schedule all 19 PR legs`);
+    assert.deepEqual([...graph.names].sort(), [...EXPECTED_FULL_CONTEXTS].sort(),
+      `${label}: FULL legs must resolve to the exact existing check contexts`);
 
     const group = evaluateWorkflowField(workflow.concurrency.group, { github });
     const cancel = evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github });
@@ -413,7 +464,7 @@ function assertC1aEventContract(source) {
 
   // Metadata-only edits: isolated in their own run-ID group, cancel-in-progress false,
   // distinct run-name prefix (can never supply fresh base qualification in place of a retarget).
-  // In C1a (before C1b suppression), they still run full CI in that isolated group.
+  // C1b: they schedule no job and resolve every job to a disjoint metadata-only name.
   const metaCases = [
     ['title-only', { title: { from: 'old title' } }],
     ['body-only', { body: { from: 'old body' } }],
@@ -423,9 +474,19 @@ function assertC1aEventContract(source) {
   for (const [label, changes] of metaCases) {
     const github = makePrContext({ action: 'edited', changes, runId: '50423899999' });
     const graph = scheduledGraph(workflow, github);
-    assert.equal(graph.triggered, true, `meta ${label}: triggers in C1a`);
-    assert.deepEqual(graph.jobs, EXPECTED_ALL_JOBS, `meta ${label}: C1a keeps full CI until C1b qualifies suppression`);
-    assert.equal(graph.legs, 19);
+    assert.equal(graph.triggered, true, `meta ${label}: the run exists (metadata run-name) but stays empty`);
+    assert.deepEqual(graph.jobs, [], `meta ${label}: no heavy job, no gate verdict`);
+    assert.equal(graph.legs, 0);
+    const metaNames = new Set();
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      for (const matrix of [{}, ...matrixLegs(job)]) {
+        const name = evaluateWorkflowField(job.name, { github, matrix });
+        assert.equal(name, `metadata-only / ${id}`, `meta ${label}: ${id} must emit only its metadata-only name`);
+        assert.ok(!EXPECTED_FULL_CONTEXTS.includes(name), `meta ${label}: ${name} must never alias a FULL context`);
+        metaNames.add(name);
+      }
+    }
+    assert.equal(metaNames.size, EXPECTED_ALL_JOBS.length, `meta ${label}: one metadata-only name per job`);
 
     const group = evaluateWorkflowField(workflow.concurrency.group, { github });
     const cancel = evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github });
@@ -467,6 +528,7 @@ function assertC1aEventContract(source) {
   assert.equal(pushGraph.triggered, true);
   assert.deepEqual(pushGraph.jobs, EXPECTED_ALL_JOBS.filter((id) => id !== 'prod-lines'));
   assert.equal(pushGraph.legs, 18);
+  assert.deepEqual([...pushGraph.names].sort(), EXPECTED_FULL_CONTEXTS.filter((n) => n !== 'prod-lines').sort());
   assert.equal(evaluateWorkflowField(workflow.concurrency.group, { github: pushMain }), 'ci-run-50439629726');
   assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github: pushMain }), false);
   assert.equal(evaluateWorkflowField(workflow['run-name'], { github: pushMain }), `ci-v1/push/main/${SHA_PUSH}`);
@@ -474,6 +536,14 @@ function assertC1aEventContract(source) {
   // Push to non-main branch: does not trigger ci.yml.
   const pushFeature = makePushContext({ refName: 'feat/gate-c1a', sha: SHA_PUSH });
   assert.equal(scheduledGraph(workflow, pushFeature).triggered, false);
+
+  // C1b guards: all nine jobs carry an explicit name and the exact FULL guard; no workflow-level if.
+  assert.equal(workflow.if, undefined, 'there is no workflow-level if');
+  assert.deepEqual(Object.keys(workflow.jobs), EXPECTED_ALL_JOBS);
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    assert.equal(job.if, EXPECTED_JOB_IF[id], `${id}: exact FULL guard, preserving always() where present`);
+    assert.equal(typeof job.name, 'string', `${id}: explicit name required`);
+  }
 
   // prod-lines binds E (audit-only), H, M and PR from the pull_request event through env only;
   // B is derived in-script from M's first parent (sota-150 r3) and handed to the base --ci checker.
@@ -490,7 +560,7 @@ function assertC1aEventContract(source) {
   assert.match(prodLinesSteps, /--ci --base "\$B" --head "\$H" --pr "\$PR"/);
 }
 
-test('C1a: ci.yml restores retarget coverage, isolates metadata edits, and pins B/H/M identity', () => {
+test('C1a/C1b: ci.yml restores retarget coverage, suppresses metadata-only work, and pins B/H/M identity', () => {
   assertC1aEventContract(CI_WORKFLOW_SOURCE);
 });
 
@@ -518,6 +588,38 @@ test('C1a negative controls reject missing retargets, metadata cancellation, sha
     ['omit explicit read-only permissions', (src) => src.replace('permissions:\n  contents: read\n', '')],
   ];
 
+  for (const [label, mutate] of mutations) {
+    const mutated = mutate(CI_WORKFLOW_SOURCE);
+    assert.notEqual(mutated, CI_WORKFLOW_SOURCE, `negative control "${label}" must actually mutate ci.yml`);
+    assert.throws(() => assertC1aEventContract(mutated), `negative control "${label}" must fail`);
+  }
+});
+
+function jobBlock(source, id) {
+  const start = source.indexOf(`\n  ${id}:\n`);
+  assert.ok(start >= 0, `job ${id} present`);
+  const next = source.slice(start + 1).search(/\n  [a-z0-9-]+:\n/);
+  return next < 0 ? source.slice(start) : source.slice(start, start + 1 + next);
+}
+
+test('C1b negative controls reject unguarded jobs, lost always(), and aliased or renamed required contexts', () => {
+  const inJob = (id, before, after) => (src) => {
+    const block = jobBlock(src, id);
+    return src.replace(block, block.replace(before, after));
+  };
+  const mutations = [
+    ['drop the FULL guard on security-debt', inJob('security-debt', /\n    if: .*\n/, '\n')],
+    ['drop the FULL guard on a matrix producer', inJob('m17-qualification', /\n    if: .*\n/, '\n')],
+    ['drop the FULL guard from the shard always()', inJob('node-shard', ` && ${FULL_IF}`, '')],
+    ['replace the shard always() with success()', inJob('node-shard', 'always()', 'success()')],
+    ['drop always() from the trust root guard', inJob('npm-test-trust-root', 'always() && ', '')],
+    ['size job loses its PR qualifier', inJob('prod-lines', "github.event_name == 'pull_request' && !(", '!(')],
+    ['metadata name aliases the required security-debt context', (src) => src.replace("'metadata-only / security-debt'", "'security-debt'")],
+    ['metadata name aliases a required build context', inJob('build-and-test', "'metadata-only / build-and-test'", "format('build-and-test ({0}, {1})', matrix.os, matrix.node)")],
+    ['metadata name carries matrix values', inJob('node-shard', "'metadata-only / node-shard'", "format('metadata-only / node-shard ({0})', matrix.node)")],
+    ['FULL build name reorders the required label', inJob('build-and-test', "format('build-and-test ({0}, {1})', matrix.os, matrix.node)", "format('build-and-test ({1}, {0})', matrix.os, matrix.node)")],
+    ['FULL shard name drops the shard number', inJob('node-shard', "format('node-shard ({0}, {1})', matrix.node, matrix.shard)", "format('node-shard ({0})', matrix.node)")],
+  ];
   for (const [label, mutate] of mutations) {
     const mutated = mutate(CI_WORKFLOW_SOURCE);
     assert.notEqual(mutated, CI_WORKFLOW_SOURCE, `negative control "${label}" must actually mutate ci.yml`);

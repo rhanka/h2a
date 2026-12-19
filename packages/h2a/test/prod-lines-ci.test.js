@@ -20,6 +20,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse as parseYaml } from 'yaml'
 import { scopedMkdtemp } from '../../h2a-runtime/src/scoped-temp.mjs'
+// C1b (sota-150 gate): the FULL guard every ci.yml job repeats; META is a title/body-only edit.
+const META = "github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base"
+  + ' && (github.event.changes.title != null || github.event.changes.body != null)'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
@@ -81,7 +84,7 @@ function step(job, name) {
 
 function assertProdLinesGraph(source) {
   const job = prodLinesJob(source)
-  assert.equal(job.if, "${{ github.event_name == 'pull_request' }}")
+  assert.equal(job.if, "${{ github.event_name == 'pull_request' && !(" + META + ') }}') // C1b PR && FULL
   // Read-only contents inherited from the workflow; a job-level block is a C1a escalation.
   assert.deepEqual(parseYaml(source).permissions, { contents: 'read' })
   assert.equal(job.permissions, undefined)
