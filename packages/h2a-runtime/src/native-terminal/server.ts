@@ -193,6 +193,9 @@ function createOptions(params: unknown): NativeTerminalCreateOptions {
   if (sessionClass !== undefined && sessionClass !== "human" && sessionClass !== "background") {
     throw new TypeError("terminal sessionClass must be human or background");
   }
+  if (options.redactFile !== undefined && typeof options.redactFile !== "string") {
+    throw new TypeError("terminal redactFile must be a path string");
+  }
   return {
     ...(options.launchFence !== undefined ? { launchFence: {
       generation: requiredIdentifier(requiredRecord(options.launchFence, "launch fence").generation, "launch generation"),
@@ -207,6 +210,7 @@ function createOptions(params: unknown): NativeTerminalCreateOptions {
     rows: requiredInteger(options.rows, "terminal rows"),
     ...(memoryPolicy !== undefined ? { memoryPolicy } : {}),
     ...(sessionClass !== undefined ? { sessionClass } : {}),
+    ...(options.redactFile !== undefined ? { redactFile: options.redactFile as string } : {}),
   };
 }
 
@@ -264,6 +268,7 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
         launchFence: true,
         softRespawn: true,
         shellGuardedRespawn: true,
+        redactFile: true,
         hostIsolated: host.hostIsolated,
         screenSnapshot: true,
         generation: host.generation,
