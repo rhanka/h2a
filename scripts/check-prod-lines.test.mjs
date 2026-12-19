@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scopedMkdtemp } from '../packages/h2a-runtime/src/scoped-temp.mjs';
@@ -17,6 +17,7 @@ import {
   parseNumstatZ,
 } from './check-prod-lines.mjs';
 import { readNumstatZ } from './prod-lines-diff.mjs';
+import * as diff from './prod-lines-diff.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'check-prod-lines.mjs');
@@ -776,5 +777,166 @@ describe('exemption allowlist and matching', () => {
       'packages/h2a/src/runtime/remote-agent/up-native-effects.ts',
       'packages/h2a/src/runtime/remote-agent/up-runner.ts',
     ]);
+  });
+});
+
+describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () => {
+  const ID = ['-c', 'user.name=prod-lines-test', '-c', 'user.email=prod-lines@example.invalid'];
+  function git(cwd, args) {
+    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  }
+  function write(lab, p, content) {
+    mkdirSync(join(lab, dirname(p)), { recursive: true });
+    writeFileSync(join(lab, p), content);
+  }
+  function commit(lab, message) {
+    git(lab, ['add', '-A']);
+    git(lab, [...ID, 'commit', '-qm', message]);
+    return git(lab, ['rev-parse', 'HEAD']);
+  }
+  function newLab() {
+    const lab = scopedMkdtemp('prod-lines-inventory-', process.cwd(), 'tests');
+    git(lab, ['init', '-q', '-b', 'main']);
+    return lab;
+  }
+  const Z = '0'.repeat(40), S = 'a'.repeat(40);
+
+  it('reads git diff --raw -z records: status, modes and both rename endpoints', () => {
+    const text = [`:100644 100755 ${S} ${S} M`, 'bin/run.sh', `:100644 000000 ${S} ${Z} D`, 'src/signer.ts',
+      `:100644 100644 ${S} ${S} R087`, 'src/old name.ts', 'src/new\nname.ts', ''].join('\0');
+    assert.deepEqual(diff.readRawZ(text), [
+      { path: 'bin/run.sh', oldPath: null, status: 'M', oldMode: '100644', newMode: '100755' },
+      { path: 'src/signer.ts', oldPath: null, status: 'D', oldMode: '100644', newMode: '000000' },
+      { path: 'src/new\nname.ts', oldPath: 'src/old name.ts', status: 'R', oldMode: '100644', newMode: '100644' },
+    ]);
+    assert.deepEqual(diff.readRawZ(''), []);
+  });
+  const malformedRaw = {
+    truncated: `:100644 100644 ${S} ${S} M\0src/a.js`,
+    'missing path': `:100644 100644 ${S} ${S} M\0`,
+    'bad header': `100644 100644 ${S} ${S} M\0src/a.js\0`,
+    'unknown status': `:100644 100644 ${S} ${S} Q\0src/a.js\0`,
+    'missing rename destination': `:100644 100644 ${S} ${S} R100\0src/a.js\0`,
+    'empty rename source': `:100644 100644 ${S} ${S} R100\0\0src/b.js\0`,
+    'interior empty record': `:100644 100644 ${S} ${S} M\0src/a.js\0\0`,
+  };
+  for (const [name, text] of Object.entries(malformedRaw)) {
+    it(`rejects a raw stream with ${name}`, () => assert.throws(() => diff.readRawZ(text), /raw diff/));
+  }
+
+  it('rejects inventory disagreement between the numstat and raw streams', () => {
+    const num = [{ path: 'src/b.ts', oldPath: 'src/a.ts', additions: 1, deletions: 0, binary: false }];
+    const raw = [{ path: 'src/b.ts', oldPath: 'src/a.ts', status: 'R', oldMode: '100644', newMode: '100644' }];
+    assert.equal(diff.joinInventory(num, raw)[0].status, 'R');
+    assert.throws(() => diff.joinInventory(num, []), /inventory/);
+    assert.throws(() => diff.joinInventory(num, [{ ...raw[0], oldPath: null }]), /inventory/);
+    assert.throws(() => diff.joinInventory(num, [{ ...raw[0], path: 'src/c.ts' }]), /inventory/);
+    assert.throws(() => diff.joinInventory([...num, num[0]], [...raw, raw[0]]), /inventory/);
+  });
+
+  it('retains deleted, renamed, reverse-moved, mode, type and binary rows with raw T', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'bin/run.sh', 'a\nb\n');
+      write(lab, 'src/signer.ts', 'sign\n');
+      write(lab, 'src/link', 'l\n');
+      write(lab, 'fixtures/seed.txt', '1\n2\n3');
+      write(lab, 'src/keys.ts', 'p\nq\nr\ns\n');
+      write(lab, 'src/old.ts', 'o\n'.repeat(20));
+      const base = commit(lab, 'base');
+      chmodSync(join(lab, 'bin/run.sh'), 0o755);
+      unlinkSync(join(lab, 'src/signer.ts'));
+      unlinkSync(join(lab, 'src/link'));
+      symlinkSync('../bin/run.sh', join(lab, 'src/link'));
+      git(lab, ['mv', 'fixtures/seed.txt', 'src/seed.js']);
+      mkdirSync(join(lab, 'docs'));
+      git(lab, ['mv', 'src/keys.ts', 'docs/keys.ts']);
+      git(lab, ['mv', 'src/old.ts', 'src/new.ts']);
+      write(lab, 'assets/logo.bin', '\0\x01\x02');
+      const head = commit(lab, 'head');
+      const inv = diff.readInventory(base, head, { cwd: lab });
+      assert.equal(inv.mergeBase, base);
+      const byPath = Object.fromEntries(inv.rows.map((r) => [r.path, r]));
+      assert.deepEqual(Object.keys(byPath).sort(), ['assets/logo.bin', 'bin/run.sh', 'docs/keys.ts',
+        'src/link', 'src/new.ts', 'src/seed.js', 'src/signer.ts']);
+      assert.deepEqual(byPath['src/signer.ts'], { path: 'src/signer.ts', oldPath: null, status: 'D', oldMode: '100644',
+        newMode: '000000', additions: 0, rawAdditions: 0, deletions: 1, binary: false });
+      assert.deepEqual(byPath['bin/run.sh'], { path: 'bin/run.sh', oldPath: null, status: 'M', oldMode: '100644',
+        newMode: '100755', additions: 0, rawAdditions: 0, deletions: 0, binary: false });
+      assert.equal(byPath['src/link'].status, 'T');
+      assert.equal(byPath['src/link'].newMode, '120000');
+      // Excluded-to-production move without a final newline: the full destination blob counts, T stays raw.
+      assert.deepEqual([byPath['src/seed.js'].oldPath, byPath['src/seed.js'].status], ['fixtures/seed.txt', 'R']);
+      assert.deepEqual([byPath['src/seed.js'].additions, byPath['src/seed.js'].rawAdditions], [3, 0]);
+      // Reverse move keeps the production source endpoint for risk; ordinary rename adds nothing.
+      assert.deepEqual([byPath['docs/keys.ts'].oldPath, byPath['docs/keys.ts'].additions], ['src/keys.ts', 0]);
+      assert.deepEqual([byPath['src/new.ts'].oldPath, byPath['src/new.ts'].additions], ['src/old.ts', 0]);
+      assert.deepEqual([byPath['assets/logo.bin'].binary, byPath['assets/logo.bin'].status, byPath['assets/logo.bin'].additions], [true, 'A', 0]);
+      const result = evaluate(inv.rows);
+      assert.deepEqual([result.total, result.rawTotal], [3, 1]);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('inventories only the PR side of divergent branches, from the unique merge base', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.ts', 'x\n'.repeat(50));
+      write(lab, 'src/gone.ts', 'g\n');
+      const ancestor = commit(lab, 'ancestor');
+      unlinkSync(join(lab, 'src/gone.ts'));
+      write(lab, 'src/a.ts', 'm\n');
+      const baseTip = commit(lab, 'main advances');
+      git(lab, ['checkout', '-q', ancestor]);
+      write(lab, 'src/b.ts', 'y\n'.repeat(4));
+      const head = commit(lab, 'pr');
+      const inv = diff.readInventory(baseTip, head, { cwd: lab });
+      assert.equal(inv.mergeBase, ancestor);
+      assert.deepEqual(inv.rows.map((r) => [r.path, r.status, r.additions]), [['src/b.ts', 'A', 4]]);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('rejects an ambiguous (criss-cross) merge base, in the reader and the CLI (exit 2)', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/r.ts', 'r\n');
+      const root = commit(lab, 'root');
+      write(lab, 'src/a.ts', 'a\n');
+      const a1 = commit(lab, 'a1');
+      git(lab, ['checkout', '-q', '-b', 'side', root]);
+      write(lab, 'src/b.ts', 'b\n');
+      const b1 = commit(lab, 'b1');
+      git(lab, [...ID, 'merge', '-q', '--no-edit', a1]);
+      const b2 = git(lab, ['rev-parse', 'HEAD']);
+      git(lab, ['checkout', '-q', a1]);
+      git(lab, [...ID, 'merge', '-q', '--no-edit', b1]);
+      const a2 = git(lab, ['rev-parse', 'HEAD']);
+      assert.throws(() => diff.readInventory(a2, b2, { cwd: lab }), /merge base/);
+      const r = spawnSync(process.execPath, [SCRIPT, '--base', a2, '--head', b2], { cwd: lab, encoding: 'utf8' });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, /merge base/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('exits 2 when the raw stream disagrees with the numstat stream (CLI)', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.ts', 'a\n');
+      const base = commit(lab, 'base');
+      write(lab, 'src/a.ts', 'a\nb\n');
+      commit(lab, 'head');
+      const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+      const shimDir = join(lab, 'shim');
+      mkdirSync(shimDir);
+      const forged = `:100644 100644 ${S} ${S} M\\0src/other.ts\\0`;
+      writeFileSync(join(shimDir, 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = --raw ] && { printf '%b' '${forged}'; exit 0; }; done\nexec "${realGit}" "$@"\n`);
+      chmodSync(join(shimDir, 'git'), 0o755);
+      const r = spawnSync(process.execPath, [SCRIPT, '--base', base], {
+        cwd: lab, encoding: 'utf8', env: { ...process.env, PATH: `${shimDir}:${process.env.PATH}` },
+      });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, /inventory/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 });
