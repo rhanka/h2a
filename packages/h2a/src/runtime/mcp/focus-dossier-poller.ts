@@ -27,14 +27,14 @@ const SAFE_ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
 const running = new Set<string>();
 
 const stateDir = (root: string, ...parts: string[]) => join(root, "dossier-return", ...parts);
-const readJson = <T>(path: string, fallback: T): T => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return fallback; } };
+export const readJson = <T>(path: string, fallback: T): T => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return fallback; } };
 const activity = (c: PagesComment) => c.editedAt ?? c.createdAt;
 const dedupeKey = (c: PagesComment) => `${c.commentId}@${c.editedAt ?? "orig"}`;
 // The key stays the C6 dedupe key; the file name only swaps characters some filesystems refuse (":").
 const entryFile = (key: string) => `${key.replace(/[^A-Za-z0-9.@_-]/g, "_")}.json`;
 
 /** Atomic and fsynced: the entry is on disk before anything depending on it (the cursor) moves. */
-function writeDurable(path: string, value: unknown): void {
+export function writeDurable(path: string, value: unknown): void {
   const dir = join(path, "..");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const temp = `${path}.tmp.${process.pid}.${randomUUID()}`;
