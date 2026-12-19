@@ -27,6 +27,14 @@ for (const layout of ["ui-dependencies-absent", "focus-unbuilt"]) {
       // startup): the layouts above predate the registry/ directory.
       symlinkSync(join(ROOT, "packages/h2a/registry"), join(candidate, "registry"), "dir");
       const dependencies = layout === "focus-unbuilt" ? [...CORE_DEPENDENCIES, "ajv"] : CORE_DEPENDENCIES;
+      // When TMPDIR is inside the checkout, prevent missing packages (including
+      // every runtime subpath) from resolving through the workspace node_modules.
+      const unavailable = ["@sentropic/h2a-runtime"];
+      if (layout === "ui-dependencies-absent") unavailable.push("ajv", "@sentropic/focus");
+      for (const name of unavailable) {
+        mkdirSync(join(modules, name), { recursive: true });
+        writeFileSync(join(modules, name, "package.json"), JSON.stringify({ name, exports: {} }));
+      }
       for (const dependency of dependencies) {
         const destination = join(modules, dependency);
         mkdirSync(join(destination, ".."), { recursive: true });

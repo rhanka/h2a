@@ -24,6 +24,7 @@
  *    result object without an error field.
  */
 
+import { seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +32,6 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
-  appendConductorClaim,
   conductorLaunchCheck,
   createLocalStore,
   createMcpServer,
@@ -169,7 +169,7 @@ test("conductorLaunchCheck: live conductor claimed + stalled → recommendation=
     }));
 
     // Claim conductor
-    appendConductorClaim(root, {
+    seedClaimHistory(root, {
       type: "claim",
       workspaceId: WS_A,
       instance,

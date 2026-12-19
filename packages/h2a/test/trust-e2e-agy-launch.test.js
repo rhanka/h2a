@@ -29,6 +29,7 @@
  * trust state, never `~/.gemini`), and the only provider binary on PATH is the
  * stub.
  */
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -39,7 +40,6 @@ import { createLocalStore, createMcpServer } from "../dist/index.js";
 import { agySettingsPath, h2aTrustApprovalsPath } from "../dist/runtime/onboarding-core.js";
 import { identityKeyPaths } from "../dist/runtime/identity/live.js";
 import { ensureDurableDirectory } from "../dist/runtime/identity/durable.js";
-import { appendConductorClaim } from "../dist/runtime/governance/claims.js";
 import { resolveLocalRepoBinding } from "../dist/runtime/identity/workspace-id.js";
 import { observeProcess } from "../dist/runtime/handover/admission.js";
 import { readBootId } from "../dist/runtime/handover/proc-identity.js";
@@ -79,7 +79,7 @@ function git(cwd, args) {
 function initialCommit(repo) {
   mkdirSync(repo, { recursive: true });
   git(repo, ["init", "--quiet"]);
-  git(repo, ["-c", "user.name=Fixture Author", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
+  fixtureCommit(repo);
 }
 
 function linkedWorktree(main, target) {
@@ -187,7 +187,7 @@ function makeBox(t, options = {}) {
   ensureDurableDirectory(subcontractorPaths(store).dir);
   fixtureIdentity(storeRoot, HOLDER, "uuid-inc8-conductor");
   const signer = { instance: HOLDER, privateKeyPem: readFileSync(identityKeyPaths(storeRoot, HOLDER).privateKeyPath, "utf8") };
-  appendConductorClaim(storeRoot, {
+  seedClaimHistory(storeRoot, {
     type: "claim", workspaceId: binding.workspaceId, instance: HOLDER, at, gitCommonDir: binding.gitCommonDir,
   });
   mkdirSync(join(storeRoot, "presence"), { recursive: true });

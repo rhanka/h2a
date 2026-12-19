@@ -33,6 +33,7 @@ async function until(label, read, timeout = 15_000) {
 }
 
 async function launch(t, mode) {
+  const auto = mode === "human-auto" || mode === "draft";
   const dir = createPrivateTestDirectory("wo");
   const work = join(dir, "work");
   const tools = join(dir, "bin");
@@ -40,7 +41,7 @@ async function launch(t, mode) {
   mkdirSync(tools);
   const env = nativeTestEnvironment(dir, {
     PATH: tools + ":/usr/bin:/bin", GIT_CEILING_DIRECTORIES: dir, H2A_SESSION_HOST: "native", H2A_SESSION_SCRATCHPAD: dir,
-    H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60", H2A_WAKE_DEFER_ACTIVITY_MS: "0",
+    H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60",
   });
   writeFileSync(join(env.HOME, ".bash_profile"), 'export PATH="' + env.PATH + '"\n');
   const helper = name => join(import.meta.dirname, "helpers", name + ".mjs");
@@ -49,7 +50,7 @@ async function launch(t, mode) {
   shim("muse", '"' + helper("idle-muse") + '"');
 
   // Exercise the auto route with an inherited pane while the reader owns the row.
-  if (mode === "human-auto") {
+  if (auto) {
     writeFileSync(join(tools, "tmux"), '#!/bin/sh\necho "$1" >> fallback\n', { mode: 0o700 });
     writeFileSync(join(tools, "h2a"), `#!/bin/sh
 if [ -n "$H2A_NATIVE_TARGET_SESSION" ]; then
@@ -86,7 +87,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     assert.equal(host.exitCode, null, errors);
     if (existsSync(env.H2A_NATIVE_SOCKET)) return NativeTerminalClient.connect(env.H2A_NATIVE_SOCKET);
   });
-  const reverse = mode === "reverse" || mode === "human-auto";
+  const reverse = mode === "reverse" || auto;
   const [first, second] = reverse ? ["provider", "reader"] : ["reader", "provider"];
   mark("start-" + first);
   if (mode === "boundary") mark("hold-repair");
@@ -107,7 +108,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
   // The launcher inventories tmux session names synchronously. Start recording
   // wake fallback after that probe, while the reader is still gated on start-reader.
-  if (mode === "human-auto") writeFileSync(file("fallback"), "");
+  if (auto) writeFileSync(file("fallback"), "");
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
@@ -277,10 +278,25 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     if (mode === "shell") {
       await delay(1000);
       const output = await client.readOutput(terminal, 0);
-      assert.doesNotMatch(output.chunks.map(c => c.data).join(""), /h2a-wake/);
+      assert.doesNotMatch(output.chunks.map(c => c.data).join(""), /\[h2a from=|h2a inbox has pending mail/);
     } else await rounds("reader", 20);
     assert.deepEqual(rows(), []);
     assert.equal(input(), "");
+    intact();
+    return;
+  }
+  if (mode === "draft") {
+    const lease = await client.acquireController(terminal, "fixture-human", "human");
+    await client.write(lease, "unfinished");
+    await until("visible draft", async () =>
+      (await client.readOutput(terminal, 0)).chunks.map(c => c.data).join("").includes("❯ unfinished"));
+    await client.releaseController(lease);
+    mail = await send();
+    await until("draft deferral after activity floor", () => read("reader.outcomes").includes('"guard":"draft"'));
+    await rounds("reader", 4);
+    assert.equal(input(), "unfinished");
+    assert.equal(read("fallback"), "");
+    assert.doesNotMatch(read("reader.log"), /drive ok|unfinished/);
     intact();
     return;
   }
@@ -322,7 +338,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const { payload } = parseSignedDriveInstruction(line);
   assert.equal(payload.from, instance);
   assert.equal(payload.to, instance);
-  assert.ok(payload.instruction.includes("from=" + sender + " "));
+  assert.equal(payload.instruction, "h2a inbox has pending mail.");
   assert.equal(verifySignedDriveInstruction(line, {
     resolvePublicKeys: id => store.listInstanceKeys(id), guard: createReplayGuard(),
   }).ok, true);
@@ -355,6 +371,7 @@ test("provider first leaves the ordinary reader as sole owner", t => launch(t, "
 test("arrival between row loss and retirement wakes once", t => launch(t, "boundary"));
 test("explicit reader close leaves late mail alone", t => launch(t, "closed"));
 test("human_lease_defers_native_wake_without_fallback_or_success", t => launch(t, "human-auto"));
+test("detached_visible_draft_never_gets_text_cr_or_fallback", t => launch(t, "draft"));
 test("a held human controller keeps mail and receives no bytes", t => launch(t, "human"));
 test("a changed target cancels the reader", t => launch(t, "changed"));
 test("provider close permanently cancels polling", t => launch(t, "stop-provider"));
