@@ -92,8 +92,9 @@ and an optional `defaultFederation` under the `sentropic` key (never mutated by 
 
 - **Built-in entry and no fallback**: the only built-in entry is `prod`. It is never selected by
   default. A declared entry whose name, issuer host or `mcpUrl` host carries a preprod marker is
-  refused, which makes the whole catalog fail closed. Only a verified qualification profile reaches
-  a preprod target. The built-in entry uses `h2a-cli` and an ephemeral loopback port; `H2A_SENTROPIC_REDIRECT_PORT` (`1024..65535`) overrides the `redirectPort` of declared
+  refused when it is selected and left out of the runnable set when another federation is selected.
+  Only a verified qualification profile reaches a preprod target. A stored `defaultFederation: "preprod"`
+  (the retired built-in) is ignored: explicit selections still resolve, and nothing is selected implicitly. The built-in entry uses `h2a-cli` and an ephemeral loopback port; `H2A_SENTROPIC_REDIRECT_PORT` (`1024..65535`) overrides the `redirectPort` of declared
   federations only and is ignored for the built-in entry.
 - **Validation**: every declared entry must have a plain identifier `name` (`[A-Za-z0-9._:-]`,
   unique across the list), an `issuer` (RFC 8414) and `mcpUrl` (RFC 8707 audience) passing

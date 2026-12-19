@@ -1129,8 +1129,8 @@ describe("h2a cluster bind / unbind", () => {
     expect(again.code).toBe(1);
     expect(again.err).toMatch(/not publishable/);
     expect(f.toolCalls.filter((c) => c.name === "workspaces_list")).toHaveLength(2);
-    // The cluster registry seeded by runCli in this temp home is the only extra file.
-    expect(readdirSync(dir).sort()).toEqual(["clusters.json", "h2a-auth.json", "h2a-bindings"]);
+    // Alias resolution only reads the cluster registry: no extra file in this temp home.
+    expect(readdirSync(dir).sort()).toEqual(["h2a-auth.json", "h2a-bindings"]);
     expect(readdirSync(bindingsDir(dir))).toHaveLength(1);
     const stored = readFileSync(bindingFilePath(serverKey(f.mcpUrl), LOCAL_WS, dir), "utf8");
     for (const listed of ["publishable", "role", "Sentropic one", "ws-viewer", "workspaces"]) expect(stored).not.toContain(listed);
