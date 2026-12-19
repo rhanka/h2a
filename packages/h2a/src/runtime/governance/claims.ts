@@ -1,16 +1,5 @@
-/**
- * Governance primitive: append-only conductor-claims store (WP-G1b).
- *
- * A claim event signals that an instance is asserting the conductor role for
- * a workspace; a release event cancels it. The store is a plain JSONL file at
- * `<root>/.h2a/governance/conductor-claims.jsonl`. The fold over events is
- * `activeConductorClaims`: an instance has an active claim iff its latest event
- * (by `at`) for (workspaceId, instance) is a `claim` (a `release` cancels it).
- *
- * This is additive/reversible — append-only, no deletion, no enforcement.
- */
-
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { canonicalAddress, localStorePaths } from "../local-files/index.js";
@@ -20,7 +9,12 @@ import { safeRealpath } from "../onboarding-core.js";
 // Types
 // ---------------------------------------------------------------------------
 
+type Proof = import("@sentropic/h2a-runtime/provider-evidence").ProviderEvidence & { attemptId: string };
+export type ProviderProof = (session: import("../../session.js").H2ASession) => Proof | undefined;
 export interface ConductorClaimEvent {
+  readonly providerEvidence?: Proof;
+  readonly decisionId?: string; readonly sessionId?: string;
+  readonly receiver?: string; readonly switchId?: string;
   readonly type: "claim" | "release";
   readonly workspaceId: string;
   readonly instance: string;
@@ -47,36 +41,52 @@ function claimsFile(root: string): string {
 // Store operations
 // ---------------------------------------------------------------------------
 
-/**
- * Append a conductor claim or release event to the JSONL store.
- * Creates the governance directory if it does not exist.
- */
 export function appendConductorClaim(
   root: string,
   event: ConductorClaimEvent
 ): void {
-  const dir = governanceDir(root);
-  mkdirSync(dir, { recursive: true });
-  appendFileSync(claimsFile(root), `${JSON.stringify(event)}\n`, "utf8");
+  throw new Error("conductor-unverified-writer");
 }
 
-/**
- * Read all conductor claim/release events from the store.
- * Returns an empty array if the file does not exist. Skips malformed lines.
- */
 export function listConductorClaims(root: string): ConductorClaimEvent[] {
+  return claimJournal(root).events;
+}
+
+export function claimJournal(root: string) {
   const file = claimsFile(root);
-  if (!existsSync(file)) return [];
-  const out: ConductorClaimEvent[] = [];
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      out.push(JSON.parse(line) as ConductorClaimEvent);
-    } catch {
-      // skip malformed line
-    }
+  const hash = createHash("sha256"), events: ConductorClaimEvent[] = [];
+  const invalid = (): never => { throw new Error("claim-journal-reconciliation-required"); };
+  if (lstatSync(governanceDir(root), { throwIfNoEntry: false })?.isSymbolicLink()) invalid();
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (info && (!info.isFile() || info.nlink !== 1)) invalid();
+  const lines = info ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file)).split("\n") : [""];
+  if (lines.pop() !== "") invalid();
+  const ids = new Set<string>();
+  const text = (v: unknown) => typeof v === "string" && !!v.trim() && v.trim() === v;
+  for (const line of lines) {
+    const row = JSON.parse(line), { type, workspaceId, instance, at, gitCommonDir, sessionId, decisionId, switchId, receiver } = row;
+    if (JSON.stringify(row) !== line || !["claim", "release"].includes(type) || !text(workspaceId) || !text(instance) ||
+        !text(at) || new Date(at).toISOString() !== at || (gitCommonDir !== undefined && !normalizeGitCommonDir(gitCommonDir))) invalid();
+    const keys = ["type", "workspaceId", "instance", "at", "gitCommonDir"];
+    if (row.version !== undefined) {
+      if (row.version !== 1 || row.revision !== hash.copy().digest("hex") || !text(decisionId) || ids.has(decisionId) || !text(sessionId) ||
+          !gitCommonDir || (type === "release" ? !text(receiver) || !text(switchId) : receiver !== undefined || (switchId !== undefined && !text(switchId)))) invalid();
+      keys.push("version", "revision", "decisionId", "sessionId", "receiver", "switchId");
+      const proof = row.providerEvidence;
+      if (proof !== undefined) {
+        const p = proof?.agentProcessIdentity;
+        if (![proof?.attachmentId, proof?.attemptId, proof?.launchId, p?.machineId, p?.bootId, p?.pidNamespace, p?.nsNet].every(text) ||
+            !Number.isSafeInteger(p.pid) || p.pid <= 0 || !Number.isSafeInteger(p.startTime) || p.startTime <= 0 ||
+            proof.sessionClass !== "human" || proof.origin?.length !== 0 || !instance.startsWith(proof.host + ":")) invalid();
+        keys.push("providerEvidence");
+      }
+      ids.add(decisionId);
+    } else if (ids.size) invalid();
+    if (Object.keys(row).some(k => !keys.includes(k))) invalid();
+    hash.update(line + "\n");
+    events.push(row);
   }
-  return out;
+  return { file, events, revision: hash.digest("hex") };
 }
 
 /**
@@ -110,9 +120,11 @@ export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspa
     const instance = canonicalAddress(ev.instance);
     if (normCommon !== undefined) {
       const evDir = normalizeGitCommonDir(ev.gitCommonDir);
-      if (ev.gitCommonDir !== undefined ? evDir !== normCommon : !opts?.legacyClaimants?.has(instance)) continue;
+      if (!evDir) throw new Error("claim-clone-unknown");
+      if (evDir !== normCommon) continue;
     }
     const prev = latest.get(instance);
+    if (prev && (ev.at === prev.at || (ev.decisionId && ev.at < prev.at))) throw new Error("claim-order-ambiguous");
     if (!prev || ev.at >= prev.at) {
       latest.set(instance, ev);
     }
@@ -138,10 +150,6 @@ export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspa
 export const CLAIM_CONFLICT_CODE = "conductor_claim_held";
 
 export interface ClaimReassertResult {
-  /**
-   * This instance's claim stands once more: appended again after a sweep, or
-   * found already electing because the holder is live.
-   */
   readonly reasserted: boolean;
   /** Present when another LIVE session holds this workspace: never stolen. */
   readonly conflict?: { readonly code: typeof CLAIM_CONFLICT_CODE; readonly instance: string };
@@ -193,18 +201,7 @@ export function reassertHeldConductorClaim(input: {
   if (other !== undefined) {
     return { reasserted: false, conflict: { code: CLAIM_CONFLICT_CODE, instance: other } };
   }
-  // Visible again: the standing claim elects by itself, nothing to write.
-  if (input.isLive(instance)) return { reasserted: true };
-  const event: ConductorClaimEvent = {
-    type: "claim",
-    workspaceId: input.workspaceId,
-    instance: input.instance,
-    at: (input.now ?? (() => new Date().toISOString()))(),
-    ...(latest.gitCommonDir !== undefined ? { gitCommonDir: latest.gitCommonDir } : {})
-  };
-  if (input.append) input.append(event);
-  else appendConductorClaim(input.root, event);
-  return { reasserted: true };
+  return { reasserted: input.isLive(instance) };
 }
 
 /** This instance's LATEST event for the workspace, if any. */
