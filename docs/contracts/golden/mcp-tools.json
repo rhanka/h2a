@@ -68,6 +68,7 @@
   "h2a_register_instance",
   "h2a_remote_kill",
   "h2a_remote_off",
+  "h2a_remote_rc",
   "h2a_remote_status",
   "h2a_run",
   "h2a_send",
