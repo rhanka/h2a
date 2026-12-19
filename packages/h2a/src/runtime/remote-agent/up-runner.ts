@@ -13,6 +13,7 @@
  * without contacting the broker, so it works with the trunk blackholed.
  */
 
+import { WORKSTATION_VERB } from "../workstation-verb.js";
 import { loadNodeKey } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
@@ -136,7 +137,7 @@ export function validateRemoteUpEndpoints(input: {
       return {
         ok: false,
         reason: "endpoint-not-trusted",
-        message: `configured tier does not match the enrolment record: ${drifted
+        message: `configured tier does not match the enrollment record: ${drifted
           .map((field) => `${REMOTE_UP_ENROLMENT_ENV[field]} is ${JSON.stringify(input[field])}, enrolled as ${JSON.stringify(input.enrolled![field])}`)
           .join("; ")}`
       };
@@ -224,7 +225,7 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     return {
       ok: false,
       reason: "requires-enrolment",
-      message: `requires-enrolment: ${missing.join(", ")} unset (run \`h2a remote enrol\` first)`
+      message: `Workstation enrollment required. ${missing.join(", ")} unset (run \`h2a cluster ${WORKSTATION_VERB}\` first)`
     };
   }
   // The tier is validated before the keyring: a configuration error is what the
@@ -243,7 +244,7 @@ export function resolveRemoteUpPaths(options: RemoteUpPathsOptions = {}): Remote
     return {
       ok: false,
       reason: "requires-node-key",
-      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`h2a remote enrol\` first`
+      message: `requires-node-key: no node identity in the keyring (${key.state}); run \`h2a cluster ${WORKSTATION_VERB}\` first`
     };
   }
   return {

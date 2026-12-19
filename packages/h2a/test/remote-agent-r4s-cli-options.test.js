@@ -33,7 +33,7 @@ function reapRunnerWorker(fx) {
 // Before this, `cli.ts` passed `{ root, env }` and the runner fell back to
 // `homedir()/.config` for the keyring even when the CLI had been given an
 // explicit `XDG_CONFIG_HOME`. On a machine where HOME and XDG_CONFIG_HOME
-// disagree -- every test run, every lane -- `up` read one keyring and `enrol`
+// disagree -- every test run, every lane -- `up` read one keyring and `cluster enroll`
 // wrote another. Worse, `up` refused `up-wiring-incomplete` for the static
 // contract provider, which now exists (`trunk-contract.ts`).
 //
@@ -159,9 +159,7 @@ test("r4s: `up` no longer refuses for a piece the tree now ships", async () => {
 test("r4s: `up` reads the keyring from the config dir the CLI was given, not from HOME", async () => {
   const fx = fixture();
   try {
-    // The keyring the CLI must address. Written here rather than through
-    // `remote enrol`, whose implementation is still a stub on this branch and
-    // is not what this increment changes.
+    // Seed the same identity used by cluster enroll and the runner.
     generateNodeKey({ configDir: fx.configDir, env: fx.env });
     assert.ok(existsSync(join(fx.configDir, "remote")), "the fixture keyring must exist");
 

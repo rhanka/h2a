@@ -19,7 +19,7 @@ Every tool needs `H2A_REMOTE_CONTROL=1` on the workstation. When it is off, repo
 
 Enrolling, starting or switching the agent on, and revoking the node key, are terminal-only verbs for the human at an interactive terminal. There is no MCP tool for them by construction. Never run them yourself from Bash and never ask the user to type them into this chat. Print the command and stop:
 
-- `h2a remote enrol --confirm enrol` — enroll this workstation node on the remote-control site.
+- `h2a cluster enroll --confirm enroll` — enroll this workstation node on the selected cluster.
 - `h2a remote up --confirm up` — start the per-account agent.
 - `h2a remote on <session> --confirm on` — share a session with the site.
 - `h2a remote revoke --confirm revoke` — revoke the node key on the site, then delete it locally.

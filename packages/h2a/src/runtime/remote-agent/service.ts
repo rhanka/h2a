@@ -5,7 +5,7 @@
  * Control order for `off` / `on` (LH-06):
  * 1. Unknown subcommand
  * 2. Feature flag (`H2A_REMOTE_CONTROL=1`)
- * 3. Terminal gate + typed confirmation (`on`, `enrol`, `up`, `revoke`)
+ * 3. Terminal gate + typed confirmation (`on`, `up`, `revoke`)
  * 4. Target validation (`invalid-session`, zero disk access)
  * 5. Disk exclusion read/write (`exclusions.ts`)
  */
@@ -51,7 +51,6 @@ import { isInternalCompanionNativeId } from "./catalogue.js";
 import { isCanonicalCatalogueSid } from "./wire-ids.js";
 
 export const REMOTE_CONTROL_VERBS = [
-  "enrol",
   "up",
   "down",
   "status",
@@ -65,7 +64,6 @@ export const REMOTE_CONTROL_VERBS = [
 export type RemoteControlVerb = (typeof REMOTE_CONTROL_VERBS)[number];
 
 export const REMOTE_CONTROL_GATED_VERBS: readonly RemoteControlVerb[] = [
-  "enrol",
   "up",
   "on",
   "reactivate",

@@ -1837,7 +1837,7 @@ export function handleLoopStatus(
 
 // LH-03 remote-control safe directions: status, off, kill only. Each handler
 // calls the same LH-02 service as the matching CLI verb, against the same
-// store root. The gated verbs enrol, up, on (and revoke) have no tool here
+// store root. The gated verbs up, on (and revoke) have no tool here
 // by construction: they stay terminal-only for the human at the terminal.
 //
 // RULING H2A-RA §2.3/§6 (revue delta D2): "`down` and `kill` (CLI and local MCP
