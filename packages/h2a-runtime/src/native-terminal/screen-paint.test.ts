@@ -104,6 +104,13 @@ describe("Remote P1 bounded terminal paint", () => {
     expect(paint({ ...padded, tail: "\x1b" })).toBeUndefined();
   });
 
+  it("declines incomplete row metadata and invalid region-relative cursor positions", async () => {
+    const frame = await capture("ok");
+    expect(paint({ ...frame, normalWrapped: [true] })).toBeUndefined();
+    expect(paint({ ...frame, origin: true, scrollRegion: { top: 1, bottom: 3 } })).toBeUndefined();
+    expect(paint({ ...frame, wrapPending: true })).toBeUndefined();
+  });
+
   it("rejects a queued snapshot if the shadow breaks before capture", async () => {
     const Ctor = await loadHeadlessTerminal();
     class FailingTerminal extends Ctor {
