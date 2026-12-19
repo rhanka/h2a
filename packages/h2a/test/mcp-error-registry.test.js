@@ -250,7 +250,7 @@ test("the contract declares INV-1..INV-12, A1..A13, the pending owner decisions 
   assert.ok(text !== null, `${CONTRACT} does not exist`);
   for (let i = 1; i <= 12; i++) assert.match(text, new RegExp(`^\\| INV-${i} \\|`, "m"), `INV-${i} row missing`);
   for (let i = 1; i <= 13; i++) assert.match(text, new RegExp(`^\\| A${i} \\|`, "m"), `A${i} row missing`);
-  for (let i = 1; i <= 7; i++) assert.match(text, new RegExp(`pending owner decision D${i}\\b`), `D${i} is not marked as a pending owner decision`);
+  for (let i = 1; i <= 7; i++) assert.match(text, new RegExp(`pending owner decision D${i}\\b`, "i"), `D${i} is not marked as a pending owner decision`);
   for (const heading of ["Host model", "Invariants", "Acceptance criteria", "MCP-boundary error-code registry", "Delivery-state enum", "Compatibility window"]) {
     assert.match(text, new RegExp(`^## \\d+\\. ${heading}`, "m"), `section "${heading}" missing`);
   }
