@@ -14,9 +14,10 @@
 // companion jobs need it, and docker keys its job-level group on its output.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { test } from 'node:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 
@@ -216,16 +217,20 @@ const jobEnabled = (job, contexts) =>
 
 // Runs the id'd shell steps of a job that declares outputs (the edit gate),
 // exactly as bash would, with env values rendered from expressions.
+const SCRATCH = mkdtempSync(join(tmpdir(), 'c2b-gate-'));
+after(() => rmSync(SCRATCH, { recursive: true, force: true }));
 function jobOutputs(job, contexts) {
   if (!job.outputs) return {};
   const steps = {};
   for (const step of job.steps ?? []) {
     if (!step.id || typeof step.run !== 'string') continue;
     const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, String(field(v, contexts) ?? '')]));
+    const outFile = join(SCRATCH, 'GITHUB_OUTPUT');
+    writeFileSync(outFile, '');
     const out = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run],
-      { env: { ...env, PATH: process.env.PATH, GITHUB_OUTPUT: '/dev/stdout' }, encoding: 'utf8' });
+      { env: { ...env, PATH: process.env.PATH, GITHUB_OUTPUT: outFile }, encoding: 'utf8' });
     assert.equal(out.status, 0, `step ${step.id} failed: ${out.stderr}`);
-    const outputs = Object.fromEntries(out.stdout.split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+    const outputs = Object.fromEntries(readFileSync(outFile, 'utf8').split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
     steps[step.id] = { outputs };
   }
   return Object.fromEntries(Object.entries(job.outputs).map(([k, v]) => [k, String(field(v, { ...contexts, steps }) ?? '')]));
