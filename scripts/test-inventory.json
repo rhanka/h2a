@@ -368,6 +368,7 @@
   "packages/h2a-runtime/src/soft-refresh.test.ts": [],
   "packages/h2a-runtime/src/stop-reread-toctou.test.ts": [],
   "packages/h2a-runtime/src/structured-gateway.test.ts": [],
+  "packages/h2a-runtime/src/subcontractors/webjobs-lanes.test.ts": [],
   "packages/h2a-runtime/src/sync-incremental.test.ts": [],
   "packages/h2a-runtime/src/sync-status.test.ts": [],
   "packages/h2a-runtime/src/sync.test.ts": [],
