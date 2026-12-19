@@ -4,6 +4,7 @@ import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readS
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolvePrivateRuntimeRoot } from "./claude-code-cli-isolation.js";
+import { canonicalWorkPath } from "./scoped-temp.mjs";
 import { ensurePrivateSeatDirectory, writePrivateSeatFile } from "./cli-seat-codecs.js";
 import { LaneAccountSourceError, PROVIDER_ACCOUNT_SPECS, validCredentialValue, type LaneAccountSourceFailureReason,
   type LaneCredentialMaterial } from "./lane-account-source.js";
@@ -38,6 +39,21 @@ const VIBE_HOME_FILES = ["config.toml", "trusted_folders.toml", "hooks.toml", "m
 const MAX_COPY_BYTES = 1 << 20;
 
 function fail(reason: LaneAccountSourceFailureReason, message: string): never { throw new LaneAccountSourceError(reason, message); }
+
+/** Rollback after a credential write failed: the lane dir is the recovery handle (path only, never the secret). */
+export class LaneCredentialCleanupError extends LaneAccountSourceError {
+  constructor(readonly laneAuthDir: string) {
+    super("account-source-cleanup-failed", `the lane credential handoff could not be removed after a failed preparation: ${laneAuthDir}`);
+  }
+}
+
+/** Refuse a runtime dir whose canonical path or any ancestor holds a .git entry (checkout or worktree; design §2). */
+function assertOutsideCheckout(path: string): void {
+  for (let dir = canonicalWorkPath(path); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) fail("account-source-runtime-in-worktree", "the lane auth runtime dir is inside a Git checkout");
+    if (dir === dirname(dir)) return;
+  }
+}
 
 /** Copy one allowlisted file: absent is skipped; a symlink, non-regular or oversized file refuses (bounded read). */
 function copyRegularFile(source: string, target: string): void {
@@ -89,19 +105,23 @@ export function prepareLaneCredentialInjection(profile: string, material: LaneCr
   }
   let dir: string | undefined;
   try {
-    const root = resolvePrivateRuntimeRoot(join(dirname(resolvePrivateRuntimeRoot()), "h2a-lane-auth"));
+    const laneRoot = join(dirname(resolvePrivateRuntimeRoot()), "h2a-lane-auth");
+    assertOutsideCheckout(laneRoot);
+    const root = resolvePrivateRuntimeRoot(laneRoot);
     const candidate = join(root, `${opts.laneId}-${randomBytes(8).toString("hex")}`);
     if (/[\x00-\x1f\x7f]/.test(candidate)) throw new Error("lane auth dir path holds a control character");
     mkdirSync(candidate, { mode: 0o700 });
     dir = candidate;
     ensurePrivateSeatDirectory(dir);
+    const pairs = adapter.materialize?.(dir, opts.configEnv) ?? {};
+    const envPairsFile = Object.keys(pairs).length > 0 ? join(dir, "env-pairs") : undefined;
+    if (envPairsFile) writePrivateSeatFile(envPairsFile, Object.entries(pairs).map(([key, value]) => `${key}=${value}\n`).join(""));
+    // Credentials are written last, after every non-secret step. Modes are per-lane 0700/0600 as in arch-1140-r5 §2
+    // ("Private Runtime Root & Delivery Primitives"): they isolate other UIDs; same-UID access is the documented residual.
     const secretFile = join(dir, "secret");
     const redactFile = join(dir, "redact");
     writePrivateSeatFile(secretFile, `${secret}\n`);
     writePrivateSeatFile(redactFile, `${secret}\n`);
-    const pairs = adapter.materialize?.(dir, opts.configEnv) ?? {};
-    const envPairsFile = Object.keys(pairs).length > 0 ? join(dir, "env-pairs") : undefined;
-    if (envPairsFile) writePrivateSeatFile(envPairsFile, Object.entries(pairs).map(([key, value]) => `${key}=${value}\n`).join(""));
     const laneAuthDir = dir;
     return { profile: name, laneAuthDir, secretFile, redactFile, ...(envPairsFile ? { envPairsFile } : {}),
       credentialVar: adapter.credentialVar, unsetVars: adapter.unsetVars, pairs,
@@ -109,7 +129,7 @@ export function prepareLaneCredentialInjection(profile: string, material: LaneCr
         H2A_CRED_UNSET: adapter.unsetVars.join(","), ...(envPairsFile ? { H2A_CRED_ENV_FILE: envPairsFile } : {}) },
       cleanup: () => rmSync(laneAuthDir, { recursive: true, force: true }) };
   } catch (error) {
-    if (dir) try { rmSync(dir, { recursive: true, force: true }); } catch { /* the typed refusal below still blocks the launch */ }
+    if (dir) try { rmSync(dir, { recursive: true, force: true }); } catch { throw new LaneCredentialCleanupError(dir); }
     if (error instanceof LaneAccountSourceError) throw error;
     return fail("account-source-unreadable", "the lane credential handoff could not be prepared privately");
   }
