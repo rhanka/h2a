@@ -895,6 +895,7 @@ type ApplicationForegroundEvent = ApplicationForeground & Readonly<{
 const FOREGROUND_POLL_INTERVAL_MS = 100;
 
 export class NativeTerminalHost {
+  readonly chatControl: import("./chat-control.js").ChatControl | undefined;
   readonly #generation: string;
   readonly #replayBytesPerSession: number;
   readonly #maxSessions: number;
@@ -932,6 +933,7 @@ export class NativeTerminalHost {
   };
 
   constructor(options: {
+    chatControl?: import("./chat-control.js").ChatControl;
     generation: string;
     replayBytesPerSession: number;
     maxSessions?: number;
@@ -997,6 +999,7 @@ export class NativeTerminalHost {
         `maxSessions must be between 1 and ${NATIVE_TERMINAL_MAX_SESSIONS}`,
       );
     }
+    this.chatControl = options.chatControl;
     this.#generation = options.generation;
     this.#replayBytesPerSession = options.replayBytesPerSession;
     this.#maxSessions = maxSessions;

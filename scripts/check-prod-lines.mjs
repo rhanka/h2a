@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readNumstatZ } from './prod-lines-diff.mjs';
 
 export const MAX_PRODUCTION_LINES = 150;
 export const DEFAULT_EXEMPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), 'prod-lines-exemptions.json');
@@ -52,19 +53,10 @@ export function isProductionPath(raw) {
   return true;
 }
 
-/** Parse `git diff --numstat -z`: NUL records; a rename row carries an empty
- * path, then old and new paths (kept as `oldPath`). Binary rows add 0. */
+/** Legacy projection of the strict reader to { path, oldPath, additions }; only this wrapper
+ * tolerates separator padding. Malformed nonempty input throws (G1a). */
 export function parseNumstatZ(text) {
-  const tokens = String(text).split('\0');
-  const out = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const match = tokens[i].match(/^(\d+|-)\t(\d+|-)\t(.*)$/s);
-    if (!match) continue;
-    let path = match[3], oldPath = null;
-    if (path === '') { oldPath = tokens[i + 1] ?? ''; path = tokens[i + 2] ?? ''; i += 2; }
-    out.push({ path, oldPath, additions: match[1] === '-' ? 0 : Number(match[1]) });
-  }
-  return out;
+  return readNumstatZ(text, { padding: true }).map(({ path, oldPath, additions }) => ({ path, oldPath, additions }));
 }
 
 function assertRule(ok, message) {
@@ -205,7 +197,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   try {
     const exemptions = loadExemptions(exemptionsPath);
     const headSha = git(['rev-parse', '--verify', `${head}^{commit}`]).trim().toLowerCase();
-    const entries = parseNumstatZ(git(['diff', '--numstat', '-z', '--find-renames', `${base}...${head}`]));
+    const entries = readNumstatZ(git(['diff', '--numstat', '-z', '--find-renames', `${base}...${head}`]));
     for (const e of entries)
       if (e.oldPath && !isProductionPath(e.oldPath) && isProductionPath(e.path)) e.additions = countHeadLines(head, e.path);
     const result = evaluate(entries, limit, { pr, headSha, exemptions });
