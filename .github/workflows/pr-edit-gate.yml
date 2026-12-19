@@ -1,0 +1,44 @@
+name: PR edit gate
+
+# The classifier every companion workflow runs first. Expressions fold case
+# ('MAIN' == 'main'), so it decides with exact shell tests on env-passed values.
+# On a PR it fails closed on a missing identity or an unknown action.
+on:
+  workflow_call:
+    inputs:
+      main-only:
+        type: boolean
+        default: false
+    outputs:
+      run:
+        value: ${{ jobs.gate.outputs.run }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HAS_BASE: ${{ github.event.changes.base != null }}
+          HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
+          MAIN_ONLY: ${{ inputs.main-only }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ]; then
+            [ -n "$PR" ] && [ -n "$BASE" ] || { echo "::error::missing PR identity"; exit 1; }
+            case "$ACTION" in
+              opened | synchronize | reopened) ;;
+              edited) [ "$BASE" = main ] && { [ "$HAS_BASE" = true ] || [ "$HAS_META" != true ]; } || run=false ;;
+              *) echo "::error::unknown pull_request action"; exit 1 ;;
+            esac
+            if [ "$MAIN_ONLY" = true ] && [ "$BASE" != main ]; then run=false; fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"

@@ -6,37 +6,21 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  # Every run is isolated at entry; the edit gate decides coverage.
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
 jobs:
   edit-gate:
-    # Expressions compare strings case-insensitively (MAIN == main), so the
-    # exact base test runs in shell on env-passed values: an edit qualifies only
-    # as a retarget or ambiguous edit into exactly main.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    uses: ./.github/workflows/pr-edit-gate.yml
     permissions: {}
-    outputs:
-      run: ${{ steps.gate.outputs.run }}
-    steps:
-      - id: gate
-        env:
-          ACTION: ${{ github.event.action }}
-          BASE: ${{ github.event.pull_request.base.ref }}
-          HAS_BASE: ${{ github.event.changes.base != null }}
-          HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
-        run: |
-          run=true
-          if [ "$ACTION" = edited ] && { [ "$BASE" != main ] || { [ "$HAS_BASE" != true ] && [ "$HAS_META" = true ]; }; }; then run=false; fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
   portable-focus:
     needs: edit-gate
-    if: needs.edit-gate.outputs.run == 'true'
-    # Only a qualifying PR event supersedes the PR run; others get a run group.
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && needs.edit-gate.outputs.run == 'true' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' && needs.edit-gate.outputs.run == 'true' }}
+    if: needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
