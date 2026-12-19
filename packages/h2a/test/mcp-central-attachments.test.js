@@ -325,8 +325,8 @@ for (const wake of ["auto", "local-tmux"])
       assert.ok(calls.some(call => call.args[0] === "send-keys" && call.args.includes("-l")), "literal injection is exercised");
       assert.ok(calls.some(call => call.args[0] === "send-keys" && call.args.at(-1) === "Enter"), "submit is exercised");
       assert.ok(calls.every(call => call.tmux === clientSocket + ",456,0"), `every probe and injection must use the client socket, never the daemon socket: ${JSON.stringify(calls)}`);
-      assert.match(tmux(clientSocket, "capture-pane", "-p", "-t", pane).replaceAll("\n", ""), /received:.*h2a-wake/);
-      assert.doesNotMatch(tmux(daemonSocket, "capture-pane", "-p", "-t", pane), /h2a-wake/);
+      assert.match(tmux(clientSocket, "capture-pane", "-p", "-t", pane).replaceAll("\n", ""), /received:.*\] h2a inbox has pending mail\./);
+      assert.doesNotMatch(tmux(daemonSocket, "capture-pane", "-p", "-t", pane), /\[h2a from=|h2a inbox has pending mail/);
     } finally {
       channel?.close();
       for (const child of children.reverse()) if (child.exitCode === null && child.signalCode === null) { child.kill("SIGTERM"); await once(child, "exit"); }
@@ -369,7 +369,7 @@ for (const wake of ["auto", "native", "local-tmux"])
       assert.deepEqual(clientHost.requests.map(request => request.operation), ["ping", "list", "acquire-controller-if-no-recent-human", "write", "release-controller"]);
       const write = clientHost.requests.find(request => request.operation === "write");
       assert.equal(write.params.lease.id, session);
-      assert.match(write.params.data, /h2a-wake.*\r$/);
+      assert.match(write.params.data, /\] h2a inbox has pending mail\.\r$/);
     } finally {
       channel?.close();
       for (const child of children.reverse()) if (child.exitCode === null && child.signalCode === null) { child.kill("SIGTERM"); await once(child, "exit"); }

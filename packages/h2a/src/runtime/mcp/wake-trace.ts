@@ -44,7 +44,7 @@ function append(dir: string, line: string) {
 }
 
 type Stage = "route" | "arm" | "poll" | "read-failed" | "retired" | "decision" | "receipt" | "poll-failed";
-export type WakeTrace = (stage: Stage, result?: "ok" | "failed" | "refused" | "drive" | "idle", ids?: readonly string[]) => void;
+export type WakeTrace = (stage: Stage, result?: "ok" | "failed" | "refused" | "drive" | "idle" | import("../drive/index.js").DriveGuard, ids?: readonly string[]) => void;
 
 export function createWakeTrace(env: NodeJS.ProcessEnv, central: boolean, row: H2ASession): WakeTrace | undefined {
   const dir = process.env.H2A_WAKE_TRACE_DIR;

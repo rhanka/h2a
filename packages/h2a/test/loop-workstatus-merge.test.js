@@ -286,6 +286,16 @@ test("localTmuxLoopWakeDriver distinguishes human defer from tmux send failure",
   });
   assert.equal(await humanActive.drive(request), "deferred-human");
 
+  const typing = localTmuxLoopWakeDriver({
+    runtime: {
+      capture: (_, [cmd]) => cmd === "capture-pane" ? "› unfinished\n  gpt-5 · ~/orchard" : "",
+      run: () => assert.fail("must not send into a draft"),
+    },
+  });
+  const guards = [];
+  assert.equal(await typing.drive({ ...request, onGuard: guard => guards.push(guard) }), "deferred-human");
+  assert.deepEqual(guards, ["draft"]);
+
   const failedSend = localTmuxLoopWakeDriver({
     runtime: { capture: () => undefined, run: () => false }
   });

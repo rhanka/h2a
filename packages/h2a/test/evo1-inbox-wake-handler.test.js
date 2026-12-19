@@ -58,6 +58,32 @@ test("assigned native wake targets keep typed helper receipts even with a provid
   }
 });
 
+test("assigned draft defers the same signed mail until the helper confirms a clear retry", async () => {
+  const target = "h2a-orchard";
+  const inbox = [env("draft-mail", "codex:peer:2", "MESSAGE")];
+  const results = [{ outcome: "deferred", guard: "draft" }, { outcome: "deferred", guard: "capture-unavailable" },
+    { outcome: "driven" }, { outcome: "driven" }];
+  const retries = [], traces = [];
+  const handler = createInboxWakeHandler({
+    instance: INSTANCE, restoredSeen: [], privateKeyPem: priv(), now,
+    readInbox: () => inbox, resolveNativeSessionId: () => target,
+    wakeTrace: (event, reason) => traces.push([event, reason]),
+    driver: buildInboxWakeDriver("auto", target, assert.fail, {}, async (_, args) => {
+      retries.push(args.includes("--require-clear"));
+      return { status: 0, stdout: JSON.stringify(results.shift()) };
+    }),
+  });
+  assert.equal(await handler(), false);
+  assert.deepEqual(traces.at(-1), ["receipt", "draft"]);
+  assert.equal(await handler(), false);
+  assert.deepEqual(handler.checkpointState().seen, []);
+  assert.equal(await handler(), true);
+  assert.deepEqual(handler.checkpointState().seen, ["draft-mail"]);
+  inbox.push(env("next", "codex:peer:2", "MESSAGE"));
+  assert.equal(await handler(), true);
+  assert.deepEqual(retries, [false, true, true, false]);
+});
+
 test("typed native wake receipts leave controller deferrals pending and only accept a confirmed write", async () => {
   const inbox = [env("held", "codex:peer:2", "MESSAGE")];
   const receipts = ["controller-held", "unavailable", "deferred", "accepted"];
@@ -171,13 +197,13 @@ test("inbox-wake handler injects a signed wake on a NEW envelope, dedups, and ig
   assert.equal(await handler(), false);
   assert.equal(calls.length, 0, "boot backlog must not trigger a wake");
 
-  // 2. A new envelope arrives → wake injected, signed, carrying the wake tag.
+  // 2. A new envelope arrives → wake injected, signed, carrying only the hint.
   inbox.push(env("new1", "codex:peer:2", "RELANCE"));
   assert.equal(await handler(), true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].to, INSTANCE);
   assert.match(calls[0].instructionLine, /^\[h2a from=claude:proj:aaaaaaaaaaaa to=claude:proj:aaaaaaaaaaaa nonce=\S+ at=\S+ sig=\S+\] /);
-  assert.match(calls[0].instructionLine, /\[h2a-wake reason=inbox from=codex:peer:2 topic=RELANCE/);
+  assert.equal(parseSignedDriveInstruction(calls[0].instructionLine).payload.instruction, "h2a inbox has pending mail.");
 
   // 3. No new envelope → no second wake (seen dedup).
   assert.equal(await handler(), false);
@@ -220,3 +246,27 @@ test("inbox-wake handler bounds an inject that never answers instead of wedging 
     clearTimeout(keepAlive);
   }
 });
+
+for (const guard of ["helper-expired", "helper-unknown"]) {
+  test(`${guard} never replays the same wake on a later poll`, async () => {
+    const inbox = [];
+    const receipts = [];
+    let attempts = 0;
+    const handler = createInboxWakeHandler({
+      instance: INSTANCE, readInbox: () => inbox, privateKeyPem: priv(), now,
+      wakeTrace(stage, result) { if (stage === "receipt") receipts.push(result); },
+      driver: { drive(request) {
+        attempts++;
+        request.onGuard?.(attempts === 1 ? "controller-held" : guard);
+        return false;
+      } }
+    });
+    inbox.push(env("uncertain", "codex:peer:2", "MESSAGE"));
+    assert.equal(await handler(), false);
+    assert.equal(await handler(), false);
+    assert.equal(await handler(), false);
+    assert.equal(attempts, 2, "a zero-write hold retries, an uncertain effect does not");
+    assert.deepEqual(receipts, ["controller-held", guard]);
+    assert.deepEqual(handler.checkpointState().seen, []);
+  });
+}
