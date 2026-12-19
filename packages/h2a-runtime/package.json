@@ -7,6 +7,7 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./provider-evidence": { "types": "./dist/provider-evidence.d.ts", "import": "./dist/provider-evidence.js" },
     "./scoped-temp": {
       "types": "./dist/scoped-temp.d.mts",
       "import": "./dist/scoped-temp.mjs"

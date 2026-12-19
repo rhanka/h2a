@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
@@ -11,6 +11,7 @@ import { createLocalStore, createMcpServer, listPresence, readPresence, runMcpSt
 import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
 import { handleSend } from '../dist/runtime/mcp/handlers.js';
 import { withIdentityFence, withIdentityFenceSync } from '../dist/runtime/local-files/identity-fence.js';
+import { observeLocks } from '../dist/runtime/local-files/locks.js';
 
 function rootFor(t) {
   const root = mkdtempSync(join(tmpdir(), 'h2a-presence-live-'));
@@ -23,6 +24,24 @@ function session(instance, sessionId = 'sess:test') {
   return { instance, sessionId, pid: process.pid, startedAt: now, heartbeatAt: now,
     state: 'live', interests: { scopes: [], negotiations: [] }, subscribedTopics: [] };
 }
+
+test('session open retries a transient governance lock collision before publishing presence', async t => {
+  const root = rootFor(t);
+  const { sessions } = createMcpServer({ root });
+  const lock = join(root, 'governance', '.lock');
+  mkdirSync(join(root, 'governance'), { recursive: true });
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() }));
+  const events = [];
+  const opened = await observeLocks(({ lock: domain, event }) => {
+    if (domain !== 'governance') return;
+    events.push(event);
+    // Release the fixture holder only after the opener has observed contention.
+    if (event === 'wait') rmSync(lock);
+  }, () => sessions.openAsync({ instance: 'claude:opening:111111111111' }));
+  assert.deepEqual(events, ['wait', 'acquired', 'released']);
+  assert.equal(readPresence(root, opened.sessionId).instance, opened.instance);
+  sessions.close(opened.sessionId);
+});
 
 test('heartbeat survives a transient write failure in a real MCP session process', { timeout: 6000 }, async t => {
   const root = rootFor(t);
@@ -46,10 +65,11 @@ test('heartbeat survives a transient write failure in a real MCP session process
   assert.ok(reply.frames.split('\n').filter(Boolean).map(line => JSON.parse(line)).some(frame => frame.id === 42 && frame.result),
     'MCP still answers initialize after the failed heartbeat');
   assert.ok(Date.parse(listPresence(root)[0].heartbeatAt) > Date.parse(initial));
-  assert.deepEqual(readdirSync(join(root, 'presence')).filter(name => name.includes('.tmp-')), []);
   child.send('stop');
   await exited;
   assert.equal(child.exitCode, 0);
+  // A running heartbeat can legitimately have a staged file between write and rename.
+  assert.deepEqual(readdirSync(join(root, 'presence')).filter(name => name.includes('.tmp-')), []);
 });
 
 test('MCP reconnect reannounces the same instance and shutdown removes its presence', async t => {
