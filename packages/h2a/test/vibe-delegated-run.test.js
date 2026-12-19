@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, parse } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,7 +9,8 @@ import { authorizeCliVibeDelegation, authorizeMcpVibeDelegation } from "../dist/
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
 import { listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
 import { readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
-import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest } from "../dist/runtime/mcp/agent-launch.js";
+import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest, vibeRunLimits } from "../dist/runtime/mcp/agent-launch.js";
+import { createMcpRunExecutor } from "../dist/runtime/mcp/server.js";
 import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./helpers/mcp-fix-lab.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
@@ -156,7 +157,8 @@ test("headless Vibe needs an explicit build role and keeps the interactive defau
   assert.equal(request.model, "GLM");
   assert.equal(validateH2aRunRequest({ ...args, role: "build", headless: false }, root).headless, false);
   assert.throws(() => validateH2aRunRequest({ ...args, role: "build", h2aSidecar: true }, root), /sidecar/);
-  assert.throws(() => validateH2aRunRequest({ ...args, role: "review", headless: true }, root), /delegated builds/);
+  assert.throws(() => validateH2aRunRequest({ ...args, role: "challenge", headless: true }, root), /delegated builds and reviews/);
+  assert.equal(validateH2aRunRequest({ ...args, role: "review", headless: true }, root).headless, true);
   assert.throws(() => validateH2aRunRequest({ ...args, role: "build", idleTimeoutMs: 1 }, root), /idleTimeoutMs/);
   assert.match(handleH2aRun({ ...args, role: "build" }, root, () => assert.fail("must not launch without delegation")).error, /authenticated conductor or swarm/);
   const interactive = validateH2aRunRequest({ ...args, headless: false }, root);
@@ -475,4 +477,214 @@ test("a status polled while the run is still launching already carries its limit
   handleH2aRun(explicit, root, launch, delegation);
   assert.deepEqual(handleH2aRun(explicit, root, launch, delegation).limits,
     { maxDurationMs: 2700000, effectiveMaxDurationMs: 2700000, idleTimeoutMs: 600_000 });
+});
+
+test("headless_vibe_review_allowed", t => {
+  const { root, workspace } = fixture(t);
+  const args = {
+    profile: "vibe",
+    name: "fixture-vibe-review",
+    workspace,
+    prompt: "Fictitious review brief",
+    background: true,
+    model: "mistral-5-flash",
+    role: "review",
+    headless: true,
+  };
+  const request = validateH2aRunRequest(args, root);
+  assert.equal(request.profile, "vibe");
+  assert.equal(request.role, "review");
+  assert.equal(request.headless, true);
+  assert.equal(request.h2aSidecar, false);
+  assert.equal(request.model, "mistral-5-flash");
+  // Limits, sidecar guard, delegation guard, and interactive default stay intact.
+  const bounded = validateH2aRunRequest({ ...args, idleTimeoutMs: 60_000, maxDurationMs: 30 * 60_000 }, root);
+  assert.equal(bounded.idleTimeoutMs, 60_000);
+  assert.equal(bounded.maxDurationMs, 30 * 60_000);
+  assert.throws(() => validateH2aRunRequest({ ...args, h2aSidecar: true }, root), /sidecar/);
+  assert.match(
+    handleH2aRun(args, root, () => assert.fail("must not launch without delegation")).error,
+    /authenticated conductor or swarm/,
+  );
+  // Interactive default for role=review without headless:true stays unchanged.
+  assert.equal(validateH2aRunRequest({ ...args, headless: undefined }, root).headless, false);
+  assert.equal(validateH2aRunRequest({ ...args, headless: false }, root).headless, false);
+});
+
+test("headless_vibe_review_uses_build_launch_path", async t => {
+  const { root, workspace } = fixture(t);
+  const base = {
+    profile: "vibe",
+    workspace,
+    prompt: "Fictitious brief",
+    background: true,
+    model: "mistral-5-flash",
+    headless: true,
+  };
+  const buildArgs = { ...base, name: "fixture-build", role: "build" };
+  const reviewArgs = { ...base, name: "fixture-review", role: "review" };
+  const captured = {};
+  for (const [label, args] of [["build", buildArgs], ["review", reviewArgs]]) {
+    const res = handleH2aRun(args, root, req => {
+      captured[label] = {
+        req,
+        limits: vibeRunLimits(req),
+        invocation: buildH2aRunInvocation(req, "/fictional/h2a"),
+      };
+      return { state: "started" };
+    }, delegation);
+    assert.equal(res.state, "started", JSON.stringify(res));
+  }
+  // Exact same headless request posture, duration budget, limits, and CLI flags
+  // (differing only in launch name and --role value).
+  assert.deepEqual(captured.review.limits, captured.build.limits);
+  assert.equal(captured.review.req.headless, captured.build.req.headless);
+  assert.equal(captured.review.req.h2aSidecar, captured.build.req.h2aSidecar);
+  assert.equal(captured.review.req.maxDurationMs, captured.build.req.maxDurationMs);
+  assert.equal(captured.review.req.gateway, captured.build.req.gateway);
+  assert.equal(captured.review.req.model, captured.build.req.model);
+  const normalize = (args, name, role) => args.map(a => (a === name ? "<name>" : a === role ? "<role>" : a));
+  assert.deepEqual(
+    normalize(captured.review.invocation.args, "fixture-review", "review"),
+    normalize(captured.build.invocation.args, "fixture-build", "build"),
+  );
+  assert.ok(captured.review.invocation.args.includes("--headless"));
+  assert.ok(!captured.review.invocation.args.includes("--interactive"));
+
+  if (process.platform !== "linux") return;
+  // Also prove both roles execute through the exact same launchVibeHeadless path:
+  // same env file resolution, same worktree-local temp dir, same vibe CLI flags.
+  mkdirSync(qualificationRoot, { recursive: true });
+  const fixtureRoot = realpathSync(mkdtempSync(join(qualificationRoot, "vibe-review-path-")));
+  t.after(() => rmSync(fixtureRoot, { recursive: true, force: true }));
+  const checkout = join(fixtureRoot, "project");
+  const laneBuild = join(checkout, ".tmp", "lane-build");
+  const laneReview = join(checkout, ".tmp", "lane-review");
+  const bus = join(fixtureRoot, "bus", ".h2a");
+  const bin = join(fixtureRoot, "bin");
+  for (const dir of [checkout, bus, bin]) mkdirSync(dir, { recursive: true });
+  const env = qualifiedEnvironment(fixtureRoot);
+  const git = (...args) => execFileSync("git", args, { cwd: checkout, env, stdio: "pipe" });
+  git("init", "-q");
+  git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+  git("worktree", "add", "-qb", "lane-build", laneBuild);
+  git("worktree", "add", "-qb", "lane-review", laneReview);
+  const vibeEnvFile = join(fixtureRoot, "vibe.env");
+  writeFileSync(vibeEnvFile, "MISTRAL_API_KEY=fictitious-review-key\n", { mode: 0o600 });
+  const vibeHome = join(fixtureRoot, "vibe-home");
+  mkdirSync(vibeHome, { recursive: true });
+  writeFileSync(join(bin, "vibe"), [
+    "#!/bin/sh",
+    "printf 'ARGS:%s\\n' \"$*\" > \"$H2A_TEST_CAPTURE\"",
+    "printf 'KEY:%s\\n' \"$MISTRAL_API_KEY\" >> \"$H2A_TEST_CAPTURE\"",
+    "printf 'TMP:%s\\n' \"$TMPDIR\" >> \"$H2A_TEST_CAPTURE\"",
+    "printf 'MCP:%s:%s\\n' \"$VIBE_ENABLE_MCP\" \"$VIBE_MCP_SERVERS\" >> \"$H2A_TEST_CAPTURE\"",
+    "echo 'Fictitious vibe complete'",
+  ].join("\n") + "\n", { mode: 0o700 });
+
+  createLocalStore({ root: bus });
+  const wsId = "ws:12121212-1212-5212-8212-121212121212";
+  const at = writeFixturePresence(bus, {
+    sessionId: "sess:review-conductor",
+    instance: delegation.delegatorInstance,
+    workspaceId: wsId,
+    path: checkout,
+    tmuxSession: delegation.delegatorTmuxSession,
+  });
+  appendConductorClaim(bus, { type: "claim", workspaceId: wsId, instance: delegation.delegatorInstance, at });
+
+  const runInLane = async (name, role, lane) => {
+    const captureFile = join(fixtureRoot, `${name}.capture`);
+    const laneEnv = {
+      ...env,
+      PATH: [bin, env.PATH].join(delimiter),
+      H2A_VIBE_ENV_FILE: vibeEnvFile,
+      VIBE_HOME: vibeHome,
+      H2A_TEST_CAPTURE: captureFile,
+    };
+    const saved = new Map();
+    for (const [k, v] of Object.entries({
+      ...env,
+      PATH: laneEnv.PATH,
+      VIBE_HOME: vibeHome,
+      H2A_TEST_CAPTURE: captureFile,
+      MISTRAL_API_KEY: undefined,
+      H2A_VIBE_ENV_FILE: undefined,
+    })) {
+      saved.set(k, process.env[k]);
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    try {
+      const executor = createMcpRunExecutor(bus, laneEnv);
+      const launch = createH2aRunLauncher(executor);
+      const runArgs = {
+        profile: "vibe",
+        name,
+        workspace: lane,
+        prompt: "Fictitious review brief",
+        background: true,
+        model: "mistral-5-flash",
+        role,
+        headless: true,
+      };
+      let result = await handleH2aRun(runArgs, checkout, launch, delegation);
+      for (let attempt = 0; attempt < 200 && ["launching", "started"].includes(result.state); attempt++) {
+        await delay(25);
+        result = await handleH2aRun(runArgs, checkout, launch, delegation);
+      }
+      assert.equal(result.state, "done", JSON.stringify(result));
+      assert.equal(result.exitCode, 0, JSON.stringify(result));
+      return readFileSync(captureFile, "utf8")
+        .replaceAll(lane, "<lane>")
+        .replaceAll(name, "<name>");
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+
+  const buildTrace = await runInLane("vibe-build-lane", "build", laneBuild);
+  const reviewTrace = await runInLane("vibe-review-lane", "review", laneReview);
+  assert.equal(reviewTrace, buildTrace);
+  assert.match(reviewTrace, /^ARGS:--prompt-file <lane>\/\.h2a\/runs\/<name>\/prompt --model mistral-5-flash --workdir <lane> --auto-approve --output streaming --time-limit 3600$/m);
+  assert.match(reviewTrace, /^KEY:fictitious-review-key$/m);
+  assert.match(reviewTrace, /^TMP:<lane>\/\.tmp$/m);
+  assert.match(reviewTrace, /^MCP:false:\[\]$/m);
+});
+
+test("headless_vibe_unknown_role_still_refused", t => {
+  const { root, workspace } = fixture(t);
+  const args = {
+    profile: "vibe",
+    name: "fixture-vibe-bad-role",
+    workspace,
+    prompt: "Fictitious brief",
+    background: true,
+    model: "mistral-5-flash",
+    headless: true,
+  };
+  for (const role of ["unknown", "deploy", "challenge", 123]) {
+    assert.throws(
+      () => validateH2aRunRequest({ ...args, role }, root),
+      /delegated builds and reviews|invalid agy run role/,
+      `expected headless Vibe to refuse role=${String(role)}`,
+    );
+  }
+  // Interactive Vibe and other profiles still reject unknown roles via the existing guard.
+  assert.throws(
+    () => validateH2aRunRequest({ ...args, headless: false, role: "unknown" }, root),
+    /invalid agy run role/,
+  );
+  assert.throws(
+    () => validateH2aRunRequest({ ...args, profile: "codex", role: "unknown" }, root),
+    /invalid agy run role/,
+  );
+  // AGY Claude build guard remains unchanged.
+  assert.throws(
+    () => validateH2aRunRequest({ ...args, profile: "agy", model: "claude-opus-5-5-high", role: "build" }, root),
+    /allow-claude-build|reserved for reviews/,
+  );
 });
