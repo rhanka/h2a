@@ -1,5 +1,6 @@
 // Remote V6 increment 15 · Run proof (DESIGN §3 Q, local half; §4 row 15).
-// RED: PID reuse and title collision. GREEN: one verified execution.
+// RED: PID reuse, title collision, sparse or array-like live inventories.
+// GREEN: one verified execution; resolveRun stays private (ruling 15a).
 // Pure fixtures only: no /proc, no store, no network, no real host. Live
 // evidence comes from fixture sources standing in for the trusted local
 // adapter (native inventory + provider evidence), re-read on every call.
@@ -10,12 +11,16 @@ import test from "node:test";
 const mod = await import("../dist/runtime/remote-agent/run-proof.js").catch(() => ({}));
 const ids = await import("../dist/runtime/remote-agent/wire-ids.js");
 const api = () => {
-  for (const name of ["proveLiveRun", "resolveLiveRun", "awaitLiveRun", "resolveRun"])
+  for (const name of ["proveLiveRun", "resolveLiveRun", "awaitLiveRun"])
     assert.equal(typeof mod[name], "function", `${name} is exported`);
-  for (const name of ["proveRun", "recheckRun", "awaitRun"])
-    assert.equal(mod[name], undefined, `${name} (caller-supplied observation) is not exported`);
   return mod;
 };
+
+test("only the live API is exported: snapshot matchers, resolveRun included, stay private", () => {
+  api();
+  for (const name of ["proveRun", "recheckRun", "awaitRun", "resolveRun"])
+    assert.equal(mod[name], undefined, `${name} (caller-supplied observation) is not exported`);
+});
 
 const KEY = Buffer.alloc(32, 7);
 const OTHER_KEY = Buffer.alloc(32, 9);
@@ -32,6 +37,8 @@ const obs = (r) => ({
     pidNamespace: "4026531836", nsNet: "4026531840", pid: r.pid, startTime: r.startTime } }
 });
 const native = (r, over = {}) => ({ id: r.nativeId, generation: "gen-1", incarnation: "inc-1", status: "running", socketPath: "/run/fixture.sock", ...over });
+// Raw sources: the live inventories exactly as given, both claiming complete: true.
+const raw = (sessions, runs) => ({ readNativeInventory: async () => ({ complete: true, sessions }), readProviderRuns: async () => ({ complete: true, runs }) });
 // Live world: mutable; every read returns a fresh copy.
 const world = (runs, extra = {}) => {
   const w = { runs, complete: true, nativeComplete: true, reads: 0, ...extra };
@@ -93,28 +100,50 @@ test("title collision: two independently observed same-title runs select the req
   assert.deepEqual(await resolveLiveRun(KEY, a.runId, world([A], { complete: false }).sources), { ok: false, reason: "run-not-live" });
 });
 
-test("conflicting claims for one execution and sparse inventories are refused", async () => {
-  const { resolveRun } = api();
-  const id = (await mod.proveLiveRun(KEY, pin(A), world([A]).sources)).runId;
-  assert.deepEqual(resolveRun(KEY, id, [pin(A), pin(A, { providerThread: "provider-thread-z" })]), { ok: false, reason: "ambiguous-run" });
-  assert.deepEqual(resolveRun(KEY, id, [pin(A), pin(B, { sid: pin(A).sid })]), { ok: false, reason: "ambiguous-run" });
-  assert.deepEqual(resolveRun(KEY, id, [pin(A), pin(B, { launchId: "launch-aaaa" })]), { ok: false, reason: "ambiguous-run" });
-  assert.deepEqual(resolveRun(KEY, id, [pin(A), pin(A)]), { ok: false, reason: "ambiguous-run" });
-  const sparse = [pin(A)]; sparse.length = 2;
-  assert.deepEqual(resolveRun(KEY, id, sparse), { ok: false, reason: "malformed-evidence" });
-  assert.deepEqual(resolveRun(KEY, id, "not-an-array"), { ok: false, reason: "malformed-evidence" });
-  assert.equal(resolveRun(KEY, id, [pin(B), pin(A)]).tuple.launchId, "launch-aaaa", "two distinct runs resolve");
-  assert.deepEqual(resolveRun(KEY, id, [pin(A, { generation: "gen-2" })]), { ok: false, reason: "unknown-run" });
-  assert.deepEqual(resolveRun(KEY, id, [{ ...pin(A), title: "fix bug" }]), { ok: false, reason: "malformed-evidence" });
+test("conflicting claims for one execution are refused through the live API", async () => {
+  const { proveLiveRun, resolveLiveRun } = api();
+  const id = (await proveLiveRun(KEY, pin(A), world([A]).sources)).runId;
+  const conflicts = [
+    [[native(A)], [obs(A), { ...obs(A), providerThread: "provider-thread-z" }]],
+    [[native(A)], [obs(A), obs({ ...B, nativeId: "native-a" })]],
+    [[native(A), native(B)], [obs(A), obs({ ...B, launchId: "launch-aaaa" })]],
+    [[native(A), native(B)], [obs(A), obs({ ...B, pid: A.pid, startTime: 7 })]]
+  ];
+  for (const [sessions, runs] of conflicts) {
+    assert.deepEqual(await resolveLiveRun(KEY, id, raw(sessions, runs)), { ok: false, reason: "ambiguous-run" });
+    assert.deepEqual(await proveLiveRun(KEY, pin(A), raw(sessions, runs)), { ok: false, reason: "ambiguous-run" });
+  }
+  assert.deepEqual(await resolveLiveRun(KEY, id, raw([native(A), native(A)], [obs(A)])), { ok: false, reason: "run-not-live" });
+  assert.equal((await resolveLiveRun(KEY, id, raw([native(B), native(A)], [obs(B), obs(A)]))).tuple.launchId, "launch-aaaa", "two distinct runs resolve");
+});
+
+test("sparse native sessions and array-like provider runs are refused despite complete: true", async () => {
+  const { proveLiveRun, resolveLiveRun } = api();
+  const id = (await proveLiveRun(KEY, pin(A), world([A]).sources)).runId;
+  const sparse = [native(A)]; sparse.length = 2;
+  const sparseRuns = [obs(A)]; sparseRuns.length = 2;
+  const cases = [
+    raw(sparse, [obs(A)]),
+    raw([native(A)], { length: 1, 0: obs(A) }),
+    raw({ length: 1, 0: native(A) }, [obs(A)]),
+    raw([native(A)], sparseRuns),
+    raw([native(A)], "x")
+  ];
+  for (const sources of cases) {
+    assert.deepEqual(await proveLiveRun(KEY, pin(A), sources), { ok: false, reason: "run-not-live" });
+    assert.deepEqual(await resolveLiveRun(KEY, id, sources), { ok: false, reason: "run-not-live" });
+  }
+  assert.equal((await resolveLiveRun(KEY, id, raw([native(A)], [obs(A)]))).ok, true, "dense, complete inventories resolve");
 });
 
 test("malformed run ids, evidence and weak keys are refused without throwing", async () => {
-  const { resolveRun, proveLiveRun } = api();
-  const id = (await proveLiveRun(KEY, pin(A), world([A]).sources)).runId;
+  const { resolveLiveRun, proveLiveRun } = api();
+  const w = world([A]);
+  const id = (await proveLiveRun(KEY, pin(A), w.sources)).runId;
   const evil = "run_" + "\u00e9".repeat(43);
   assert.equal(evil.length, id.length);
   for (const bad of [evil, "run_forged", 7, id + "x"])
-    assert.deepEqual(resolveRun(KEY, bad, [pin(A)]), { ok: false, reason: "malformed-evidence" }, String(bad));
+    assert.deepEqual(await resolveLiveRun(KEY, bad, w.sources), { ok: false, reason: "malformed-evidence" }, String(bad));
   for (const bad of [{ pid: 0 }, { pid: 1.5 }, { startTime: -1 }, { sid: "" }, { generation: " " }, { launchId: "a\nb" }, { providerThread: 7 }, { title: "x" }])
     assert.deepEqual(await proveLiveRun(KEY, pin(A, bad), world([A]).sources), { ok: false, reason: "malformed-evidence" }, JSON.stringify(bad));
   await assert.rejects(() => proveLiveRun(Buffer.alloc(16), pin(A), world([A]).sources), /key/);
