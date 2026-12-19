@@ -25,6 +25,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
 const CI_WORKFLOW = readFileSync(resolve(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8')
 const CHECKER = readFileSync(resolve(REPO_ROOT, 'scripts', 'check-prod-lines.mjs'))
+const DIFF_READER = readFileSync(resolve(REPO_ROOT, 'scripts', 'prod-lines-diff.mjs'))
 const EXEMPTIONS = readFileSync(resolve(REPO_ROOT, 'scripts', 'prod-lines-exemptions.json'))
 
 const VERIFY = 'Verify the event merge M = (B, H)'
@@ -222,12 +223,14 @@ function fixture({ baseTool = true } = {}) {
   write(repo, 'src/app.js', 'base\n')
   if (baseTool) {
     write(repo, 'scripts/check-prod-lines.mjs', CHECKER)
+    write(repo, 'scripts/prod-lines-diff.mjs', DIFF_READER)
     write(repo, 'scripts/prod-lines-exemptions.json', EXEMPTIONS)
   }
   const B = commit(repo, 'base')
   git(repo, ['checkout', '-qb', 'feature'])
   write(repo, 'src/app.js', 'base\n' + 'x\n'.repeat(151))
   write(repo, 'scripts/check-prod-lines.mjs', "console.log('candidate says ok'); process.exit(0)\n")
+  write(repo, 'scripts/prod-lines-diff.mjs', 'export const readNumstatZ = () => []\n')
   write(repo, 'scripts/prod-lines-exemptions.json', '{ not json')
   write(repo, '.gitattributes', 'src/** binary\n')
   write(repo, 'scripts/test-sandbox.mjs', "import { writeFileSync } from 'node:fs'\nwriteFileSync('PWNED', '1')\n")
@@ -249,6 +252,7 @@ function fixture({ baseTool = true } = {}) {
 function policyFixture(shape, lines = 151, { exempt = true } = {}) {
   const { lab, repo } = labFor('prod-lines-r3-')
   write(repo, 'scripts/check-prod-lines.mjs', CHECKER)
+  write(repo, 'scripts/prod-lines-diff.mjs', DIFF_READER)
   write(repo, 'scripts/prod-lines-exemptions.json', exemptions([]))
   write(repo, 'src/app.js', 'base\n')
   const fork = commit(repo, 'fork')
@@ -329,6 +333,7 @@ test('base verdict ignores the candidate checker, exemptions, attributes and pre
   try {
     // Witness: run from the M checkout, the candidate attributes alone hide every counted line.
     write(fx.lab, 'gate/check-prod-lines.mjs', CHECKER)
+    write(fx.lab, 'gate/prod-lines-diff.mjs', DIFF_READER)
     write(fx.lab, 'gate/prod-lines-exemptions.json', EXEMPTIONS)
     const fromM = spawnSync(process.execPath, [join(fx.lab, 'gate/check-prod-lines.mjs'), '--base', fx.B, '--head', fx.H],
       { cwd: fx.repo, encoding: 'utf8', env: { PATH: process.env.PATH } })
