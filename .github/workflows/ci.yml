@@ -60,6 +60,12 @@ env:
 
 jobs:
   security-debt:
+    # C1b: META (title/body-only edit) runs nothing and its skipped checks carry
+    # disjoint metadata-only names; FULL keeps the exact existing contexts.
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / security-debt' || 'security-debt' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     # The owner parked cross-platform CI coverage separately (01KYJ3Q3V5AW9YR0QMXSGW93RE).
     # This dependency-tree audit gate is deliberately Linux-only.
     runs-on: ubuntu-24.04
@@ -82,6 +88,10 @@ jobs:
           node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test scripts/deepmerge-security.test.mjs
 
   zero-python:
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / zero-python' || 'zero-python' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     # Owner standing rule: 0 Python in repos and jobs (supply-chain: a Python
     # job means a new unvalidated container image). This gate fails on any
     # tracked *.py file or python/pip invocation outside the explicit
@@ -105,13 +115,16 @@ jobs:
           node scripts/test-sandbox.mjs -- bash packages/track/.claude/hooks/test-git-dogfood-guard.sh "$GITHUB_WORKSPACE/packages/track/.claude/hooks/pre-bash-git-dogfood-guard.sh"
 
   prod-lines:
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / prod-lines' || 'prod-lines' }}
     # Increment A0 (rhanka/h2a#826, design section 6): fail a PR adding more
     # than 150 production lines. Tests, fixtures, docs and generated bundles
     # are excluded by scripts/check-prod-lines.mjs. PR-only by design.
     # C4b (sota-150 gate): the verdict comes from the base B's own checker,
     # exemptions and .gitattributes in a clean worktree, before any candidate
     # step; candidate self-tests then run on M. Pinned by prod-lines-ci.test.js.
-    if: ${{ github.event_name == 'pull_request' }}
+    if: ${{ github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -176,6 +189,10 @@ jobs:
           if [ -e "$tree" ]; then git worktree remove --force "$tree"; fi
 
   host-oracle:
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / host-oracle' || 'host-oracle' }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     # The two independent review legs of PR #94 converged on this: configuration tests
     # cannot prove what the HOST serves. Both of that PR's real defects — codex still
     # serving the pre-repair MCP server, and a dead marketplace root killing the whole
@@ -239,6 +256,10 @@ jobs:
   # Same source and full M17 case, on its own runner. An artifact is published
   # only after reconciliation, owned-process exit and real volume cleanup.
   m17-qualification:
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / m17-qualification' || format('m17-qualification ({0})', matrix.node) }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -280,6 +301,10 @@ jobs:
           retention-days: 7
 
   bulk-qualification:
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / bulk-qualification' || format('bulk-qualification ({0})', matrix.node) }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     runs-on: ubuntu-24.04
     # 35 min admits a first-time throttled fixture population (zig 49 MB at
     # ~70 KB/s needs ~650 s, worst observed ~1300 s); steady-state cache hits
@@ -343,10 +368,13 @@ jobs:
   # (scripts/run-node-shard.mjs). The aggregate imports the envelopes instead
   # of re-executing and proves exactly-once coverage over the merged reports.
   node-shard:
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / node-shard' || format('node-shard ({0}, {1})', matrix.node, matrix.shard) }}
     needs: [m17-qualification, bulk-qualification]
     # Same fail-closed contract as the other producers: run and FAIL when a
     # producer fails/cancels; dependency status is never itself a pass.
-    if: ${{ always() }}
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     runs-on: ubuntu-24.04
     # Expected wall: ~1-2 min setup (checkout, npm ci, build) plus the slowest
     # shard (~2-4 min of suite time). Generous headroom for slow runners, still
@@ -434,6 +462,9 @@ jobs:
         run: if [ -n "${TMPDIR:-}" ]; then rm -rf "$TMPDIR"; fi
 
   build-and-test:
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / build-and-test' || format('build-and-test ({0}, {1})', matrix.os, matrix.node) }}
     needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]
     # A skipped required check can satisfy branch protection. Run and FAIL when
     # a producer fails/cancels; dependency status is never itself a pass.
@@ -441,7 +472,7 @@ jobs:
     # required check name « build-and-test (ubuntu-latest, 22|24) » of main's
     # branch protection; the 24.04 image is pinned here by the mapping —
     # TODO(migrate-26.04), Track: 01M6VTPX93E083FX480N9MF5FY.
-    if: ${{ always() }}
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     # Measured 2026-10-17: 15m06s on main, including ~13m npm test.
     # 2026-10-18 lane growth (mh-l6/registry suites): 21-23m completions,
@@ -654,9 +685,11 @@ jobs:
   # invocation, while the preceding direct test pins package wiring, this job's
   # graph, and the runner's exact production command map.
   npm-test-trust-root:
-    name: npm-test-trust-root
+    name: >-
+      ${{ (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
+      && 'metadata-only / npm-test-trust-root' || 'npm-test-trust-root' }}
     needs: [m17-qualification, bulk-qualification, node-shard]
-    if: ${{ always() }}
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
     runs-on: ubuntu-24.04
     # Same complete entrypoint and independent wiring guard. Import the four
     # same-run Node 22 shards, as build-and-test does, instead of repeating

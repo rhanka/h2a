@@ -498,7 +498,8 @@ function assertM17CiGraph(source) {
   assert.match(source, /^  pull_request:\n    branches: \[main\]$/m)
   const job = workflowJobBlock(source, 'npm-test-trust-root')
 
-  assert.match(job, /^    name: npm-test-trust-root$/m)
+  // C1b: the stable context on FULL, a disjoint metadata-only name on META.
+  assert.ok(job.includes("\n    name: >-\n      ${{ (" + META + ")\n      && 'metadata-only / npm-test-trust-root' || 'npm-test-trust-root' }}\n"))
   assert.match(job, /uses: actions\/checkout@v4/)
   assert.match(job, /uses: actions\/setup-node@v4/)
   assert.match(job, /^          node-version: \$\{\{ env\.PIN_NODE_22 \}\}$/m)
@@ -641,7 +642,7 @@ test('CI companion negative controls reject skipped-green dependencies and stale
   assert.throws(() => assertM17CiGraph(CI_WORKFLOW.replace(trust, trust.replace('node-shard]', 'node-shard, prod-lines]'))),
     'the trust root never depends on the size job')
   for (const [before, after] of [
-    ['    if: ${{ always() && !(', '    if: ${{ success() && !('],
+    ['    if: ' + ALWAYS_FULL + '\n    runs-on: ${{ matrix.os', '    if: ${{ success() }}\n    runs-on: ${{ matrix.os'],
     ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification]'],
     ['run: test "$SHARDS_RESULT" = success', 'run: true'],
     ['needs: [m17-qualification, bulk-qualification, node-shard]\n    if: ${{ always() && !(', 'needs: []\n    if: ${{ always() && !('],
