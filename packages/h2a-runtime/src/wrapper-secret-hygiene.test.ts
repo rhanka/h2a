@@ -83,7 +83,7 @@ function runWrapper(wrapper: string, args: readonly string[], env: Record<string
     env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, H2A_TEST_SIDECAR_ENV: join(base, "sidecar-env"),
       H2A_TEST_HELPER_ENV: join(base, "helper-env"), XDG_RUNTIME_DIR: join(base, "runtime"), ...env },
   });
-  return { status: r.status, stderr: r.stderr ?? "", postEnv: existsSync(postEnv) ? readFileSync(postEnv, "utf8") : undefined };
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", postEnv: existsSync(postEnv) ? readFileSync(postEnv, "utf8") : undefined };
 }
 
 type Case = { name: string; wrapper: string; native?: boolean; record?: boolean; presence?: boolean; structured?: boolean };
@@ -303,5 +303,131 @@ describe("interactive wrapper handoff boundaries (#1191 review)", () => {
     })));
     expect(runs.filter((r) => r.includes(`KEY=[${TOKEN}]`)).length).toBeLessThanOrEqual(1);
     cred.cleanup();
+  }, 60_000);
+});
+
+describe("interactive wrapper handoff fail-closed contract (#1191 review 2)", () => {
+  const TOKEN = "fixture-keyring-token-3b-review2";
+  const refusedClean = (c: Case, label: string, out: ReturnType<typeof launch>) => {
+    expect(out.status, `${c.name} / ${label}: ${out.stderr}`).toBe(126);
+    expect(out.report, `${c.name} / ${label}: CLI never ran`).toBe("");
+    expect(out.stdout, `${c.name} / ${label}: no fallback shell`).not.toContain("shell on");
+  };
+
+  for (const name of ["H2A_CRED_FILE", "H2A_CRED_UNSET"]) {
+    it(`never launches the CLI, sidecar or fallback shell with readonly ${name} metadata`, () => {
+      writeFileSync(join(home, ".bash_profile"), `readonly ${name}\n`);
+      for (const c of CASES) {
+        rmSync(join(base, "sidecar-env"), { force: true });
+        const cred = inject(TOKEN);
+        refusedClean(c, name, launch(c, cred));
+        if (existsSync(join(base, "sidecar-env"))) {
+          expect(readFileSync(join(base, "sidecar-env"), "utf8"), c.name).not.toMatch(/^H2A_CRED_[A-Z_]*=/m);
+        }
+        cred.cleanup();
+      }
+    }, 60_000);
+  }
+
+  const vibeCases: [string, Record<string, string>, readonly string[]][] = [
+    ["absent conflict list", {}, ["H2A_CRED_UNSET"]],
+    ["empty conflict list", { H2A_CRED_UNSET: "" }, []],
+    ["incomplete conflict list", { H2A_CRED_UNSET: "MISTRAL_API_KEY,mistral_api_key" }, []],
+    ["mismatched credential target", { H2A_CRED_VAR: "OTHER_API_KEY" }, []],
+  ];
+  for (const [label, extra, drop] of vibeCases) {
+    it(`refuses Vibe handoff metadata with an ${label} under a poisoned ambient config`, () => {
+      const poisoned = { MISTRAL_API_KEY: AMBIENT, H2A_VIBE_ENV_FILE: join(home, ".vibe", ".env"), VIBE_HOME: join(home, ".vibe") };
+      for (const c of CASES) {
+        const cred = inject(TOKEN);
+        refusedClean(c, label, launch(c, cred, { ...poisoned, ...extra }, drop));
+        cred.cleanup();
+      }
+    }, 60_000);
+  }
+
+  it("refuses a handoff below an XDG candidate laneAuthBase() rejects, even with private descendants", () => {
+    const rej = join(base, "rejected-xdg");
+    const lane = join(rej, "h2a-lane-auth", `lane-3b-${"d".repeat(16)}`);
+    mkdirSync(join(lane, "vibe-home"), { recursive: true, mode: 0o700 });
+    for (const d of [rej, join(rej, "h2a-lane-auth"), lane]) chmodSync(d, 0o700);
+    writeFileSync(join(rej, "h2a-claude-runtime"), "not a directory\n");
+    writeFileSync(join(lane, "secret"), `${TOKEN}\n`, { mode: 0o600 });
+    writeFileSync(join(lane, "env-pairs"), `VIBE_HOME=${lane}/vibe-home\n`, { mode: 0o600 });
+    for (const c of CASES) {
+      const cred = inject(TOKEN);
+      refusedClean(c, "rejected XDG", launch(c, cred, { XDG_RUNTIME_DIR: rej, H2A_CRED_DIR: lane,
+        H2A_CRED_FILE: join(lane, "secret"), H2A_CRED_ENV_FILE: join(lane, "env-pairs") }));
+      expect(readFileSync(join(lane, "secret"), "utf8"), c.name).toBe(`${TOKEN}\n`);
+      cred.cleanup();
+    }
+  }, 60_000);
+
+  it("accepts the normalized handoff when XDG_RUNTIME_DIR is spelled with a trailing slash", () => {
+    for (const c of CASES) {
+      const cred = inject(TOKEN);
+      const out = launch(c, cred, { XDG_RUNTIME_DIR: `${join(base, "runtime")}/` });
+      expect(out.status, `${c.name}: ${out.stderr}`).toBe(7);
+      expect(out.report, c.name).toContain(`KEY=[${TOKEN}]\n`);
+      expect(existsSync(cred.laneAuthDir), c.name).toBe(false);
+    }
+  }, 60_000);
+
+  for (const profile of ["set -e", "set -u", "set -eu"]) {
+    it(`delivers a valid handoff under login-shell \`${profile}\``, () => {
+      writeFileSync(join(home, ".bash_profile"), `${profile}\n`);
+      for (const c of CASES) {
+        const cred = inject(TOKEN);
+        const out = launch(c, cred);
+        expect(out.status, `${c.name}: ${out.stderr}`).toBe(7);
+        expect(out.report, c.name).toContain(`KEY=[${TOKEN}]\n`);
+        expect(existsSync(cred.laneAuthDir), c.name).toBe(false);
+      }
+    }, 60_000);
+  }
+
+  it("preserves the CLI status of a launch without handoff metadata under nounset", () => {
+    writeFileSync(join(home, ".bash_profile"), "set -u\n");
+    for (const c of CASES) {
+      const report = join(base, "report");
+      const presence = c.presence ? ["vibe", "lane-3b", "binding-fixture"] : [];
+      const cli = [join(bin, "fake-vibe"), report, join(base, "none-1"), join(base, "none-2")];
+      const args = c.structured ? [cli[0]!, ...presence, ...cli.slice(1)] : ["relaunch-hint", ...presence, ...cli];
+      const out = runWrapper(c.wrapper, args, { ...(c.native ? { H2A_NATIVE_TERMINAL: "1" } : {}),
+        ...(c.record ? { H2A_EXIT_RECORD_DIR: base } : {}) });
+      expect(out.status, `${c.name}: ${out.stderr}`).toBe(7);
+    }
+  }, 60_000);
+
+  it("a losing consumer never removes the winner's isolated home; the winner cleans up after its CLI exits", async () => {
+    const gate = join(base, "gate");
+    const started = join(base, "started");
+    writeFileSync(join(bin, "slow-vibe"), `#!/bin/bash
+printf 'KEY=[%s]\\n' "$MISTRAL_API_KEY" > "$1"; : > "${started}"
+for _ in $(seq 400); do [ -e "${gate}" ] && break; sleep 0.05; done
+[ -d "$VIBE_HOME" ] && echo HOME=kept >> "$1"
+exit 7
+`);
+    chmodSync(join(bin, "slow-vibe"), 0o755);
+    const cred = inject(TOKEN);
+    const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: home, H2A_TEST_HELPER_ENV: join(base, "helper-env"),
+      XDG_RUNTIME_DIR: join(base, "runtime"), ...cred.env };
+    const winnerReport = join(base, "winner");
+    const winner = spawn("/bin/bash", ["-lc", STRUCTURED_LOCAL_WRAPPER, join(bin, "slow-vibe"), winnerReport], { env, stdio: "ignore" });
+    const winnerExit = new Promise<number | null>((done) => winner.on("close", done));
+    for (let i = 0; i < 400 && !existsSync(started); i++) await new Promise((r) => setTimeout(r, 25));
+    expect(existsSync(started), "winner CLI started").toBe(true);
+    const loserReport = join(base, "loser");
+    const loser = spawnSync("/bin/bash", ["-lc", STRUCTURED_LOCAL_WRAPPER, join(bin, "slow-vibe"), loserReport],
+      { env, encoding: "utf8" });
+    expect(loser.status, loser.stderr).toBe(126);
+    expect(existsSync(loserReport), "loser CLI never ran").toBe(false);
+    expect(existsSync(join(cred.laneAuthDir, "vibe-home")), "winner home kept while the winner runs").toBe(true);
+    writeFileSync(gate, "");
+    expect(await winnerExit).toBe(7);
+    const report = readFileSync(winnerReport, "utf8");
+    expect(report).toContain(`KEY=[${TOKEN}]\n`);
+    expect(report).toContain("HOME=kept\n");
+    expect(existsSync(cred.laneAuthDir), "winner removed the lane dir after its CLI exited").toBe(false);
   }, 60_000);
 });
