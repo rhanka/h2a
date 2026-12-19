@@ -142,10 +142,6 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
       }
       emit(out);
     }),
-    end: () => run(() => {
-      ended = true;
-      mask();
-      held = "";
-    }),
+    end: () => run(() => { ended = true; mask(); held = ""; }),
   };
 }
