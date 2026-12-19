@@ -788,7 +788,8 @@ function consumeRedactFile(path: string): string {
   }
 }
 export type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
-/** Consume the one-shot file (unlinked even on refusal) into a late-bound scrubber; the socket calls it at frame parse. */
+/** Consume the one-shot file (unlinked even on refusal) into a late-bound scrubber; the socket calls it at frame parse,
+ * createAsync before its abortable registry wait. */
 export function redactScrubber(redactFile: unknown): BoundScrubber | undefined {
   if (redactFile === undefined) return undefined;
   if (typeof redactFile !== "string") throw new TypeError("terminal redactFile must be a path string");
@@ -1192,8 +1193,7 @@ export class NativeTerminalHost {
     return { ...this.#pgidGuardCounters };
   }
 
-  async createAsync(options: NativeTerminalCreateOptions, signal?: AbortSignal,
-    scrubber = redactScrubber(options.redactFile)): Promise<NativeTerminalSessionState> { // consumed before the abortable wait
+  async createAsync(options: NativeTerminalCreateOptions, signal?: AbortSignal, scrubber = redactScrubber(options.redactFile)) {
     return withNativeCreationRegistryTurn(this.#registryPath ?? resolveRegistryPath(), () => this.#create(options, scrubber), signal);
   }
 
@@ -1352,9 +1352,8 @@ export class NativeTerminalHost {
 
   /** End (masking any held prefix) and drop a session's scrubber; on real exit and #forget only. */
   #dropScrubber(record: SessionRecord): void {
-    const scrubber = this.#scrubbers.get(record.id);
+    this.#scrubbers.get(record.id)?.end();
     this.#scrubbers.delete(record.id);
-    scrubber?.end();
   }
 
   #attachPtyListeners(record: SessionRecord, pty: PtyHandle): void {
