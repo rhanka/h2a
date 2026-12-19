@@ -13,7 +13,8 @@ export type LaneAccountSourceFailureReason = "account-source-invalid" | "account
   | "account-source-tmux-unsupported" | "account-source-respawn-unsupported" | "account-source-relaunch-unsupported"
   | "account-source-adapter-unverified" | "account-source-locked" | "account-source-unreadable"
   | "account-source-missing" | "account-source-ambiguous" | "account-source-removed"
-  | "account-source-scope-mismatch" | "account-source-expired" | "account-source-malformed";
+  | "account-source-scope-mismatch" | "account-source-expired" | "account-source-malformed"
+  | "account-source-runtime-in-worktree" | "account-source-cleanup-failed";
 /** What a lane may receive: never a refresh token (consumer non-renewal custody). */
 export interface LaneCredentialMaterial {
   accessToken: string; accountId: string; accountLabel?: string; expiresAt?: string; metadata?: Record<string, unknown>;
