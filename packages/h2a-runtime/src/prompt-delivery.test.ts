@@ -1171,3 +1171,257 @@ describe("report of an agent that exited before its brief", () => {
     expect(report.stderr).not.toContain("WARNING");
   });
 });
+
+// Vibe 3.2.x startup dialog & folded-paste fixtures (#1143). Fictitious text only.
+const VIBE_SIGNIN_DEPRECATION_MODAL = `
+                         ┌────────────────────────────────────────────────────────────────────┐
+                         │                                                                    │
+                         │                Switch to Mistral account sign-in                   │
+                         │           Personal Vibe API keys are being deprecated              │
+                         │                                                                    │
+                         │            Sign in with Mistral account     Later (Esc)            │
+                         │                                                                    │
+                         │                   ←→ navigate  Enter select  Esc = later           │
+                         │                                                                    │
+                         └────────────────────────────────────────────────────────────────────┘
+`;
+
+const VIBE_UNKNOWN_DIALOG = `
+                         ┌────────────────────────────────────────────────────────────────────┐
+                         │                                                                    │
+                         │                   Confirm workspace telemetry                      │
+                         │                Share anonymous usage diagnostics?                  │
+                         │                                                                    │
+                         │                      Allow          Decline                        │
+                         │                                                                    │
+                         │                   ←→ navigate  Enter select  Esc cancel            │
+                         │                                                                    │
+                         └────────────────────────────────────────────────────────────────────┘
+`;
+
+const vibeFoldedComposer = (count: number): string =>
+  `╭──────────────────────────────────────────────╮
+│ Vibe                                         │
+╰──────────────────────────────────────────────╯
+> [Pasted ${count} characters]
+  shift+tab to cycle · ? for shortcuts · mistral-5-flash`;
+
+describe("Vibe 3.2.x startup sign-in dialog and folded paste (#1143)", () => {
+  it("dialog dismissed then ready: dismisses the sign-in deprecation dialog with Esc exactly once and continues launch", () => {
+    const pasted: string[] = [];
+    let escapes = 0;
+    let captures = 0;
+    let postEscCaptures = 0;
+    let composerText = "";
+    let submitted = false;
+    let clock = 0;
+
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => {
+        captures += 1;
+        if (escapes === 0) return VIBE_SIGNIN_DEPRECATION_MODAL;
+        postEscCaptures += 1;
+        // One poll of render lag before Vibe redraws the composer: must NOT send a second Esc.
+        if (postEscCaptures === 1) return VIBE_SIGNIN_DEPRECATION_MODAL;
+        return composerText === ""
+          ? VIBE_COMPOSER
+          : `${VIBE_COMPOSER}\n${composerText}`;
+      },
+      sendEscape: () => {
+        escapes += 1;
+        return true;
+      },
+      clearComposer: () => {
+        composerText = "";
+        return true;
+      },
+      pasteBlock: (_pane, text) => {
+        pasted.push(text);
+        composerText = text;
+        return true;
+      },
+      submit: () => {
+        submitted = true;
+        composerText = "";
+        return true;
+      },
+      cpuMs: () => (submitted ? 10 + clock * 2 : 10),
+      sleep: (ms) => { clock += ms; },
+      now: () => (clock += 50),
+      sessionAlive: () => true,
+    };
+
+    const result = deliverInitialPrompt("vibe", "start the lane task", deps, {
+      profile: "vibe",
+      timeoutMs: 30_000,
+      quietMs: 100,
+      pollMs: 50,
+    });
+
+    expect(result.state).toBe("working");
+    expect(escapes).toBe(1);
+    expect(pasted).toEqual(["start the lane task"]);
+    expect(captures).toBeGreaterThan(2);
+  });
+
+  it("dialog dismissed then ready: fails closed after one Esc if the deprecation dialog never clears", () => {
+    let escapes = 0;
+    const sent: string[] = [];
+    let clock = 0;
+
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => VIBE_SIGNIN_DEPRECATION_MODAL,
+      sendEscape: () => {
+        escapes += 1;
+        return true;
+      },
+      clearComposer: () => { sent.push("clear"); return true; },
+      pasteBlock: () => { sent.push("paste"); return true; },
+      submit: () => { sent.push("submit"); return true; },
+      cpuMs: () => 10,
+      sleep: (ms) => { clock += ms; },
+      now: () => (clock += 50),
+      sessionAlive: () => true,
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+      timeoutMs: 30_000,
+      pollMs: 500,
+    });
+
+    expect(result.state).toBe("host-modal");
+    if (result.state !== "host-modal") throw new Error("expected host-modal refusal");
+    expect(escapes).toBe(1);
+    expect(sent).toEqual([]);
+    expect(result.reason).toContain("Switch to Mistral account sign-in");
+    expect(clock).toBeLessThan(10_000);
+  });
+
+  it("unknown dialog refused: fails closed with a clear reason without sending Esc or typing", () => {
+    const sent: string[] = [];
+    let clock = 0;
+
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => VIBE_UNKNOWN_DIALOG,
+      sendEscape: () => { sent.push("escape"); return true; },
+      clearComposer: () => { sent.push("clear"); return true; },
+      pasteBlock: () => { sent.push("paste"); return true; },
+      submit: () => { sent.push("submit"); return true; },
+      cpuMs: () => 10,
+      sleep: (ms) => { clock += ms; },
+      now: () => clock,
+      sessionAlive: () => true,
+    };
+
+    const result = deliverInitialPrompt("vibe", "brief text", deps, {
+      profile: "vibe",
+    });
+
+    expect(result.state).toBe("host-modal");
+    if (result.state !== "host-modal") throw new Error("expected host-modal refusal");
+    expect(sent).toEqual([]);
+    expect(result.reason).toContain("modal choice prompt");
+    expect(clock).toBeLessThan(1_000);
+  });
+
+  it("folded marker accepted: accepts Vibe's [Pasted N characters] when N matches the pasted brief length", () => {
+    const brief = "a".repeat(1708);
+    expect(detectCollapsedPaste(vibeFoldedComposer(1708))).toEqual({
+      kind: "chars",
+      value: 1708,
+    });
+
+    // Multi-byte UTF-8: Python len(str) counts Unicode code points (characters).
+    const accented = "é".repeat(400) + "x".repeat(100);
+    expect([...accented].length).toBe(500);
+    expect(Buffer.byteLength(accented, "utf8")).toBe(900);
+    expect(collapsedPasteMatches({ kind: "chars", value: 500 }, accented)).toBe(true);
+
+    let escapes = 0;
+    let pasted = false;
+    let submitted = false;
+    let clock = 0;
+
+    const deps: PromptDeliveryDeps = {
+      capturePane: () => {
+        if (escapes === 0) return VIBE_SIGNIN_DEPRECATION_MODAL;
+        return pasted ? vibeFoldedComposer(brief.length) : VIBE_COMPOSER;
+      },
+      sendEscape: () => { escapes += 1; return true; },
+      clearComposer: () => true,
+      pasteBlock: () => { pasted = true; return true; },
+      submit: () => { submitted = true; return true; },
+      cpuMs: () => (submitted ? 10 + clock * 2 : 10),
+      sleep: (ms) => { clock += ms; },
+      now: () => (clock += 50),
+      sessionAlive: () => true,
+    };
+
+    const result = deliverInitialPrompt("vibe", brief, deps, {
+      profile: "vibe",
+      timeoutMs: 30_000,
+      quietMs: 100,
+      pollMs: 50,
+    });
+
+    expect(result.state).toBe("working");
+    if (result.state !== "working") throw new Error("expected working state");
+    expect(result.evidence).toBe("collapsed-paste");
+    expect(escapes).toBe(1);
+    expect(submitted).toBe(true);
+  });
+
+  it("mismatched count refused: fails closed when [Pasted N characters] does not match pasted length or is absent", () => {
+    const brief = "b".repeat(1708);
+
+    // Case 1: truncated folded marker (1200 != 1708).
+    let pasted = false;
+    let submits = 0;
+    let clock = 0;
+    const mismatchDeps: PromptDeliveryDeps = {
+      capturePane: () => (pasted ? vibeFoldedComposer(1200) : VIBE_COMPOSER),
+      clearComposer: () => true,
+      pasteBlock: () => { pasted = true; return true; },
+      submit: () => { submits += 1; return true; },
+      cpuMs: () => 10,
+      sleep: (ms) => { clock += ms; },
+      now: () => (clock += 50),
+      sessionAlive: () => true,
+    };
+
+    const mismatched = deliverInitialPrompt("vibe", brief, mismatchDeps, {
+      profile: "vibe",
+      quietMs: 100,
+      pollMs: 50,
+      landedMs: 200,
+    });
+
+    expect(mismatched.state).toBe("undelivered");
+    expect(submits).toBe(0);
+
+    // Case 2: no folded marker and no brief text in composer.
+    let noMarkerSubmits = 0;
+    let clock2 = 0;
+    const missingDeps: PromptDeliveryDeps = {
+      capturePane: () => VIBE_COMPOSER,
+      clearComposer: () => true,
+      pasteBlock: () => true,
+      submit: () => { noMarkerSubmits += 1; return true; },
+      cpuMs: () => 10,
+      sleep: (ms) => { clock2 += ms; },
+      now: () => (clock2 += 50),
+      sessionAlive: () => true,
+    };
+
+    const missing = deliverInitialPrompt("vibe", brief, missingDeps, {
+      profile: "vibe",
+      quietMs: 100,
+      pollMs: 50,
+      landedMs: 200,
+    });
+
+    expect(missing.state).toBe("undelivered");
+    expect(noMarkerSubmits).toBe(0);
+  });
+});

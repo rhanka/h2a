@@ -998,6 +998,62 @@ describe("Vibe update modal", () => {
   });
 });
 
+describe("Vibe 3.2.x startup sign-in deprecation dialog and unknown dialogs (#1143)", () => {
+  const signInDialog = [
+    "                         ┌────────────────────────────────────────────────────────────────────┐",
+    "                         │                Switch to Mistral account sign-in                   │",
+    "                         │           Personal Vibe API keys are being deprecated              │",
+    "                         │                                                                    │",
+    "                         │            Sign in with Mistral account     Later (Esc)            │",
+    "                         │                   ←→ navigate  Enter select  Esc = later           │",
+    "                         └────────────────────────────────────────────────────────────────────┘",
+  ].join("\n");
+
+  const unknownDialog = [
+    "                         ┌────────────────────────────────────────────────────────────────────┐",
+    "                         │                   Confirm workspace telemetry                      │",
+    "                         │                      Allow          Decline                        │",
+    "                         │                   ←→ navigate  Enter select  Esc cancel            │",
+    "                         └────────────────────────────────────────────────────────────────────┘",
+  ].join("\n");
+
+  it("recognises the Vibe 3.2.x sign-in deprecation dialog and blocks automated input on it", () => {
+    expect(detectHostModal(signInDialog, "vibe")).toMatchObject({
+      code: "cli-auth-required",
+      reason: expect.stringContaining("Switch to Mistral account sign-in"),
+    });
+    expect(paneIsReady(signInDialog, "vibe")).toBe(false);
+    expect(guardPaneBeforeAutomatedInput(signInDialog, "vibe", "cli-input")).toMatchObject({
+      ok: false,
+      outcome: "blocked",
+      reason: "cli-auth-required",
+    });
+  });
+
+  it("refuses unknown Vibe boxed dialogs as a modal choice prompt without calling the pane ready", () => {
+    const detected = detectHostModal(unknownDialog, "vibe");
+    expect(detected?.reason).toContain("modal choice prompt");
+    expect(paneIsReady(unknownDialog, "vibe")).toBe(false);
+    expect(guardPaneBeforeAutomatedInput(unknownDialog, "vibe", "cli-input")).toMatchObject({
+      ok: false,
+      outcome: "blocked",
+    });
+  });
+
+  it("does not re-trigger on scrollback once a real Vibe composer is active below", () => {
+    const dismissed = [
+      signInDialog,
+      "╭──────────────────────────────────────────────╮",
+      "│ Vibe                                         │",
+      "╰──────────────────────────────────────────────╯",
+      ">",
+      "  shift+tab to cycle · ? for shortcuts · mistral-5-flash",
+    ].join("\n");
+    expect(detectHostModal(dismissed, "vibe")).toBeUndefined();
+    expect(paneIsReady(dismissed, "vibe")).toBe(true);
+  });
+});
+
 describe("Claude account-mismatch prompt on resume (I0b, ACCT1)", () => {
   // Fictive fixture only (never a live capture): after an account change,
   // Claude's resume screen is this menu, cursor on Exit, no composer.
