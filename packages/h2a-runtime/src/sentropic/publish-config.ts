@@ -81,8 +81,6 @@ export interface SentropicFederationEntry {
   readonly scopes: readonly string[] | undefined;
   readonly label: string | undefined;
   readonly builtIn: boolean;
-  /** Set only by {@link qualificationPublishConfig}: a verified qualification profile backs this entry. */
-  readonly qualification?: true | undefined;
 }
 
 /** Declarative `sentropic` section in the runtime's user config (`config.json`). */
@@ -399,10 +397,6 @@ function buildConfigForEntry(
   const mcpSource = applyEnvOverrides ? (nonEmpty(env[SENTROPIC_ENV_VARS.mcpUrl]) ?? entry.mcpUrl) : entry.mcpUrl;
   const issuerUrl = assertSafeEndpoint(issuerSource, SENTROPIC_ENV_VARS.issuer);
   const mcpUrl = assertSafeEndpoint(mcpSource, SENTROPIC_ENV_VARS.mcpUrl);
-  // Remote V6 P: a preprod target exists only behind a verified qualification profile, never from config or env.
-  if (entry.qualification !== true && [entry.name, issuerUrl.hostname, mcpUrl.hostname].some((value) => PREPROD_MARKER.test(value))) {
-    throw new SentropicPublishError("usage", `federation "${entry.name}" is a preprod target: it needs a verified qualification profile (h2a cluster login --preprod <clusterId>)`);
-  }
 
   const envClientId = applyEnvOverrides ? nonEmpty(env[SENTROPIC_ENV_VARS.clientId]) : undefined;
   if (envClientId !== undefined && !CLIENT_ID.test(envClientId)) {
@@ -515,6 +509,10 @@ export function resolveAllPublishConfigs(
     envName !== undefined ? envName === selectedEntry.name : catalog.defaultFederation === selectedEntry.name;
   const applyEnvToActive = flagName === undefined || (selectedEntry.builtIn && envTargetsSelected);
   const active = buildConfigForEntry(selectedEntry, catalog.federations, stateDir, env, applyEnvToActive);
+  // Remote V6 P: the selected target is never preprod from config or env (only qualificationPublishConfig); other entries stay inert.
+  if ([active.federation, new URL(active.issuer).hostname, new URL(active.mcpUrl).hostname].some((value) => PREPROD_MARKER.test(value))) {
+    throw new SentropicPublishError("usage", `federation "${active.federation}" is a preprod target: it needs a verified qualification profile (h2a cluster login --preprod <clusterId>)`);
+  }
   const federations = catalog.federations.map((entry) =>
     entry.name === active.federation ? active : buildConfigForEntry(entry, catalog.federations, stateDir, env, false),
   );
@@ -532,14 +530,17 @@ function sentropicStateDir(env: Env, home?: string): string {
   return stateDir;
 }
 
-/** The only path to a preprod target: the profile the chooser verified on an explicit qualification choice. */
+/**
+ * The only path to a preprod target: the profile the chooser verified on an explicit qualification choice.
+ * Credentials stay apart from Pages (DESIGN §2): one namespace and one state directory per qualification cluster.
+ */
 export function qualificationPublishConfig(profile: RemoteClientProfile | undefined, env: Env, home?: string): SentropicPublishConfig {
   if (profile?.profile !== "qualification") throw new SentropicPublishError("usage", "not a qualification profile");
   const entry: SentropicFederationEntry = {
-    name: SENTROPIC_BUILTIN_FEDERATION, issuer: profile.issuer, mcpUrl: profile.audience, server: serverKey(profile.audience),
-    clientId: profile.oauthClientId, redirectPort: 0, scopes: profile.scopes, label: profile.clusterId, builtIn: false, qualification: true,
+    name: `qualification.${profile.clusterId}`, issuer: profile.issuer, mcpUrl: profile.audience, server: serverKey(profile.audience),
+    clientId: profile.oauthClientId, redirectPort: 0, scopes: profile.scopes, label: profile.clusterId, builtIn: false,
   };
-  return buildConfigForEntry(entry, [entry], sentropicStateDir(env, home), env, false);
+  return buildConfigForEntry(entry, [entry], join(sentropicStateDir(env, home), "remote-qualification", profile.clusterId), env, false);
 }
 
 /** Resolve the active federation configuration; throws a config/usage error on a bad value. */
