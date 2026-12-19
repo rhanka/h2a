@@ -1,11 +1,9 @@
 // Remote V6 increment 15 · Run proof (DESIGN §3 Q, local half).
-// One live launch, process birth, native sid/generation/incarnation and the
-// provider session/thread form one execution tuple. A local secret keys it
-// into a stable, opaque runId. Title, path or sid alone never names a run.
-// Every proof, resolution and post-wait recheck re-reads the trusted local
-// sources itself; unavailable or incomplete evidence refuses. Site pairing (Q)
-// and the key store are later increments.
+// Launch, process birth, native sid/generation/incarnation and provider session/thread form one execution
+// tuple, keyed by a local secret into a stable, opaque runId. Every proof, resolution and post-wait recheck
+// re-reads the trusted local sources; unavailable, incomplete or malformed evidence refuses. Pairing (Q) is later.
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { types } from "node:util";
 import type { ProviderEvidence } from "@sentropic/h2a-runtime/provider-evidence";
 import type { RemoteNativeInventoryReader } from "./catalogue-watch.js";
 import { nativeCatalogueSid } from "./wire-ids.js";
@@ -14,8 +12,7 @@ const TEXT = ["launchId", "bootId", "pidNamespace", "sid", "generation", "incarn
 const INT = ["pid", "startTime"] as const;
 const FIELDS = [...TEXT, ...INT].sort();
 const RUN_ID = /^run_[A-Za-z0-9_-]{43}$/;
-// Two live claims sharing any of these keys name one execution: a conflict.
-const SAME_EXECUTION = [["launchId"], ["bootId", "pidNamespace", "pid"], ["sid"]] as const;
+const SAME_EXECUTION = [["launchId"], ["bootId", "pidNamespace", "pid"], ["sid"]] as const; // any shared key = one execution
 
 export type RunTuple = { readonly [K in typeof TEXT[number]]: string } & { readonly [K in typeof INT[number]]: number };
 export type RunRefusal = {
@@ -27,9 +24,7 @@ export type RunProof = { readonly ok: true; readonly runId: string; readonly tup
 /** One live provider, as the trusted local adapter (directProvider) observed it. */
 export interface ProviderRunObservation {
   readonly evidence: Pick<ProviderEvidence, "launchId" | "agentProcessIdentity">;
-  readonly nativeId: string;
-  readonly providerSession: string;
-  readonly providerThread: string;
+  readonly nativeId: string; readonly providerSession: string; readonly providerThread: string;
 }
 export interface RunSources {
   readonly readNativeInventory: RemoteNativeInventoryReader;
@@ -58,15 +53,22 @@ function idOf(key: Uint8Array, tuple: RunTuple): string {
 
 // Both sides are format-checked first, so the buffers always have equal length.
 const sameId = (a: string, b: string) => RUN_ID.test(a) && RUN_ID.test(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const dense = (a: unknown): a is readonly unknown[] => Array.isArray(a) && [...a.keys()].every((i) => i in a);
+/** A fresh copy of own data slots 0..length-1: no caller method, prototype, proxy trap or accessor is trusted. */
+function plainCopy<T>(a: readonly T[] | undefined): T[] | undefined {
+  if (!Array.isArray(a) || types.isProxy(a)) return undefined;
+  const out: T[] = [];
+  for (let i = 0; i < a.length; i++) { const d = Object.getOwnPropertyDescriptor(a, i); if (!d || !("value" in d)) return undefined; out[i] = d.value; }
+  return out;
+}
 
 /** Fresh live tuples, or undefined when any source is unavailable, incomplete, sparse or array-like. */
 async function observeRuns(sources: RunSources): Promise<unknown[] | undefined> {
   try {
     const [inventory, providers] = await Promise.all([sources.readNativeInventory({}), sources.readProviderRuns()]);
-    if (inventory?.complete !== true || providers?.complete !== true || !dense(inventory.sessions) || !dense(providers.runs)) return undefined;
-    const tuples = providers.runs.map((run) => {
-      const owners = inventory.sessions.filter((s) => s.id === run.nativeId);
+    const sessions = plainCopy(inventory?.sessions), runs = plainCopy(providers?.runs);
+    if (inventory?.complete !== true || providers?.complete !== true || !sessions || !runs) return undefined;
+    const tuples = runs.map((run) => {
+      const owners = sessions.filter((s) => s.id === run.nativeId);
       const p = run.evidence?.agentProcessIdentity;
       if (owners.length !== 1 || owners[0]!.status !== "running" || !p) return undefined;
       return { launchId: run.evidence.launchId, bootId: p.bootId, pidNamespace: p.pidNamespace, pid: p.pid, startTime: p.startTime,
@@ -105,8 +107,7 @@ export async function proveLiveRun(key: Uint8Array, pinned: unknown, sources: Ru
   if (!launch) return refuse("malformed-evidence");
   const runId = idOf(key, launch);
   const observed = await observeRuns(sources);
-  if (!observed) return refuse("run-not-live");
-  const tuples = inventoryOf(observed);
+  const tuples = observed ? inventoryOf(observed) : refuse("run-not-live");
   if (!Array.isArray(tuples)) return tuples;
   const live = tuples.find((t) => project(t, SAME_EXECUTION[1]) === project(launch, SAME_EXECUTION[1]));
   if (!live) return refuse("run-not-live");
@@ -125,6 +126,5 @@ export async function awaitLiveRun<T>(key: Uint8Array, proof: RunProof, wait: ()
   sources: RunSources): Promise<{ readonly ok: true; readonly runId: string; readonly value: T } | RunRefusal> {
   const value = await wait();
   const again = await proveLiveRun(key, proof.tuple, sources);
-  if (!again.ok) return again;
-  return sameId(again.runId, proof.runId) ? { ok: true, runId: again.runId, value } : refuse("run-changed");
+  return !again.ok ? again : sameId(again.runId, proof.runId) ? { ok: true, runId: again.runId, value } : refuse("run-changed");
 }
