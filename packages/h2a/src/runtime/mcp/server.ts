@@ -42,6 +42,7 @@ import {
   handleRemoteKillAsync,
   handleRemoteOff,
   handleRemoteOffAsync,
+  handleRemoteRc,
   handleRemoteStatus,
   handleRemoteStatusAsync,
   handleEscalate,
@@ -316,6 +317,9 @@ const IDENTITY_INDEPENDENT_TOOLS = new Set<string>([
   // LH-03: remote-control status is a read; off and kill stay
   // identity-gated.
   "h2a_remote_status",
+  // Row 14: request-only; validates its arguments and gates itself, so a lazy
+  // bridge must never start identity activation for it.
+  "h2a_remote_rc",
   // Unmanaged central handover: status and check are reads. execute guards
   // the caller identity and role inside the handler (identity_pending is
   // reported there as a retryable refusal).
@@ -863,6 +867,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         return handleRemoteOff(store.paths.root, args as never);
       case "h2a_remote_kill":
         return handleRemoteKill(store.paths.root);
+      case "h2a_remote_rc":
+        return handleRemoteRc(store.paths.root, args);
       case "h2a_central_status":
         return import("../unmanaged-handover.js").then(({ centralStatusReport }) => centralStatusReport({}))
           .then(result => result, (error: unknown) => ({ error: `h2a_central_status: ${error instanceof Error ? error.message : String(error)}` }));
@@ -960,6 +966,7 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     // the state of the workstation.
     if (name === "h2a_remote_kill") return revealRemoteVerb(handleRemoteKillAsync(store.paths.root));
     if (name === "h2a_remote_status") return handleRemoteStatusAsync(store.paths.root, context?.waitFor);
+    if (name === "h2a_remote_rc") return handleRemoteRc(store.paths.root, args);
     if (name === "h2a_remote_off") {
       return revealRemoteVerb(handleRemoteOffAsync(store.paths.root, args as never));
     }
