@@ -41,6 +41,28 @@ export interface H2ASendMessageBody {
   readonly text: string;
 }
 
+/** C7 second body kind (`decision-answer` v1), built and schema-checked by focus-dossier-delivery. */
+export interface H2ASendDecisionAnswerBody { readonly kind: "decision-answer"; readonly v: 1; readonly [field: string]: unknown }
+
+/** Relay deposit (C7): a transport-only identity signs `body` under a deterministic id (same id, same inbox
+ * file: a redelivery collapses) into `to`'s durable inbox, dormant recipients included; never as PRINCIPAL. */
+export async function depositRelayEnvelope(input: { readonly store: LocalStore; readonly signer: H2ASendSigner;
+  readonly to: string; readonly id: string; readonly body: H2ASendDecisionAnswerBody; readonly createdAt: string }) {
+  const { store, signer: { instance, privateKeyPem }, to } = input;
+  const registration = store.findInstance(instance);
+  if (!registration) throw new Error(`h2a send: sender is not registered: ${instance}`);
+  if (registration.roles.includes("PRINCIPAL")) throw new Error("h2a send: a relay must not sign as PRINCIPAL");
+  assertHostQualifiedAddress(to, "recipient");
+  const envelope = signEnvelope(createEnvelope<H2ASendDecisionAnswerBody>({ id: input.id, type: "event", target: { instance: to },
+    actor: { instance, role: (registration.roles[0] ?? "AGENTS") as H2ARole, scope: registration.scopes[0] ?? "scope:default" },
+    body: input.body, createdAt: input.createdAt }), { by: instance, privateKeyPem });
+  if (!store.listInstanceKeys(instance).some((key) => verifyEnvelopeSignature(envelope, key, { by: instance }))) {
+    throw new Error(`h2a send: private key is not active for ${instance}`);
+  }
+  await (store.putInboxMessageAsync ? store.putInboxMessageAsync(to, envelope) : store.putInboxMessage(to, envelope));
+  return envelope;
+}
+
 export interface SendLocalMessageInput {
   readonly store: LocalStore;
   readonly to: string;

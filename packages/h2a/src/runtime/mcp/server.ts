@@ -921,13 +921,13 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         }, options.delegationContext?.(), context?.signal);
       case "h2a_focus_build":
         return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
-      case "h2a_focus_submit_build":
-        return handleH2aFocusSubmitBuild(
-          args,
-          options.workspaceRoot ?? process.cwd(),
-          focusBuildManager,
-          options.focusEnv
-        );
+      case "h2a_focus_submit_build": {
+        // C2: the ready identity of THIS connection is the requester a published dossier answers to.
+        const id = options.identity?.status();
+        const root = options.workspaceRoot ?? process.cwd();
+        return handleH2aFocusSubmitBuild(args, root, focusBuildManager, options.focusEnv, id?.state === "identity_ready"
+          ? { requester: { instance: id.instance, h2aSessionId: id.sessionId, repoRoot: root } } : undefined);
+      }
       case "h2a_focus_build_result":
         return handleH2aFocusBuildResult(args, focusBuildManager);
       case "h2a_focus_check":

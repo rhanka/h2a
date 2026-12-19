@@ -1,5 +1,6 @@
 {
   "packages/focus-interactive/test/focus-interactive.test.js": [],
+  "packages/focus-interactive/test/response-line-parse.test.js": [],
   "packages/h2a-runtime/src/agent-launch-args.test.ts": [],
   "packages/h2a-runtime/src/agents-projection.test.ts": [],
   "packages/h2a-runtime/src/agy-claude.test.ts": [],
@@ -516,6 +517,9 @@
   "packages/h2a/test/feed-local-reader.test.js": [],
   "packages/h2a/test/fixtures.test.js": [],
   "packages/h2a/test/focus-dossier-answers.test.js": [],
+  "packages/h2a/test/focus-dossier-ledger.test.js": [],
+  "packages/h2a/test/focus-dossier-delivery.test.js": [],
+  "packages/h2a/test/focus-dossier-poller.test.js": [],
   "packages/h2a/test/focus-h2a-target.test.js": [],
   "packages/h2a/test/focus-serve.test.js": [],
   "packages/h2a/test/gate-execution-evidence.test.js": [],

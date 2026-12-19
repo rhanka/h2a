@@ -6,6 +6,7 @@ import type { FocusAnchorEntry } from "@sentropic/focus/artifact";
 import { isOsTemporaryPath } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { extractFocusRefusals } from "./focus-refusals.js";
+import type { DossierReturnSpec } from "./focus-dossier-ledger.js";
 import {
   createFocusBuildManager,
   FOCUS_BUILD_RESULT_MAX_WAIT_MS,
@@ -692,7 +693,8 @@ export async function handleH2aFocusSubmitBuild(
   args: Record<string, unknown> | undefined,
   workspaceRoot: string,
   manager: FocusBuildManager,
-  env?: Readonly<Record<string, string | undefined>>
+  env?: Readonly<Record<string, string | undefined>>,
+  dossierReturn?: DossierReturnSpec
 ): Promise<FocusBuildSubmitResult> {
   let request: FocusSubmitBuildRequest;
   try {
@@ -708,7 +710,8 @@ export async function handleH2aFocusSubmitBuild(
     ...(request.output !== undefined ? { output: request.output } : {}),
     ...(request.publish !== undefined ? { publish: request.publish } : {}),
     options: request.options,
-    ...(env !== undefined ? { env } : {})
+    ...(env !== undefined ? { env } : {}),
+    ...(dossierReturn !== undefined ? { dossierReturn } : {})
   });
 }
 
