@@ -13,7 +13,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   assertSpawnSucceeded, bindEphemeralPort, createDistinctPortAllocator, hardStopSync, removeFixtureTree,
@@ -106,6 +106,18 @@ test("bounded spawnSync hard-stops a SIGTERM-ignoring child and rejects its time
   assert.doesNotThrow(() => assertSpawnSucceeded(spawnSync(process.execPath, ["-e", ""], hardStopSync({ timeout: 10_000 }))));
 });
 
+// REVIEW-1169c B2: a soft (SIGTERM) timeout can report status 0 together with
+// ETIMEDOUT. A status-only check accepts it; the spawn error must reject it on
+// its own, independently of the hard-stop case above (status null).
+test("spawn assertion rejects a zero-status result that carries a timeout error", () => {
+  const softTimeout = { status: 0, signal: null, stderr: "",
+    error: Object.assign(new Error("spawnSync " + process.execPath + " ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  assert.throws(() => assertSpawnSucceeded(softTimeout, "launch"), /launch: ETIMEDOUT/);
+  assert.throws(() => assertSpawnSucceeded({ ...softTimeout, error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }) }, "launch"),
+    /launch: ENOENT/);
+  assert.doesNotThrow(() => assertSpawnSucceeded({ status: 0, signal: null, stderr: "", error: undefined }, "launch"));
+});
+
 // REVIEW-1169b B1: teardown must stop the fixture's owned processes while the
 // host (stuck after SIGTERM) or descendants holding its stderr pipe are alive,
 // with every wait bounded, and a persistent cleanup failure must still fail.
@@ -160,22 +172,80 @@ test("fixture host teardown still fails on a persistent cleanup failure", { time
   assert.equal(log.at(-1), "removed-anyway");
 });
 
-test("fixture host teardown reaps a real SIGTERM-ignoring host and its pipe-holding grandchild", { timeout: 10_000 }, async (t) => {
-  const host = spawn(process.execPath, ["-e", `process.on('SIGTERM',()=>{});
-const c=require('node:child_process').spawn(process.execPath,['-e','process.on("SIGTERM",()=>{});setInterval(()=>{},1e3)'],{stdio:['ignore','ignore','inherit']});
+// Linux /proc helpers for the real-process cases. A zombie awaiting reaping
+// still answers kill(pid, 0); only the stat state proves the process exited.
+const alive = (pid) => {
+  try { return !/\) [ZX] /.test(readFileSync("/proc/" + pid + "/stat", "utf8")); } catch { return false; }
+};
+const childrenOf = (pid) => {
+  try { return readFileSync("/proc/" + pid + "/task/" + pid + "/children", "utf8").trim().split(/\s+/).filter(Boolean).map(Number); }
+  catch { return []; }
+};
+// Only the processes still reachable from the host: the same reachability
+// model as stopPrivateNativeProcesses (spawned children plus pinned pids).
+const reachableTree = (root) => {
+  const seen = [];
+  for (const queue = [root]; queue.length;) {
+    const pid = queue.shift();
+    if (!seen.includes(pid)) { seen.push(pid); queue.push(...childrenOf(pid)); }
+  }
+  return seen;
+};
+async function poll(label, ready, timeout = 3_000) {
+  const end = Date.now() + timeout;
+  while (!ready()) {
+    if (Date.now() >= end) throw new Error(label + " not reached within " + timeout + "ms");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+const killAll = (pids) => { for (const pid of pids) if (alive(pid)) try { process.kill(pid, "SIGKILL"); } catch {} };
+
+function spawnHostWithGrandchild(t, hostIgnoresTerm) {
+  const host = spawn(process.execPath, ["-e", `${hostIgnoresTerm ? "process.on('SIGTERM',()=>{});" : ""}
+const c=require('node:child_process').spawn(process.execPath,['-e','process.on("SIGTERM",()=>{});setInterval(()=>process.stderr.write("."),20)'],{stdio:['ignore','ignore','inherit']});
 process.stdout.write(String(c.pid));setInterval(()=>{},1e3)`], { stdio: ["ignore", "pipe", "pipe"] });
   const tracked = trackFixtureHost(host);
-  let out = "";
-  host.stdout.on("data", (chunk) => { out += chunk; });
-  t.after(() => { if (!out && host.exitCode === null) host.kill("SIGKILL"); });
-  while (!out) await new Promise((resolve) => setTimeout(resolve, 10));
-  const pids = [host.pid, Number(out)];
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  t.after(() => { for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL"); });
+  const state = { host, tracked, out: "", pids: [host.pid] };
+  host.stdout.on("data", (chunk) => { state.out += chunk; });
+  host.stderr.resume();
+  t.after(() => killAll(state.pids));
+  return state;
+}
+
+test("fixture host teardown reaps a real SIGTERM-ignoring host and its pipe-holding grandchild", { timeout: 10_000 }, async (t) => {
+  const state = spawnHostWithGrandchild(t, true);
+  await poll("grandchild pid", () => state.out);
+  state.pids.push(Number(state.out));
   let stoppedWhileAlive;
-  await tracked.teardown({ exitTimeout: 200, closeTimeout: 2_000,
-    stopOwned: async () => { stoppedWhileAlive = pids.map(alive); for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL"); },
-    waitOwned: async () => { while (pids.some(alive)) await new Promise((resolve) => setTimeout(resolve, 10)); },
+  await state.tracked.teardown({ exitTimeout: 200, closeTimeout: 2_000,
+    stopOwned: async () => { stoppedWhileAlive = state.pids.map(alive); killAll(state.pids); },
+    waitOwned: () => poll("owned processes exited", () => !state.pids.some(alive)),
     remove: async () => {} });
   assert.deepEqual(stoppedWhileAlive, [true, true], "the owned stop must run while the host tree is still alive");
+});
+
+// REVIEW-1169c B1: the host exits on SIGTERM first; its grandchild ignores
+// SIGTERM, keeps the stderr pipe and is reparented out of the host's tree.
+// A stop that discovers the tree only after the exit cannot reach it, so the
+// tree must be captured before SIGTERM and stopped from that capture.
+test("fixture host teardown stops a pipe-holding grandchild of a host that exits first", { timeout: 10_000 }, async (t) => {
+  const state = spawnHostWithGrandchild(t, false);
+  await poll("grandchild pid", () => state.out);
+  const grandchild = Number(state.out);
+  state.pids.push(grandchild);
+  await poll("grandchild parented by the host", () => childrenOf(state.host.pid).includes(grandchild));
+  const seen = {};
+  await state.tracked.teardown({ exitTimeout: 2_000, closeTimeout: 1_000,
+    captureOwned: () => reachableTree(state.host.pid),
+    stopOwned: async (captured = []) => {
+      seen.hostAlive = alive(state.host.pid);
+      seen.reachable = reachableTree(state.host.pid).filter(alive);
+      killAll(new Set([...captured, ...seen.reachable]));
+    },
+    waitOwned: () => poll("owned processes exited", () => !state.pids.some(alive)),
+    remove: async () => { seen.grandchildAtRemove = alive(grandchild); } });
+  assert.equal(seen.hostAlive, false, "the host must have exited before the owned stop");
+  assert.ok(!seen.reachable.includes(grandchild), "the grandchild is no longer reachable from the exited host");
+  assert.equal(seen.grandchildAtRemove, false, "removal must not run while the grandchild is alive");
+  assert.equal(alive(grandchild), false);
 });
