@@ -52,20 +52,22 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # C2a: only a qualifying event (non-edit, retarget into main, ambiguous edit
-  # into main) supersedes the PR run; other edits stay in their own run group.
-  group: >-
-    ${{ github.workflow }}-${{ github.event_name == 'pull_request'
-    && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null))
-    && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null)) }}
+  # Every run is isolated at entry; the edit gate decides coverage.
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  edit-gate:
+    uses: ./.github/workflows/pr-edit-gate.yml
+    permissions: {}
+    with:
+      main-only: true
   rehearse-publish:
-    if: github.event.action != 'edited' || github.event.pull_request.base.ref == 'main' && (github.event.changes.base != null || github.event.changes.title == null && github.event.changes.body == null)
+    needs: edit-gate
+    if: needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'
     name: Publish rehearsal (dry-run)
     runs-on: ubuntu-latest
     timeout-minutes: 30
