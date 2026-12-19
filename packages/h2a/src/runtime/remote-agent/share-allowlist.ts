@@ -3,7 +3,7 @@
  * `(sid, hostGeneration, incarnation)` (MONDAY.md r3b `§4.3.4`, BRIEF §5).
  *
  * Stored beside `exclusions.json` under the same `<configDir>/remote-control/`
- * directory: `share-allowlist.json` (0600, versioned v1, atomic rename under
+ * directory: `share-allowlist.json` (0600, v1 terminal or v2 live, atomic rename under
  * the SHARED `.exclusions.lock` used by `off` / `on`). Directory mode is 0700.
  *
  * A missing file means an empty allowlist: nothing is shared. A corrupt or
@@ -21,6 +21,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync
 } from "node:fs";
 import { join } from "node:path";
@@ -50,6 +51,7 @@ export interface StoredShareOptInEntry {
    * invalid the moment a new one is written.
    */
   readonly shareRevision: string;
+  readonly liveChatRevision?: string;
 }
 
 /** Mint the 128-bit base64url revision of one successful opt-in. */
@@ -58,7 +60,7 @@ export function mintShareRevision(): string {
 }
 
 export interface StoredShareAllowlistFile {
-  readonly version: 1;
+  readonly version: 1 | 2;
   readonly entries: readonly StoredShareOptInEntry[];
 }
 
@@ -131,6 +133,13 @@ export function resolveShareAllowlistFilePath(options: ExclusionsLocationOptions
   return join(resolveExclusionsDir(options), SHARE_ALLOWLIST_FILENAME);
 }
 
+// Writers atomically replace this file, even for an off with no existing entry.
+// Compare the snapshot under the write lock after asynchronous inventory lookup.
+export function shareStoreStamp(options: ExclusionsLocationOptions): string {
+  const file = statSync(resolveShareAllowlistFilePath(options), { bigint: true, throwIfNoEntry: false });
+  return file ? [file.dev, file.ino, file.ctimeNs].join(":") : "absent";
+}
+
 function ensurePrivateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
@@ -161,6 +170,11 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+// Keep the v1 layout readable by terminal-only installations whenever possible.
+function shareFile(entries: readonly StoredShareOptInEntry[]): StoredShareAllowlistFile {
+  return { version: entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1, entries };
+}
+
 function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
   let parsed: unknown;
   try {
@@ -173,12 +187,15 @@ function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
   for (const key of Object.keys(obj)) {
     if (key !== "version" && key !== "entries") return null;
   }
-  if (obj["version"] !== 1 || !Array.isArray(obj["entries"])) return null;
+  const version = obj["version"];
+  if ((version !== 1 && version !== 2) || !Array.isArray(obj["entries"])) return null;
   const entries: StoredShareOptInEntry[] = [];
   for (const item of obj["entries"] as unknown[]) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
     const rec = item as Record<string, unknown>;
-    const keys = Object.keys(rec).sort();
+    const live = version === 2 && Object.hasOwn(rec, "liveChatRevision");
+    if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
+    const keys = Object.keys(rec).filter(key => !live || key !== "liveChatRevision").sort();
     if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||
@@ -200,7 +217,8 @@ function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
       hostGeneration: rec["hostGeneration"],
       incarnation: rec["incarnation"],
       optedInAt: rec["optedInAt"],
-      shareRevision: rec["shareRevision"]
+      shareRevision: rec["shareRevision"],
+      ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
     });
   }
   const seen = new Set<string>();
@@ -208,7 +226,7 @@ function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
     if (seen.has(entry.sid)) return null;
     seen.add(entry.sid);
   }
-  return { version: 1, entries };
+  return { version, entries };
 }
 
 function readShareAllowlistUnlocked(filePath: string): ShareAllowlistReadResult {
@@ -281,6 +299,7 @@ export function withShareGateDecision(
      * refused here, inside the critical section, before any PTY effect.
      */
     readonly shareRevision?: string;
+    readonly liveChat?: true;
   },
   enqueue: () => void,
   /**
@@ -331,6 +350,9 @@ export function withShareGateDecision(
       // previous one: the frame in hand names a share that no longer exists.
       if (input.shareRevision !== undefined && input.shareRevision !== entry.shareRevision) {
         return { allowed: false, reason: "stale-share-revision" };
+      }
+      if (input.liveChat && (!Object.hasOwn(entry, "liveChatRevision") || entry.liveChatRevision !== input.shareRevision)) {
+        return { allowed: false, reason: "share-mode-not-opt-in" };
       }
       enqueue();
       return { allowed: true };
@@ -448,7 +470,11 @@ function unavailable(err: unknown): string {
  * entry (only one incarnation of a `sid` is ever shared).
  */
 export function setShareOptIn(
-  input: ShareTriple & ShareAllowlistOptions & { readonly force?: boolean }
+  input: ShareTriple & ShareAllowlistOptions & {
+    readonly force?: boolean;
+    readonly liveChat?: boolean;
+    readonly expectedStoreStamp?: string;
+  }
 ): ShareOptInResult {
   const pre = preflight(input.sid, input);
   if (!("filePath" in pre)) return pre;
@@ -469,20 +495,24 @@ export function setShareOptIn(
       const current = readShareAllowlistUnlocked(pre.filePath);
       if (!current.ok) return current;
       const replaced = current.file.entries.some((e) => e.sid === pre.sid);
+      if (input.expectedStoreStamp !== undefined && shareStoreStamp(input) !== input.expectedStoreStamp) {
+        return { ok: false, reason: "invalid-session", message: "Share changed during confirmation. Confirm again." };
+      }
+      const shareRevision = mintShareRevision();
       const entry: StoredShareOptInEntry = {
         sid: pre.sid,
         hostGeneration: input.hostGeneration,
         incarnation: input.incarnation,
         optedInAt: pre.nowIso,
         // Always fresh: re-opting an unchanged incarnation is a new share.
-        shareRevision: mintShareRevision()
+        shareRevision,
+        ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
       };
-      const next: StoredShareAllowlistFile = {
-        version: 1,
-        entries: [...current.file.entries.filter((e) => e.sid !== pre.sid), entry].sort((a, b) =>
+      const next = shareFile(
+        [...current.file.entries.filter((e) => e.sid !== pre.sid), entry].sort((a, b) =>
           a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0
         )
-      };
+      );
       atomicWriteJson0600(pre.dir, pre.filePath, next);
       return { ok: true, entry, replaced };
     });
@@ -505,9 +535,7 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
       if (!current.ok) return current;
       const remaining = current.file.entries.filter((e) => e.sid !== pre.sid);
       const removed = remaining.length !== current.file.entries.length;
-      if (removed) {
-        atomicWriteJson0600(pre.dir, pre.filePath, { version: 1, entries: remaining });
-      }
+      atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining));
       return { ok: true, sessionId: pre.sid, removed, entries: remaining };
     });
   } catch (err) {
@@ -525,9 +553,7 @@ export function revokeAllShareOptIns(options: ShareAllowlistOptions): ShareRevok
     return withLockSync(lockPath, (): ShareRevokeAllResult => {
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return current;
-      if (current.file.entries.length > 0) {
-        atomicWriteJson0600(dir, filePath, { version: 1, entries: [] });
-      }
+      atomicWriteJson0600(dir, filePath, { version: 1, entries: [] });
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
   } catch (err) {
