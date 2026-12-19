@@ -7,8 +7,10 @@ import { launchChildren } from "./native-terminal/application-facet.js";
 import { readPtyProcess } from "./proc-cpu.js";
 import { readProcessFrame } from "./proc-identity.js";
 import { qualifiedBuild } from "./provider-qualification.js";
-const sha = (data: string) => createHash("sha256").update(data).digest("hex"), digest = (args: readonly string[]) => sha(JSON.stringify(args));
+const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex"), digest = (args: readonly string[]) => sha(JSON.stringify(args));
 const NS = /^[1-9]\d*$/, is = (re: RegExp, v: unknown): v is string => typeof v === "string" && re.test(v);
+// A birth tick is a positive safe integer recorded as its canonical decimal string.
+const tick = (v: unknown): v is string => is(NS, v) && Number.isSafeInteger(+v);
 // A namespace is read only from an exact `pid:[N]` or `net:[N]` link; any other link is unknown evidence.
 function ns(pid: number | "self", kind: "pid" | "net") {
   const n = /^(pid|net):\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/ns/${kind}`));
@@ -34,7 +36,7 @@ const PIN_FLAG: Record<string, string> = { claude: "--session-id", codex: "resum
 // continue, fork or --last token before an end-of-options delimiter pins nothing.
 function pinOf(host: string, args: readonly string[]): string | undefined {
   const end = args.indexOf("--"), rest = args.slice(2, end < 0 ? undefined : end);
-  const banned = host === "claude" ? /^(-[^-]*[rc]|--(resume|continue|fork-session|session-id)(=|$))/ : /^(--last|--all|resume|fork|exec|e)$/;
+  const banned = host === "claude" ? /^(-[^-]*[rc]|--(resume|continue|fork-session|session-id|from-pr)(=|$))/ : /^(--last|--all|resume|fork|exec|e)$/;
   return PIN_FLAG[host] && args[0] === PIN_FLAG[host] && UUID.test(args[1] ?? "") && !rest.some(a => banned.test(a)) ? args[1] : undefined;
 }
 // The arguments after the program token, only when that token names the launched provider (one cmdline read).
@@ -45,18 +47,20 @@ function argsOf(launch: { entry: string; host: string }, exe: string, argv: read
 }
 function observe(launch: Launch) {
   const { leader, entry, invocation, cwd, group } = launch, root = readPtyProcess(leader)!;
-  if (!root.tty || group <= 0 || root.session !== leader || root.foregroundProcessGroup !== group) throw Error();
+  if (!tick(root.birth) || !root.tty || group <= 0 || root.session !== leader || root.foregroundProcessGroup !== group) throw Error();
   if (["sh", "bash", "dash", "zsh", "fish"].includes(basename(entry))) throw Error();
   const candidates = [], queue = [{ pid: leader, parent: root.parent }];
   for (const { pid, parent } of queue) {
     if (queue.length > 16) throw Error();
     const p = readPtyProcess(pid)!, path = `/proc/${pid}`;
     if (p.parent !== parent || p.session !== leader || p.tty !== root.tty || p.foregroundProcessGroup !== group) throw Error();
-    const exe = readlinkSync(path + "/exe"), raw = readFileSync(path + "/cmdline", "utf8"), argv = raw.split("\0").slice(0, -1);
+    const exe = readlinkSync(path + "/exe"), raw = readFileSync(path + "/cmdline"), argv = raw.toString().split("\0").slice(0, -1);
     const args = argsOf(launch, exe, argv);
     if (p.processGroup === group && args && digest(args) === invocation && readlinkSync(path + "/cwd") === cwd) {
       // A pinned launch also binds the digest of its full NUL-delimited argv, program path included.
-      candidates.push({ agentProcessIdentity: frame(pid), parent, parentBirth: readPtyProcess(parent)!.birth, exe, ...(launch.pin ? { argv: sha(raw) } : {}) });
+      const parentBirth = readPtyProcess(parent)!.birth;
+      if (!tick(parentBirth)) throw Error();
+      candidates.push({ agentProcessIdentity: frame(pid), parent, parentBirth, exe, ...(launch.pin ? { argv: sha(raw) } : {}) });
     } else if (pid === leader || parent === leader) queue.push(...launchChildren(pid).map(child => ({ pid: child, parent: pid })));
   }
   if (candidates.length !== 1) throw Error();
@@ -136,9 +140,9 @@ const runningBuild = (pid: number) => createHash("sha256").update(readFileSync(`
 // Every field the reader relies on is validated before any exclusion: malformed evidence is never read as a mismatch.
 // `[]` is the only direct origin; only an omitted pin, pane or binding means none.
 function wellFormed(l: Record<string, any>, p: Record<string, any>) {
-  return [l.entry, l.invocation, l.cwd, l.run, l.host, l.launchId, l.sessionClass, l.exe, l.leaderBirth, l.parentBirth, p.machineId].every(text) &&
+  return [l.entry, l.invocation, l.cwd, l.run, l.host, l.launchId, l.sessionClass, l.exe, p.machineId].every(text) && tick(l.leaderBirth) && tick(l.parentBirth) &&
     [l.leader, l.group, l.parent, l.tty, p.pid, p.startTime].every(count) && is(BOOT, p.bootId) && is(NS, p.pidNamespace) && is(NS, p.nsNet) &&
-    Array.isArray(l.origin) && l.origin.every(o => ORIGIN.includes(o)) && (l.pin === undefined || is(UUID, l.pin)) &&
+    Array.isArray(l.origin) && l.origin.every(o => ORIGIN.includes(o)) && (l.pin === undefined ? l.argv === undefined : is(UUID, l.pin) && is(/^[0-9a-f]{64}$/, l.argv)) &&
     (l.pane === undefined || is(/^%\d+$/, l.pane)) && (l.generation === undefined ? l.incarnation === undefined : text(l.generation) && text(l.incarnation));
 }
 const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
@@ -171,8 +175,8 @@ export function readPinnedProviderRuns(root: string): { readonly complete: boole
       // A native image is hashed before and after the final frame, executable link and argv checks; the full argv digest,
       // the invocation and the pin are all checked on this one final cmdline read.
       const native = launch.exe === launch.entry, build = native ? runningBuild(p.pid) : undefined, observed = JSON.stringify(observe(launch));
-      const raw = readFileSync(`/proc/${p.pid}/cmdline`, "utf8"), identity = frame(p.pid);
-      const args = argsOf(launch, readlinkSync(`/proc/${p.pid}/exe`), raw.split("\0").slice(0, -1));
+      const raw = readFileSync(`/proc/${p.pid}/cmdline`), identity = frame(p.pid);
+      const args = argsOf(launch, readlinkSync(`/proc/${p.pid}/exe`), raw.toString().split("\0").slice(0, -1));
       if (observed !== bytes || name !== basename(file(root, identity)) || JSON.stringify(identity) !== JSON.stringify(p) || sha(raw) !== launch.argv ||
           !args || digest(args) !== launch.invocation || pinOf(launch.host, args) !== launch.pin || (native && runningBuild(p.pid) !== build)) return refused;
       if (build && qualifiedBuild(launch.host, PIN_FLAG[launch.host]!, build)) runs.push({ evidence: launch, pin: launch.pin, nativeId: launch.run, generation: launch.generation,
