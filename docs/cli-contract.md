@@ -368,6 +368,14 @@ A missing key or `true` keeps normal launch eligibility. A non-boolean policy or
 
 `h2a central compact [--root <path>] [--runtime-base <private-directory>] [--dry-run] [--restore] [--json]` performs local-only (no HTTP) reversible compaction or restoration of terminal handover state files under `<canonicalRoot>/.h2a-writer-control/.mutation.lock`. `--dry-run` computes eligible counts per family without writing. Default mode archives eligible files in sub-lots of at most 32 into `<stateDirectory>/archive/batch-<YYYYMMDD>/` with an append-only `manifest.jsonl` and bumps `participant-revision.json`. `--restore` refuses with exit code 2 unless central owner liveness is proven `dead`, restores in sub-lots of at most 32, never overwrites divergent root files (exiting 2 with `conflictCount > 0` and `conflicts`), and returns 0 when clean. Unknown flags or extra positional arguments exit 1; authority/state conflicts exit 2; filesystem errors (`EACCES`/`EPERM`/`EROFS`/`ENOSPC`/`EIO`) exit 3.
 
+## Conductor election and writes
+
+Use `h2a conductor --workspace <main-checkout>` or `h2a_conductor` with `workspacePath` to select a clone. An ambiguous workspace ID cannot select a holder. A resolved journal exposes `revision` (SHA-256 of its exact bytes) and `standing` separately from live candidates. A registered role alone confers no authority. A dormant claim still blocks a vacancy. A replacement session cannot exercise a new versioned claim by matching its instance alone. A session change does not transfer the role.
+
+Inspect `reason` when the holder is null. Preserve the journal for reconciliation if the history is incomplete, the clone is uncertain or multiple claims stand. Do not clear a claim to retry. The first versioned decision starts a revision chain. Later unversioned records block election, so upgrade every writer before the first decision.
+
+Only a ready human session with live main-root presence can claim a vacancy through `h2a_conductor_claim`. Direct CLI claim and release return 2 for unverified writes and 1 for a missing instance. Direct MCP release is refused. Heartbeats can repair visibility but cannot append a decision. For a live transfer use the attended exchange below.
+
 ## Attended local conductor transfer (public contract 1.1.0)
 
 Use full registered instances on the same bus. Plugin agents call `h2a_agent_switch` with the positional instance as `agent` and the flag names as string keys. Supply exactly one form. The terminal uses its owning session. MCP uses its ready signer and live session.
@@ -392,7 +400,7 @@ For an attached receiver use `--to` with the handover UUID. The source sends OFF
 
 ### Release, acknowledgement and handback
 
-The gap between release and claim is non-atomic. Stay parked through the gap. Save the envelope IDs from the messages and the election reads in `evidence`.
+Release and claim are distinct decisions. Release reserves the vacancy for the named receiver and switch. Stay parked through the gap. Save the envelope IDs from the messages and the election reads in `evidence`.
 
 1. The source reviews the receiver's reconstruction and uses `--release <ready-envelope-id>`. Only a verified vacancy produces RELEASED. A standing rival or potential registered-role fallback blocks release.
 2. The named receiver uses `--claim <released-envelope-id>`. CLAIMED records a verified election. Wait for the incumbent's ACK before work.
