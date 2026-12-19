@@ -467,6 +467,31 @@ describe('CLI against a throwaway git lab', () => {
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
+  it('--ci rejects non-string event fields that coerce to a valid value (array, number, object, nested) with exit 2', () => {
+    const { lab, base, head, merge } = ciLab([['src/a.js', 150]]);
+    try {
+      const ok = ['--ci', '--base', base, '--head', head, '--pr', '7'];
+      assert.equal(runCi(lab, ok, eventFile(lab, { base, head, pr: 7 }), { sha: merge }).status, 0, 'control: valid payload passes');
+      const badEvents = {
+        'base.sha array': { base: [base], head, pr: 7 },
+        'base.sha nested array': { base: [[base]], head, pr: 7 },
+        'base.sha number': { base: 1234567890123456789012345678901234567890, head, pr: 7 },
+        'base.sha object': { base: { sha: base }, head, pr: 7 },
+        'base.ref array': { base, head, pr: 7, ref: ['main'] },
+        'base.repo.full_name array': { base, head, pr: 7, repo: [REPO] },
+        'head.sha array': { base, head: [head], pr: 7 },
+        'number string': { base, head, pr: '7' },
+        'number array': { base, head, pr: [7] },
+      };
+      for (const [label, bad] of Object.entries(badEvents)) {
+        const r = runCi(lab, ok, eventFile(lab, bad), { sha: merge });
+        assert.equal(r.status, 2, `${label}\n${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /do not match the pull_request event/, label);
+        assert.doesNotMatch(r.stdout, /Production lines added/, label);
+      }
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
   it('--ci rejects a forged, reordered, missing or extra merge parent, a bad GITHUB_SHA and a worktree HEAD other than --base', () => {
     const { lab, base, head, merge } = ciLab([['src/a.js', 150]]);
     try {
