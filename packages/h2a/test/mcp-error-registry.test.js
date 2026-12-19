@@ -233,8 +233,8 @@ test("every active registry code is reachable from a boundary site and every ent
     for (const field of ["meaning", "today", "target"]) {
       assert.ok(typeof entry[field] === "string" && entry[field].trim(), `${entry.code}: ${field} is required`);
     }
-    assert.ok(Array.isArray(entry.invariants) && entry.invariants.every((id) => /^INV-(?:[1-9]|1[0-2])$/.test(id)),
-      `${entry.code}: invariants must list INV-1..INV-12 ids`);
+    assert.ok(Array.isArray(entry.invariants) && entry.invariants.every((id) => /^INV-(?:[1-9]|1[0-7])$/.test(id)),
+      `${entry.code}: invariants must list INV-1..INV-17 ids`);
     if (entry.status === "planned") assert.match(entry.increment ?? "", /^MR-\d{2}[a-z]?$/, `${entry.code}: a planned code names its increment`);
   }
   const stale = registry.codes.filter((entry) => entry.status === "active" && !reach.has(entry.code)).map((entry) => entry.code);
@@ -245,13 +245,15 @@ test("every active registry code is reachable from a boundary site and every ent
   }
 });
 
-test("the contract declares INV-1..INV-12, A1..A13, the pending owner decisions and the required sections", () => {
+test("the contract declares INV-1..INV-17, A1..A15, the recorded owner decisions and the required sections", () => {
   const text = contractText();
   assert.ok(text !== null, `${CONTRACT} does not exist`);
-  for (let i = 1; i <= 12; i++) assert.match(text, new RegExp(`^\\| INV-${i} \\|`, "m"), `INV-${i} row missing`);
-  for (let i = 1; i <= 13; i++) assert.match(text, new RegExp(`^\\| A${i} \\|`, "m"), `A${i} row missing`);
-  for (let i = 1; i <= 7; i++) assert.match(text, new RegExp(`pending owner decision D${i}\\b`, "i"), `D${i} is not marked as a pending owner decision`);
-  for (const heading of ["Host model", "Invariants", "Acceptance criteria", "MCP-boundary error-code registry", "Delivery-state enum", "Compatibility window"]) {
+  for (let i = 1; i <= 17; i++) assert.match(text, new RegExp(`^\\| INV-${i} \\|`, "m"), `INV-${i} row missing`);
+  for (let i = 1; i <= 15; i++) assert.match(text, new RegExp(`^\\| A${i} \\|`, "m"), `A${i} row missing`);
+  for (const i of [1, 2, 3, 4, 6, 7, 8, 9]) assert.match(text, new RegExp(`Owner decision D${i}\\b`), `D${i} is not recorded as an owner decision`);
+  assert.match(text, /D5[^\n]*applied by default/i, "D5 is not recorded as applied by default");
+  assert.doesNotMatch(text, /pending owner decision/i, "a clause still waits for an owner decision");
+  for (const heading of ["Host model", "Invariants", "Acceptance criteria", "MCP-boundary error-code registry", "Delivery-state enum", "Compatibility window", "Tool admission"]) {
     assert.match(text, new RegExp(`^## \\d+\\. ${heading}`, "m"), `section "${heading}" missing`);
   }
 });
