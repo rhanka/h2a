@@ -64,8 +64,7 @@ function trusted(data: Uint8Array, trust: RemoteProfileTrust): boolean {
       const expected = /^[0-9a-f]{64}$/u.test(trust.sha256) ? Buffer.from(trust.sha256, "hex") : Buffer.alloc(0);
       return expected.length === 32 && timingSafeEqual(createHash("sha256").update(data).digest(), expected);
     }
-    case "signed":
-      break;
+    case "signed": break;
     default:
       return refuse("unsupported trust kind");
   }
@@ -84,11 +83,12 @@ export function verifyRemoteProfile(bytes: Uint8Array, trust: RemoteProfileTrust
   { now, previous }: { now: number; previous?: RemoteClientProfile | undefined }): RemoteClientProfile {
   if (!(bytes instanceof Uint8Array)) refuse("original bytes are required");
   if (typeof now !== "number" || !Number.isFinite(now)) refuse("invalid clock");
-  if (!trusted(bytes, trust)) refuse("bytes are neither pinned nor signed by the trusted key");
+  const own = new Uint8Array(bytes); // One private snapshot (fresh ArrayBuffer, no species): a shared view cannot change it.
+  if (!trusted(own, trust)) refuse("bytes are neither pinned nor signed by the trusted key");
   let data: Record<string, unknown> = {};
   try {
     // Strict decode of the authenticated bytes: invalid UTF-8 or a BOM is refused, never repaired.
-    data = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)) as Record<string, unknown>;
+    data = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(own)) as Record<string, unknown>;
   } catch {
     refuse("not JSON");
   }
