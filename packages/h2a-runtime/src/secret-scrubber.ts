@@ -11,9 +11,14 @@ export interface SecretStreamScrubberOptions {
 }
 
 export interface SecretStreamScrubber {
-  /** Text chunks only: callers holding bytes must decode them incrementally (StringDecoder) first. */
+  /**
+   * Text chunks only: callers holding bytes must decode them incrementally (StringDecoder) first.
+   * Non-reentrant: a feed()/end() issued while the sink runs is queued and processed, in order,
+   * only after the sink returns, so each emission and its state commit are atomic to the sink.
+   * A sink that throws ends the scrubber: nothing is emitted after the error.
+   */
   feed(chunk: string): void;
-  /** Terminal: replace any held prefix by the marker, cancel the timer, drop later feeds. */
+  /** Terminal: replace any held prefix by the marker, cancel the timer, drop later feeds. Queued like feed(). */
   end(): void;
 }
 
@@ -72,17 +77,6 @@ function* redactionSpans(text: string, secrets: readonly string[], masked: numbe
   }
 }
 
-/** Fresh flat copy, so a held tail never pins the backing store of the chunk it came from. */
-function detach(text: string): string {
-  let out = "";
-  for (let i = 0; i < text.length; i += 4096) {
-    const codes: number[] = [];
-    for (let j = i; j < Math.min(text.length, i + 4096); j++) codes.push(text.charCodeAt(j));
-    out += String.fromCharCode(...codes);
-  }
-  return out;
-}
-
 /**
  * Chunk-boundary-safe redaction for a live stream. Matching runs on the
  * original text, so nested or overlapping secrets are redacted as one span.
@@ -103,12 +97,21 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
   let masked = 0; // leading chars of `held` already behind the last emitted marker
   let ended = false;
   let timer: NodeJS.Timeout | undefined;
+  const queue: Array<() => void> = []; // queue[0] is the running op: non-empty means busy
   const emit = (text: string) => { if (text) options.emit(text); };
-  const clear = () => {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
+  const clear = () => { clearTimeout(timer); timer = undefined; };
+  // Serializes feed()/end()/idle flush: an op issued from the sink waits until the current op returns.
+  const run = (op: () => void) => {
+    if (ended || queue.push(op) > 1) return;
+    try {
+      for (; queue.length > 0; queue.shift()) if (!ended) queue[0]?.();
+    } catch (error) {
+      [ended, queue.length] = [true, 0]; // a failed sink is terminal
+      clear();
+      throw error;
+    }
   };
-  // State and timer are committed before the sink runs: a re-entrant feed()/end() sees a consistent stream.
+  const flush = () => run(mask);
   const mask = () => {
     clear();
     const fresh = held.length > masked && masked === 0;
@@ -116,8 +119,7 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
     if (fresh) emit(marker);
   };
   return {
-    feed(chunk: string): void {
-      if (ended) return;
+    feed: (chunk: string) => run(() => {
       clear();
       const text = held + chunk;
       const hold = tables.reduce((max, { secret, fail }) => Math.max(max, heldPrefixLength(text, secret, fail)), 0);
@@ -131,19 +133,17 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
       }
       out += text.slice(pos, cut);
       masked = Math.max(0, pos - cut);
-      held = detach(text.slice(cut));
+      held = Buffer.from(text.slice(cut), "utf16le").toString("utf16le"); // fresh copy: never pins the chunk
       if (held.length > masked) {
-        timer = setTimeout(mask, flushMs);
+        timer = setTimeout(flush, flushMs);
         timer.unref?.();
       }
       emit(out);
-    },
-    end(): void {
-      if (ended) return;
-      ended = true; // set first: any feed()/end() from the sink below is dropped
+    }),
+    end: () => run(() => {
+      ended = true; // queued feed()/end() from the sink below are dropped
       mask();
       held = "";
-      masked = 0;
-    },
+    }),
   };
 }
