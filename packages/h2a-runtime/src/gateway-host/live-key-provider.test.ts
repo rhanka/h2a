@@ -257,6 +257,18 @@ function spawnChildScript(root: string, scriptBody: string, extraArgs: string[] 
   return { child, done, getStderr: () => stderr };
 }
 
+function parseChildJson(label: string, out: { stdout: string; stderr: string; status: number | null }) {
+  const text = out.stdout.trim();
+  if (text === "") {
+    throw new Error(`child ${label} produced empty stdout (exit ${out.status}); stderr:\n${out.stderr}`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error(`child ${label} stdout is not JSON (${String(err)}): ${text}; stderr:\n${out.stderr}`);
+  }
+}
+
 describeWithFixtures("L4b-H local key provider (fix-676-r2)", () => {
   it("resolves a fixture root from the sandbox's attested root", () => {
     // Not a CI fail-fast but a required case: the gate's execution proof tolerates no
@@ -693,18 +705,26 @@ describeWithFixtures("L4b-H local key provider (fix-676-r2)", () => {
     const modUrl = providerModuleUrl();
     const claimScript = `
       import { createLiveKeyCustody } from ${JSON.stringify(modUrl)};
-      const custody = createLiveKeyCustody(JSON.parse(process.argv[2]));
+      let stage = "construct";
       try {
+        const custody = createLiveKeyCustody(JSON.parse(process.argv[2]));
+        stage = "claim";
         const claim = await custody.claimEncryptionSession(JSON.parse(process.argv[3]), process.argv[4]);
         process.stdout.write(JSON.stringify({ ok: true, sessionId: claim.sessionId, writerExclusive: claim.writerExclusive }) + "\\n");
       } catch (err) {
-        process.stdout.write(JSON.stringify({ ok: false, code: err?.code ?? String(err) }) + "\\n");
+        process.stdout.write(JSON.stringify({ ok: false, stage, code: err?.code ?? String(err) }) + "\\n");
       }
     `;
     const rA = spawnChildScript(f.root, claimScript, [JSON.stringify(f.options), JSON.stringify(stagedStore), k2.keyRef]);
     const rB = spawnChildScript(f.root, claimScript, [JSON.stringify(f.options), JSON.stringify(stagedStore), k2.keyRef]);
     const [outA, outB] = await Promise.all([rA.done, rB.done]);
-    const parsedClaims = [JSON.parse(outA.stdout.trim()), JSON.parse(outB.stdout.trim())];
+    // Diagnostics: a child that died (non-zero exit / empty stdout) must name its cause via stderr.
+    expect(outA.status, `child A exited ${outA.status}; stderr:\n${outA.stderr}`).toBe(0);
+    expect(outB.status, `child B exited ${outB.status}; stderr:\n${outB.stderr}`).toBe(0);
+    const parsedClaims = [parseChildJson("A", outA), parseChildJson("B", outB)];
+    // A custody constructor error is not a claim outcome: report its code explicitly.
+    const constructorErrors = parsedClaims.filter((c) => !c.ok && c.stage === "construct");
+    expect(constructorErrors, `custody constructor failed in a child: ${JSON.stringify(constructorErrors)}`).toEqual([]);
     expect(parsedClaims.filter((c) => c.ok && c.writerExclusive)).toHaveLength(1);
     expect(parsedClaims.filter((c) => !c.ok && c.code === "encryption_session_already_claimed")).toHaveLength(1);
   }, 30_000);
