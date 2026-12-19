@@ -18,16 +18,8 @@ on:
     types: [opened, synchronize, reopened, edited]
 
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.event_name == 'pull_request'
-    && github.event.pull_request.number != null
-    && !(github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null))
-    && format('pr-{0}', github.event.pull_request.number)
-    || format('run-{0}', github.run_id) }}
-  cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request'
-    && github.event.pull_request.number != null
-    && !(github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.title != null || github.event.changes.body != null)) }}
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -120,6 +112,7 @@ jobs:
       H: ${{ github.event.pull_request.head.sha }}
       M: ${{ github.sha }}
       PR: ${{ github.event.pull_request.number }}
+      ACTION: ${{ github.event.action }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -134,7 +127,8 @@ jobs:
       - name: Verify the event merge M = (B, H)
         run: |
           set -eo pipefail
-          [[ $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == main ]] || exit 2
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] || exit 2
+          case "$ACTION" in opened|synchronize|reopened|edited) ;; *) exit 2 ;; esac
           [[ -n $BASE_REPO && $BASE_REPO == "$GITHUB_REPOSITORY" ]] || exit 2
           [[ $PR =~ ^[1-9][0-9]*$ && $GITHUB_REF == "refs/pull/$PR/merge" ]] || exit 2
           for sha in "$E" "$H" "$M"; do

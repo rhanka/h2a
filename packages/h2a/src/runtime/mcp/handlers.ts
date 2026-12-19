@@ -74,6 +74,7 @@ import { MutationLockUnavailableError, withWriterMutation } from "../handover/mu
 import { LockTimeoutError, lockTimeoutMessage, withLockSync } from "../local-files/locks.js";
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent/service.js";
 import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
+import { remoteLinkGate } from "../remote-agent/link-port.js";
 import {
   reachDetachedRunnerOff,
   reachDetachedRunnerStatus,
@@ -2007,4 +2008,34 @@ export function handleRemoteKill(
   root: string
 ): McpToolResult | McpErrorResult {
   return handleRemoteServiceAction("kill", root);
+}
+
+/**
+ * `h2a_remote_rc` (Remote V6 increment 14): the `/h2a:rc` request, never a
+ * grant. The caller names no session, flag or consent; only the human approves
+ * on a trusted local prompt. The verified workspace binding (W) and that prompt
+ * are later increments, so every accepted request pauses locally.
+ */
+export function handleRemoteRc(
+  root: string,
+  args: unknown
+): McpToolResult | McpErrorResult {
+  try {
+    const refused = remoteLinkGate(root)();
+    if (refused) return { error: `h2a_remote_rc: ${refused}` };
+    // Fail closed: only an absent or plain empty object matches the empty schema.
+    const emptyObject = typeof args === "object" && args !== null && !Array.isArray(args) && Object.keys(args).length === 0;
+    if (args !== undefined && !emptyObject) {
+      return { error: "h2a_remote_rc: invalid-arguments (the request takes no session, flag or consent)" };
+    }
+    return {
+      requested: true,
+      approved: false,
+      state: "paused",
+      reason: "workspace-not-linked",
+      message: "h2a_remote_rc: paused until this workspace is linked and the human approves the named scope on a trusted local prompt; nothing is shared"
+    };
+  } catch (err) {
+    return safeError(err);
+  }
 }
