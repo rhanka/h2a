@@ -1,6 +1,8 @@
 // Path policy for the sota-150 pilot (increment G2, design r2 section 3). Structural low-risk
 // eligibility only: no checker consumes it yet, so no gate relaxation. Root-anchored, case-sensitive
 // globs: braces are finite alternatives, `*` stays within one component, `**` is zero or more components.
+import { spawnSync } from 'node:child_process';
+
 const WORDS = '{trust,security,protocol,identity,signing,signature,policy}';
 export const SENSITIVE = [
   `**/*${WORDS}*`, `**/*${WORDS}*/**`,
@@ -69,35 +71,52 @@ const matcher = (globs) => { const pats = compile(globs); return (path) => pats.
 export const isSensitive = matcher(SENSITIVE);
 const isShared = matcher(SHARED);
 const FAMILY = Object.entries(FAMILIES).map(([name, f]) => ({ name, source: matcher(f.sources), companion: matcher(f.companions) }));
-const UNSAFE = /[\\\x00-\x1f\x7f]/;
+// Fail closed on any name outside printable ASCII (controls incl. C1, DEL, Unicode case folding and
+// normalization aliases) and on backslashes; ASCII case aliases are checked below.
+const UNSAFE = /[^\x20-\x7e]|\\/;
 const canonical = (p) => p.split('/').every((s) => s && s !== '.' && s !== '..');
 
+/** Mode lookup on the verified base B: path -> mode string, or null when absent from B's tree. */
+export function readBaseModes(base, { cwd = process.cwd() } = {}) {
+  const r = spawnSync('git', ['ls-tree', '-r', '-z', '--full-tree', base], { cwd, encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw new Error(`cannot read base tree ${base}`);
+  const modes = new Map(r.stdout.split('\0').map((e) => /^(\d{6}) \w+ [0-9a-f]+\t(.+)$/s.exec(e)).filter(Boolean).map((m) => [m[2], m[1]]));
+  return (path) => modes.get(path) ?? null;
+}
+
 /** Classify a full diff inventory (rows from readInventory) once for the whole PR. Order: any sensitive
- * endpoint; unsafe names (backslash, control, lossy, noncanonical, case/Unicode alias); a row that is not
- * a modified regular non-executable text file on both sides; an unknown path; no eligible source; more
- * than one family. Returns { eligible, family, reason, paths } with the decisive paths. */
-export function classifyPaths(rows, { isProductionPath } = {}) {
+ * endpoint; unsafe names (backslash, non-printable-ASCII, lossy, noncanonical, case alias); a rename across
+ * roles or families (mixed); a row that is not a modified regular non-executable text file on both sides
+ * and on the verified base B (`baseMode(path)`, see readBaseModes); an unknown path; no eligible source;
+ * more than one family. Returns { eligible, family, reason, paths } with the decisive paths. */
+export function classifyPaths(rows, { isProductionPath, baseMode } = {}) {
   if (typeof isProductionPath !== 'function') throw new Error('classifyPaths requires an isProductionPath classifier');
+  if (typeof baseMode !== 'function') throw new Error('classifyPaths requires a baseMode lookup on the verified base');
   const fail = (reason, paths = []) => ({ eligible: false, family: null, reason, paths });
   const ends = rows.flatMap((r) => [r.oldPath, r.path].filter((p) => p !== null && p !== undefined));
   const sensitive = ends.filter((p) => isSensitive(p));
   if (sensitive.length) return fail('sensitive', [...new Set(sensitive)]);
   const aliases = new Map();
   for (const p of new Set(ends)) {
-    const key = p.normalize('NFC').toLowerCase();
+    const key = p.toLowerCase();
     aliases.set(key, [...(aliases.get(key) ?? []), p]);
   }
   const unsafe = rows.filter((r) => r.lossy).map((r) => r.path).concat(ends.filter((p) => UNSAFE.test(p) || !canonical(p)),
     [...aliases.values()].filter((list) => list.length > 1).flat());
   if (unsafe.length) return fail('unsafe-path', [...new Set(unsafe)]);
-  const irregular = rows.filter((r) => r.status !== 'M' || r.oldMode !== '100644' || r.newMode !== '100644' || r.binary || r.oldPath);
-  if (irregular.length) return fail('not-modified-regular', irregular.map((r) => r.path));
-  const roles = rows.map(({ path }) => {
+  const roleOf = (path) => {
     const source = FAMILY.find((f) => f.source(path));
     if (source) return { path, family: source.name, source: true };
     if (isProductionPath(path)) return { path, family: undefined };
     return { path, family: isShared(path) ? null : FAMILY.find((f) => f.companion(path))?.name };
-  });
+  };
+  const key = (p) => { const r = roleOf(p); return `${!!r.source}:${r.family}`; };
+  const crossed = rows.filter((r) => r.oldPath && key(r.oldPath) !== key(r.path)).flatMap((r) => [r.oldPath, r.path]);
+  if (crossed.length) return fail('mixed', [...new Set(crossed)]);
+  const irregular = rows.filter((r) => r.status !== 'M' || r.oldMode !== '100644' || r.newMode !== '100644' || r.binary || r.oldPath
+    || baseMode(r.path) !== '100644');
+  if (irregular.length) return fail('not-modified-regular', irregular.map((r) => r.path));
+  const roles = rows.map(({ path }) => roleOf(path));
   const unknown = roles.filter((r) => r.family === undefined).map((r) => r.path);
   if (unknown.length) return fail('unknown', unknown);
   const family = roles.find((r) => r.source)?.family;
