@@ -103,7 +103,7 @@ describe("local cluster registry", () => {
       const past = new Date(Date.now() - LOCK_STALE_MS - 1_000);
       utimesSync(lock, past, past);
       const inode = statSync(lock).ino;
-      expect(run("use", "prod")).toMatchObject({ code: 1, err: expect.stringMatching(/registry is busy/i) });
+      expect(run("use", "preprod")).toMatchObject({ code: 1, err: expect.stringMatching(/registry is busy/i) });
       expect(existsSync(path)).toBe(false);
       expect(statSync(lock).ino).toBe(inode);
 
@@ -111,8 +111,8 @@ describe("local cluster registry", () => {
       holder.stdin!.end("1");
       expect(await closed).toEqual([0, null]);
       expect(loadClusterRegistry(path).defaultAlias).toBeNull();
-      expect(run("use", "prod").code).toBe(0);
-      expect(loadClusterRegistry(path).defaultAlias).toBe("prod");
+      expect(run("use", "preprod").code).toBe(0);
+      expect(loadClusterRegistry(path).defaultAlias).toBe("preprod");
       expect(readdirSync(dir)).toEqual(["clusters.json"]);
     } finally {
       if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
@@ -124,12 +124,13 @@ describe("local cluster registry", () => {
     const predefined = loadClusterRegistry(path).clusters;
     seed([...predefined, paired("first"), { ...paired("second"), trust: "unpaired", pairedAt: null }]);
     const all = run("status").out;
-    expect(all).toMatch(/^Default cluster: none\nprod: predefined\nfirst: paired\nsecond: unpaired\n/);
+    expect(all).toMatch(/^Default cluster: none\npreprod: predefined\nprod: predefined\nfirst: paired\nsecond: unpaired\n/);
+    expect(all).toMatch(/\npreprod: not signed in\n/);
     expect(all).toMatch(/\nprod: (not signed in|authentication unavailable)\n/);
     expect(all).toMatch(/\nfirst: authentication unavailable\n/);
     expect(run("use", "first").code).toBe(0);
     expect(run("status").out).toMatch(/^Default cluster: first\nfirst: paired\nfirst: authentication unavailable\n/);
-    expect(run("status", "--cluster", "prod").out).toMatch(/^Default cluster: first\nprod: predefined\nprod: (not signed in|authentication unavailable)\n/);
+    expect(run("status", "--cluster", "preprod").out).toMatch(/^Default cluster: first\npreprod: predefined\npreprod: not signed in\n/);
   });
 
   it("resolves explicit alias, then default, then an error, and requires pairing", () => {
@@ -145,8 +146,7 @@ describe("local cluster registry", () => {
   it("migrates built-ins once with historical destinations and no approval or implicit default", () => {
     const registry = loadClusterRegistry(path);
     expect(registry.defaultAlias).toBeNull();
-    // Remote V6 §1 P: no built-in preprod is migrated.
-    expect(registry.clusters.map(({ alias }) => alias)).toEqual(["prod"]);
+    expect(registry.clusters.map(({ alias }) => alias)).toEqual(["preprod", "prod"]);
     for (const [alias, { issuer, mcpUrl }] of Object.entries(SENTROPIC_ENVIRONMENTS)) {
       expect(registry.clusters.find((cluster) => cluster.alias === alias)).toEqual({
         alias, clusterId: null, discoveryUrl: null, issuer, resources: { mcp: mcpUrl },
@@ -155,11 +155,11 @@ describe("local cluster registry", () => {
       expect(() => resolveClusterDestination(registry, alias)).toThrow(/pair/i);
       expect(resolvePublishConfig({}, dir, { federation: alias, userConfig: {} })).toMatchObject({ issuer, mcpUrl });
     }
-    expect(() => resolvePublishConfig({}, dir, { userConfig: {} })).toThrow(/no cluster selected/);
+    expect(requireClientId(resolvePublishConfig({}, dir, { userConfig: {} }))).toBe("h2a-cli");
     expect(requireClientId(resolvePublishConfig({}, dir, { federation: "prod", userConfig: {} }))).toBe("h2a-cli");
-    expect(run("use", "prod").code).toBe(0);
+    expect(run("use", "preprod").code).toBe(0);
     const before = statSync(path);
-    expect(loadClusterRegistry(path)).toEqual({ ...registry, defaultAlias: "prod" });
+    expect(loadClusterRegistry(path)).toEqual({ ...registry, defaultAlias: "preprod" });
     expect(statSync(path).ino).toBe(before.ino);
     seed([]);
     expect(loadClusterRegistry(path).clusters).toEqual([]);
