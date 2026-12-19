@@ -421,7 +421,7 @@
     },
     {
       "name": "native-host.js",
-      "local": "e966fad84ef598a1",
+      "local": "14b417c6123a52ca",
       "published": "91ea3d984755a64e",
       "outcome": "differing"
     },
@@ -451,7 +451,7 @@
     }
   ],
   "localCounts": {
-    "runtimeDist": 1210,
+    "runtimeDist": 1222,
     "upgradeClosure": 100
   },
   "regen": "MH_L5_ARTIFACTS=$root node scripts/mh-l6-e3c-freeze.mjs (after deliberate local dist change only)"
