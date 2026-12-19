@@ -9,7 +9,7 @@
 import { parseArgs } from "node:util";
 
 import { deriveWebjobSigner } from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-import { foldWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import { V2_KEYS, foldWebjobs } from "@sentropic/h2a-runtime/subcontractors/webjobs";
 import type { ExternalJobRecord, ProcessIdentity, WebjobCode, WebjobMutation }
   from "@sentropic/h2a-runtime/subcontractors/webjobs";
 
@@ -26,8 +26,9 @@ const FLAGS = { key: { type: "string" }, queue: { type: "string" }, model: { typ
 /* The flags the signature covers, in the order the envelope carries them. */
 const ARG_NAMES = ["key", "queue", "model", "label", "order", "pid", "seq", "source", "conductor-uuid",
   "exit-code", "outcome", "active", "slot", "account", "hold-reason"];
-/* Schema v2 keys (H1b), each on the one verb whose line may carry it; the schema judges the value. */
-const V2_FLAG_VERB: Readonly<Record<string, Verb>> = { slot: "enqueue", account: "enqueue", "hold-reason": "end" };
+/* Schema v2 keys (H1b), each on the one verb whose line may carry it, read from the schema's own V2_KEYS. */
+const V2_FLAG_VERB: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(V2_KEYS)
+  .flatMap(([verb, keys]) => keys.map(name => [name.replace(/[A-Z]/gu, upper => `-${upper.toLowerCase()}`), verb])));
 
 /** A refusal: the exit code, plus a static reason the caller may see. */
 export class Refusal extends Error {
