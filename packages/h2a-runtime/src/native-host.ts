@@ -758,7 +758,7 @@ export function startNativeSession(
       }
       const foreground = applicationForeground(state);
       const agentPid = nativeAgentPid({ ...foreground, pid: state.pid });
-      observeProvider(state.pid, providerForeground(state));
+      observeProvider(state.pid, providerForeground(state), state);
       return { result: { name, slug, pid: state.pid, ...(agentPid !== undefined ? { agentPid } : {}), foreground }, workerPid: state.pid };
     } finally {
       rmSync(envDir, { recursive: true, force: true });
@@ -927,7 +927,7 @@ export async function startNativeSessionSingleShot(
         }
         throw new Error(`native host did not return a session state for ${slug}`);
       }
-      if (!record.adopted) observeProvider(record.pid, providerForeground(record as NativeSessionState));
+      if (!record.adopted) observeProvider(record.pid, providerForeground(record as NativeSessionState), record as NativeSessionState);
       const socketPath = record.socketPath ?? "";
       const generation = typeof (record as { generation?: unknown }).generation === "string"
         ? (record as { generation: string }).generation : "";
