@@ -57,21 +57,21 @@ defineExpose({ openCitation });
     <p>{{ volume.sources }} sources · {{ volume.bytes }} octets · consultation estimée : {{ volume.consultationMinutes }} minute(s), à six octets par mot, hors budget {{ dossier.kind === 'report' ? 'de lecture principal' : 'de décision' }}.</p>
     <section aria-label="Sources" class="bibliography">
       <h3>Sources</h3>
-      <ol><li v-for="entry in entries" :id="entry.anchorId" :key="entry.anchorId" tabindex="-1">
+      <ol><li v-for="entry in entries" :id="entry.anchorId" :data-anchor-id="entry.citation.id" :key="entry.anchorId" tabindex="-1">
         {{ entry.citation.label }} · {{ entry.source.title }} · <button class="source-location" @click="openSource(entry.source.id, entry.citation.locator)">{{ entry.location }}</button> ·
         <a v-if="props.target === 'artifact'" :href="`data:application/octet-stream;base64,${entry.source.data}`" target="_blank" rel="noopener">Ouvrir dans un nouvel onglet</a><a v-else :href="`#${entry.anchorId}`" @click="download($event, entry.source)">Télécharger</a> ·
         <button class="citation-return" @click="returnToCitation(entry.anchorId)">Retour au texte</button>
       </li></ol>
     </section>
     <SourceViewer v-if="active" :key="active.id" :source="active" :locator="locator" :visit="visit" :target="props.target" @back="back" />
-    <details open><summary>Catalogue des sources</summary><ul><li v-for="source in dossier.sources" :key="source.id"><button @click="openSource(source.id)">Consulter {{ source.title }}</button> · {{ source.size }} octets</li></ul></details>
-    <article v-for="group in dossier.evidenceGroups" :key="group.id"><Prose :markdown="group.summary" />
+    <details open><summary>Catalogue des sources</summary><ul><li v-for="source in dossier.sources" :key="source.id" :data-anchor-id="source.id"><button @click="openSource(source.id)">Consulter {{ source.title }}</button> · {{ source.size }} octets</li></ul></details>
+    <article v-for="group in dossier.evidenceGroups" :key="group.id" :data-anchor-id="group.id"><Prose :markdown="group.summary" />
       <Citation v-for="id in group.citationRefs" :key="id" :dossier="dossier" :id="id" />
       <div v-if="thumbs.get(group.id)" class="evidence-thumbs"><figure v-for="thumb in thumbs.get(group.id)" :key="thumb.sourceId">
         <img :src="thumb.src" :alt="thumb.alt" :width="thumb.width" :height="thumb.height" loading="lazy" decoding="async"><figcaption>{{ thumb.caption }}</figcaption></figure></div>
       <button v-for="id in group.sourceRefs" :key="id" @click="openSource(id)">Source : {{ dossier.sources.find(s => s.id === id).title }}</button>
     </article>
-    <details v-for="annex in dossier.annexes" :key="annex.id" @toggle="e => e.currentTarget.open ? expanded.add(annex.id) : expanded.delete(annex.id)">
+    <details v-for="annex in dossier.annexes" :key="annex.id" :data-anchor-id="annex.id" @toggle="e => e.currentTarget.open ? expanded.add(annex.id) : expanded.delete(annex.id)">
       <summary><span>{{ annex.title }}</span> — <InlineProse :text="annex.summary" /></summary>
       <template v-if="expanded.has(annex.id)">
         <template v-for="(block, index) in annex.blocks" :key="index">
