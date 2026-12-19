@@ -1,20 +1,4 @@
-/**
- * Tests for WP-G1b: claimable conductor (append-only claims store + conductorFor
- * precedence update + CLI/MCP claim|release verbs).
- *
- * Scenarios:
- * 1. Claims store: claim then release → no active claim.
- * 2. Two claims (A earlier, B later) both live → activeConductorClaims returns
- *    [A, B] (A first); conductorFor → conductor = A.
- * 3. A releases → conductor = B.
- * 4. A claim by a NON-live instance is ignored by conductorFor (must be live
- *    in-workspace candidate).
- * 5. CLI: `conductor claim --instance <self>` then `conductor` resolves
- *    conductor=self; `conductor release` → conductor=null (if sole claimant).
- * 6. MCP: h2a_conductor_claim returns the resolved conductor; release frees it.
- * 7. `claimedBy` field: claim-based resolution sets claimedBy; role-based sets null.
- */
-
+import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -24,7 +8,6 @@ import test from "node:test";
 
 import {
   activeConductorClaims,
-  appendConductorClaim,
   conductorFor,
   createLocalStore,
   createMcpServer,
@@ -34,7 +17,7 @@ import {
   writePresence
 } from "../dist/index.js";
 import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
+
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -86,14 +69,13 @@ function registerInstance(store, id, roles) {
   });
 }
 
-test("an rc.11 path claim keeps its rank after upgrade and a path release cancels it", t => {
-  mkdirSync(qualificationRoot, { recursive: true });
-  const checkout = realpathSync(mkdtempSync(join(qualificationRoot, "claim-upgrade-")));
+test("an rc.11 path claim with uncertain clone blocks election and unverified release", t => {
+  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "claim-upgrade-")));
   t.after(() => rmSync(checkout, { recursive: true, force: true }));
-  const env = qualifiedEnvironment(checkout);
+  const env = { PATH: process.env.PATH, HOME: checkout };
   const git = (...args) => execFileSync("git", args, { cwd: checkout, env, stdio: "pipe" });
   git("init", "-q");
-  git("-c", "user.name=Test Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture");
+  fixtureCommit(checkout);
 
   const root = join(checkout, ".h2a");
   const store = createLocalStore({ root });
@@ -110,19 +92,17 @@ test("an rc.11 path claim keeps its rank after upgrade and a path release cancel
   for (const instance of [first, second]) {
     writePresence(root, makeSession({ instance, workspace: { id: workspaceId, path: checkout, host: "claude", label: "fixture" } }));
   }
-  appendConductorClaim(root, { type: "claim", workspaceId: legacyId, instance: first, at: "2026-01-01T00:01:00.000Z" });
-  appendConductorClaim(root, { type: "claim", workspaceId, instance: second, at: "2026-01-01T00:02:00.000Z" });
+  seedClaimHistory(root, { type: "claim", workspaceId: legacyId, instance: first, at: "2026-01-01T00:01:00.000Z" });
+  seedClaimHistory(root, { type: "claim", workspaceId, instance: second, at: "2026-01-01T00:02:00.000Z" });
   // A delayed older release cannot erase the first claim across ids.
-  appendConductorClaim(root, { type: "release", workspaceId, instance: first, at: "2026-01-01T00:00:00.000Z" });
+  seedClaimHistory(root, { type: "release", workspaceId, instance: first, at: "2026-01-01T00:00:00.000Z" });
   const mcp = createMcpServer({ root, store });
   const call = args => mcp.callTool("h2a_conductor", args);
-  assert.equal(call({ workspacePath: checkout }).conductor, first);
-  assert.equal(call({ workspaceId }).conductor, first);
-
+  assert.equal(call({ workspacePath: checkout }).conductor, null);
+  assert.equal(call({ workspaceId }).conductor, null);
   const streams = captureStreams(checkout);
-  assert.equal(runCli(["conductor", "release", "--instance", first, "--workspace", checkout, "--root", root], streams), 0);
-  assert.equal(JSON.parse(streams.stdoutText).conductor, second);
-  assert.equal(call({ workspaceId }).conductor, second);
+  assert.equal(runCli(["conductor", "release", "--instance", first, "--workspace", checkout, "--root", root], streams), 2);
+  assert.equal(listConductorClaims(root).length, 3);
 });
 
 // ---------------------------------------------------------------------------
@@ -134,8 +114,8 @@ test("claims store: claim then release → no active claim for that instance", (
     createLocalStore({ root });
     const instance = "claude:a:aaaaaaaaaaaa";
 
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance, at: "2026-01-01T00:00:00.000Z" });
-    appendConductorClaim(root, { type: "release", workspaceId: WS_A, instance, at: "2026-01-01T00:01:00.000Z" });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance, at: "2026-01-01T00:00:00.000Z" });
+    seedClaimHistory(root, { type: "release", workspaceId: WS_A, instance, at: "2026-01-01T00:01:00.000Z" });
 
     const all = listConductorClaims(root);
     assert.equal(all.length, 2, "both events persisted");
@@ -149,9 +129,9 @@ test("claims store: claim then release → no active claim for that instance", (
 
 // ---------------------------------------------------------------------------
 // Test 2: Two claims both live → activeConductorClaims returns [A, B] (A first);
-//          conductorFor → conductor = A
+//          conductorFor → conductor = null
 // ---------------------------------------------------------------------------
-test("claims store: two claims (A earlier, B later) both live → conductor = A", () => {
+test("claims store: two claims (A earlier, B later) both live → conductor = null", () => {
   const root = tmpRoot("h2a-claim-t2-");
   try {
     const store = createLocalStore({ root });
@@ -161,9 +141,9 @@ test("claims store: two claims (A earlier, B later) both live → conductor = A"
     registerInstance(store, instanceB, ["AGENTS"]);
 
     // A claims first (earlier `at`)
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:00:00.000Z" });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:00:00.000Z" });
     // B claims second (later `at`)
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: instanceB, at: "2026-01-01T00:01:00.000Z" });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: instanceB, at: "2026-01-01T00:01:00.000Z" });
 
     const active = activeConductorClaims(root, WS_A);
     assert.equal(active.length, 2, "two active claimants");
@@ -175,8 +155,8 @@ test("claims store: two claims (A earlier, B later) both live → conductor = A"
     writePresence(root, makeSession({ sessionId: "sess:b1", instance: instanceB, workspace: { id: WS_A, path: "/fake/ws-a", host: "codex", label: "ws-a" } }));
 
     const result = conductorFor({ root, workspaceId: WS_A });
-    assert.equal(result.conductor, instanceA, "earliest active claimant wins");
-    assert.equal(result.claimedBy, instanceA, "claimedBy = instanceA");
+    assert.equal(result.conductor, null, "multiple standing claims require reconciliation");
+    assert.equal(result.claimedBy, null);
     assert.equal(result.live, true);
     assert.equal(result.candidates.length, 2);
   } finally {
@@ -196,8 +176,8 @@ test("claims store: A releases → conductor = B", () => {
     registerInstance(store, instanceA, ["AGENTS"]);
     registerInstance(store, instanceB, ["AGENTS"]);
 
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:00:00.000Z" });
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: instanceB, at: "2026-01-01T00:01:00.000Z" });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:00:00.000Z" });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: instanceB, at: "2026-01-01T00:01:00.000Z" });
 
     // Both live
     writePresence(root, makeSession({ sessionId: "sess:a1", instance: instanceA, workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
@@ -205,10 +185,10 @@ test("claims store: A releases → conductor = B", () => {
 
     // Verify A is conductor initially
     const before = conductorFor({ root, workspaceId: WS_A });
-    assert.equal(before.conductor, instanceA);
+    assert.equal(before.conductor, null);
 
     // A releases
-    appendConductorClaim(root, { type: "release", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:02:00.000Z" });
+    seedClaimHistory(root, { type: "release", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:02:00.000Z" });
 
     const after = conductorFor({ root, workspaceId: WS_A });
     assert.equal(after.conductor, instanceB, "after A releases, B becomes conductor");
@@ -231,7 +211,7 @@ test("conductorFor: claim by non-live instance is ignored (must be live candidat
     registerInstance(store, instanceB, ["AGENTS"]);
 
     // instanceA claims but is NOT live
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:00:00.000Z" });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:00:00.000Z" });
 
     // Only instanceB is live
     writePresence(root, makeSession({ sessionId: "sess:b1", instance: instanceB, workspace: { id: WS_A, path: "/fake/ws-a", host: "codex", label: "ws-a" } }));
@@ -247,61 +227,18 @@ test("conductorFor: claim by non-live instance is ignored (must be live candidat
 });
 
 // ---------------------------------------------------------------------------
-// Test 5: CLI conductor claim → conductor=self; release → conductor=null
-// ---------------------------------------------------------------------------
-test("CLI conductor claim sets conductor=self; release frees it", () => {
+test("CLI refuses unverified claim and release without mutation", t => {
   const root = tmpRoot("h2a-claim-cli-");
-  const dir = root.replace("/.h2a", "");
-  try {
-    const store = createLocalStore({ root });
-    const instance = "claude:self:cccccccccccc";
-    registerInstance(store, instance, ["AGENTS"]);
-
-    // Make the instance live in WS_A
-    writePresence(root, makeSession({
-      sessionId: "sess:self1",
-      instance,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" }
-    }));
-
-    // Claim
-    const claimStreams = captureStreams(dir);
-    const claimRc = runCli(
-      ["conductor", "claim", "--instance", instance, "--workspace", WS_A, "--root", root],
-      claimStreams
-    );
-    assert.equal(claimRc, 0, `claim should exit 0 (stderr: ${claimStreams.stderrText})`);
-    const claimResult = JSON.parse(claimStreams.stdoutText);
-    assert.equal(claimResult.conductor, instance, "after claim, conductor=self");
-    assert.equal(claimResult.claimedBy, instance, "claimedBy=self after claim");
-    assert.equal(claimResult.live, true);
-
-    // Verify with plain conductor
-    const resolveStreams = captureStreams(dir);
-    const resolveRc = runCli(
-      ["conductor", "--workspace", WS_A, "--root", root],
-      resolveStreams
-    );
-    assert.equal(resolveRc, 0);
-    const resolveResult = JSON.parse(resolveStreams.stdoutText);
-    assert.equal(resolveResult.conductor, instance, "conductor still resolves to self");
-
-    // Release
-    const releaseStreams = captureStreams(dir);
-    const releaseRc = runCli(
-      ["conductor", "release", "--instance", instance, "--workspace", WS_A, "--root", root],
-      releaseStreams
-    );
-    assert.equal(releaseRc, 0, `release should exit 0 (stderr: ${releaseStreams.stderrText})`);
-    const releaseResult = JSON.parse(releaseStreams.stdoutText);
-    assert.equal(releaseResult.conductor, null, "after sole claimant releases, conductor=null");
-    assert.equal(releaseResult.claimedBy, null, "claimedBy=null after release");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  t.after(() => rmSync(root.replace("/.h2a", ""), { recursive: true, force: true }));
+  createLocalStore({ root });
+  for (const verb of ["claim", "release"]) {
+    const streams = captureStreams(root);
+    assert.equal(runCli(["conductor", verb, "--instance", "claude:self:cccccccccccc", "--workspace", WS_A, "--root", root], streams), 2);
+    assert.match(streams.stderrText, /unverified/);
+    assert.deepEqual(listConductorClaims(root), []);
   }
 });
 
-// ---------------------------------------------------------------------------
 // Test 5b: CLI conductor claim without --instance returns exit 1
 // ---------------------------------------------------------------------------
 test("CLI conductor claim without --instance exits 1", () => {
@@ -322,58 +259,17 @@ test("CLI conductor claim without --instance exits 1", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Test 6: MCP h2a_conductor_claim returns the resolved conductor
-// ---------------------------------------------------------------------------
-test("MCP h2a_conductor_claim sets conductor=self; h2a_conductor_release frees it", () => {
+test("MCP without verified identity has no write path", t => {
   const root = tmpRoot("h2a-claim-mcp-");
-  const dir = root.replace("/.h2a", "");
-  // The #913 gate reads the ambient session class and child markers: this suite
-  // may itself run inside a background h2a session or a job, where a claim is
-  // refused by design.
-  const MARKERS = ["H2A_SESSION_CLASS", "H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"];
-  const savedEnv = Object.fromEntries(MARKERS.map((k) => [k, process.env[k]]));
-  for (const marker of MARKERS) delete process.env[marker];
-  try {
-    const store = createLocalStore({ root });
-    const instance = "claude:mcp-self:dddddddddddd";
-    registerInstance(store, instance, ["AGENTS"]);
-
-    writePresence(root, makeSession({
-      sessionId: "sess:mcp-self1",
-      instance,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" }
-    }));
-
-    const server = createMcpServer({ root });
-
-    // Claim
-    const claimResult = server.callTool("h2a_conductor_claim", {
-      instance,
-      workspaceId: WS_A
-    });
-    assert.ok(!("error" in claimResult), `unexpected error: ${JSON.stringify(claimResult)}`);
-    assert.equal(claimResult.conductor, instance, "after claim, conductor=self");
-    assert.equal(claimResult.claimedBy, instance, "claimedBy=self");
-    assert.equal(claimResult.live, true);
-
-    // Release
-    const releaseResult = server.callTool("h2a_conductor_release", {
-      instance,
-      workspaceId: WS_A
-    });
-    assert.ok(!("error" in releaseResult), `unexpected error: ${JSON.stringify(releaseResult)}`);
-    assert.equal(releaseResult.conductor, null, "after release, conductor=null");
-    assert.equal(releaseResult.claimedBy, null, "claimedBy=null");
-  } finally {
-    for (const marker of MARKERS) {
-      if (savedEnv[marker] === undefined) delete process.env[marker];
-      else process.env[marker] = savedEnv[marker];
-    }
-    rmSync(dir, { recursive: true, force: true });
+  t.after(() => rmSync(root.replace("/.h2a", ""), { recursive: true, force: true }));
+  const server = createMcpServer({ root, focusEnv: { H2A_SESSION_CLASS: "human" } });
+  for (const verb of ["claim", "release"]) {
+    const result = server.callTool("h2a_conductor_" + verb, { instance: "claude:self:cccccccccccc", workspaceId: WS_A });
+    assert.match(result.error, /unverified/);
+    assert.deepEqual(listConductorClaims(root), []);
   }
 });
 
-// ---------------------------------------------------------------------------
 // Test 6b: MCP h2a_conductor_claim without instance returns error
 // ---------------------------------------------------------------------------
 test("MCP h2a_conductor_claim without instance returns error", () => {
@@ -406,7 +302,7 @@ test("conductorFor: role-based resolution sets claimedBy=null", () => {
     }));
 
     const result = conductorFor({ root, workspaceId: WS_A });
-    assert.equal(result.conductor, conductor, "role-based resolution finds conductor");
+    assert.equal(result.conductor, null, "registration alone cannot elect");
     assert.equal(result.claimedBy, null, "claimedBy=null for role-based resolution");
   } finally {
     rmSync(root.replace("/.h2a", ""), { recursive: true, force: true });
@@ -424,7 +320,7 @@ test("claims are workspace-scoped: WS_B claim does not affect WS_A resolution", 
     registerInstance(store, instance, ["AGENTS"]);
 
     // Claim in WS_B
-    appendConductorClaim(root, { type: "claim", workspaceId: WS_B, instance, at: "2026-01-01T00:00:00.000Z" });
+    seedClaimHistory(root, { type: "claim", workspaceId: WS_B, instance, at: "2026-01-01T00:00:00.000Z" });
 
     writePresence(root, makeSession({
       sessionId: "sess:a1",
