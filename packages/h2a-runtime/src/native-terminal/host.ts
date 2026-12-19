@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { laneAuthBase } from "../lane-account-adapters.js";
 import { LaneAccountSourceError, validCredentialValue } from "../lane-account-source.js";
 import { createSecretStreamScrubber, type SecretStreamScrubber } from "../secret-scrubber.js";
 
@@ -757,7 +758,7 @@ const privateDir = (path: string): boolean => { // owned by this uid, 0700, neve
   return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
 };
 /**
- * Read the single-line secret of a redact file confined to the lane-auth handoff `<…>/h2a-lane-auth/<lane>-<16 hex>/redact`
+ * Read the single-line secret of a redact file confined to the lane-auth handoff `<laneAuthBase()>/<lane>-<16 hex>/redact`
  * (normalized, no symlinked component, private lane and lane-root dirs). A path outside it is refused before any open or
  * unlink and kept; inside it the file is unlinked whatever happens, so the secret never crosses the socket nor outlives
  * the create on disk. Refuses a symlink, a non-regular, foreign or shared file, an oversized, empty or multi-line value.
@@ -767,7 +768,7 @@ function consumeRedactFile(path: string): string {
   let real: string | undefined;
   try { real = realpathSync(laneDir); } catch { /* refused below */ }
   if (!isAbsolute(path) || resolve(path) !== path || basename(path) !== "redact" || real !== laneDir ||
-      !/^[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$/.test(basename(laneDir)) || basename(dirname(laneDir)) !== "h2a-lane-auth" ||
+      !/^[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$/.test(basename(laneDir)) || dirname(laneDir) !== laneAuthBase() ||
       !privateDir(laneDir) || !privateDir(dirname(laneDir))) {
     throw new TypeError("terminal redactFile must be the redact file of a private lane-auth handoff directory");
   }
@@ -790,9 +791,9 @@ function consumeRedactFile(path: string): string {
     unlinkSync(path);
   }
 }
-type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
-/** First create step, before spawn: consume the one-shot file (unlinked even on refusal) into a late-bound scrubber. */
-function redactScrubber({ redactFile }: NativeTerminalCreateOptions): BoundScrubber | undefined {
+export type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
+/** Consume the one-shot file (unlinked even on refusal) into a late-bound scrubber; the socket calls it at frame parse. */
+export function redactScrubber(redactFile: string | undefined): BoundScrubber | undefined {
   if (redactFile === undefined) return undefined;
   let sink = (_text: string): void => {};
   const scrubber = createSecretStreamScrubber([consumeRedactFile(redactFile)], { emit: (text) => sink(text) });
@@ -1194,14 +1195,13 @@ export class NativeTerminalHost {
     return { ...this.#pgidGuardCounters };
   }
 
-  async createAsync(options: NativeTerminalCreateOptions, signal?: AbortSignal): Promise<NativeTerminalSessionState> {
-    // Consumed before the abortable registry wait: a create cancelled while queued still leaves no one-shot file.
-    const scrubber = redactScrubber(options);
+  async createAsync(options: NativeTerminalCreateOptions, signal?: AbortSignal,
+    scrubber = redactScrubber(options.redactFile)): Promise<NativeTerminalSessionState> { // consumed before the abortable wait
     return withNativeCreationRegistryTurn(this.#registryPath ?? resolveRegistryPath(), () => this.#create(options, scrubber), signal);
   }
 
   create(options: NativeTerminalCreateOptions): NativeTerminalSessionState {
-    return this.#create(options, redactScrubber(options));
+    return this.#create(options, redactScrubber(options.redactFile));
   }
 
   #create(options: NativeTerminalCreateOptions, scrubber: BoundScrubber | undefined): NativeTerminalSessionState {

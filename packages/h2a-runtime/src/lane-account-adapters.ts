@@ -97,6 +97,9 @@ export const PROVIDER_ACCOUNT_ADAPTERS: Readonly<Record<LaneAccountProfile, Prov
 });
 
 /** Write the one-shot handoff for one lane under the private runtime root; any failure removes the lane dir. */
+/** The per-user lane-auth base: every handoff is a direct child of it (also the native host's redactFile boundary). */
+export const laneAuthBase = (): string => join(dirname(resolvePrivateRuntimeRoot()), "h2a-lane-auth");
+
 export function prepareLaneCredentialInjection(profile: string, material: LaneCredentialMaterial,
   opts: PrepareLaneCredentialOptions): LaneCredentialInjection {
   if (opts.gateway === "required") fail("account-source-gateway-conflict", "an explicit account source cannot use a required gateway");
@@ -113,7 +116,7 @@ export function prepareLaneCredentialInjection(profile: string, material: LaneCr
   }
   let dir: string | undefined;
   try {
-    const laneRoot = join(dirname(resolvePrivateRuntimeRoot()), "h2a-lane-auth");
+    const laneRoot = laneAuthBase();
     assertOutsideCheckout(laneRoot);
     const root = resolvePrivateRuntimeRoot(laneRoot);
     const candidate = join(root, `${opts.laneId}-${randomBytes(8).toString("hex")}`);
