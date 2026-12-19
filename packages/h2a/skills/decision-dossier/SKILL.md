@@ -7,6 +7,10 @@ description: Author, validate, preview, publish and review Focus decision dossie
 
 ## When
 
+**Role boundary:** apply **Owner-request role boundary** in the h2a skill. For an owner request, a separate max-effort analyst sizes, authors, validates, and prepares the Focus dossier; the conductor never authors or publishes a decision dossier and only relays the analyst's dossier unchanged.
+
+**Owner decisions (DEC-120):** Q1 (« A : max littéral ») — require literal `max` on a permitted model; if none is available, work waits even when an `xhigh` seat is free (never silently substitute `xhigh`). Q2 (« A : toi seul ») — only the owner selects an extract when boundaries are unclear; an instruction to send an extract never expands permission to the surrounding turn.
+
 Defer to `present-decision` to choose the right effort level for the owner's stakes:
 
 - **Decide-and-trace** — local, readily reversible, clear existing pattern.
