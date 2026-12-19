@@ -33,7 +33,16 @@ Record it for async review, with no native question and no reminders. For the re
 cross-session rules, evidence and closure, apply **Owner gates across sessions** in the h2a skill.
 Continue independent work while a gate is pending.
 
+**Conductor exception for owner requests:** apply **Owner-request role boundary** in the h2a skill.
+When conducting an owner request, the conductor collects, traces, and relays the authorized words
+verbatim to a separate max-effort analyst, and presents that analyst's questions and decision
+dossiers unchanged — it never interprets, classifies, selects an extract (owner-only), proposes a
+solution, or drafts a question or dossier.
+
 ## Reversible and irreversible decisions
+
+When conducting an owner request, autonomous reversible choices are limited to authorized operational
+coordination — never qualification, classification, proposal, or wording of the owner's request.
 
 1. **Take reversible decisions alone on the AI side (option confirmation at the end of the task if needed)** — *« prendre les décisions réversibles seul côté IA (confirmation d'option en fin de tâche si besoin) »*:
    Decide a reversible choice alone without interrupting the owner. Ask for option confirmation at the end of the task only if needed.
