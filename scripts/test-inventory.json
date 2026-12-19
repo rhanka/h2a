@@ -516,6 +516,7 @@
   "packages/h2a/test/feed-local-reader.test.js": [],
   "packages/h2a/test/fixtures.test.js": [],
   "packages/h2a/test/focus-dossier-answers.test.js": [],
+  "packages/h2a/test/focus-dossier-ledger.test.js": [],
   "packages/h2a/test/focus-h2a-target.test.js": [],
   "packages/h2a/test/focus-serve.test.js": [],
   "packages/h2a/test/gate-execution-evidence.test.js": [],
