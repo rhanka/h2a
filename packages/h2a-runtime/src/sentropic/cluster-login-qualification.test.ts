@@ -164,15 +164,59 @@ describe("h2a cluster login — no built-in preprod and no fallback", () => {
     // Legacy origin-keyed records that a scoped read of "company" would migrate into its federation namespace.
     writeFileSync(authFilePath(HOME), `${JSON.stringify({ [serverKey(company.mcpUrl)]: { server: serverKey(company.mcpUrl), issuer: company.issuer, federation: "company",
       resource: company.mcpUrl, accessToken: "company-legacy-token", expiresAt: "2099-01-01T00:00:00.000Z", subject: "user-fixture" } }, null, 2)}\n`, { mode: 0o600 });
-    writeBinding({ localWorkspace: workspace, federation: "company", server: company.mcpUrl, workspaceId: "ws-company-fixture", subject: "user-fixture" }, HOME);
+    writeBinding({ localWorkspace: workspace, federation: "company", server: company.mcpUrl, workspaceId: "ws-company-fixture", subject: "user-fixture", boundAt: "2026-01-01T00:00:00.000Z" }, HOME);
     const snapshot = () => [readFileSync(authFilePath(HOME), "utf8"),
       ...readdirSync(bindingsDir(HOME)).sort().map((name) => `${name}=${readFileSync(join(bindingsDir(HOME), name), "utf8")}`)];
     const before = snapshot();
     const run = await login(["--federation", "prod", "--json"], { verb: "status", workspace });
     expect(run.code).toBe(0);
-    const status = JSON.parse(run.out) as { federations: { federation: string }[] };
+    const status = JSON.parse(run.out) as { federations: { federation: string; binding: { workspaceId: string } | null; bindingProblem: string | null }[] };
     expect(status.federations.map(({ federation }) => federation)).toEqual(["prod", "company"]);
+    expect(status.federations[1]).toMatchObject({ binding: { workspaceId: "ws-company-fixture" }, bindingProblem: null });
     expect(snapshot()).toEqual(before);
     expect(run.urls).toEqual([]);
+  });
+  it("every cluster status variant writes nothing: the whole fixture HOME tree keeps its bytes, the absent registry stays absent", async () => {
+    const company = { name: "company", issuer: "https://id.company.example", mcpUrl: "https://mcp.company.example/api/v1/mcp", clientId: "h2a-company" };
+    const workspace = `ws:${"b".repeat(64)}`;
+    mkdirSync(join(HOME, ".config", "sentropic", "h2a"), { recursive: true });
+    writeFileSync(join(HOME, ".config", "sentropic", "h2a", "config.json"), JSON.stringify({ sentropic: { federations: [company] } }));
+    // Legacy origin-keyed token and legacy (unscoped) binding slot: both are migrated by a writing read.
+    writeFileSync(authFilePath(HOME), `${JSON.stringify({ [serverKey(company.mcpUrl)]: { server: serverKey(company.mcpUrl), issuer: company.issuer, federation: "company",
+      resource: company.mcpUrl, accessToken: "company-legacy-token", expiresAt: "2099-01-01T00:00:00.000Z", subject: "user-fixture" } }, null, 2)}\n`, { mode: 0o600 });
+    writeBinding({ localWorkspace: workspace, server: company.mcpUrl, workspaceId: "ws-company-fixture", subject: "user-fixture", boundAt: "2026-01-01T00:00:00.000Z" }, HOME);
+    const tree = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      return entry.isDirectory() ? [`${path}/`, ...tree(path)] : [`${path}=${readFileSync(path, "utf8")}`];
+    });
+    const variants = [[], ["--json"], ["--federation", "company"], ["--federation", "company", "--json"], ["--cluster", "company"], ["--cluster", "company", "--json"], ["--federation", "prod"], ["--federation", "prod", "--json"]];
+    for (const registry of [undefined, { version: 1, defaultAlias: "prod", clusters: [{ alias: "prod", clusterId: null, discoveryUrl: null, issuer: company.issuer,
+      resources: { mcp: company.mcpUrl }, endpoints: { mcp: company.mcpUrl }, trust: "predefined", pairedAt: null }] }]) {
+      if (registry !== undefined) writeFileSync(join(HOME, "clusters.json"), `${JSON.stringify(registry, null, 2)}\n`);
+      const before = tree(HOME);
+      for (const args of variants) {
+        await login(args, { verb: "status", workspace });
+        expect({ args, tree: tree(HOME) }).toEqual({ args, tree: before });
+      }
+    }
+    const bound = JSON.parse((await login(["--federation", "company", "--json"], { verb: "status", workspace })).out) as { binding: { workspaceId: string } | null; bindingProblem: string | null };
+    expect(bound.binding?.workspaceId).toBe("ws-company-fixture");
+    expect(bound.bindingProblem).toBeNull();
+  });
+  it("a stored config whose default is the retired built-in preprod keeps explicit selections and never resolves that default implicitly", async () => {
+    const staging = { name: "staging", issuer: "https://id.staging.example", mcpUrl: "https://mcp.staging.example/api/v1/mcp", clientId: "h2a-staging" };
+    const write = (defaultFederation: string) => { mkdirSync(join(HOME, ".config", "sentropic", "h2a"), { recursive: true });
+      writeFileSync(join(HOME, ".config", "sentropic", "h2a", "config.json"), JSON.stringify({ sentropic: { defaultFederation, federations: [staging] } })); };
+    write("preprod");
+    for (const name of ["staging", "prod"]) {
+      const run = await login(["--federation", name, "--json"], { verb: "status" });
+      expect(run.code).toBe(0);
+      expect((JSON.parse(run.out) as { federation: string }).federation).toBe(name);
+    }
+    const implicit = await login(["--json"], { verb: "status" });
+    expect(implicit.code).toBe(1);
+    expect(implicit.err).toMatch(/no cluster selected/u);
+    write("ghost");
+    expect((await login(["--federation", "staging", "--json"], { verb: "status" })).code).toBe(1);
   });
 });
