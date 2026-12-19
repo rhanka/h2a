@@ -14,6 +14,7 @@ import {
   statSync,
   writeFileSync
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { runCli, createMcpServer, createLocalStore } from "../dist/index.js";
@@ -50,7 +51,16 @@ import {
 const MESH = "remote-test";
 const TENANT = "tenant-a";
 const ENDPOINT = "wss://remote.sent-tech.ca/trunk/v1";
-const TEST_ENV = { H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
+// Every env handed to the code under test carries a fixture HOME/XDG dir: an env
+// without them resolves the config dir relative to the cwd and writes into the
+// checkout (share-allowlist.json under packages/h2a/.config).
+const FIXTURE_HOME = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "lh07-home-"));
+const FIXTURE_DIRS = { HOME: FIXTURE_HOME, XDG_CONFIG_HOME: join(FIXTURE_HOME, ".config") };
+test.after(() => rmSync(FIXTURE_HOME, { recursive: true, force: true }));
+// Regression guard for that leak: config dirs a cwd-relative resolution would create.
+const CHECKOUT_CONFIG_DIRS = [...new Set([resolve(".config"), resolve(new URL("../.config", import.meta.url).pathname)])];
+const PREEXISTING_CHECKOUT_CONFIG = CHECKOUT_CONFIG_DIRS.filter((dir) => existsSync(dir));
+const TEST_ENV = { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
 
 function makeIsolation() {
   assert.ok(process.env.TMPDIR && resolve(process.env.TMPDIR) !== "/tmp", "Supply a disposable TMPDIR");
@@ -203,8 +213,8 @@ test("common fixture exposes pinned wet2TextHash and refuses mismatched version 
   );
   // Production flag alone (without H2A_TEST_FAKES=1) must refuse fake trunk & peer
   const fx = makeClientFixture({
-    env: { H2A_REMOTE_CONTROL: "1" },
-    peerEnv: { H2A_REMOTE_CONTROL: "1" }
+    env: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1" },
+    peerEnv: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1" }
   });
   try {
     assert.throws(() => fx.peer.createConnector("prod-only").open(ENDPOINT, { onMessage() {}, onClose() {}, onError() {} }), /fakes-sealed/);
@@ -567,15 +577,17 @@ test("two links and superseded: second client replaces first, first stops with z
 
     // Readable by CLI `remote status` and MCP `h2a_remote_status`
     const cli = captureStreams();
-    const rc = await runCli(["remote", "status", "--root", dirs1.root], cli.streams, { env: { H2A_REMOTE_CONTROL: "1" } });
+    const rc = await runCli(["remote", "status", "--root", dirs1.root], cli.streams, { env: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1" } });
     assert.equal(rc, 0);
     const cliJson = JSON.parse(cli.out());
     assert.equal(cliJson.link?.state, "superseded");
 
     const prevFlag = process.env.H2A_REMOTE_CONTROL;
     const prevOff = process.env.H2A_REMOTE_OFF;
+    const prevDirs = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
     process.env.H2A_REMOTE_CONTROL = "1";
     delete process.env.H2A_REMOTE_OFF;
+    Object.assign(process.env, FIXTURE_DIRS);
     try {
       const server = createMcpServer({ root: dirs1.root, store: createLocalStore({ root: dirs1.root }) });
       const mcpStatus = await server.callTool("h2a_remote_status", {});
@@ -585,6 +597,10 @@ test("two links and superseded: second client replaces first, first stops with z
       if (prevFlag !== undefined) process.env.H2A_REMOTE_CONTROL = prevFlag;
       else delete process.env.H2A_REMOTE_CONTROL;
       if (prevOff !== undefined) process.env.H2A_REMOTE_OFF = prevOff;
+      for (const [key, value] of Object.entries(prevDirs)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
 
     // Advance clock by 10 minutes -> c1 attempt counter stays 1 (0 new attempts)
@@ -1171,7 +1187,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
 
   // Flag off -> zero key access, zero connector, zero timers
   {
-    const fx = makeClientFixture({ env: {}, skipKeyGen: true, skipRegister: true });
+    const fx = makeClientFixture({ env: { ...FIXTURE_DIRS }, skipKeyGen: true, skipRegister: true });
     try {
       const res = fx.client.start();
       assert.equal(res.ok, false);
@@ -1186,7 +1202,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
   // H2A_REMOTE_OFF="1" and " yes " with H2A_REMOTE_CONTROL=1 -> blocks before key read/connect/timer AND sets local kill file!
   for (const val of ["1", " yes "]) {
     const fx = makeClientFixture({
-      env: { H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1", H2A_REMOTE_OFF: val },
+      env: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1", H2A_REMOTE_OFF: val },
       skipKeyGen: true,
       skipRegister: true
     });
@@ -1211,7 +1227,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
 
   // Allowed values of H2A_REMOTE_OFF when kill file absent
   for (const val of [undefined, "", "0", " FALSE "]) {
-    const env = { H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1", ...(val !== undefined ? { H2A_REMOTE_OFF: val } : {}) };
+    const env = { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1", ...(val !== undefined ? { H2A_REMOTE_OFF: val } : {}) };
     const fx = makeClientFixture({ env });
     try {
       const res = fx.client.start();
@@ -1240,7 +1256,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
 
   // Armed reconnect timer: activate H2A_REMOTE_OFF, then kill file, then unset H2A_REMOTE_CONTROL in 3 separate cases
   for (const mode of ["env-off", "kill-file", "flag-off"]) {
-    const env = { H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
+    const env = { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
     const fx = makeClientFixture({ env });
     try {
       fx.client.start();
@@ -1269,7 +1285,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
       // Case 1: H2A_REMOTE_OFF only (no kill file, no link opened)
       const cliEnvOff = captureStreams();
       assert.equal(
-        await runCli(["remote", "status", "--root", dirs.root], cliEnvOff.streams, { env: { H2A_REMOTE_CONTROL: "1", H2A_REMOTE_OFF: " yes " } }),
+        await runCli(["remote", "status", "--root", dirs.root], cliEnvOff.streams, { env: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1", H2A_REMOTE_OFF: " yes " } }),
         0
       );
       const j1 = JSON.parse(cliEnvOff.out());
@@ -1299,7 +1315,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
       setRemoteControlKillFlag(dirs.root);
       const cliFile = captureStreams();
       assert.equal(
-        await runCli(["remote", "status", "--root", dirs.root], cliFile.streams, { env: { H2A_REMOTE_CONTROL: "1" } }),
+        await runCli(["remote", "status", "--root", dirs.root], cliFile.streams, { env: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1" } }),
         0
       );
       const j2 = JSON.parse(cliFile.out());
@@ -1806,7 +1822,7 @@ test("additional LH-07 acceptance edges: handshake_busy, 20s/40s outages, mid-se
 
   // 8f. Active-link kill switch via H2A_REMOTE_OFF closes link within <= 1s and writes local kill flag
   {
-    const env = { H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
+    const env = { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
     const fx = makeClientFixture({ env });
     try {
       fx.client.start();
@@ -2835,4 +2851,12 @@ test("R11 inc-6 gate 19: empty image preserves previously persisted revocation t
   } finally {
     cleanup(dirs);
   }
+});
+
+test("no fixture in this file writes a config dir into the checkout (package or cwd .config)", (t) => {
+  if (PREEXISTING_CHECKOUT_CONFIG.length > 0) {
+    t.skip(`remove the stale ${PREEXISTING_CHECKOUT_CONFIG.join(", ")} first`);
+    return;
+  }
+  assert.deepEqual(CHECKOUT_CONFIG_DIRS.filter((dir) => existsSync(dir)), [], "a fixture env resolved the config dir relative to the checkout");
 });
