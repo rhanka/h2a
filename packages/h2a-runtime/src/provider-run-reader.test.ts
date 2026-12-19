@@ -62,7 +62,8 @@ const sha = (text: string) => createHash("sha256").update(Buffer.from(text)).dig
 const stat = (pid: number, ppid: number, pgrp: number, birth: number) =>
   `${pid} (fixture) S ${ppid} ${pgrp} ${L} ${TTY} ${P} 0 0 0 0 0 0 0 0 0 20 0 1 0 ${birth} 0 0`;
 
-let dir = "", root = "", cwd = "";
+// Each test gets its own provider birth, so the reader's per-birth build cache never carries across tests.
+let dir = "", root = "", cwd = "", birth = 600, births = 600;
 const saved: Record<string, string | undefined> = {};
 const children: ChildProcess[] = [];
 const entry = (host: string) => join(dir, host);
@@ -76,7 +77,7 @@ function live(host: string, args: readonly string[], interpreted = false) {
   vfs.links.set("/proc/self/ns/pid", `pid:[${NS}]`).set("/proc/self/ns/net", `net:[${NET}]`);
   const exe = interpreted ? realpathSync(process.execPath) : entry(host);
   vfs.files.set(`/proc/${L}/stat`, stat(L, 1, L, 500)).set(`/proc/${L}/cmdline`, "bash\0-lc\0fixture\0")
-    .set(`/proc/${L}/task/${L}/children`, `${P}\n`).set(`/proc/${P}/stat`, stat(P, L, P, 600))
+    .set(`/proc/${L}/task/${L}/children`, `${P}\n`).set(`/proc/${P}/stat`, stat(P, L, P, birth))
     .set(`/proc/${P}/cmdline`, cmdline([...(interpreted ? [exe] : []), entry(host), ...args]))
     .set(`/proc/${P}/exe`, interpreted ? "node runtime fixture" : readFileSync(exe, "latin1"));
   vfs.links.set(`/proc/${L}/exe`, "/usr/bin/bash").set(`/proc/${P}/exe`, exe).set(`/proc/${P}/cwd`, cwd)
@@ -89,7 +90,7 @@ function launch(args: readonly string[], host = "claude", native: Native = BOUND
   return providerLaunch(host, entry(host), args, cwd, RUN, "human", { PATH: dir })(L, terminal, native ?? undefined);
 }
 
-/** The caller-writable declaration the previous reader trusted as qualification. */
+/** A caller-writable declaration in the store, which never qualifies a build. */
 function declare(host: string, mode: string, build: string) {
   mkdirSync(join(root, "provider-qualifications"), { recursive: true, mode: 0o700 });
   writeFileSync(join(root, "provider-qualifications", digest([host, mode, build])),
@@ -98,7 +99,6 @@ function declare(host: string, mode: string, build: string) {
 /** Models a qualified build through the substituted qualification module. */
 function qualify(host = "claude", mode = "--session-id", build = sha(BUILD)) {
   vfs.qualified.add(JSON.stringify([host, mode, build]));
-  declare(host, mode, build);
 }
 
 const none = { complete: true, runs: [] };
@@ -115,6 +115,7 @@ function sibling() {
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "prr-")));
   cwd = dir;
+  birth = births += 10;
   root = join(dir, "store");
   for (const host of ["claude", "codex"]) writeFileSync(entry(host), BUILD, { mode: 0o700 });
   for (const key of [...ORIGIN, "H2A_ROOT"]) { saved[key] = process.env[key]; delete process.env[key]; }
@@ -144,7 +145,7 @@ describe("15b-1 trusted provider run reader", () => {
 
   test("PID reuse: another process born under the recorded pid is not a run", () => {
     launch(ARGS); qualify();
-    vfs.files.set(`/proc/${P}/stat`, stat(P, L, P, 999));
+    vfs.files.set(`/proc/${P}/stat`, stat(P, L, P, birth + 5));
     expect(readPinnedProviderRuns(root)).toEqual(none);
   });
 
@@ -212,12 +213,14 @@ describe("15b-1 trusted provider run reader", () => {
 describe("15b-1 review fixes", () => {
   test("claude: a session id after end-of-options, as an option value or after other options pins nothing", () => {
     qualify();
-    for (const args of [["--", "--session-id", PIN], ["--append-system-prompt", "--session-id", PIN], ["--model", "fixture", "--session-id", PIN],
+    for (const args of [["--", "--session-id", PIN], ["--add-dir", PIN, "--", "--session-id"], ["--append-system-prompt", "--session-id", PIN], ["--model", "fixture", "--session-id", PIN],
       ["--session-id", PIN, "-c"], ["--session-id", PIN, "--session-id=" + OTHER]]) {
       rmSync(launches(), { recursive: true, force: true });
       expect(launch(args)?.pin, args.join(" ")).toBeUndefined();
       expect(readPinnedProviderRuns(root)).toEqual(none);
     }
+    rmSync(launches(), { recursive: true, force: true });
+    expect(launch(["--session-id", PIN, "--", "--resume"])?.pin).toBe(PIN);
   });
 
   test("codex: `resume` after end-of-options, as an option value or outside the subcommand position pins nothing", () => {
@@ -278,6 +281,10 @@ describe("15b-1 review fixes", () => {
     expect(readPinnedProviderRuns(root)).toEqual(none);
     qualify();
     expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    // The running build is cached per process birth, so the denial is shown on a new birth.
+    rmSync(launches(), { recursive: true, force: true });
+    birth += 1;
+    launch(ARGS);
     vfs.denied.add(`/proc/${P}/exe`);
     expect(readPinnedProviderRuns(root)).toEqual(refused);
   });
@@ -290,6 +297,7 @@ describe("15b-1 review fixes", () => {
     writeFileSync(entry("claude"), script + "// changed\n");
     qualify("claude", "--session-id", sha(script + "// changed\n"));
     qualify("claude", "--session-id", sha(script));
+    qualify("claude", "--session-id", sha("node runtime fixture"));
     expect(readPinnedProviderRuns(root)).toEqual(none);
   });
 

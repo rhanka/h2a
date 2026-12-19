@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync,
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync,
   writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { launchChildren } from "./native-terminal/application-facet.js";
 import { readPtyProcess } from "./proc-cpu.js";
 import { readProcessFrame } from "./proc-identity.js";
+import { qualifiedBuild } from "./provider-qualification.js";
 const digest = (args: readonly string[]) => createHash("sha256").update(JSON.stringify(args)).digest("hex");
 function frame(pid: number) {
   const p = readPtyProcess(pid), { machineId, bootId, pidNamespace, nsNet } = readProcessFrame();
@@ -19,11 +20,13 @@ type Launch = { leader: number; entry: string; invocation: string; cwd: string; 
   pin?: string | undefined; generation?: string | undefined; incarnation?: string | undefined };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PIN_FLAG: Record<string, string> = { claude: "--session-id", codex: "resume" };
-// One explicit h2a launch pin (Claude `--session-id <uuid>`, Codex `resume <id>`); a repeat or any resume/continue/fork form pins nothing.
+// One explicit h2a launch pin, accepted only where no parser can read it otherwise: Claude `--session-id <uuid>` as the
+// first two arguments, Codex `resume <uuid>` as the subcommand and its first positional. Any later session, resume,
+// continue, fork or --last token before an end-of-options delimiter pins nothing.
 function pinOf(host: string, args: readonly string[]): string | undefined {
-  const flag = PIN_FLAG[host], at = flag ? args.indexOf(flag) : -1;
-  const banned = host === "claude" ? /^(-r|-c|--resume|--continue|--fork-session)$|^--(session-id|resume)=/ : /^(--last|fork|exec|e)$/;
-  return at >= 0 && args.lastIndexOf(flag!) === at && !args.some(a => banned.test(a)) && UUID.test(args[at + 1] ?? "") ? args[at + 1] : undefined;
+  const end = args.indexOf("--"), rest = args.slice(2, end < 0 ? undefined : end);
+  const banned = host === "claude" ? /^(-[^-]*[rc]|--(resume|continue|fork-session|session-id)(=|$))/ : /^(--last|--all|resume|fork|exec|e)$/;
+  return PIN_FLAG[host] && args[0] === PIN_FLAG[host] && UUID.test(args[1] ?? "") && !rest.some(a => banned.test(a)) ? args[1] : undefined;
 }
 function observe(launch: Launch) {
   const { leader, entry, invocation, cwd, group } = launch, root = readPtyProcess(leader)!;
@@ -103,26 +106,25 @@ export function directProvider(root: string, attachmentId: string): ProviderEvid
   } catch { return; }
 }
 
-/** Reads an owner-only regular file without following a link. */
+/** Reads an owner-only regular file without following a link; a FIFO or device is refused without blocking. */
 function ownFile(path: string): string {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const s = fstatSync(fd);
     if (!s.isFile() || s.uid !== process.getuid?.() || (s.mode & 0o077) !== 0) throw Error("unsafe record");
     return readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
 }
+// The build is the running executable read through /proc/<pid>/exe, cached per process birth (a running image cannot
+// be rewritten). An interpreted provider has no such association with its script, so it is never qualified.
 const builds = new Map<string, string>();
-// Source-gap (RULING-15b): no host is qualified. Remote needs redacted evidence, per installed build and pin mode,
-// that the pin fixes the conversation for the process lifetime. Missing or unreadable evidence qualifies nothing.
-function qualified(root: string, launch: Launch) {
-  try {
-    const s = statSync(launch.entry), key = [launch.entry, s.dev, s.ino, s.size, s.mtimeMs].join();
-    const build = builds.get(key) ?? createHash("sha256").update(readFileSync(launch.entry)).digest("hex"), mode = PIN_FLAG[launch.host]!;
-    builds.set(key, build);
-    const evidence = ownFile(join(root, "provider-qualifications", digest([launch.host, mode, build])));
-    return evidence === JSON.stringify({ host: launch.host, mode, build, scope: "process-lifetime" });
-  } catch { return false; }
+const runningBuild = (key: string, pid: number) => builds.get(key) ?? createHash("sha256").update(readFileSync(`/proc/${pid}/exe`)).digest("hex");
+// Established absence of the /proc entry is no run; any other read or parse failure leaves the scan unprovable.
+function birth(pid: number) {
+  try { readFileSync(`/proc/${pid}/stat`); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; }
+  const p = readPtyProcess(pid);
+  if (!p) throw Error("unreadable provider stat");
+  return p.birth;
 }
 export type PinnedProviderRun = { readonly evidence: ReturnType<typeof observe>; readonly pin: string; readonly nativeId: string;
   readonly generation: string; readonly incarnation: string; readonly leader: number };
@@ -131,19 +133,23 @@ export type PinnedProviderRun = { readonly evidence: ReturnType<typeof observe>;
 export function readPinnedProviderRuns(root: string): { readonly complete: boolean; readonly runs: readonly PinnedProviderRun[] } {
   const runs: PinnedProviderRun[] = [], dir = join(root, "provider-launches"), refused = { complete: false, runs: [] };
   try {
-    if (!existsSync(dir)) return { complete: true, runs };
+    let names: string[];
+    try { names = readdirSync(dir); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return { complete: true, runs }; throw e; }
     const { bootId, pidNamespace } = readProcessFrame();
-    for (const name of readdirSync(dir)) {
+    if (!bootId || !pidNamespace) return refused;
+    for (const name of names) {
       const bytes = ownFile(join(dir, name)), launch = JSON.parse(bytes), p = launch.agentProcessIdentity;
       // Gone, reborn under the same PID, or from another boot or namespace: not a live run.
-      if (!bootId || p.bootId !== bootId || p.pidNamespace !== pidNamespace || readPtyProcess(p.pid)?.birth !== String(p.startTime)) continue;
+      if (p.bootId !== bootId || p.pidNamespace !== pidNamespace || birth(p.pid) !== String(p.startTime)) continue;
       // tmux, unbound, unpinned or delegated launches are never Remote candidates.
       if (launch.pane !== undefined || !launch.pin || !launch.generation || !launch.incarnation || !Array.isArray(launch.origin) || launch.origin.length) continue;
+      // The invocation and the pin are both checked on this one final argv read.
       const observed = JSON.stringify(observe(launch)), argv = readFileSync(`/proc/${p.pid}/cmdline`, "utf8").split("\0").slice(0, -1);
-      const identity = frame(p.pid);
+      const native = launch.exe === launch.entry, build = native ? runningBuild(name, p.pid) : undefined, identity = frame(p.pid), args = argv.slice(native ? 1 : 2);
       if (observed !== bytes || name !== basename(file(root, identity)) || JSON.stringify(identity) !== JSON.stringify(p) ||
-          pinOf(launch.host, argv.slice(launch.exe === launch.entry ? 1 : 2)) !== launch.pin) return refused;
-      if (qualified(root, launch)) runs.push({ evidence: launch, pin: launch.pin, nativeId: launch.run, generation: launch.generation,
+          digest(args) !== launch.invocation || pinOf(launch.host, args) !== launch.pin) return refused;
+      if (build) builds.set(name, build);
+      if (build && qualifiedBuild(launch.host, PIN_FLAG[launch.host]!, build)) runs.push({ evidence: launch, pin: launch.pin, nativeId: launch.run, generation: launch.generation,
         incarnation: launch.incarnation, leader: launch.leader });
     }
     return { complete: true, runs };
