@@ -8,12 +8,12 @@
  * The projection is CLI-neutral: it reads the shared journal, never a profile.
  * Every fixture is fictitious: this repository is public.
  */
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { appendLine, createJournal, foldWebjobs, jobIdFor, scopedKeyFor, serializeWebjobEvent } from "./webjobs.js";
+import { createJournal, foldWebjobs, jobIdFor, scopedKeyFor, serializeWebjobEvent, webjobPaths } from "./webjobs.js";
 import type { ExternalJobRecord } from "./webjobs.js";
 import { projectWebLanes } from "./webjobs-lanes.js";
 import { webLaneLines } from "../native-terminal/right-panel-webjobs.js";
@@ -48,7 +48,8 @@ function journal(jobs: readonly Job[]) {
     for (const event of events) {
       const line = serializeWebjobEvent(event);
       if (!line.ok) throw new Error(`fixture ${job.n} refused`);
-      expect(appendLine(root, line.line)).toBe(0);
+      /* A plain append: the fold reads it the same, without one fsync per line on a loaded host. */
+      appendFileSync(webjobPaths(root).journal, `${line.line}\n`);
     }
   }
 }
