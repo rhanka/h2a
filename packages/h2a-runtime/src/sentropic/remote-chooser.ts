@@ -8,8 +8,8 @@
  *
  * Source-gap P: Sentropic #1281 defines no client profile distribution, so the caller supplies the candidate
  * bytes, trust and the authority of that trust (one profile kind on one cluster): a company key cannot vouch
- * for Sentropic production. Nothing calls this module yet (rows 03 and 04 wire it). The legacy Pages publish catalog
- * (publish-config.ts) keeps its own built-in entries and is not an input here.
+ * for Sentropic production. `h2a cluster login --preprod <clusterId>` uses it as the only path to a preprod target
+ * (publish-config.ts has no built-in preprod); rows 03 and 04 wire the menu.
  */
 import { SentropicPublishError } from "./publish-errors.js";
 import { verifyRemoteProfile, type RemoteClientProfile, type RemoteProfileTrust } from "./remote-profile.js";
