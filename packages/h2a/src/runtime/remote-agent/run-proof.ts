@@ -58,15 +58,16 @@ function idOf(key: Uint8Array, tuple: RunTuple): string {
 
 // Both sides are format-checked first, so the buffers always have equal length.
 const sameId = (a: string, b: string) => RUN_ID.test(a) && RUN_ID.test(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const dense = (a: unknown): a is readonly unknown[] => Array.isArray(a) && [...a.keys()].every((i) => i in a);
 
-/** Fresh live tuples, or undefined when any source is unavailable or incomplete. */
+/** Fresh live tuples, or undefined when any source is unavailable, incomplete, sparse or array-like. */
 async function observeRuns(sources: RunSources): Promise<unknown[] | undefined> {
   try {
     const [inventory, providers] = await Promise.all([sources.readNativeInventory({}), sources.readProviderRuns()]);
-    if (inventory?.complete !== true || providers?.complete !== true) return undefined;
-    const tuples = Array.from(providers.runs, (run) => {
-      const owners = inventory.sessions.filter((s) => s.id === run?.nativeId);
-      const p = run?.evidence?.agentProcessIdentity;
+    if (inventory?.complete !== true || providers?.complete !== true || !dense(inventory.sessions) || !dense(providers.runs)) return undefined;
+    const tuples = providers.runs.map((run) => {
+      const owners = inventory.sessions.filter((s) => s.id === run.nativeId);
+      const p = run.evidence?.agentProcessIdentity;
       if (owners.length !== 1 || owners[0]!.status !== "running" || !p) return undefined;
       return { launchId: run.evidence.launchId, bootId: p.bootId, pidNamespace: p.pidNamespace, pid: p.pid, startTime: p.startTime,
         sid: nativeCatalogueSid(owners[0]!.id), generation: owners[0]!.generation, incarnation: owners[0]!.incarnation,
@@ -77,7 +78,6 @@ async function observeRuns(sources: RunSources): Promise<unknown[] | undefined> 
 }
 
 const project = (t: RunTuple, keys: readonly string[]) => JSON.stringify(keys.map((k) => t[k as keyof RunTuple]));
-
 /** A complete, well-formed inventory where no two claims name one execution. */
 function inventoryOf(candidates: unknown): RunTuple[] | RunRefusal {
   if (!Array.isArray(candidates)) return refuse("malformed-evidence");
@@ -90,8 +90,8 @@ function inventoryOf(candidates: unknown): RunTuple[] | RunRefusal {
   return tuples as RunTuple[];
 }
 
-/** Exactly one current candidate must carry the runId; never by partial match. */
-export function resolveRun(key: Uint8Array, runId: unknown, candidates: unknown): RunProof | RunRefusal {
+/** Exactly one current candidate must carry the runId; never by partial match. Private: live inventories only. */
+function resolveRun(key: Uint8Array, runId: unknown, candidates: unknown): RunProof | RunRefusal {
   if (typeof runId !== "string" || !RUN_ID.test(runId)) return refuse("malformed-evidence");
   const tuples = inventoryOf(candidates);
   if (!Array.isArray(tuples)) return tuples;
