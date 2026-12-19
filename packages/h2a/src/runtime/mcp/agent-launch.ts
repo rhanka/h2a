@@ -311,8 +311,8 @@ export function validateH2aRunRequest(
   if (typeof headless !== "boolean") {
     throw new Error("h2a_run: 'headless' must be boolean");
   }
-  if (profile === "vibe" && headless && args.role !== undefined && args.role !== "build") {
-    throw new Error("h2a_run: headless Vibe is reserved for delegated builds");
+  if (profile === "vibe" && headless && args.role !== undefined && args.role !== "build" && args.role !== "review") {
+    throw new Error("h2a_run: headless Vibe is reserved for delegated builds and reviews");
   }
   const h2aSidecar = args.h2aSidecar ?? !headless;
   if (typeof h2aSidecar !== "boolean") {
