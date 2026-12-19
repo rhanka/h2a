@@ -3,8 +3,9 @@ import { mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync }
 import { dirname, join } from "node:path";
 import type { Command } from "commander";
 import { resolveXdgConfigHome } from "../onboarding-core.js";
-import { authStateLine, registerClusterAuthVerbs, sentropicCliDeps, type SentropicCliDeps } from "./cli.js";
-import { readSentropicUserConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
+import { authStateLine, makeRuntime, registerClusterAuthVerbs, sentropicCliDeps, type SentropicCliDeps } from "./cli.js";
+import { readSession } from "./publish-client.js";
+import { resolvePublishConfig, readSentropicUserConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 import { publicErrorMessage, SentropicPublishError } from "./publish-errors.js";
 
 export interface ClusterRecord {
@@ -114,13 +115,24 @@ export function resolveClusterDestination(registry: ClusterRegistry, explicitAli
   return entry;
 }
 
+export interface WorkstationCommand {
+  verb: string;
+  interactive(): boolean;
+  run(site: {
+    configDir: string; server: string; meshId: string; tenantId: string; userId: string;
+    clientVersion: string; out: (line: string) => void;
+  }): Promise<string>;
+}
+
 export function registerClusterCommand(program: Command, {
+  workstation,
   path = join(resolveXdgConfigHome(), "sentropic", "h2a", "clusters.json"),
   out = (line: string) => { process.stdout.write(line); },
   err = (line: string) => { process.stderr.write(line); },
   setExitCode = (code: number) => { process.exitCode = code; },
   sentropic = {},
 }: {
+  workstation?: WorkstationCommand | undefined;
   path?: string;
   out?: (line: string) => void;
   err?: (line: string) => void;
@@ -128,21 +140,52 @@ export function registerClusterCommand(program: Command, {
   sentropic?: Partial<SentropicCliDeps>;
 } = {}): void {
   const deps = sentropicCliDeps({ ...sentropic, out: sentropic.out ?? out, err: sentropic.err ?? err, setExitCode: sentropic.setExitCode ?? setExitCode });
-  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools");
-  function run(action: () => void): void {
+  const cluster = program.command("cluster").description("Manage cluster connections, workstations and workspaces");
+  async function run(action: () => void | Promise<void>): Promise<void> {
     try {
-      action();
+      await action();
     } catch (error) {
       err(`[h2a] cluster: ${publicErrorMessage(error)}\n`);
       setExitCode(1);
     }
+  }
+  if (workstation) {
+    const { verb } = workstation;
+    cluster.command(`${verb} [alias]`)
+      .description("Enroll this workstation with site-side human approval. h2a enroll separately registers local session hooks.")
+      .option("--confirm <word>", `Type ${verb} in an interactive terminal`)
+      .action((alias: string | undefined, opts: { confirm?: string }) => run(async () => {
+        if (!workstation.interactive() || opts.confirm !== verb)
+          throw new SentropicPublishError("usage", `Requires an interactive terminal and typed confirmation (--confirm ${verb}).`);
+        const registry = loadClusterRegistry(path);
+        const entry = findCluster(registry, alias ?? registry.defaultAlias);
+        const config = resolvePublishConfig(deps.env, deps.homeDir(), { federation: entry.alias });
+        const rt = makeRuntime(deps, config);
+        const session = readSession(rt);
+        if (entry.trust === "unpaired" || config.issuer !== entry.issuer || config.mcpUrl !== entry.resources.mcp ||
+            config.issuer !== config.declaredIssuer || config.mcpUrl !== config.declaredMcpUrl ||
+            !session.subject || session.expired || session.foreignIssuer)
+          throw new SentropicPublishError("login_required", `Check pairing and run h2a cluster login --cluster ${entry.alias}.`);
+        // Legacy catalog entries only carried MCP. Their sibling site shares the issuer's tier and domain.
+        const builtin = entry.trust === "predefined" && config.builtIn;
+        const url = entry.endpoints.workstation ?? entry.endpoints.remote ??
+          (builtin && /\bauth\./u.test(entry.issuer) ? entry.issuer.replace(/\bauth\./u, "remote.") : undefined);
+        const meshId = builtin ? `remote-${entry.alias}` : entry.clusterId;
+        if (!url || !meshId) throw new SentropicPublishError("usage", "Cluster has no workstation site.");
+        const server = new URL(url).origin;
+        const tenantId = builtin ? "sentropic" : session.tenantId ?? "sentropic";
+        const result = await workstation.run({ configDir: dirname(path), server, meshId, tenantId,
+          userId: session.subject, clientVersion: rt.clientVersion, out });
+        if (result !== "enrolled") throw new SentropicPublishError("authorization", `Workstation enrollment ${result}.`);
+        out(`Workstation enrolled at ${server}.\n`);
+      }));
   }
   cluster.command("list").description("List registered clusters").action(() => run(() => {
     const { clusters } = loadClusterRegistry(path);
     out(clusters.length ? `${clusters.map(({ alias }) => alias).join("\n")}\n` : "No clusters registered.\n");
   }));
   cluster.command("use <alias>").description("Set the default cluster")
-    .action((alias: string) => run(() => updateRegistry(path, alias)));
+    .action((alias: string) => run(() => { updateRegistry(path, alias); }));
   /** The registry half of `cluster status`: default, trust and redacted auth state per cluster. A `--federation` name with no registry entry yet is shown as declared. */
   function registryLines(explicitAlias?: string): string[] {
     const registry = loadClusterRegistry(path);

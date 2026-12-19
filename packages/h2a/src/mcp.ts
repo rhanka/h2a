@@ -60,7 +60,7 @@ export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_loop_stop",
   "h2a_loop_list",
   "h2a_loop_status",
-  // LH-03 remote-control safe directions only. The gated verbs enrol, up
+  // LH-03 remote-control safe directions only. The gated verbs up
   // and on stay terminal-only by construction: no tool exists for them.
   "h2a_remote_status",
   "h2a_remote_off",

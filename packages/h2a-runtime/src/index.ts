@@ -535,7 +535,8 @@ import {
 } from "./lineage-lease.js";
 import { checkReadiness } from "./readiness.js";
 import { registerRemovedSentropicCommand } from "./sentropic/cli.js";
-import { registerClusterCommand } from "./sentropic/cluster-registry.js";
+export type { WorkstationCommand } from "./sentropic/cluster-registry.js";
+import { registerClusterCommand, type WorkstationCommand } from "./sentropic/cluster-registry.js";
 import { createInterface } from "node:readline";
 const H2A_RUN_API_VERSION = "h2a.run/v1";
 const STRUCTURED_LAUNCH_PHASE_PREFIX = "[h2a] h2a.run.phase/v1 ";
@@ -3379,7 +3380,7 @@ function isCommanderNonErrorCode(code: string): boolean {
   );
 }
 
-export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck): Promise<number> {
+export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck, workstation?: WorkstationCommand): Promise<number> {
   if (argv[2] === "run" && (argv.includes("muse") || argv.includes("muse-code")) && museIsolationOverride(argv.slice(3))) {
     const error = "Muse isolation settings are owned by the h2a supervisor";
     process.stderr.write(`[h2a] ${MUSE_SANDBOX_VIOLATION}: ${error}\n`);
@@ -4199,7 +4200,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
 
   // `h2a sentropic` was removed; its verbs live under `h2a cluster` (owner order, 16/12).
   registerRemovedSentropicCommand(program);
-  registerClusterCommand(program);
+  registerClusterCommand(program, { workstation });
 
   const authCommand = program
     .command("auth")

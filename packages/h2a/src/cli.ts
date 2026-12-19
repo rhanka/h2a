@@ -1,3 +1,4 @@
+import { WORKSTATION_VERB } from "./runtime/workstation-verb.js";
 import { tmuxSocketEnv } from "./runtime/scoped-temp.mjs";
 import { inspectTempUsage } from "./runtime/temp-usage.js";
 /**
@@ -573,7 +574,7 @@ export function renderCliHelp(
     "  h2a remote identity [--create] [--config-dir <path>] [--json]",
     ...(remoteControlEnabled
       ? [
-          "  h2a remote enrol [--root <path>] [--confirm enrol]   (remote control: enroll this workstation node on the remote-control site; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
+          `  h2a cluster ${WORKSTATION_VERB} [alias] --confirm ${WORKSTATION_VERB}   (interactive workstation enrollment with site-side human approval. h2a enroll registers local session hooks.)`,
           "  h2a remote up [--root <path>] [--confirm up]   (remote control: start the per-account agent; interactive terminal + typed confirmation required — site-side approval is the human boundary; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote down [--root <path>]   (remote control: stop the per-account agent; needs H2A_REMOTE_CONTROL=1)",
           "  h2a remote status [--root <path>]   (remote control: report link, agent and kill-flag state; needs H2A_REMOTE_CONTROL=1)",
@@ -9121,7 +9122,7 @@ export function runCli(
         const cliEnv = options?.env ?? process.env;
         // RULING H2A-RA §1: EVERY `remote` verb is handed `{ root, configDir,
         // env }`, resolved once here. `configDir` is the keyring directory, which
-        // is what `enrol` writes and what `up` reads; letting the runner fall
+        // is what workstation enrollment writes and what `up` reads; letting the runner fall
         // back to `homedir()/.config` while the CLI was given XDG_CONFIG_HOME
         // would have the two verbs addressing different keyrings on every machine
         // where the two disagree.

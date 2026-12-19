@@ -106,7 +106,7 @@ export function sentropicCliDeps(overrides: Partial<SentropicCliDeps> = {}): Sen
   };
 }
 
-function makeRuntime(deps: SentropicCliDeps, config: SentropicPublishConfig): PublishRuntime {
+export function makeRuntime(deps: SentropicCliDeps, config: SentropicPublishConfig): PublishRuntime {
   return {
     config,
     fetch: deps.fetch,
