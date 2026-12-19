@@ -70,6 +70,8 @@ const entry = (host: string) => join(dir, host);
 const launches = () => join(root, "provider-launches");
 const recordPath = () => join(launches(), readdirSync(launches())[0]!);
 const cmdline = (argv: readonly string[]) => argv.join("\0") + "\0";
+/** A sibling record carries a writer-shaped file name. */
+const SIB = "5".repeat(64);
 
 function live(host: string, args: readonly string[], interpreted = false) {
   vfs.files.set("/etc/machine-id", "0123456789abcdef0123456789abcdef\n");
@@ -77,7 +79,7 @@ function live(host: string, args: readonly string[], interpreted = false) {
   vfs.links.set("/proc/self/ns/pid", `pid:[${NS}]`).set("/proc/self/ns/net", `net:[${NET}]`);
   const exe = interpreted ? realpathSync(process.execPath) : entry(host);
   vfs.files.set(`/proc/${L}/stat`, stat(L, 1, L, 500)).set(`/proc/${L}/cmdline`, "bash\0-lc\0fixture\0")
-    .set(`/proc/${L}/task/${L}/children`, `${P}\n`).set(`/proc/${P}/stat`, stat(P, L, P, birth))
+    .set(`/proc/${L}/task/${L}/children`, `${P} `).set(`/proc/${P}/stat`, stat(P, L, P, birth))
     .set(`/proc/${P}/cmdline`, cmdline([...(interpreted ? [exe] : []), entry(host), ...args]))
     .set(`/proc/${P}/exe`, interpreted ? "node runtime fixture" : readFileSync(exe, "latin1"));
   vfs.links.set(`/proc/${L}/exe`, "/usr/bin/bash").set(`/proc/${P}/exe`, exe).set(`/proc/${P}/cwd`, cwd)
@@ -109,7 +111,7 @@ const runRow = (r: { pin: string; nativeId: string; generation: string; incarnat
 /** A second record for another pid, beside the valid one; only the prefilter sees it before refusal. */
 function sibling() {
   const record = JSON.parse(readFileSync(recordPath(), "utf8"));
-  writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...record, agentProcessIdentity: { ...record.agentProcessIdentity, pid: Q } }), { mode: 0o600 });
+  writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, agentProcessIdentity: { ...record.agentProcessIdentity, pid: Q } }), { mode: 0o600 });
 }
 
 beforeEach(() => {
@@ -355,7 +357,7 @@ describe("15b-1 review fix 2", () => {
     expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
     const record = JSON.parse(readFileSync(recordPath(), "utf8")), { bootId: _drop, ...frame } = record.agentProcessIdentity;
     for (const identity of [frame, { ...frame, bootId: "not-a-boot" }, { ...frame, pid: "4200" }, { ...frame, startTime: -1 }]) {
-      writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
+      writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
       expect(readPinnedProviderRuns(root), JSON.stringify(identity)).toEqual(refused);
     }
   });
@@ -395,7 +397,7 @@ describe("15b-1 final ruling", () => {
     launch(ARGS); qualify();
     const record = JSON.parse(readFileSync(recordPath(), "utf8")), frame = { ...record.agentProcessIdentity, pid: Q };
     for (const identity of [{ ...frame, pidNamespace: [NS] }, { ...frame, nsNet: [NET] }, { ...frame, nsNet: "net" }, { ...frame, pidNamespace: 4026531836 }]) {
-      writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
+      writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, agentProcessIdentity: identity }), { mode: 0o600 });
       expect(readPinnedProviderRuns(root), JSON.stringify(identity)).toEqual(refused);
     }
   });
@@ -450,7 +452,7 @@ describe("15b-1 final ruling fix 2", () => {
     const record = JSON.parse(readFileSync(recordPath(), "utf8")), { argv: _drop, ...noArgv } = record, frame = { ...record.agentProcessIdentity, pid: Q };
     for (const row of [noArgv, { ...record, leaderBirth: "0" }, { ...record, parentBirth: "abc" }, { ...record, leaderBirth: 500 },
       { ...record, parentBirth: "0500" }, { ...record, leaderBirth: "99999999999999999999" }]) {
-      writeFileSync(join(launches(), "sibling"), JSON.stringify({ ...row, agentProcessIdentity: frame }), { mode: 0o600 });
+      writeFileSync(join(launches(), SIB), JSON.stringify({ ...row, agentProcessIdentity: frame }), { mode: 0o600 });
       expect(readPinnedProviderRuns(root), JSON.stringify(row)).toEqual(refused);
     }
   });
@@ -477,5 +479,91 @@ describe("15b-1 final ruling fix 2", () => {
     qualify();
     expect(launch([...ARGS, "--from-pr", "123"])?.pin).toBeUndefined();
     expect(readPinnedProviderRuns(root)).toEqual(none);
+  });
+});
+
+describe("15b-1 final ruling fix 3 (exhaustive validation sweep)", () => {
+  const raw = (pid: number, tail: string) => `${pid} (fix) ture) ${tail}`;
+  const ok = (ppid: number, pgrp: number, birth: string | number) => `S ${ppid} ${pgrp} ${L} ${TTY} ${P} 0 0 0 0 0 0 0 0 0 20 0 1 0 ${birth} 0 0`;
+
+  test("beside a valid run, every malformed record field refuses the scan instead of skipping the absent record", () => {
+    launch(ARGS); qualify();
+    const record = JSON.parse(readFileSync(recordPath(), "utf8")), frame = { ...record.agentProcessIdentity, pid: Q };
+    const rows: [string, Record<string, unknown>, Record<string, unknown>?][] = [
+      ["invocation", { invocation: "not-a-sha256" }], ["invocation upper", { invocation: record.invocation.toUpperCase() }],
+      ["machineId", {}, { machineId: "invalid" }], ["machineId upper", {}, { machineId: "0123456789ABCDEF0123456789ABCDEF" }],
+      ["entry", { entry: "claude" }], ["cwd", { cwd: "relative" }], ["exe", { exe: "" }], ["run", { run: "" }], ["host", { host: "unknown" }],
+      ["launchId", { launchId: "not-a-uuid" }], ["sessionClass", { sessionClass: "other" }], ["origin order", { origin: ["REMOTE_JOB_ID", "H2A_JOB_ID"] }],
+      ["origin dup", { origin: ["H2A_JOB_ID", "H2A_JOB_ID"] }], ["argv", { argv: record.argv.toUpperCase() }], ["tty", { tty: String(TTY) }],
+      ["group", { group: 0 }], ["leader", { leader: "4100" }], ["parent", { parent: -1 }], ["pane", { pane: "%x" }], ["unknown key", { extra: 1 }],
+      ["frame key", {}, { extra: 1 }], ["startTime", {}, { startTime: "600" }],
+    ];
+    for (const [label, fields, identity] of rows) {
+      writeFileSync(join(launches(), SIB), JSON.stringify({ ...record, ...fields, agentProcessIdentity: { ...frame, ...identity } }), { mode: 0o600 });
+      expect(readPinnedProviderRuns(root), label).toEqual(refused);
+    }
+    rmSync(join(launches(), SIB));
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+  });
+
+  test("beside a valid run, a record whose file name is not a writer digest refuses the scan", () => {
+    launch(ARGS); qualify(); sibling();
+    writeFileSync(join(launches(), "sibling"), readFileSync(join(launches(), SIB)), { mode: 0o600 });
+    rmSync(join(launches(), SIB));
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("raw provider and leader stat tokens are validated before comparison", () => {
+    launch(ARGS); qualify();
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+    const pb = String(birth), lines: [number, string][] = [
+      [P, raw(P, ok(L, P, pb)).replace(`S ${L} `, `S 0x${L.toString(16)} `)], [P, raw(P, ok(L, P, pb).replace(/^S/, "INVALID"))],
+      [P, `0x${P.toString(16)} (fixture) ${ok(L, P, pb)}`], [P, raw(P, ok(L, P, pb).replace(` ${L} ${TTY}`, ` +${L} ${TTY}`))],
+      [P, raw(P, ok(L, P, pb).replace(` ${TTY} `, ` 0x${TTY.toString(16)} `))], [P, raw(P, ok(L, P, pb).replace(` ${P} 0 `, ` 0x${P.toString(16)} 0 `))],
+      [P, raw(P, ok(L, P, "0" + pb))], [P, raw(P, ok(L, P, pb).replace(` ${P} `, ` 1e3 `))], [P, raw(P, "S")],
+      [L, raw(L, ok(1, L, 500).replace(/^S/, "?"))], [L, raw(L, ok(1, L, 500).replace(` ${TTY} `, ` 34816.0 `))], [L, raw(L, ok(1, L, "5e2"))],
+    ];
+    for (const [pid, line] of lines) {
+      live("claude", ARGS); vfs.files.set(`/proc/${pid}/stat`, line);
+      expect(readPinnedProviderRuns(root), line).toEqual(refused);
+    }
+    live("claude", ARGS); vfs.files.set(`/proc/${P}/stat`, raw(P, ok(L, P, pb)));
+    expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+  });
+
+  test("a malformed children list, an unterminated cmdline or a malformed live machine id refuses the scan", () => {
+    launch(ARGS); qualify();
+    for (const kids of [`0x${P.toString(16)} `, `${P}\n`, `0${P} `, `${P}`]) {
+      live("claude", ARGS); vfs.files.set(`/proc/${L}/task/${L}/children`, kids);
+      expect(readPinnedProviderRuns(root), JSON.stringify(kids)).toEqual(refused);
+    }
+    live("claude", ARGS); vfs.files.set(`/proc/${P}/cmdline`, cmdline([entry("claude"), ...ARGS]).slice(0, -1));
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+    live("claude", ARGS); vfs.files.set("/etc/machine-id", "INVALID\n");
+    expect(readPinnedProviderRuns(root)).toEqual(refused);
+  });
+
+  test("a distinct provider parent with a malformed birth beside a valid leader writes no launch record", () => {
+    const M = 4150;
+    for (const parentBirth of ["0", "0700", "0x2bc"]) {
+      live("claude", ARGS);
+      vfs.files.set(`/proc/${L}/task/${L}/children`, `${M} `).set(`/proc/${M}/stat`, raw(M, ok(L, M, parentBirth)))
+        .set(`/proc/${M}/cmdline`, "bash\0-c\0fixture\0").set(`/proc/${M}/task/${M}/children`, `${P} `).set(`/proc/${P}/stat`, stat(P, M, P, birth));
+      vfs.links.set(`/proc/${M}/exe`, "/usr/bin/bash").set(`/proc/${M}/cwd`, cwd);
+      expect(providerLaunch("claude", entry("claude"), ARGS, cwd, RUN, "human", { PATH: dir })(L, CLI, BOUND), parentBirth).toBeUndefined();
+      expect(existsSync(launches())).toBe(false);
+    }
+    live("claude", ARGS);
+    vfs.files.set(`/proc/${L}/task/${L}/children`, `${M} `).set(`/proc/${M}/stat`, raw(M, ok(L, M, 700)))
+      .set(`/proc/${M}/cmdline`, "bash\0-c\0fixture\0").set(`/proc/${M}/task/${M}/children`, `${P} `).set(`/proc/${P}/stat`, stat(P, M, P, birth));
+    vfs.links.set(`/proc/${M}/exe`, "/usr/bin/bash").set(`/proc/${M}/cwd`, cwd);
+    expect(providerLaunch("claude", entry("claude"), ARGS, cwd, RUN, "human", { PATH: dir })(L, CLI, BOUND)?.parent).toBe(M);
+  });
+
+  test("the writer never stores a record the reader would refuse", () => {
+    live("claude", ARGS);
+    expect(providerLaunch("claude", entry("claude"), ARGS, cwd, RUN, "other", { PATH: dir })(L, CLI, BOUND)).toBeUndefined();
+    expect(providerLaunch("claude", entry("claude"), ARGS, cwd, "", "human", { PATH: dir })(L, CLI, BOUND)).toBeUndefined();
+    expect(existsSync(launches())).toBe(false);
   });
 });
