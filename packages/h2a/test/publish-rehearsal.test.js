@@ -24,7 +24,7 @@
  * no skip: every assertion below either passes or fails.
  */
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -88,21 +88,28 @@ test("rehearsal triggers on every PR to main, plus dispatch", () => {
   assert.equal(on.pull_request["paths-ignore"], undefined);
 });
 
-// C2a (sota-150 gate r2 §1 "C2 — companion coverage"): the host, rehearsal, Focus
-// and smoke workflows qualify a base edit into main (or an ambiguous edit
-// targeting main) as a fresh merge, isolate every other edit from cancellation,
-// and keep PR-only packaging, published smoke, push and dispatch behavior.
+// C2a (sota-150 gate r2 §1 "C2 — companion coverage", r4 amendment): the host,
+// rehearsal, Focus and smoke workflows run one reusable edit gate that decides
+// in shell, with exact tests on env-passed values, whether a PR event qualifies
+// (a base edit into exactly main, or an ambiguous edit targeting it). Every PR
+// run is isolated at workflow entry (run-ID group, no cancellation, no job
+// groups); push and dispatch keep their original groups.
 const WORKFLOWS_DIR = resolve(REPO_ROOT, ".github", "workflows");
 const readWorkflow = (file) => readFileSync(resolve(WORKFLOWS_DIR, file), "utf8");
+const GATE_FILE = "pr-edit-gate.yml";
 const COMPANIONS = {
-  native: { file: "native-host-equipment.yml", on: ["pull_request"], mainOnly: true, jobs: ["scoped-hosts"] },
-  rehearsal: { file: "publish-rehearsal.yml", on: ["pull_request", "workflow_dispatch"], mainOnly: true, jobs: ["rehearse-publish"], permissions: { contents: "read" } },
-  focus: { file: "focus-dossier.yml", on: ["pull_request", "push"], mainOnly: false, gate: ["edit-gate"], jobs: ["edit-gate", "portable-focus"], permissions: { contents: "read" } },
-  smoke: { file: "smoke.yml", on: ["pull_request", "push", "workflow_dispatch"], mainOnly: false, gate: ["edit-gate"], jobs: ["edit-gate", "build-candidate", "smoke-install"] },
+  native: { file: "native-host-equipment.yml", on: ["pull_request"], mainOnly: true, jobs: ["edit-gate", "scoped-hosts"] },
+  rehearsal: { file: "publish-rehearsal.yml", on: ["pull_request", "workflow_dispatch"], mainOnly: true, jobs: ["edit-gate", "rehearse-publish"], permissions: { contents: "read" } },
+  focus: { file: "focus-dossier.yml", on: ["pull_request", "push"], mainOnly: false, jobs: ["edit-gate", "portable-focus"], permissions: { contents: "read" } },
+  smoke: { file: "smoke.yml", on: ["pull_request", "push", "workflow_dispatch"], mainOnly: false, jobs: ["edit-gate", "build-candidate", "smoke-install"] },
 };
-const companionSources = () => Object.fromEntries(Object.entries(COMPANIONS).map(([key, spec]) => [key, readWorkflow(spec.file)]));
+const companionSources = () => ({
+  ...Object.fromEntries(Object.entries(COMPANIONS).map(([key, spec]) => [key, readWorkflow(spec.file)])),
+  gate: existsSync(resolve(WORKFLOWS_DIR, GATE_FILE)) ? readWorkflow(GATE_FILE) : "",
+});
+let gateSource = "";
 
-// Minimal GitHub expression evaluator: quoted literals, github/needs/matrix
+// Minimal GitHub expression evaluator: quoted literals, github/needs/matrix/inputs
 // lookups (missing → null), !, ==, !=, &&, ||, grouping, format() and always().
 // Actions compares strings case-insensitively ('MAIN' == 'main'): `fold`
 // models that by lowercasing every string operand; env values keep their case.
@@ -112,7 +119,7 @@ function gha(expr, ctx, { fold = true } = {}) {
   const format = (template, ...args) => String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[i] ?? ""));
   const js = expr.split(/('(?:[^']|'')*')/).map((part, i) => (i % 2
     ? JSON.stringify(low(part.slice(1, -1).replaceAll("''", "'")))
-    : part.replace(/\b(?:github|needs|matrix)(?:\.[A-Za-z_][\w-]*)+/g, (path) => `at(${JSON.stringify(path)})`))).join("");
+    : part.replace(/\b(?:github|needs|matrix|inputs)(?:\.[A-Za-z_][\w-]*)+/g, (path) => `at(${JSON.stringify(path)})`))).join("");
   assert.doesNotMatch(js.replace(/"(?:[^"\\]|\\.)*"/g, ""), /[^\s!=&|()a-z,.0-9]/i, `unsupported expression: ${expr}`);
   return new Function("at", "format", "always", `return (${js});`)(at, format, () => true);
 }
@@ -122,39 +129,48 @@ function field(raw, ctx, opts) {
   if (whole && !whole[1].includes("${{")) return gha(whole[1], ctx, opts);
   return raw.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, inner) => String(gha(inner, ctx, opts) ?? ""));
 }
+// Hosted filter casing is a source-gap: model the worst case, a folded match, so
+// a false trigger may run the gate but can never qualify.
+const folded = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 function triggers(workflow, github) {
   if (!Object.hasOwn(workflow.on ?? {}, github.event_name)) return false;
   const trigger = workflow.on[github.event_name] ?? {};
   if (github.event_name === "push") return !trigger.branches || trigger.branches.includes(github.ref_name);
   if (github.event_name !== "pull_request") return true;
   const types = trigger.types ?? ["opened", "synchronize", "reopened"];
-  return types.includes(github.event.action)
-    && (!trigger.branches || trigger.branches.includes(github.event.pull_request.base.ref));
+  return types.some((t) => folded(t, github.event.action))
+    && (!trigger.branches || trigger.branches.some((b) => folded(b, github.event.pull_request.base.ref)));
 }
 // A job condition without a status function gets an implicit success().
 function jobIf(job) {
   const expr = job.if === undefined ? "success()" : String(job.if).replace(/^\s*\$\{\{([\s\S]*)\}\}\s*$/, "$1");
   return `\${{ ${/\b(always|success|failure|cancelled)\(\)/.test(expr) ? expr : `success() && (${expr})`} }}`;
 }
-// A job that declares outputs (the edit gate) runs its id'd bash steps for real,
-// with env values evaluated without case folding, exactly as the runner would.
+// The caller job runs the reusable gate: its id'd bash steps run for real, with
+// env values evaluated without case folding, exactly as the runner would. A
+// non-zero exit fails the gate with no outputs (fail closed).
 function runGate(job, ctx) {
-  const outputs = {};
+  // An inline gate is replayed as if it were the reusable one; the shape check
+  // runs after behavior.
+  const called = job.uses ? YAML.parse(gateSource) : { jobs: { gate: job }, on: { workflow_call: { outputs: Object.fromEntries(Object.keys(job.outputs ?? {}).map((k) => [k, { value: "${{ jobs.gate.outputs." + k + " }}" }])) } } };
+  const [inner] = Object.values(called.jobs);
+  const inputs = Object.fromEntries(Object.entries(called.on.workflow_call.inputs ?? {}).map(([k, d]) => [k, job.with?.[k] ?? d.default]));
+  const steps = {};
   const dir = mkdtempSync(resolve(tmpdir(), "c2a-gate-"));
   try {
-    for (const step of job.steps.filter((s) => s.id && s.run)) {
+    for (const step of inner.steps.filter((s) => s.id && s.run)) {
       const file = resolve(dir, `${step.id}.out`);
       writeFileSync(file, "");
-      const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, String(field(v, ctx, { fold: false }) ?? "")]));
+      const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, String(field(v, { ...ctx, inputs }, { fold: false }) ?? "")]));
       const out = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], { env: { PATH: process.env.PATH, ...env, GITHUB_OUTPUT: file }, encoding: "utf8" });
-      assert.equal(out.status, 0, `gate step ${step.id}: ${out.stderr}`);
-      const lines = Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
-      for (const [name, value] of Object.entries(job.outputs)) {
-        outputs[name] = String(value).replace(/\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}/, (m, sid, key) => (sid === step.id ? lines[key] ?? "" : m));
-      }
+      if (out.status !== 0) return { ok: false, outputs: {} };
+      steps[step.id] = Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  return outputs;
+  const resolveRef = (value, re, scope) => String(value).replace(re, (m, a, b) => scope[a]?.[b] ?? "");
+  const jobOut = Object.fromEntries(Object.entries(inner.outputs ?? {}).map(([k, v]) => [k, resolveRef(v, /\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}/, steps)]));
+  const jobsScope = Object.fromEntries(Object.keys(called.jobs).map((id) => [id, jobOut]));
+  return { ok: true, outputs: Object.fromEntries(Object.entries(called.on.workflow_call.outputs ?? {}).map(([k, o]) => [k, resolveRef(o.value, /\$\{\{\s*jobs\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}/, jobsScope)])) };
 }
 // Schedules jobs in file order (needs precede dependents in these workflows).
 // `override` pins chosen upstream results, e.g. a failed candidate build.
@@ -165,16 +181,15 @@ function schedule(workflow, github, override = {}) {
     const upstream = [job.needs ?? []].flat().map((n) => ctx.needs[n]?.result);
     const raw = jobIf(job).replace(/success\(\)/g, String(upstream.every((r) => r === "success")));
     const runs = Boolean(field(raw, ctx));
-    ctx.needs[id] = { result: runs ? "success" : "skipped", outputs: runs && job.outputs ? runGate(job, ctx) : {} };
+    const gate = runs && id === "edit-gate" ? runGate(job, ctx) : { ok: true, outputs: {} };
+    ctx.needs[id] = { result: runs ? (gate.ok ? "success" : "failure") : "skipped", outputs: gate.outputs };
     if (override[id]) ctx.needs[id] = { ...ctx.needs[id], result: override[id] };
     if (runs) jobs.push(id);
   }
   return { jobs, ctx };
 }
 const scheduled = (workflow, github) => schedule(workflow, github).jobs;
-function companionContext(workflow, { event = "pull_request", action = "opened", baseRef = "main", changes, ref } = {}) {
-  const number = 1177;
-  const run_id = "50500000001";
+function companionContext(workflow, { event = "pull_request", action = "opened", baseRef = "main", changes, ref, number = 1177, run_id = "50500000001" } = {}) {
   if (event !== "pull_request") {
     return { workflow: workflow.name, event_name: event, ref: ref ?? "refs/heads/main", ref_name: (ref ?? "refs/heads/main").replace(/^refs\/heads\//, ""), run_id, event: {} };
   }
@@ -182,29 +197,20 @@ function companionContext(workflow, { event = "pull_request", action = "opened",
   if (changes !== undefined) payload.changes = changes;
   return { workflow: workflow.name, event_name: event, ref: `refs/pull/${number}/merge`, ref_name: `${number}/merge`, run_id, event: payload };
 }
-// Every concurrency block (workflow level, or each job and matrix leg) as
-// [group, cancel]; groups are lowercased since folding applies to them.
+// r4: concurrency lives at workflow entry only ([group, cancel], group
+// lowercased since folding applies to it); no job may carry its own group.
 function concurrencyOf(workflow, github) {
-  const { ctx } = schedule(workflow, github);
-  const blocks = workflow.concurrency ? [[workflow.concurrency, [{}]]] : [];
-  for (const job of Object.values(workflow.jobs)) {
-    if (job.concurrency) blocks.push([job.concurrency, (job.strategy?.matrix?.os ?? [null]).map((os) => (os ? { os } : {}))]);
-  }
-  assert.ok(blocks.length, "a concurrency block exists");
-  return blocks.flatMap(([c, legs]) => legs.map((matrix) => [
-    String(field(c.group, { ...ctx, matrix })).toLowerCase(), field(c["cancel-in-progress"], { ...ctx, matrix }),
-  ]));
+  for (const [id, job] of Object.entries(workflow.jobs)) assert.equal(job.concurrency, undefined, `${id}: no job-level group`);
+  assert.ok(workflow.concurrency, "workflow-level concurrency");
+  const ctx = { github };
+  return [String(field(workflow.concurrency.group, ctx)).toLowerCase(), field(workflow.concurrency["cancel-in-progress"], ctx)];
 }
-// Smoke keeps the ref group; the others key on the PR number or run ID.
-const groupSuffix = (key, github, qualifying) => (qualifying
-  ? (key === "smoke" ? github.ref : `-pr-${github.event.pull_request.number}`)
-  : (key === "smoke" ? `-${github.run_id}` : `-run-${github.run_id}`));
-function assertGroups(key, workflow, github, qualifying, label) {
-  for (const [group, cancel] of concurrencyOf(workflow, github)) {
-    assert.ok(group.endsWith(groupSuffix(key, github, qualifying).toLowerCase()), `${label}: group ${group}`);
-    assert.equal(cancel, qualifying, `${label}: cancel-in-progress`);
-  }
-}
+// Every PR run gets its own run group without cancellation; smoke push and
+// dispatch keep the original ref group with cancellation, the others their run group.
+const expectedGroup = (key, github) => (github.event_name === "pull_request" || key !== "smoke"
+  ? [`${github.workflow}-run-${github.run_id}`.toLowerCase(), false]
+  : [`smoke-${github.ref}`.toLowerCase(), true]);
+const assertGroups = (key, workflow, github, label) => assert.deepEqual(concurrencyOf(workflow, github), expectedGroup(key, github), `${label}: concurrency`);
 
 const RETARGET = { base: { ref: { from: "feat/parent" }, sha: { from: "1".repeat(40) } } };
 const QUALIFYING_PR = [
@@ -214,6 +220,7 @@ const QUALIFYING_PR = [
   ["retarget into main", { action: "edited", changes: RETARGET }],
   ["retarget + title into main", { action: "edited", changes: { ...RETARGET, title: { from: "old" } } }],
   ["retarget + body into main", { action: "edited", changes: { ...RETARGET, body: { from: "old" } } }],
+  ["MAIN → main plus title", { action: "edited", changes: { base: { ref: { from: "MAIN" } }, title: { from: "old" } } }],
   ["ambiguous edit (no changes)", { action: "edited" }],
   ["ambiguous edit (empty changes)", { action: "edited", changes: {} }],
   ["ambiguous edit (unknown key)", { action: "edited", changes: { unknown_field: { from: "x" } } }],
@@ -225,12 +232,39 @@ const NONQUALIFYING_EDITS = [
   ["retarget between feature branches", { action: "edited", baseRef: "feat/other", changes: RETARGET }],
   ["edited away from main", { action: "edited", baseRef: "feat/other", changes: { base: { ref: { from: "main" } } } }],
   ["ambiguous edit targeting a feature branch", { action: "edited", baseRef: "feat/other" }],
-  // Expressions would fold MAIN onto main; the base test must be exact.
+  // Expressions would fold MAIN and Main onto main; the base test must be exact.
   ["retarget into MAIN (distinct base, case only)", { action: "edited", baseRef: "MAIN", changes: RETARGET }],
   ["ambiguous edit targeting MAIN", { action: "edited", baseRef: "MAIN" }],
+  ["retarget into Main", { action: "edited", baseRef: "Main", changes: RETARGET }],
+  ["ambiguous edit targeting Main", { action: "edited", baseRef: "Main" }],
+];
+// On a PR the gate fails closed: an unknown action (GitHub sends lowercase
+// literals, so EDITED is unknown) or a missing identity fails it, nothing runs.
+const FAIL_CLOSED = [
+  ["EDITED retarget", { action: "EDITED", changes: RETARGET }],
+  ["EDITED ambiguous", { action: "EDITED" }],
+  ["missing base ref", { baseRef: "" }],
+  ["missing PR number", { number: null }],
 ];
 
+function assertGateShape(sources) {
+  const gate = YAML.parse(sources.gate || "{}") ?? {};
+  assert.deepEqual(Object.keys(gate.on ?? {}), ["workflow_call"], "gate: reusable only");
+  const inner = Object.values(gate.jobs ?? {});
+  assert.equal(inner.length, 1, "gate: one classifier job");
+  assert.equal(inner[0]["timeout-minutes"], 2, "gate: two-minute timeout");
+  assert.deepEqual(inner[0].permissions, {}, "gate: no permissions");
+  assert.ok(inner[0].steps.every((s) => s.uses === undefined), "gate: no checkout or action");
+  assert.ok(inner[0].steps.every((s) => !String(s.run ?? "").includes("${{")), "gate: no payload spliced into shell");
+  for (const [key, spec] of Object.entries(COMPANIONS)) {
+    const caller = YAML.parse(sources[key]).jobs["edit-gate"] ?? {};
+    assert.deepEqual(caller.permissions, {}, `${key}: gate caller has no permissions`);
+    assert.deepEqual(caller.with ?? {}, spec.mainOnly ? { "main-only": true } : {}, `${key}: exact main enforcement`);
+  }
+}
+
 function assertCompanionContract(sources) {
+  gateSource = sources.gate;
   for (const [key, spec] of Object.entries(COMPANIONS)) {
     const workflow = YAML.parse(sources[key]);
     assert.deepEqual(Object.keys(workflow.on ?? {}).sort(), [...spec.on].sort(), `${key}: triggers`);
@@ -241,7 +275,7 @@ function assertCompanionContract(sources) {
       const github = companionContext(workflow, opts);
       assert.equal(triggers(workflow, github), true, `${key} ${label}: triggers`);
       assert.deepEqual(scheduled(workflow, github), spec.jobs, `${key} ${label}: qualifies the new merge`);
-      assertGroups(key, workflow, github, true, `${key} ${label}: supersedes`);
+      assertGroups(key, workflow, github, `${key} ${label}: isolated`);
     }
     for (const [label, opts] of NONQUALIFYING_EDITS) {
       const github = companionContext(workflow, opts);
@@ -249,40 +283,104 @@ function assertCompanionContract(sources) {
         assert.ok(spec.mainOnly && opts.baseRef, `${key} ${label}: must trigger`);
         continue;
       }
-      assert.deepEqual(scheduled(workflow, github), spec.gate ?? [], `${key} ${label}: no qualification`);
-      assertGroups(key, workflow, github, false, `${key} ${label}: isolated`);
+      assert.deepEqual(scheduled(workflow, github), ["edit-gate"], `${key} ${label}: no qualification`);
+      assertGroups(key, workflow, github, `${key} ${label}: isolated`);
       const { ctx } = schedule(workflow, github);
       const needs = Object.fromEntries(Object.entries(ctx.needs).map(([name, n]) => [name, { ...n, result: "success" }]));
       for (const [id, job] of Object.entries(workflow.jobs)) {
-        if ((spec.gate ?? []).includes(id)) continue;
+        if (id === "edit-gate") continue;
         assert.equal(Boolean(field(jobIf(job).replace(/success\(\)/g, "true"), { github, needs })), false, `${key} ${label}: ${id} must guard itself`);
       }
     }
-    const away = companionContext(workflow, { baseRef: "feat/other" });
-    if (spec.mainOnly) assert.equal(triggers(workflow, away), false, `${key}: never runs off main`);
-    else {
-      assert.deepEqual(scheduled(workflow, away), spec.jobs, `${key}: keeps non-edit PR targets`);
-      assertGroups(key, workflow, away, true, `${key}: keeps non-edit PR targets`);
+    for (const [label, opts] of FAIL_CLOSED) {
+      const github = companionContext(workflow, opts);
+      if (!triggers(workflow, github)) continue;
+      const { jobs, ctx } = schedule(workflow, github);
+      assert.equal(ctx.needs["edit-gate"].result, "failure", `${key} ${label}: gate fails closed`);
+      assert.deepEqual(jobs, ["edit-gate"], `${key} ${label}: only the gate runs`);
+    }
+    // A failed gate that already wrote run=true still blocks every consumer.
+    const opened = companionContext(workflow, {});
+    assert.deepEqual(schedule(workflow, opened, { "edit-gate": "failure" }).jobs, ["edit-gate"], `${key}: consumers require gate success`);
+    assert.equal(triggers(workflow, companionContext(workflow, { baseRef: "feat/other" })), !spec.mainOnly, `${key}: PR target filter`);
+    for (const baseRef of ["feat/other", "MAIN"]) {
+      const github = companionContext(workflow, { baseRef });
+      if (!triggers(workflow, github)) continue;
+      assert.deepEqual(scheduled(workflow, github), spec.mainOnly ? ["edit-gate"] : spec.jobs, `${key} opened into ${baseRef}: ${spec.mainOnly ? "exact main" : "keeps non-edit PR targets"}`);
+      assertGroups(key, workflow, github, `${key} opened into ${baseRef}`);
     }
   }
   const focus = YAML.parse(sources.focus);
   const focusPush = companionContext(focus, { event: "push" });
-  assert.deepEqual(scheduled(focus, focusPush).filter((id) => id !== "edit-gate"), ["portable-focus"]);
-  assertGroups("focus", focus, focusPush, false, "focus push");
+  assert.deepEqual(scheduled(focus, focusPush), ["edit-gate", "portable-focus"]);
+  assertGroups("focus", focus, focusPush, "focus push");
   const rehearsal = YAML.parse(sources.rehearsal);
   const dispatch = companionContext(rehearsal, { event: "workflow_dispatch" });
-  assert.deepEqual(scheduled(rehearsal, dispatch), ["rehearse-publish"]);
-  assertGroups("rehearsal", rehearsal, dispatch, false, "rehearsal dispatch");
+  assert.deepEqual(scheduled(rehearsal, dispatch), ["edit-gate", "rehearse-publish"]);
+  assertGroups("rehearsal", rehearsal, dispatch, "rehearsal dispatch");
   const smoke = YAML.parse(sources.smoke);
   for (const event of ["push", "workflow_dispatch"]) {
     const github = companionContext(smoke, { event });
-    assert.deepEqual(scheduled(smoke, github).filter((id) => id !== "edit-gate"), ["smoke-install"], `smoke ${event}: published smoke only`);
-    assertGroups("smoke", smoke, github, true, `smoke ${event}: concurrency`);
+    assert.deepEqual(scheduled(smoke, github), ["edit-gate", "smoke-install"], `smoke ${event}: published smoke only`);
+    assertGroups("smoke", smoke, github, `smoke ${event}`);
   }
   const download = smoke.jobs["smoke-install"].steps.filter((step) => String(step.uses ?? "").startsWith("actions/download-artifact"));
   assert.deepEqual(download.map((step) => step.if), ["github.event_name == 'pull_request'"], "PR-only candidate download");
   assert.ok(smoke.jobs["build-candidate"].steps.some((step) => String(step.run ?? "").includes("pack-candidate.mjs")));
   assertSmokeInstalls(smoke);
+  for (const key of ["focus", "smoke"]) assertSupersession(key, YAML.parse(sources[key]));
+  assertGateShape(sources);
+}
+
+// r4 "newest qualifying event wins", replayed offline (hosted replay remains a
+// source-gap). GitHub admits a run when it starts waiting: a cancelling group
+// drops its running and pending runs, a non-cancelling one evicts its pending run.
+function admit(workflow, arrivals) {
+  const groups = new Map();
+  const lost = [];
+  for (const ev of arrivals) {
+    const [group, cancel] = concurrencyOf(workflow, companionContext(workflow, { ...ev.opts, run_id: ev.run_id }));
+    const g = groups.get(group) ?? { running: null, pending: null };
+    if (cancel) { lost.push(...[g.running, g.pending].filter(Boolean)); g.running = ev.run_id; g.pending = null; }
+    else if (!g.running) g.running = ev.run_id;
+    else { if (g.pending) lost.push(g.pending); g.pending = ev.run_id; }
+    groups.set(group, g);
+  }
+  return { groups, lost };
+}
+// The conductor's selection over PR history: the last event whose gate succeeded
+// with run=true on exactly main wins; leaving main clears it; a run order that
+// disagrees with event order holds. Gates complete newest-first (reversed).
+function winner(workflow, history) {
+  const gates = new Map([...history].reverse().map((ev) => [ev.run_id, schedule(workflow, companionContext(workflow, { ...ev.opts, run_id: ev.run_id })).ctx.needs["edit-gate"]]));
+  let win = null;
+  for (const [i, ev] of history.entries()) {
+    if (i && history[i - 1].run_number >= ev.run_number) return "hold";
+    const gate = gates.get(ev.run_id);
+    if ((ev.opts.baseRef ?? "main") !== "main") win = null;
+    else if (gate.result === "success" && gate.outputs.run === "true") win = ev.run_id;
+  }
+  return win;
+}
+function assertSupersession(key, workflow) {
+  // Feature-base open (A, still running), retarget into main at unchanged H (B,
+  // running), then a title edit (C, pending behind them).
+  const history = [
+    { run_id: "101", run_number: 11, opts: { baseRef: "feat/parent" } },
+    { run_id: "102", run_number: 12, opts: { action: "edited", changes: RETARGET } },
+    { run_id: "103", run_number: 13, opts: { action: "edited", changes: { title: { from: "old" } } } },
+  ];
+  const { groups, lost } = admit(workflow, history);
+  assert.equal(groups.size, history.length, `${key}: distinct groups per PR run`);
+  assert.deepEqual(lost, [], `${key}: no eviction or cancellation`);
+  assert.equal(winner(workflow, history), "102", `${key}: only the retarget into main is eligible`);
+  const retried = admit(workflow, [...history, history[0]]);
+  assert.deepEqual([retried.groups.size, retried.lost], [history.length, []], `${key}: retrying the old run evicts nothing`);
+  assert.equal(winner(workflow, history), "102", `${key}: a retry cannot advance an event`);
+  const away = { run_id: "104", run_number: 14, opts: { action: "edited", baseRef: "feat/other", changes: { base: { ref: { from: "main" } } } } };
+  assert.equal(winner(workflow, [...history, away]), null, `${key}: editing away clears eligibility`);
+  const swapped = history.map((ev, i) => ({ ...ev, run_number: [11, 13, 12][i] }));
+  assert.equal(winner(workflow, swapped), "hold", `${key}: run numbers against event order hold`);
 }
 
 // C2a review: scheduling smoke-install is not evidence of smoke. A qualifying PR
@@ -335,31 +433,43 @@ function assertSmokeInstalls(smoke) {
   assert.equal(failing(schedule(smoke, companionContext(smoke, { event: "push" })).ctx).length, 0, "push does not fail");
 }
 
-test("C2a: host, rehearsal, Focus and smoke workflows qualify base edits into main and isolate other edits", () => {
+test("C2a: companion workflows qualify base edits into exactly main through one fail-closed gate and isolate every PR run at entry", () => {
   assertCompanionContract(companionSources());
   const scanner = YAML.parse(readWorkflow("no-coauthor-trailer.yml"));
   assert.ok(scanner.on.pull_request.types.includes("edited"), "metadata scanning keeps every edit");
 });
 
-test("C2a negative controls reject lost retargets, shared metadata cancellation and unguarded smoke", () => {
+test("C2a negative controls reject folded bases, open gates, shared or job-level groups and unguarded smoke", () => {
   const sources = companionSources();
+  const GUARD = "needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'";
+  const RUN_GROUP = "group: ${{ github.workflow }}-run-${{ github.run_id }}";
   const mutations = [
     ["native drops edited", "native", (src) => src.replace("types: [opened, synchronize, reopened, edited]", "types: [opened, synchronize, reopened]")],
-    ["rehearsal metadata edit shares the PR group", "rehearsal", (src) => src.replace(/group: [\s\S]*?\n  cancel-in-progress/, "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}\n  cancel-in-progress")],
-    ["focus qualifies edits off main", "focus", (src) => src.replace('[ "$BASE" != main ] || ', "")],
-    ["focus gate folds case", "focus", (src) => src.replace('[ "$BASE" != main ]', '[ "${BASE,,}" != main ]')],
-    ["focus decides in an expression again", "focus", (src) => src.replace("if: needs.edit-gate.outputs.run == 'true'", "if: github.event.action != 'edited' || github.event.pull_request.base.ref == 'main'")],
-    ["focus drops retarget+metadata qualification", "focus", (src) => src.replace('[ "$HAS_BASE" != true ] && ', "")],
-    ["focus schedules a metadata-only edit", "focus", (src) => src.replace('[ "$HAS_META" = true ]', "false")],
-    ["smoke-install loses its guard", "smoke", (src) => src.replace("if: always() && needs.edit-gate.outputs.run == 'true'", "if: always()")],
-    ["smoke cancels on metadata edits", "smoke", (src) => src.replace("cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}", "cancel-in-progress: true")],
-    ["smoke group folds MAIN", "smoke", (src) => src.replace("smoke-${{ matrix.os }}-${{ needs.edit-gate.outputs.run == 'true'", "smoke-${{ matrix.os }}-${{ github.event.pull_request.base.ref == 'main'")],
+    ["native stops enforcing exact main", "native", (src) => src.replace(/\n {4}with:\n {6}main-only: true/, "")],
+    ["rehearsal PR run shares the PR group", "rehearsal", (src) => src.replace(RUN_GROUP, "group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}")],
+    ["focus PR run cancels", "focus", (src) => src.replace("cancel-in-progress: false", "cancel-in-progress: ${{ github.event_name == 'pull_request' }}")],
+    ["focus PR runs share a group (pending eviction)", "focus", (src) => src.replace(RUN_GROUP, "group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}")],
+    ["focus reintroduces a job group", "focus", (src) => src.replace("    runs-on: ubuntu-latest\n", "    concurrency:\n      group: focus-${{ github.run_id }}\n    runs-on: ubuntu-latest\n")],
+    ["focus decides in an expression again", "focus", (src) => src.replace(`if: ${GUARD}`, "if: github.event.action != 'edited' || github.event.pull_request.base.ref == 'main'")],
+    ["gate qualifies edits off main", "gate", (src) => src.replace('edited) [ "$BASE" = main ] && ', "edited) ")],
+    ["gate folds case", "gate", (src) => src.replace('edited) [ "$BASE" = main ]', 'edited) [ "${BASE,,}" = main ]')],
+    ["gate ignores main-only", "gate", (src) => src.replace(/\n.*"\$MAIN_ONLY" = true.*/, "")],
+    ["gate drops retarget+metadata qualification", "gate", (src) => src.replace('[ "$HAS_BASE" = true ] || ', "")],
+    ["gate schedules a metadata-only edit", "gate", (src) => src.replace('[ "$HAS_META" != true ]', "true")],
+    ["gate tolerates unknown actions", "gate", (src) => src.replace(/\*\) echo "::error::unknown[^\n]*/, "*) ;;")],
+    ["gate tolerates a missing identity", "gate", (src) => src.replace('[ -n "$PR" ] && [ -n "$BASE" ] || ', "true || ")],
+    ["gate checks out", "gate", (src) => src.replace("      - id: gate\n", "      - uses: actions/checkout@v4\n      - id: gate\n")],
+    ["gate splices the payload into shell", "gate", (src) => src.replace("if [ \"$EVENT\" = pull_request ]", "if [ \"${{ github.event_name }}\" = pull_request ]")],
+    ["smoke-install ignores gate success", "smoke", (src) => src.replace(`if: always() && ${GUARD}`, "if: always() && needs.edit-gate.outputs.run == 'true'")],
+    ["smoke-install loses its guard", "smoke", (src) => src.replace(`if: always() && ${GUARD}`, "if: always()")],
+    ["smoke push loses ref-group cancellation", "smoke", (src) => src.replace("cancel-in-progress: ${{ github.event_name != 'pull_request' }}", "cancel-in-progress: false")],
+    ["smoke PR joins the ref group", "smoke", (src) => src.replace("github.event_name == 'pull_request' && format('{0}-run-{1}', github.workflow, github.run_id) || ", "")],
     ["smoke drops published push smoke", "smoke", (src) => src.replace("npm i -g @sentropic/h2a@latest", "true")],
     ["smoke drops the candidate install", "smoke", (src) => src.replace('npm i -g "${tarballs[@]}"', "true")],
     ["smoke tolerates a missing candidate tarball", "smoke", (src) => src.replace('test "${#found[@]}" -eq 1 && test -f "${found[0]}"', "true")],
     ["smoke installs every candidate tarball", "smoke", (src) => src.replace("for name in track h2a-runtime h2a h2a-cli focus; do", "for name in track h2a-runtime h2a h2a-cli focus cli; do")],
     ["smoke drops the CLI checks", "smoke", (src) => src.replace(/\n {6}- name: CLI verbs exit 0[\s\S]*$/, "\n")],
-    ["smoke skips the consumer on a failed candidate", "smoke", (src) => src.replace("if: always() && needs.edit-gate.outputs.run == 'true'", "if: always() && needs.edit-gate.outputs.run == 'true' && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')")],
+    ["smoke skips the consumer on a failed candidate", "smoke", (src) => src.replace(`if: always() && ${GUARD}`, `if: always() && ${GUARD} && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')`)],
     ["smoke passes on a failed candidate", "smoke", (src) => src.replace(/\n {6}- name: A failed or missing PR candidate[\s\S]*?exit 1\n/, "\n")],
   ];
   for (const [label, key, mutate] of mutations) {
