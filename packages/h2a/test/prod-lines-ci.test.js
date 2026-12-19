@@ -43,9 +43,12 @@ const CLEANUP = 'Remove the base worktree'
 
 // r3 amendment (DESIGN-r3-amendment.md): B is derived from the event merge M's
 // first parent, never from pull_request.base.sha (E, audit-only), and must be
-// on the base repository's fetched main tip T. Pinned verbatim.
+// on the base repository's fetched main tip T. r4 (DESIGN-r4-amendment.md, event
+// routing): exact base `main` and an exact lowercase allowlist of the event action,
+// passed via env, before exporting B. Pinned verbatim.
 const VERIFY_SCRIPT = `set -eo pipefail
-[[ $GITHUB_EVENT_NAME == pull_request && $GITHUB_BASE_REF == main ]] || exit 2
+[ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] || exit 2
+case "$ACTION" in opened|synchronize|reopened|edited) ;; *) exit 2 ;; esac
 [[ -n $BASE_REPO && $BASE_REPO == "$GITHUB_REPOSITORY" ]] || exit 2
 [[ $PR =~ ^[1-9][0-9]*$ && $GITHUB_REF == "refs/pull/$PR/merge" ]] || exit 2
 for sha in "$E" "$H" "$M"; do
@@ -98,7 +101,8 @@ function assertProdLinesGraph(source) {
     H: '${{ github.event.pull_request.head.sha }}',
     M: '${{ github.sha }}',
     PR: '${{ github.event.pull_request.number }}',
-  })
+    ACTION: '${{ github.event.action }}',
+  }, 'r4: the event action reaches the guard via env only')
   const [checkout, node, ...rest] = job.steps
   assert.equal(checkout.uses, 'actions/checkout@v4')
   assert.deepEqual(checkout.with, { 'fetch-depth': 0, 'persist-credentials': false })
@@ -140,6 +144,9 @@ test('graph negative controls: a candidate-first, fallback or override variant f
     ['          [[ $head == "$M" && $M == "$GITHUB_SHA" ]] || exit 2\n', '          [[ $head == "$M" ]] || exit 2\n'],
     ['[[ $B =~ ^[0-9a-f]{40}$ && $B == "$first" && -n $RUNNER_TEMP ]]', '[[ $B =~ ^[0-9a-f]{40}$ && -n $RUNNER_TEMP ]]'],
     ['      E: ${{ github.event.pull_request.base.sha }}\n', '      B: ${{ github.event.pull_request.base.sha }}\n'],
+    ['          case "$ACTION" in opened|synchronize|reopened|edited) ;; *) exit 2 ;; esac\n', ''],
+    ['opened|synchronize|reopened|edited) ;;', 'opened|synchronize|reopened|edited|labeled) ;;'],
+    ['      ACTION: ${{ github.event.action }}\n', ''],
     [call, call.trimEnd() + ' || node "$GITHUB_WORKSPACE/scripts/check-prod-lines.mjs"\n'],
     [call, call.trimEnd() + ' --limit 300\n'],
     ['worktree add --detach "$tree" "$B"', 'worktree add --detach "$tree" "$H"'],
@@ -211,7 +218,7 @@ function runner(lab, repo, { E, B, H, M, T }) {
   const env = {
     GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main', GITHUB_REPOSITORY: REPO, BASE_REPO: REPO,
     GITHUB_REF: 'refs/pull/7/merge', GITHUB_SHA: M, GITHUB_EVENT_PATH: eventPath,
-    GITHUB_ENV: join(lab, 'github-env'), RUNNER_TEMP: runnerTemp, E, H, M, PR: '7',
+    GITHUB_ENV: join(lab, 'github-env'), RUNNER_TEMP: runnerTemp, E, H, M, PR: '7', ACTION: 'opened',
   }
   writeFileSync(env.GITHUB_ENV, '')
   return { lab, repo, E, B, H, M, T, env }
@@ -320,6 +327,7 @@ function jobEnv(fx, source = CI_WORKFLOW) {
     '${{ github.event.pull_request.head.sha }}': fx.H,
     '${{ github.sha }}': fx.M,
     '${{ github.event.pull_request.number }}': '7',
+    '${{ github.event.action }}': 'opened',
   }
   return Object.fromEntries(Object.entries(prodLinesJob(source).env).map(([k, expr]) => {
     assert.ok(expr in values, `unbound job env ${k}: ${expr}`)
@@ -442,7 +450,9 @@ test('a wrong checkout, SHA, repo, ref, event or malformed input exits 2 before 
   try {
     const cases = [
       { GITHUB_EVENT_NAME: 'pull_request_target' }, { GITHUB_EVENT_NAME: '' },
-      { GITHUB_BASE_REF: 'release' }, { GITHUB_BASE_REF: '' },
+      { GITHUB_BASE_REF: 'release' }, { GITHUB_BASE_REF: '' }, { GITHUB_BASE_REF: 'MAIN' }, { GITHUB_BASE_REF: 'Main' },
+      { ACTION: 'EDITED' }, { ACTION: 'Opened' }, { ACTION: 'labeled' }, { ACTION: '' }, { ACTION: undefined },
+      { ACTION: 'edited ' }, { ACTION: 'opened|edited' }, { ACTION: '*' },
       { BASE_REPO: '' }, { BASE_REPO: 'example-org/fork' }, { GITHUB_REPOSITORY: 'example-org/fork' },
       { GITHUB_REF: 'refs/pull/8/merge' }, { GITHUB_REF: 'refs/heads/main' }, { GITHUB_REF: '' },
       { PR: '0' }, { PR: '07' }, { PR: '' }, { PR: '7 ' },
@@ -456,6 +466,13 @@ test('a wrong checkout, SHA, repo, ref, event or malformed input exits 2 before 
       const r = runStep(fx, VERIFY, overrides)
       assert.equal(r.status, 2, `${JSON.stringify(overrides)}\n${r.out}`)
       assert.equal(readFileSync(fx.env.GITHUB_ENV, 'utf8'), '', `${JSON.stringify(overrides)}: nothing exported`)
+    }
+    // r4: each of the four lowercase activity types passes the exact allowlist.
+    for (const ACTION of ['opened', 'synchronize', 'reopened', 'edited']) {
+      const r = runStep(fx, VERIFY, { ACTION })
+      assert.equal(r.status, 0, `${ACTION}\n${r.out}`)
+      assert.deepEqual(handoff(fx), { B: fx.B }, `${ACTION}: exports B`)
+      writeFileSync(fx.env.GITHUB_ENV, '')
     }
     git(fx.repo, ['checkout', '-q', '--detach', fx.H])
     assert.equal(runStep(fx, VERIFY).status, 2, 'checkout must be M itself')
