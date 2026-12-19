@@ -68,10 +68,12 @@ test('parseResponseLine yields no decision for prose or a partly invalid line', 
 // same options, the visible label and comment text — and never to a fabricated answer.
 const CONTROL = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
 const expectedLabel = label => (label ?? '').replace(CONTROL, ' ').replace(/·/g, '/')
-  .replace(/\((?=commentaire :)/gi, '[').replace(/\s+/g, ' ').trim() || null;
+  .replace(/\s+/g, ' ').trim().replace(/\((?=\s*commentaire\s*:)/gi, '[') || null;
 const LABELS = [undefined, '', 'Option A', 'trailing ', ' leading', 'voir · D2 B — annexe', '(beta) · D12 ref',
   'a·b', 'x (commentaire : y)', 'X (COMMENTAIRE : y)', 'Fichier (portable) — v2', 'D2 —', '—', '  ',
-  'tab\tnew\nline\r\u202e', ' · D1 A', 'fin · D3 —', 'D1 A — x · D2 B (commentaire : z)'];
+  'tab\tnew\nline\r\u202e', ' · D1 A', 'fin · D3 —', 'D1 A — x · D2 B (commentaire : z)',
+  'a (commentaire  : y)', 'b (commentaire\u00a0: y)', 'c (commentaire\u202f: y)', 'd (commentaire\t: y)',
+  'e (commentaire :\ty)', 'f (Commentaire\u00a0:\u00a0y)', 'g (cOmMeNtAiRe :  y)', 'h (commentaire\u2009:\u3000y)'];
 const COMMENTS = [undefined, '', 'note', 'ok) · D2 A — faux\u0000\n', '(commentaire : z)', ' · D3 B '];
 const SHAPES = [[{ id: 'one' }, { id: 'two' }, { id: 'three' }], [{ id: 'D2' }, { id: 'x' }, { id: 'D11' }]];
 
@@ -109,4 +111,17 @@ test('an option label carrying " · D2 B — " never injects a phantom answer no
     { code: 'D1', option: 'A', label: 'voir / D2 B — annexe', note: 'note confidentielle' },
     { code: 'D2', option: null, label: null, note: null },
   ]);
+});
+
+test('an option label whose "(commentaire :" uses odd spacing or case never forges a note', () => {
+  for (const [label, shown] of [
+    ['Préférer (commentaire\u00a0: voir annexe)', 'Préférer [commentaire : voir annexe)'],
+    ['Option (commentaire  :  note)', 'Option [commentaire : note)'],
+    ['Option (COMMENTAIRE\u202f:\tnote)', 'Option [COMMENTAIRE : note)'],
+    ['Option ( commentaire\t:note)', 'Option [ commentaire :note)'],
+  ]) {
+    const line = responseLine([{ id: 'one' }], [{ questionId: 'one', options: [{ id: 'one-a', label }] }],
+      new Map([['one', 'one-a']]), new Map());
+    assert.deepEqual(parseResponseLine(line), [{ code: 'D1', option: 'A', label: shown, note: null }], JSON.stringify(line));
+  }
 });
