@@ -136,7 +136,8 @@ function assertShardGraph(source) {
   assert.deepEqual(upload.with, { name: 'node-shard-${{ github.run_id }}-node${{ matrix.node }}-shard${{ matrix.shard }}',
     path: 'tmp/node-shard/node-shard-${{ matrix.shard }}.json', 'if-no-files-found': 'error', overwrite: true, 'retention-days': 7 })
   const consumer = jobs['build-and-test']
-  assert.deepEqual(consumer.needs, ['m17-qualification', 'bulk-qualification', 'node-shard'])
+  // C3: the build legs alone also bind the base-owned 150 verdict.
+  assert.deepEqual(consumer.needs, ['m17-qualification', 'bulk-qualification', 'node-shard', 'prod-lines'])
   assert.equal(consumer.if, '${{ always() }}')
   const gate = consumer.steps.find((step) => step.name === 'Require all node shards complete')
   assert.deepEqual(gate, { name: 'Require all node shards complete',
@@ -160,6 +161,8 @@ test('CI shards the Node suite across a duration-balanced matrix with a fail-clo
 test('CI shard negative controls reject skipped-green producers and missing shard evidence', () => {
   for (const [before, after] of [
     ['needs: [m17-qualification, bulk-qualification, node-shard]', 'needs: [m17-qualification, bulk-qualification]'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification, prod-lines]'],
+    ['needs: [m17-qualification, bulk-qualification, node-shard, prod-lines]', 'needs: [m17-qualification, bulk-qualification, node-shard]'],
     ['run: node scripts/test-sandbox.mjs -- node scripts/run-node-shard.mjs --shard=${{ matrix.shard }}', 'run: node scripts/run-test-gates.mjs'],
     ['run: test "$M17_RESULT" = success\n      - name: Require both complete bulk qualifications\n        env:\n          BULK_RESULT: ${{ needs.bulk-qualification.result }}\n        run: test "$BULK_RESULT" = success\n      - uses: actions/checkout@v4',
       'run: true\n      - name: Require both complete bulk qualifications\n        env:\n          BULK_RESULT: ${{ needs.bulk-qualification.result }}\n        run: test "$BULK_RESULT" = success\n      - uses: actions/checkout@v4'],
