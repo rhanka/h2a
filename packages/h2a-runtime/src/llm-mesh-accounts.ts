@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createLlmMeshFacade, type LlmMeshAdministrativeFacade, type LlmMeshFacade } from "@sentropic/cluster-mesh/llm-mesh/facade";
 import type { AccountPublic } from "@sentropic/cluster-mesh/llm-mesh/enrollment";
+import { EncryptedFileKeyring } from "@sentropic/cluster-mesh/llm-mesh/node";
 import { readPrivateSeatFile, resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
 import { SeatMaterializationError, validateSeatBundleForMaterialization } from "./cli-seat-materialization.js";
 import { SEAT_BUNDLE_MAX_BYTES, SEAT_PACKAGE_PROVIDER_ID, type SeatCli5, type SyntheticSeatBundleV1 } from "./cli-seat-fixtures.js";
@@ -172,11 +173,13 @@ export function sanitizeClaudeEnrollmentError(error: unknown): Error {
   return new Error("Claude enrollment failed");
 }
 
-export function createCliLlmMeshFacade(): LlmMeshAdministrativeFacade {
+/** `keyringDir` / `ownerScope` let a caller pin the effective config env instead of process.env. */
+export function createCliLlmMeshFacade(options: { keyringDir?: string; ownerScope?: string } = {}): LlmMeshAdministrativeFacade {
   return createLlmMeshFacade({
     configResolver: facadeConfigResolver(),
     mode: "cli",
-    legacyAccountOwnerScopeRef: llmMeshOwnerScopeRef(),
+    ...(options.keyringDir ? { keyring: new EncryptedFileKeyring(options.keyringDir) } : {}),
+    legacyAccountOwnerScopeRef: options.ownerScope ?? llmMeshOwnerScopeRef(),
   });
 }
 
