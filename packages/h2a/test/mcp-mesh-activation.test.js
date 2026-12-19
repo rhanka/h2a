@@ -87,10 +87,10 @@ async function handshake(h) {
   assert.equal((await callRpc(h, { jsonrpc: "2.0", id: 1, method: "initialize" })).message.result.serverInfo.name, "@sentropic/h2a");
   const tools = (await callRpc(h, { jsonrpc: "2.0", id: 2, method: "tools/list" })).message.result.tools;
   // L3 adds seven ui-render tools to the core tools; the browser driver adds
-  // eighteen and the subcontractor harness seven.
+  // eighteen, the subcontractor harness seven, and remote-v6 row 14 h2a_remote_rc.
   const uiTools = ["list_components", "get_schema", "render", "render_BarChart",
     "render_BpmnCanvas", "render_DecisionDossier", "submit_intent"];
-  assert.equal(tools.length, 104);
+  assert.equal(tools.length, 105);
   assert.deepEqual(tools.filter(tool => uiTools.includes(tool.name)).map(tool => tool.name).sort(), uiTools.sort());
   assert.notEqual(parseToolJson(await callTool(h, "h2a_discover_instances", { limit: 5 }))?.code, "identity_pending");
 }

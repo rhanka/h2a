@@ -477,8 +477,9 @@ function handleMethod(
   if (method === "tools/call") {
     const p = (params ?? {}) as { name?: unknown; arguments?: unknown };
     const name = typeof p.name === "string" ? p.name : "";
+    // `h2a_remote_rc` refuses a raw null, array or primitive itself (no coercion to {}).
     const args =
-      p.arguments && typeof p.arguments === "object"
+      name === "h2a_remote_rc" || (p.arguments && typeof p.arguments === "object")
         ? (p.arguments as Record<string, unknown>)
         : {};
     const format = (result: unknown) => {
