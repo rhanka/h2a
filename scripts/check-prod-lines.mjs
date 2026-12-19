@@ -9,8 +9,10 @@
 // Binary rows count 0. Every other added line counts, comments included.
 // Usage: node scripts/check-prod-lines.mjs [--base <ref>] [--head <ref>] [--limit <n>]
 //   [--pr <n>] [--exemptions <path>]
-// CI (increment C4a): --ci --base <sha> --head <sha> --pr <n>, each exactly once and equal to
-// the pull_request payload at $GITHUB_EVENT_PATH; fixed 150 limit, script-relative exemptions.
+// CI (increment C4a): --ci --base <sha> --head <sha> --pr <n>, each exactly once. --base is the
+// first parent of the event merge $GITHUB_SHA (--head its second); --head and --pr equal the
+// pull_request payload at $GITHUB_EVENT_PATH, whose base SHA is audit-only. Fixed 150 limit,
+// script-relative exemptions.
 // Base defaults to $GITHUB_BASE_SHA, then $PROD_LINES_BASE, then origin/main.
 // Exit: 0 at or under the limit (or matching an audited exemption), 1 above it, 2 on errors.
 import { spawnSync } from 'node:child_process';
@@ -132,7 +134,8 @@ function countHeadLines(head, path) {
   return text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
-/** Strict `--ci` inputs: no overrides, no defaults, verified against the event payload. */
+/** Strict `--ci` inputs: no overrides, no defaults, verified against the event payload and
+ * the event merge GITHUB_SHA = (--base, --head). GITHUB_SHA must resolve from this worktree. */
 export function parseCiArgs(argv, env = process.env) {
   const values = {};
   for (let i = 0; i < argv.length; i += 2) {
@@ -145,9 +148,18 @@ export function parseCiArgs(argv, env = process.env) {
   assertRule(HEX_SHA_40.test(base ?? '') && HEX_SHA_40.test(head ?? ''), '--ci requires --base and --head as 40-char hex SHAs');
   assertRule(/^[1-9]\d*$/.test(pr ?? ''), '--ci requires a positive --pr');
   assertRule(env.GITHUB_EVENT_PATH, '--ci requires GITHUB_EVENT_PATH');
+  const merge = env.GITHUB_SHA ?? '';
+  assertRule(HEX_SHA_40.test(merge), '--ci requires GITHUB_SHA as a 40-char hex SHA');
+  assertRule(typeof env.GITHUB_REPOSITORY === 'string' && env.GITHUB_REPOSITORY, '--ci requires GITHUB_REPOSITORY');
   const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')).pull_request ?? {};
-  const matches = event.base?.sha === base && event.head?.sha === head && event.number === Number(pr);
+  // --base is B, the first parent of the event merge; the event base SHA (E) is audit-only.
+  const sha = event.base?.sha;
+  const matches = typeof sha === 'string' && HEX_SHA_40.test(sha) && event.base?.ref === 'main'
+    && event.base?.repo?.full_name === env.GITHUB_REPOSITORY && event.head?.sha === head && event.number === Number(pr);
   assertRule(matches, '--ci inputs do not match the pull_request event payload');
+  assertRule(git(['rev-parse', '--verify', 'HEAD^{commit}']).trim() === base, '--ci requires the worktree HEAD to equal --base');
+  const parents = git(['rev-list', '--parents', '-n', '1', merge]).trim();
+  assertRule(parents === `${merge} ${base} ${head}`, '--ci requires GITHUB_SHA to be the merge of --base then --head');
   return { base, head, pr: Number(pr) };
 }
 
