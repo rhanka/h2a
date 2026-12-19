@@ -44,9 +44,11 @@ export function readNumstatZ(text, { padding = false, bytes = false } = {}) {
 // G1b (design r2 section 2.1-2.2): raw reader, join and full inventory; every row is retained and a
 // disagreement or an ambiguous merge base throws. Tree-to-tree raw header: blob/link/gitlink modes, one
 // full object ID length, null side iff mode 000000; A/D one null side; M/T/R both live; T iff the type
-// changes; a three-digit score <= 100 only on R. C, U and X cannot occur and are rejected.
+// changes; R keeps the type; a three-digit score <= 100 only on R. C, U and X cannot occur and are rejected.
+// Endpoints are canonical Git paths (no empty, '.' or '..' segment) and a rename source differs from its destination.
 const RAW = /^:(\d{6}) (\d{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([ADMRT])(\d{3})?$/;
 const KIND = { 100644: 'file', 100755: 'file', 120000: 'link', 160000: 'gitlink' };
+const canonical = (p) => !!p && p.split('/').every((s) => s && s !== '.' && s !== '..');
 const side = (mode, id) => (mode === '000000' && /^0+$/.test(id) ? false : KIND[mode] && !/^0+$/.test(id) ? true : null);
 
 function validHeader([, oldMode, newMode, oldId, newId, status, score]) {
@@ -54,7 +56,7 @@ function validHeader([, oldMode, newMode, oldId, newId, status, score]) {
   if (src === null || dst === null || oldId.length !== newId.length) return false;
   if ((status === 'R') !== (score !== undefined) || Number(score ?? 0) > 100) return false;
   if (status === 'A' || status === 'D') return src === (status === 'D') && dst === (status === 'A');
-  return src && dst && (status === 'R' || (status === 'T') === (KIND[oldMode] !== KIND[newMode]));
+  return src && dst && (status === 'T') === (KIND[oldMode] !== KIND[newMode]);
 }
 
 export function readRawZ(text, { bytes = false } = {}) {
@@ -65,7 +67,7 @@ export function readRawZ(text, { bytes = false } = {}) {
     if (!match || !validHeader(match)) throw new Error(`raw diff record ${rows.length} has a malformed or invalid header`);
     const pair = match[5] === 'R';
     const [first, second] = [tokens[i + 1], tokens[i + 2]];
-    if (!first || (pair && !second)) throw new Error(`raw diff record ${rows.length} is missing a path`);
+    if (!canonical(first) || (pair && (!canonical(second) || first === second))) throw new Error(`raw diff record ${rows.length} has a missing or noncanonical path`);
     rows.push({ path: endpoint(pair ? second : first, bytes), oldPath: pair ? endpoint(first, bytes) : null, status: match[5],
       oldMode: match[1], newMode: match[2], oldId: match[3], newId: match[4] });
     i += pair ? 2 : 1;
