@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readNumstatZ } from './prod-lines-diff.mjs';
+import { readInventory, readNumstatZ } from './prod-lines-diff.mjs';
 
 export const MAX_PRODUCTION_LINES = 150;
 export const DEFAULT_EXEMPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), 'prod-lines-exemptions.json');
@@ -107,11 +107,14 @@ export function evaluate(entries, limit = MAX_PRODUCTION_LINES, options = {}) {
     .filter((entry) => isProductionPath(entry.path) && entry.additions > 0)
     .sort((a, b) => b.additions - a.additions || a.path.localeCompare(b.path));
   const total = files.reduce((sum, entry) => sum + entry.additions, 0);
-  if (total <= limit) return { total, limit, ok: true, files, exemption: null };
+  // T (design r2 section 1): raw textual additions plus deletions across all paths, before move correction.
+  const rawTotal = entries.reduce((sum, entry) => sum + (entry.rawAdditions ?? entry.additions) + (entry.deletions ?? 0), 0);
+  assertRule(Number.isSafeInteger(total) && Number.isSafeInteger(rawTotal), 'production line totals overflow a safe integer');
+  if (total <= limit) return { total, rawTotal, limit, ok: true, files, exemption: null };
   const paths = files.map((file) => file.path);
   const match = findExemption(options.exemptions ?? [], { pr: options.pr, headSha: options.headSha, paths });
   const exemption = match && total <= match.ceiling ? match : null;
-  return { total, limit, ok: Boolean(exemption), files, exemption };
+  return { total, rawTotal, limit, ok: Boolean(exemption), files, exemption };
 }
 
 function git(args, options = {}) {
@@ -119,11 +122,6 @@ function git(args, options = {}) {
   if (result.error) throw new Error(`git ${args[0]} failed: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(result.stderr || '').trim()}`);
   return result.stdout;
-}
-function countHeadLines(head, path) {
-  const text = git(['show', `${head}:${path}`], { maxBuffer: 67108864 });
-  if (text.includes('\0')) return 0;
-  return text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
 /** Strict `--ci` inputs: no overrides, no defaults, verified against the event payload and
@@ -196,10 +194,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   }
   try {
     const exemptions = loadExemptions(exemptionsPath);
-    const headSha = git(['rev-parse', '--verify', `${head}^{commit}`]).trim().toLowerCase();
-    const entries = readNumstatZ(git(['diff', '--numstat', '-z', '--find-renames', `${base}...${head}`]));
-    for (const e of entries)
-      if (e.oldPath && !isProductionPath(e.oldPath) && isProductionPath(e.path)) e.additions = countHeadLines(head, e.path);
+    const { head: headSha, rows: entries } = readInventory(base, head, { isProductionPath });
     const result = evaluate(entries, limit, { pr, headSha, exemptions });
     console.log(`Production lines added: ${result.total} (limit ${result.limit})`);
     for (const file of result.files) console.log(`  ${file.additions}\t${file.path}`);
