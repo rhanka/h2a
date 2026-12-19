@@ -162,20 +162,26 @@ const SCOPED_LAUNCH_PRELUDE = `if [ -n "$H2A_LAUNCH_TMPDIR" ]; then
 fi`;
 
 // One-shot credential handoff for explicit-account lanes (#1140 §2). h2a_apply_cred_handoff runs only inside the CLI
-// subshell right before exec: it reads the secret, unlinks its file and exports it, so the outer wrapper, presence
-// sidecar and fallback shell never hold it. Any malformed, oversized or replayed handoff exits 126 before the CLI runs.
-// Cleanup removes only a dir shaped like the launcher handoff (<abs>/h2a-lane-auth/<lane>-<16 hex>, owned, not a link).
+// subshell right before exec. It takes an exclusive `consumed` lock, checks every record, reads the secret into an
+// unexported local (allexport off) and unlinks it before export, so no helper, sidecar or fallback shell ever holds it
+// in its environment. Any malformed, incomplete, oversized, replayed or concurrent handoff exits 126 before the CLI.
+// Both read and cleanup accept only <runtime base>/<lane>-<16 hex>: the base is $XDG_RUNTIME_DIR/h2a-lane-auth or
+// /run/user/$EUID/h2a-lane-auth (laneAuthBase), the physical path equals the given one (no symlinked ancestor), dirs
+// are owned 0700 and files owned 0600. The adapter isolation pairs (Vibe: VIBE_HOME) are mandatory.
 const CREDENTIAL_HANDOFF_HELPERS = `
 h2a_cred_present() { [ -n "\${H2A_CRED_DIR:-}\${H2A_CRED_FILE:-}\${H2A_CRED_VAR:-}\${H2A_CRED_ENV_FILE:-}\${H2A_CRED_UNSET:-}" ]; }
+h2a_cred_priv() { [ ! -L "$1" ] && [ -O "$1" ] && [ "$2" "$1" ] && [ "$(stat -c %a -- "$1" 2>/dev/null)" = "$3" ]; }
 h2a_cred_dir_ok() {
-  [[ "\${H2A_CRED_DIR:-}" =~ ^/.+/h2a-lane-auth/[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$ && "$H2A_CRED_DIR" != *//* \\
-    && "$H2A_CRED_DIR" != */./* && "$H2A_CRED_DIR" != */../* ]] && [ -d "$H2A_CRED_DIR" ] && [ ! -L "$H2A_CRED_DIR" ] && [ -O "$H2A_CRED_DIR" ]
+  local d="\${H2A_CRED_DIR:-}" b="\${H2A_CRED_DIR%/*}"
+  [[ "$d" =~ ^/.+/h2a-lane-auth/[A-Za-z0-9_.-]{1,64}-[0-9a-f]{16}$ ]] \\
+    && { [ -n "\${XDG_RUNTIME_DIR:-}" ] && [ "$b" = "$XDG_RUNTIME_DIR/h2a-lane-auth" ] || [ "$b" = "/run/user/$EUID/h2a-lane-auth" ]; } \\
+    && h2a_cred_priv "$b" -d 700 && h2a_cred_priv "$d" -d 700 && [ "$(cd -P -- "$d" 2>/dev/null && pwd -P)" = "$d" ]
 }
 h2a_cred_unset_conflicts() {
   local rest="\${H2A_CRED_UNSET:-}," name rc=0
   while [ -n "$rest" ]; do
     name="\${rest%%,*}"; rest="\${rest#*,}"
-    if [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]{0,63}$ && "$name" != H2A_CRED_* ]]; then unset "$name"; elif [ -n "$name" ]; then rc=1; fi
+    if [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]{0,63}$ && "$name" != H2A_CRED_* ]]; then unset "$name" || rc=1; elif [ -n "$name" ]; then rc=1; fi
   done
   return "$rc"
 }
@@ -186,26 +192,28 @@ h2a_cleanup_cred_handoff() {
 }
 h2a_cred_fail() { printf '[h2a] credential handoff refused\\n' >&2; h2a_cleanup_cred_handoff; exit 126; }
 h2a_apply_cred_handoff() {
-  set +x
+  set +x +a
   h2a_cred_present || return 0
-  local val key line="" n=0
-  h2a_cred_dir_ok && [ "\${H2A_CRED_FILE:-}" = "$H2A_CRED_DIR/secret" ] && [[ "\${H2A_CRED_VAR:-}" =~ ^[A-Z][A-Z0-9_]{1,63}$ ]] \\
-    && [[ "$H2A_CRED_VAR" != H2A_CRED_* ]] && [ "\${H2A_CRED_ENV_FILE-$H2A_CRED_DIR/env-pairs}" = "$H2A_CRED_DIR/env-pairs" ] \\
-    && h2a_cred_unset_conflicts || h2a_cred_fail
-  if [ -n "\${H2A_CRED_ENV_FILE:-}" ]; then
-    [ -f "$H2A_CRED_ENV_FILE" ] && [ ! -L "$H2A_CRED_ENV_FILE" ] || h2a_cred_fail
-    while IFS= read -r -n 4097 line; do
-      key="\${line%%=*}"; (( \${#line} <= 4096 && ++n <= 16 )) || h2a_cred_fail
-      [[ "$line" == *=* && "$key" =~ ^[A-Z][A-Z0-9_]{1,63}$ && "$key" != H2A_CRED_* && "$key" != "$H2A_CRED_VAR" \\
-        && "\${line#*=}" == "$H2A_CRED_DIR"/* && "\${line#*=}" != */../* && "\${line#*=}" != */.. ]] || h2a_cred_fail
-      export "$key=\${line#*=}"; line=""
-    done < "$H2A_CRED_ENV_FILE" && [ -z "$line" ] || h2a_cred_fail
-    rm -f -- "$H2A_CRED_ENV_FILE"; [ ! -e "$H2A_CRED_ENV_FILE" ] || h2a_cred_fail
-  fi
-  [ -f "$H2A_CRED_FILE" ] && [ ! -L "$H2A_CRED_FILE" ] && IFS= read -r -n 65537 val < "$H2A_CRED_FILE" && [ -n "$val" ] \\
-    && (( \${#val} <= 65536 )) && [[ "$val" != *[[:cntrl:]]* ]] || h2a_cred_fail
-  rm -f -- "$H2A_CRED_FILE"; [ ! -e "$H2A_CRED_FILE" ] || h2a_cred_fail
-  export "$H2A_CRED_VAR=$val"; unset val
+  local LC_ALL=C val="" key v line="" n=0 meta size vibe=0
+  declare +x val
+  h2a_cred_dir_ok && [ "\${H2A_CRED_FILE:-}" = "$H2A_CRED_DIR/secret" ] && [ "\${H2A_CRED_ENV_FILE:-}" = "$H2A_CRED_DIR/env-pairs" ] \\
+    && [[ "\${H2A_CRED_VAR:-}" =~ ^[A-Z][A-Z0-9_]{1,63}$ && "$H2A_CRED_VAR" != H2A_CRED_* ]] && h2a_cred_unset_conflicts \\
+    && mkdir -m 700 -- "$H2A_CRED_DIR/consumed" 2>/dev/null && h2a_cred_priv "$H2A_CRED_ENV_FILE" -f 600 || h2a_cred_fail
+  while IFS= read -r -n 4097 line; do
+    key="\${line%%=*}"; v="\${line#*=}"; (( \${#line} <= 4096 && ++n <= 16 )) || h2a_cred_fail
+    [[ "$line" == *=* && "$key" =~ ^[A-Z][A-Z0-9_]{1,63}$ && "$key" != H2A_CRED_* && "$key" != "$H2A_CRED_VAR" \\
+      && "\${v%/*}" = "$H2A_CRED_DIR" && "\${v##*/}" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$ ]] && h2a_cred_priv "$v" -d 700 \\
+      && export "$key=$v" || h2a_cred_fail
+    [ "$key" != VIBE_HOME ] || vibe=1; line=""
+  done < "$H2A_CRED_ENV_FILE" && [ -z "$line" ] && (( n > 0 )) && [[ "$H2A_CRED_VAR" != MISTRAL_API_KEY || "$vibe" = 1 ]] \\
+    && rm -f -- "$H2A_CRED_ENV_FILE" && [ ! -e "$H2A_CRED_ENV_FILE" ] && h2a_cred_priv "$H2A_CRED_FILE" -f 600 \\
+    && meta="$(stat -c %h:%s -- "$H2A_CRED_FILE" 2>/dev/null)" && [[ "$meta" =~ ^1:([0-9]{1,5})$ ]] || h2a_cred_fail
+  size="\${BASH_REMATCH[1]}"
+  IFS= read -r -d '' -n 65538 val < "$H2A_CRED_FILE"
+  rm -f -- "$H2A_CRED_FILE"; [ ! -e "$H2A_CRED_FILE" ] && (( size >= 2 && size <= 65537 && \${#val} == size )) \\
+    && [[ "$val" == *$'\\n' ]] && val="\${val%$'\\n'}" && [[ "$val" != *[[:cntrl:]]* ]] && export "$H2A_CRED_VAR=$val" \\
+    || { val=""; h2a_cred_fail; }
+  val=""
   unset H2A_CRED_DIR H2A_CRED_FILE H2A_CRED_VAR H2A_CRED_ENV_FILE H2A_CRED_UNSET
 }
 trap h2a_cleanup_cred_handoff EXIT
