@@ -247,6 +247,24 @@ test("webjob-v2-flags", async t => {
       { v: 2, outcome: "quota", holdReason: "quota" });
     rmSync(root, { recursive: true, force: true });
   });
+
+  /* Review #1201: the janitor's `end --exit-code 69` on a helium job carries no hold reason. */
+  await t.test("journals and reports a v2 end on a v2 job without --hold-reason, and dedups its retry", async () => {
+    beforeGranted();
+    const jobKey = key(), end = ["end", "--key", jobKey, "--pid", PID, "--exit-code", "69"];
+    assert.equal((await run(ENQUEUE({ "--key": jobKey, "--queue": "gemini-helium", "--model": "gemini-helium",
+      "--slot": "3", "--account": "trash" }))).code, 0);
+    const first = await run(end);
+    assert.equal(first.code, 0);
+    assert.equal(JSON.parse(first.out.join("")).state, "no-model");
+    const lines = readFileSync(webjobPaths(root).journal, "utf8").split("\n").filter(Boolean)
+      .map(raw => JSON.parse(raw)).filter(event => event.event === "end");
+    assert.deepEqual(lines.map(line => [line.v, line.outcome]), [[2, "no-model"]]);
+    const retry = await run(end);
+    assert.equal(retry.code, 0);
+    assert.equal(JSON.parse(retry.out.join("")).deduped, true);
+    rmSync(root, { recursive: true, force: true });
+  });
 });
 
 test("webjob-enrolled-key-door", async t => {
