@@ -408,18 +408,26 @@ function replay(workflow, events, steps) {
 const cleanGate = (workflow, ev) => schedule(workflow, companionContext(workflow, { ...ev.opts, run_id: ev.run_id })).ctx.needs["edit-gate"];
 function conduct(workflow, history, evidence) {
   let win = null;
+  const ordered = (n) => Number.isSafeInteger(n) && n > 0;
   for (const [i, ev] of history.entries()) {
-    if (i && history[i - 1].run_number >= ev.run_number) return "hold";
+    if (!ordered(ev.run_number) || (i && history[i - 1].run_number >= ev.run_number)) return "hold";
+  }
+  for (const ev of history) {
     if ((ev.opts.baseRef ?? "main") !== "main") { win = null; continue; }
     const gate = cleanGate(workflow, ev);
-    if (gate.result !== "success" || gate.outputs.run === "true") win = ev;
+    if (!(gate.result === "success" && gate.outputs.run === "false")) win = ev;
   }
   if (!win) return null;
   const gate = cleanGate(workflow, win);
   if (gate.result !== "success" || gate.outputs.run !== "true") return "blocked";
-  const attempt = Math.max(1, ...[...evidence.values()].filter((r) => r.run_id === win.run_id).map((r) => r.attempt));
-  if (evidence.get(evidenceKey("gate", win.run_id, attempt))?.status !== "success") return "blocked";
-  if (evidence.get(evidenceKey("check", win.run_id, attempt))?.status !== "success") return "blocked";
+  const attempt = win.attempt ?? 1;
+  if (!ordered(attempt)) return "blocked";
+  const bound = (kind) => {
+    const r = evidence.get(evidenceKey(kind, win.run_id, attempt));
+    return r && r.kind === kind && r.run_id === win.run_id && r.attempt === attempt && r.base === win.base && r.head === win.H && r.merge === win.M ? r : null;
+  };
+  const [g, c] = [bound("gate"), bound("check")];
+  if (g?.status !== "success" || g.run !== "true" || c?.status !== "success") return "blocked";
   return { run_id: win.run_id, attempt, base: win.base, H: win.H, M: win.M };
 }
 // Negative control: a conductor that falls back to an older green event.
@@ -555,11 +563,13 @@ function runStep(step, cwd, bin, env = {}) {
 function assertSmokeInstalls(smoke) {
   const steps = smoke.jobs["smoke-install"].steps;
   const find = (cond, label) => { const i = steps.findIndex(cond); assert.ok(i >= 0, `smoke-install: ${label}`); return i; };
-  const runs = (i) => String(steps[i].run ?? "");
+  // Commented-out commands never count: match the effective script only.
+  const live = (s) => effectiveScript(s.run ?? "").join("\n");
+  const runs = (i) => live(steps[i]);
   const download = find((s) => String(s.uses ?? "").startsWith("actions/download-artifact"), "candidate download");
-  const prInstall = find((s) => s.if === "github.event_name == 'pull_request'" && /npm i(nstall)? -g/.test(s.run ?? ""), "PR candidate install");
-  const published = find((s) => s.if === "github.event_name != 'pull_request'" && /npm i(nstall)? -g @sentropic\/h2a@latest/.test(s.run ?? ""), "published install");
-  const verbs = find((s) => s.if === undefined && /\bh2a version\b/.test(s.run ?? ""), "CLI verbs on every event");
+  const prInstall = find((s) => s.if === "github.event_name == 'pull_request'" && /npm i(nstall)? -g/.test(live(s)), "PR candidate install");
+  const published = find((s) => s.if === "github.event_name != 'pull_request'" && /npm i(nstall)? -g @sentropic\/h2a@latest/.test(live(s)), "published install");
+  const verbs = find((s) => s.if === undefined && /\bh2a version\b/.test(live(s)), "CLI verbs on every event");
   assert.ok(download < prInstall && prInstall < verbs && published < verbs, "install before the CLI checks");
   for (const verb of ["h2a --help", "h2a --version", "h2a hosts", "h2a mcp-tools", "h2a init", "h2a register", "h2a discover", "h2a host setup", "h2a doctor"]) {
     assert.ok(runs(verbs).includes(verb), `CLI checks run ${verb}`);
@@ -645,6 +655,8 @@ test("C2a negative controls reject folded bases, open gates, shared or job-level
     ["smoke push loses ref-group cancellation", "smoke", (src) => src.replace("cancel-in-progress: ${{ github.event_name != 'pull_request' }}", "cancel-in-progress: false")],
     ["smoke PR joins the ref group", "smoke", (src) => src.replace("github.event_name == 'pull_request' && format('{0}-run-{1}', github.workflow, github.run_id) || ", "")],
     ["smoke drops published push smoke", "smoke", (src) => src.replace("npm i -g @sentropic/h2a@latest", "true")],
+    ["smoke comments out the published install", "smoke", (src) => src.replace("          npm i -g @sentropic/h2a@latest", "          # npm i -g @sentropic/h2a@latest")],
+    ["smoke comments out a CLI verb", "smoke", (src) => src.replace("          h2a doctor --root", "          # h2a doctor --root")],
     ["smoke drops the candidate install", "smoke", (src) => src.replace('npm i -g "${tarballs[@]}"', "true")],
     ["smoke tolerates a missing candidate tarball", "smoke", (src) => src.replace('[ "${#found[@]}" -ne 1 ] || ', "")],
     ["smoke installs from the checkout", "smoke", (src) => src.replace("path: ${{ runner.temp }}/smoke-candidate", "path: dist-tarballs")],
