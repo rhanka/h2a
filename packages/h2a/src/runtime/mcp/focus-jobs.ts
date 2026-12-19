@@ -13,6 +13,8 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import { writeDossierLedger, type DossierReturnSpec } from "./focus-dossier-ledger.js";
+
 export const FOCUS_BUILD_RESULT_DEFAULT_WAIT_MS = 15_000;
 export const FOCUS_BUILD_RESULT_MAX_WAIT_MS = 20_000;
 export const FOCUS_SYNC_WAIT_MS_DEFAULT = 20_000;
@@ -85,6 +87,7 @@ export interface FocusBuildJobRecord {
   readonly input: string;
   readonly output?: string;
   readonly publish?: FocusPublishRequestSpec;
+  readonly dossierReturn?: DossierReturnSpec;
   readonly options: FocusBuildWorkerOptions;
   readonly bytes?: number;
   readonly warnings?: readonly string[];
@@ -557,6 +560,14 @@ export class FocusBuildManager {
     } catch {
       this.inMemory.set(record.jobId, next);
     }
+    if (outcome.ok && outcome.publish && record.dossierReturn) {
+      try {
+        writeDossierLedger(this.stateRoot, { spec: record.dossierReturn, publish: outcome.publish,
+          document: JSON.parse(readFileSync(record.input, "utf8")), nowMs: finishedAt });
+      } catch {
+        // The publish stands; a missing ledger only means no return flow for this release.
+      }
+    }
     this.sweepExpiredJobs();
     this.notifyWaiters(record.jobId);
     this.scheduleDispatch();
@@ -747,6 +758,7 @@ export class FocusBuildManager {
     readonly input: string;
     readonly output?: string;
     readonly publish?: FocusPublishRequestSpec;
+    readonly dossierReturn?: DossierReturnSpec;
     readonly options?: FocusBuildWorkerOptions;
     readonly env?: Readonly<Record<string, string | undefined>>;
   }): FocusBuildSubmitResult {
@@ -777,6 +789,7 @@ export class FocusBuildManager {
       input: params.input,
       ...(params.output !== undefined ? { output: params.output } : {}),
       ...(params.publish !== undefined ? { publish: params.publish } : {}),
+      ...(params.publish !== undefined && params.dossierReturn ? { dossierReturn: params.dossierReturn } : {}),
       options: params.options ?? {}
     };
     this.writeRecord(record);
