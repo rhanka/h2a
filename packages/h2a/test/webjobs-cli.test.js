@@ -354,6 +354,19 @@ test("webjob-list", async t => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  await t.test("projects one row per lane and rolling per-(model, alias) counts (web lanes H2)", async () => {
+    beforeGranted();
+    await run(ENQUEUE());
+    const body = JSON.parse((await run(["list"], { nowMs: T0 + 60_000 })).out.join(""));
+    assert.equal(body.jobs[0].slot, null);
+    assert.equal(body.jobs[0].account, null);
+    assert.equal(body.jobs[0].holdReason, null);
+    assert.deepEqual(body.lanes, [{ lane: "gemini-carbon", queue: "gemini-carbon", slot: null, account: "unknown",
+      state: "queued", elapsedMs: 60_000, holdReason: null }]);
+    assert.deepEqual(body.usage, [{ model: "gemini-carbon", account: "unknown", last3h: 1, last24h: 1, cost: "N-A" }]);
+    rmSync(root, { recursive: true, force: true });
+  });
+
   await t.test("requires the enrolled signature for list too, answering 77 without it", async () => {
     beforeGranted();
     assert.equal((await run(["list"], { resolveSigner: () => undefined })).code, 77);
