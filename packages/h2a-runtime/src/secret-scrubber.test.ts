@@ -2,7 +2,7 @@ import { StringDecoder } from "node:string_decoder";
 import { runInNewContext } from "node:vm";
 import { setFlagsFromString } from "node:v8";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSecretStreamScrubber, scrubSecret } from "../dist/secret-scrubber.js";
+import { createSecretStreamScrubber, scrubSecret, SecretScrubberReentrancyError } from "../dist/secret-scrubber.js";
 
 // Fictitious values only: never a real credential.
 const KEY = "fict-KEY-0123456789abcdef";
@@ -12,6 +12,20 @@ function collect(secrets: readonly string[]) {
   const out: string[] = [];
   const scrubber = createSecretStreamScrubber(secrets, { flushMs: 25, emit: (text) => out.push(text) });
   return { out, scrubber, text: () => out.join("") };
+}
+
+/** Scrubber whose sink re-enters via `reenter` (once per emission it chooses) and records what that re-entry threw. */
+function reentrant(secrets: readonly string[], reenter: (text: string, self: ReturnType<typeof createSecretStreamScrubber>) => void) {
+  const out: string[] = [];
+  const errors: unknown[] = [];
+  const scrubber = createSecretStreamScrubber(secrets, {
+    flushMs: 25,
+    emit: (text) => {
+      out.push(text);
+      try { reenter(text, scrubber); } catch (error) { errors.push(error); }
+    },
+  });
+  return { out, errors, scrubber, text: () => out.join("") };
 }
 
 describe("secret-scrubber", () => {
@@ -151,44 +165,43 @@ describe("secret-scrubber", () => {
     expect(one.text()).toBe("a[REDACTED]b");
   });
 
-  it("commits masking state before calling the sink, so re-entrant feed()/end() from the sink cannot corrupt the stream", () => {
-    // Idle flush: the sink feeds again while receiving the idle marker.
-    const out: string[] = [];
-    let reenter = true;
-    const idle = createSecretStreamScrubber(["fict-KEY", "ab"], {
-      flushMs: 25,
-      emit: (text) => {
-        out.push(text);
-        if (reenter && text === "[REDACTED]") { reenter = false; idle.feed("afict-"); }
-      },
-    });
-    idle.feed("fict-");
+  it("rejects a feed() issued by the sink during the idle flush and becomes terminal", () => {
+    const r = reentrant(["fict-KEY", "ab"], (text, self) => { if (text === "[REDACTED]") self.feed("afict-"); });
+    r.scrubber.feed("fict-");
     vi.advanceTimersByTime(25);
-    idle.feed("KEYb");
-    expect(out.join("")).toBe("[REDACTED]a[REDACTED]b");
-    expect(out.join("")).not.toContain("ab");
-
-    // Terminal path: a feed from the end() callback is dropped, never emitted after the terminal flush.
-    const tail: string[] = [];
-    let ending = false;
-    const terminal = createSecretStreamScrubber(["fict-KEY"], {
-      emit: (text) => { tail.push(text); if (ending) terminal.feed("KEY plain"); },
-    });
-    terminal.feed("last fict-");
-    ending = true;
-    terminal.end();
-    expect(tail.join("")).toBe("last [REDACTED]");
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toBeInstanceOf(SecretScrubberReentrancyError);
+    r.scrubber.feed("KEYb");
+    r.scrubber.end();
+    vi.advanceTimersByTime(100);
+    expect(r.text()).toBe("[REDACTED]");
     expect(vi.getTimerCount()).toBe(0);
+  });
 
-    // Synchronous path: a feed from inside feed()'s emit sees committed state.
-    const sync: string[] = [];
-    let once = true;
-    const nested = createSecretStreamScrubber(["fict-KEY"], {
-      emit: (text) => { sync.push(text); if (once) { once = false; nested.feed("KEY!"); } },
-    });
-    nested.feed("go fict-");
-    nested.feed("x fict-KEY.");
-    expect(sync.join("")).toBe("go [REDACTED]!x [REDACTED].");
+  it("rejects a feed() issued by the sink during end(): nothing is emitted after the terminal flush", () => {
+    let ending = false;
+    const r = reentrant(["fict-KEY"], (_text, self) => { if (ending) self.feed("KEY plain"); });
+    r.scrubber.feed("last fict-");
+    ending = true;
+    r.scrubber.end();
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toBeInstanceOf(SecretScrubberReentrancyError);
+    expect(r.text()).toBe("last [REDACTED]");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects a synchronous feed()/end() from feed()'s sink, drops the held prefix and cancels the timer", () => {
+    const r = reentrant(["fict-KEY"], (text, self) => { if (text === "go ") self.feed("KEY!"); });
+    r.scrubber.feed("go fict-");
+    expect(r.errors[0]).toBeInstanceOf(SecretScrubberReentrancyError);
+    expect(vi.getTimerCount()).toBe(0);
+    r.scrubber.feed("KEY! x fict-KEY.");
+    vi.advanceTimersByTime(100);
+    expect(r.text()).toBe("go ");
+    const e = reentrant(["fict-KEY"], (_text, self) => self.end());
+    e.scrubber.feed("a fict-");
+    expect(e.errors[0]).toBeInstanceOf(SecretScrubberReentrancyError);
+    expect(e.text()).toBe("a ");
   });
 
   it("matches a dense, self-overlapping 1 MiB chunk with bounded scratch memory", () => {
@@ -218,7 +231,7 @@ describe("secret-scrubber", () => {
     }
   });
 
-  it("queues a feed() issued by the sink before it appends the idle marker (reviewer example)", () => {
+  it("rejects a feed() issued by the sink before it appends the idle marker (reviewer example)", () => {
     const out: string[] = [];
     let reenter = true;
     const scrubber = createSecretStreamScrubber(["ab", "fict-KEY"], {
@@ -229,8 +242,38 @@ describe("secret-scrubber", () => {
       },
     });
     scrubber.feed("afict-");
-    vi.advanceTimersByTime(25);
-    expect(out.join("")).toBe("a[REDACTED]b");
+    expect(() => vi.advanceTimersByTime(25)).toThrow(SecretScrubberReentrancyError);
+    scrubber.feed("KEYb");
+    expect(out.join("")).toBe("a");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("refuses unbounded re-entry instead of retaining chunks: 256 x 128 KiB fed from one sink call all throw (reviewer example)", () => {
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    let thrown = 0;
+    let growth = Number.POSITIVE_INFINITY;
+    let reenter = true;
+    const scrubber = createSecretStreamScrubber(["fict-KEY"], {
+      emit: () => {
+        if (!reenter) return;
+        reenter = false;
+        gc();
+        const before = process.memoryUsage().heapUsed;
+        for (let n = 0; n < 256; n++) {
+          try { scrubber.feed(String.fromCharCode(97 + (n % 26)).repeat(128 * 1024)); } catch (error) {
+            if (error instanceof SecretScrubberReentrancyError) thrown++;
+          }
+        }
+        gc();
+        growth = process.memoryUsage().heapUsed - before;
+      },
+    });
+    scrubber.feed("start fict-KEY end");
+    expect(thrown).toBe(256);
+    expect(growth).toBeLessThan(4 * 1024 * 1024);
+    scrubber.feed("later");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("makes a sink failure terminal: no later feed can emit after the sink threw", () => {
@@ -252,27 +295,44 @@ describe("secret-scrubber", () => {
     const rand = () => { seed = (seed * 1103515245 + 12345) >>> 0; return seed / 2 ** 32; };
     const pick = (alphabet: string, max: number) =>
       Array.from({ length: 1 + Math.floor(rand() * max) }, () => alphabet[Math.floor(rand() * alphabet.length)]).join("");
+    let rejected = 0;
     for (let run = 0; run < 3000; run++) {
       const secrets = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick("ab-c", 5)).filter((s) => s.length > 1);
       const out: string[] = [];
       let budget = 6;
+      let emittedAtThrow = -1;
       const scrubber = createSecretStreamScrubber(secrets, {
         flushMs: 25,
         emit: (text) => {
           const before = rand() < 0.5;
           const again = budget > 0 && rand() < 0.6 ? (budget--, pick("ab-c", 4)) : undefined;
-          if (before && again) scrubber.feed(again);
+          const reenter = () => {
+            if (!again) return;
+            try { if (rand() < 0.2) scrubber.end(); else scrubber.feed(again); } catch (error) {
+              expect(error).toBeInstanceOf(SecretScrubberReentrancyError);
+              if (emittedAtThrow < 0) emittedAtThrow = out.length + (before ? 1 : 0);
+            }
+          };
+          if (before) reenter();
           out.push(text);
-          if (!before && again) scrubber.feed(again);
+          if (!before) reenter();
         },
       });
+      const drive = (fn: () => void) => { try { fn(); } catch (error) { expect(error).toBeInstanceOf(SecretScrubberReentrancyError); } };
       for (let step = 0; step < 6; step++) {
-        scrubber.feed(pick("ab-c", 4));
-        if (rand() < 0.4) vi.advanceTimersByTime(25);
+        drive(() => scrubber.feed(pick("ab-c", 4)));
+        if (rand() < 0.4) drive(() => vi.advanceTimersByTime(25));
       }
-      scrubber.end();
+      drive(() => scrubber.end());
+      const label = `run ${run} secrets ${JSON.stringify(secrets)}`;
+      if (emittedAtThrow >= 0) {
+        rejected++;
+        expect(out.length, label).toBe(emittedAtThrow);
+        expect(vi.getTimerCount(), label).toBe(0);
+      }
       const text = out.join("");
-      for (const secret of secrets) expect(text, `run ${run} secrets ${JSON.stringify(secrets)}`).not.toContain(secret);
+      for (const secret of secrets) expect(text, label).not.toContain(secret);
     }
+    expect(rejected).toBeGreaterThan(100);
   });
 });
