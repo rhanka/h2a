@@ -2,6 +2,7 @@ name: Muse M0 offline tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'packages/h2a/test/muse-m0/**'
       - '.github/workflows/test-muse-m0.yml'
@@ -12,7 +13,39 @@ permissions:
   contents: read
 
 jobs:
+  edit-gate:
+    # GitHub expressions compare strings case-insensitively (MAIN == main), so
+    # exact action and base tests run in shell on env-passed values. Edits run
+    # the companion jobs only for a retarget or ambiguous edit into exactly main;
+    # on PRs a missing identity or unknown action fails closed (exit 2).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          HAS_BASE: ${{ github.event.changes.base != null }}
+          HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
+        run: |
+          run=true
+          if [ -z "$EVENT" ]; then exit 2; fi
+          if [ "$EVENT" = pull_request ]; then
+            if [ -z "$ACTION" ] || [ -z "$BASE" ]; then exit 2; fi
+            case "$ACTION" in
+              opened|synchronize|reopened) ;;
+              edited) [ "$BASE" = main ] && { [ "$HAS_BASE" = true ] || [ "$HAS_META" != true ]; } || run=false ;;
+              *) exit 2 ;;
+            esac
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
   offline:
+    needs: edit-gate
+    if: needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
