@@ -10,8 +10,10 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { registerClusterCommand } from "./cluster-registry.js";
-import { resolveAllPublishConfigs, resolvePublishConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
+import { readAuth, writeAuth, type SentropicAuthToken } from "./auth-token.js";
+import { configAuthScope, qualificationPublishConfig, resolveAllPublishConfigs, resolvePublishConfig, SENTROPIC_ENVIRONMENTS, type SentropicPublishConfig } from "./publish-config.js";
 import type { RemoteProfileCandidate } from "./remote-chooser.js";
+import type { RemoteClientProfile } from "./remote-profile.js";
 
 // Absent at start: no user config, no registry and no default cluster. The registry import may create it.
 const HOME = join(process.cwd(), "tmp", "cluster-login-qualification-absent-home");
@@ -37,8 +39,14 @@ function qualification(trusted = keys): RemoteProfileCandidate {
 async function login(args: string[], { env = ENV, remoteProfiles = [] as RemoteProfileCandidate[] } = {}) {
   const err: string[] = [];
   let code = 0;
-  const fetch = vi.fn<typeof globalThis.fetch>(async () => { throw new Error("offline fixture"); });
-  const openBrowser = vi.fn(() => false);
+  // Discovery of the fixture issuer only; anything else (and every non-fixture host) is refused offline.
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
+    const issuer = `https://id.${QUAL_HOST}`;
+    if (!String(url).startsWith(`${issuer}/.well-known/`)) throw new Error("offline fixture");
+    return new Response(JSON.stringify({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`,
+      code_challenge_methods_supported: ["S256"], scopes_supported: ["openid", "offline_access"], grant_types_supported: ["authorization_code", "refresh_token"] }));
+  });
+  const openBrowser = vi.fn((_url: string) => false);
   const program = new Command().exitOverride();
   registerClusterCommand(program, {
     path: join(HOME, "clusters.json"),
@@ -94,9 +102,38 @@ describe("h2a cluster login — no built-in preprod and no fallback", () => {
     }
   });
 
-  it("reaches only the verified qualification fixture on the explicit qualification choice", async () => {
-    const run = await login(["--preprod", "acme-qual"], { remoteProfiles: [qualification()] });
+  it("reaches only the verified qualification fixture on the explicit qualification choice, with its client, audience and scopes", async () => {
+    const run = await login(["--preprod", "acme-qual", "--timeout", "1"], { remoteProfiles: [qualification()] });
     expect(run.urls.length).toBeGreaterThan(0);
     expect(run.urls.every((url) => url.startsWith(`https://id.${QUAL_HOST}/`))).toBe(true);
+    const authorize = new URL(String(run.openBrowser.mock.calls[0]?.[0]));
+    expect(authorize.origin + authorize.pathname).toBe(`https://id.${QUAL_HOST}/authorize`);
+    expect(authorize.searchParams.get("client_id")).toBe("h2a-remote");
+    expect(authorize.searchParams.get("resource")).toBe(`https://${QUAL_HOST}/api/v1/mcp`);
+    expect(authorize.searchParams.get("scope")?.split(" ").sort()).toEqual(["offline_access", "openid"]);
+  });
+
+  it("a preprod entry in the catalog blocks only its own selection, never an unrelated explicit target", async () => {
+    const userConfig = { federations: [{ name: "qual", issuer: `https://id.${QUAL_HOST}`, mcpUrl: `https://${QUAL_HOST}/api/v1/mcp`, clientId: "h2a-remote" }] };
+    expect(resolvePublishConfig(ENV, HOME, { federation: "prod", userConfig }).federation).toBe("prod");
+    expect(() => resolvePublishConfig(ENV, HOME, { federation: "qual", userConfig })).toThrow(/qualification profile/u);
+  });
+
+  it("keeps qualification credentials apart from Pages and from every other qualification cluster", () => {
+    const profile = (clusterId: string, tenantId: string, oauthClientId: string) => ({ profile: "qualification", clusterId, tenantId, oauthClientId,
+      issuer: `https://id.${QUAL_HOST}`, audience: `https://${QUAL_HOST}/api/v1/mcp`, scopes: ["openid"] }) as unknown as RemoteClientProfile;
+    const a = qualificationPublishConfig(profile("acme-qual", "tenant-acme", "h2a-remote"), ENV, HOME);
+    const b = qualificationPublishConfig(profile("beta-qual", "tenant-beta", "h2a-beta"), ENV, HOME);
+    const pagesDir = resolvePublishConfig(ENV, HOME, { federation: "prod", userConfig: {} }).stateDir;
+    // What a successful login stores for its config (publish-client login), into that config's directory.
+    const record = (config: SentropicPublishConfig, accessToken: string): SentropicAuthToken => ({ server: config.server, issuer: config.issuer,
+      federation: config.federation, resource: config.mcpUrl, accessToken, expiresAt: "2099-01-01T00:00:00.000Z", subject: "user-fixture" });
+    const pagesScope = { federation: "preprod", issuer: a.issuer, resource: a.mcpUrl };
+    writeAuth({ ...record(a, "pages-token"), ...pagesScope }, pagesDir);
+    writeAuth(record(a, "acme-token"), a.stateDir);
+    writeAuth(record(b, "beta-token"), b.stateDir);
+    expect(readAuth(configAuthScope(a), a.stateDir)?.accessToken).toBe("acme-token");
+    expect(readAuth(configAuthScope(b), b.stateDir)?.accessToken).toBe("beta-token");
+    expect(readAuth(pagesScope, pagesDir)?.accessToken).toBe("pages-token");
   });
 });
