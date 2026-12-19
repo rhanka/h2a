@@ -55,7 +55,7 @@ jobs:
 
   smoke-install:
     needs: [edit-gate, build-candidate]
-    if: always() && needs.edit-gate.outputs.run == 'true' && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')
+    if: always() && needs.edit-gate.outputs.run == 'true'
     concurrency:
       group: smoke-${{ matrix.os }}-${{ needs.edit-gate.outputs.run == 'true' && github.ref || github.run_id }}
       cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}
@@ -85,15 +85,61 @@ jobs:
       #   tarball was an empty stub, so this half stays as a post-publish
       #   check, not as a PR gate (a PR's own diff has nothing to do with
       #   what npm currently serves as "latest").
+      - name: A failed or missing PR candidate fails this check
+        if: github.event_name == 'pull_request' && needs.build-candidate.result != 'success'
+        shell: bash
+        run: |
+          echo "::error::build-candidate did not succeed"
+          exit 1
+
       - uses: actions/download-artifact@v4
         if: github.event_name == 'pull_request'
         with:
           name: smoke-candidate
           path: dist-tarballs
 
-      - name: Locate this PR's verified lockstep packages
+      - name: Install this run's verified candidate globally
         if: github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
-          pack_dir="$PWD/dist-tarballs"
+          # One npm transaction, so unreleased lockstep deps resolve from this run.
+          tarballs=()
+          for name in track h2a-runtime h2a h2a-cli focus; do
+            found=("$PWD/dist-tarballs/sentropic-$name-"[0-9]*.tgz)
+            test "${#found[@]}" -eq 1 && test -f "${found[0]}"
+            tarballs+=("${found[0]}")
+          done
+          npm i -g "${tarballs[@]}"
+          h2a --help
+
+      - name: Install published @sentropic/h2a globally
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm i -g @sentropic/h2a@latest
+          npm ls -g @sentropic/h2a --depth=0
+          h2a --help
+
+      - name: CLI verbs exit 0
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d)/.h2a"
+          registration='{"id":"conductor:smoke","instance":"conductor:smoke","roles":["CONDUCTOR"],"scopes":["scope:smoke"],"capabilities":["negotiate"],"endpoints":[],"publicKeys":[],"acceptedPolicies":[],"createdAt":"2026-05-18T00:00:00.000Z"}'
+          h2a --help
+          # The installed binary prints exactly its own version (the candidate's on a PR).
+          expected="$(node -p "require(require('path').join(require('child_process').execSync('npm root -g', { encoding: 'utf8' }).trim(), '@sentropic/h2a/package.json')).version")"
+          test "$(h2a version)" = "$expected"
+          test "$(h2a --version)" = "$expected"
+          h2a hosts
+          h2a mcp-tools
+          h2a init --root "$root"
+          h2a register --root "$root" --json "$registration"
+          h2a discover --root "$root" --role CONDUCTOR --scope scope:smoke
+          h2a host setup --host codex --root "$root" --print
+          h2a host setup --host claude --root "$root" --print
+          # doctor is dry-run by default; its JSON report must parse and carry `ok`.
+          h2a doctor --root "$root" --format json > "$root/doctor.json"
+          node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (!Object.hasOwn(r, "ok")) process.exit(1)' "$root/doctor.json"

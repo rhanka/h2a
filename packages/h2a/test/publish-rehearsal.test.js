@@ -351,10 +351,16 @@ test("C2a negative controls reject lost retargets, shared metadata cancellation 
     ["focus decides in an expression again", "focus", (src) => src.replace("if: needs.edit-gate.outputs.run == 'true'", "if: github.event.action != 'edited' || github.event.pull_request.base.ref == 'main'")],
     ["focus drops retarget+metadata qualification", "focus", (src) => src.replace('[ "$HAS_BASE" != true ] && ', "")],
     ["focus schedules a metadata-only edit", "focus", (src) => src.replace('[ "$HAS_META" = true ]', "false")],
-    ["smoke-install loses its guard", "smoke", (src) => src.replace("if: always() && needs.edit-gate.outputs.run == 'true' && ", "if: always() && ")],
+    ["smoke-install loses its guard", "smoke", (src) => src.replace("if: always() && needs.edit-gate.outputs.run == 'true'", "if: always()")],
     ["smoke cancels on metadata edits", "smoke", (src) => src.replace("cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}", "cancel-in-progress: true")],
     ["smoke group folds MAIN", "smoke", (src) => src.replace("smoke-${{ matrix.os }}-${{ needs.edit-gate.outputs.run == 'true'", "smoke-${{ matrix.os }}-${{ github.event.pull_request.base.ref == 'main'")],
-    ["smoke drops published push smoke", "smoke", (src) => src.replace("|| github.event_name != 'pull_request'", "")],
+    ["smoke drops published push smoke", "smoke", (src) => src.replace("npm i -g @sentropic/h2a@latest", "true")],
+    ["smoke drops the candidate install", "smoke", (src) => src.replace('npm i -g "${tarballs[@]}"', "true")],
+    ["smoke tolerates a missing candidate tarball", "smoke", (src) => src.replace('test "${#found[@]}" -eq 1 && test -f "${found[0]}"', "true")],
+    ["smoke installs every candidate tarball", "smoke", (src) => src.replace("for name in track h2a-runtime h2a h2a-cli focus; do", "for name in track h2a-runtime h2a h2a-cli focus cli; do")],
+    ["smoke drops the CLI checks", "smoke", (src) => src.replace(/\n {6}- name: CLI verbs exit 0[\s\S]*$/, "\n")],
+    ["smoke skips the consumer on a failed candidate", "smoke", (src) => src.replace("if: always() && needs.edit-gate.outputs.run == 'true'", "if: always() && needs.edit-gate.outputs.run == 'true' && (needs.build-candidate.result == 'success' || github.event_name != 'pull_request')")],
+    ["smoke passes on a failed candidate", "smoke", (src) => src.replace(/\n {6}- name: A failed or missing PR candidate[\s\S]*?exit 1\n/, "\n")],
   ];
   for (const [label, key, mutate] of mutations) {
     const mutated = mutate(sources[key]);
