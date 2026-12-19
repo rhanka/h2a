@@ -19,8 +19,11 @@ import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js
 import { canonicalRootPath, currentIdentity, ownerLiveness } from "../dist/runtime/handover/admission.js";
 import { readCentralClientMarker } from "../dist/runtime/mcp-central-discovery.js";
 import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
 import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { runUnmanagedHandover, handoverTracePath } from "../dist/runtime/unmanaged-handover.js";
+import { centralHandoverTool, runUnmanagedHandover, handoverTracePath } from "../dist/runtime/unmanaged-handover.js";
+import { provisionBridgeLock } from "../dist/registry/bridge-lock.js";
+import { configuration as memoryConfiguration, entry as memoryEntry, fixture as memoryFixture } from "./helpers/engram-memory-contract.js";
 import { ColdAdministration } from "../dist/runtime/handover/administration.js";
 import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanaged-gate.js";
 import { AttachmentParticipant } from "../dist/runtime/handover/participants.js";
@@ -1345,4 +1348,178 @@ test("supervised source re-executes into STANDBY after a committed handover", { 
     assert.notEqual(readMarker(world).generation, g0.generation);
     assertNoCut(shims);
   } finally { controller.abort(); await cleanupWorld(world); }
+});
+
+function writeCentralConfig(world, content) {
+  const dir = join(world.home, ".config", "sentropic", "h2a");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, "config.json");
+  writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content, null, 2));
+  return path;
+}
+
+test("ensureCentralForRoot refuses to spawn plain central when h2a.memory is configured and no live central exists, but reuses a healthy live central", {
+  skip: process.platform !== "linux"
+}, async () => {
+  const world = createWorld("memory-usurper-spawn");
+  let server;
+  let registryServer;
+  const registryWorld = createWorld("memory-usurper-autohandover-registry");
+  try {
+    writeCentralConfig(world, {
+      h2a: {
+        central: { autoHandover: true },
+        memory: { hostBindingRef: "memory-pilot" }
+      }
+    });
+    let spawned = 0;
+    const onSpawn = child => { spawned++; world.children.push(child); };
+    await assert.rejects(
+      () => ensureCentralForRoot(world.root, { runtimeBase: world.runtime, env: world.env, onSpawn }),
+      { code: "memory_central_deployment_managed" }
+    );
+    assert.equal(spawned, 0);
+    assert.equal(readMarker(world), undefined);
+
+    // Malformed central config JSON fails closed before spawn.
+    writeCentralConfig(world, "{");
+    await assert.rejects(
+      () => ensureCentralForRoot(world.root, { runtimeBase: world.runtime, env: world.env, onSpawn }),
+      /cannot read central configuration/
+    );
+    assert.equal(spawned, 0);
+    assert.equal(readMarker(world), undefined);
+
+    // A healthy live deployment central IS reused, and autoHandover is forced off.
+    writeCentralConfig(world, {
+      h2a: {
+        central: { autoHandover: true },
+        memory: { hostBindingRef: "memory-pilot" }
+      }
+    });
+    server = await startCentralMcpServer({
+      root: world.root,
+      runtimeBase: world.runtime,
+      env: world.env,
+      autoHandover: { enabled: true, stableMs: 1_000 }
+    });
+    assert.equal(server.kind, "started");
+    const reused = await ensureCentralForRoot(world.root, { runtimeBase: world.runtime, env: world.env, onSpawn });
+    assert.equal(reused.generation, server.generation);
+    assert.equal(spawned, 0);
+    const liveStatus = await status(world);
+    assert.equal(liveStatus.autoHandover, false, "autoHandover must stay disabled when h2a.memory is configured");
+
+    // In-process registry.memory also forces autoHandover off even without h2a.memory in config.
+    writeCentralConfig(registryWorld, { h2a: { central: { autoHandover: true } } });
+    const lockPath = join(registryWorld.dir, "memory.lock.json");
+    const lock = provisionBridgeLock({
+      lockPath,
+      host: "claude",
+      profile: "default",
+      bridge: { command: "h2a", args: [] },
+      memory: { entry: memoryEntry, config: memoryConfiguration }
+    });
+    registryServer = await startCentralMcpServer({
+      root: registryWorld.root,
+      runtimeBase: registryWorld.runtime,
+      env: registryWorld.env,
+      autoHandover: { enabled: true, stableMs: 1_000 },
+      registry: { lock, memory: memoryFixture().memory }
+    });
+    assert.equal(registryServer.kind, "started");
+    const registryStatus = await status(registryWorld);
+    assert.equal(registryStatus.autoHandover, false, "autoHandover must stay disabled when registry.memory is bound");
+  } finally {
+    await server?.stop().catch(() => {});
+    await registryServer?.stop().catch(() => {});
+    await cleanupWorld(world);
+    await cleanupWorld(registryWorld);
+  }
+});
+
+test("runUnmanagedHandover refuses --check and execute across cli, mcp, and auto triggers with memory_central_deployment_managed when h2a.memory is configured", {
+  skip: process.platform !== "linux"
+}, async () => {
+  const world = createWorld("memory-usurper-handover");
+  let server;
+  try {
+    writeCentralConfig(world, {
+      h2a: { memory: { hostBindingRef: "memory-pilot" } }
+    });
+    for (const trigger of ["cli", "mcp", "auto"]) {
+      for (const check of [true, false]) {
+        const res = await runUnmanagedHandover({
+          paths: { runtimeBase: world.runtime },
+          check,
+          trigger,
+          env: world.env
+        });
+        assert.deepEqual(
+          { ok: res.ok, state: res.state, path: res.path, reason: res.reason },
+          { ok: false, state: "FAILED", path: "none", reason: "memory_central_deployment_managed" },
+          `expected refusal for trigger=${trigger} check=${check}: ${JSON.stringify(res)}`
+        );
+      }
+    }
+
+    // Even with a live central running, handover refuses before claiming or touching it.
+    server = await startCentralMcpServer({
+      root: world.root,
+      runtimeBase: world.runtime,
+      env: world.env
+    });
+    assert.equal(server.kind, "started");
+    const beforeGeneration = readMarker(world)?.generation;
+    for (const trigger of ["cli", "mcp", "auto"]) {
+      for (const check of [true, false]) {
+        const res = await runUnmanagedHandover({
+          paths: { runtimeBase: world.runtime },
+          check,
+          trigger,
+          env: world.env
+        });
+        assert.deepEqual(
+          { ok: res.ok, state: res.state, path: res.path, reason: res.reason },
+          { ok: false, state: "FAILED", path: "none", reason: "memory_central_deployment_managed" },
+          `expected refusal with live central for trigger=${trigger} check=${check}: ${JSON.stringify(res)}`
+        );
+      }
+    }
+    const mcpContext = {
+      identity: { state: "identity_ready", instance: "ctrl-1" },
+      rolesOf: () => ["CONTROL"],
+      env: world.env,
+      paths: { runtimeBase: world.runtime }
+    };
+    for (const mode of ["check", "execute"]) {
+      const mcpRes = await centralHandoverTool({ mode }, mcpContext);
+      assert.deepEqual(
+        { ok: mcpRes.ok, state: mcpRes.state, path: mcpRes.path, reason: mcpRes.reason },
+        { ok: false, state: "FAILED", path: "none", reason: "memory_central_deployment_managed" },
+        `expected MCP tool refusal for mode=${mode}: ${JSON.stringify(mcpRes)}`
+      );
+    }
+    assert.equal(readMarker(world)?.generation, beforeGeneration);
+    assert.equal(existsSync(join(world.stateDirectory, "handover-active.json")), false);
+
+    // Malformed central config JSON fails closed with memory_central_config_invalid.
+    writeCentralConfig(world, "{");
+    for (const check of [true, false]) {
+      const invalid = await runUnmanagedHandover({
+        paths: { runtimeBase: world.runtime },
+        check,
+        trigger: "cli",
+        env: world.env
+      });
+      assert.deepEqual(
+        { ok: invalid.ok, state: invalid.state, path: invalid.path, reason: invalid.reason },
+        { ok: false, state: "FAILED", path: "none", reason: "memory_central_config_invalid" },
+        `expected config-invalid refusal for check=${check}: ${JSON.stringify(invalid)}`
+      );
+    }
+  } finally {
+    await server?.stop().catch(() => {});
+    await cleanupWorld(world);
+  }
 });
