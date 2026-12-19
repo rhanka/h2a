@@ -383,27 +383,41 @@ describe('CLI against a throwaway git lab', () => {
   });
 
   // C4a: the locked `--ci` entrypoint (fixed 150, event-verified inputs).
+  // r3 amendment: --base is B, the first parent of the event merge M (GITHUB_SHA);
+  // the event base E is audit-only and may differ from B once main has moved.
+  const REPO = 'example-org/fixture-repo';
+  const ID = ['-c', 'user.name=prod-lines-test', '-c', 'user.email=prod-lines@example.invalid'];
+  function commitTree(lab, parents, tree = parents[parents.length - 1] ?? 'HEAD') {
+    const treeSha = git(lab, ['rev-parse', `${tree}^{tree}`]);
+    return git(lab, [...ID, 'commit-tree', treeSha, ...parents.flatMap((p) => ['-p', p]), '-m', 'merge']);
+  }
   function ciLab(lines) {
     const { lab, base } = labWith([['src/a.js', 1]], lines);
     const head = git(lab, ['rev-parse', 'HEAD']);
-    return { lab, base, head };
+    const merge = commitTree(lab, [base, head]);
+    git(lab, ['checkout', '-q', '--detach', base]);
+    return { lab, base, head, merge };
   }
-  function eventFile(lab, { base, head, pr }) {
+  function eventFile(lab, { base, head, pr, ref = 'main', repo = REPO }) {
     const file = join(lab, 'event.json');
-    writeFileSync(file, JSON.stringify({ pull_request: { number: pr, base: { sha: base }, head: { sha: head } } }));
+    const pullRequest = { number: pr, base: { sha: base, ref, repo: { full_name: repo } }, head: { sha: head } };
+    writeFileSync(file, JSON.stringify({ pull_request: pullRequest }));
     return file;
   }
-  function runCi(lab, args, event, script = SCRIPT) {
-    const env = { ...process.env, GITHUB_BASE_SHA: '', PROD_LINES_BASE: '', GITHUB_EVENT_PATH: event ?? '' };
-    return spawnSync(process.execPath, [script, ...args], { cwd: lab, encoding: 'utf8', env });
+  function runCi(lab, args, event, { sha, script = SCRIPT, repo = REPO, cwd = lab } = {}) {
+    const env = {
+      ...process.env, GITHUB_BASE_SHA: '', PROD_LINES_BASE: '', GITHUB_EVENT_PATH: event ?? '',
+      GITHUB_SHA: sha ?? '', GITHUB_REPOSITORY: repo ?? '',
+    };
+    return spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env });
   }
 
-  it('--ci passes at 150 and fails at 151 with event-verified base, head and PR', () => {
+  it('--ci passes at 150 and fails at 151 with event-verified base, head and PR (legacy E = B)', () => {
     for (const [n, status] of [[150, 0], [151, 1]]) {
-      const { lab, base, head } = ciLab([['src/a.js', n]]);
+      const { lab, base, head, merge } = ciLab([['src/a.js', n]]);
       try {
         const ev = eventFile(lab, { base, head, pr: 7 });
-        const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], ev);
+        const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], ev, { sha: merge });
         assert.equal(r.status, status, r.stdout + r.stderr);
         assert.match(r.stdout, new RegExp(`added: ${n} \\(limit 150\\)`));
       } finally { rmSync(lab, { recursive: true, force: true }); }
@@ -411,7 +425,7 @@ describe('CLI against a throwaway git lab', () => {
   });
 
   it('--ci rejects overrides, duplicates, missing inputs, unknown flags and event mismatches with exit 2', () => {
-    const { lab, base, head } = ciLab([['src/a.js', 200]]);
+    const { lab, base, head, merge } = ciLab([['src/a.js', 200]]);
     try {
       const ev = eventFile(lab, { base, head, pr: 7 });
       const ok = ['--base', base, '--head', head, '--pr', '7'];
@@ -430,32 +444,124 @@ describe('CLI against a throwaway git lab', () => {
         ['--base', base, '--head', head, '--pr', '8'],
       ];
       for (const args of cases) {
-        const r = runCi(lab, ['--ci', ...args], ev);
+        const r = runCi(lab, ['--ci', ...args], ev, { sha: merge });
         assert.equal(r.status, 2, `${args.join(' ')}\n${r.stdout}${r.stderr}`);
         assert.doesNotMatch(r.stdout, /Production lines added/, args.join(' '));
       }
-      for (const swapped of [{ base: head, head, pr: 7 }, { base, head: base, pr: 7 }]) {
-        const r = runCi(lab, ['--ci', ...ok], eventFile(lab, swapped));
-        assert.equal(r.status, 2, `event ${JSON.stringify(swapped)}\n${r.stdout}${r.stderr}`);
+      const badEvents = [
+        { base, head: base, pr: 7 },
+        { base: 'main', head, pr: 7 },
+        { base, head, pr: 7, ref: 'develop' },
+        { base, head, pr: 7, repo: 'example-org/fork' },
+      ];
+      for (const bad of badEvents) {
+        const r = runCi(lab, ['--ci', ...ok], eventFile(lab, bad), { sha: merge });
+        assert.equal(r.status, 2, `event ${JSON.stringify(bad)}\n${r.stdout}${r.stderr}`);
         assert.match(r.stderr, /do not match the pull_request event/);
       }
-      assert.equal(runCi(lab, ['--ci', ...ok], undefined).status, 2, 'missing event payload');
-      assert.equal(runCi(lab, ['--ci', ...ok], join(lab, 'absent.json')).status, 2, 'unreadable event payload');
+      assert.equal(runCi(lab, ['--ci', ...ok], ev, { sha: merge, repo: '' }).status, 2, 'missing GITHUB_REPOSITORY');
+      assert.equal(runCi(lab, ['--ci', ...ok], ev, { sha: merge, repo: 'example-org/fork' }).status, 2, 'other repository');
+      assert.equal(runCi(lab, ['--ci', ...ok], undefined, { sha: merge }).status, 2, 'missing event payload');
+      assert.equal(runCi(lab, ['--ci', ...ok], join(lab, 'absent.json'), { sha: merge }).status, 2, 'unreadable event payload');
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
+  it('--ci rejects a forged, reordered, missing or extra merge parent, a bad GITHUB_SHA and a worktree HEAD other than --base', () => {
+    const { lab, base, head, merge } = ciLab([['src/a.js', 150]]);
+    try {
+      const ev = eventFile(lab, { base, head, pr: 7 });
+      const ok = ['--ci', '--base', base, '--head', head, '--pr', '7'];
+      assert.equal(runCi(lab, ok, ev, { sha: merge }).status, 0, 'control: M = (B, H) passes');
+      const offMain = commitTree(lab, [base], base);
+      const shas = {
+        reversed: commitTree(lab, [head, base]),
+        'forged first parent': commitTree(lab, [offMain, head]),
+        'wrong second parent': commitTree(lab, [base, offMain]),
+        'missing second parent': commitTree(lab, [base], head),
+        'extra parent': commitTree(lab, [base, head, offMain]),
+        'head is not a merge': head,
+        'unknown commit': 'f'.repeat(40),
+        'malformed sha': 'HEAD',
+        'missing sha': '',
+      };
+      for (const [label, sha] of Object.entries(shas)) {
+        const r = runCi(lab, ok, ev, { sha });
+        assert.equal(r.status, 2, `${label}\n${r.stdout}${r.stderr}`);
+        assert.doesNotMatch(r.stdout, /Production lines added/, label);
+      }
+      git(lab, ['checkout', '-q', '--detach', head]);
+      const wrongTree = runCi(lab, ok, ev, { sha: merge });
+      assert.equal(wrongTree.status, 2, wrongTree.stdout + wrongTree.stderr);
+      assert.match(wrongTree.stderr, /worktree HEAD/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  // B wins: E, B and T carry distinct policies (exemption files beside the checker).
+  // moved: E -> B -> T on main, H branches at E. stale: B -> E -> T, H branches before B,
+  // so B is an older main commit than E and still passes with B's own policy.
+  for (const shape of ['moved', 'stale']) {
+    it(`--ci accepts the merge-derived base B != E (${shape} main) and applies B's policy`, () => {
+      const lab = scopedMkdtemp('check-prod-lines-', process.cwd(), 'tests');
+      const tree = scopedMkdtemp('check-prod-lines-wt-', process.cwd(), 'tests');
+      const gate = (entries) => writeLines(lab, 'gate/prod-lines-exemptions.json', JSON.stringify({ exemptions: entries }));
+      try {
+        git(lab, ['init', '-q', '-b', 'main']);
+        writeLines(lab, 'src/a.js', 'base\n');
+        writeLines(lab, 'gate/check-prod-lines.mjs', readFileSync(SCRIPT, 'utf8'));
+        gate([]);
+        const fork = commitAll(lab, 'fork');
+        git(lab, ['checkout', '-q', '-b', 'feature']);
+        writeLines(lab, 'src/a.js', 'x\n'.repeat(200));
+        const head = commitAll(lab, 'head');
+        git(lab, ['checkout', '-q', 'main']);
+        const policy = (lot) => [exemptionEntry(head, { pr: 7, lot, paths: ['src/a.js'], ceiling: 300 })];
+        const shas = {};
+        const steps = shape === 'moved' ? [['B', policy('B-policy')], ['T', []]] : [['B', policy('B-policy')], ['E', []], ['T', []]];
+        if (shape === 'moved') shas.E = fork;
+        for (const [name, entries] of steps) {
+          gate(entries);
+          writeLines(lab, `main-${name}.txt`, `${name}\n`);
+          shas[name] = commitAll(lab, name);
+        }
+        const { E, B, T } = shas;
+        assert.notEqual(E, B);
+        const merge = commitTree(lab, [B, head]);
+        git(lab, ['worktree', 'add', '-q', '--detach', tree, B]);
+        const script = join(tree, 'gate', 'check-prod-lines.mjs');
+        const ev = eventFile(lab, { base: E, head, pr: 7 });
+        const r = runCi(lab, ['--ci', '--base', B, '--head', head, '--pr', '7'], ev, { sha: merge, script, cwd: tree });
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.match(r.stdout, /added: 200 \(limit 150\)/);
+        assert.match(r.stdout, /Exemption applied: PR #7 lot B-policy/);
+        for (const sub of [E, T]) {
+          const cli = runCi(lab, ['--ci', '--base', sub, '--head', head, '--pr', '7'], ev, { sha: merge, script, cwd: tree });
+          assert.equal(cli.status, 2, `CLI base ${sub}\n${cli.stdout}${cli.stderr}`);
+          git(tree, ['checkout', '-q', '--detach', sub]);
+          const moved = runCi(lab, ['--ci', '--base', sub, '--head', head, '--pr', '7'], ev, { sha: merge, script, cwd: tree });
+          assert.equal(moved.status, 2, `checkout ${sub}\n${moved.stdout}${moved.stderr}`);
+          assert.doesNotMatch(moved.stdout, /Production lines added/);
+          git(tree, ['checkout', '-q', '--detach', B]);
+        }
+      } finally {
+        spawnSync('git', ['-C', lab, 'worktree', 'remove', '--force', tree], { encoding: 'utf8' });
+        rmSync(tree, { recursive: true, force: true });
+        rmSync(lab, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('--ci preserves a legacy exact match from the exemptions file beside the script', () => {
-    const { lab, base, head } = ciLab([['src/a.js', 120], ['src/b.js', 80]]);
+    const { lab, base, head, merge } = ciLab([['src/a.js', 120], ['src/b.js', 80]]);
     try {
       const script = join(lab, 'gate', 'check-prod-lines.mjs');
       mkdirSync(dirname(script), { recursive: true });
       writeFileSync(script, readFileSync(SCRIPT));
       writeFileSync(join(lab, 'gate', 'prod-lines-exemptions.json'),
         JSON.stringify({ exemptions: [exemptionEntry(head, { pr: 7 })] }));
-      const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], eventFile(lab, { base, head, pr: 7 }), script);
+      const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], eventFile(lab, { base, head, pr: 7 }), { sha: merge, script });
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /Exemption applied: PR #7/);
-      const miss = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '8'], eventFile(lab, { base, head, pr: 8 }), script);
+      const miss = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '8'], eventFile(lab, { base, head, pr: 8 }), { sha: merge, script });
       assert.equal(miss.status, 1, miss.stdout + miss.stderr);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
