@@ -12,6 +12,12 @@ on:
       - .github/workflows/docker.yml
   workflow_dispatch:
 
+# Every PR run is isolated at entry (no cancellation, so an older event can
+# neither evict nor cancel a newer one); tags and dispatch keep the ref group.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('{0}-run-{1}', github.workflow, github.run_id) || format('docker-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
+
 permissions:
   contents: read
   packages: write
@@ -19,8 +25,9 @@ permissions:
 jobs:
   edit-gate:
     # GitHub expressions compare strings case-insensitively (MAIN == main), so
-    # the exact base-ref test runs in shell on env-passed values. Edits run the
-    # companion jobs only for a retarget or ambiguous edit into exactly main.
+    # exact action and base tests run in shell on env-passed values. Edits run
+    # the companion jobs only for a retarget or ambiguous edit into exactly main;
+    # on PRs a missing identity or unknown action fails closed (exit 2).
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -37,8 +44,14 @@ jobs:
           HAS_META: ${{ github.event.changes.title != null || github.event.changes.body != null }}
         run: |
           run=true
-          if [ "$EVENT" = pull_request ] && [ "$ACTION" = edited ]; then
-            if [ "$BASE" != main ] || { [ "$HAS_BASE" != true ] && [ "$HAS_META" = true ]; }; then run=false; fi
+          if [ -z "$EVENT" ]; then exit 2; fi
+          if [ "$EVENT" = pull_request ]; then
+            if [ -z "$ACTION" ] || [ -z "$BASE" ]; then exit 2; fi
+            case "$ACTION" in
+              opened|synchronize|reopened) ;;
+              edited) [ "$BASE" = main ] && { [ "$HAS_BASE" = true ] || [ "$HAS_META" != true ]; } || run=false ;;
+              *) exit 2 ;;
+            esac
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
   build-and-smoke:
@@ -46,11 +59,7 @@ jobs:
     # or pull happens on the owner's hosts, so this runner is the only place
     # both Dockerfiles and their shell-less entrypoints are ever exercised.
     needs: edit-gate
-    if: needs.edit-gate.outputs.run == 'true'
-    # Nonqualifying edits use an isolated run-ID group and never cancel.
-    concurrency:
-      group: docker-${{ needs.edit-gate.outputs.run == 'true' && github.ref || format('run-{0}', github.run_id) }}
-      cancel-in-progress: ${{ needs.edit-gate.outputs.run == 'true' }}
+    if: needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -75,9 +84,6 @@ jobs:
 
   build-and-push:
     if: startsWith(github.ref, 'refs/tags/v')
-    concurrency:
-      group: docker-${{ github.ref }}
-      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
