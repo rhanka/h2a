@@ -67,6 +67,46 @@ test('shard durations are fresh: every key exists in discovery, every weight pos
   }
 })
 
+// ci-shard3 report §2/§4: on a 4-vCPU runner pty-native-wake-ownership
+// flaked while co-scheduled with the heaviest native files. Its weight must
+// keep it out of their shard on the CI inventory (discovery minus the M17 and
+// bulk files imported from their qualification jobs). LPT places files in
+// descending weight order, so default-weight additions never move these.
+const PTY_WAKE = 'packages/h2a/test/pty-native-wake-ownership.test.js'
+const PTY_WAKE_NEIGHBOURS = ['native-inventory-absence', 'central-unmanaged-handover', 'workspace-scope-hosts']
+  .map((name) => `packages/h2a/test/${name}.test.js`)
+
+function ciShardInventory() {
+  const companions = new Set([M17_FILE, ...BULK_FILES])
+  return discoverTestFiles().filter((file) => !companions.has(file))
+}
+
+function ptyWakeNeighbours(durations) {
+  const shard = partitionNodeFilesByDuration(ciShardInventory(), durations).find((candidate) => candidate.files.includes(PTY_WAKE))
+  return PTY_WAKE_NEIGHBOURS.filter((file) => shard.files.includes(file))
+}
+
+test('shard durations keep pty-native-wake-ownership away from the heavy native files', () => {
+  const inventory = ciShardInventory()
+  for (const file of [PTY_WAKE, ...PTY_WAKE_NEIGHBOURS]) assert.ok(inventory.includes(file), `${file} must stay in the shard inventory`)
+  assert.deepEqual(ptyWakeNeighbours(loadShardDurations(REPO_ROOT)), [],
+    'pty-native-wake-ownership must not share a shard with native-inventory-absence, central-unmanaged-handover or workspace-scope-hosts')
+})
+
+// REVIEW-1169b: shard 3 co-scheduled four of the seven tracked heavy native
+// files (ci-shard3 report §2) while other shards held one, two and zero. On
+// the CI inventory no shard may hold more than two of them.
+const TRACKED_HEAVY = [PTY_WAKE, ...PTY_WAKE_NEIGHBOURS, ...['mh-l6-entrypoints', 'mh-l2-image', 'mcp-central-cpu']
+  .map((name) => `packages/h2a/test/${name}.test.js`)]
+
+test('shard durations spread the tracked heavy native files at most two per shard', () => {
+  const inventory = ciShardInventory()
+  for (const file of TRACKED_HEAVY) assert.ok(inventory.includes(file), `${file} must stay in the shard inventory`)
+  const shards = partitionNodeFilesByDuration(inventory, loadShardDurations(REPO_ROOT))
+    .map((shard) => shard.files.filter((file) => TRACKED_HEAVY.includes(file)))
+  assert.ok(shards.every((heavy) => heavy.length <= 2), `tracked heavy files per shard: ${JSON.stringify(shards)}`)
+})
+
 function assertShardGraph(source) {
   const { jobs } = parseYaml(source)
   const producer = jobs['node-shard']
