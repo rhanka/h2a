@@ -6,9 +6,13 @@ import { existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  createPrivateTestDirectory, nativeTestEnvironment, setupNativeTestEnvironment,
+  createPrivateTestDirectory, nativeTestEnvironment, pinPrivateNativeProcess, setupNativeTestEnvironment,
   spawnIsolatedNative as spawn, spawnSyncIsolatedNative as spawnSync,
+  stopPrivateNativeProcesses, waitForPrivateNativeProcesses,
 } from "./helpers/native-isolation.js";
+import {
+  assertSpawnSucceeded, hardStopSync, nativeHostTeardownOptions, trackFixtureHost, untilSoleOwner,
+} from "./helpers/fixture-settle.js";
 import {
   createLocalStore, createMcpServer, createReplayGuard, listPresence,
   parseSignedDriveInstruction, verifySignedDriveInstruction,
@@ -22,17 +26,31 @@ const hostBin = join(import.meta.dirname, "../../h2a-runtime/dist/native-termina
 const terminal = "h2a-saffron";
 const sender = "codex:juniper:111111111111";
 
-async function until(label, read, timeout = 15_000) {
-  const end = Date.now() + timeout;
+// Per-phase elapsed ms of the running test (tests in this file run
+// sequentially). Emitted as a test diagnostic so every CI log carries
+// phase-level evidence for the barrier and launch ceilings below.
+const phases = [];
+const phase = (label, started) => phases.push(label + "=" + (Date.now() - started));
+
+// Provisional 30 s barrier ceiling: only whole-test walls were measured so far
+// (ci-shard3 report, 2026-12-19); re-derive it from the emitted phase timings.
+async function until(label, read, timeout = 30_000) {
+  const started = Date.now();
+  const end = started + timeout;
   do {
     const value = await read();
-    if (value) return value;
+    if (value) {
+      phase(label, started);
+      return value;
+    }
     await delay(20);
   } while (Date.now() < end);
+  phase(label + "!", started);
   assert.fail("fixture barrier failed: " + label);
 }
 
 async function launch(t, mode) {
+  const auto = mode === "human-auto" || mode === "draft";
   const dir = createPrivateTestDirectory("wo");
   const work = join(dir, "work");
   const tools = join(dir, "bin");
@@ -40,7 +58,7 @@ async function launch(t, mode) {
   mkdirSync(tools);
   const env = nativeTestEnvironment(dir, {
     PATH: tools + ":/usr/bin:/bin", GIT_CEILING_DIRECTORIES: dir, H2A_SESSION_HOST: "native", H2A_SESSION_SCRATCHPAD: dir,
-    H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60", H2A_WAKE_DEFER_ACTIVITY_MS: "0",
+    H2A_HEARTBEAT_INTERVAL_MS: "150", H2A_NOTIFY_INTERVAL_MS: "60",
   });
   writeFileSync(join(env.HOME, ".bash_profile"), 'export PATH="' + env.PATH + '"\n');
   const helper = name => join(import.meta.dirname, "helpers", name + ".mjs");
@@ -49,7 +67,7 @@ async function launch(t, mode) {
   shim("muse", '"' + helper("idle-muse") + '"');
 
   // Exercise the auto route with an inherited pane while the reader owns the row.
-  if (mode === "human-auto") {
+  if (auto) {
     writeFileSync(join(tools, "tmux"), '#!/bin/sh\necho "$1" >> fallback\n', { mode: 0o700 });
     writeFileSync(join(tools, "h2a"), `#!/bin/sh
 if [ -n "$H2A_NATIVE_TARGET_SESSION" ]; then
@@ -72,21 +90,23 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const host = spawn(process.execPath, [hostBin, "--socket", env.H2A_NATIVE_SOCKET,
     "--generation", "saffron-fixture", "--registry-path", join(dir, "registry.json")],
   { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
-  const closed = once(host, "close");
+  const tracked = trackFixtureHost(host);
   let errors = "";
   host.stderr.on("data", chunk => { errors += chunk; });
   let client;
   t.after(async () => {
+    t.diagnostic("phase ms: " + phases.splice(0).join(" "));
     client?.close();
-    if (host.exitCode === null && !host.signalCode) host.kill("SIGTERM");
-    await closed;
-    rmSync(dir, { recursive: true, force: true });
+    // Pin-before-SIGTERM, stop from privatePins, then remove: see the helper
+    // and its real-process regression in fixture-settle.test.js.
+    await tracked.teardown(nativeHostTeardownOptions({ host, env, dir,
+      isolation: { pinPrivateNativeProcess, stopPrivateNativeProcesses, waitForPrivateNativeProcesses } }));
   });
   client = await until("host", () => {
     assert.equal(host.exitCode, null, errors);
     if (existsSync(env.H2A_NATIVE_SOCKET)) return NativeTerminalClient.connect(env.H2A_NATIVE_SOCKET);
   });
-  const reverse = mode === "reverse" || mode === "human-auto";
+  const reverse = mode === "reverse" || auto;
   const [first, second] = reverse ? ["provider", "reader"] : ["reader", "provider"];
   mark("start-" + first);
   if (mode === "boundary") mark("hold-repair");
@@ -102,19 +122,23 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   }
   const options = stock || custom ? ["--h2a", "--background"] : mode === "default" ? [] : ["--no-h2a"];
   env.H2A_UPGRADE_REEXECED = "1";
+  // Provisional launch ceilings from whole-file walls (96-156 s, ci-shard3
+  // report, 2026-12-19); the "launch" phase timing below measures this call.
+  const launchStarted = Date.now();
   const launch = spawnSync(process.execPath, [bin, "run", "muse", work, "--name", "saffron",
-    "--no-attach", ...options, "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: stock || custom ? 35_000 : 20_000 });
-  assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
+    "--no-attach", ...options, "--no-gw"], hardStopSync({ cwd: work, env, encoding: "utf8", timeout: stock || custom ? 60_000 : 40_000 }));
+  phase("launch", launchStarted);
+  assertSpawnSucceeded(launch, "launch");
   // The launcher inventories tmux session names synchronously. Start recording
   // wake fallback after that probe, while the reader is still gated on start-reader.
-  if (mode === "human-auto") writeFileSync(file("fallback"), "");
+  if (auto) writeFileSync(file("fallback"), "");
   const root = env.H2A_ROOT;
   const store = createLocalStore({ root });
   const rows = () => listPresence(root, { includeExpired: true, sweep: false });
   const addresses = () => {
     const result = spawnSync(process.execPath, [bin, "sessions", "--muse", terminal],
-      { cwd: work, env, encoding: "utf8", timeout: 10_000 });
-    assert.equal(result.status, 0, result.stderr);
+      hardStopSync({ cwd: work, env, encoding: "utf8", timeout: 10_000 }));
+    assertSpawnSucceeded(result, "sessions");
     return JSON.parse(result.stdout);
   };
   let companion;
@@ -138,17 +162,20 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     assert.equal(companion.host, "agent");
     assert.deepEqual(companion.launchContext.nativePty, { session: terminal });
   }
-  const sole = id => {
-    const all = rows().filter(row => row.sessionId !== companion?.sessionId);
-    assert.deepEqual(all.map(row => row.sessionId), [id]);
-    return all[0];
+  // The losing row retires asynchronously (two rows seen in job 155703165167):
+  // wait for the expected sole owner; a set that never converges still fails.
+  const sole = async id => {
+    const started = Date.now();
+    try {
+      return await untilSoleOwner(() => rows().filter(row => row.sessionId !== companion?.sessionId), id);
+    } finally { if (Date.now() - started >= 50) phase("sole", started); }
   };
   const open = async role => {
     // The identity worker has its own 20s activation deadline.
     const row = JSON.parse(await until(role + " open", () => read(role + ".open"), 25_000));
     if (role === "reader") await wait("reader.arms");
     else assert.equal(await until("signer", () => read("signer")), row.instance);
-    if (role === "reader" || !stock || mode === "companion") sole(row.sessionId);
+    if (role === "reader" || !stock || mode === "companion") await sole(row.sessionId);
     return row;
   };
   const cli = Number(await until("CLI", () => read("agent.pid")));
@@ -247,8 +274,8 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   await wait(first + ".retired");
   const current = () => sole(winner.sessionId);
   for (let i = 0; i < 2; i++) {
-    const before = current().heartbeatAt;
-    await until("winning heartbeat", () => current().heartbeatAt > before);
+    const before = (await current()).heartbeatAt;
+    await until("winning heartbeat", async () => (await current()).heartbeatAt > before);
   }
   await rounds(first);
   await rounds(second);
@@ -277,10 +304,25 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     if (mode === "shell") {
       await delay(1000);
       const output = await client.readOutput(terminal, 0);
-      assert.doesNotMatch(output.chunks.map(c => c.data).join(""), /h2a-wake/);
+      assert.doesNotMatch(output.chunks.map(c => c.data).join(""), /\[h2a from=|h2a inbox has pending mail/);
     } else await rounds("reader", 20);
     assert.deepEqual(rows(), []);
     assert.equal(input(), "");
+    intact();
+    return;
+  }
+  if (mode === "draft") {
+    const lease = await client.acquireController(terminal, "fixture-human", "human");
+    await client.write(lease, "unfinished");
+    await until("visible draft", async () =>
+      (await client.readOutput(terminal, 0)).chunks.map(c => c.data).join("").includes("❯ unfinished"));
+    await client.releaseController(lease);
+    mail = await send();
+    await until("draft deferral after activity floor", () => read("reader.outcomes").includes('"guard":"draft"'));
+    await rounds("reader", 4);
+    assert.equal(input(), "unfinished");
+    assert.equal(read("fallback"), "");
+    assert.doesNotMatch(read("reader.log"), /drive ok|unfinished/);
     intact();
     return;
   }
@@ -306,12 +348,12 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     assert.equal(input(), "");
     if (mode !== "human") assert.equal(read("reader.attempts"), "");
     intact();
-    current();
+    await current();
     return;
   }
   const end = Date.now() + 5_000;
   while (!input().endsWith("\r") && Date.now() < end) await delay(20);
-  assert.equal(current().state, "live");
+  assert.equal((await current()).state, "live");
   process.kill(winner.pid, 0);
   intact();
   const bytes = input();
@@ -322,7 +364,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   const { payload } = parseSignedDriveInstruction(line);
   assert.equal(payload.from, instance);
   assert.equal(payload.to, instance);
-  assert.ok(payload.instruction.includes("from=" + sender + " "));
+  assert.equal(payload.instruction, "h2a inbox has pending mail.");
   assert.equal(verifySignedDriveInstruction(line, {
     resolvePublicKeys: id => store.listInstanceKeys(id), guard: createReplayGuard(),
   }).ok, true);
@@ -340,7 +382,7 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   assert.equal(read("provider.attempts"), "");
   assert.equal(read("reader.arms"), "1");
   assert.equal(read("provider.arms"), "");
-  current();
+  await current();
 }
 
 test("stock_muse_companion_is_separate_and_provider_reclaims_only_its_launch", t => launch(t, "companion"));
@@ -355,6 +397,7 @@ test("provider first leaves the ordinary reader as sole owner", t => launch(t, "
 test("arrival between row loss and retirement wakes once", t => launch(t, "boundary"));
 test("explicit reader close leaves late mail alone", t => launch(t, "closed"));
 test("human_lease_defers_native_wake_without_fallback_or_success", t => launch(t, "human-auto"));
+test("detached_visible_draft_never_gets_text_cr_or_fallback", t => launch(t, "draft"));
 test("a held human controller keeps mail and receives no bytes", t => launch(t, "human"));
 test("a changed target cancels the reader", t => launch(t, "changed"));
 test("provider close permanently cancels polling", t => launch(t, "stop-provider"));
@@ -380,6 +423,6 @@ test("replacement proof rejects foreign owners, forks and stale incarnations", a
   const [pids] = await once(cli.stdout, "data");
   const result = spawnSync(process.execPath,
     [join(import.meta.dirname, "helpers/native-wake-proofs.mjs"), String(cli.pid), String(pids).trim()],
-    { cwd: root, env, encoding: "utf8", timeout: 15_000 });
-  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+    hardStopSync({ cwd: root, env, encoding: "utf8", timeout: 15_000 }));
+  assertSpawnSucceeded(result, "replacement proofs");
 });

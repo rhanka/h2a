@@ -302,6 +302,33 @@ describe("buildConductorTask", () => {
     const task = buildConductorTask(baseRequest());
     expect(task).not.toContain("bash -lc");
   });
+
+  it("states the owner-request role boundary before stalled work in stalled and empty boot prompts", () => {
+    const shippedRule =
+      "When conducting an owner request, collect and trace it. Relay the authorized words verbatim, with their source. Never interpret, summarize, translate, select an extract, classify, propose a solution or draft a question. Send qualification, analysis, proposals and disambiguation to a separate max-effort analyst. Relay that analyst's questions and decision dossiers unchanged. Track the owner's exact reply. If a source or route is missing, report the pending reference and reason. Continue authorized operational coordination.";
+    const ownerDecisions =
+      "Owner decisions (DEC-120): Q1 (« A : max littéral ») — require literal `max` on a permitted model; if none is available, work waits even when an `xhigh` seat is free (never silently substitute `xhigh`). Q2 (« A : toi seul ») — only the owner selects an extract when boundaries are unclear; an instruction to send an extract never expands permission to the surrounding turn.";
+
+    for (const task of [
+      buildConductorTask(baseRequest()),
+      buildConductorTask(baseRequest({ stalled: [] })),
+    ]) {
+      const flat = task.replace(/\s+/g, " ");
+      expect(flat).toContain(shippedRule);
+      expect(task).toContain("If a source or route is missing, report the pending reference and reason.");
+      expect(flat).toContain(ownerDecisions);
+      expect(flat.indexOf(shippedRule)).toBeLessThan(flat.indexOf(ownerDecisions));
+      expect(task.indexOf("Relay the authorized words verbatim")).toBeLessThan(
+        task.indexOf("Stalled work to conduct:"),
+      );
+      expect(flat.indexOf(ownerDecisions)).toBeLessThan(
+        flat.indexOf("Stalled work to conduct:"),
+      );
+      expect(task).toMatch(/h2a conductor claim/);
+      expect(task).toMatch(/h2a conductor release/);
+      expect(task).not.toContain("bash -lc");
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
