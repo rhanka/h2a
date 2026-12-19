@@ -122,15 +122,18 @@ export interface ParsedAnswer {
 const ANSWER = /^(D[1-9]\d*) (?:([A-Z]+)|—)(?: — (.+?))?(?: \(commentaire : ([^()]*)\))?$/i;
 const OPTION = /^[A-Z]+$/;
 const SEPARATOR = / · (?=D[1-9]\d* (?:[A-Z]+|—)(?: |$))/i;
+/** The dossier's copyable answer label « Réponse : », read once before the first answer (any spacing). */
+const LABEL = /^\s*r[ée]ponse\s*:/i;
 
 /**
  * Inverse of `responseLine()`: answers separated by ` · ` or line breaks, each
- * `CODE OPTION|— [— LABEL] [(commentaire : NOTE)]`. Codes are case-insensitive,
+ * `CODE OPTION|— [— LABEL] [(commentaire : NOTE)]`, optionally after one leading
+ * `Réponse :` label (the dossier answer line). Codes are case-insensitive,
  * option codes are not. Any segment that is not an answer makes the whole text
  * prose, which yields no decision: a partial read never binds.
  */
 export function parseResponseLine(text: string): ParsedAnswer[] {
-  const segments = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).flatMap(line => line.split(SEPARATOR));
+  const segments = text.replace(LABEL, '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).flatMap(line => line.split(SEPARATOR));
   const answers: ParsedAnswer[] = [];
   for (const segment of segments) {
     const match = ANSWER.exec(segment);
