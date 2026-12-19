@@ -846,6 +846,17 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
     'copy status (copies are not detected)': `:100644 100644 ${S} ${S} C100\0src/a.js\0src/b.js\0`,
     'unmerged status': `:100644 100644 ${S} ${S} U\0src/a.js\0`,
     'unknown X status': `:100644 100644 ${S} ${S} X\0src/a.js\0`,
+    'regular-file to symlink rename': `:100644 120000 ${S} ${S} R100\0src/a.js\0src/b.js\0`,
+    'symlink to regular-file rename': `:120000 100644 ${S} ${S} R090\0src/a.js\0src/b.js\0`,
+    'rename with identical source and destination': `:100644 100644 ${S} ${S} R100\0src/a.js\0src/a.js\0`,
+    'noncanonical .. segment': `:000000 100644 ${Z} ${S} A\0src/../a.ts\0`,
+    'noncanonical . segment': `:100644 100644 ${S} ${S} M\0./src/a.ts\0`,
+    'noncanonical leading slash': `:100644 000000 ${S} ${Z} D\0/src/a.ts\0`,
+    'noncanonical trailing slash': `:100644 100644 ${S} ${S} M\0src/a.ts/\0`,
+    'noncanonical double slash': `:100644 100644 ${S} ${S} M\0src//a.ts\0`,
+    'noncanonical bare ..': `:100644 100644 ${S} ${S} M\0..\0`,
+    'noncanonical rename source': `:100644 100644 ${S} ${S} R100\0src/./a.js\0src/b.js\0`,
+    'noncanonical rename destination': `:100644 100644 ${S} ${S} R100\0src/a.js\0src/../b.js\0`,
   };
   for (const [name, text] of Object.entries(malformedRaw)) {
     it(`rejects a raw stream with ${name}`, () => assert.throws(() => diff.readRawZ(text), /raw diff/));
@@ -980,12 +991,13 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
-  // Runs the CLI with a git shim whose `diff --raw` prints `forged` (printf %b escapes); numstat stays real.
-  function runForgedRaw(lab, base, forged) {
+  // Runs the CLI with a git shim whose `diff --raw` prints `forged` (printf %b escapes); numstat stays real
+  // unless `numstat` forges it too.
+  function runForgedRaw(lab, base, forged, numstat) {
     const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
     const shimDir = join(lab, 'shim');
     mkdirSync(shimDir);
-    writeFileSync(join(shimDir, 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = --raw ] && { printf '%b' '${forged}'; exit 0; }; done\nexec "${realGit}" "$@"\n`);
+    writeFileSync(join(shimDir, 'git'), `#!/bin/sh\nfor a in "$@"; do [ "$a" = --raw ] && { printf '%b' '${forged}'; exit 0; }; ${numstat ? `[ "$a" = --numstat ] && { printf '%b' '${numstat}'; exit 0; }; ` : ''}done\nexec "${realGit}" "$@"\n`);
     chmodSync(join(shimDir, 'git'), 0o755);
     return spawnSync(process.execPath, [SCRIPT, '--base', base], {
       cwd: lab, encoding: 'utf8', env: { ...process.env, PATH: `${shimDir}:${process.env.PATH}` },
@@ -1015,6 +1027,26 @@ describe('G1b full diff inventory (raw join, endpoints, T, modes, status)', () =
       assert.match(r.stderr, /raw diff/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
+  const matchingInvalid = {
+    'regular-file to symlink rename': () => [`:100644 120000 ${S} ${S} R100\\0src/a.ts\\0src/b.ts\\0`, '1\t0\t\\0src/a.ts\\0src/b.ts\\0'],
+    'rename with identical endpoints': () => [`:100644 100644 ${S} ${S} R100\\0src/a.ts\\0src/a.ts\\0`, '1\t0\t\\0src/a.ts\\0src/a.ts\\0'],
+    'noncanonical addition path': () => [`:000000 100644 ${Z} ${S} A\\0src/../a.ts\\0`, '1\t0\tsrc/../a.ts\\0'],
+  };
+  for (const [name, forge] of Object.entries(matchingInvalid)) {
+    it(`exits 2 on a ${name} even when numstat endpoints match (CLI)`, () => {
+      const lab = newLab();
+      try {
+        write(lab, 'README.md', 'r\n');
+        const base = commit(lab, 'base');
+        write(lab, 'src/a.ts', 'a\n');
+        commit(lab, 'head');
+        const [raw, numstat] = forge();
+        const r = runForgedRaw(lab, base, raw, numstat);
+        assert.equal(r.status, 2, r.stdout + r.stderr);
+        assert.match(r.stderr, /raw diff/);
+      } finally { rmSync(lab, { recursive: true, force: true }); }
+    });
+  }
   it('exits 2 when raw and numstat endpoints differ by one invalid UTF-8 byte (CLI)', () => {
     const lab = newLab();
     try {
