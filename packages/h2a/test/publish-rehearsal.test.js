@@ -97,27 +97,30 @@ const readWorkflow = (file) => readFileSync(resolve(WORKFLOWS_DIR, file), "utf8"
 const COMPANIONS = {
   native: { file: "native-host-equipment.yml", on: ["pull_request"], mainOnly: true, jobs: ["scoped-hosts"] },
   rehearsal: { file: "publish-rehearsal.yml", on: ["pull_request", "workflow_dispatch"], mainOnly: true, jobs: ["rehearse-publish"], permissions: { contents: "read" } },
-  focus: { file: "focus-dossier.yml", on: ["pull_request", "push"], mainOnly: false, jobs: ["portable-focus"], permissions: { contents: "read" } },
-  smoke: { file: "smoke.yml", on: ["pull_request", "push", "workflow_dispatch"], mainOnly: false, jobs: ["build-candidate", "smoke-install"] },
+  focus: { file: "focus-dossier.yml", on: ["pull_request", "push"], mainOnly: false, gate: ["edit-gate"], jobs: ["edit-gate", "portable-focus"], permissions: { contents: "read" } },
+  smoke: { file: "smoke.yml", on: ["pull_request", "push", "workflow_dispatch"], mainOnly: false, gate: ["edit-gate"], jobs: ["edit-gate", "build-candidate", "smoke-install"] },
 };
 const companionSources = () => Object.fromEntries(Object.entries(COMPANIONS).map(([key, spec]) => [key, readWorkflow(spec.file)]));
 
-// Minimal GitHub expression evaluator: quoted literals, github/needs lookups
-// (missing → null), !, ==, !=, &&, ||, grouping, format() and always().
-function gha(expr, ctx) {
-  const at = (path) => path.split(".").reduce((v, k) => (v != null && Object.hasOwn(v, k) ? v[k] : null), ctx);
+// Minimal GitHub expression evaluator: quoted literals, github/needs/matrix
+// lookups (missing → null), !, ==, !=, &&, ||, grouping, format() and always().
+// Actions compares strings case-insensitively ('MAIN' == 'main'): `fold`
+// models that by lowercasing every string operand; env values keep their case.
+function gha(expr, ctx, { fold = true } = {}) {
+  const low = (v) => (fold && typeof v === "string" ? v.toLowerCase() : v);
+  const at = (path) => low(path.split(".").reduce((v, k) => (v != null && Object.hasOwn(v, k) ? v[k] : null), ctx));
   const format = (template, ...args) => String(template).replace(/\{(\d+)\}/g, (_, i) => String(args[i] ?? ""));
   const js = expr.split(/('(?:[^']|'')*')/).map((part, i) => (i % 2
-    ? JSON.stringify(part.slice(1, -1).replaceAll("''", "'"))
-    : part.replace(/\b(?:github|needs)(?:\.[A-Za-z_][\w-]*)+/g, (path) => `at(${JSON.stringify(path)})`))).join("");
+    ? JSON.stringify(low(part.slice(1, -1).replaceAll("''", "'")))
+    : part.replace(/\b(?:github|needs|matrix)(?:\.[A-Za-z_][\w-]*)+/g, (path) => `at(${JSON.stringify(path)})`))).join("");
   assert.doesNotMatch(js.replace(/"(?:[^"\\]|\\.)*"/g, ""), /[^\s!=&|()a-z,.0-9]/i, `unsupported expression: ${expr}`);
   return new Function("at", "format", "always", `return (${js});`)(at, format, () => true);
 }
-function field(raw, ctx) {
+function field(raw, ctx, opts) {
   if (typeof raw !== "string") return raw;
   const whole = /^\$\{\{([\s\S]*)\}\}$/.exec(raw.trim());
-  if (whole && !whole[1].includes("${{")) return gha(whole[1], ctx);
-  return raw.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, inner) => String(gha(inner, ctx) ?? ""));
+  if (whole && !whole[1].includes("${{")) return gha(whole[1], ctx, opts);
+  return raw.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, inner) => String(gha(inner, ctx, opts) ?? ""));
 }
 function triggers(workflow, github) {
   if (!Object.hasOwn(workflow.on ?? {}, github.event_name)) return false;
@@ -128,17 +131,47 @@ function triggers(workflow, github) {
   return types.includes(github.event.action)
     && (!trigger.branches || trigger.branches.includes(github.event.pull_request.base.ref));
 }
-function scheduled(workflow, github) {
+// A job condition without a status function gets an implicit success().
+function jobIf(job) {
+  const expr = job.if === undefined ? "success()" : String(job.if).replace(/^\s*\$\{\{([\s\S]*)\}\}\s*$/, "$1");
+  return `\${{ ${/\b(always|success|failure|cancelled)\(\)/.test(expr) ? expr : `success() && (${expr})`} }}`;
+}
+// A job that declares outputs (the edit gate) runs its id'd bash steps for real,
+// with env values evaluated without case folding, exactly as the runner would.
+function runGate(job, ctx) {
+  const outputs = {};
+  const dir = mkdtempSync(resolve(tmpdir(), "c2a-gate-"));
+  try {
+    for (const step of job.steps.filter((s) => s.id && s.run)) {
+      const file = resolve(dir, `${step.id}.out`);
+      writeFileSync(file, "");
+      const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, String(field(v, ctx, { fold: false }) ?? "")]));
+      const out = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], { env: { PATH: process.env.PATH, ...env, GITHUB_OUTPUT: file }, encoding: "utf8" });
+      assert.equal(out.status, 0, `gate step ${step.id}: ${out.stderr}`);
+      const lines = Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
+      for (const [name, value] of Object.entries(job.outputs)) {
+        outputs[name] = String(value).replace(/\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}/, (m, sid, key) => (sid === step.id ? lines[key] ?? "" : m));
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  return outputs;
+}
+// Schedules jobs in file order (needs precede dependents in these workflows).
+// `override` pins chosen upstream results, e.g. a failed candidate build.
+function schedule(workflow, github, override = {}) {
   const ctx = { github, needs: {} };
   const jobs = [];
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    const raw = job.if === undefined ? "${{ true }}" : String(job.if).includes("${{") ? job.if : `\${{ ${job.if} }}`;
+    const upstream = [job.needs ?? []].flat().map((n) => ctx.needs[n]?.result);
+    const raw = jobIf(job).replace(/success\(\)/g, String(upstream.every((r) => r === "success")));
     const runs = Boolean(field(raw, ctx));
-    ctx.needs[id] = { result: runs ? "success" : "skipped" };
+    ctx.needs[id] = { result: runs ? "success" : "skipped", outputs: runs && job.outputs ? runGate(job, ctx) : {} };
+    if (override[id]) ctx.needs[id] = { ...ctx.needs[id], result: override[id] };
     if (runs) jobs.push(id);
   }
-  return jobs;
+  return { jobs, ctx };
 }
+const scheduled = (workflow, github) => schedule(workflow, github).jobs;
 function companionContext(workflow, { event = "pull_request", action = "opened", baseRef = "main", changes, ref } = {}) {
   const number = 1177;
   const run_id = "50500000001";
@@ -149,12 +182,29 @@ function companionContext(workflow, { event = "pull_request", action = "opened",
   if (changes !== undefined) payload.changes = changes;
   return { workflow: workflow.name, event_name: event, ref: `refs/pull/${number}/merge`, ref_name: `${number}/merge`, run_id, event: payload };
 }
-const concurrencyOf = (workflow, github) => [
-  field(workflow.concurrency.group, { github }),
-  field(workflow.concurrency["cancel-in-progress"], { github }),
-];
-const prGroup = (key, workflow, github) => (key === "smoke" ? `smoke-${github.ref}` : `${workflow.name}-pr-${github.event.pull_request.number}`);
-const runGroup = (key, workflow, github) => (key === "smoke" ? `smoke-${github.run_id}` : `${workflow.name}-run-${github.run_id}`);
+// Every concurrency block (workflow level, or each job and matrix leg) as
+// [group, cancel]; groups are lowercased since folding applies to them.
+function concurrencyOf(workflow, github) {
+  const { ctx } = schedule(workflow, github);
+  const blocks = workflow.concurrency ? [[workflow.concurrency, [{}]]] : [];
+  for (const job of Object.values(workflow.jobs)) {
+    if (job.concurrency) blocks.push([job.concurrency, (job.strategy?.matrix?.os ?? [null]).map((os) => (os ? { os } : {}))]);
+  }
+  assert.ok(blocks.length, "a concurrency block exists");
+  return blocks.flatMap(([c, legs]) => legs.map((matrix) => [
+    String(field(c.group, { ...ctx, matrix })).toLowerCase(), field(c["cancel-in-progress"], { ...ctx, matrix }),
+  ]));
+}
+// Smoke keeps the ref group; the others key on the PR number or run ID.
+const groupSuffix = (key, github, qualifying) => (qualifying
+  ? (key === "smoke" ? github.ref : `-pr-${github.event.pull_request.number}`)
+  : (key === "smoke" ? `-${github.run_id}` : `-run-${github.run_id}`));
+function assertGroups(key, workflow, github, qualifying, label) {
+  for (const [group, cancel] of concurrencyOf(workflow, github)) {
+    assert.ok(group.endsWith(groupSuffix(key, github, qualifying).toLowerCase()), `${label}: group ${group}`);
+    assert.equal(cancel, qualifying, `${label}: cancel-in-progress`);
+  }
+}
 
 const RETARGET = { base: { ref: { from: "feat/parent" }, sha: { from: "1".repeat(40) } } };
 const QUALIFYING_PR = [
@@ -175,6 +225,9 @@ const NONQUALIFYING_EDITS = [
   ["retarget between feature branches", { action: "edited", baseRef: "feat/other", changes: RETARGET }],
   ["edited away from main", { action: "edited", baseRef: "feat/other", changes: { base: { ref: { from: "main" } } } }],
   ["ambiguous edit targeting a feature branch", { action: "edited", baseRef: "feat/other" }],
+  // Expressions would fold MAIN onto main; the base test must be exact.
+  ["retarget into MAIN (distinct base, case only)", { action: "edited", baseRef: "MAIN", changes: RETARGET }],
+  ["ambiguous edit targeting MAIN", { action: "edited", baseRef: "MAIN" }],
 ];
 
 function assertCompanionContract(sources) {
@@ -188,7 +241,7 @@ function assertCompanionContract(sources) {
       const github = companionContext(workflow, opts);
       assert.equal(triggers(workflow, github), true, `${key} ${label}: triggers`);
       assert.deepEqual(scheduled(workflow, github), spec.jobs, `${key} ${label}: qualifies the new merge`);
-      assert.deepEqual(concurrencyOf(workflow, github), [prGroup(key, workflow, github), true], `${key} ${label}: supersedes`);
+      assertGroups(key, workflow, github, true, `${key} ${label}: supersedes`);
     }
     for (const [label, opts] of NONQUALIFYING_EDITS) {
       const github = companionContext(workflow, opts);
@@ -196,34 +249,35 @@ function assertCompanionContract(sources) {
         assert.ok(spec.mainOnly && opts.baseRef, `${key} ${label}: must trigger`);
         continue;
       }
-      assert.deepEqual(scheduled(workflow, github), [], `${key} ${label}: no qualification`);
-      assert.deepEqual(concurrencyOf(workflow, github), [runGroup(key, workflow, github), false], `${key} ${label}: isolated`);
+      assert.deepEqual(scheduled(workflow, github), spec.gate ?? [], `${key} ${label}: no qualification`);
+      assertGroups(key, workflow, github, false, `${key} ${label}: isolated`);
+      const { ctx } = schedule(workflow, github);
+      const needs = Object.fromEntries(Object.entries(ctx.needs).map(([name, n]) => [name, { ...n, result: "success" }]));
       for (const [id, job] of Object.entries(workflow.jobs)) {
-        const needs = Object.fromEntries(Object.keys(workflow.jobs).map((name) => [name, { result: "success" }]));
-        const raw = String(job.if).includes("${{") ? job.if : `\${{ ${job.if} }}`;
-        assert.equal(Boolean(field(raw, { github, needs })), false, `${key} ${label}: ${id} must guard itself`);
+        if ((spec.gate ?? []).includes(id)) continue;
+        assert.equal(Boolean(field(jobIf(job).replace(/success\(\)/g, "true"), { github, needs })), false, `${key} ${label}: ${id} must guard itself`);
       }
     }
     const away = companionContext(workflow, { baseRef: "feat/other" });
     if (spec.mainOnly) assert.equal(triggers(workflow, away), false, `${key}: never runs off main`);
     else {
       assert.deepEqual(scheduled(workflow, away), spec.jobs, `${key}: keeps non-edit PR targets`);
-      assert.deepEqual(concurrencyOf(workflow, away), [prGroup(key, workflow, away), true]);
+      assertGroups(key, workflow, away, true, `${key}: keeps non-edit PR targets`);
     }
   }
   const focus = YAML.parse(sources.focus);
   const focusPush = companionContext(focus, { event: "push" });
-  assert.deepEqual(scheduled(focus, focusPush), ["portable-focus"]);
-  assert.deepEqual(concurrencyOf(focus, focusPush), [`${focus.name}-run-${focusPush.run_id}`, false]);
+  assert.deepEqual(scheduled(focus, focusPush).filter((id) => id !== "edit-gate"), ["portable-focus"]);
+  assertGroups("focus", focus, focusPush, false, "focus push");
   const rehearsal = YAML.parse(sources.rehearsal);
   const dispatch = companionContext(rehearsal, { event: "workflow_dispatch" });
   assert.deepEqual(scheduled(rehearsal, dispatch), ["rehearse-publish"]);
-  assert.deepEqual(concurrencyOf(rehearsal, dispatch), [`publish-rehearsal-run-${dispatch.run_id}`, false]);
+  assertGroups("rehearsal", rehearsal, dispatch, false, "rehearsal dispatch");
   const smoke = YAML.parse(sources.smoke);
   for (const event of ["push", "workflow_dispatch"]) {
     const github = companionContext(smoke, { event });
-    assert.deepEqual(scheduled(smoke, github), ["smoke-install"], `smoke ${event}: published smoke only`);
-    assert.deepEqual(concurrencyOf(smoke, github), ["smoke-refs/heads/main", true], `smoke ${event}: concurrency`);
+    assert.deepEqual(scheduled(smoke, github).filter((id) => id !== "edit-gate"), ["smoke-install"], `smoke ${event}: published smoke only`);
+    assertGroups("smoke", smoke, github, true, `smoke ${event}: concurrency`);
   }
   const download = smoke.jobs["smoke-install"].steps.filter((step) => String(step.uses ?? "").startsWith("actions/download-artifact"));
   assert.deepEqual(download.map((step) => step.if), ["github.event_name == 'pull_request'"], "PR-only candidate download");
