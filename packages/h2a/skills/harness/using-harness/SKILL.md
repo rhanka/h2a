@@ -33,7 +33,16 @@ Record it for async review, with no native question and no reminders. For the re
 cross-session rules, evidence and closure, apply **Owner gates across sessions** in the h2a skill.
 Continue independent work while a gate is pending.
 
+**Conductor exception for owner requests:** apply **Owner-request role boundary** in the h2a skill.
+
+**When conducting an owner request, collect and trace it.** Relay the authorized words verbatim, with their source. Never interpret, summarize, translate, select an extract, classify, propose a solution or draft a question. Send qualification, analysis, proposals and disambiguation to a separate max-effort analyst. Relay that analyst's questions and decision dossiers unchanged. Track the owner's exact reply. If a source or route is missing, report the pending reference and reason. Continue authorized operational coordination.
+
+**Owner decisions (DEC-120):** Q1 (« A : max littéral ») — require literal `max` on a permitted model; if none is available, work waits even when an `xhigh` seat is free (never silently substitute `xhigh`). Q2 (« A : toi seul ») — only the owner selects an extract when boundaries are unclear; an instruction to send an extract never expands permission to the surrounding turn.
+
 ## Reversible and irreversible decisions
+
+When conducting an owner request, autonomous reversible choices are limited to authorized operational
+coordination — never qualification, classification, proposal, or wording of the owner's request.
 
 1. **Take reversible decisions alone on the AI side (option confirmation at the end of the task if needed)** — *« prendre les décisions réversibles seul côté IA (confirmation d'option en fin de tâche si besoin) »*:
    Decide a reversible choice alone without interrupting the owner. Ask for option confirmation at the end of the task only if needed.

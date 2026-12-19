@@ -3,7 +3,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scopedMkdtemp } from '../packages/h2a-runtime/src/scoped-temp.mjs';
@@ -380,6 +380,84 @@ describe('CLI against a throwaway git lab', () => {
     } finally {
       rmSync(lab, { recursive: true, force: true });
     }
+  });
+
+  // C4a: the locked `--ci` entrypoint (fixed 150, event-verified inputs).
+  function ciLab(lines) {
+    const { lab, base } = labWith([['src/a.js', 1]], lines);
+    const head = git(lab, ['rev-parse', 'HEAD']);
+    return { lab, base, head };
+  }
+  function eventFile(lab, { base, head, pr }) {
+    const file = join(lab, 'event.json');
+    writeFileSync(file, JSON.stringify({ pull_request: { number: pr, base: { sha: base }, head: { sha: head } } }));
+    return file;
+  }
+  function runCi(lab, args, event, script = SCRIPT) {
+    const env = { ...process.env, GITHUB_BASE_SHA: '', PROD_LINES_BASE: '', GITHUB_EVENT_PATH: event ?? '' };
+    return spawnSync(process.execPath, [script, ...args], { cwd: lab, encoding: 'utf8', env });
+  }
+
+  it('--ci passes at 150 and fails at 151 with event-verified base, head and PR', () => {
+    for (const [n, status] of [[150, 0], [151, 1]]) {
+      const { lab, base, head } = ciLab([['src/a.js', n]]);
+      try {
+        const ev = eventFile(lab, { base, head, pr: 7 });
+        const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], ev);
+        assert.equal(r.status, status, r.stdout + r.stderr);
+        assert.match(r.stdout, new RegExp(`added: ${n} \\(limit 150\\)`));
+      } finally { rmSync(lab, { recursive: true, force: true }); }
+    }
+  });
+
+  it('--ci rejects overrides, duplicates, missing inputs, unknown flags and event mismatches with exit 2', () => {
+    const { lab, base, head } = ciLab([['src/a.js', 200]]);
+    try {
+      const ev = eventFile(lab, { base, head, pr: 7 });
+      const ok = ['--base', base, '--head', head, '--pr', '7'];
+      const exFile = writeExemptions(lab, [exemptionEntry(head, { pr: 7, paths: ['src/a.js'], ceiling: 300 })]);
+      const cases = [
+        [...ok, '--limit', '300'],
+        [...ok, '--exemptions', exFile],
+        [...ok, '--base', base],
+        [...ok, '--ci'],
+        [...ok, '--bogus', 'x'],
+        ['--base', base, '--head', head],
+        ['--base', base, '--pr', '7'],
+        ['--head', head, '--pr', '7'],
+        ['--base', 'main', '--head', head, '--pr', '7'],
+        ['--base', base, '--head', head, '--pr', '0'],
+        ['--base', base, '--head', head, '--pr', '8'],
+      ];
+      for (const args of cases) {
+        const r = runCi(lab, ['--ci', ...args], ev);
+        assert.equal(r.status, 2, `${args.join(' ')}\n${r.stdout}${r.stderr}`);
+        assert.doesNotMatch(r.stdout, /Production lines added/, args.join(' '));
+      }
+      for (const swapped of [{ base: head, head, pr: 7 }, { base, head: base, pr: 7 }]) {
+        const r = runCi(lab, ['--ci', ...ok], eventFile(lab, swapped));
+        assert.equal(r.status, 2, `event ${JSON.stringify(swapped)}\n${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /do not match the pull_request event/);
+      }
+      assert.equal(runCi(lab, ['--ci', ...ok], undefined).status, 2, 'missing event payload');
+      assert.equal(runCi(lab, ['--ci', ...ok], join(lab, 'absent.json')).status, 2, 'unreadable event payload');
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('--ci preserves a legacy exact match from the exemptions file beside the script', () => {
+    const { lab, base, head } = ciLab([['src/a.js', 120], ['src/b.js', 80]]);
+    try {
+      const script = join(lab, 'gate', 'check-prod-lines.mjs');
+      mkdirSync(dirname(script), { recursive: true });
+      writeFileSync(script, readFileSync(SCRIPT));
+      writeFileSync(join(lab, 'gate', 'prod-lines-exemptions.json'),
+        JSON.stringify({ exemptions: [exemptionEntry(head, { pr: 7 })] }));
+      const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], eventFile(lab, { base, head, pr: 7 }), script);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /Exemption applied: PR #7/);
+      const miss = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '8'], eventFile(lab, { base, head, pr: 8 }), script);
+      assert.equal(miss.status, 1, miss.stdout + miss.stderr);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 });
 
