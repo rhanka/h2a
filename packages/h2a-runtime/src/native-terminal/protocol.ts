@@ -163,6 +163,8 @@ export type NativeTerminalPing = Readonly<{
   launchFence?: boolean;
   softRespawn?: boolean;
   shellGuardedRespawn?: boolean;
+  /** The host consumes and scrubs a create `redactFile` (#1140); a client must not send one to a host without it. */
+  redactFile?: boolean;
   /** Advertise only if Claude can atomically verify identity, idleness and its active prompt, including during Remote Control. */
   claudeGuardedExit?: boolean;
   hostIsolated?: boolean;
