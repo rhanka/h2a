@@ -22,7 +22,8 @@ const hostBin = join(import.meta.dirname, "../../h2a-runtime/dist/native-termina
 const terminal = "h2a-saffron";
 const sender = "codex:juniper:111111111111";
 
-async function until(label, read, timeout = 15_000) {
+// CI barrier ceiling: passing fixtures use 6-11.6 s and contended CI runs hit 20.5 s (ci-shard3 report, 2026-12-19).
+async function until(label, read, timeout = 30_000) {
   const end = Date.now() + timeout;
   do {
     const value = await read();
@@ -103,8 +104,9 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   }
   const options = stock || custom ? ["--h2a", "--background"] : mode === "default" ? [] : ["--no-h2a"];
   env.H2A_UPGRADE_REEXECED = "1";
+  // Launch ceilings sized to contended CI shards (file walls 96-156 s, ci-shard3 report, 2026-12-19).
   const launch = spawnSync(process.execPath, [bin, "run", "muse", work, "--name", "saffron",
-    "--no-attach", ...options, "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: stock || custom ? 35_000 : 20_000 });
+    "--no-attach", ...options, "--no-gw"], { cwd: work, env, encoding: "utf8", timeout: stock || custom ? 60_000 : 40_000 });
   assert.equal(launch.status, 0, launch.error?.message ?? launch.stderr);
   // The launcher inventories tmux session names synchronously. Start recording
   // wake fallback after that probe, while the reader is still gated on start-reader.
