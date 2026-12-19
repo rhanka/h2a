@@ -68,7 +68,10 @@ selection is persisted with `track decision select <decisionId> <optionId>`.
 ## Before a write
 
 1. Confirm the target repository root and `.track/` ownership.
-2. Confirm that the write represents the named owner-approved fact.
+2. Confirm that the write represents the named owner-approved fact; for an owner request, record
+   only the classification, title, type, or decision supplied by the separate max-effort analyst or
+   the owner — never invent a classification or title to obtain a number (see **Owner-request role
+   boundary** in the h2a skill).
 3. In a concurrent worktree, update the mergeable source artifact instead; leave `.track/` import to its
    designated writer unless explicitly told otherwise.
 
