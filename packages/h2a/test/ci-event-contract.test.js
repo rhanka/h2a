@@ -475,11 +475,19 @@ function assertC1aEventContract(source) {
   const pushFeature = makePushContext({ refName: 'feat/gate-c1a', sha: SHA_PUSH });
   assert.equal(scheduledGraph(workflow, pushFeature).triggered, false);
 
-  // prod-lines still binds --base B, --head H, and --pr from the pull_request event payload.
-  const prodLinesSteps = workflow.jobs['prod-lines'].steps.map((s) => String(s.run ?? '')).join('\n');
-  assert.match(prodLinesSteps, /--base \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
-  assert.match(prodLinesSteps, /--head \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
-  assert.match(prodLinesSteps, /--pr \$\{\{ github\.event\.pull_request\.number \}\}/);
+  // prod-lines binds E (audit-only), H, M and PR from the pull_request event through env only;
+  // B is derived in-script from M's first parent (sota-150 r3) and handed to the base --ci checker.
+  const prodLines = workflow.jobs['prod-lines'];
+  assert.deepEqual(prodLines.env, {
+    E: '${{ github.event.pull_request.base.sha }}',
+    BASE_REPO: '${{ github.event.pull_request.base.repo.full_name }}',
+    H: '${{ github.event.pull_request.head.sha }}',
+    M: '${{ github.sha }}',
+    PR: '${{ github.event.pull_request.number }}',
+  });
+  const prodLinesSteps = prodLines.steps.map((s) => String(s.run ?? '')).join('\n');
+  assert.doesNotMatch(prodLinesSteps, /\$\{\{/);
+  assert.match(prodLinesSteps, /--ci --base "\$B" --head "\$H" --pr "\$PR"/);
 }
 
 test('C1a: ci.yml restores retarget coverage, isolates metadata edits, and pins B/H/M identity', () => {
