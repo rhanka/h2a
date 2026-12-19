@@ -6,7 +6,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { acquireFileLock, releaseFileLock } from "./file-lock.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createConnection } from "node:net";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PtyHandle, PtySpawner } from "./pty.js";
 import { NativeTerminalClient } from "./native-terminal/client.js";
 import { NativeTerminalHost } from "./native-terminal/host.js";
@@ -15,8 +16,9 @@ import { startNativeTerminalHostServer } from "./native-terminal/server.js";
 
 const SECRET = "fict-pty-SECRET-0123";
 let dir: string;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "pty-scrub-")); chmodSync(dir, 0o700); });
-afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+// The per-user lane-auth base of the #1171 adapters is <XDG_RUNTIME_DIR>/h2a-lane-auth: point it at the fixture dir.
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "pty-scrub-")); chmodSync(dir, 0o700); vi.stubEnv("XDG_RUNTIME_DIR", dir); });
+afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
 type FakePty = PtyHandle & { signals: Array<string | undefined>; emitData(chunk: string): void; emitExit(code: number): void };
 
@@ -52,8 +54,8 @@ function makeHost() {
 
 /** A lane-auth handoff fixture: `<dir>/h2a-lane-auth/<lane>-<16 hex>/redact`, each in its own private lane dir. */
 let lanes = 0;
-function laneDir(): string {
-  const lane = join(dir, "h2a-lane-auth", `lane-${String(lanes++).padStart(16, "0")}`);
+function laneDir(base = dir): string {
+  const lane = join(base, "h2a-lane-auth", `lane-${String(lanes++).padStart(16, "0")}`);
   mkdirSync(lane, { recursive: true, mode: 0o700 });
   chmodSync(dirname(lane), 0o700);
   chmodSync(lane, 0o700);
@@ -142,11 +144,11 @@ describe("native PTY secret scrubbing (#1140 inc 3a)", () => {
   it("refuses a redactFile outside the <lane-auth>/<lane>/redact handoff before opening it, preserves it and spawns nothing", () => {
     const { host, spawned } = makeHost();
     const lane = laneDir();
-    const shared = join(dir, "h2a-lane-auth", "lane-shared00000000");
+    const shared = join(dir, "h2a-lane-auth", `lane-${"a".repeat(16)}`);
     mkdirSync(shared, { mode: 0o755 });
     chmodSync(shared, 0o755);
     const realLane = laneDir();
-    const linkedLane = join(dir, "h2a-lane-auth", "lane-linked00000000");
+    const linkedLane = join(dir, "h2a-lane-auth", `lane-${"b".repeat(16)}`);
     symlinkSync(realLane, linkedLane);
     redactFile(undefined, undefined, "redact", realLane);
     redactFile(undefined, undefined, "redact", lane); // reached only through the non-normalized spelling below
@@ -155,6 +157,7 @@ describe("native PTY secret scrubbing (#1140 inc 3a)", () => {
       redactFile(undefined, undefined, "redact", dir), // not under a lane dir
       redactFile(undefined, undefined, "redact", mkdtempSync(join(dir, "plain-"))), // lane dir not under h2a-lane-auth
       redactFile(undefined, undefined, "redact", shared), // group/other-accessible lane dir
+      redactFile(undefined, undefined, "redact", laneDir(mkdtempSync(join(dir, "checkout-")))), // lookalike outside the base
       join(linkedLane, "redact"), // symlinked lane component
       `${lane}/../${lane.split("/").pop()}/redact`, // non-normalized path
     ];
@@ -183,6 +186,36 @@ describe("native PTY secret scrubbing (#1140 inc 3a)", () => {
     expect(existsSync(path)).toBe(false);
     expect(spawned).toHaveLength(0);
     expect(host.list()).toHaveLength(0);
+  });
+
+  it("removes every accepted create's redactFile when the client disconnects before a queued create is dispatched", async () => {
+    const { host, spawned } = makeHost();
+    const socketPath = join(dir, "host.sock");
+    const server = await startNativeTerminalHostServer({ socketPath, host });
+    const registryPath = join(dir, "registry.json");
+    const fd = acquireFileLock(registryPath);
+    expect(fd).toBeDefined();
+    const paths = [redactFile(), redactFile()];
+    try {
+      const socket = createConnection(socketPath);
+      await new Promise<void>((done) => socket.once("connect", done));
+      socket.write(paths.map((path, index) => `${JSON.stringify({ version: 1, id: `r${index}`, operation: "create",
+        params: { ...createOptions(`h2a-q-${index}`), redactFile: path } })}\n`).join(""));
+      await vi.waitFor(() => expect(existsSync(paths[0]!)).toBe(false));
+      socket.destroy();
+      await new Promise((done) => setTimeout(done, 100));
+    } finally {
+      releaseFileLock(fd!, registryPath);
+    }
+    await new Promise((done) => setTimeout(done, 100));
+    try {
+      expect(paths.map((path) => existsSync(path))).toEqual([false, false]);
+      expect(spawned).toHaveLength(0);
+      expect(host.list()).toHaveLength(0);
+    } finally {
+      host.stopAll();
+      await server.close();
+    }
   });
 
   it("advertises redactFile in ping and forwards only the path over the host socket", async () => {
