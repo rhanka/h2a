@@ -653,6 +653,23 @@ describe("15b-1 final ruling fix 4 (shared validators)", () => {
     expect(reads).toBe(total);
   });
 
+  // Final provider stat read: each of the four frame fields changed alone on that read refuses; the unchanged control still qualifies.
+  const final = { parent: [L, Q], processGroup: [P, Q], session: [L, Q], tty: [TTY, TTY + 1] } as const;
+  for (const field of Object.keys(final) as (keyof typeof final)[]) {
+    test(`a ${field} change visible only on the final provider stat read refuses the scan`, () => {
+      launch(ARGS); qualify();
+      const path = `/proc/${P}/stat`, v = (k: keyof typeof final) => final[k][k === field ? 1 : 0];
+      let total = 0;
+      vfs.hook = p => { if (p === path) total++; };
+      expect(readPinnedProviderRuns(root).runs.map(r => r.pin)).toEqual([PIN]);
+      let reads = 0;
+      vfs.hook = p => { if (p === path && ++reads === total) vfs.files.set(path,
+        `${P} (fixture) S ${v("parent")} ${v("processGroup")} ${v("session")} ${v("tty")} ${P} 0 0 0 0 0 0 0 0 0 20 0 1 0 ${birth} 0 0`); };
+      expect(readPinnedProviderRuns(root)).toEqual(refused);
+      expect(reads).toBe(total);
+    });
+  }
+
   test("differential: for every field, the writer's acceptance function and the reader refuse exactly the same values", () => {
     launch(ARGS); qualify();
     const record = stored(), frame = { ...record.agentProcessIdentity, pid: Q };
