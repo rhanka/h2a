@@ -167,9 +167,9 @@ function readSlotFile(path: string, expectedOrigin: string, localWorkspace: stri
 /**
  * The binding of `localWorkspace` on `target` (federation scope or server), or undefined when
  * unbound. Safely migrates existing single-server binding files into the composite federation
- * slot when they belong to the requested federation.
+ * slot when they belong to the requested federation (not when `readOnly`: status writes nothing).
  */
-export function readBinding(target: AuthTarget, localWorkspace: string, dir: string): WorkspaceBinding | undefined {
+export function readBinding(target: AuthTarget, localWorkspace: string, dir: string, readOnly = false): WorkspaceBinding | undefined {
   const scope = resolveFederationScope(target);
   if (scope !== undefined) {
     const origin = serverKey(scope.resource);
@@ -197,6 +197,7 @@ export function readBinding(target: AuthTarget, localWorkspace: string, dir: str
       federation: scope.federation,
       server: origin,
     };
+    if (readOnly) return migrated;
     try {
       writeBinding(migrated, dir, scope);
       rmSync(legPath, { force: true });

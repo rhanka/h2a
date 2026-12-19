@@ -150,11 +150,12 @@ function statusForFederation(
   local: string | undefined,
 ): { lines: string[]; json: Record<string, unknown> } {
   const { config } = rt;
-  const session = readSession(rt);
+  // Status is strictly read-only for every federation it lists: no legacy token or binding migration.
+  const session = readSession(rt, true);
   let binding: ReturnType<typeof readWorkspaceBinding>;
   let bindingProblem: string | undefined;
   try {
-    binding = readWorkspaceBinding(rt, local);
+    binding = readWorkspaceBinding(rt, local, true);
   } catch (error) {
     bindingProblem = publicErrorMessage(error);
   }
