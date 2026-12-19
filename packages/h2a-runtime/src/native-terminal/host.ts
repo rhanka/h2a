@@ -757,12 +757,8 @@ const privateDir = (path: string): boolean => { // owned by this uid, 0700, neve
   const stat = lstatSync(path, { throwIfNoEntry: false });
   return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
 };
-/**
- * Read the single-line secret of a redact file confined to the lane-auth handoff `<laneAuthBase()>/<lane>-<16 hex>/redact`
- * (normalized, no symlinked component, private lane and lane-root dirs). A path outside it is refused before any open or
- * unlink and kept; inside it the file is unlinked whatever happens, so the secret never crosses the socket nor outlives
- * the create on disk. Refuses a symlink, a non-regular, foreign or shared file, an oversized, empty or multi-line value.
- */
+/** Read the one-line secret of `<laneAuthBase()>/<lane>-<16 hex>/redact` (normalized, no symlink, private dirs): a path
+ * outside it is refused and kept; inside it the file is unlinked whatever happens, and must be a private one-line file. */
 function consumeRedactFile(path: string): string {
   const laneDir = dirname(path);
   let real: string | undefined;
@@ -793,8 +789,9 @@ function consumeRedactFile(path: string): string {
 }
 export type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
 /** Consume the one-shot file (unlinked even on refusal) into a late-bound scrubber; the socket calls it at frame parse. */
-export function redactScrubber(redactFile: string | undefined): BoundScrubber | undefined {
+export function redactScrubber(redactFile: unknown): BoundScrubber | undefined {
   if (redactFile === undefined) return undefined;
+  if (typeof redactFile !== "string") throw new TypeError("terminal redactFile must be a path string");
   let sink = (_text: string): void => {};
   const scrubber = createSecretStreamScrubber([consumeRedactFile(redactFile)], { emit: (text) => sink(text) });
   return { feed: scrubber.feed, end: scrubber.end, bind: (next) => { sink = next; } };
@@ -1371,8 +1368,7 @@ export class NativeTerminalHost {
         return record.replay.resetSequence();
       },
     );
-    // Scrub before the relay: replay scrollback, shadow screen and every reader see only redacted output. The sink
-    // never throws into the scrubber's idle timer; a failure costs this session its output relay, like the data callback.
+    // Scrub before the relay (replay, shadow screen, readers); a sink failure costs only this session its output relay.
     const scrubber = this.#scrubbers.get(record.id);
     scrubber?.bind((text) => {
       try { resetRelay.feed(text); } catch (error) {
@@ -2006,8 +2002,7 @@ export class NativeTerminalHost {
     if (record.incarnation !== options.incarnation) {
       throw new Error("stale terminal session incarnation");
     }
-    // Layer 1 (#1140): the one-shot handoff and redactFile are gone; a respawn would run unscrubbed on ambient
-    // credentials. Refuse before any state change or signal; the running PTY and its scrubber stay as they are.
+    // Layer 1 (#1140): the handoff is gone, a respawn would run unscrubbed; refuse before any state change or signal.
     if (this.#scrubbers.has(record.id)) {
       throw new LaneAccountSourceError("account-source-respawn-unsupported", `account-source-respawn-unsupported: terminal session ${
         options.id} was launched with an explicit account source; in-place respawn is refused (stop and relaunch with h2a run --account)`);
