@@ -12,16 +12,18 @@ import {
   MAX_PRODUCTION_LINES,
   evaluate,
   findExemption,
-  gitBlobSha,
   isProductionPath,
   loadExemptions,
   parseNumstatZ,
 } from './check-prod-lines.mjs';
+import { createHash } from 'node:crypto';
 import { readNumstatZ } from './prod-lines-diff.mjs';
 import * as diff from './prod-lines-diff.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'check-prod-lines.mjs');
+// Fixture-side Git blob SHA-1 (`git hash-object` without filters), independent of the checker exports.
+const gitBlobSha = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 const PRODUCTION = [
   'packages/h2a/src/admission.js',
@@ -477,8 +479,8 @@ describe('CLI against a throwaway git lab', () => {
     return spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env });
   }
   // G3: B's trusted policy pins B's exemptions blob; a reviewed edit updates both together.
-  function pinGate(dir, entries, pin) {
-    const text = JSON.stringify({ exemptions: entries });
+  function pinGate(dir, entries, pin, space) {
+    const text = JSON.stringify({ exemptions: entries }, null, space);
     const policy = readFileSync(join(HERE, 'prod-lines-policy.mjs'), 'utf8');
     const pinned = policy.replace(/EXEMPTIONS_BLOB = '[0-9a-f]{40}'/, `EXEMPTIONS_BLOB = '${pin ?? gitBlobSha(Buffer.from(text))}'`);
     writeLines(dir, 'gate/prod-lines-policy.mjs', pinned);
@@ -682,9 +684,10 @@ describe('CLI against a throwaway git lab', () => {
         'raised ceiling': [exemptionEntry(head, { pr: 7, ceiling: 900 })],
         'other head': [exemptionEntry('c'.repeat(40), { pr: 7 })],
         'altered path set': [exemptionEntry(head, { pr: 7, paths: ['src/a.js', 'src/b.js', 'src/c.js'] })],
+        'whitespace only': [exemptionEntry(head, { pr: 7 })],
       };
       for (const [label, entries] of Object.entries(drift)) {
-        pinGate(lab, entries, reviewed);
+        pinGate(lab, entries, reviewed, label === 'whitespace only' ? 2 : undefined);
         const r = runCi(lab, args, ev, { sha: merge, script });
         assert.equal(r.status, 2, `${label}\n${r.stdout}${r.stderr}`);
         assert.match(r.stderr, /blob/, label);
@@ -692,6 +695,17 @@ describe('CLI against a throwaway git lab', () => {
       }
       rmSync(join(lab, 'gate', 'prod-lines-exemptions.json'));
       assert.equal(runCi(lab, args, ev, { sha: merge, script }).status, 2, 'missing exemptions file');
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('--ci exits 2 on a non-string exemption path even when the fixture pin matches its own bytes', () => {
+    const { lab, base, head, merge } = ciLab([['src/a.js', 120], ['42', 80]]);
+    try {
+      const script = copyGate(lab, [exemptionEntry(head, { pr: 7, paths: ['src/a.js', 42] })]);
+      const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], eventFile(lab, { base, head, pr: 7 }), { sha: merge, script });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, /paths/);
+      assert.doesNotMatch(r.stdout, /Exemption applied/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 });
@@ -1344,6 +1358,9 @@ describe('G3 exemptions contract (pinned snapshot, strict validation, historical
         'unexpected entry key': (d) => { d.exemptions[0].anyHead = true; },
         'non-array exemptions': (d) => { d.exemptions = {}; },
         'string ceiling': (d) => { d.exemptions[0].ceiling = '890'; },
+        'numeric path': (d) => { d.exemptions[0].paths[0] = 42; },
+        'empty path': (d) => { d.exemptions[0].paths[0] = ''; },
+        'object path': (d) => { d.exemptions[0].paths[0] = { toString: null }; },
       };
       for (const [label, fn] of Object.entries(bad)) {
         writeFileSync(file, mutate(fn));
@@ -1393,14 +1410,16 @@ describe('G3 exemptions contract (pinned snapshot, strict validation, historical
       const [first, ...rest] = Object.keys(c.counts);
       const near = {
         'wrong PR': [rows(c.counts), opts({ pr: pr === 1000 ? 1015 : 1000 })],
-        'added path': [rows({ ...c.counts, 'packages/h2a-runtime/src/extra.ts': 1 }), opts()],
-        'removed path': [rows(Object.fromEntries(rest.map((p) => [p, c.counts[p] + c.counts[first]]))), opts()],
+        // Path-set negatives keep the measured total (<= ceiling): only the exact counted set can fail them.
+        'added path': [rows({ ...c.counts, [first]: c.counts[first] - 1, 'packages/h2a-runtime/src/extra.ts': 1 }), opts()],
+        'removed path': [rows({ ...Object.fromEntries(rest.map((p) => [p, c.counts[p]])), [rest[0]]: c.counts[rest[0]] + c.counts[first] }), opts()],
         'docs-only new head': [rows({ ...c.counts, 'docs/note.md': 1 }), opts({ headSha: 'd'.repeat(40) })],
         'insufficient ceiling': [rows({ ...c.counts, [first]: c.counts[first] + c.ceiling }), opts()],
         'no PR': [rows(c.counts), opts({ pr: null })],
       };
       for (const [label, [entries, o]] of Object.entries(near)) {
         const r = evaluate(entries, MAX_PRODUCTION_LINES, o);
+        if (label.endsWith('path')) assert.equal(r.total, ok.total, `${label} keeps the measured total`);
         assert.deepEqual([r.ok, r.exemption], [false, null], label);
       }
       const zeroRow = evaluate(rows({ ...c.counts, 'packages/h2a-runtime/src/zero.ts': 0 }), MAX_PRODUCTION_LINES, opts());
