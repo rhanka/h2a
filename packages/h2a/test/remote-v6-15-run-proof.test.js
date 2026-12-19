@@ -1,9 +1,5 @@
-// Remote V6 increment 15 · Run proof (DESIGN §3 Q, local half; §4 row 15).
-// RED: PID reuse, title collision, sparse or array-like live inventories.
-// GREEN: one verified execution; resolveRun stays private (ruling 15a).
-// Pure fixtures only: no /proc, no store, no network, no real host. Live
-// evidence comes from fixture sources standing in for the trusted local
-// adapter (native inventory + provider evidence), re-read on every call.
+// Remote V6 increment 15 · Run proof (DESIGN §3 Q; §4 row 15; ruling 15a). Pure fixtures only: no /proc, store,
+// network or host; fixture sources stand in for the trusted local adapter and are re-read on every call.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -117,24 +113,28 @@ test("conflicting claims for one execution are refused through the live API", as
   assert.equal((await resolveLiveRun(KEY, id, raw([native(B), native(A)], [obs(B), obs(A)]))).tuple.launchId, "launch-aaaa", "two distinct runs resolve");
 });
 
-test("sparse native sessions and array-like provider runs are refused despite complete: true", async () => {
-  const { proveLiveRun, resolveLiveRun } = api();
-  const id = (await proveLiveRun(KEY, pin(A), world([A]).sources)).runId;
-  const sparse = [native(A)]; sparse.length = 2;
-  const sparseRuns = [obs(A)]; sparseRuns.length = 2;
-  const cases = [
-    raw(sparse, [obs(A)]),
-    raw([native(A)], { length: 1, 0: obs(A) }),
-    raw({ length: 1, 0: native(A) }, [obs(A)]),
-    raw([native(A)], sparseRuns),
-    raw([native(A)], "x")
-  ];
-  for (const sources of cases) {
-    assert.deepEqual(await proveLiveRun(KEY, pin(A), sources), { ok: false, reason: "run-not-live" });
-    assert.deepEqual(await resolveLiveRun(KEY, id, sources), { ok: false, reason: "run-not-live" });
-  }
-  assert.equal((await resolveLiveRun(KEY, id, raw([native(A)], [obs(A)]))).ok, true, "dense, complete inventories resolve");
-});
+// Each malformed live shape is its own case through both live APIs (ruling 15a).
+const holed = (first) => { const a = [first]; a.length = 2; return a; };
+const protoFills = (a, slot) => Object.setPrototypeOf(a, Object.assign(Object.create(Array.prototype), { 1: slot }));
+const SHAPES = {
+  "sparse native sessions": () => raw(holed(native(A)), [obs(A)]),
+  "array-like provider runs": () => raw([native(A)], { length: 1, 0: obs(A) }),
+  "array-like native sessions": () => raw({ length: 1, 0: native(A) }, [obs(A)]),
+  "sparse provider runs": () => raw([native(A)], holed(obs(A))),
+  "non-array provider runs": () => raw([native(A)], "x"),
+  "sparse sessions whose own keys() hides the hole": () => raw(Object.assign(holed(native(A)), { *keys() { yield 0; } }), [obs(A)]),
+  "sparse sessions whose prototype fills the hole": () => raw(protoFills(holed(native(A)), native(B)), [obs(A)]),
+  "sparse runs whose prototype fills the hole": () => raw([native(A), native(B)], protoFills(holed(obs(A)), obs(B))),
+  "proxied native sessions": () => raw(new Proxy([native(A)], {}), [obs(A)]),
+  "accessor provider run slot": () => raw([native(A)], Object.defineProperty([], 0, { get: () => obs(A), enumerable: true }))
+};
+for (const [shape, sources] of Object.entries(SHAPES)) for (const fn of ["proveLiveRun", "resolveLiveRun"])
+  test(`${fn} refuses ${shape} despite complete: true`, async () => {
+    const live = api(), arg = fn === "proveLiveRun" ? pin(A) : (await live.proveLiveRun(KEY, pin(A), world([A]).sources)).runId;
+    assert.deepEqual(await live[fn](KEY, arg, sources()), { ok: false, reason: "run-not-live" });
+  });
+test("dense, complete inventories prove and resolve", async () => { const { proveLiveRun, resolveLiveRun } = api(), ok = () => raw([native(A)], [obs(A)]);
+  const p = await proveLiveRun(KEY, pin(A), ok()); assert.equal(p.ok && (await resolveLiveRun(KEY, p.runId, ok())).ok, true); });
 
 test("malformed run ids, evidence and weak keys are refused without throwing", async () => {
   const { resolveLiveRun, proveLiveRun } = api();
