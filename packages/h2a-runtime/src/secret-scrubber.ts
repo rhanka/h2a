@@ -52,23 +52,24 @@ function heldPrefixLength(text: string, secret: string, fail: number[]): number 
 }
 
 /**
- * Every occurrence of every secret in the original text, overlapping ones
- * merged into one span. The first `masked` chars already sit behind an
- * emitted marker: that span, and anything overlapping it, is flagged emitted.
+ * Left-to-right merge of every secret's occurrences into spans, with one
+ * cursor per secret as scratch (no per-occurrence storage). The first
+ * `masked` chars already sit behind an emitted marker: that span is emitted.
  */
-function redactionSpans(text: string, secrets: readonly string[], masked: number): Array<[number, number, boolean]> {
-  const found: Array<[number, number]> = [];
-  for (const secret of secrets) {
-    for (let i = text.indexOf(secret); i >= 0; i = text.indexOf(secret, i + 1)) found.push([i, i + secret.length]);
+function* redactionSpans(text: string, secrets: readonly string[], masked: number): Generator<[number, number, boolean]> {
+  const next = secrets.map((secret) => text.indexOf(secret));
+  let [start, end, emitted] = [0, masked, masked > 0];
+  for (;;) {
+    const k = next.reduce((best, at, j) => (at >= 0 && (best < 0 || at < (next[best] ?? 0)) ? j : best), -1);
+    const at = next[k] ?? -1;
+    if (at < 0 || at >= end) {
+      if (end > start) yield [start, end, emitted];
+      if (at < 0) return;
+      [start, end, emitted] = [at, at, false];
+    }
+    end = Math.max(end, at + (secrets[k] ?? "").length);
+    next[k] = text.indexOf(secrets[k] ?? "", at + 1);
   }
-  found.sort((a, b) => a[0] - b[0]);
-  const spans: Array<[number, number, boolean]> = masked > 0 ? [[0, masked, true]] : [];
-  for (const [start, end] of found) {
-    const last = spans[spans.length - 1];
-    if (last && start < last[1]) last[1] = Math.max(last[1], end);
-    else spans.push([start, end, false]);
-  }
-  return spans;
 }
 
 /** Fresh flat copy, so a held tail never pins the backing store of the chunk it came from. */
@@ -107,10 +108,12 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
     if (timer) clearTimeout(timer);
     timer = undefined;
   };
+  // State and timer are committed before the sink runs: a re-entrant feed()/end() sees a consistent stream.
   const mask = () => {
     clear();
-    if (held.length > masked && masked === 0) emit(marker);
+    const fresh = held.length > masked && masked === 0;
     masked = held.length;
+    if (fresh) emit(marker);
   };
   return {
     feed(chunk: string): void {
@@ -129,16 +132,16 @@ export function createSecretStreamScrubber(secrets: readonly string[], options: 
       out += text.slice(pos, cut);
       masked = Math.max(0, pos - cut);
       held = detach(text.slice(cut));
-      emit(out);
       if (held.length > masked) {
         timer = setTimeout(mask, flushMs);
         timer.unref?.();
       }
+      emit(out);
     },
     end(): void {
       if (ended) return;
+      ended = true; // set first: any feed()/end() from the sink below is dropped
       mask();
-      ended = true;
       held = "";
       masked = 0;
     },

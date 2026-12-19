@@ -170,10 +170,12 @@ describe("secret-scrubber", () => {
 
     // Terminal path: a feed from the end() callback is dropped, never emitted after the terminal flush.
     const tail: string[] = [];
+    let ending = false;
     const terminal = createSecretStreamScrubber(["fict-KEY"], {
-      emit: (text) => { tail.push(text); terminal.feed("KEY plain"); },
+      emit: (text) => { tail.push(text); if (ending) terminal.feed("KEY plain"); },
     });
     terminal.feed("last fict-");
+    ending = true;
     terminal.end();
     expect(tail.join("")).toBe("last [REDACTED]");
     expect(vi.getTimerCount()).toBe(0);
