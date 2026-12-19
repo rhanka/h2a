@@ -16,11 +16,14 @@ import {
   loadExemptions,
   parseNumstatZ,
 } from './check-prod-lines.mjs';
+import { createHash } from 'node:crypto';
 import { readNumstatZ } from './prod-lines-diff.mjs';
 import * as diff from './prod-lines-diff.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, 'check-prod-lines.mjs');
+// Fixture-side Git blob SHA-1 (`git hash-object` without filters), independent of the checker exports.
+const gitBlobSha = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 
 const PRODUCTION = [
   'packages/h2a/src/admission.js',
@@ -475,6 +478,20 @@ describe('CLI against a throwaway git lab', () => {
     };
     return spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env });
   }
+  // G3: B's trusted policy pins B's exemptions blob; a reviewed edit updates both together.
+  function pinGate(dir, entries, pin, space) {
+    const text = JSON.stringify({ exemptions: entries }, null, space);
+    const policy = readFileSync(join(HERE, 'prod-lines-policy.mjs'), 'utf8');
+    const pinned = policy.replace(/EXEMPTIONS_BLOB = '[0-9a-f]{40}'/, `EXEMPTIONS_BLOB = '${pin ?? gitBlobSha(Buffer.from(text))}'`);
+    writeLines(dir, 'gate/prod-lines-policy.mjs', pinned);
+    writeLines(dir, 'gate/prod-lines-exemptions.json', text);
+  }
+  function copyGate(dir, entries) {
+    writeLines(dir, 'gate/check-prod-lines.mjs', readFileSync(SCRIPT, 'utf8'));
+    writeLines(dir, 'gate/prod-lines-diff.mjs', readFileSync(join(HERE, 'prod-lines-diff.mjs'), 'utf8'));
+    pinGate(dir, entries);
+    return join(dir, 'gate', 'check-prod-lines.mjs');
+  }
 
   it('--ci passes at 150 and fails at 151 with event-verified base, head and PR (legacy E = B)', () => {
     for (const [n, status] of [[150, 0], [151, 1]]) {
@@ -593,14 +610,12 @@ describe('CLI against a throwaway git lab', () => {
     it(`--ci accepts the merge-derived base B != E (${shape} main) and applies B's policy`, () => {
       const lab = scopedMkdtemp('check-prod-lines-', process.cwd(), 'tests');
       const tree = scopedMkdtemp('check-prod-lines-wt-', process.cwd(), 'tests');
-      const gate = (entries) => writeLines(lab, 'gate/prod-lines-exemptions.json', JSON.stringify({ exemptions: entries }));
+      const gate = (entries) => pinGate(lab, entries);
       try {
         git(lab, ['init', '-q', '-b', 'main']);
         writeLines(lab, 'src/a.js', 'base\n');
-        writeLines(lab, 'gate/check-prod-lines.mjs', readFileSync(SCRIPT, 'utf8'));
-        writeLines(lab, 'gate/prod-lines-diff.mjs', readFileSync(join(HERE, 'prod-lines-diff.mjs'), 'utf8'));
         // The fork precedes H, so its E-policy cannot name H: a visibly distinct, non-matching ceiling.
-        gate([exemptionEntry('e'.repeat(40), { pr: 7, lot: 'E-policy', paths: ['src/a.js'], ceiling: 400 })]);
+        copyGate(lab, [exemptionEntry('e'.repeat(40), { pr: 7, lot: 'E-policy', paths: ['src/a.js'], ceiling: 400 })]);
         const fork = commitAll(lab, 'fork');
         git(lab, ['checkout', '-q', '-b', 'feature']);
         writeLines(lab, 'src/a.js', 'x\n'.repeat(200));
@@ -647,17 +662,50 @@ describe('CLI against a throwaway git lab', () => {
   it('--ci preserves a legacy exact match from the exemptions file beside the script', () => {
     const { lab, base, head, merge } = ciLab([['src/a.js', 120], ['src/b.js', 80]]);
     try {
-      const script = join(lab, 'gate', 'check-prod-lines.mjs');
-      mkdirSync(dirname(script), { recursive: true });
-      writeFileSync(script, readFileSync(SCRIPT));
-      writeFileSync(join(lab, 'gate', 'prod-lines-diff.mjs'), readFileSync(join(HERE, 'prod-lines-diff.mjs')));
-      writeFileSync(join(lab, 'gate', 'prod-lines-exemptions.json'),
-        JSON.stringify({ exemptions: [exemptionEntry(head, { pr: 7 })] }));
+      const script = copyGate(lab, [exemptionEntry(head, { pr: 7 })]);
       const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], eventFile(lab, { base, head, pr: 7 }), { sha: merge, script });
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /Exemption applied: PR #7/);
       const miss = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '8'], eventFile(lab, { base, head, pr: 8 }), { sha: merge, script });
       assert.equal(miss.status, 1, miss.stdout + miss.stderr);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('--ci exits 2 when the exemptions beside the base checker drift from its pinned blob or are missing', () => {
+    const { lab, base, head, merge } = ciLab([['src/a.js', 120], ['src/b.js', 80]]);
+    try {
+      const script = copyGate(lab, [exemptionEntry(head, { pr: 7 })]);
+      const args = ['--ci', '--base', base, '--head', head, '--pr', '7'];
+      const ev = eventFile(lab, { base, head, pr: 7 });
+      assert.equal(runCi(lab, args, ev, { sha: merge, script }).status, 0, 'control: pinned match passes');
+      const reviewed = gitBlobSha(Buffer.from(JSON.stringify({ exemptions: [exemptionEntry(head, { pr: 7 })] })));
+      const drift = {
+        'candidate ninth row': [exemptionEntry(head, { pr: 7 }), exemptionEntry(head, { pr: 8 })],
+        'raised ceiling': [exemptionEntry(head, { pr: 7, ceiling: 900 })],
+        'other head': [exemptionEntry('c'.repeat(40), { pr: 7 })],
+        'altered path set': [exemptionEntry(head, { pr: 7, paths: ['src/a.js', 'src/b.js', 'src/c.js'] })],
+        'whitespace only': [exemptionEntry(head, { pr: 7 })],
+      };
+      for (const [label, entries] of Object.entries(drift)) {
+        pinGate(lab, entries, reviewed, label === 'whitespace only' ? 2 : undefined);
+        const r = runCi(lab, args, ev, { sha: merge, script });
+        assert.equal(r.status, 2, `${label}\n${r.stdout}${r.stderr}`);
+        assert.match(r.stderr, /blob/, label);
+        assert.doesNotMatch(r.stdout, /Exemption applied/, label);
+      }
+      rmSync(join(lab, 'gate', 'prod-lines-exemptions.json'));
+      assert.equal(runCi(lab, args, ev, { sha: merge, script }).status, 2, 'missing exemptions file');
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('--ci exits 2 on a non-string exemption path even when the fixture pin matches its own bytes', () => {
+    const { lab, base, head, merge } = ciLab([['src/a.js', 120], ['42', 80]]);
+    try {
+      const script = copyGate(lab, [exemptionEntry(head, { pr: 7, paths: ['src/a.js', 42] })]);
+      const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], eventFile(lab, { base, head, pr: 7 }), { sha: merge, script });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, /paths/);
+      assert.doesNotMatch(r.stdout, /Exemption applied/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 });
@@ -1258,4 +1306,124 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
       assert.throws(() => readBaseModes('0'.repeat(40), { cwd: lab }), /base tree/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
+});
+
+describe('G3 exemptions contract (pinned snapshot, strict validation, historical fixtures)', () => {
+  const PIN = '698c4ab00c32976eecb89c9feacab676ea8153e6';
+  const bytes = () => readFileSync(DEFAULT_EXEMPTIONS_PATH);
+  const pinned = () => loadExemptions(DEFAULT_EXEMPTIONS_PATH, { blob: PIN });
+  const rows = (counts) => Object.entries(counts).map(([path, additions]) => ({ path, additions }));
+  const lab = () => scopedMkdtemp('check-prod-lines-g3-', process.cwd(), 'tests');
+  const mutate = (fn) => {
+    const doc = JSON.parse(bytes().toString('utf8'));
+    return `${JSON.stringify(doc, null, fn(doc) ?? 2)}\n`;
+  };
+
+  it('pins the reviewed blob in trusted policy and the checked-in bytes hash to it', async () => {
+    const { EXEMPTIONS_BLOB } = await import('./prod-lines-policy.mjs');
+    assert.equal(EXEMPTIONS_BLOB, PIN);
+    assert.equal(gitBlobSha(bytes()), PIN);
+    assert.equal(gitBlobSha(Buffer.from('')), 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
+    assert.equal(pinned().length, 8);
+  });
+
+  const tampered = {
+    'a ninth row': (d) => { d.exemptions.push({ ...d.exemptions[0], pr: 4242 }); },
+    'a changed ceiling': (d) => { d.exemptions[3].ceiling = 9999; },
+    'a stale head SHA': (d) => { d.exemptions[4].headSha = 'f'.repeat(40); },
+    'an altered path set': (d) => { d.exemptions[3].paths.pop(); },
+    'whitespace only': () => 4,
+  };
+  for (const [name, fn] of Object.entries(tampered)) {
+    it(`rejects ${name} against the pinned blob (bytes are verified, not re-serialized)`, () => {
+      const dir = lab();
+      try {
+        const file = join(dir, 'prod-lines-exemptions.json');
+        writeFileSync(file, mutate(fn));
+        assert.notEqual(gitBlobSha(readFileSync(file)), PIN);
+        assert.throws(() => loadExemptions(file, { blob: PIN }), /blob/);
+        if (name !== 'a ninth row' && name !== 'whitespace only') return;
+        assert.ok(loadExemptions(file).length >= 8, 'offline simulations stay unpinned');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  }
+
+  it('rejects ambiguous duplicate PR/head keys, unexpected keys, malformed data and a missing file', () => {
+    const dir = lab();
+    try {
+      const file = join(dir, 'x.json');
+      const bad = {
+        'duplicate PR/head key': (d) => { d.exemptions.push({ ...d.exemptions[0], lot: 'shadow', ceiling: 9999 }); },
+        'unexpected top-level allowlist': (d) => { d.allowlist = ['packages/**']; },
+        'unexpected entry key': (d) => { d.exemptions[0].anyHead = true; },
+        'non-array exemptions': (d) => { d.exemptions = {}; },
+        'string ceiling': (d) => { d.exemptions[0].ceiling = '890'; },
+        'numeric path': (d) => { d.exemptions[0].paths[0] = 42; },
+        'empty path': (d) => { d.exemptions[0].paths[0] = ''; },
+        'object path': (d) => { d.exemptions[0].paths[0] = { toString: null }; },
+      };
+      for (const [label, fn] of Object.entries(bad)) {
+        writeFileSync(file, mutate(fn));
+        assert.throws(() => loadExemptions(file), /exemption/, label);
+      }
+      writeFileSync(file, '{"exemptions": [');
+      assert.throws(() => loadExemptions(file));
+      writeFileSync(file, '[]');
+      assert.throws(() => loadExemptions(file), /exemptions/);
+      assert.throws(() => loadExemptions(join(dir, 'missing.json'), { blob: PIN }));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  const CLI = [
+    'packages/agent-stats/src/cli.ts', 'packages/cli/bin/stp.mjs', 'packages/cli/package.json', 'packages/cli/src/index.mjs',
+    'packages/cli/src/inventory.mjs', 'packages/cli/src/surface-cli.mjs', 'packages/cli/src/surface/build.mjs', 'packages/cli/src/surface/manifest.mjs',
+  ];
+  it('retains both historical #1019 fixtures: each head matches its own record up to 890 only', () => {
+    const ex = pinned();
+    const heads = ex.filter((e) => e.pr === 1019).map((e) => e.headSha);
+    assert.deepEqual(heads, ['2c548fc29b0a40bab89a449f9f7d8da9041d1aa3', '63c779e8d469f76a0c72fb4fbb95852cc87d094f']);
+    const at = (n) => rows(Object.fromEntries(CLI.map((p, i) => [p, i === 0 ? n - 7 : 1])));
+    for (const headSha of heads) {
+      const ok = evaluate(at(890), MAX_PRODUCTION_LINES, { pr: 1019, headSha, exemptions: ex });
+      assert.equal(ok.ok, true, headSha);
+      assert.equal(ok.exemption.headSha, headSha);
+      assert.equal(evaluate(at(891), MAX_PRODUCTION_LINES, { pr: 1019, headSha, exemptions: ex }).ok, false);
+      assert.equal(evaluate(at(890), MAX_PRODUCTION_LINES, { pr: 1023, headSha, exemptions: ex }).ok, false);
+    }
+  });
+
+  const DG = 'packages/h2a-runtime/src/desktop-github';
+  const CASES = {
+    1000: { headSha: '62f482c39076fffa9e4e42f084f16d5dfb7f31b0', ceiling: 365,
+      counts: { [`${DG}/agent-env.ts`]: 24, [`${DG}/agent-launch.ts`]: 102, [`${DG}/incident.ts`]: 239, [`${DG}/README.md`]: 47 } },
+    1015: { headSha: '6a6095b12bd8aebbccb51f2327d133fcaa75d9de', ceiling: 600,
+      counts: { 'packages/h2a-runtime/src/agy-cage-lifecycle.ts': 588, 'packages/h2a-runtime/src/index.ts': 1 } },
+  };
+  for (const [prText, c] of Object.entries(CASES)) {
+    const pr = Number(prText);
+    it(`exercises #${pr} at its measured head and rejects every near miss`, () => {
+      const ex = pinned();
+      const opts = (over = {}) => ({ pr, headSha: c.headSha, exemptions: ex, ...over });
+      const ok = evaluate(rows(c.counts), MAX_PRODUCTION_LINES, opts());
+      assert.equal(ok.ok, true);
+      assert.deepEqual([ok.exemption.pr, ok.exemption.ceiling, ok.total], [pr, c.ceiling, pr === 1000 ? 365 : 589]);
+      const [first, ...rest] = Object.keys(c.counts);
+      const near = {
+        'wrong PR': [rows(c.counts), opts({ pr: pr === 1000 ? 1015 : 1000 })],
+        // Path-set negatives keep the measured total (<= ceiling): only the exact counted set can fail them.
+        'added path': [rows({ ...c.counts, [first]: c.counts[first] - 1, 'packages/h2a-runtime/src/extra.ts': 1 }), opts()],
+        'removed path': [rows({ ...Object.fromEntries(rest.map((p) => [p, c.counts[p]])), [rest[0]]: c.counts[rest[0]] + c.counts[first] }), opts()],
+        'docs-only new head': [rows({ ...c.counts, 'docs/note.md': 1 }), opts({ headSha: 'd'.repeat(40) })],
+        'insufficient ceiling': [rows({ ...c.counts, [first]: c.counts[first] + c.ceiling }), opts()],
+        'no PR': [rows(c.counts), opts({ pr: null })],
+      };
+      for (const [label, [entries, o]] of Object.entries(near)) {
+        const r = evaluate(entries, MAX_PRODUCTION_LINES, o);
+        if (label.endsWith('path')) assert.equal(r.total, ok.total, `${label} keeps the measured total`);
+        assert.deepEqual([r.ok, r.exemption], [false, null], label);
+      }
+      const zeroRow = evaluate(rows({ ...c.counts, 'packages/h2a-runtime/src/zero.ts': 0 }), MAX_PRODUCTION_LINES, opts());
+      assert.equal(zeroRow.ok, true, 'only positive counted paths enter the set');
+    });
+  }
 });
