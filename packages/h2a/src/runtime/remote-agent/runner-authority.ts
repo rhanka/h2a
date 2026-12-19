@@ -68,11 +68,12 @@ export interface RunnerAuthorityRequest {
   readonly incarnation: string;
   readonly shareRevision?: string;
   /** The native operation, for the operation-specific bounds of §8. */
-  readonly operation: "term.in" | "term.resize" | "term.stop" | "acquire" | "observe";
+  readonly operation: "term.in" | "term.resize" | "term.stop" | "acquire" | "observe" | "sx.input" | "sx.permission";
   /** The controller epoch the frame names, if the operation needs one. */
   readonly epoch?: string;
   /** The lease deadline the frame carried, if the operation needs one. */
   readonly leaseExpiresAtMs?: number;
+  readonly grantExpiresAtMs?: number;
 }
 
 /**

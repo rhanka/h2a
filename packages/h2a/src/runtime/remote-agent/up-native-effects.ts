@@ -46,7 +46,7 @@ import type { TrunkTerminalConsumer } from "./trunk-client.js";
 export type RemoteUpCatalogue = Pick<
   CatalogueProjector,
   "resolveOpen" | "withShareAllowed" | "onUnavailable"
->;
+> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed">>;
 
 export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOptions {
   /** The store root: link status, kill flag, serving latch, clock anchor. */
@@ -200,6 +200,7 @@ export function createRemoteUpNativeEffects(
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {}),
     readDeadlineClock: deadlineClock,
+    withLiveChatAllowed: options.catalogue.withLiveChatAllowed?.bind(options.catalogue),
     withShareAllowed: (sid, enqueue, frame) =>
       options.catalogue.withShareAllowed(sid, enqueue, frame),
     runnerAuthority: (request, identity) => {
