@@ -56,10 +56,10 @@ function live(host: string, args: readonly string[], birth = 600) {
     .set(`/proc/${P}/ns/pid`, `pid:[${NS}]`).set(`/proc/${P}/ns/net`, `net:[${NET}]`);
 }
 
-type Native = { id: string; generation: string; incarnation: string } | undefined;
+type Native = { id: string; generation: string; incarnation: string } | null;
 function launch(args: readonly string[], host = "claude", native: Native = BOUND, terminal: string | typeof CLI = CLI) {
   live(host, args);
-  return providerLaunch(host, entry(host), args, cwd, RUN, "human", { PATH: dir })(L, terminal, native);
+  return providerLaunch(host, entry(host), args, cwd, RUN, "human", { PATH: dir })(L, terminal, native ?? undefined);
 }
 
 function qualify(host = "claude", mode = "--session-id", mutate: (file: string) => void = () => {}) {
@@ -147,7 +147,7 @@ describe("15b-1 trusted provider run reader", () => {
       [[...ARGS, "--session-id", OTHER], BOUND, CLI],
       [ARGS, BOUND, "%3"],
       [ARGS, { ...BOUND, id: "h2a-other-run" }, CLI],
-      [ARGS, undefined, CLI],
+      [ARGS, null, CLI],
     ];
     qualify();
     for (const [args, native, terminal] of cases) {
