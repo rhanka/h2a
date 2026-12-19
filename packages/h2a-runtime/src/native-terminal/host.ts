@@ -788,8 +788,7 @@ function consumeRedactFile(path: string): string {
   }
 }
 export type BoundScrubber = SecretStreamScrubber & { bind(sink: (text: string) => void): void };
-/** Consume the one-shot file (unlinked even on refusal) into a late-bound scrubber; the socket calls it at frame parse,
- * createAsync before its abortable registry wait. */
+/** Consume the one-shot file (unlinked even on refusal) into a scrubber: at socket frame parse, else before the registry wait. */
 export function redactScrubber(redactFile: unknown): BoundScrubber | undefined {
   if (redactFile === undefined) return undefined;
   if (typeof redactFile !== "string") throw new TypeError("terminal redactFile must be a path string");
