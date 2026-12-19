@@ -28,6 +28,3 @@ apps/*/*.tsbuildinfo
 
 # Conductor lane ownership metadata (untracked local file)
 /.h2a-lane.json
-
-# test-run config dirs resolved relative to a package cwd (never commit)
-packages/*/.config/
