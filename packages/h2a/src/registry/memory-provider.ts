@@ -1,7 +1,6 @@
 /** Cluster-mesh owns memory composition, storage and all host bindings. */
 import { readFile } from "node:fs/promises";
 import type { McpRegistryBuiltin } from "@sentropic/cluster-mesh/mcp/registry";
-import { MEMORY_TOOLS } from "@sentropic/mcp-platform/memory";
 import { canonicalize } from "../canonical.js";
 import type { RegistryEntry } from "./descriptors.js";
 import { RegistryError, sha256Hex } from "./descriptors.js";
@@ -93,6 +92,8 @@ export async function loadVerifiedStaticMemoryTools(entry: RegistryEntry, option
   } catch {
     throw new RegistryError("invalid_entry", `memory manifest ${asset.path} is not valid JSON`);
   }
+  // Lazy: keeps @sentropic/mcp-platform off the CLI/Focus boot import graph.
+  const { MEMORY_TOOLS } = await import("@sentropic/mcp-platform/memory");
   if (!manifest || manifest.providerId !== MEMORY_PROVIDER_ID || manifest.version !== entry.entryVersion ||
       !Array.isArray(manifest.tools) || manifest.tools.length !== MEMORY_TOOLS.length) {
     throw new RegistryError("integrity_mismatch", "memory manifest identity, version or tool count does not match the memory contract");
