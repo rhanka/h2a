@@ -6869,6 +6869,54 @@ function cmdDoctor(
     };
   }
 
+  // 3b. Bridge liveness: is there a live h2a MCP bridge for this host?
+  // After a Claude Code account switch or plugin upgrade, the host drops the
+  // MCP stdio child and does not respawn it until /reload-plugins. This check
+  // surfaces that condition as a WARNING in doctor output (same diagnosis as
+  // the bridge-liveness hook). It never flips report.ok — doctor stays the
+  // non-mutating bus-health probe.
+  try {
+    const now = Date.now();
+    const HEARTBEAT_FRESH_MS = 5 * 60 * 1000;
+    const sessions = listPresence(root, { sweep: false });
+    const liveBridges = sessions.filter((s) => {
+      if (s.state === "closed" || s.state === "expired") return false;
+      if (s.mirroredAt !== undefined) return false;
+      const heartbeat = Date.parse(s.heartbeatAt ?? "");
+      if (!Number.isFinite(heartbeat)) return false;
+      if (now - heartbeat > HEARTBEAT_FRESH_MS) return false;
+      if (s.pid !== undefined) {
+        try {
+          process.kill(s.pid, 0);
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    });
+    const claudeBridges = liveBridges.filter((s) => s.host === "claude");
+    if (claudeBridges.length > 0) {
+      checks.bridgeLiveness = { ok: true, count: claudeBridges.length };
+    } else {
+      checks.bridgeLiveness = {
+        ok: false,
+        message:
+          "no live h2a MCP bridge for host=claude; h2a MCP is disconnected in this session " +
+          "(account switch or upgrade): run /reload-plugins"
+      };
+      warnings.push({
+        check: "bridgeLiveness",
+        message:
+          "h2a MCP is disconnected in this session (account switch or upgrade): run /reload-plugins"
+      });
+    }
+  } catch (error) {
+    checks.bridgeLiveness = {
+      ok: false,
+      message: `cannot verify bridge liveness: ${(error as Error).message}`
+    };
+  }
+
   // 4. h2a binary reachable (self-check via existing API)
   checks.cliBinary = { ok: true };
 
