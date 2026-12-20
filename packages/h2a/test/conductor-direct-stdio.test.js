@@ -88,7 +88,11 @@ test("H2A_BRIDGE_DIRECT_STDIO=1 delegates to a direct stdio serve, skipping cent
         calls.push("delegate");
         assert.equal(registry.directStdio, true, "delegate must be told the serve is direct stdio");
         assert.equal(registry.startup, undefined, "no central startup callback on the direct path");
-        assert.equal(registry.attachOnly, false);
+        // PR #1217 review fix (B1, #1098): attachOnly is never passed as an
+        // explicit false — undefined lets the shim re-read centralAttachOnly()
+        // itself, so autoStart:false stays fail-closed even if the config
+        // changed between this read and the shim's.
+        assert.notEqual(registry.attachOnly, false, "attachOnly must not be pinned to an explicit false");
         assert.ok(Array.isArray(registry.tools) && registry.tools.length > 0, "served surface still proven");
         return 0;
       }
