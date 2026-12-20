@@ -198,3 +198,33 @@ test("journal bounds: separate processes write separate files with no lock depen
     rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test("journal bounds: refuses a single record that exceeds maxFileBytes on an empty file", async () => {
+  const mod = await import("../dist/runtime/reliability-journal.js");
+  const stateDir = scratchDir("jb-single-cap-");
+  try {
+    const maxFileBytes = 256;
+    const journal = mod.createReliabilityJournal({
+      stateDir,
+      role: "central",
+      host: "central",
+      population: "fleet",
+      pid: 701,
+      startTime: "101",
+      maxFileBytes,
+      maxDirBytes: 1024
+    });
+    assert.throws(
+      () => journal.append({ criterion: "A9", code: "single_oversized", detail: "x".repeat(400) }),
+      /maxFileBytes/
+    );
+    journal.close();
+
+    const relDir = join(stateDir, "reliability");
+    const files = readdirSync(relDir).filter((f) => f.endsWith(".jsonl"));
+    assert.equal(files.length, 1);
+    assert.equal(statSync(join(relDir, files[0])).size, 0);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
