@@ -67,8 +67,8 @@ export function readPidNamespaceId(): string | undefined {
 export function readBootId(): string | undefined {
   if (process.platform !== "linux") return undefined;
   try {
-    const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    return raw.length > 0 ? raw : undefined;
+    const raw = readFileSync("/proc/sys/kernel/random/boot_id", "utf8"), id = raw.slice(0, -1); // exactly the kernel line: UUID + "\n"
+    return raw.endsWith("\n") && isWellFormedBootId(id) ? id : undefined;
   } catch {
     return undefined;
   }
@@ -127,6 +127,7 @@ export function readProcessStartTime(pid: number): number | undefined {
 
 /** Where machine-id(5) lives: systemd's path first, then the D-Bus fallback
  * that systems without systemd provide. */
+export const isMachineId = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{32}$/.test(v) && !/^0+$/.test(v);
 const MACHINE_ID_PATHS = ["/etc/machine-id", "/var/lib/dbus/machine-id"] as const;
 
 /**
@@ -148,7 +149,7 @@ export function readMachineId(): string | undefined {
   for (const path of MACHINE_ID_PATHS) {
     try {
       const raw = readFileSync(path, "utf8").trim();
-      if (/^[0-9a-f]{32}$/.test(raw) && !/^0+$/.test(raw)) return raw;
+      if (isMachineId(raw)) return raw;
     } catch {
       // Try the next location; none readable means no identity.
     }

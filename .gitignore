@@ -28,3 +28,6 @@ apps/*/*.tsbuildinfo
 
 # Conductor lane ownership metadata (untracked local file)
 /.h2a-lane.json
+
+# Node test fixture roots written under the source tree (review #1201 MINOR 4)
+/packages/h2a/src/.test-scratch/

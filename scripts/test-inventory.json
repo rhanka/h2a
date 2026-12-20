@@ -707,6 +707,11 @@
   "packages/h2a/test/mcp-central.test.js": [],
   "packages/h2a/test/mcp-discovery-budget.test.js": [],
   "packages/h2a/test/mcp-discovery-pagination.test.js": [],
+  "packages/h2a/test/mcp-error-registry.test.js": [
+    "every MCP-boundary refusal code is registered in the reliability contract",
+    "every active registry code is reachable from a boundary site and every entry is complete",
+    "the contract declares INV-1..INV-17, A1..A15, the recorded owner decisions and the required sections"
+  ],
   "packages/h2a/test/mcp-focus-async.test.js": [],
   "packages/h2a/test/mcp-frame-budget.test.js": [],
   "packages/h2a/test/mcp-identity-burst.test.js": [],
@@ -1320,5 +1325,14 @@
   "packages/h2a-runtime/src/wt-reap-types.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-proof.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-proof-pr.test.ts": [],
-  "packages/h2a-runtime/src/wt-reap.test.ts": []
+  "packages/h2a-runtime/src/wt-reap.test.ts": [],
+  "packages/h2a/test/release-predecessor-digests.test.js": [
+    "MR-07 RED replay: the v0.98.12 release graph fails because the rc.40 and rc.41 digests are missing",
+    "MR-07 GREEN: the same graph passes once every predecessor in the window carries its digest",
+    "MR-07 window: predecessors published in the last 14 days, the latest and next carriers and N-1; never the candidate or newer",
+    "MR-07 verified tarballs: an integrity mismatch is a failure, never a pass",
+    "MR-07 primitives: tar read, integrity, entry digest and allow-list parsing",
+    "MR-07 CLI: reads candidate tarballs, fetches the graph over the registry protocol and exits 1 on the incident",
+    "MR-07 wiring: the release publish job runs the gate on the verified tarballs before any npm publish"
+  ]
 }
