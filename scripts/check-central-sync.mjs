@@ -65,11 +65,17 @@ export function scanFile(path) {
       const expr = node.expression;
       let name = null;
       if (ts.isIdentifier(expr)) name = expr.text;
-      else if (ts.isPropertyAccessExpression(expr)) {
-        // Atomics.wait is banned; any other .wait() (the async gate's
-        // gate.wait) is not a sync call.
-        name = expr.name.text === "wait" && ts.isIdentifier(expr.expression) && expr.expression.text === "Atomics"
-          ? "Atomics.wait" : expr.name.text;
+      else if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr) && ts.isStringLiteral(expr.argumentExpression)) {
+        // Property access, or element access with a string literal:
+        // fs["readFileSync"], Atomics["wait"] (ruling A2, review MINOR-5). A
+        // non-literal index is not statically resolvable and stays out of
+        // scope. Atomics.wait is banned, directly or through globalThis; any
+        // other .wait() (the async gate's gate.wait) is not a sync call.
+        const member = ts.isPropertyAccessExpression(expr) ? expr.name.text : expr.argumentExpression.text;
+        const receiver = ts.isIdentifier(expr.expression) ? expr.expression.text
+          : ts.isPropertyAccessExpression(expr.expression) && ts.isIdentifier(expr.expression.expression)
+            && expr.expression.expression.text === "globalThis" ? expr.expression.name.text : null;
+        name = member === "wait" && receiver === "Atomics" ? "Atomics.wait" : member;
       }
       if (name && (SYNC_NAME.test(name) || name === "Atomics.wait")) {
         const { line } = sf.getLineAndCharacterOfPosition(node.getStart());
