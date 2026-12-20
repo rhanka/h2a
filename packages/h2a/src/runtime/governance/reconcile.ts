@@ -9,7 +9,7 @@ import { readProcessFrame } from "../handover/proc-identity.js";
 import { withWriterMutation } from "../handover/mutation.js";
 import { appendDurable } from "../identity/durable.js";
 import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath } from "../onboarding-core.js";
-import { claimJournal, foldActiveClaims, normalizeGitCommonDir } from "./claims.js";
+import { claimJournal, foldActiveClaims, normalizeGitCommonDir, RECONCILE_SWITCH_PREFIX } from "./claims.js";
 
 /**
  * Operator dead-claim reconciliation (claim-central increment 2). Releases a
@@ -108,7 +108,7 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
         const row = {
           version: 1, revision: fresh.revision, decisionId, type: "release",
           workspaceId: event.workspaceId, gitCommonDir: common, instance: event.instance,
-          at, sessionId, receiver: input.actor, switchId: `reconcile-${decisionId}`
+          at, sessionId, receiver: input.actor, switchId: `${RECONCILE_SWITCH_PREFIX}${decisionId}`
         };
         appendDurable(fresh.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === fresh.revision);
       }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
