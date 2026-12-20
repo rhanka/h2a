@@ -30,7 +30,9 @@ import { syncDirectory } from "../identity/durable.js";
 import {
   isRemoteControlEnabled,
   isRemoteControlKilledByEnv,
-  REMOTE_CONTROL_DISABLED_MESSAGE
+  REMOTE_CONTROL_DISABLED_MESSAGE,
+  REMOTE_CONTROL_OFF_ENV,
+  resolveRemoteControlEnabled
 } from "./flag.js";
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
@@ -547,6 +549,25 @@ async function remoteOn(
   };
 }
 
+function checkRemoteControlDispatchGate(
+  verb: string,
+  env: Readonly<Record<string, string | undefined>>
+): RemoteControlResult | null {
+  if (isRemoteControlEnabled(env)) return null;
+  const killedByEnv = isRemoteControlKilledByEnv(env);
+  if (verb === "status" && killedByEnv && resolveRemoteControlEnabled({ ...env, [REMOTE_CONTROL_OFF_ENV]: undefined })) {
+    return null;
+  }
+  return {
+    ok: false,
+    verb,
+    reason: killedByEnv ? "killed-by-env" : "remote-control-disabled",
+    message: killedByEnv
+      ? `h2a remote ${verb}: killed by ${REMOTE_CONTROL_OFF_ENV}`
+      : `h2a remote ${verb}: ${REMOTE_CONTROL_DISABLED_MESSAGE}`
+  };
+}
+
 /**
  * Run one remote-control verb against the shared service.
  */
@@ -563,14 +584,8 @@ export function runRemoteControlVerb(
     };
   }
   const env = options.env ?? process.env;
-  if (!isRemoteControlEnabled(env)) {
-    return {
-      ok: false,
-      verb,
-      reason: "remote-control-disabled",
-      message: `h2a remote ${verb}: ${REMOTE_CONTROL_DISABLED_MESSAGE}`
-    };
-  }
+  const gateRefusal = checkRemoteControlDispatchGate(verb, env);
+  if (gateRefusal !== null) return gateRefusal;
   if ((REMOTE_CONTROL_GATED_VERBS as readonly string[]).includes(verb)) {
     const interactive = options.isInteractive ?? defaultIsInteractive();
     if (!interactive || options.confirm !== verb) {
@@ -705,14 +720,8 @@ export async function runRemoteControlVerbAsync(
     return runRemoteControlVerb(verb, options);
   }
   const env = options.env ?? process.env;
-  if (!isRemoteControlEnabled(env)) {
-    return {
-      ok: false,
-      verb,
-      reason: "remote-control-disabled",
-      message: `h2a remote ${verb}: ${REMOTE_CONTROL_DISABLED_MESSAGE}`
-    };
-  }
+  const gateRefusal = checkRemoteControlDispatchGate(verb, env);
+  if (gateRefusal !== null) return gateRefusal;
   if ((REMOTE_CONTROL_GATED_VERBS as readonly string[]).includes(verb)) {
     const interactive = options.isInteractive ?? defaultIsInteractive();
     if (!interactive || options.confirm !== verb) {

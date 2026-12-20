@@ -26,10 +26,7 @@ export {
 export function isRemoteControlEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  // Delegate flag policy to R1's resolver while isolating H2A_REMOTE_OFF so
-  // status/link callers distinguish env-kill (`isRemoteControlKilledByEnv`)
-  // from explicit flag disable.
-  return resolveRemoteControlEnabled({ ...env, [REMOTE_CONTROL_OFF_ENV]: undefined });
+  return resolveRemoteControlEnabled(env);
 }
 
 export function isRemoteControlKilledByEnv(
