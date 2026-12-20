@@ -408,6 +408,12 @@
       {
         "shell": "bash",
         "run": [
+          "node scripts/check-predecessor-digests.mjs --tarballs dist-tarballs"
+        ]
+      },
+      {
+        "shell": "bash",
+        "run": [
           "set -euo pipefail",
           "mkdir -p \"$RUNNER_TEMP/npm-shim\"",
           "git fetch --no-tags origin \"$GITHUB_WORKFLOW_SHA\"",
