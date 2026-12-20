@@ -221,3 +221,34 @@ test("a new sync call on a real scope file fails the repo check", async () => {
   assert.equal(seeded.length, 1, "the seeded readFileSync must be the only new finding");
   assert.match(seeded[0], /runtime\/mcp\/handlers\.ts:\d+ readFileSync/);
 });
+
+// MR-10 scope ruling addition A4: the audited allow-list lives in
+// docs/contracts/central-sync-allowlist.json (docs is excluded from the
+// production-line budget, same precedent as MR-22's writer-inventory.json),
+// one entry per site as { count, reason }. The script keeps no inline copy.
+test("the audited allow-list lives in docs/contracts/central-sync-allowlist.json", async () => {
+  const guard = await loadGuard();
+  const contractPath = join(root, "docs/contracts/central-sync-allowlist.json");
+  const contract = JSON.parse(readFileSync(contractPath, "utf8"));
+  assert.ok(contract.entries && typeof contract.entries === "object", "the contract file must carry an entries object");
+  for (const [site, entry] of Object.entries(contract.entries)) {
+    assert.match(site, /^runtime\/.*:\d+ [A-Za-z]+/, `entry key ${site} must be "<file>:<line> <callee>"`);
+    assert.ok(entry && typeof entry === "object", `entry ${site} must be an object`);
+    assert.ok(Number.isInteger(entry.count) && entry.count >= 1, `entry ${site} must carry an integer count >= 1`);
+    assert.ok(typeof entry.reason === "string" && entry.reason.length > 0, `entry ${site} must carry a non-empty reason`);
+  }
+  // The loader reads the contract file: same entries the gate enforces.
+  const loaded = guard.loadAllowlist(root);
+  assert.deepEqual(Object.keys(loaded).sort(), Object.keys(contract.entries).sort());
+  for (const [site, entry] of Object.entries(contract.entries)) {
+    assert.equal(loaded[site].count ?? 1, entry.count, `loader must carry the count of ${site}`);
+  }
+  // The contract covers exactly the real scope files' sites: no drift.
+  const { unlisted, listed } = guard.checkRepo(root);
+  assert.deepEqual(unlisted, [], "the contract file must match the real scope files exactly");
+  assert.equal(listed, Object.values(contract.entries).reduce((n, e) => n + e.count, 0),
+    "listed sites must equal the sum of the audited counts");
+  // The script carries no inline allow-list copy anymore.
+  const script = readFileSync(join(root, "scripts/check-central-sync.mjs"), "utf8");
+  assert.ok(!script.includes("runtime/mcp-central.ts:901"), "the script must not keep an inline allow-list copy (ruling A4)");
+});
