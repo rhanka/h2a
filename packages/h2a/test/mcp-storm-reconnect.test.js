@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fixture, json, descriptor } from './helpers/mh-l3-network.js';
 
 // M-a1: Stop-the-line replay scenario for the 16-session relaunch storm.
@@ -9,6 +11,27 @@ import { fixture, json, descriptor } from './helpers/mh-l3-network.js';
 //   → initialize must answer locally within < 500 ms and never stall for connect().
 // Part 2: transient central_unavailable before initialize
 //   → process must not exit 2; serves degraded h2a_central_status until central returns.
+
+// M-a3: registry-bridge fast path in bin.ts — verify the routing source level.
+test('M-a3: registry-bridge is routed through the bin.ts fast path, not bin-heavy.ts', () => {
+  const ROOT = process.cwd();
+  const binSrc = readFileSync(join(ROOT, 'packages', 'h2a', 'src', 'bin.ts'), 'utf8');
+  // registry-bridge must be excluded from the bin-heavy.ts catch-all branch.
+  assert.ok(binSrc.includes('argv[0] !== "registry-bridge"'),
+    'bin.ts must exclude registry-bridge from the bin-heavy.ts catch-all');
+  // registry-bridge must have its own branch in the MCP fast path.
+  assert.ok(binSrc.includes('argv[0] === "registry-bridge"'),
+    'bin.ts must branch registry-bridge in the MCP fast path');
+  // The fast path must import cmdRegistryBridge directly, not via cli.ts.
+  assert.ok(binSrc.includes('./registry/cli-registry.js'),
+    'bin.ts fast path must import cli-registry.js directly');
+  // The fast path must NOT import bin-heavy.js for registry-bridge.
+  const rbBranch = binSrc.slice(binSrc.indexOf('argv[0] === "registry-bridge"'));
+  const rbBranchEnd = rbBranch.indexOf('} else {');
+  const rbCode = rbBranchEnd > 0 ? rbBranch.slice(0, rbBranchEnd) : rbBranch;
+  assert.ok(!rbCode.includes('bin-heavy'),
+    'registry-bridge fast path must not import bin-heavy.js');
+});
 
 test('M-a1 part 1: initialize answers locally within 500ms when central handshake is delayed beyond 1.5s', async t => {
   let tick = null;
