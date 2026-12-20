@@ -52,7 +52,7 @@ test('classifyHighRiskPath matches representative repo paths across all 4 classe
   assert.deepEqual(classifyHighRiskPath('packages/h2a-runtime/src/secret-scrubber.ts'), ['security']);
   assert.deepEqual(classifyHighRiskPath('packages/h2a-runtime/src/agy-cage-policy.ts'), ['security']);
   assert.deepEqual(classifyHighRiskPath('packages/h2a/src/runtime/identity/operator-grant.ts'), ['security']);
-  assert.deepEqual(classifyHighRiskPath('packages/h2a/src/runtime/mcp-http/oauth/token.ts'), ['security']);
+  assert.deepEqual(classifyHighRiskPath('packages/h2a/src/runtime/mcp-http/oauth/token.ts'), ['security', 'protocol']);
   assert.deepEqual(classifyHighRiskPath('packages/h2a/skills/harness/security/SKILL.md'), ['security', 'ci-harness-policy']);
 
   assert.deepEqual(classifyHighRiskPath('packages/remote-protocol/src/schemas/v1.ts'), ['protocol']);
