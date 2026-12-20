@@ -20,10 +20,10 @@ import {
   HistoryRender,
   ScreenShadow,
   composeScreenPaint,
-  loadHeadlessTerminal,
   plainRow,
-} from "./screen-shadow.js";
-import { findUrls, linkAt, linkLookupOf, plainUrlAt, wrappedUrlSpans } from "./session-links.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
+import { findUrls, linkAt, linkLookupOf, plainUrlAt, wrappedUrlSpans } from "@sentropic/cluster-mesh/workstation/terminal";
 import { renderSessionRows } from "./session-selection.js";
 import { createSessionView } from "./session-view.js";
 

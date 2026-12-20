@@ -34,7 +34,7 @@ import {
   type NativeTerminalProcessGroupReaper,
 } from "./host.js";
 import type { NativeTerminalStopSignal } from "./protocol.js";
-import { NATIVE_TERMINAL_RESET_MARKER } from "./reset-relay.js";
+import { NATIVE_TERMINAL_RESET_MARKER } from "@sentropic/cluster-mesh/workstation/terminal";
 import { HOST_FAULT_COUNTERS, hostFaultCounters } from "./fault-counters.js";
 import { hostLogSinkDiagnostics } from "./crash-safe-log.js";
 

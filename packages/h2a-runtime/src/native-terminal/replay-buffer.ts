@@ -1,4 +1,4 @@
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 
 export type TerminalOutputChunk = Readonly<{
   seq: number;

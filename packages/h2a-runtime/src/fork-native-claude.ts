@@ -7,7 +7,7 @@ import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { nativeAgentPid } from "./native-agent-presence.js";
 import { ensureH2aBinOnPath, nativeSessionState } from "./native-host.js";
 import { NativeTerminalClient } from "./native-terminal/client.js";
-import type { ScreenFrame } from "./native-terminal/screen-shadow.js";
+import type { ScreenFrame } from "@sentropic/cluster-mesh/workstation/terminal";
 import { paneHasBlockingActivity, detectHostModal } from "./onboarding-core.js";
 import { readPtyProcess } from "./proc-cpu.js";
 import { scopedLaunchEnv } from "./scoped-temp.mjs";

@@ -6,7 +6,7 @@ import {
   ReplayFilter,
   filterReplay,
 } from "./replay-filter.js";
-import { NATIVE_TERMINAL_RESET_MARKER } from "./reset-relay.js";
+import { NATIVE_TERMINAL_RESET_MARKER } from "@sentropic/cluster-mesh/workstation/terminal";
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod

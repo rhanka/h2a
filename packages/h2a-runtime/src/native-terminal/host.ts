@@ -41,17 +41,17 @@ import {
   type TerminalOutputChunk,
   type TerminalReplayGap,
 } from "./replay-buffer.js";
-import { TerminalResetRelay } from "./reset-relay.js";
+import { TerminalResetRelay } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   HistoryRender,
   SCREEN_HISTORY_IDLE_MS,
   ScreenShadow,
-  loadHeadlessTerminal,
   loadedHeadlessTerminal,
   retainedText,
   type HistoryPage,
   type ScreenFrame,
-} from "./screen-shadow.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
 import {
   ApplicationFacetState,
   readApplicationForeground,
