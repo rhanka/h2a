@@ -145,7 +145,17 @@ export function svgViewBox(svg) {
   return { raw: match[1].trim(), width: values[2], height: values[3] };
 }
 
-/** r7 cards drawn in one SVG, keyed by entity id. */
+/** Split a scene SVG into { entity, body } slices keyed by occurrence:e.<local>. */
+function sceneOccurrences(svg) {
+  const markers = [...svg.matchAll(/<g\b[^>]*\bdata-scene-occurrence="occurrence:e\.([^"]+)"[^>]*>/gu)];
+  const stop = svg.indexOf('data-scene-connectors');
+  return markers.map((match, index) => ({
+    entity: `entity:${match[1]}`,
+    body: svg.slice(match.index, index + 1 < markers.length ? markers[index + 1].index : stop > match.index ? stop : svg.length),
+  }));
+}
+
+/** r7 cards drawn in one SVG (both legacy st-diagramCard and Sparx-faithful st-diagramArchimateCard), keyed by entity id. */
 export function diagramCards(svg) {
   const cards = new Map();
   for (const match of svg.matchAll(/<svg\b([^>]*)\bclass="st-diagramCard"([^>]*)>([\s\S]*?)<\/svg>/gu)) {
@@ -160,6 +170,18 @@ export function diagramCards(svg) {
       icon: /\bdata-diagram-icon="([^"]+)"/u.exec(body)?.[1] ?? '',
       kicker: body.includes('class="st-diagramCard-kicker"'),
       body: body.includes('class="st-diagramCard-body"'),
+    });
+  }
+  for (const { entity, body } of sceneOccurrences(svg)) {
+    if (cards.has(entity)) continue;
+    const open = /<g\b[^>]*\bclass="st-diagramArchimateCard"([^>]*)>/u.exec(body);
+    if (open === null) continue;
+    cards.set(entity, {
+      archimate: true,
+      size: /\bdata-archimate-card="([^"]+)"/u.exec(open[1])?.[1] ?? '',
+      icon: /\bdata-archimate-icon="([^"]+)"/u.exec(body)?.[1] ?? '',
+      kicker: body.includes('data-archimate-role="kicker"'),
+      body: body.includes('data-archimate-role="body"'),
     });
   }
   return cards;
@@ -184,7 +206,10 @@ const nameOf = (scene, entityId) => {
 /** Gate 1: every r7 component card keeps its authored card type, icon and text. */
 function checkCardTypes(sectionId, scene, svg) {
   const cards = diagramCards(svg);
-  const zones = new Set([...svg.matchAll(/class="st-diagramZone[^"]*"[^>]*\bdata-entity="([^"]+)"/gu)].map(match => match[1]));
+  const zones = new Set([
+    ...[...svg.matchAll(/class="st-diagramZone[^"]*"[^>]*\bdata-entity="([^"]+)"/gu)].map(match => match[1]),
+    ...sceneOccurrences(svg).filter(({ body }) => /\bclass="[^"]*\bst-diagramArchimateZone\b/u.test(body)).map(({ entity }) => entity),
+  ]);
   const presentation = presentationOf(scene);
   const problems = [];
   const report = (entityId, message) => problems.push({ code: 'diagram-generic-card', ...(entityId ? { entityId } : {}), message });
@@ -196,18 +221,20 @@ function checkCardTypes(sectionId, scene, svg) {
     }
     const entry = authoredEntry(presentation, entityId);
     const anatomy = entry?.anatomy ?? presentation?.anatomy;
-    if (anatomy !== undefined && ANATOMY_SIZES[anatomy] !== card.size) {
+    if (!card.archimate && anatomy !== undefined && ANATOMY_SIZES[anatomy] !== card.size) {
       report(entityId, `${nameOf(scene, entityId)} is drawn ${card.size} instead of the ${anatomy} card (${ANATOMY_SIZES[anatomy]})`);
     }
-    if (entry?.icon !== undefined && entry.icon !== card.icon) {
+    if (!card.archimate && entry?.icon !== undefined && entry.icon !== card.icon) {
       report(entityId, `${nameOf(scene, entityId)} shows icon "${card.icon}" instead of "${entry.icon}"`);
     }
     if (entry?.text?.kicker && !card.kicker) report(entityId, `${nameOf(scene, entityId)} lost its kicker`);
     if (entry?.text?.body && !card.body) report(entityId, `${nameOf(scene, entityId)} lost its body text`);
   }
   const drawn = [...cards.values()];
-  if (drawn.length >= 2 && new Set(drawn.map(card => card.icon)).size === 1 && drawn.every(card => !card.body)) {
-    report(undefined, `all ${drawn.length} components are the same generic card (icon "${drawn[0].icon}", empty body)`);
+  if (drawn.length >= 2 && drawn.every(card => !card.body) && (drawn.every(card => card.archimate) || new Set(drawn.map(card => card.icon)).size === 1)) {
+    report(undefined, drawn.every(card => card.archimate)
+      ? `all ${drawn.length} ArchiMate components have empty body text`
+      : `all ${drawn.length} components are the same generic card (icon "${drawn[0].icon}", empty body)`);
   }
   if (problems.length > 0) {
     throw new FocusDiagramGateError(sectionId, 'diagram-generic-card',
