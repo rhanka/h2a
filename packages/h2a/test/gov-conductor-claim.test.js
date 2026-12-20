@@ -1,4 +1,4 @@
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -170,27 +170,33 @@ test("claims store: two claims (A earlier, B later) both live → conductor = nu
 test("claims store: A releases → conductor = B", () => {
   const root = tmpRoot("h2a-claim-t3-");
   try {
+    const repo = realpathSync(join(root.replace("/.h2a", "")));
+    const gitEnv = { PATH: process.env.PATH, HOME: repo };
+    execFileSync("git", ["init", "-q", repo], { env: gitEnv, stdio: "pipe" });
+    fixtureCommit(repo);
+    const workspaceId = durableWorkspaceId(repo);
+    const gitCommonDir = join(repo, ".git");
     const store = createLocalStore({ root });
     const instanceA = "claude:a:aaaaaaaaaaaa";
     const instanceB = "codex:b:bbbbbbbbbbbb";
     registerInstance(store, instanceA, ["AGENTS"]);
     registerInstance(store, instanceB, ["AGENTS"]);
 
-    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:00:00.000Z" });
-    seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: instanceB, at: "2026-01-01T00:01:00.000Z" });
+    seedVerifiedClaim(root, { type: "claim", workspaceId, gitCommonDir, instance: instanceA, sessionId: "sess:a1", at: "2026-01-01T00:00:00.000Z" });
+    seedVerifiedClaim(root, { type: "claim", workspaceId, gitCommonDir, instance: instanceB, sessionId: "sess:b1", at: "2026-01-01T00:01:00.000Z" });
 
     // Both live
-    writePresence(root, makeSession({ sessionId: "sess:a1", instance: instanceA, workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
-    writePresence(root, makeSession({ sessionId: "sess:b1", instance: instanceB, workspace: { id: WS_A, path: "/fake/ws-a", host: "codex", label: "ws-a" } }));
+    writePresence(root, makeSession({ ...fixtureAttachment(instanceA), sessionId: "sess:a1", instance: instanceA, workspace: { id: workspaceId, path: repo, host: "claude", label: "ws-a" } }));
+    writePresence(root, makeSession({ ...fixtureAttachment(instanceB), sessionId: "sess:b1", instance: instanceB, workspace: { id: workspaceId, path: repo, host: "codex", label: "ws-a" } }));
 
     // Verify A is conductor initially
-    const before = conductorFor({ root, workspaceId: WS_A });
+    const before = conductorFor({ root, workspaceId, workspacePath: repo, gitCommonDir });
     assert.equal(before.conductor, null);
 
     // A releases
-    seedClaimHistory(root, { type: "release", workspaceId: WS_A, instance: instanceA, at: "2026-01-01T00:02:00.000Z" });
+    seedVerifiedClaim(root, { type: "release", workspaceId, gitCommonDir, instance: instanceA, sessionId: "sess:a1", at: "2026-01-01T00:02:00.000Z" });
 
-    const after = conductorFor({ root, workspaceId: WS_A });
+    const after = conductorFor({ root, workspaceId, workspacePath: repo, gitCommonDir });
     assert.equal(after.conductor, instanceB, "after A releases, B becomes conductor");
     assert.equal(after.claimedBy, instanceB, "claimedBy = instanceB");
   } finally {

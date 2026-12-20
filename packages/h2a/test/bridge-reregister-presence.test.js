@@ -16,6 +16,7 @@
  *  - retries are bounded, and a failing publish is reported.
  */
 import { seedClaimHistory } from "./helpers/claim-history.js";
+import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -113,6 +114,7 @@ test("a held claim re-asserts after the sweep and the election finds it again", 
   const bridgePorts = ports(session, bus);
 
   claimFor(bus, workspaceId, INSTANCE, new Date().toISOString());
+  captureLegacyClaimCutoff(bus);
   assert.equal(conductorFor({ root: bus, workspaceId }).conductor, INSTANCE);
   sweep(bus, row.sessionId);
   assert.equal(conductorFor({ root: bus, workspaceId }).conductor, null, "the sweep lost the election");
@@ -170,6 +172,7 @@ test("a STALE presence is re-registered and its standing claim elects again", as
   const { bus, workspace, workspaceId, session } = fixture(t);
   const row = open(session, workspace, workspaceId);
   claimFor(bus, workspaceId, INSTANCE, new Date().toISOString());
+  captureLegacyClaimCutoff(bus);
 
   goStale(bus, row.sessionId);
   // The field signature: the workspace has no live candidate, so the election
@@ -203,6 +206,7 @@ test("a session that never had a live row is re-registered before its claim is e
   const { bus, workspace, workspaceId, session } = fixture(t);
   const row = open(session, workspace, workspaceId);
   claimFor(bus, workspaceId, INSTANCE, new Date().toISOString());
+  captureLegacyClaimCutoff(bus);
 
   sweep(bus, row.sessionId);
   // h2a_conductor_claim's shape: append, then resolve. With the row gone the
@@ -221,6 +225,7 @@ test("a claim another LIVE session holds is never stolen", async (t) => {
   open(session, workspace, workspaceId, OTHER);
   claimFor(bus, workspaceId, OTHER);
   claimFor(bus, workspaceId, INSTANCE, new Date().toISOString());
+  captureLegacyClaimCutoff(bus);
 
   // This session's row is gone; the other keeps the workspace.
   sweep(bus, row.sessionId);

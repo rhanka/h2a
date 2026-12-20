@@ -9,6 +9,7 @@
  */
 
 import { seedClaimHistory } from "./helpers/claim-history.js";
+import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -101,6 +102,7 @@ test("D2: selfInstance absent → finding relanced unconditionally (backward-com
     writePresence(root, makeSession({ sessionId: "sess:c1", instance: conductor,
       workspace: { id: WS_A, path: "/fake/ws", host: "codex", label: "ws" } }));
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
+    captureLegacyClaimCutoff(root);
 
     const rl = makeRelauncher();
     // No selfInstance — governance checks must be completely skipped
@@ -133,8 +135,9 @@ test("D2: conductor claimed, selfInstance != conductor, relanceCount 0 → relan
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
       workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
 
-    // Conductor claims WS_A
+    // Conductor claims WS_A (pre-cutoff legacy claim; piloting only)
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
+    captureLegacyClaimCutoff(root);
 
     seed(root, target, 0); // relanceCount === 0 (fresh stall)
 
@@ -166,8 +169,9 @@ test("D2: selfInstance IS the conductor → relance proceeds", async () => {
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
       workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
 
-    // self claims conductor
+    // self claims conductor (pre-cutoff legacy claim; piloting only)
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: self, at: new Date(fixed).toISOString() });
+    captureLegacyClaimCutoff(root);
 
     seed(root, target, 0);
 
@@ -201,6 +205,7 @@ test("D2: relanceCount >= 1 → relance proceeds (failsafe; conductor missed win
       workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
 
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
+    captureLegacyClaimCutoff(root);
 
     seed(root, target, 1); // relanceCount === 1 → failsafe kicks in
 

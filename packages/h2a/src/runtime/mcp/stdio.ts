@@ -39,6 +39,7 @@ import {
 } from "./identity-state.js";
 import type { H2aRunDelegation, H2aRunExecutor } from "./agent-launch.js";
 import type { FocusBuildManager } from "./focus-jobs.js";
+import { appendFocusStaleWarningContent, type FocusVersionStatusProvider } from "./focus-renderer-identity.js";
 import type { H2ASendSigner, H2AMessageBackend } from "../send.js";
 import type { H2aClusterMeshMessaging } from "../cluster-mesh-messaging.js";
 import {
@@ -116,6 +117,8 @@ export interface RunMcpStdioOptions {
   runExecutor?: H2aRunExecutor;
   /** Shared central Focus build manager (when hosted behind mcp-central). */
   focusBuildManager?: FocusBuildManager;
+  /** Optional live served/installed version status provider (central passes DriftSensor snapshot). */
+  focusVersionStatus?: FocusVersionStatusProvider;
   /**
    * The shared identity-worker admission gate (when hosted behind mcp-central).
    * Absent for a standalone stdio server, which then bounds its own single fork.
@@ -484,11 +487,11 @@ function handleMethod(
         : {};
     const format = (result: unknown) => {
       if (isMcpTransportResult(result)) return result;
-      return {
+      return appendFocusStaleWarningContent(result, {
         content: [{ type: "text", text: JSON.stringify(result) }],
         isError: Boolean(result && typeof result === "object" && "error" in result &&
           !(name === "h2a_run" && "state" in result && result.state === "unknown")),
-      };
+      });
     };
     const result = server.callTool(name, args, connection);
     return result instanceof Promise ? result.then(format) : format(result);
@@ -589,6 +592,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     workspaceRoot: options.workspaceRoot ?? process.cwd(),
     ...(options.runExecutor ? { runExecutor: options.runExecutor } : {}),
     ...(options.focusBuildManager ? { focusBuildManager: options.focusBuildManager } : {}),
+    ...(options.focusVersionStatus ? { focusVersionStatus: options.focusVersionStatus } : {}),
     // A launch whose completion failed (fenced operation included) is logged
     // here instead of killing the process: bounded cause, never a secret.
     onCompletionError: info => stderr.write(`h2a mcp-serve: launch completion failed${info.fenced ? ' (operation fenced)' : ''}: ${info.launchId}: ${info.cause}\n`),

@@ -15,9 +15,9 @@
  * `/usr/bin/node`, `/usr/local/bin/node`, or `~/.local/bin/node`).
  */
 import { spawn } from "node:child_process";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SELF_PATH = fileURLToPath(import.meta.url);
 const SELF_REALPATH = (() => {
@@ -303,33 +303,50 @@ function readShimPluginMetadata(shimRoot) {
   return { pluginVersion: null, pluginRoot: shimRoot };
 }
 
+function refuseShim(message) {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } })}\n`);
+  process.stderr.write(`h2a registry-bridge serve: ${message}\n`);
+  process.exit(2);
+}
+
+function isDirectStdioNodeEntry(realExecutable) {
+  if (!/\.(?:mjs|js)$/.test(realExecutable)) return false;
+  let fd;
+  try {
+    fd = openSync(realExecutable, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || (st.mode & 0o002) !== 0) return false;
+    const head = Buffer.alloc(256);
+    const bytesRead = readSync(fd, head, 0, head.length, 0);
+    const firstLine = head.subarray(0, bytesRead).toString("latin1").split("\n", 1)[0] ?? "";
+    return /^#!.*\bnode\b/.test(firstLine);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
 if (isMainModule) {
   const rawArgs = process.argv.slice(2);
-  // Claim-central increment 1: under the explicit direct-stdio opt-in this
-  // shim must NOT relay. It spawns `h2a` as a child, which makes the shim the
-  // server's parent — a relay that directProvider() rejects
-  // (attachment-provider-unverified). Refuse loudly and name the direct
-  // invocation instead of silently relaying or falling back.
-  if (process.env.H2A_BRIDGE_DIRECT_STDIO === "1") {
-    const message = "direct_stdio_relay_refused: H2A_BRIDGE_DIRECT_STDIO=1 requires h2a to be spawned directly by the provider, but this shim would insert itself as a relay parent (directProvider rejects relays). Point the host MCP entry at h2a directly, e.g. command \"h2a\" with args [\"registry-bridge\", \"serve\", \"--host\", \"<host>\", \"--profile\", \"default\", \"--auto-open\"] (or \"mcp-serve\"), keeping H2A_BRIDGE_DIRECT_STDIO=1; the shim cannot provide direct stdio.";
-    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } })}\n`);
-    process.stderr.write(`h2a registry-bridge serve: ${message}\n`);
-    process.exit(2);
-  }
+  const directStdio = process.env.H2A_BRIDGE_DIRECT_STDIO === "1";
   const forwardedArgs = rawArgs[0] === "registry-bridge"
     ? rawArgs
     : rawArgs[0] === "serve"
       ? ["registry-bridge", ...rawArgs]
       : ["registry-bridge", "serve", ...rawArgs];
 
+  if (directStdio && (forwardedArgs[0] !== "registry-bridge" || forwardedArgs[1] !== "serve")) {
+    refuseShim(`direct_stdio_unsupported_command: H2A_BRIDGE_DIRECT_STDIO=1 via this shim only supports "registry-bridge serve" (got ${JSON.stringify(forwardedArgs)})`);
+  }
+
   const rejected = [];
   const executable = resolveH2aExecutable(process.env, SELF_REALPATH, { rejected });
   if (!executable) {
     const detail = rejected.length > 0 ? ` (rejected: ${rejected.join("; ")})` : "";
-    const message = `missing_executable: cannot locate a trusted h2a binary in PATH, ~/.npm-global/bin, ~/.local/bin, or ~/.local/share/h2a/upgrade/current/bin${detail}`;
-    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } })}\n`);
-    process.stderr.write(`h2a registry-bridge serve: ${message}\n`);
-    process.exit(2);
+    refuseShim(`missing_executable: cannot locate a trusted h2a binary in PATH, ~/.npm-global/bin, ~/.local/bin, or ~/.local/share/h2a/upgrade/current/bin${detail}`);
   }
 
   const binDir = dirname(executable);
@@ -340,6 +357,30 @@ if (isMainModule) {
   const nextPath = (safePathDirs.includes(binDir) ? safePathDirs : [binDir, ...safePathDirs]).join(":");
   const pluginMeta = readShimPluginMetadata(resolve(dirname(SELF_PATH), ".."));
 
+  if (directStdio) {
+    // Under H2A_BRIDGE_DIRECT_STDIO=1, import the resolved JS entry in THIS
+    // process instead of spawning a child so process.ppid stays the provider
+    // itself and directProvider() (#1098) verifies unchanged. Never fall back
+    // to spawning a relay child if the target is not a safe Node JS entry.
+    let realExecutable = null;
+    try {
+      realExecutable = realpathSync(executable);
+    } catch {
+      realExecutable = null;
+    }
+    if (!realExecutable || (SELF_REALPATH && realExecutable === SELF_REALPATH) || !isDirectStdioNodeEntry(realExecutable)) {
+      refuseShim(`direct_stdio_relay_refused: H2A_BRIDGE_DIRECT_STDIO=1 cannot run ${executable} in-process (requires a non-world-writable .js/.mjs entry with a node shebang; spawning a child would insert a relay parent that directProvider rejects). Point the host MCP entry at h2a directly, e.g. command "h2a" with args ["registry-bridge", "serve", "--host", "<host>", "--profile", "default", "--auto-open"] (or "mcp-serve"), keeping H2A_BRIDGE_DIRECT_STDIO=1.`);
+    }
+    process.env.PATH = nextPath;
+    process.env.H2A_PLUGIN_ROOT = pluginMeta.pluginRoot;
+    if (pluginMeta.pluginVersion) {
+      process.env.H2A_PLUGIN_VERSION = pluginMeta.pluginVersion;
+    }
+    process.argv = [process.argv[0], realExecutable, ...forwardedArgs];
+    import(pathToFileURL(realExecutable).href).catch((err) => {
+      refuseShim(`direct_stdio_import_failed: failed to load ${realExecutable} in-process: ${err?.message ?? String(err)}`);
+    });
+  } else {
   const child = spawn(executable, forwardedArgs, {
     stdio: "inherit",
     env: {
@@ -381,4 +422,5 @@ if (isMainModule) {
     }
     process.exit(code ?? 1);
   });
+  }
 }

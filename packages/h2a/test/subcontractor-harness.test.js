@@ -1,4 +1,4 @@
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCommit, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -68,6 +68,7 @@ function fixture(t) {
     const sessionId = `session-${instance.split(':').at(-1)}`;
     writeFileSync(sessionPath(instance), JSON.stringify({ instance, name, state: 'live', sessionId, heartbeatAt: at,
       startedAt: at, pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
+      ...fixtureAttachment(instance),
       interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
       workspace: { id: resolveLocalWorkspace(path).id, path, host: 'codex', label: name } }), { mode: 0o600 });
     const identity = resolveConductorTrustContextSync(env, instance, now, root, machine, false);
@@ -78,8 +79,8 @@ function fixture(t) {
   addActor(HOLDER, NAME, workspace);
   const holderBinding = resolveLocalRepoBinding(workspace, machine);
   assert.ok(holderBinding && !holderBinding.isLinkedWorktree, 'holder main-root binding');
-  seedClaimHistory(root, { type: 'claim', workspaceId: holderBinding.workspaceId, instance: HOLDER, at,
-    gitCommonDir: holderBinding.gitCommonDir });
+  seedVerifiedClaim(root, { type: 'claim', workspaceId: holderBinding.workspaceId, instance: HOLDER,
+    sessionId: contexts.get(HOLDER).sessionId, at, gitCommonDir: holderBinding.gitCommonDir });
   addActor(OTHER, 'Other-Conductor', foreign);
   addActor(OFFICER, 'Test-Swarm', control);
   const attachCli = instance => {
@@ -246,6 +247,7 @@ test('identity proof, stale presence, tampered grant and signed revocation all f
   const before = await x.act('seat.read');
   assert.equal(before.cap, 2);
   const presence = JSON.parse(readFileSync(x.sessionPath(HOLDER), 'utf8'));
+  const originalSessionId = presence.sessionId;
   presence.sessionId = 'restored-fixture-session';
   writeFileSync(x.sessionPath(HOLDER), JSON.stringify(presence));
   await assertDenied(x.act('seat.read'), /superseded/);
@@ -253,6 +255,10 @@ test('identity proof, stale presence, tampered grant and signed revocation all f
   assert.equal((await x.act('seat.read')).cap, 2);
   await assertDenied(x.act('seat.read', {}, HOLDER, { ...caller, signer: { instance: HOLDER, privateKeyPem: privateKey() } }), /does not possess/);
   await assertDenied(x.act('seat.read', {}, HOLDER, { ...caller, sessionId: 'former-session' }), /superseded/);
+  // Restore the claimed sessionId before testing trust (v1 claims are sessionId-bound).
+  presence.sessionId = originalSessionId;
+  writeFileSync(x.sessionPath(HOLDER), JSON.stringify(presence));
+  caller.sessionId = originalSessionId;
   const grant = x.issue(HOLDER, 'folder.trust');
   const grants = readFileSync(x.paths.grants, 'utf8');
   writeFileSync(x.paths.grants, grants.replace('"expiresAt":', '"tampered":'));
@@ -448,6 +454,7 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
     writeFileSync(sessionFile, JSON.stringify({
       instance: HOLDER, name: NAME, state: 'live', sessionId, heartbeatAt: at, startedAt: at,
       pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
+      ...fixtureAttachment(HOLDER),
       interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
       workspace: { id: wsId, path: workspace, host: 'codex', label: NAME },
     }), { mode: 0o600 });
@@ -471,8 +478,8 @@ test('issue #911: conductor presence using presence-form workspace id is verifie
   writeHarnessGrant(store, paths, owner, at, { identity: ctx, capability: 'folder.trust', expiresAt });
   const mainBinding = resolveLocalRepoBinding(workspace, machine);
   assert.ok(mainBinding && !mainBinding.isLinkedWorktree, 'main-root binding');
-  seedClaimHistory(root, { type: 'claim', workspaceId: mainBinding.workspaceId, instance: HOLDER, at,
-    gitCommonDir: mainBinding.gitCommonDir });
+  seedVerifiedClaim(root, { type: 'claim', workspaceId: mainBinding.workspaceId, instance: HOLDER,
+    sessionId, at, gitCommonDir: mainBinding.gitCommonDir });
   const trustDeps = { env, machineId: machine, now: () => now, trustPolicy: TRUST_POLICY_BASE, startLockPath: join(env.XDG_RUNTIME_DIR, 'agy.lock') };
   const callTrust = (target, profile = 'codex') =>
     runSubcontractorOperation({ store, channel: 'mcp', trustDeps, caller: () => ({ signer, sessionId }) },
