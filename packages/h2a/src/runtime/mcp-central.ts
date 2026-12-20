@@ -411,8 +411,8 @@ function createCentralApp(
   let unresolvedEffects = 0;
   // h2a_run launches still booting (background launches return before the
   // executor settles) are in-memory work an unmanaged quiesce must drain (R3).
-  const makeRunExecutor = (env?: Readonly<NodeJS.ProcessEnv>): H2aRunExecutor => {
-    const execute = options.runExecutor ?? createMcpRunExecutor(root, env);
+  const makeRunExecutor = (env?: Readonly<NodeJS.ProcessEnv>, callerWorkspace?: string): H2aRunExecutor => {
+    const execute = options.runExecutor ?? createMcpRunExecutor(root, env, callerWorkspace);
     return async request => {
       launches++; drainRevision++;
       try { return await execute(request); } finally { launches--; drainRevision++; }

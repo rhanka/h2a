@@ -64,7 +64,7 @@ export function openCentralAttachment(
   store: ReturnType<typeof createLocalStore>,
   context: CentralMcpAttachment | undefined,
   notify: (notification: Notification) => Promise<void>,
-  makeRunExecutor?: (env?: Readonly<NodeJS.ProcessEnv>) => H2aRunExecutor,
+  makeRunExecutor?: (env?: Readonly<NodeJS.ProcessEnv>, callerWorkspace?: string) => H2aRunExecutor,
   participant?: AttachmentParticipant,
   registry?: Pick<ComposeDaemonOptions, "lock" | "memory">,
   attachmentOptions?: {
@@ -95,7 +95,7 @@ export function openCentralAttachment(
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`h2a central attachment: ui-render assets unavailable (ui:// resources disabled): ${message}\n`);
     }
-    const runExecutor = makeRunExecutor?.(attachmentOptions?.env);
+    const runExecutor = makeRunExecutor?.(attachmentOptions?.env, workspace);
     const mcp = createMcpServer({
       root,
       workspaceRoot: workspace,
@@ -142,7 +142,7 @@ export function openCentralAttachment(
     !key.startsWith("H2A_NATIVE_") && !key.startsWith("H2A_MCP_READY_")
   ));
   const env = { ...daemonEnvironment, ...context.env, H2A_ROOT: root };
-  const runExecutor = makeRunExecutor?.(env);
+  const runExecutor = makeRunExecutor?.(env, workspace);
   const serving = runMcpServe({ ...context.flags, root, host: context.host }, {
     stdin: input, stdout: output, stderr: process.stderr,
     cwd: () => workspace,
