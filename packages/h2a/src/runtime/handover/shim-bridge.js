@@ -581,6 +581,14 @@ export async function bridgeCentralMcpStdio(options) {
       healthySince ??= clock.now(); unavailableReason = 'central_unavailable';
       relaunch = { generation: null, attempts: 0, dead: false }; return owner;
     }).catch(e => {
+      // M-a2: a TYPED non-admission the central ANSWERED (reachedCentral) is a
+      // refusal, not an outage. Transition admission to 'refused' so registry
+      // tools are never listed or dispatched. Subsequent calls fail with the
+      // typed central_unavailable error (the onMessage gate below handles this
+      // via `admission !== 'admitted'`).
+      if (admitted && admission === 'pending' && e?.reachedCentral === true && typeof e.refusal?.error === 'string') {
+        admission = 'refused';
+      }
       if (e.message === 'legacy_requires_cold_upgrade' || e.message === 'deferred_paused') unavailableReason = e.message;
       else if (unavailableReason === 'deferred_paused') unavailableReason = 'central_unavailable';
       transportState = 'DEGRADED_TRANSPORT'; healthySince = undefined; recoveryStarted ??= clock.now(); failures++;
@@ -730,37 +738,17 @@ export async function bridgeCentralMcpStdio(options) {
       const handshake = { protocolVersion };
       initialized = handshake;
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
-      if (startup || !options.registryTools) {
-        answered = true;
-        reply();
-        if (!lazy) track(connect().catch(() => {}));
-        return;
-      }
-      // Answer the handshake locally on a central OUTAGE: a downstream host
-      // caches a failed handshake for ~15 minutes and pins itself to a dead
-      // server. A central that ANSWERED and refused admittance (no memory
-      // binding, a lock mismatch, a signed non-admission proof) still fails
-      // it, so a real misconfiguration is reported instead of hiding behind an
-      // unadmitted catalogue. Wait for this initial connect() attempt to settle
-      // (every network call inside connect() is timeout-bounded, and ensure()
-      // may legitimately need several seconds to evict a frozen central and
-      // launch its successor before answering).
-      const answerLocal = () => { if (initialized === handshake && !answered) { answered = true; reply(); } };
-      // A TYPED non-admission the central ANSWERED (an unconfigured central
-      // trips no memory binding, a reachable one refuses a bad lock digest) is
-      // a refusal, not an outage: `post` stamps `reachedCentral` on the error
-      // directly from the verified response. A transport death carries no
-      // verified response, so it stays a local acknowledgement.
-      const refused = e => nonAdmissionMatches(e.refusal, handshake, message) ||
-        (e?.reachedCentral === true && typeof e.refusal?.error === 'string');
-      track(connect().then(() => false, e => refused(e))
-        .then(isRefusal => {
-          if (!isRefusal) { answerLocal(); return; }
-          // The central refused admittance: the handshake fails and the
-          // admitted catalogue never becomes visible to this session.
-          admission = 'refused'; initialized = undefined;
-          error(message.id, 'central_unavailable', 'the central refused this attachment admission');
-        }));
+      // M-a2: ALWAYS answer initialize locally and immediately. A downstream
+      // host caches a failed handshake for ~15 minutes ("Skipping connection,
+      // recent failure cached") and pins the whole session to a dead server.
+      // Under a 16-session relaunch storm the central's POST /mcp initialize
+      // serializes on .mutation.lock and can exceed the host's MCP_TIMEOUT,
+      // so blocking initialize behind connect() poisons the cache. The
+      // handshake is LOCAL; admission gating below still prevents registry
+      // tools from being listed or dispatched until a generation proves them.
+      answered = true;
+      reply();
+      if (!lazy) track(connect().catch(() => {}));
       return;
     }
     // Registry tools are only served once a generation admits them; the local

@@ -174,8 +174,19 @@ test("L2: selected stdio shim reaches the real central memory dispatch with the 
   const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {});
   const tools = (await composeDaemonRegistry({ view: "combined", root, ...registry })).tools();
   const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
+  // M-a2: initialize answers locally and immediately; connect() runs in the
+  // background. Wait for the admission notification before tools/list.
+  const settled = (predicate, label) => new Promise((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const found = [...received.values()].find(predicate);
+      if (found) { clearInterval(timer); resolve(found); }
+      else if (Date.now() - started > 8000) { clearInterval(timer); reject(new Error("no " + label + ": " + JSON.stringify([...received.values()]))); }
+    }, 5);
+  });
   try {
     assert.ok((await request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "l2-shim-fixture", version: "1" } })).result);
+    await settled(frame => frame.method === "notifications/tools/list_changed", "tools/list_changed");
     const discovery = await request(2, "tools/list", {});
     assert.equal(discovery.result.tools.filter(t => t.name.startsWith("engram_memory_")).length, 6);
     const result = await request(3, "tools/call", { name: MEMORY_NAMES[0], arguments: {} });
@@ -223,17 +234,10 @@ test("L2: admission opens the memory catalogue and notifies tools/list_changed o
   };
   try {
     assert.ok((await request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "l2-admission", version: "1" } })).result);
-    const before = await request(2, "tools/list", {});
-    // The admission notice is the ONLY thing that may open the memory surface:
-    // if the list already carries memory, the admission must have happened
-    // (and announced itself) before this point.
-    const listed = (before.result.tools ?? []).filter(t => MEMORY_NAMES.includes(t.name));
-    if (listed.length) {
-      assert.equal(frames.filter(frame => frame.method === "notifications/tools/list_changed").length, 1,
-        "memory may only appear after the admission notification");
-    } else {
-      await settled(frame => frame.method === "notifications/tools/list_changed", "tools/list_changed");
-    }
+    // M-a2: initialize answers locally; connect() runs in the background.
+    // tools/list before admission returns a retry-safe central_unavailable
+    // error, not a result. Wait for the admission notification.
+    await settled(frame => frame.method === "notifications/tools/list_changed", "tools/list_changed");
     const after = await request(3, "tools/list", {});
     assert.equal(after.result.tools.filter(t => MEMORY_NAMES.includes(t.name)).length, 6, "admission publishes the memory catalogue");
     assert.equal(frames.filter(frame => frame.method === "notifications/tools/list_changed").length, 1, "one notification per admission");
@@ -279,7 +283,11 @@ async function refusedMemoryBridge(root, configured) {
       { id: 2, method: "tools/list", params: {} }
     ]) input.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
     await completed;
-    assert.ok(frames.get(1).error, "unconfigured central must refuse memory initialize");
+    // M-a2: initialize ALWAYS answers locally (never poisons the host's
+    // 15-min failure cache). A central that ANSWERED and refused admittance
+    // transitions admission to 'refused': the registry catalogue is never
+    // listed or dispatched. The refusal surfaces on tools/list, not initialize.
+    assert.ok(frames.get(1).result, "initialize answers locally even when the central refuses admission");
     assert.ok(frames.get(2).error, "no memory descriptors before central admission");
     assert.equal(f.calls.length, 0);
   } finally { controller.abort(); input.end(); await serving; output.destroy(); await server.stop(); }
@@ -343,7 +351,7 @@ test("L2: during a central outage the shim acknowledges initialize but withholds
     } finally { await session.done(); }
   }));
 
-test("L2: a memory shim refuses initialize and discovery when the central binding is unconfigured", { timeout: 10000 },
+test("L2: a memory shim answers initialize locally but refuses discovery when the central binding is unconfigured", { timeout: 10000 },
   async () => scratch(root => refusedMemoryBridge(root, false)));
 // The outage carve-out must not swallow a TYPED refusal. A transport death
 // carries no proof at all; a verified response the central SENT — even a 4xx
@@ -358,7 +366,7 @@ test("L2: only a verified response proves the central was reached", async () => 
   assert.equal(typeof authenticatedHttpRequest, "function");
   assert.equal(typeof shimEvidenceOptions, "function");
 });
-test("L2: a memory shim refuses a central lock mismatch before discovery or dispatch", { timeout: 10000 },
+test("L2: a memory shim answers initialize locally but refuses a central lock mismatch before discovery or dispatch", { timeout: 10000 },
   async () => scratch(root => refusedMemoryBridge(root, true)));
 test("L2: bridge refuses absent bindings and bad lock digests before delegation", async () => scratch(async root => {
   const path = join(root, "lock.json"), f = fixture();
