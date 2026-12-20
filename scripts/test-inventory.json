@@ -1319,5 +1319,12 @@
   "packages/h2a-runtime/src/wt-reap-types.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-proof.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-proof-pr.test.ts": [],
-  "packages/h2a-runtime/src/wt-reap.test.ts": []
+  "packages/h2a-runtime/src/wt-reap.test.ts": [],
+  "packages/h2a/test/soak-core.test.js": [
+    "soak core: host model defines every matrix host with unknown rows until MR-01b",
+    "soak core: SLO report schema v1 validates adopted A1..A15 and byHost breakdown",
+    "soak core: fault preload is inert when unconfigured and injects fs errors when configured",
+    "soak core: probes parse status payloads and summarize latency percentiles",
+    "soak core: S01 runs under every host profile and emits a valid SLO report"
+  ]
 }
