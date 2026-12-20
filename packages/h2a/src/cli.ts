@@ -93,6 +93,7 @@ import { executeH2aRunWithAsyncSpawn, type H2aRunExecutor } from "./runtime/mcp/
 import { captureCentralAttachment } from "./runtime/mcp-central-context.js";
 import { ensureCentralForShim } from "./runtime/mcp-central-start.js";
 import { centralCompact, centralOperator, centralOperatorExitCode, centralFailureExitCode, centralResidueReport, parseCentralCompactArgs } from "./runtime/mcp-central-operator.js";
+import { BRIDGE_VERSION_RELOAD_HINT, detectBridgeVersionSkew } from "./runtime/mcp-version-alignment.js";
 import { resolveHostConfigRoot } from "./runtime/host-config-root.js";
 import { isNativeHost, NATIVE_HOSTS, REGISTRY_WAITING, stateRoot, vibeHome } from "./hosts/native-paths.js";
 import { convergeNativeHost } from "./hosts/native-convergence.js";
@@ -460,6 +461,7 @@ export interface H2ACliOptions {
   readonly doctorHostInstallations?: (
     options: HostInstallationDoctorOptions
   ) => HostInstallationDoctorReport;
+  readonly centralStatus?: () => Record<string, unknown> | undefined;
   readonly signal?: AbortSignal;
   readonly env?: NodeJS.ProcessEnv;
   /** Terminal facts for owner-only verbs (default: process.stdin/stdout isTTY). */
@@ -7007,6 +7009,40 @@ function cmdDoctor(
   }
 
   // ── Warning checks (do NOT flip report.ok) ──────────────────────────────
+
+  // (0) bridgeVersionDrift: live MCP bridge attachments differing from installed version
+  let centralStatus: Record<string, unknown> | undefined;
+  if (flags["skip-central"] !== "true") try { centralStatus = options.centralStatus?.(); } catch { centralStatus = undefined; }
+  if (centralStatus && centralStatus.running === true) {
+    const installedVersion = typeof centralStatus.installedVersion === "string"
+      ? centralStatus.installedVersion
+      : typeof centralStatus.servedVersion === "string"
+        ? centralStatus.servedVersion
+        : null;
+    const drift = Array.isArray(centralStatus.bridgeVersionDrift)
+      ? centralStatus.bridgeVersionDrift as Array<Record<string, unknown>>
+      : detectBridgeVersionSkew(centralStatus.transports, installedVersion);
+    checks.bridgeVersionDrift = {
+      ok: drift.length === 0,
+      installedVersion,
+      mismatchedCount: drift.length,
+      attachments: drift,
+      ...(drift.length > 0 ? { hint: BRIDGE_VERSION_RELOAD_HINT } : {})
+    };
+    if (drift.length > 0) {
+      const summary = drift
+        .map(d => `${d.instanceId ?? d.sessionId ?? d.attachmentId ?? "unknown"} (${d.bridgeVersion} vs ${d.installedVersion})`)
+        .join(", ");
+      warnings.push({
+        check: "bridgeVersionDrift",
+        hint: BRIDGE_VERSION_RELOAD_HINT,
+        attachments: drift,
+        message: `${drift.length} live MCP bridge attachment(s) differ from installed version (${installedVersion ?? "unknown"}) or report unknown version: ${summary}. Hint: ${BRIDGE_VERSION_RELOAD_HINT}`
+      });
+    }
+  } else {
+    checks.bridgeVersionDrift = { ok: true, skipped: true, message: "no running central matching this root" };
+  }
 
   // (a) rootSource: record where the root came from
   const rootInfo = resolveRootInfo(flags, cwd);

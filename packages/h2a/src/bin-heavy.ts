@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -449,6 +449,33 @@ if (argv[0] === "__operator-break") {
   );
 } else if (shouldDispatchRuntime(argv)) {
   runAsync(`runtime:${argv[0]}`, dispatchRuntime());
+} else if (argv[0] === "doctor" && argv[1] !== "no-tmp" && !argv.includes("--help") && !argv.includes("-h") && !argv.includes("--identity-quarantine") && !argv.includes("--skip-central")) {
+  runAsync("doctor", (async () => {
+    const flagVal = (name: string): string | undefined => {
+      const eq = argv.find(a => a.startsWith(`--${name}=`));
+      if (eq) return eq.slice(name.length + 3) || undefined;
+      const idx = argv.indexOf(`--${name}`);
+      const next = idx >= 0 ? argv[idx + 1] : undefined;
+      return next && !next.startsWith("--") ? next : undefined;
+    };
+    const runtimeBase = flagVal("runtime-base");
+    const paths = runtimeBase ? { runtimeBase } : {};
+    let centralStatus: Record<string, unknown> | undefined;
+    try {
+      const { centralMcpMarkerPath, readCentralClientMarker } = await import("./runtime/mcp-central-discovery.js");
+      const markerPath = centralMcpMarkerPath(paths);
+      if (existsSync(markerPath)) {
+        const marker = readCentralClientMarker(markerPath);
+        const canonical = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
+        const doctorRoot = flagVal("root") ?? process.env.H2A_ROOT ?? join(homedir(), ".h2a");
+        if (typeof marker.root === "string" && canonical(marker.root) === canonical(doctorRoot)) {
+          const { centralStatusReport } = await import("./runtime/unmanaged-handover.js");
+          centralStatus = await centralStatusReport(paths);
+        }
+      }
+    } catch { centralStatus = undefined; }
+    return runCli(argv, undefined, centralStatus ? { centralStatus: () => centralStatus } : {});
+  })());
 } else {
   const result = runCli(argv);
   if (result instanceof Promise) runAsync(argv[0] ?? "", result);
