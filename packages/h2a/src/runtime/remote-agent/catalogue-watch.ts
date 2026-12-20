@@ -10,6 +10,7 @@
  * `resolveOpen` and `withShareAllowed` for LH-08.
  */
 
+import { filterCatalogueForWire } from "@sentropic/cluster-mesh/workstation/catalogue-privacy";
 import type { H2ASession } from "../../session.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { classifyLaunchHost } from "./fleet-inventory.js";
@@ -31,7 +32,8 @@ import {
   writeCatalogueIdsIndex,
   type ShareAllowedResult
 } from "./exclusions.js";
-import { readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
+import { readRemoteControlServingState } from "./serving-state.js";
+import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -522,9 +524,6 @@ export function createCatalogueProjector(
       const excluded = exclRes.ok
         ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
         : false;
-      // Only a currently authorized entry is published, and the row carries
-      // the revision the share lives under (BRIEF r4 §5).
-      const share = readShareOptIn({ sid: nSid, configDir, env });
       const rawInstanceId = winner?.session.instance;
       const instanceWireId = rawInstanceId ? wireInstanceId(rawInstanceId) : undefined;
       const instanceStatus: CatalogueInstanceStatus | undefined =
@@ -585,8 +584,7 @@ export function createCatalogueProjector(
             instanceStatus,
             socketPath: cur.socketPath,
             generation: cur.generation,
-            incarnation: cur.incarnation,
-            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
+            incarnation: cur.incarnation
           })
         );
       } else if (matches.length === 0 && liveRec) {
@@ -612,8 +610,7 @@ export function createCatalogueProjector(
             instanceStatus,
             socketPath: liveRec.socketPath,
             generation: liveRec.generation,
-            incarnation: liveRec.incarnation,
-            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
+            incarnation: liveRec.incarnation
           })
         );
       } else if (matches.length === 0 && !liveRec && winner && winner.fresh) {
@@ -688,8 +685,48 @@ export function createCatalogueProjector(
       }
     }
 
-    // 7. Apply bounded projection (<= 512 rows, counted omissions) and publish/coalesce.
-    const projection = projectBoundedCatalogue(rows);
+    // 7. V9 private-by-default projection via @sentropic/cluster-mesh/workstation/catalogue-privacy.
+    const nowIso = new Date(now).toISOString();
+    const shareRes = readShareAllowlist({ configDir, env });
+    const serving = readRemoteControlServingState(root);
+    const privacy = filterCatalogueForWire({
+      candidates: rows.map((row) => ({
+        sid: row.sessionId,
+        hostGeneration: row.generation ?? "",
+        incarnation: row.incarnation ?? "",
+        name: row.name ?? "",
+        workspaceLabel: row.workspaceLabel ?? "",
+        cliHost: row.host ?? "",
+        workStatus: row.workStatus ?? "unknown",
+        terminalHost: row.hostKind,
+        startedAt: row.startedAt ?? nowIso,
+        ...(row.instanceId !== undefined ? { instanceId: row.instanceId } : {}),
+        ...(row.instanceStatus !== undefined ? { instanceStatus: row.instanceStatus } : {}),
+        ...(row.heartbeatAt !== undefined ? { lastHeartbeat: row.heartbeatAt } : {}),
+        operable: row.operable,
+        ...(row.workspaceId !== undefined ? { workspaceId: row.workspaceId } : {})
+      })),
+      allowlist: shareRes.ok ? shareRes.file.entries : [],
+      exclusions: rows.filter((r) => r.excluded === true).map((r) => ({ sid: r.sessionId, excludedAt: nowIso })),
+      servingState: {
+        mode: serving.serving ? "serving" : "stopped",
+        updatedAt: nowIso,
+        ...(serving.reason !== undefined ? { reason: serving.reason } : {})
+      }
+    });
+    const allowedBySid = new Map(privacy.wireRows.map((w) => [w.sid, w]));
+    const visibleRows = rows.flatMap((row) => {
+      const wire = allowedBySid.get(row.sessionId);
+      if (!wire) return [];
+      return [{
+        ...row,
+        ...(row.name !== undefined ? { name: wire.name } : {}),
+        ...(row.workspaceLabel !== undefined ? { workspaceLabel: wire.workspaceLabel } : {}),
+        ...(wire.shareRevision !== undefined ? { shareRevision: wire.shareRevision } : {}),
+        ...(wire.workspaceId !== undefined ? { workspaceId: wire.workspaceId } : {})
+      }];
+    });
+    const projection = projectBoundedCatalogue(visibleRows);
     publishOrSchedule(projection, now, cycleId);
 
     // 8. Schedule exact expiry timer for the soonest fresh heartbeat.

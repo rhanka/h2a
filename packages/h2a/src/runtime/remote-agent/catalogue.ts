@@ -8,6 +8,7 @@
  * snapshot capping (<= 512 rows, <= 256 KiB canonical JSON).
  */
 
+import { normalizeWireWorkspaceId } from "@sentropic/cluster-mesh/workstation/catalogue-privacy";
 import { H2A_WORK_STATUSES, type H2ALaunchContext, type H2ASession } from "../../session.js";
 import { sanitizePresenceForMirror } from "../mirror/sanitize.js";
 import { classifyLaunchHost } from "./fleet-inventory.js";
@@ -243,6 +244,7 @@ export interface ProjectJoinedRowInput {
   readonly generation?: string;
   readonly incarnation?: string;
   readonly shareRevision?: string;
+  readonly workspaceId?: string;
 }
 
 /**
@@ -255,10 +257,12 @@ export interface ProjectJoinedRowInput {
 export function projectJoinedCatalogueRow(input: ProjectJoinedRowInput): CatalogueSessionRow {
   const excluded = input.excluded;
   const operable = excluded ? false : input.operable;
+  const safeWorkspaceId = normalizeWireWorkspaceId(input.workspaceId);
   const identity = {
     ...(input.generation === undefined ? {} : { generation: input.generation }),
     ...(input.incarnation === undefined ? {} : { incarnation: input.incarnation }),
-    ...(input.shareRevision === undefined ? {} : { shareRevision: input.shareRevision })
+    ...(input.shareRevision === undefined ? {} : { shareRevision: input.shareRevision }),
+    ...(safeWorkspaceId === undefined ? {} : { workspaceId: safeWorkspaceId })
   };
   let operabilityReason: CatalogueOperabilityReason | undefined;
   if (excluded) {
