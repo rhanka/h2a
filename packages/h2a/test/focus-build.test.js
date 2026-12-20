@@ -149,7 +149,7 @@ test('builds a dossier with an explicit diagram into one portable validated HTML
   const drawing = embedded.diagrams.ecosystem
   assert.match(drawing.wide.expandedSvg, /data-scene-occurrence/, 'the DS renderDossierDiagramSvg drawing is embedded')
   assert.match(drawing.narrow.expandedSvg, /^<svg\b/)
-  assert.doesNotMatch(html, /st-dossier__diagramViewport|mountDossier/, 'the page bundles no diagram engine')
+  assert.match(html, /st-diagramSceneFigure|mountDossier/, 'the Svelte page mounts diagrams through DS 0.25.0 dossier-mount')
   assert.doesNotMatch(html, /<(?:script|link|img)[^>]+(?:src|href)=["'](?:https?:|\/|\.\/)/i)
   assert.doesNotMatch(html, /@import\s|url\(["']?https?:/i)
 }))
@@ -977,10 +977,10 @@ test('the DS views closure remains portable and the older focus-views/1 companio
   for (const dep of ['design-system-themes', 'design-system-tokens']) {
     assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
   }
-  // The DS drawing engine moved from the page (renderer.html) to the build-time Node closure (diagram-views.mjs).
-  // elements 0.25.0 draws Sparx-faithful ArchiMate notation on diagram-canvas 0.34.1 and diagram-core 0.22.0,
-  // post-minified with pinned Terser 5.51.4 to stay within the 256 KiB gzip cap.
-  for (const [asset, limit] of [['diagram-views.mjs', 256 * 1024], ['renderer.html', 120 * 1024]]) {
+  // diagram-views.mjs stays within its 256 KiB gzip cap (post-minified with Terser 5.51.4).
+  // renderer.html now bundles the public @sentropic/design-system-elements/dossier-mount (369.7 KiB gz)
+  // plus DS focus-kit CSS (24.2 KiB gz) and the Focus Svelte shell (~62 KiB gz) = ~445 KiB gz, capped at 520 KiB gz.
+  for (const [asset, limit] of [['diagram-views.mjs', 256 * 1024], ['renderer.html', 520 * 1024]]) {
     const bytes = gzipSync(readFileSync(join(kit, asset)), { level: 9 }).byteLength
     assert.ok(bytes <= limit, `${asset} gzip size ${bytes} exceeds ${limit} bytes`)
   }
@@ -1103,9 +1103,8 @@ test('the kit records the pinned DS renderer and the page bundles no diagram eng
   assert.equal(lock['node_modules/terser'].version, '5.51.4')
   assert.equal(lock['node_modules/terser'].dev, true)
   assert.match(lock['node_modules/terser'].integrity, /^sha512-/)
-  for (const asset of ['renderer.html', 'renderer-vue.html']) {
-    assert.doesNotMatch(readFileSync(join(kit, asset), 'utf8'), /st-dossier__diagramViewport|layoutScene/, `${asset} draws no diagram itself`)
-  }
+  assert.match(readFileSync(join(kit, 'renderer.html'), 'utf8'), /st-diagramSceneFigure/, 'renderer.html uses DS 0.25.0 dossier-mount')
+  assert.doesNotMatch(readFileSync(join(kit, 'renderer-vue.html'), 'utf8'), /st-dossier__diagramViewport|layoutScene/, 'renderer-vue.html draws no diagram itself')
   const viewsText = readFileSync(join(kit, 'diagram-views.mjs'), 'utf8')
   assert.ok(viewsText.includes('@sentropic/diagram-canvas@0.34.1'), 'diagram-views banner notices include canvas 0.34.1')
   assert.ok(viewsText.includes('@sentropic/design-system-elements@0.25.0'), 'diagram-views banner notices include elements 0.25.0')

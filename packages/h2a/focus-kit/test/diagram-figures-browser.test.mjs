@@ -55,9 +55,11 @@ test('a diagram section citing a PNG shows its image with alt above the scene in
       assert.equal(await image.getAttribute('height'), '600');
       assert.match(await figure.locator('.focus-diagram-figure figcaption').textContent(), /^\[1\] État observé$/, `${renderer} caption`);
       assert.ok(await image.evaluate(i => i.complete && i.naturalWidth === 800), `${renderer} image loads under CSP`);
-      const svg = figure.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
-      await svg.waitFor();
-      const [imgBox, svgBox] = await Promise.all([image.boundingBox(), svg.boundingBox()]);
+      const diagram = renderer === 'svelte'
+        ? figure.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first()
+        : figure.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
+      await diagram.waitFor();
+      const [imgBox, svgBox] = await Promise.all([image.boundingBox(), diagram.boundingBox()]);
       assert.ok(imgBox.y < svgBox.y, `${renderer} image above scene (${imgBox.y} < ${svgBox.y})`);
       assert.deepEqual(errors, [], `${renderer} no errors`);
       await page.close();

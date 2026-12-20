@@ -167,7 +167,8 @@ test('archimate@2 dossiers with zones and long card text render without clipping
         page.on('pageerror', err => errors.push(err.message));
         page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
         await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
-        await page.locator('.focus-diagram-expanded .focus-diagram-narrow > svg').waitFor();
+        await page.locator('[data-focus-portrait-toggle]').click();
+        await page.locator('.focus-diagram-portrait .focus-diagram-expanded .focus-diagram-narrow > svg').waitFor({ state: 'visible' });
         const report = await page.evaluate(measurePhoneClips);
         if (screenshotDir) {
           await page.screenshot({ path: join(screenshotDir, `${name}-${width}px.png`), fullPage: true });
