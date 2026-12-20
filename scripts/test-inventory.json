@@ -430,7 +430,8 @@
     "the guard detects spawnSync and Atomics.wait, and clears an allow-listed site",
     "the real central loop files produce exactly the audited allow-list",
     "a new sync call on a real scope file fails the repo check",
-    "the guard reports a second sync call on an allow-listed line"
+    "the guard reports a second sync call on an allow-listed line",
+    "an allow-list entry carries a count of audited occurrences per site"
   ],
   "packages/h2a/test/central-unmanaged-handover.test.js": [
     "handover gate holds work, then releases it as reopened or committed",
