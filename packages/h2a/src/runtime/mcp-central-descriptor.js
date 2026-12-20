@@ -1842,7 +1842,7 @@ export const embeddedTools = [
   },
   {
     "name": "h2a_central_status",
-    "description": "Shared MCP central status (read-only): running generation, attachments, durable operator pause, and the passive version drift of an unmanaged npm -g install (servedVersion = version the central process runs, installedVersion = version now on disk, driftDetected, entry digests), plus any unmanaged handover in progress. Same data as the `h2a central status` CLI verb.",
+    "description": "Shared MCP central status (read-only): running generation, attachments, durable operator pause, the passive version drift of an unmanaged npm -g install (servedVersion = version the central process runs, installedVersion = version now on disk, driftDetected, entry digests), bridgeVersionDrift (live attachments whose bridge version differs from installedVersion or is unknown, with session/instance id, both versions, and hint 'reload plugins (/reload-plugins) or relaunch the session'), plus any unmanaged handover in progress. Same data as the `h2a central status` CLI verb.",
     "inputSchema": {
       "type": "object",
       "properties": {},
