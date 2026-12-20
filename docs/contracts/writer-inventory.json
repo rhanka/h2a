@@ -33,6 +33,19 @@
       "note": "blockage registry rows under the writer mutation lock (domain blockage); reached from tool handlers and CLI verbs"
     },
     {
+      "file": "runtime/governance/reconcile.ts",
+      "roles": [
+        "cli"
+      ],
+      "primitives": [
+        "withGovernanceLock",
+        "withLockSync",
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "operator dead-claim reconcile verb (h2a conductor reconcile --release-dead): takes the governance-domain writer mutation lock, governance lock, and registry/.lock around the hash-chained claim journal release append"
+    },
+    {
       "file": "runtime/handover/participants.js",
       "roles": [
         "central"
@@ -213,6 +226,17 @@
       ],
       "domain": "store",
       "note": "h2a_run delegation records and the pre-acquired mutation lock for launches"
+    },
+    {
+      "file": "runtime/mcp/focus-dossier-relay.ts",
+      "roles": [
+        "central"
+      ],
+      "primitives": [
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "dossier return relay identity provisioning (W-1, domain dossier-return): registers the AGENTS-only relay key under the writer mutation lock; intended for central hosting in W-3 (runtime/mcp-central.ts), no production caller yet"
     },
     {
       "file": "runtime/mcp/handlers.ts",
