@@ -87,7 +87,7 @@ import { appendJsonlPrivate, h2aTrustAuditPath } from "../onboarding-core.js";
 import { randomUUID } from "node:crypto";
 import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from "@sentropic/h2a";
 import {
-  executeH2aRun,
+  executeH2aRunWithAsyncSpawn,
   createH2aRunLauncher,
   handleH2aRun,
   recordMcpRunDelegation,
@@ -433,7 +433,7 @@ export function createMcpRunExecutor(
     const runtimePackage: string = "@sentropic/h2a-runtime";
     const runtime = await import(runtimePackage) as {
       OnboardingLaunchError?: typeof import("@sentropic/h2a-runtime").OnboardingLaunchError;
-      checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string; env?: Readonly<NodeJS.ProcessEnv>; actor?: { instance?: string }; callerWorkspace?: string }) => { trustedWorkspacesAdded?: readonly string[] } | undefined;
+      checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string; env?: Readonly<NodeJS.ProcessEnv>; actor?: { instance?: string }; callerWorkspace?: string; strictPolicy?: boolean }) => { coverage?: string; trustedWorkspacesAdded?: readonly string[] } | undefined;
       launchVibeHeadless?: (
         run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] },
         authorize: (lane: string, main: string) => void,
@@ -444,8 +444,8 @@ export function createMcpRunExecutor(
     const resolvedCaller = request.callerWorkspace ?? callerWorkspace;
     const preflight = { profile: request.profile, cwd: request.workspace, env: delegationEnv,
       ...(request.delegation?.delegatorInstance ? { actor: { instance: request.delegation.delegatorInstance } } : {}),
-      ...(request.profile === "agy" && resolvedCaller ? { callerWorkspace: resolvedCaller } : {}) };
-    let preflightResult: { trustedWorkspacesAdded?: readonly string[] } | undefined;
+      ...(request.profile === "agy" && resolvedCaller ? { callerWorkspace: resolvedCaller, strictPolicy: true } : {}) };
+    let preflightResult: { coverage?: string; trustedWorkspacesAdded?: readonly string[] } | undefined;
     try {
       preflightResult = runtime.checkProfileTrustPreflightSync(preflight);
     } catch (error) {
@@ -455,7 +455,11 @@ export function createMcpRunExecutor(
       throw error;
     }
     const addedPaths = preflightResult?.trustedWorkspacesAdded ?? [];
-    if (addedPaths.length > 0) {
+    const needsCallerGrant = request.profile === "agy" && preflightResult?.coverage === "caller-workspace" && Boolean(resolvedCaller);
+    const effectiveRequest = needsCallerGrant ? { ...request, callerWorkspace: resolvedCaller } : { ...request, callerWorkspace: undefined };
+    const spawnEnv = delegationEnv === process.env ? process.env : { ...process.env, ...delegationEnv };
+    const writeOverrideAudit = (status: "started" | "failed" | "error", outcomeCode?: string) => {
+      if (addedPaths.length === 0) return;
       const now = new Date().toISOString();
       for (const p of addedPaths) {
         appendJsonlPrivate(h2aTrustAuditPath(delegationEnv), {
@@ -469,24 +473,34 @@ export function createMcpRunExecutor(
           settingsWritten: false,
           channel: "mcp",
           reason: "caller-workspace-same-git-common-dir",
+          outcome: status,
+          ...(outcomeCode ? { outcomeCode } : {}),
         });
       }
+    };
+    let outcome: unknown;
+    try {
+      outcome = (request.profile !== "vibe" || !request.headless)
+        ? await executeH2aRunWithAsyncSpawn(effectiveRequest, undefined, undefined, spawnEnv)
+        : await (async () => {
+            if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
+            return runtime.launchVibeHeadless({
+              ...effectiveRequest, detached: true, delegationEnv,
+              liveSessions: lane => liveWorkspaceSessions(root, lane)
+            }, (lane, main) => authorizeMcpVibeDelegation(root, lane, main, effectiveRequest.delegation), pid => {
+              if (!effectiveRequest.launchAuthority) return;
+              const startTime = observeProcess(pid).startTime;
+              if (Number.isSafeInteger(startTime)) effectiveRequest.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
+            });
+          })();
+    } catch (error) {
+      try { writeOverrideAudit("error"); } catch { /* preserve launch error */ }
+      throw error;
     }
-    const effectiveRequest = resolvedCaller && !request.callerWorkspace ? { ...request, callerWorkspace: resolvedCaller } : request;
-    const outcome = (request.profile !== "vibe" || !request.headless)
-      ? await executeH2aRun(effectiveRequest)
-      : await (async () => {
-          if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
-          return runtime.launchVibeHeadless({
-            ...effectiveRequest, detached: true, delegationEnv,
-            liveSessions: lane => liveWorkspaceSessions(root, lane)
-          }, (lane, main) => authorizeMcpVibeDelegation(root, lane, main, effectiveRequest.delegation), pid => {
-            if (!effectiveRequest.launchAuthority) return;
-            const startTime = observeProcess(pid).startTime;
-            if (Number.isSafeInteger(startTime)) effectiveRequest.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
-          });
-        })();
-    if (addedPaths.length > 0 && outcome && typeof outcome === "object" && !("error" in outcome)) {
+    const failedOutcome = outcome && typeof outcome === "object" && ("error" in outcome || (outcome as Record<string, unknown>).kind === "h2a.run.failure");
+    const outcomeCode = failedOutcome && typeof (outcome as Record<string, unknown>).code === "string" ? (outcome as Record<string, unknown>).code as string : undefined;
+    writeOverrideAudit(failedOutcome ? "failed" : "started", outcomeCode);
+    if (addedPaths.length > 0 && outcome && typeof outcome === "object" && !failedOutcome) {
       return {
         ...(outcome as Record<string, unknown>),
         trustedWorkspacesAdded: addedPaths,

@@ -40,6 +40,7 @@ import {
 import {
   checkAgyQualifiedVersionWarning,
   classifyCliCommand,
+  consumeCallerWorkspaceAttestation,
   OnboardingLaunchError,
   withAgyStartQueueSync,
   type PaneGuardMode,
@@ -7578,7 +7579,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
         }
         try {
-          const callerWorkspace = profile === "agy" ? process.env.H2A_RUN_CALLER_WORKSPACE : undefined;
+          const callerWorkspace =
+            profile === "agy" && sessionClass === "background"
+              ? consumeCallerWorkspaceAttestation({
+                  token: process.env.H2A_RUN_CALLER_WORKSPACE_TOKEN,
+                  launchToken: process.env.H2A_RUN_LAUNCH_TOKEN,
+                  launchId: opts.name,
+                  profile,
+                  cwd,
+                  env: process.env,
+                })
+              : undefined;
           trustPreflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) }) : resolveHumanTrustPreflight(profile, cwd);
           if (trustPreflight) {
             cwd = trustPreflight.realCwd;

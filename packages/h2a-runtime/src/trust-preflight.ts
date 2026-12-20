@@ -26,31 +26,46 @@ function refuse(code: OnboardingFailureCode, message: string, hint?: string): ne
 }
 
 /** Bounded filesystem-only git common-dir probe (no subprocess). */
-function gitCommonDirOf(start: string): string | undefined {
+export function gitCommonDirOf(start: string): string | undefined {
   let cur = resolve(start);
   for (let depth = 0; depth <= 64; depth++) {
     const entry = join(cur, ".git");
+    let st;
     try {
-      const st = statSync(entry);
-      if (st.isDirectory()) return realpathSync(entry);
-      if (!st.isFile() || st.size > 4096) return undefined;
-      const line = readFileSync(entry, "utf8").replace(/\r?\n$/, "");
-      const m = /^gitdir:[ \t]+(.+?)[ \t]*$/.exec(line);
-      if (!m || /[\r\n\0]/.test(line)) return undefined;
-      const gitDir = isAbsolute(m[1]!) ? m[1]! : resolve(cur, m[1]!);
-      const commonRaw = readFileSync(join(gitDir, "commondir"), "utf8").replace(/\r?\n$/, "");
-      if (!commonRaw || /[\r\n\0]/.test(commonRaw)) return undefined;
-      return realpathSync(isAbsolute(commonRaw) ? commonRaw : resolve(gitDir, commonRaw));
+      st = statSync(entry);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
       const parent = dirname(cur);
       if (parent === cur) return undefined;
       cur = parent;
+      continue;
+    }
+    try {
+      if (st.isDirectory()) return realpathSync(entry);
+      if (!st.isFile() || st.size > 4096) return undefined;
+      const line = readFileSync(entry, "utf8").replace(/\r?\n$/, "");
+      const m = /^gitdir:[ \t]+(.+?)[ \t]*$/.exec(line);
+      if (!m || /[\r\n\0]/.test(line)) return undefined;
+      const gitDir = isAbsolute(m[1]!) ? m[1]! : resolve(cur, m[1]!);
+      let commonRaw: string;
+      try {
+        commonRaw = readFileSync(join(gitDir, "commondir"), "utf8").replace(/\r?\n$/, "");
+      } catch (commonErr) {
+        if ((commonErr as NodeJS.ErrnoException)?.code !== "ENOENT") return undefined;
+        // A submodule's .git file points to its own gitdir (no commondir): it is its own repo, never the parent's.
+        return safeRealpath(gitDir);
+      }
+      if (!commonRaw || /[\r\n\0]/.test(commonRaw)) return undefined;
+      return safeRealpath(isAbsolute(commonRaw) ? commonRaw : resolve(gitDir, commonRaw));
+    } catch {
+      return undefined;
     }
   }
   return undefined;
 }
+
+const isDirectory = (path: string): boolean => { try { return statSync(path).isDirectory(); } catch { return false; } };
 
 function readExistingTrustedWorkspaces(env: Readonly<Record<string, string | undefined>>): string[] {
   const file = agySettingsPath(env);
@@ -112,9 +127,9 @@ export function checkProfileTrustPreflightSync(options: TrustPreflightOptions): 
       return { profile, realCwd, coverage: "ledger-exact", needsSettingsOverride: true, settingsOverrideJson: JSON.stringify({ trustedWorkspaces: [realCwd] }), grantId: active.grantId, alerts: [] };
     }
     refuseWithdrawn();
-    if (error.code === "cli-workspace-not-trusted" && options.callerWorkspace !== undefined) {
+    if (error.code === "cli-workspace-not-trusted" && options.callerWorkspace !== undefined && !soft) {
       const callerReal = safeRealpath(options.callerWorkspace);
-      if (!callerReal || isUnsupportedTrustRoot(callerReal, env)) {
+      if (!callerReal || !isDirectory(callerReal) || isUnsupportedTrustRoot(callerReal, env)) {
         refuse("agy-workspace-untrusted", `agy does not trust workspace ${realCwd}: caller workspace ${options.callerWorkspace} is not a valid project root`, `run \`h2a trust agy ${realCwd}\` in an owner terminal, then retry`);
       }
       const callerCommon = gitCommonDirOf(callerReal);
