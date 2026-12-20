@@ -703,6 +703,12 @@ process.stdout.write(FOCUS_WORKER_RESULT_MARKER + JSON.stringify({
   });
 });
 
+function declareFakeFederation(home, mcpUrl) {
+  const path = join(home, "federation.json");
+  writeFileSync(path, JSON.stringify({ defaultFederation: "focus-fake", federations: [{ name: "focus-fake", issuer: "https://auth.focus.example.test", mcpUrl, clientId: "h2a-cli" }] }));
+  return path;
+}
+
 test("async submit/result supports publish-only and dual (output + publish) flows via Sentropic MCP", async () => {
   await withTempFixture(async ({ rootDir, workspace, state }) => {
     const fakeSentropic = await startFakeSentropicMcpServer();
@@ -713,8 +719,8 @@ test("async submit/result supports publish-only and dual (output + publish) flow
         ...process.env,
         H2A_SENTROPIC_HOME: sentropicHome,
         H2A_SENTROPIC_CLIENT_ID: "h2a-cli",
-        H2A_SENTROPIC_MCP_URL: fakeSentropic.mcpUrl,
-        H2A_SENTROPIC_ISSUER: "https://preprod.auth.sent-tech.ca"
+        // No built-in preprod (Remote V6 §1 P): the fake MCP server is a declared default federation.
+        H2A_SENTROPIC_CONFIG: declareFakeFederation(sentropicHome, fakeSentropic.mcpUrl)
       };
       const config = resolvePublishConfig(env, rootDir);
       const scope = configAuthScope(config);
@@ -1050,8 +1056,8 @@ process.stdout.write(FOCUS_WORKER_RESULT_MARKER + JSON.stringify({
         ...process.env,
         H2A_SENTROPIC_HOME: sentropicHome,
         H2A_SENTROPIC_CLIENT_ID: "h2a-cli",
-        H2A_SENTROPIC_MCP_URL: fakeSentropic.mcpUrl,
-        H2A_SENTROPIC_ISSUER: "https://preprod.auth.sent-tech.ca"
+        // No built-in preprod (Remote V6 §1 P): the fake MCP server is a declared default federation.
+        H2A_SENTROPIC_CONFIG: declareFakeFederation(sentropicHome, fakeSentropic.mcpUrl)
       };
       const config = resolvePublishConfig(env, rootDir);
       writeAuth(

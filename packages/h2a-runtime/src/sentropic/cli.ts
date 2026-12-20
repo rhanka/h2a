@@ -33,6 +33,7 @@ import {
 import { PUBLISH_SCOPES } from "./oauth-pkce.js";
 import {
   SENTROPIC_ENV_VARS,
+  qualificationPublishConfig,
   readSentropicUserConfig,
   resolveAllPublishConfigs,
   resolvePublishConfig,
@@ -41,12 +42,13 @@ import {
 } from "./publish-config.js";
 import { SentropicPublishError, publicErrorMessage } from "./publish-errors.js";
 import { REFRESH_LOCK_WAIT_MS } from "./refresh-lock.js";
+import { chooseRemoteCluster, type RemoteProfileCandidate } from "./remote-chooser.js";
 import { resolveLocalWorkspaceId } from "./workspace-binding.js";
 
 /** The deprecated `--federation <name>` spelling of `--cluster <alias>`, kept on every publish sub-verb. */
 export const FEDERATION_OPTION_FLAGS = "--federation <name>";
 export const FEDERATION_OPTION_DESCRIPTION =
-  "deprecated spelling of --cluster <alias>: the declared OAuth/MCP federation to target (precedence: flag > cluster default > env > config default > built-in preprod)";
+  "deprecated spelling of --cluster <alias>: the declared OAuth/MCP federation to target (precedence: flag > cluster default > env > config default; no fallback)";
 
 export interface SentropicCliDeps {
   env: Readonly<Record<string, string | undefined>>;
@@ -67,6 +69,8 @@ export interface SentropicCliDeps {
   clientVersion: string;
   /** How long a refresh waits for another h2a process's refresh. */
   refreshLockWaitMs: number;
+  /** Remote V6 client profile candidates. Source-gap P: no distribution exists yet, so none by default. */
+  remoteProfiles?: (() => readonly RemoteProfileCandidate[]) | undefined;
 }
 
 const PREFIX = "[h2a] cluster:";
@@ -117,14 +121,15 @@ function makeRuntime(deps: SentropicCliDeps, config: SentropicPublishConfig): Pu
   };
 }
 
-/** Guarded boundary for every publish sub-verb under `h2a cluster`: resolves the target from `--cluster` / `--federation`, env, config default, or `preprod`. */
+/** Guarded boundary for every publish sub-verb under `h2a cluster`: resolves the target from `--cluster` / `--federation`, env or config default; nothing selected is refused. */
 export async function runSentropicSubcommand(
   deps: SentropicCliDeps,
   options: ResolvePublishConfigOptions,
   action: (rt: PublishRuntime) => Promise<void>,
+  resolve = () => resolvePublishConfig(deps.env, deps.homeDir(), options),
 ): Promise<void> {
   try {
-    const config = resolvePublishConfig(deps.env, deps.homeDir(), options);
+    const config = resolve();
     await action(makeRuntime(deps, config));
   } catch (error) {
     deps.err(`${PREFIX} ${publicErrorMessage(error)}\n`);
@@ -145,11 +150,12 @@ function statusForFederation(
   local: string | undefined,
 ): { lines: string[]; json: Record<string, unknown> } {
   const { config } = rt;
-  const session = readSession(rt);
+  // Status is strictly read-only for every federation it lists: no legacy token or binding migration.
+  const session = readSession(rt, true);
   let binding: ReturnType<typeof readWorkspaceBinding>;
   let bindingProblem: string | undefined;
   try {
-    binding = readWorkspaceBinding(rt, local);
+    binding = readWorkspaceBinding(rt, local, true);
   } catch (error) {
     bindingProblem = publicErrorMessage(error);
   }
@@ -259,7 +265,7 @@ function workspaceTable(entries: readonly WorkspaceEntry[], bound: string | unde
 /** One redacted authentication line for a federation: subject and tenant, never a token. */
 export function authStateLine(deps: SentropicCliDeps, federation: string): string {
   try {
-    const session = readSession(makeRuntime(deps, resolvePublishConfig(deps.env, deps.homeDir(), { federation })));
+    const session = readSession(makeRuntime(deps, resolvePublishConfig(deps.env, deps.homeDir(), { federation })), true);
     const tenant = session.tenantId !== undefined ? ` (tenant ${session.tenantId})` : "";
     return !session.loggedIn ? "not signed in" : `signed in as ${session.subject ?? "unknown subject"}${tenant}${session.expired ? ", token expired" : ""}`;
   } catch {
@@ -282,7 +288,17 @@ export function registerClusterAuthVerbs(
     .option("--tenant <id>", "the sentropic organization (tid) to sign in to, for an account in several")
     .option("--timeout <seconds>", "how long to wait for the browser sign-in (default 300)")
     .option("--no-refresh", "do not ask for a refresh token even when the server offers one")
-    .action((opts: { cluster?: string; federation?: string; browser: boolean; tenant?: string; timeout?: string; refresh: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
+    .option("--preprod <clusterId>", "explicit qualification choice: the qualification cluster whose verified profile to sign in to")
+    .action((opts: { cluster?: string; federation?: string; preprod?: string; browser: boolean; tenant?: string; timeout?: string; refresh: boolean }) => {
+      const { preprod, ...target } = opts;
+      if (preprod === undefined) return runClusterVerb(deps, resolveAlias, target, signIn);
+      // Remote V6 P: the only path to a preprod target is the qualification profile the chooser verifies for this explicit choice.
+      return runSentropicSubcommand(deps, {}, signIn, () => {
+        if (target.cluster !== undefined || target.federation !== undefined) throw new SentropicPublishError("usage", "--preprod cannot be combined with --cluster or --federation");
+        const chosen = chooseRemoteCluster(deps.remoteProfiles?.() ?? [], { now: deps.now(), choice: { clusterId: preprod, qualification: true } });
+        return qualificationPublishConfig(chosen.kind === "chosen" ? chosen.profile : undefined, deps.env, deps.homeDir());
+      });
+      async function signIn(rt: PublishRuntime): Promise<void> {
         const timeoutSeconds = parseTimeout(opts.timeout);
         const browser = opts.browser && deps.env.H2A_NO_BROWSER !== "1" ? deps.openBrowser : undefined;
         const result = await login(rt, {
@@ -315,8 +331,8 @@ export function registerClusterAuthVerbs(
             );
           }
         }
-      }),
-    );
+      }
+    });
 
   cluster.command("status")
     .description("Show the cluster trust, then the account, tenant, token expiry and this workspace's binding (never the token)")
@@ -327,7 +343,9 @@ export function registerClusterAuthVerbs(
       try {
         const target = (opts.cluster !== undefined ? resolveAlias(opts.cluster) : opts.federation ?? resolveAlias()) ?? undefined;
         const clusters = registryLines(target);
-        const declared = target === undefined || readSentropicUserConfig(deps.env, deps.homeDir()).federations.some((entry) => entry.name === target);
+        const catalog = readSentropicUserConfig(deps.env, deps.homeDir());
+        // No fallback: with nothing selected, the text status shows the registry only.
+        const declared = target === undefined ? opts.json === true || [catalog.defaultFederation, deps.env[SENTROPIC_ENV_VARS.federation], deps.env[SENTROPIC_ENV_VARS.environment]].some(Boolean) : catalog.federations.some((entry) => entry.name === target);
         if (!declared && opts.json) throw new SentropicPublishError("usage", `cluster "${target}" is not declared in the publish config; see h2a cluster list`);
         if (!declared) return deps.out(`${clusters.join("\n")}\n`);
         const resolved = resolveAllPublishConfigs(deps.env, deps.homeDir(), target === undefined ? {} : { federation: target });
@@ -448,10 +466,9 @@ export function registerClusterAuthVerbs(
     .description("Probe the publish path: MCP tools/list on a declared federation's resource server with the stored token")
     .option("--cluster <alias>", "the cluster to target (default: the default cluster)")
     .option(FEDERATION_OPTION_FLAGS, "confirm the call to the named declared federation's MCP resource server")
-    .option("--preprod", "alias for --cluster preprod")
-    .action((opts: { cluster?: string; federation?: string; preprod?: boolean }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
-        if (opts.cluster === undefined && opts.federation === undefined && opts.preprod !== true) throw new SentropicPublishError("usage", "this probe calls the live MCP resource server; pass --cluster <alias> (or --federation <name>, or --preprod) to confirm");
-        // Anti-exfiltration: the call goes only to a declared federation's resource server (or loopback test server for preprod).
+    .action((opts: { cluster?: string; federation?: string }) => runClusterVerb(deps, resolveAlias, opts, async (rt) => {
+        if (opts.cluster === undefined && opts.federation === undefined) throw new SentropicPublishError("usage", "this probe calls the live MCP resource server; pass --cluster <alias> (or --federation <name>) to confirm");
+        // Anti-exfiltration: the call goes only to a declared federation's resource server.
         assertFederationTokenGuard(rt.config);
         const { tools, workspaceId } = await listPublishTools(rt, deps.resolveWorkspace(deps.cwd()));
         deps.out(tools.map((name) => `${name}\n`).join(""));
@@ -463,16 +480,16 @@ export function registerClusterAuthVerbs(
     );
 }
 
-/** `--cluster` > `--federation`/`--preprod` > the default cluster; nothing selected keeps the historical chain (env > config > preprod). */
+/** `--cluster` > `--federation` > the default cluster > env > config default. Nothing selected is refused (no fallback). */
 function runClusterVerb(
   deps: SentropicCliDeps,
   resolveAlias: (explicit?: string) => string | null,
-  opts: { cluster?: string; federation?: string; preprod?: boolean },
+  opts: { cluster?: string; federation?: string },
   action: (rt: PublishRuntime) => Promise<void>,
 ): Promise<void> | undefined {
   try {
-    const target = (opts.cluster !== undefined ? resolveAlias(opts.cluster) : opts.federation ?? (opts.preprod === true ? "preprod" : resolveAlias())) ?? undefined;
-    return runSentropicSubcommand(deps, { ...(target !== undefined ? { federation: target } : {}), ...(opts.preprod === true ? { preprod: true } : {}) }, action);
+    const target = (opts.cluster !== undefined ? resolveAlias(opts.cluster) : opts.federation ?? resolveAlias()) ?? undefined;
+    return runSentropicSubcommand(deps, target !== undefined ? { federation: target } : {}, action);
   } catch (error) {
     deps.err(`${PREFIX} ${publicErrorMessage(error)}\n`);
     deps.setExitCode(1);

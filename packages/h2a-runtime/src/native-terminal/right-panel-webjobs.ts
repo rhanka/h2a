@@ -82,6 +82,7 @@ export type RightPanelWebjobMappedState = "pending" | "running" | "done" | "fail
 const WEBJOB_MAPPED: Readonly<Record<ExternalJobState, RightPanelWebjobMappedState>> = {
   queued: "pending", running: "running", done: "done", quota: "failed", "no-browser": "unavailable",
   signin: "failed", incomplete: "failed", failed: "failed", stale: "unavailable",
+  "no-model": "failed", "browser-down": "unavailable", "done-degraded": "done", "wrong-model": "failed",
 };
 /** r2 §4.1 presentation mapping onto the delegated-child state union. */
 export const webjobMappedState = (state: ExternalJobState): RightPanelWebjobMappedState => WEBJOB_MAPPED[state];
