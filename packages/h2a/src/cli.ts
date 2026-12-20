@@ -347,6 +347,8 @@ import {
   type H2AEnrollmentChallenge
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
+import { reconcileDeadConductorClaim } from "./runtime/governance/reconcile.js";
+import { CHILD_MARKERS } from "./runtime/trust/role-proof.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
 import {
@@ -6281,19 +6283,20 @@ function resolveConductorWorkspaceId(
 }
 
 /**
- * `h2a conductor [claim|release] [--instance <self>] [--workspace <id|path>] [--root <path>]`
+ * `h2a conductor [claim|release|reconcile] [--instance <self>] [--workspace <id|path>] [--root <path>]`
  *
  */
 function cmdConductor(
   argv: readonly string[],
-  streams: H2ACliStreams
+  streams: H2ACliStreams,
+  options: H2ACliOptions = {}
 ): number {
-  // Only "claim"/"release" are subverbs. Otherwise the first token is a flag
+  // Only "claim"/"release"/"reconcile" are subverbs. Otherwise the first token is a flag
   // (e.g. `conductor --workspace …`) — parseFlags would consume it as the
   // command and DROP --workspace, silently defaulting to cwd. Prepend a
   // placeholder so all flags parse from the full argv in the no-subverb case.
   const sub =
-    argv[0] === "claim" || argv[0] === "release" ? argv[0] : undefined;
+    argv[0] === "claim" || argv[0] === "release" || argv[0] === "reconcile" ? argv[0] : undefined;
   const { flags } = parseFlags(sub ? argv : ["", ...argv]);
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
@@ -6306,6 +6309,36 @@ function cmdConductor(
     }
     streams.stderr.write("conductor-unverified-writer: use an authenticated session\n");
     return 2;
+  }
+
+  // Subverb: reconcile — operator dead-claim release (claim-central inc 2):
+  // releases a standing claim ONLY on proof of death of its holder; a live
+  // or unprovable holder is refused with no journal append. Delegated child
+  // or background sessions never hold the operator role (review M-1): the same
+  // child/background markers that gate h2a_conductor_claim gate this verb.
+  if (sub === "reconcile") {
+    const env = options.env ?? process.env;
+    if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some((k) => env[k]?.trim())) {
+      streams.stderr.write("h2a conductor reconcile: trust-caller-subagent-forbidden: child or background sessions cannot run the operator reconcile verb\n");
+      return 2;
+    }
+    if (!flags.instance || flags["release-dead"] !== "true") {
+      streams.stderr.write(`h2a conductor reconcile: --instance <holder> and --release-dead are required (releases only a proven-dead claim; a live holder is always refused)\n`);
+      return 1;
+    }
+    const workspaceId = resolveConductorWorkspaceId(flags, cwd);
+    const workspacePath = flags.workspace?.startsWith("ws:") ? undefined : flags.workspace || cwd();
+    try {
+      const result = reconcileDeadConductorClaim({
+        root, workspaceId, ...(workspacePath ? { workspacePath } : {}),
+        instance: flags.instance, actor: `operator:${process.getuid?.() ?? "unknown"}`
+      });
+      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return result.released ? 0 : result.error === "conductor-claim-live" || result.error === "conductor-claim-liveness-unknown" ? 2 : 1;
+    } catch (error) {
+      streams.stderr.write(`h2a conductor reconcile: ${(error as Error).message}\n`);
+      return 1;
+    }
   }
 
   // No subverb (or unrecognized subverb treated as workspace flag for back-compat):
@@ -8745,15 +8778,25 @@ function delegateToTrackNative(
  * Registry-bridge serve delegation table. Every route enters through the
  * central attachment shim — attached when the policy admits the request,
  * plain otherwise (the shim and the central lane policy own per-connection
- * admission). The bridge only forwards flags, stdio and the outcome. The
- * legacy `runMcpServe` path is deliberately absent from this table: it must
- * never become the delegated target again (F-03).
+ * admission) — UNLESS the operator explicitly opted into direct stdio
+ * (H2A_BRIDGE_DIRECT_STDIO=1, claim-central increment 1), in which case the
+ * bridge serves stdio in-process: no central, no relay, no silent fallback.
+ * The legacy `runMcpServe` path stays absent from the central table (F-03);
+ * it is reached only through the explicit opt-in branch below.
  */
 const REGISTRY_BRIDGE_SERVE_DELEGATES = {
   delegateServe: (serveFlags: Record<string, string>, registry?: Parameters<BridgeServeDeps["delegateServe"]>[1]) =>
-    runCentralShim(serveFlags, canonicalCentralRoot(),
-      registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
-      registry?.startup, registry?.attachOnly)
+    registry?.directStdio
+      ? runMcpServe(serveFlags, {
+          stdin: process.stdin,
+          stdout: process.stdout,
+          stderr: process.stderr,
+          cwd: () => process.cwd(),
+          env: process.env
+        })
+      : runCentralShim(serveFlags, canonicalCentralRoot(),
+          registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
+          registry?.startup, registry?.attachOnly)
 } as const;
 
 export function runCli(
@@ -8958,7 +9001,7 @@ export function runCli(
       runSubcontractorCli(argv.slice(1), root, streams, { env: options.env, machineId: options.subcontractorMachineId,
         trustPolicy: options.subcontractorTrustPolicy, stdinIsTTY: options.ttys?.stdin, stdoutIsTTY: options.ttys?.stdout }));
   }
-  if (command === "conductor") return cmdConductor(argv.slice(1), streams);
+  if (command === "conductor") return cmdConductor(argv.slice(1), streams, options);
   if (command === "conductor-launch-check") return cmdConductorLaunchCheck(argv.slice(1), streams);
   if (command === "conductor-launch") return cmdConductorLaunch(argv.slice(1), streams);
   if (command === "wake-request") return cmdWakeRequest(argv.slice(1), streams);

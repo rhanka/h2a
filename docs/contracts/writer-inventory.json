@@ -1,0 +1,484 @@
+{
+  "schemaVersion": 1,
+  "increment": "MR-22",
+  "invariant": "INV-13",
+  "decision": "Owner decision D8 (q-ecriture = e-unique, Track 01MA85K1R0FEXFME32C3NQMVT0)",
+  "generated": "2026-12-20",
+  "scope": "Direct call sites of the store-lock primitives under packages/h2a/src (tests, fixtures and dist excluded). Method calls on the OwnershipRegistry wrapper (registry.withLock(...)) are attributed to runtime/handover/ownership.js. Definition files are recorded as primitives.",
+  "rule": "A file with store-lock call sites and no entry in this inventory fails CI (a new writer). An entry with no call site left fails too (stale). No new process may take a store lock without an entry here and an architect review (plan r2 section 9.5). Roles name the processes that execute the file in production; domain store marks the h2a store write path of plan r2 section 4.1, other marks a lock outside the store root, recorded so the gate stays exhaustive.",
+  "entries": [
+    {
+      "file": "hosts/preserved-artifacts.ts",
+      "roles": [
+        "host-plugin"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "h2a-preserved.json.lock beside the host root, not a store lock; recorded so the gate sees it"
+    },
+    {
+      "file": "runtime/blockage/registry.ts",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve"
+      ],
+      "primitives": [
+        "withWriterMutation",
+        "withWriterMutationAsync"
+      ],
+      "domain": "store",
+      "note": "blockage registry rows under the writer mutation lock (domain blockage); reached from tool handlers and CLI verbs"
+    },
+    {
+      "file": "runtime/governance/reconcile.ts",
+      "roles": [
+        "cli"
+      ],
+      "primitives": [
+        "withGovernanceLock",
+        "withLockSync",
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "operator dead-claim reconcile verb (h2a conductor reconcile --release-dead): takes the governance-domain writer mutation lock, governance lock, and registry/.lock around the hash-chained claim journal release append"
+    },
+    {
+      "file": "runtime/handover/participants.js",
+      "roles": [
+        "central"
+      ],
+      "primitives": [
+        "acquireAttachmentLock",
+        "establishWriterControl",
+        "establishWriterControlAsync",
+        "updateWriterControl"
+      ],
+      "domain": "store",
+      "note": "attachment ledger: establishes and updates the writer control, takes the attachment lock; runs in the central"
+    },
+    {
+      "file": "runtime/identity/bindings.ts",
+      "roles": [
+        "central",
+        "identity-worker",
+        "cli"
+      ],
+      "primitives": [
+        "withIdentityFence",
+        "withIdentityFenceSync"
+      ],
+      "domain": "store",
+      "note": "identity/.lock fence around binding transactions; the identity worker runs the same writer path as the CLI (plan r2 4.1)"
+    },
+    {
+      "file": "runtime/identity/live.ts",
+      "roles": [
+        "central",
+        "identity-worker",
+        "cli"
+      ],
+      "primitives": [
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "registry-domain writer mutations while resolving the live identity"
+    },
+    {
+      "file": "runtime/identity/migration.ts",
+      "roles": [
+        "central",
+        "identity-worker",
+        "cli"
+      ],
+      "primitives": [
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "registry-domain writer mutation during identity migration"
+    },
+    {
+      "file": "runtime/identity/possession.ts",
+      "roles": [
+        "central",
+        "identity-worker",
+        "cli"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "store",
+      "note": "registry/.lock advisory lock around possession receipts (O(1) stamp verification)"
+    },
+    {
+      "file": "runtime/identity/quarantine-grant.ts",
+      "roles": [
+        "central",
+        "cli"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "store",
+      "note": "registry/.lock advisory lock around quarantine grants"
+    },
+    {
+      "file": "runtime/identity/quarantine.ts",
+      "roles": [
+        "central",
+        "cli"
+      ],
+      "primitives": [
+        "withIdentityFenceSync"
+      ],
+      "domain": "store",
+      "note": "identity/.lock fence around quarantine apply"
+    },
+    {
+      "file": "runtime/local-files/launch-index.ts",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve"
+      ],
+      "primitives": [
+        "withLockSync",
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "launch-index .lock plus registry-domain writer mutations"
+    },
+    {
+      "file": "runtime/local-files/presence.ts",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve",
+        "identity-worker"
+      ],
+      "primitives": [
+        "withGovernanceLock",
+        "withLockSync",
+        "withPresenceMutation",
+        "withPresenceMutationAsync",
+        "withWriterMutation",
+        "withWriterMutationAsync"
+      ],
+      "domain": "store",
+      "note": "presence lock (.presence.lock) and governance lock; heartbeats are the dominant traffic (plan r2 4.1)"
+    },
+    {
+      "file": "runtime/local-files/store.ts",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve",
+        "mirror",
+        "identity-worker"
+      ],
+      "primitives": [
+        "mutationLockAsync",
+        "withLeaseSync",
+        "withLockSync",
+        "withLocksAsync",
+        "withWriterMutation",
+        "withWriterMutationAsync"
+      ],
+      "domain": "store",
+      "note": "the store itself: writer mutations, advisory locks (registry/inbox/outbox/negotiation .lock), lease mode; every process that opens a store reaches these sites"
+    },
+    {
+      "file": "runtime/mcp-central-operator.ts",
+      "roles": [
+        "cli"
+      ],
+      "primitives": [
+        "establishWriterControl"
+      ],
+      "domain": "store",
+      "note": "central operator verbs establish the writer control from the CLI"
+    },
+    {
+      "file": "runtime/mcp-central.ts",
+      "roles": [
+        "central"
+      ],
+      "primitives": [
+        "mutationLockAsync",
+        "updateWriterControlAsync"
+      ],
+      "domain": "store",
+      "note": "the central loop: async mutation lock and writer-control updates only"
+    },
+    {
+      "file": "runtime/mcp/agent-launch.ts",
+      "roles": [
+        "central",
+        "stdio-mcp-serve"
+      ],
+      "primitives": [
+        "mutationLockAsync",
+        "withLocksAsync",
+        "withWriterMutation",
+        "withWriterMutationAsync"
+      ],
+      "domain": "store",
+      "note": "h2a_run delegation records and the pre-acquired mutation lock for launches"
+    },
+    {
+      "file": "runtime/mcp/focus-dossier-relay.ts",
+      "roles": [
+        "central"
+      ],
+      "primitives": [
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "dossier return relay identity provisioning (W-1, domain dossier-return): registers the AGENTS-only relay key under the writer mutation lock; intended for central hosting in W-3 (runtime/mcp-central.ts), no production caller yet"
+    },
+    {
+      "file": "runtime/mcp/handlers.ts",
+      "roles": [
+        "central",
+        "stdio-mcp-serve"
+      ],
+      "primitives": [
+        "withGovernanceLock",
+        "withLockSync",
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "tool handlers: governance-domain writer mutation, governance lock, registry/.lock around the claim journal"
+    },
+    {
+      "file": "runtime/mcp/payload-store.ts",
+      "roles": [
+        "central",
+        "stdio-mcp-serve"
+      ],
+      "primitives": [
+        "withWriterMutation",
+        "withWriterMutationAsync"
+      ],
+      "domain": "store",
+      "note": "payload store mutations under the writer lock"
+    },
+    {
+      "file": "runtime/mirror/serve.ts",
+      "roles": [
+        "mirror"
+      ],
+      "primitives": [
+        "withLockSync",
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "the mirror server writes registry rows under the writer mutation lock (plan r2 4.1 lists it as a writer)"
+    },
+    {
+      "file": "runtime/remote-agent/exclusions.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLock",
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "remote-control exclusions catalogue lock, outside the h2a store root"
+    },
+    {
+      "file": "runtime/remote-agent/keyring.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": ".keyring-write.lock in the remote node key dir, outside the h2a store root"
+    },
+    {
+      "file": "runtime/remote-agent/share-allowlist.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "share-gate decision locks in the remote-control dir, outside the h2a store root"
+    },
+    {
+      "file": "runtime/remote-agent/terminal-input-log.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "terminal input log lock in the remote-control dir"
+    },
+    {
+      "file": "runtime/remote-agent/trunk-client.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "remoteControlLockPath link-status lock"
+    },
+    {
+      "file": "runtime/remote-agent/trunk-instance.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "remote-control instance lock"
+    },
+    {
+      "file": "runtime/subcontractors/cli.ts",
+      "roles": [
+        "subcontractor"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "subcontractor paths.lock (grants dir), outside the h2a store root"
+    },
+    {
+      "file": "runtime/subcontractors/service.ts",
+      "roles": [
+        "subcontractor"
+      ],
+      "primitives": [
+        "withLocksAsync"
+      ],
+      "domain": "other",
+      "note": "subcontractor paths.lock around the operator audit append"
+    },
+    {
+      "file": "runtime/subcontractors/webjobs-door.ts",
+      "roles": [
+        "subcontractor"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "grants.lock around the grant gate"
+    },
+    {
+      "file": "runtime/temp-audit.ts",
+      "roles": [
+        "audit-tool"
+      ],
+      "primitives": [
+        "withLocksAsync"
+      ],
+      "domain": "other",
+      "note": "notifications.lock inside a scoped temp receipts dir, not the store"
+    },
+    {
+      "file": "runtime/upgrade/h4-store.js",
+      "roles": [
+        "cli"
+      ],
+      "primitives": [
+        "mutationLock"
+      ],
+      "domain": "store",
+      "note": "H4 upgrade store takes the mutation lock from the CLI upgrade path"
+    },
+    {
+      "file": "runtime/handover/mutation.js",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve",
+        "mirror",
+        "identity-worker"
+      ],
+      "primitives": [
+        "mutationLock",
+        "mutationLockAsync",
+        "acquireAttachmentLock",
+        "withWriterMutation",
+        "withWriterMutationAsync",
+        "withPresenceMutation",
+        "withPresenceMutationAsync",
+        "updateWriterControl",
+        "updateWriterControlAsync",
+        "establishWriterControl",
+        "establishWriterControlAsync"
+      ],
+      "note": "PRIMITIVE DEFINITIONS: the writer-control kernel locks (.mutation.lock/.presence.lock) and the writer mutation wrappers; every writer process reaches these"
+    },
+    {
+      "file": "runtime/handover/ownership.js",
+      "roles": [
+        "central"
+      ],
+      "primitives": [
+        "mutationLock",
+        "mutationLockAsync"
+      ],
+      "note": "PRIMITIVE WRAPPER: OwnershipRegistry.withLock/withLockAsync delegate to mutationLock/mutationLockAsync; method calls registry.withLock(...) are not direct sites"
+    },
+    {
+      "file": "runtime/local-files/locks.ts",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve",
+        "mirror",
+        "identity-worker",
+        "remote-control",
+        "subcontractor",
+        "host-plugin",
+        "audit-tool"
+      ],
+      "primitives": [
+        "withLock",
+        "withLockSync",
+        "withLocksAsync"
+      ],
+      "note": "PRIMITIVE DEFINITIONS: the advisory hard-link locks (withLock/withLockSync/withLocksAsync) used by the store and by non-store domains"
+    },
+    {
+      "file": "runtime/local-files/identity-fence.ts",
+      "roles": [
+        "central",
+        "identity-worker",
+        "cli"
+      ],
+      "primitives": [
+        "withIdentityFence",
+        "withIdentityFenceSync"
+      ],
+      "note": "PRIMITIVE DEFINITIONS: the identity/.lock fence"
+    },
+    {
+      "file": "runtime/local-files/lease.ts",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve"
+      ],
+      "primitives": [
+        "withLease",
+        "withLeaseSync"
+      ],
+      "note": "PRIMITIVE DEFINITIONS: the lease-mode lock (DEC-065/066) used by the store when lockMode is lease"
+    }
+  ]
+}

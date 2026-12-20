@@ -267,15 +267,16 @@ describe('CLI against a throwaway git lab', () => {
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
-  it('fails above 150 production lines', () => {
+  it('warns (::warning::) and passes above 150 production lines (D1 advisory-commit)', () => {
     const { lab, base } = labWith(
       [['src/a.js', 1]],
       [['src/a.js', 151]],
     );
     try {
       const r = run(lab, ['--base', base]);
-      assert.equal(r.status, 1, r.stderr);
-      assert.match(r.stdout + r.stderr, /151/);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /Production lines added: 151 \(limit 150\)/);
+      assert.match(r.stderr, /::warning::Commit [0-9a-f]{12} adds 151 production lines \(limit 150, \+1\); split the commit \(ticket rhanka\/h2a#826, G0\)\./);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
@@ -313,8 +314,9 @@ describe('CLI against a throwaway git lab', () => {
     const { lab, base } = renameLab('fixtures/seed.txt', 'src/seed.js', 200);
     try {
       const r = run(lab, ['--base', base]);
-      assert.equal(r.status, 1, r.stdout + r.stderr);
-      assert.match(r.stdout + r.stderr, /200/);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /200/);
+      assert.match(r.stderr, /::warning::Commit [0-9a-f]{12} adds 200 production lines/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
@@ -366,7 +368,7 @@ describe('CLI against a throwaway git lab', () => {
     }
   });
 
-  it('still fails for another PR number even when SHA, paths and count match', () => {
+  it('does not apply exemption and warns for another PR number even when SHA, paths and count match', () => {
     const { lab, base } = labWith(
       [['src/a.js', 1]],
       [['src/a.js', 120], ['src/b.js', 80]],
@@ -375,16 +377,19 @@ describe('CLI against a throwaway git lab', () => {
       const head = git(lab, ['rev-parse', 'HEAD']);
       const file = writeExemptions(lab, [exemptionEntry(head)]);
       const r = run(lab, ['--base', base, '--head', head, '--pr', '1020', '--exemptions', file]);
-      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.doesNotMatch(r.stdout, /Exemption applied:/);
+      assert.match(r.stderr, /::warning::Commit /);
       const noPr = run(lab, ['--base', base, '--head', head, '--exemptions', file]);
-      assert.equal(noPr.status, 1, noPr.stdout + noPr.stderr);
+      assert.equal(noPr.status, 0, noPr.stdout + noPr.stderr);
+      assert.doesNotMatch(noPr.stdout, /Exemption applied:/);
+      assert.match(noPr.stderr, /::warning::Commit /);
     } finally {
       rmSync(lab, { recursive: true, force: true });
     }
   });
 
-  it('still fails for another head SHA even when PR, paths and count match', () => {
+  it('does not apply exemption and warns for another head SHA even when PR, paths and count match', () => {
     const { lab, base } = labWith(
       [['src/a.js', 1]],
       [['src/a.js', 120], ['src/b.js', 80]],
@@ -396,14 +401,15 @@ describe('CLI against a throwaway git lab', () => {
       assert.notEqual(newHead, approvedHead);
       const file = writeExemptions(lab, [exemptionEntry(approvedHead)]);
       const r = run(lab, ['--base', base, '--head', newHead, '--pr', '1019', '--exemptions', file]);
-      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.doesNotMatch(r.stdout, /Exemption applied:/);
+      assert.match(r.stderr, /::warning::Commit /);
     } finally {
       rmSync(lab, { recursive: true, force: true });
     }
   });
 
-  it('still fails when an extra production path is added even under the ceiling', () => {
+  it('does not apply exemption and warns when an extra production path is added even under the ceiling', () => {
     const { lab, base } = labWith(
       [['src/a.js', 1]],
       [['src/a.js', 100], ['src/b.js', 80], ['src/c.js', 10]],
@@ -412,14 +418,15 @@ describe('CLI against a throwaway git lab', () => {
       const head = git(lab, ['rev-parse', 'HEAD']);
       const file = writeExemptions(lab, [exemptionEntry(head, { ceiling: 200 })]);
       const r = run(lab, ['--base', base, '--head', head, '--pr', '1019', '--exemptions', file]);
-      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.doesNotMatch(r.stdout, /Exemption applied:/);
+      assert.match(r.stderr, /::warning::Commit /);
     } finally {
       rmSync(lab, { recursive: true, force: true });
     }
   });
 
-  it('still fails when the counted production lines exceed the entry ceiling', () => {
+  it('does not apply exemption and warns when the counted production lines exceed the entry ceiling', () => {
     const { lab, base } = labWith(
       [['src/a.js', 1]],
       [['src/a.js', 121], ['src/b.js', 80]],
@@ -428,8 +435,9 @@ describe('CLI against a throwaway git lab', () => {
       const head = git(lab, ['rev-parse', 'HEAD']);
       const file = writeExemptions(lab, [exemptionEntry(head, { ceiling: 200 })]);
       const r = run(lab, ['--base', base, '--head', head, '--pr', '1019', '--exemptions', file]);
-      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.doesNotMatch(r.stdout, /Exemption applied:/);
+      assert.match(r.stderr, /::warning::Commit /);
     } finally {
       rmSync(lab, { recursive: true, force: true });
     }
@@ -493,14 +501,16 @@ describe('CLI against a throwaway git lab', () => {
     return join(dir, 'gate', 'check-prod-lines.mjs');
   }
 
-  it('--ci passes at 150 and fails at 151 with event-verified base, head and PR (legacy E = B)', () => {
-    for (const [n, status] of [[150, 0], [151, 1]]) {
+  it('--ci passes at 150 and warns (non-blocking) at 151 with event-verified base, head and PR (legacy E = B)', () => {
+    for (const [n, warns] of [[150, false], [151, true]]) {
       const { lab, base, head, merge } = ciLab([['src/a.js', n]]);
       try {
         const ev = eventFile(lab, { base, head, pr: 7 });
         const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], ev, { sha: merge });
-        assert.equal(r.status, status, r.stdout + r.stderr);
+        assert.equal(r.status, 0, r.stdout + r.stderr);
         assert.match(r.stdout, new RegExp(`added: ${n} \\(limit 150\\)`));
+        if (warns) assert.match(r.stderr, /::warning::Commit [0-9a-f]{12} adds 151 production lines/);
+        else assert.doesNotMatch(r.stderr, /::warning::/);
       } finally { rmSync(lab, { recursive: true, force: true }); }
     }
   });
@@ -667,7 +677,9 @@ describe('CLI against a throwaway git lab', () => {
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /Exemption applied: PR #7/);
       const miss = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '8'], eventFile(lab, { base, head, pr: 8 }), { sha: merge, script });
-      assert.equal(miss.status, 1, miss.stdout + miss.stderr);
+      assert.equal(miss.status, 0, miss.stdout + miss.stderr);
+      assert.doesNotMatch(miss.stdout, /Exemption applied:/);
+      assert.match(miss.stderr, /::warning::Commit /);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
@@ -1471,7 +1483,7 @@ describe('G0 per-commit production-line gate and merge-commit check', () => {
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
-  it('fails a single commit of 160 production lines', () => {
+  it('warns (::warning::) and passes a single commit of 160 production lines (D1 advisory-commit)', () => {
     const lab = newLab();
     try {
       write(lab, 'src/a.js', 'base\n');
@@ -1479,12 +1491,13 @@ describe('G0 per-commit production-line gate and merge-commit check', () => {
       write(lab, 'src/big.js', 'x\n'.repeat(160));
       const head = commit(lab, 'big: 160 lines');
       const r = run(lab, ['--base', base, '--head', head]);
-      assert.equal(r.status, 1, r.stdout + r.stderr);
-      assert.match(r.stderr, /160/);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stderr, /::warning::Commit [0-9a-f]{12} adds 160 production lines \(limit 150, \+10\); split the commit \(ticket rhanka\/h2a#826, G0\)\./);
+      assert.doesNotMatch(r.stderr, /::error::/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
-  it('fails a 160-line commit even when a later commit shrinks the net PR total below 150', () => {
+  it('warns (::warning::) and passes a 160-line commit even when a later commit shrinks the net PR total below 150', () => {
     const lab = newLab();
     try {
       write(lab, 'src/a.js', 'base\n');
@@ -1494,8 +1507,9 @@ describe('G0 per-commit production-line gate and merge-commit check', () => {
       write(lab, 'src/big.js', 'x\n'.repeat(110));
       const head = commit(lab, 'trim: -50 lines');
       const r = run(lab, ['--base', base, '--head', head]);
-      assert.equal(r.status, 1, r.stdout + r.stderr);
-      assert.match(r.stderr, /160/);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stderr, /::warning::Commit [0-9a-f]{12} adds 160 production lines/);
+      assert.doesNotMatch(r.stderr, /::error::/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
 
