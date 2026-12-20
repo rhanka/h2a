@@ -136,12 +136,28 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     if (!opts.workspacePath && !opts.gitCommonDir && events.some(e => canonicalAddress(e.workspaceId) === targetId && normalizeGitCommonDir(e.gitCommonDir) !== common))
       return { ...result, reason: "claim-clone-ambiguous" };
     const scopeIds = new Set([targetId, ...aliases].map(canonicalAddress));
-    const standing = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common });
-    const claim = standing[0], snapshot = { ...result, standing, revision };
+    const rawStanding = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common });
     const findClaimIndex = (c: { instance: string; at: string }) => events.findIndex(e =>
-      e.type === "claim" && e.at === c.at && canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
+      e.type === "claim" && e.at === c.at && e.instance !== undefined &&
+      canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
       normalizeGitCommonDir(e.gitCommonDir) === common && scopeIds.has(canonicalAddress(e.workspaceId))
     );
+    // Filter out legacy claims permanently superseded by a later validly signed operator grant,
+    // so revoking or expiring the grant never deadlocks later verified direct-stdio claims (B2, M5).
+    const standing: typeof rawStanding = [];
+    for (const c of rawStanding) {
+      const idx = findClaimIndex(c);
+      const isLegacyEntry = idx >= 0 && isQualifiedLegacyClaim(events[idx]!, idx, cutoff);
+      if (isLegacyEntry) {
+        const sup = isLegacyClaimSupersededByGrant({
+          root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: c.at
+        });
+        if (sup.error) return { ...result, standing: rawStanding, revision, reason: sup.error };
+        if (sup.superseded) continue;
+      }
+      standing.push(c);
+    }
+    const claim = standing[0], snapshot = { ...result, standing, revision };
     const allStandingLegacy = standing.length > 0 && standing.every(c => {
       const idx = findClaimIndex(c);
       return idx >= 0 && isQualifiedLegacyClaim(events[idx]!, idx, cutoff);
@@ -176,15 +192,6 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     const eventIndex = findClaimIndex(claim);
     const event = eventIndex >= 0 ? events[eventIndex] : undefined;
     const isLegacy = event !== undefined && isQualifiedLegacyClaim(event, eventIndex, cutoff);
-    if (isLegacy) {
-      const sup = isLegacyClaimSupersededByGrant({
-        root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: claim.at
-      });
-      if (sup.error) return { ...snapshot, reason: sup.error };
-      if (sup.superseded) {
-        return grantEval.bindingMismatch ? { ...snapshot, reason: "operator-grant-binding-mismatch" } : snapshot;
-      }
-    }
     const matches = inWorkspace.filter(s => canonicalAddress(s.instance) === canonicalAddress(claim.instance));
     if (matches.length !== 1 || (event?.sessionId && event.sessionId !== matches[0].sessionId)) return { ...snapshot, reason: "claim-dormant" };
     if (isLegacy) {
@@ -197,9 +204,9 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
       };
     }
     const holder = matches[0];
-    if ((cutoff && !event?.providerEvidence) ||
-        ((holder.providerTransport || event?.providerEvidence) && (holder.providerTransport !== "stdio" || !event?.providerEvidence ||
-        JSON.stringify(holder.providerEvidence) !== JSON.stringify(event.providerEvidence))))
+    if (!event?.providerEvidence ||
+        holder.providerTransport !== "stdio" ||
+        JSON.stringify(holder.providerEvidence) !== JSON.stringify(event.providerEvidence))
       return { ...snapshot, reason: "attachment-provider-unverified" };
     return { ...snapshot, conductor: claim.instance, claimedBy: claim.instance };
   } catch { return { ...result, reason: "claim-journal-reconciliation-required" }; }

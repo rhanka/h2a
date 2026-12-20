@@ -96,7 +96,7 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   if (standing.length > 1) return refuse("multiple-claims-reconciliation-required");
   const claim = standing.find(c => canonicalAddress(c.instance) === instance);
   if (!claim) return refuse("no-standing-claim");
-  const event = journal.events.find(e => e.at === claim.at && e.type === "claim"
+  const event = journal.events.find(e => e.at === claim.at && e.type === "claim" && e.instance !== undefined
     && canonicalAddress(e.instance) === instance
     && (gitCommonDir === undefined || normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir));
   if (!event) return refuse("no-standing-claim");
@@ -112,7 +112,7 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
       withLockSync(join(canonical, "registry", ".lock"), () => {
         const fresh = claimJournal(canonical);
         if (fresh.revision !== journal.revision) throw new Error("claim-revision-changed");
-        const last = fresh.events.filter(e => canonicalAddress(e.instance) === instance
+        const last = fresh.events.filter(e => e.instance !== undefined && canonicalAddress(e.instance) === instance
           && [workspaceId, ...(binding ? [binding.legacyWorkspaceId] : [])].includes(canonicalAddress(e.workspaceId))).at(-1);
         if (last && at <= last.at) throw new Error("claim-order-ambiguous");
         const common = normalizeGitCommonDir(event.gitCommonDir) ?? gitCommonDir;

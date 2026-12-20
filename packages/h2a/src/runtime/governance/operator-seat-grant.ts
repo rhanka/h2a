@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants as fsConstants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { H2ASession } from "../../session.js";
 import { signCanonical, verifyCanonical } from "../../signature.js";
 import { observeProcess } from "../handover/admission.js";
 import { withWriterMutation } from "../handover/mutation.js";
-import { appendDurable } from "../identity/durable.js";
+import { appendDurable, syncDirectory, writeComplete } from "../identity/durable.js";
 import { operatorKeyId, ownerOperatorKeyId } from "../identity/operator-grant.js";
 import { withLockSync } from "../local-files/locks.js";
 import { canonicalAddress } from "../local-files/paths.js";
@@ -21,12 +21,15 @@ import {
   DEFAULT_GRANT_TTL_MS,
   foldActiveClaims,
   isQualifiedLegacyClaim,
+  LEGACY_CUTOFF_WORKSPACE_ID,
   legacyCutoffFile,
   MAX_GRANT_REASON_LENGTH,
   MAX_GRANT_TTL_MS,
   normalizeGitCommonDir,
   OPERATOR_GRANT_ASSURANCE,
   readLegacyClaimCutoff,
+  readRegularFileNoFollow,
+  validateClaimReleaseRow,
   type ConductorClaimEvent,
   type ConductorGranteeRef,
   type ConductorGrantorRef,
@@ -153,8 +156,11 @@ function liveOwnerOk(session: H2ASession, epoch: { bootId?: string | null; bootT
 /**
  * Record the write-once tamper-evident cutoff for pre-upgrade unverified claims.
  * Safe to call on every central boot: if a valid cutoff already exists it is
- * validated against the journal prefix and returned untouched.
- * Refuses to re-capture if grant/revoke rows already exist without a cutoff.
+ * validated against the journal prefix and marker row and returned untouched.
+ * Anchors a `type: "cutoff"` marker row in `conductor-claims.jsonl` BEFORE
+ * writing `conductor-legacy-cutoff.json`, so deleting the cutoff file alone
+ * (even before any grant/revoke exists, or across a rollback-and-forward)
+ * fails closed with `claim-journal-reconciliation-required`.
  */
 export function captureLegacyClaimCutoff(root: string, now: () => number = Date.now): LegacyClaimCutoff {
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -172,36 +178,60 @@ export function captureLegacyClaimCutoff(root: string, now: () => number = Date.
       throw new Error("claim-journal-reconciliation-required");
     }
     const claimsPath = join(govDir, "conductor-claims.jsonl");
-    const info = lstatSync(claimsPath, { throwIfNoEntry: false });
-    if (info && (!info.isFile() || info.nlink !== 1)) {
-      throw new Error("claim-journal-reconciliation-required");
-    }
-    const rawBytes = info ? readFileSync(claimsPath) : Buffer.alloc(0);
-    const lines = info ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes).split("\n") : [""];
+    const rawBytes = readRegularFileNoFollow(claimsPath) ?? Buffer.alloc(0);
+    const lines = rawBytes.byteLength > 0 ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes).split("\n") : [""];
     if (lines.pop() !== "") throw new Error("claim-journal-reconciliation-required");
-    const text = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.trim() === v;
+    const hash = createHash("sha256");
+    const ids = new Set<string>();
     for (const line of lines) {
       const row = JSON.parse(line);
       if (JSON.stringify(row) !== line) throw new Error("claim-journal-reconciliation-required");
-      if (row.type === "grant" || row.type === "revoke") {
-        // Cutoff was deleted after post-upgrade operator grants were written: fail closed.
+      if (row.type === "grant" || row.type === "revoke" || row.type === "cutoff") {
+        // Cutoff was deleted after the upgraded version booted once: fail closed.
         throw new Error("claim-journal-reconciliation-required");
       }
-      if (!["claim", "release"].includes(row.type) || !text(row.workspaceId) || !text(row.instance) ||
-          !text(row.at) || new Date(row.at).toISOString() !== row.at ||
-          (row.gitCommonDir !== undefined && !normalizeGitCommonDir(row.gitCommonDir))) {
-        throw new Error("claim-journal-reconciliation-required");
-      }
+      const newId = validateClaimReleaseRow(row, hash.copy().digest("hex"), ids, { allowUnversionedAfterV1: true });
+      if (newId) ids.add(newId);
+      hash.update(line + "\n");
     }
     const fields = {
       version: 1 as const,
       lineCount: lines.length,
       byteLength: rawBytes.byteLength,
-      revision: createHash("sha256").update(rawBytes).digest("hex"),
+      revision: hash.digest("hex"),
       capturedAt: new Date(now()).toISOString()
     };
     const cutoff: LegacyClaimCutoff = { ...fields, digest: computeLegacyCutoffDigest(fields) };
+    const marker = {
+      version: 1 as const,
+      revision: cutoff.revision,
+      decisionId: randomUUID(),
+      type: "cutoff" as const,
+      workspaceId: LEGACY_CUTOFF_WORKSPACE_ID,
+      at: cutoff.capturedAt,
+      lineCount: cutoff.lineCount,
+      byteLength: cutoff.byteLength,
+      cutoffRevision: cutoff.revision,
+      digest: cutoff.digest
+    };
     mkdirSync(govDir, { recursive: true, mode: 0o700 });
+    // Append the durable marker row FIRST so a crash before creating the cutoff
+    // file (or later deletion of the cutoff file) fails closed.
+    const appendFlags = fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0);
+    let markerFd: number | undefined;
+    try {
+      markerFd = openSync(claimsPath, appendFlags, 0o600);
+      const st = fstatSync(markerFd);
+      if (!st.isFile() || st.nlink !== 1 || st.size !== rawBytes.byteLength) {
+        throw new Error("claim-journal-reconciliation-required");
+      }
+      writeComplete(markerFd, JSON.stringify(marker) + "\n");
+      fsyncSync(markerFd);
+    } finally {
+      if (markerFd !== undefined) closeSync(markerFd);
+    }
+    syncDirectory(govDir);
+
     const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
     let fd: number | undefined;
     try {
@@ -219,8 +249,7 @@ export function captureLegacyClaimCutoff(root: string, now: () => number = Date.
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
-    const dirFd = openSync(govDir, fsConstants.O_RDONLY);
-    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+    syncDirectory(govDir);
     return cutoff;
   });
 }
@@ -291,7 +320,9 @@ export function resolveActiveOperatorGrant(input: {
   let store: LocalStore | undefined;
   const getStore = () => (store ??= createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true }));
 
-  const liveByGrantee = new Map<string, ConductorClaimEvent>();
+  // Track the latest non-expired grant per grantee (even if revoked) so
+  // revoking a renewal (g2.at > g1.at) never resurrects the older grant g1.
+  const latestByGrantee = new Map<string, { grant: ConductorClaimEvent; revoked: boolean }>();
   for (const grant of grants) {
     if (!grant.expiresAt || !grant.decisionId || !grant.grantor || !grant.grantee) {
       return { error: "operator-grant-invalid" };
@@ -310,12 +341,16 @@ export function resolveActiveOperatorGrant(input: {
       if (!verifyRevokeRow(rev, grant, getStore())) return { error: "operator-grant-invalid" };
       revoked = true;
     }
-    if (revoked) continue;
 
-    if (!verifyGrantRow(grant, getStore())) return { error: "operator-grant-invalid" };
+    if (!revoked && !verifyGrantRow(grant, getStore())) return { error: "operator-grant-invalid" };
     const granteeKey = canonicalAddress(grant.grantee.instance);
-    const prev = liveByGrantee.get(granteeKey);
-    if (!prev || grant.at > prev.at) liveByGrantee.set(granteeKey, grant);
+    const prev = latestByGrantee.get(granteeKey);
+    if (!prev || grant.at > prev.grant.at) latestByGrantee.set(granteeKey, { grant, revoked });
+  }
+
+  const liveByGrantee = new Map<string, ConductorClaimEvent>();
+  for (const [granteeKey, entry] of latestByGrantee) {
+    if (!entry.revoked) liveByGrantee.set(granteeKey, entry.grant);
   }
 
   if (liveByGrantee.size === 0) return {};
@@ -427,7 +462,7 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
         const scopeIds = new Set([workspaceId, legacyWorkspaceId].map(canonicalAddress));
         const allLegacy = standing.every(c => {
           const idx = journal.events.findIndex(e =>
-            e.type === "claim" && e.at === c.at &&
+            e.type === "claim" && e.at === c.at && e.instance !== undefined &&
             canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
             normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
             scopeIds.has(canonicalAddress(e.workspaceId))

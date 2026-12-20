@@ -185,6 +185,7 @@ test("upgrade: rc.8 unversioned claim elects as legacy-claim after new central b
   f.livePresence(f.legacyHolder, { providerTransport: "central" });
 
   // Before cutoff capture: rc.12 behavior refuses central-attached unverified claim.
+  const preCutoffRevision = f.revision();
   const beforeUpgrade = f.elect();
   assert.equal(beforeUpgrade.conductor, null);
   assert.equal(beforeUpgrade.reason, "attachment-provider-unverified");
@@ -202,7 +203,7 @@ test("upgrade: rc.8 unversioned claim elects as legacy-claim after new central b
     assert.ok(cutoff, "cutoff file must be created at first boot of upgraded central");
     assert.equal(cutoff.version, 1);
     assert.equal(cutoff.lineCount, 1);
-    assert.equal(cutoff.revision, f.revision());
+    assert.equal(cutoff.revision, preCutoffRevision);
 
     // Seat keeps electing with assurance 'legacy-claim', providerVerified false, claimedBy null.
     const elected = f.elect();
@@ -462,5 +463,214 @@ test("legacy-claim lifecycle: ends on release, holder death, operator grant (no 
       instance: f.rival.instance, workspacePath: f.mainRepo, reason: "must fail over verified"
     });
     assert.match(String(blockedGrant.error), /conductor-claim-conflict/);
+  }
+});
+
+test("B1 regression: deleting conductor-legacy-cutoff.json before any grant fails closed", (t) => {
+  // Probe 1 (Helium) / B1 (Mistral): post-upgrade unversioned claim + delete cutoff + restart
+  {
+    const f = fixture(t);
+    captureLegacyClaimCutoff(f.root);
+    f.rc8Claim(f.rival, "2026-12-20T14:00:00.000Z");
+    f.livePresence(f.rival, { providerTransport: "central" });
+    assert.equal(f.elect().conductor, null);
+    assert.equal(f.elect().reason, "claim-journal-reconciliation-required");
+
+    unlinkSync(f.cutoffFile);
+    assert.throws(() => captureLegacyClaimCutoff(f.root), /claim-journal-reconciliation-required/);
+    const after = f.elect();
+    assert.equal(after.conductor, null);
+    assert.equal(after.reason, "claim-journal-reconciliation-required");
+  }
+  // Probe 2 (Helium): post-upgrade v1 unverified claim + delete cutoff + restart
+  {
+    const f = fixture(t);
+    captureLegacyClaimCutoff(f.root);
+    f.v1UnverifiedClaim(f.rival, "2026-12-20T14:00:00.000Z");
+    f.livePresence(f.rival, { providerTransport: "central" });
+    assert.equal(f.elect().conductor, null);
+    assert.equal(f.elect().reason, "attachment-provider-unverified");
+
+    unlinkSync(f.cutoffFile);
+    assert.throws(() => captureLegacyClaimCutoff(f.root), /claim-journal-reconciliation-required/);
+    const after = f.elect();
+    assert.equal(after.conductor, null);
+    assert.equal(after.reason, "claim-journal-reconciliation-required");
+  }
+  // Probe 3 (Helium): delete cutoff WITHOUT restart when providerTransport is undefined
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    f.livePresence(f.legacyHolder, { providerTransport: undefined });
+    captureLegacyClaimCutoff(f.root);
+    const before = f.elect();
+    assert.equal(before.assurance, "legacy-claim");
+    assert.equal(before.claimedBy, null);
+
+    unlinkSync(f.cutoffFile);
+    const after = f.elect();
+    assert.equal(after.conductor, null, `must fail closed after cutoff deletion: ${JSON.stringify(after)}`);
+    assert.equal(after.claimedBy, null);
+    assert.ok(
+      after.reason === "claim-journal-reconciliation-required" || after.reason === "attachment-provider-unverified",
+      `unexpected reason: ${after.reason}`
+    );
+  }
+  // Rollback-and-forward: upgrade -> rollback appends rc.8 claim & deletes cutoff -> roll forward
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    captureLegacyClaimCutoff(f.root);
+    unlinkSync(f.cutoffFile);
+    f.rc8Claim(f.rival, "2026-12-20T14:00:00.000Z");
+    f.livePresence(f.rival, { providerTransport: "central" });
+    assert.throws(() => captureLegacyClaimCutoff(f.root), /claim-journal-reconciliation-required/);
+    assert.equal(f.elect().conductor, null);
+  }
+  // Truncating the cutoff marker row while keeping conductor-legacy-cutoff.json fails closed
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    const preRaw = readFileSync(f.file);
+    captureLegacyClaimCutoff(f.root);
+    f.livePresence(f.legacyHolder, { providerTransport: "central" });
+    assert.equal(f.elect().assurance, "legacy-claim");
+    writeFileSync(f.file, preRaw);
+    assert.equal(f.elect().conductor, null);
+    assert.equal(f.elect().reason, "claim-journal-reconciliation-required");
+  }
+  // Editing conductor-legacy-cutoff.json with a recomputed SHA-256 digest fails closed (marker cross-anchor)
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    captureLegacyClaimCutoff(f.root);
+    const cutoff = JSON.parse(readFileSync(f.cutoffFile, "utf8").trim());
+    const forgedFields = {
+      version: 1,
+      lineCount: cutoff.lineCount,
+      byteLength: cutoff.byteLength,
+      revision: cutoff.revision,
+      capturedAt: new Date(Date.parse(cutoff.capturedAt) + 1000).toISOString()
+    };
+    const forgedDigest = createHash("sha256").update(JSON.stringify(forgedFields)).digest("hex");
+    writeFileSync(f.cutoffFile, JSON.stringify({ ...forgedFields, digest: forgedDigest }) + "\n");
+    assert.equal(f.elect().conductor, null);
+    assert.equal(f.elect().reason, "claim-journal-reconciliation-required");
+  }
+});
+
+test("B2 & M5 regression: superseded legacy claim never deadlocks later verified direct-stdio claim after grant revoke or expiry", async (t) => {
+  // Probe 8 (Helium): single legacy claim -> grant -> revoke -> rival (oak) verified stdio claim succeeds
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    f.livePresence(f.legacyHolder, { providerTransport: "central" });
+    f.livePresence(f.rival, { providerTransport: "central" });
+    captureLegacyClaimCutoff(f.root);
+    assert.equal(f.elect().assurance, "legacy-claim");
+
+    const swarmMcp = f.mcpAs(f.swarm);
+    const granted = swarmMcp.callTool("h2a_conductor_grant", {
+      instance: f.rival.instance, workspacePath: f.mainRepo, reason: "supersede legacy"
+    });
+    assert.equal(granted.granted, true, JSON.stringify(granted));
+    await new Promise(r => setTimeout(r, 5));
+    const revoked = swarmMcp.callTool("h2a_conductor_revoke", {
+      grantId: granted.grantId, workspacePath: f.mainRepo, reason: "revoke superseding grant"
+    });
+    assert.equal(revoked.revoked, true, JSON.stringify(revoked));
+
+    const afterRev = f.elect();
+    assert.equal(afterRev.conductor, null);
+    assert.equal(afterRev.standing.length, 0, `superseded legacy claim must not remain standing: ${JSON.stringify(afterRev.standing)}`);
+
+    // Rival upgrades via verified direct stdio
+    f.livePresence(f.rival, { providerTransport: "stdio", providerEvidence: proof(process.pid, f.startTime, "muse") });
+    const rivalClaim = handleConductorClaim(f.root, { instance: f.rival.instance, workspacePath: f.mainRepo }, {
+      identity: { state: "identity_ready", instance: f.rival.instance, sessionId: f.rival.sessionId },
+      env: { ...f.env, H2A_SESSION_CLASS: "human" },
+      provider: s => s.providerEvidence
+    });
+    assert.equal(rivalClaim.conductor, f.rival.instance, JSON.stringify(rivalClaim));
+    assert.equal(rivalClaim.claimedBy, f.rival.instance);
+  }
+  // Former legacy holder (pine) can also land a verified direct-stdio claim after revoke
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    f.livePresence(f.legacyHolder, { providerTransport: "central" });
+    f.livePresence(f.rival, { providerTransport: "central" });
+    captureLegacyClaimCutoff(f.root);
+
+    const swarmMcp = f.mcpAs(f.swarm);
+    const granted = swarmMcp.callTool("h2a_conductor_grant", {
+      instance: f.rival.instance, workspacePath: f.mainRepo, reason: "supersede legacy"
+    });
+    assert.equal(granted.granted, true, JSON.stringify(granted));
+    await new Promise(r => setTimeout(r, 5));
+    const revoked = swarmMcp.callTool("h2a_conductor_revoke", {
+      grantId: granted.grantId, workspacePath: f.mainRepo, reason: "revoke superseding grant"
+    });
+    assert.equal(revoked.revoked, true, JSON.stringify(revoked));
+
+    f.livePresence(f.legacyHolder, { providerTransport: "stdio", providerEvidence: proof(process.pid, f.startTime, "claude") });
+    const pineClaim = handleConductorClaim(f.root, { instance: f.legacyHolder.instance, workspacePath: f.mainRepo }, {
+      identity: { state: "identity_ready", instance: f.legacyHolder.instance, sessionId: f.legacyHolder.sessionId },
+      env: { ...f.env, H2A_SESSION_CLASS: "human" },
+      provider: s => s.providerEvidence
+    });
+    assert.equal(pineClaim.conductor, f.legacyHolder.instance, JSON.stringify(pineClaim));
+    assert.equal(pineClaim.claimedBy, f.legacyHolder.instance);
+  }
+  // Expiry variant: superseded legacy claim after grant expires does not block verified claim
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    f.livePresence(f.legacyHolder, { providerTransport: "central" });
+    f.livePresence(f.rival, { providerTransport: "central" });
+    captureLegacyClaimCutoff(f.root);
+
+    const swarmMcp = f.mcpAs(f.swarm);
+    const granted = swarmMcp.callTool("h2a_conductor_grant", {
+      instance: f.rival.instance, workspacePath: f.mainRepo, ttlMs: 1000, reason: "short superseding grant"
+    });
+    assert.equal(granted.granted, true, JSON.stringify(granted));
+    const afterExpiry = f.elect({ now: Date.parse(granted.expiresAt) + 1000 });
+    assert.equal(afterExpiry.conductor, null);
+    assert.equal(afterExpiry.standing.length, 0);
+  }
+  // M5: two pre-cutoff legacy claims superseded by a grant do not deadlock after revoke
+  {
+    const f = fixture(t);
+    f.rc8Claim(f.legacyHolder, "2026-12-20T13:00:00.000Z");
+    f.rc8Claim(f.rival, "2026-12-20T13:01:00.000Z");
+    f.livePresence(f.legacyHolder, { providerTransport: "central" });
+    f.livePresence(f.rival, { providerTransport: "central" });
+    captureLegacyClaimCutoff(f.root);
+
+    const swarmMcp = f.mcpAs(f.swarm);
+    const granted = swarmMcp.callTool("h2a_conductor_grant", {
+      instance: f.rival.instance, workspacePath: f.mainRepo, reason: "supersede multi legacy"
+    });
+    assert.equal(granted.granted, true, JSON.stringify(granted));
+    await new Promise(r => setTimeout(r, 5));
+    const revoked = swarmMcp.callTool("h2a_conductor_revoke", {
+      grantId: granted.grantId, workspacePath: f.mainRepo, reason: "revoke multi legacy grant"
+    });
+    assert.equal(revoked.revoked, true, JSON.stringify(revoked));
+
+    const afterRev = f.elect();
+    assert.equal(afterRev.conductor, null);
+    assert.equal(afterRev.reason, undefined);
+    assert.equal(afterRev.standing.length, 0);
+
+    f.livePresence(f.rival, { providerTransport: "stdio", providerEvidence: proof(process.pid, f.startTime, "muse") });
+    const rivalClaim = handleConductorClaim(f.root, { instance: f.rival.instance, workspacePath: f.mainRepo }, {
+      identity: { state: "identity_ready", instance: f.rival.instance, sessionId: f.rival.sessionId },
+      env: { ...f.env, H2A_SESSION_CLASS: "human" },
+      provider: s => s.providerEvidence
+    });
+    assert.equal(rivalClaim.conductor, f.rival.instance, JSON.stringify(rivalClaim));
+    assert.equal(rivalClaim.claimedBy, f.rival.instance);
   }
 });
