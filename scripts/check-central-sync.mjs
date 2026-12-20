@@ -9,8 +9,10 @@
 // of the literal scan; they are bounded by centralEventLoopMaxSyncWaitMs=25
 // and targeted by MR-13 and MR-23..MR-27b. Transitive stalls are attributed at
 // runtime by MR-10b (sections > 50 ms). A site is a call whose callee base name
-// ends with "Sync", plus Atomics.wait. Anything not on ALLOWLIST fails; a stale
-// entry fails too. Usage: node scripts/check-central-sync.mjs [repoRoot]
+// ends with "Sync", plus Atomics.wait (also via element access with a string
+// literal and globalThis.Atomics.wait, ruling A2). Anything not on the audited
+// allow-list (docs/contracts/central-sync-allowlist.json) fails; a stale entry
+// fails too. Usage: node scripts/check-central-sync.mjs [repoRoot]
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,61 +30,21 @@ export const SCOPE_FILES = [
   "runtime/mcp-central-discovery.ts", "runtime/mcp-central-operator.ts"
 ];
 
-// Audited allow-list, measured on the MR-10 base (2026-12-20). Key:
-// "<file>:<line> <callee>"; a new site or a moved line fails until audited.
-// Each entry carries the audited occurrence count for the site (ruling A1,
-// review BLOCKING-2): an entry is { count, reason } or a bare reason string,
-// which means count 1. More call sites than the count is a finding; fewer is
-// a stale finding, so a site that shrinks must be re-audited in the same PR.
+// Audited allow-list (ruling A4): the entries live in
+// docs/contracts/central-sync-allowlist.json, one entry per site as
+// { count, reason } — docs is excluded from the production-line budget, same
+// precedent as MR-22's writer-inventory.json. Key: "<file>:<line> <callee>".
+// count is the audited occurrence count on the site (ruling A1, review
+// BLOCKING-2), default 1: more call sites than the count is a finding, fewer
+// is a stale finding, so a site that shrinks or moves is re-audited in the
+// same PR. A site with no entry fails until audited.
 const entryCount = (entry) => (typeof entry === "object" && entry !== null ? entry.count ?? 1 : 1);
-export const ALLOWLIST = {
-  // mcp-central.ts — boot/serve paths, run once at startup or per attach.
-  "runtime/mcp-central.ts:901 statSync": "attachment request: validates the x-h2a-workspace header is an existing directory, once per attach",
-  "runtime/mcp-central.ts:902 realpathSync": "attachment request: canonicalises the workspace path, once per attach",
-  "runtime/mcp-central.ts:1199 existsSync": "central boot: refuses to start when the runtime base is absent",
-  "runtime/mcp-central.ts:1203 existsSync": "central boot: reads the marker observation only when the marker exists",
-  "runtime/mcp-central.ts:1314 unlinkSync": "central boot: clears a stale standby record, best effort",
-  "runtime/mcp-central.ts:1537 realpathSync": { count: 2, reason: "central boot: drift check compares planned and installed entrypoints; 2 realpathSync calls on this line (manifest path comparison), 1 more on 1538" },
-  "runtime/mcp-central.ts:1538 realpathSync": "central boot: drift check, manifest file comparison",
-  "runtime/mcp-central.ts:1604 mkdirSync": "central boot: creates the state directory 0700 before durable marker publication",
-  // mcp/server.ts — h2a_run trust preflight.
-  "runtime/mcp/server.ts:444 checkProfileTrustPreflightSync": "h2a_run handler: synchronous trust preflight (policy + grant ledger reads); bounded sync on the handler path, targeted for async conversion by MR-23..MR-27b",
-  // mcp/handlers.ts — claim journal under the writer mutation.
-  "runtime/mcp/handlers.ts:1405 withLockSync": "claim tool: registry/.lock advisory lock inside withWriterMutation; bounded by the 25 ms cap, targeted by MR-23..MR-27b",
-  // mcp/stdio.ts — on the central loop for in-process context attachments.
-  "runtime/mcp/stdio.ts:279 spawnSync": "tmux session lookup for the sidecar, timeout 250 ms, once per serve start",
-  "runtime/mcp/stdio.ts:292 spawnSync": "tmux owner option write, timeout 250 ms, once per serve start",
-  "runtime/mcp/stdio.ts:384 writeFileSync": "readiness ACK: writes the temp file then hard-links it (atomic publish), once per serve start",
-  "runtime/mcp/stdio.ts:397 linkSync": "readiness ACK: atomic hard-link publish, once per serve start",
-  "runtime/mcp/stdio.ts:400 unlinkSync": "readiness ACK: best-effort temp cleanup, once per serve start",
-  "runtime/mcp/stdio.ts:1148 readFileSync": "cluster-mesh activation: reads the identity signing key once per activation",
-  "runtime/mcp/stdio.ts:1168 readFileSync": "activation fallback: reads the identity signing key when not prepared",
-  "runtime/mcp/stdio.ts:1248 readFileSync": "activation fallback, second site: reads the identity signing key when not prepared",
-  // mcp-central-policy.ts — attachment admission and central settings reads.
-  "runtime/mcp-central-policy.ts:86 existsSync": "attachment admission: checks the operator pause record exists before reading it, once per attach diagnosis",
-  "runtime/mcp-central-policy.ts:92 readFileSync": "attachment admission: fallback parse of the pause record when the state reader fails, once per attach diagnosis",
-  "runtime/mcp-central-policy.ts:171 existsSync": "centralConfigPath: picks the h2a config directory when it exists, once per settings read",
-  "runtime/mcp-central-policy.ts:193 readFileSync": "centralSettings: reads the central config file once per settings read (boot and routing decisions)",
-  "runtime/mcp-central-policy.ts:209 readFileSync": "readCentralMemoryConfig: reads the central config file once per memory-config check",
-  // mcp-central-context.ts — attachment context capture reads /proc.
-  "runtime/mcp-central-context.ts:38 readFileSync": "attachment context: reads the parent process cmdline from /proc once per attach",
-  "runtime/mcp-central-context.ts:44 readFileSync": "attachment context: reads own cgroup from /proc once per attach",
-  // mcp-central-discovery.ts — marker rendezvous validation.
-  "runtime/mcp-central-discovery.ts:187 lstatSync": "readCentralClientMarker: validates the runtime base directory ownership and mode, once per marker read",
-  "runtime/mcp-central-discovery.ts:189 lstatSync": "readCentralClientMarker: validates the marker parent directory ownership and mode, once per marker read",
-  "runtime/mcp-central-discovery.ts:192 lstatSync": "readCentralClientMarker: validates the marker file ownership and mode, once per marker read",
-  "runtime/mcp-central-discovery.ts:198 readFileSync": "readCentralClientMarker: reads the marker token from the private rendezvous file, once per marker read",
-  // mcp-central-operator.ts — operator stop/compact/residue paths.
-  "runtime/mcp-central-operator.ts:23 mkdirSync": "operator stop: creates the state directory 0700 before writing the pause record, once per stop",
-  "runtime/mcp-central-operator.ts:120 existsSync": "central compact: checks the state directory exists before restoring, once per compact",
-  "runtime/mcp-central-operator.ts:188 mkdirSync": "central compact: creates the canonical root 0700 before establishing writer control, once per compact",
-  "runtime/mcp-central-operator.ts:237 spawnSync": "residue report: git ls-files per candidate entry to tell tracked from untracked, once per candidate host config (operator CLI path, not a central handler)",
-  "runtime/mcp-central-operator.ts:251 existsSync": "residue report: checks a candidate host config exists before reading it, once per candidate",
-  "runtime/mcp-central-operator.ts:251 lstatSync": "residue report: confirms the candidate is a regular file, once per candidate",
-  "runtime/mcp-central-operator.ts:251 readFileSync": "residue report: reads the candidate host config to detect the mcp-central-connect entry, once per candidate",
-  "runtime/mcp-central-operator.ts:258 readFileSync": "residue report repair: re-reads the candidate config to preserve a prior automatic opt-in, once per repaired candidate",
-  "runtime/mcp-central-operator.ts:279 existsSync": "residue report: checks the repo-store sentinel files exist, once per sentinel path"
-};
+
+// The audited allow-list for a repo root, read from the contract file.
+export function loadAllowlist(root) {
+  const contract = JSON.parse(readFileSync(join(root, "docs/contracts/central-sync-allowlist.json"), "utf8"));
+  return contract.entries;
+}
 
 const SYNC_NAME = /Sync$/;
 export function scanFile(path) {
@@ -118,14 +80,6 @@ export function scanFile(path) {
 }
 const key = (file, site) => `${file}:${site.line} ${site.name}`;
 
-// The audited allow-list for a repo root. Today the entries live inline in
-// ALLOWLIST; ruling A4 moves them to docs/contracts/central-sync-allowlist.json
-// (docs is excluded from the production-line budget, like MR-22's
-// writer-inventory.json). Callers go through this loader, not the constant.
-export function loadAllowlist(root) {
-  return ALLOWLIST;
-}
-
 // Findings: sites beyond an entry's audited count, plus stale entries.
 // Occurrences are counted per "<file>:<line> <callee>" key (ruling A1,
 // review BLOCKING-2): an entry audits `count` calls on the site (default 1),
@@ -151,8 +105,8 @@ export function findUnlisted(scanned, allowlist) {
   return findings;
 }
 
-// Scans the scope files under <root>/packages/h2a/src against ALLOWLIST.
-// Returns { unlisted, listed } where listed counts matched sites.
+// Scans the scope files under <root>/packages/h2a/src against the audited
+// allow-list. Returns { unlisted, listed } where listed counts matched sites.
 export function checkRepo(root, allowlist = loadAllowlist(root)) {
   const scanned = {};
   for (const rel of SCOPE_FILES) {
