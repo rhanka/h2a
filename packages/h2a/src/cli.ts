@@ -7012,7 +7012,7 @@ function cmdDoctor(
 
   // (0) bridgeVersionDrift: live MCP bridge attachments differing from installed version
   let centralStatus: Record<string, unknown> | undefined;
-  try { centralStatus = options.centralStatus?.(); } catch { centralStatus = undefined; }
+  if (flags["skip-central"] !== "true") try { centralStatus = options.centralStatus?.(); } catch { centralStatus = undefined; }
   if (centralStatus && centralStatus.running === true) {
     const installedVersion = typeof centralStatus.installedVersion === "string"
       ? centralStatus.installedVersion

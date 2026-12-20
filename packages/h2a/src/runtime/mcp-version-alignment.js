@@ -118,13 +118,13 @@ export const BRIDGE_VERSION_RELOAD_HINT = 'reload plugins (/reload-plugins) or r
 
 /**
  * Normalize a bridge package version string reported during attach/register.
- * Returns null for missing, empty, overlong, or control-character values.
+ * Returns null for missing, empty, overlong, or non-version characters.
  */
 export function normalizeBridgeVersion(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 128) return null;
-  if (/[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  if (!/^[0-9A-Za-z.+_-]+$/.test(trimmed)) return null;
   return trimmed;
 }
 
@@ -138,7 +138,7 @@ export function detectBridgeVersionSkew(transports, installedVersion) {
   const drift = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
-    const bridgeVersion = normalizeBridgeVersion(item.bridgeVersion ?? item.shimVersion) ?? 'unknown';
+    const bridgeVersion = normalizeBridgeVersion(item.bridgeVersion) ?? normalizeBridgeVersion(item.shimVersion) ?? 'unknown';
     const reason = bridgeVersion === 'unknown'
       ? 'unknown'
       : installed && bridgeVersion !== installed
