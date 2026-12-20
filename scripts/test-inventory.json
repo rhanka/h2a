@@ -1332,5 +1332,14 @@
     "journal bounds: strips sensitive fields and enforces 4 KiB atomic line cap",
     "journal bounds: flood rotates files and keeps directory within cap by dropping oldest",
     "journal bounds: separate processes write separate files with no lock dependency"
+  ],
+  "packages/h2a/test/release-predecessor-digests.test.js": [
+    "MR-07 RED replay: the v0.98.12 release graph fails because the rc.40 and rc.41 digests are missing",
+    "MR-07 GREEN: the same graph passes once every predecessor in the window carries its digest",
+    "MR-07 window: predecessors published in the last 14 days, the latest and next carriers and N-1; never the candidate or newer",
+    "MR-07 verified tarballs: an integrity mismatch is a failure, never a pass",
+    "MR-07 primitives: tar read, integrity, entry digest and allow-list parsing",
+    "MR-07 CLI: reads candidate tarballs, fetches the graph over the registry protocol and exits 1 on the incident",
+    "MR-07 wiring: the release publish job runs the gate on the verified tarballs before any npm publish"
   ]
 }

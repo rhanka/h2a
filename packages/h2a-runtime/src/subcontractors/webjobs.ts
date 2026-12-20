@@ -6,10 +6,10 @@
 import { appendLine, createJournal, readJournal, recoverTail, syncAll, withJournalLock } from "./webjobs-journal.js";
 import { admitWrite, compactJournal, lineBytes, replayTombstone } from "./webjobs-compact.js";
 import type { CompactDeps } from "./webjobs-compact.js";
-import { foldWebjobs, keyInWindow, mutationEvent, registerHash, scopedKeyFor } from "./webjobs-fold.js";
+import { foldWebjobs, keyInWindow, mutationEvent, registrationHash, scopedKeyFor } from "./webjobs-fold.js";
 import type { ProjectionSnapshot, WriteOptions } from "./webjobs-fold.js";
-import { assertReporterKey, isActive, isOutcome, jobIdFor, mapExitCode, serializeWebjobEvent } from "./webjobs-schema.js";
-import type { ExternalJobRecord, ExternalJobSource, ExternalJobState, StaleReason, WebjobCode,
+import { assertReporterKey, isActive, isOutcome, jobIdFor, mapExitCode, recordVersion, serializeWebjobEvent } from "./webjobs-schema.js";
+import type { ExternalJobOutcome, ExternalJobRecord, ExternalJobSource, ExternalJobState, StaleReason, WebjobCode,
   WebjobMutation } from "./webjobs-schema.js";
 
 export * from "./webjobs-schema.js";
@@ -23,23 +23,20 @@ export interface WebjobResult { code: WebjobCode; jobId?: string; state?: Extern
 /** Rewrite the journal as watermark + snapshots + tombstones (r3 §5.2(3), inc 4). */
 export const compactWebjobs = (root: string, deps: CompactDeps): 0 | 1 => compactJournal(root, deps, foldWebjobs);
 
-/** 0 = exact replay (deduped), 1 = legal transition, 65 = conflict. */
-function transition(record: ExternalJobRecord, mutation: WebjobMutation): 0 | 1 | 65 {
+/** 0 = exact replay (deduped), 1 = legal transition, 65 = conflict; `outcome` is the candidate line's own. */
+function transition(record: ExternalJobRecord, mutation: WebjobMutation, outcome: ExternalJobOutcome | undefined): 0 | 1 | 65 {
   const sameProc = record.proc.pid === mutation.proc?.pid && record.proc.pidStartTime === mutation.proc.pidStartTime;
   if (mutation.kind === "end") {
     if (record.state === "stale") return 65;
     if (isActive(record.state)) return 1;
-    return record.exitCode === mutation.exitCode && mapExitCode(mutation.exitCode!) === record.outcome ? 0 : 65;
+    return record.exitCode === mutation.exitCode && record.holdReason === mutation.holdReason && outcome === record.outcome ? 0 : 65;
   }
   /* A registration that already landed is a replay only when its metadata is identical (r1 §35). */
   if (mutation.kind === "enqueue" || mutation.kind === "init-start") {
     /* r4 §2.2(2) is bijective: `enqueue` is web-queue, `init-start` is llm-mesh. */
     if (record.source !== (mutation.kind === "enqueue" ? "web-queue" : "llm-mesh")) return 65;
     if (record.state !== "queued" && record.state !== "running") return 65;
-    const identical = record.regHash === registerHash([mutation.reporterUuid, mutation.conductorUuid,
-      mutation.source ?? "web-queue", mutation.queue ?? null, mutation.model, mutation.label, mutation.order ?? null,
-      mutation.proc, mutation.authScope]);
-    return identical ? 0 : 65;
+    return record.regHash === registrationHash(mutation) ? 0 : 65;
   }
   if (record.state !== "queued" && !isActive(record.state)) return 65;
   if (mutation.kind === "heartbeat") {
@@ -76,8 +73,11 @@ function commitLocked(root: string, mutation: WebjobMutation, deps: WriteOptions
   const scopedKey = scopedKeyFor(mutation.reporterUuid, mutation.key), jobId = jobIdFor(scopedKey);
   /* r3 §5.2(2): `effectiveNowMs` never rewinds, so a wall-clock rollback cannot rewind `at`. */
   const wallMs = deps.clockMs ?? deps.nowMs;
-  const nowMs = Math.max(wallMs, foldWebjobs(root, { ...deps, nowMs: wallMs }).watermarkMs), at = new Date(nowMs).toISOString();
-  const candidate = mutationEvent(mutation, { scopedKey, jobId, at });
+  const prior = foldWebjobs(root, { ...deps, nowMs: wallMs }), known = prior.records.get(jobId);
+  const nowMs = Math.max(wallMs, prior.watermarkMs), at = new Date(nowMs).toISOString();
+  /* Review #1201: the line version comes from the folded record (or its tombstone), never from the mutation alone. */
+  const candidate = mutationEvent(mutation, { scopedKey, jobId, at }, known ? recordVersion(known) : prior.tombstones.get(jobId)?.v);
+  const outcome = (candidate as { outcome?: ExternalJobOutcome }).outcome;
   /* P0: a registration may only report as the instance its own key belongs to. */
   if (!assertReporterKey(candidate, agentUuid => deps.keyOwner?.(agentUuid))) return { code: 64 };
   const serialized = serializeWebjobEvent(candidate);
@@ -96,7 +96,7 @@ function commitLocked(root: string, mutation: WebjobMutation, deps: WriteOptions
   if (owner !== undefined && owner.reporterUuid !== mutation.reporterUuid) return { code: 77, state: owner.state };
   /* r4 §2.2(1): a retained tombstone resolves an existing key and replays it (inc 4). */
   const stone = target === undefined ? folded.tombstones.get(jobId) : undefined;
-  if (stone !== undefined) return replayTombstone(stone, mutation, jobId);
+  if (stone !== undefined) return replayTombstone(stone, { ...mutation, outcome }, jobId);
   const registered = mutation.kind === "enqueue" || mutation.kind === "init-start";
   /* r4 §2.2(1): the key window gates only an unseen registration. */
   if (target === undefined && !(registered && keyInWindow(mutation.key, nowMs))) return { code: 65 };
@@ -106,13 +106,12 @@ function commitLocked(root: string, mutation: WebjobMutation, deps: WriteOptions
     if (line === undefined) return { code: 64 };
     return write(root, nowMs, line) === 0 ? { code: 65, state: "stale" } : { code: 1 };
   }
-  const verdict = target === undefined ? 1 : transition(target, mutation);
+  const verdict = target === undefined ? 1 : transition(target, mutation, outcome);
   if (verdict === 0) { createJournal(root, nowMs); return { code: 0, jobId, state: target!.state, deduped: true }; }
   if (verdict !== 1) return { code: verdict, state: target!.state };
   const appended = write(root, nowMs, serialized.line);
   if (appended !== 0) return { code: appended };
-  const next: ExternalJobState = mutation.kind === "end" ? mapExitCode(mutation.exitCode!)!
-    : mutation.kind === "enqueue" ? "queued" : "running";
+  const next: ExternalJobState = mutation.kind === "end" ? outcome! : mutation.kind === "enqueue" ? "queued" : "running";
   return { code: 0, jobId, state: next, deduped: false };
 }
 

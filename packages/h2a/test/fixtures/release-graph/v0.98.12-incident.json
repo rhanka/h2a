@@ -1,0 +1,35 @@
+{
+  "incident": "v0.98.12 replay (MR-07): the stable was cut from the rc.39 tree while next already carried rc.40 and rc.41 (PR #1006, #1020). Its compiled allow-list stopped at rc.39, so bridges pinned on rc.40 or rc.41 were refused at runtime. Dates and descriptor bodies are fictitious; only the graph shape is replayed.",
+  "now": "2026-12-16T18:00:00.000Z",
+  "windowDays": 14,
+  "candidate": "0.98.12",
+  "candidateAllowList": ["0.98.10", "0.98.11", "0.98.12-rc.38", "0.98.12-rc.39"],
+  "packages": {
+    "@sentropic/h2a": {
+      "id": "sentropic.h2a",
+      "dist-tags": { "latest": "0.98.11", "next": "0.98.12-rc.41" },
+      "time": {
+        "0.98.10": "2026-11-20T12:00:00.000Z",
+        "0.98.11": "2026-11-28T12:00:00.000Z",
+        "0.98.12-rc.37": "2026-12-01T12:00:00.000Z",
+        "0.98.12-rc.38": "2026-12-10T12:00:00.000Z",
+        "0.98.12-rc.39": "2026-12-14T12:00:00.000Z",
+        "0.98.12-rc.40": "2026-12-15T12:00:00.000Z",
+        "0.98.12-rc.41": "2026-12-16T10:00:00.000Z"
+      }
+    },
+    "@sentropic/track": {
+      "id": "sentropic.track",
+      "dist-tags": { "latest": "0.98.11", "next": "0.98.12-rc.41" },
+      "time": {
+        "0.98.10": "2026-11-20T12:00:00.000Z",
+        "0.98.11": "2026-11-28T12:00:00.000Z",
+        "0.98.12-rc.37": "2026-12-01T12:00:00.000Z",
+        "0.98.12-rc.38": "2026-12-10T12:00:00.000Z",
+        "0.98.12-rc.39": "2026-12-14T12:00:00.000Z",
+        "0.98.12-rc.40": "2026-12-15T12:00:00.000Z",
+        "0.98.12-rc.41": "2026-12-16T10:00:00.000Z"
+      }
+    }
+  }
+}
