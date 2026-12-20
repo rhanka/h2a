@@ -40,6 +40,7 @@ import {
 import {
   checkAgyQualifiedVersionWarning,
   classifyCliCommand,
+  consumeCallerWorkspaceAttestation,
   OnboardingLaunchError,
   withAgyStartQueueSync,
   type PaneGuardMode,
@@ -7578,7 +7579,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
         }
         try {
-          trustPreflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd }) : resolveHumanTrustPreflight(profile, cwd);
+          const callerWorkspace =
+            profile === "agy" && sessionClass === "background"
+              ? consumeCallerWorkspaceAttestation({
+                  token: process.env.H2A_RUN_CALLER_WORKSPACE_TOKEN,
+                  launchToken: process.env.H2A_RUN_LAUNCH_TOKEN,
+                  launchId: opts.name,
+                  profile,
+                  cwd,
+                  env: process.env,
+                })
+              : undefined;
+          trustPreflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) }) : resolveHumanTrustPreflight(profile, cwd);
           if (trustPreflight) {
             cwd = trustPreflight.realCwd;
             if (sessionClass === "background") {
@@ -8208,6 +8220,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               attach: opts.headless
                 ? null
                 : { command: "h2a", args: ["attach", only.slug] },
+              ...(trustPreflight?.trustedWorkspacesAdded?.length
+                ? {
+                    trustedWorkspacesAdded: trustPreflight.trustedWorkspacesAdded,
+                    agyTrust: { mode: "settings-override", settingsFileModified: false, addedPaths: trustPreflight.trustedWorkspacesAdded },
+                  }
+                : {}),
               // What was OBSERVED, not what was attempted: the brief was seen in
               // a real composer, submitted, and the agent's CPU then moved.
               ...(only.promptDelivery?.state === "working"
