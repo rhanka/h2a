@@ -100,7 +100,8 @@ import {
   handleH2aFocusBuildResult,
   handleH2aFocusCheck,
   handleH2aFocusSubmitBuild,
-  handleH2aFocusTemplate
+  handleH2aFocusTemplate,
+  type FocusVersionStatusProvider
 } from "./focus.js";
 import {
   createFocusBuildManager,
@@ -219,6 +220,8 @@ export interface CreateMcpServerOptions {
   focusBuildManager?: FocusBuildManager;
   /** Optional base env forwarded to off-loop Focus worker child processes. */
   focusEnv?: Readonly<Record<string, string | undefined>>;
+  /** Optional live served/installed version status provider (central passes DriftSensor snapshot). */
+  focusVersionStatus?: FocusVersionStatusProvider;
   /** Optional tuning overrides when creating a server-local Focus build manager. */
   focusBuildOptions?: Partial<FocusBuildManagerOptions>;
 }
@@ -920,18 +923,28 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
               { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
         }, options.delegationContext?.(), context?.signal);
       case "h2a_focus_build":
-        return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
+        return handleH2aFocusBuild(
+          args,
+          options.workspaceRoot ?? process.cwd(),
+          focusBuildManager,
+          options.focusVersionStatus
+        );
       case "h2a_focus_submit_build":
         return handleH2aFocusSubmitBuild(
           args,
           options.workspaceRoot ?? process.cwd(),
           focusBuildManager,
-          options.focusEnv
+          options.focusEnv,
+          options.focusVersionStatus
         );
       case "h2a_focus_build_result":
-        return handleH2aFocusBuildResult(args, focusBuildManager);
+        return handleH2aFocusBuildResult(args, focusBuildManager, options.focusVersionStatus);
       case "h2a_focus_check":
-        return handleH2aFocusCheck(args, options.workspaceRoot ?? process.cwd());
+        return handleH2aFocusCheck(
+          args,
+          options.workspaceRoot ?? process.cwd(),
+          options.focusVersionStatus
+        );
       case "h2a_focus_template":
         return handleH2aFocusTemplate(args);
       default:
