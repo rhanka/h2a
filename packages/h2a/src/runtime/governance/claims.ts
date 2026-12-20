@@ -25,6 +25,16 @@ export interface ConductorClaimEvent {
 export type ClaimFilterOptions = { readonly gitCommonDir?: string; readonly legacyClaimants?: ReadonlySet<string> };
 export const normalizeGitCommonDir = (dir: unknown): string | undefined => typeof dir === "string" && isAbsolute(dir) ? (safeRealpath(dir) ?? resolve(dir)) : undefined;
 
+/**
+ * switchId prefix marking an operator dead-claim reconcile release
+ * (reconcileDeadConductorClaim). Such a row carries receiver/switchId because
+ * claimJournal requires them on v1 releases, but it is NOT a handover transfer
+ * reservation: attended transfer ids are strict UUIDs (agent-switch validates
+ * them), so no real transfer can collide with this prefix and the vacancy a
+ * reconcile release proves dead stays claimable by a verified session.
+ */
+export const RECONCILE_SWITCH_PREFIX = "reconcile-";
+
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------

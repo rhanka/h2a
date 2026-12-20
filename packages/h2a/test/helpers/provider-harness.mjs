@@ -4,20 +4,20 @@ import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const { H2A_ROOT: root, SCENARIO: scenario } = process.env;
+const { H2A_ROOT: root, SCENARIO: scenario, PROVIDER_HOST: host = "claude", PROVIDER_BIN: bin = "claude" } = process.env;
 const cwd = process.cwd();
 if (process.argv[2] === "launcher") {
   const { providerLaunch } = await import("@sentropic/h2a-runtime/provider-evidence");
   if (scenario === "child") process.env.CLAUDE_CODE_CHILD_SESSION = "fixture";
-  const observe = providerLaunch("claude", "claude", [], cwd, "fixture-run", "human");
+  const observe = providerLaunch(host, bin, [], cwd, "fixture-run", "human");
   delete process.env.CLAUDE_CODE_CHILD_SESSION;
   const leader = process.ppid;
   const terminal = scenario === "tmux" ? "%42" : { applicationFacet: "cli", foregroundProcessGroup: leader };
   const shell = observe(leader, terminal) ?? null;
-  const child = spawn("claude", [], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
+  const child = spawn(bin, [], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
   await once(child, "message");
   const shellFacet = observe(leader, { applicationFacet: "shell", foregroundProcessGroup: leader }) ?? null;
-  const wrongCommand = providerLaunch("claude", "claude", ["--resume", "other"], cwd, "fixture-run", "human");
+  const wrongCommand = providerLaunch(host, bin, ["--resume", "other"], cwd, "fixture-run", "human");
   const mismatch = wrongCommand(leader, terminal) ?? null;
   const launch = observe(leader, terminal) ?? null;
   writeFileSync("launch.json", JSON.stringify({ launch, shell, shellFacet, mismatch, leader, pid: child.pid }));
@@ -30,7 +30,7 @@ if (process.argv[2] === "launcher") {
   const { durableWorkspaceId } = await import("../../dist/runtime/identity/workspace-id.js");
   const { canonicalBytes } = await import("../../dist/runtime/handover/wire.js");
   const fixture = JSON.parse(readFileSync("launch.json", "utf8"));
-  const instance = "claude:fixture:aaaaaaaaaaaa", sessionId = "sess:fixture";
+  const instance = `${host}:fixture:aaaaaaaaaaaa`, sessionId = "sess:fixture";
   let attemptId = "generation-1";
   const server = createMcpServer({ root, workspaceRoot: cwd, focusEnv: { H2A_SESSION_CLASS: "human" },
     transport: scenario === "central" ? "central" : "stdio",
@@ -39,8 +39,8 @@ if (process.argv[2] === "launcher") {
     sendContext: { instance, privateKeyPem: "fixture" } });
   let canonical = "ok", live;
   try {
-    live = server.sessions.open({ instance, sessionId, host: "claude", pid: process.pid,
-      workspace: { id: durableWorkspaceId(cwd), path: cwd, host: "claude", label: "fixture" } });
+    live = server.sessions.open({ instance, sessionId, host, pid: process.pid,
+      workspace: { id: durableWorkspaceId(cwd), path: cwd, host, label: "fixture" } });
     canonicalBytes(live);
   } catch (error) { canonical = String(error?.code ?? error?.message ?? error); }
   const opened = listPresence(root, { sweep: false })[0];
