@@ -1,5 +1,5 @@
 // H1 admission adapters: every supported native CLI (claude, codex, agy,
-// Muse, vibe) routes through its own qualified adapter with a per-attachment
+// muse, vibe) routes through its own qualified adapter with a per-attachment
 // context. The shipped production manifest stays empty; H6 populates it from
 // measured native-client evidence. These tests use fixture manifests only.
 import assert from "node:assert/strict";
@@ -16,7 +16,9 @@ import {
 } from "../dist/runtime/mcp-central-context.js";
 
 const NODE_MAJOR = Number(process.versions.node.split(".")[0]);
-const HOSTS = ["claude", "codex", "agy", "Muse", "vibe"];
+// Canonical lowercase host ids (claim-central inc 3): the capitalized "Muse"
+// drift is gone; central admission and provider evidence agree on "muse".
+const HOSTS = ["claude", "codex", "agy", "muse", "vibe"];
 
 function entry(host, name, version) {
   return {
