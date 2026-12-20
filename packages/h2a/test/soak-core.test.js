@@ -186,9 +186,34 @@ test("soak core: probes parse status payloads and summarize latency percentiles"
   assert.match(failed.error, /central_unavailable/);
 });
 
+test("soak core: startMcpClient detects exit before EOF", async () => {
+  const { createDisposableEnv, startMcpClient } = await import("./soak/fleet.js");
+  const { getHostProfile } = await import("./soak/host-model.js");
+  const workDir = scratchDir("eof-");
+  try {
+    const env = createDisposableEnv(workDir);
+    const client = startMcpClient({
+      hostProfile: getHostProfile("claude"),
+      args: ["-e", "process.exit(3)"],
+      env
+    });
+    try {
+      const exited = await client.waitForExit(2000);
+      assert.equal(exited, true);
+      const snap = client.snapshot();
+      assert.equal(snap.exitedBeforeEof, true);
+      assert.equal(snap.exitCode, 3);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test("soak core: S01 runs under every host profile and emits a valid SLO report", async () => {
   const { runS01 } = await import("./soak/scenarios/s01.js");
-  const { MATRIX_HOST_IDS } = await import("./soak/host-model.js");
+  const { getHostProfile, MATRIX_HOST_IDS } = await import("./soak/host-model.js");
   const { validateSoakReport } = await import("./soak/slo.js");
   const workDir = scratchDir("s01-");
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
@@ -205,7 +230,11 @@ test("soak core: S01 runs under every host profile and emits a valid SLO report"
     assert.ok(a1 && a3 && a15);
     for (const host of MATRIX_HOST_IDS) {
       assert.ok(a1.byHost[host], `A1 missing host ${host}`);
-      assert.ok(["ok", "breach"].includes(a1.byHost[host].status));
+      // Current unmodified binary: registry-bridge hosts exit before EOF (INV-1, assigned to MR-04a);
+      // direct-mcp-serve hosts stay open until stdin EOF. Flip bridge expectation to 0 in MR-04a.
+      const expectedExited = getHostProfile(host).transport === "registry-bridge" ? 1 : 0;
+      assert.equal(a1.byHost[host].value.exitedBeforeEof, expectedExited, `A1 exitedBeforeEof for ${host}`);
+      assert.equal(a1.byHost[host].status, expectedExited === 0 ? "ok" : "breach", `A1 status for ${host}`);
       assert.ok(a3.byHost[host], `A3 missing host ${host}`);
     }
     assert.equal(a15.status, "ok");
