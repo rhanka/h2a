@@ -33,6 +33,21 @@
       "note": "blockage registry rows under the writer mutation lock (domain blockage); reached from tool handlers and CLI verbs"
     },
     {
+      "file": "runtime/governance/operator-seat-grant.ts",
+      "roles": [
+        "central",
+        "cli",
+        "stdio-mcp-serve"
+      ],
+      "primitives": [
+        "withGovernanceLock",
+        "withLockSync",
+        "withWriterMutation"
+      ],
+      "domain": "store",
+      "note": "operator conductor-seat grant/revoke and write-once legacy cutoff capture (#1230): takes the governance-domain writer mutation lock, governance lock, and registry/.lock around hash-chained claim journal appends and cutoff file creation"
+    },
+    {
       "file": "runtime/governance/reconcile.ts",
       "roles": [
         "cli"

@@ -19,7 +19,7 @@
  * UPDATES the row idempotently and keeps it claimable, and an explicit close
  * is never undone by a later open.
  */
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -58,6 +58,7 @@ function boundServer(bus, workspaceRoot, instance = INSTANCE) {
   return createMcpServer({
     root: bus,
     workspaceRoot,
+    sessions: { provider: () => fixtureAttachment(instance) },
     identity: {
       status: () => ({
         state: "identity_ready",
@@ -97,10 +98,11 @@ test("h2a_session_open binds the presence to the identity workspace and it is cl
   const [row] = sessions(bus);
   assert.equal(row.workspace?.id, expectedId, "the row on disk carries the workspace");
 
-  seedClaimHistory(bus, {
+  seedVerifiedClaim(bus, {
     type: "claim", gitCommonDir: join(main, ".git"),
     workspaceId: expectedId,
     instance: INSTANCE,
+    sessionId: opened.session.sessionId,
     at: new Date().toISOString()
   });
   const resolved = server.callTool("h2a_conductor", { workspacePath: main });
@@ -135,10 +137,11 @@ test("a swept presence is repaired by reopening the owner's sessionId (idempoten
   assert.ok(!("error" in third));
   assert.equal(sessions(bus).length, 1);
 
-  seedClaimHistory(bus, {
+  seedVerifiedClaim(bus, {
     type: "claim", gitCommonDir: join(main, ".git"),
     workspaceId: durableWorkspaceId(main),
     instance: INSTANCE,
+    sessionId,
     at: new Date().toISOString()
   });
   assert.equal(conductorFor({ root: bus, workspaceId: durableWorkspaceId(main) }).conductor, INSTANCE);

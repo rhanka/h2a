@@ -16,6 +16,7 @@ import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import type { BrowserAttachment, BrowserDriver } from "./browser/driver.js";
 import type { IdentityWorkerGate, McpIdentityStatus } from "./mcp/identity-state.js";
 import type { FocusBuildManager } from "./mcp/focus-jobs.js";
+import type { FocusVersionStatusProvider } from "./mcp/focus-renderer-identity.js";
 import { CENTRAL_ATTACHMENT_ENV, type CentralMcpAttachment } from "./mcp-central-context.js";
 import type { AttachmentParticipant } from "./handover/participants.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
@@ -69,6 +70,7 @@ export function openCentralAttachment(
   attachmentOptions?: {
     env?: Readonly<Record<string, string | undefined>>;
     focusBuildManager?: FocusBuildManager;
+    focusVersionStatus?: FocusVersionStatusProvider;
     browserDriver?: BrowserDriver;
     browserLeaseLive?: () => boolean;
     /**
@@ -102,7 +104,8 @@ export function openCentralAttachment(
       ...(runExecutor ? { runExecutor } : {}),
       ...(uiRender ? { uiRender } : {}),
       ...(attachmentOptions?.env !== undefined ? { focusEnv: attachmentOptions.env } : {}),
-      ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})
+      ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {}),
+      ...(attachmentOptions?.focusVersionStatus ? { focusVersionStatus: attachmentOptions.focusVersionStatus } : {})
     });
     participant?.bind(mcp);
     const ready = registry ? configureSelectedRegistry(mcp, root, workspace, registry, { context, participant }) : undefined;
@@ -171,7 +174,8 @@ export function openCentralAttachment(
     ...(attachmentOptions?.identityWorkerGate ? { identityWorkerGate: attachmentOptions.identityWorkerGate } : {}),
     onServer(server) { mcp = server; participant?.bind(server); },
     ...(runExecutor ? { runExecutor } : {}),
-    ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {})
+    ...(attachmentOptions?.focusBuildManager ? { focusBuildManager: attachmentOptions.focusBuildManager } : {}),
+    ...(attachmentOptions?.focusVersionStatus ? { focusVersionStatus: attachmentOptions.focusVersionStatus } : {})
   });
   if (!mcp) { controller.abort(); input.end(); throw new Error("central attachment activation failed"); }
   const attachmentServer = mcp as McpServer;

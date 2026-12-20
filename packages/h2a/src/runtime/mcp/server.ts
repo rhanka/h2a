@@ -23,6 +23,10 @@ import {
   handleConductorClaimAsync,
   handleConductorRelease,
   handleConductorReleaseAsync,
+  handleConductorGrant,
+  handleConductorGrantAsync,
+  handleConductorRevoke,
+  handleConductorRevokeAsync,
   handleConductorLaunchCheck,
   handleConductorLaunchCheckAsync,
   handleConductorLaunch,
@@ -100,7 +104,8 @@ import {
   handleH2aFocusBuildResult,
   handleH2aFocusCheck,
   handleH2aFocusSubmitBuild,
-  handleH2aFocusTemplate
+  handleH2aFocusTemplate,
+  type FocusVersionStatusProvider
 } from "./focus.js";
 import {
   createFocusBuildManager,
@@ -219,6 +224,8 @@ export interface CreateMcpServerOptions {
   focusBuildManager?: FocusBuildManager;
   /** Optional base env forwarded to off-loop Focus worker child processes. */
   focusEnv?: Readonly<Record<string, string | undefined>>;
+  /** Optional live served/installed version status provider (central passes DriftSensor snapshot). */
+  focusVersionStatus?: FocusVersionStatusProvider;
   /** Optional tuning overrides when creating a server-local Focus build manager. */
   focusBuildOptions?: Partial<FocusBuildManagerOptions>;
 }
@@ -480,7 +487,9 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       consentTelemetry: options.consentTelemetry ?? (line => writeProcessDiagnostic(line + "\n")),
       ...(options.storeInitialize === false ? { initialize: false } : {})
     });
-  const transport = options.participant ? "central" : options.transport, attachmentId = crypto.randomUUID();
+  const transport = options.participant ? "central" : options.transport;
+  const centralAttachmentId = options.participant?.token?.attachmentId;
+  const attachmentId = centralAttachmentId ?? crypto.randomUUID();
   // The runtime peer is optional. Only direct stdio can supply provider proof.
   let directProvider: typeof import("@sentropic/h2a-runtime/provider-evidence").directProvider | undefined;
   if (transport === "stdio") {
@@ -500,7 +509,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         e.cwd === request.workspace?.path && request.instance.startsWith(e.host + ":") && (!request.host || request.host === e.host);
       // Session rows are canonical JSON in checkpoints: never nest an undefined attemptId.
       return { providerTransport: transport,
-        providerEvidence: proven ? (attemptId === undefined ? e : { ...e, attemptId }) : undefined };
+        providerEvidence: proven ? (attemptId === undefined ? e : { ...e, attemptId }) : undefined,
+        ...(centralAttachmentId !== undefined ? { attachmentId: centralAttachmentId } : {}) };
     },
     autoHeartbeat: false,
     ...(options.sessions ?? {})
@@ -843,6 +853,16 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
         });
       case "h2a_conductor_release":
         return handleConductorRelease(store.paths.root, args as never);
+      case "h2a_conductor_grant":
+        return handleConductorGrant(store.paths.root, args as never, {
+          grantor: options.getSendContext?.() ?? options.sendContext,
+          ...(options.focusEnv !== undefined ? { env: options.focusEnv } : {})
+        });
+      case "h2a_conductor_revoke":
+        return handleConductorRevoke(store.paths.root, args as never, {
+          grantor: options.getSendContext?.() ?? options.sendContext,
+          ...(options.focusEnv !== undefined ? { env: options.focusEnv } : {})
+        });
       case "h2a_conductor_launch_check":
         return handleConductorLaunchCheck(store.paths.root, args as never);
       case "h2a_conductor_launch":
@@ -920,18 +940,28 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
               { ...request, action: "launch", reason: "h2a_run", workspace: args?.workspace }, request));
         }, options.delegationContext?.(), context?.signal);
       case "h2a_focus_build":
-        return handleH2aFocusBuild(args, options.workspaceRoot ?? process.cwd(), focusBuildManager);
+        return handleH2aFocusBuild(
+          args,
+          options.workspaceRoot ?? process.cwd(),
+          focusBuildManager,
+          options.focusVersionStatus
+        );
       case "h2a_focus_submit_build":
         return handleH2aFocusSubmitBuild(
           args,
           options.workspaceRoot ?? process.cwd(),
           focusBuildManager,
-          options.focusEnv
+          options.focusEnv,
+          options.focusVersionStatus
         );
       case "h2a_focus_build_result":
-        return handleH2aFocusBuildResult(args, focusBuildManager);
+        return handleH2aFocusBuildResult(args, focusBuildManager, options.focusVersionStatus);
       case "h2a_focus_check":
-        return handleH2aFocusCheck(args, options.workspaceRoot ?? process.cwd());
+        return handleH2aFocusCheck(
+          args,
+          options.workspaceRoot ?? process.cwd(),
+          options.focusVersionStatus
+        );
       case "h2a_focus_template":
         return handleH2aFocusTemplate(args);
       default:
@@ -1012,6 +1042,14 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       if (name === "h2a_conductor_claim") return handleConductorClaimAsync(store.paths.root, args as never,
         { identity: identityStatus(), env: options.focusEnv, provider, transport });
       if (name === "h2a_conductor_release") return handleConductorReleaseAsync(store.paths.root, args as never);
+      if (name === "h2a_conductor_grant") return handleConductorGrantAsync(store.paths.root, args as never, {
+        grantor: options.getSendContext?.() ?? options.sendContext,
+        ...(options.focusEnv !== undefined ? { env: options.focusEnv } : {})
+      });
+      if (name === "h2a_conductor_revoke") return handleConductorRevokeAsync(store.paths.root, args as never, {
+        grantor: options.getSendContext?.() ?? options.sendContext,
+        ...(options.focusEnv !== undefined ? { env: options.focusEnv } : {})
+      });
       if (name === "h2a_conductor_launch_check") {
         return handleConductorLaunchCheckAsync(store.paths.root, args as never);
       }

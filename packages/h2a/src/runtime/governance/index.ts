@@ -12,9 +12,30 @@ export {
   foldActiveClaims,
   reassertHeldConductorClaim,
   CLAIM_CONFLICT_CODE,
+  OPERATOR_GRANT_ASSURANCE,
+  LEGACY_CLAIM_ASSURANCE,
+  LEGACY_CLAIM_CUTOFF_FILE,
+  readLegacyClaimCutoff,
+  isQualifiedLegacyClaim,
+  DEFAULT_GRANT_TTL_MS,
+  MAX_GRANT_TTL_MS,
   type ClaimReassertResult,
-  type ConductorClaimEvent
+  type ConductorClaimEvent,
+  type ConductorGrantAssurance,
+  type ConductorSeatAssurance,
+  type LegacyClaimCutoff,
+  type ConductorGrantorRef,
+  type ConductorGranteeRef
 } from "./claims.js";
+
+export {
+  grantConductorSeat,
+  revokeConductorSeat,
+  resolveActiveOperatorGrant,
+  captureLegacyClaimCutoff,
+  type GrantConductorSeatInput,
+  type RevokeConductorSeatInput
+} from "./operator-seat-grant.js";
 
 export {
   reassertAttachment,

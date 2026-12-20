@@ -36,6 +36,7 @@ import { inspectInstalledPayload, npmLayoutOf } from "./handover/unmanaged-insta
 import { centralMcpMarkerPath, markerDirectory, readCentralClientMarker, type CentralMcpPathsOptions } from "./mcp-central-discovery.js";
 import { centralDaemonEnvironment } from "./mcp-central-start.js";
 import { centralSettings, isMemoryConfigured } from "./mcp-central-policy.js";
+import { BRIDGE_VERSION_RELOAD_HINT, detectBridgeVersionSkew } from "./mcp-version-alignment.js";
 
 export const UNMANAGED_HANDOVER_DEFAULTS = Object.freeze({
   drainTimeoutMs: 10_000,
@@ -682,10 +683,12 @@ export async function centralStatusReport(paths: CentralMcpPathsOptions = {}, en
   const sensor = typeof base.driftDetected === "boolean";
   const driftDetected = sensor ? base.driftDetected as boolean
     : Boolean(servedVersion && installedVersion && servedVersion !== installedVersion);
+  const bridgeVersionDrift = detectBridgeVersionSkew(base.transports, installedVersion ?? servedVersion);
   return { ...base, servedVersion, installedVersion, entryDigest: base.entryDigest ?? null,
     installedEntryDigest: base.installedEntryDigest ?? installed?.entryDigest ?? null, driftDetected,
     driftSource: sensor ? "central-sensor" : "local-observation", installation: base.installation ?? installation,
-    handoverProtocol: base.handoverProtocol ?? null };
+    handoverProtocol: base.handoverProtocol ?? null, bridgeVersionDrift,
+    ...(bridgeVersionDrift.length > 0 ? { bridgeVersionHint: BRIDGE_VERSION_RELOAD_HINT } : {}) };
 }
 
 function executeAllowed(context: CentralToolContext): { ok: true; instance: string; roles: readonly string[] } | { ok: false; error: string } {

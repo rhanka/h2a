@@ -11,6 +11,7 @@ import {
   type FocusWorkerPayload,
   type FocusWorkerResult
 } from "./focus-jobs.js";
+import { readFocusRendererIdentity } from "./focus-renderer-identity.js";
 
 async function readStdinUtf8(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -33,12 +34,14 @@ async function runWorker(): Promise<void> {
     emitResult({
       ok: false,
       error: `invalid Focus worker payload: ${message}`,
-      refusals: [{ code: "invalid_worker_payload", message }]
+      refusals: [{ code: "invalid_worker_payload", message }],
+      rendererIdentity: readFocusRendererIdentity("svelte")
     });
     process.exitCode = 1;
     return;
   }
 
+  const renderer = payload.options?.renderer === "vue" ? "vue" : "svelte";
   let document: unknown;
   try {
     document = JSON.parse(readFileSync(payload.input, "utf8")) as unknown;
@@ -47,7 +50,8 @@ async function runWorker(): Promise<void> {
     emitResult({
       ok: false,
       error: message,
-      refusals: [{ code: "invalid_json", message }]
+      refusals: [{ code: "invalid_json", message }],
+      rendererIdentity: readFocusRendererIdentity(renderer)
     });
     return;
   }
@@ -61,7 +65,8 @@ async function runWorker(): Promise<void> {
       emitResult({
         ok: false,
         error: message,
-        refusals: [{ path: "$.previousManifest", code: "invalid_json", message }]
+        refusals: [{ path: "$.previousManifest", code: "invalid_json", message }],
+        rendererIdentity: readFocusRendererIdentity(renderer)
       });
       return;
     }
@@ -149,6 +154,9 @@ async function runWorker(): Promise<void> {
       ...(payload.output !== undefined ? { output: payload.output } : {}),
       bytes: wantHtml ? outputBytes : artifactBytes,
       warnings: bundle.warnings,
+      rendererIdentity: readFocusRendererIdentity(renderer, {
+        rendererSha256: bundle.renderBundle.build.rendererSha256
+      }),
       ...(publishResult !== undefined ? { publish: publishResult } : {})
     });
   } catch (error) {
@@ -156,7 +164,8 @@ async function runWorker(): Promise<void> {
     emitResult({
       ok: false,
       error: message,
-      refusals
+      refusals,
+      rendererIdentity: readFocusRendererIdentity(renderer)
     });
   }
 }
