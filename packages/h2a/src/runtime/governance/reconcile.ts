@@ -53,10 +53,14 @@ export function proveClaimHolderDeath(evidence: { agentProcessIdentity?: Record<
 ): ReconcileDeathProof | "alive" | "unknown" {
   const recorded = evidence?.agentProcessIdentity;
   if (!recorded || typeof recorded.pid !== "number" || typeof recorded.startTime !== "number") return "unknown";
-  const verdict = ownerLiveness({ processIdentity: recorded }, current, observe);
+  // Capture the kernel observation ownerLiveness relies on so the proof label
+  // reuses it instead of re-reading /proc (a second read could race and
+  // mislabel the proof; death itself is already proven by the first read).
+  let observed: ReturnType<typeof observeProcess> | undefined;
+  const verdict = ownerLiveness({ processIdentity: recorded }, current, (pid) => (observed = observe(pid)));
   if (verdict !== "dead") return verdict;
   return recorded.bootId !== current.bootId ? "stale-boot"
-    : observe(recorded.pid as number).absent ? "pid-gone" : "start-time-changed";
+    : observed?.absent ? "pid-gone" : "start-time-changed";
 }
 
 export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): ReconcileDeadClaimResult {
@@ -74,6 +78,15 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   const instance = canonicalAddress(input.instance);
   let journal: ReturnType<typeof claimJournal>;
   try { journal = claimJournal(canonical); } catch { return refuse("claim-journal-reconciliation-required"); }
+  // Without a workspacePath binding the workspaceId alone cannot prove the
+  // clone: refuse when its events span several git common dirs (the same
+  // claim-clone-ambiguous rule conductorFor applies, conductor.ts:127-130).
+  if (!binding) {
+    const dirs = new Set(journal.events
+      .filter(e => canonicalAddress(e.workspaceId) === canonicalAddress(workspaceId))
+      .map(e => normalizeGitCommonDir(e.gitCommonDir)));
+    if (dirs.size > 1) return refuse("claim-clone-ambiguous");
+  }
   let standing: ReturnType<typeof foldActiveClaims>;
   try {
     standing = foldActiveClaims(journal.events, workspaceId,
@@ -100,7 +113,7 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
         const fresh = claimJournal(canonical);
         if (fresh.revision !== journal.revision) throw new Error("claim-revision-changed");
         const last = fresh.events.filter(e => canonicalAddress(e.instance) === instance
-          && canonicalAddress(e.workspaceId) === canonicalAddress(workspaceId)).at(-1);
+          && [workspaceId, ...(binding ? [binding.legacyWorkspaceId] : [])].includes(canonicalAddress(e.workspaceId))).at(-1);
         if (last && at <= last.at) throw new Error("claim-order-ambiguous");
         const common = normalizeGitCommonDir(event.gitCommonDir) ?? gitCommonDir;
         const sessionId = (event as { sessionId?: string }).sessionId;
@@ -114,6 +127,9 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
       }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
   } catch (error) {
     const message = (error as Error).message;
+    // An uninitialized store (missing registry/ lock dir) is unavailable, not
+    // a torn journal needing reconciliation (review m-5).
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return refuse("claim-journal-unavailable");
     return refuse(["claim-revision-changed", "claim-order-ambiguous", "claim-clone-unknown"].includes(message)
       ? message : "claim-journal-reconciliation-required");
   }
