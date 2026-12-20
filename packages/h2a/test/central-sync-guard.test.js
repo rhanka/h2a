@@ -108,6 +108,35 @@ test("the guard reports a second sync call on an allow-listed line", async () =>
   assert.deepEqual(two, []);
 });
 
+// MR-10 scope ruling (2026-12-19) addition A1: an allow-list entry carries a
+// count (default 1) of audited occurrences per "<file>:<line> <callee>" key.
+// More sites than the count is a finding; fewer is a stale finding.
+test("an allow-list entry carries a count of audited occurrences per site", async () => {
+  const guard = await loadGuard();
+  const file = join(scratchDir(), "probe.ts");
+  writeFileSync(file, [
+    'import { readFileSync } from "node:fs";',
+    'const a = readFileSync("x"); const b = readFileSync("y");',
+    ""
+  ].join("\n"));
+  const sites = guard.scanFile(file);
+  assert.equal(sites.length, 2);
+  // The ruling's shape: { count, reason } per site, count defaults to 1.
+  const one = guard.findUnlisted({ "probe.ts": sites }, { "probe.ts:2 readFileSync": { count: 1, reason: "audited" } });
+  assert.equal(one.length, 1, "a second call beyond the entry count must be reported");
+  assert.match(one[0], /probe\.ts:2 readFileSync/);
+  // count 2 audits both occurrences on the line: the line clears.
+  const two = guard.findUnlisted({ "probe.ts": sites }, { "probe.ts:2 readFileSync": { count: 2, reason: "audited" } });
+  assert.deepEqual(two, []);
+  // A missing count defaults to 1: the plain string form still audits one call.
+  const dflt = guard.findUnlisted({ "probe.ts": sites }, { "probe.ts:2 readFileSync": "audited" });
+  assert.equal(dflt.length, 1, "an entry without count defaults to 1");
+  // Fewer sites than the count is a stale finding, not silence.
+  const stale = guard.findUnlisted({ "probe.ts": sites.slice(0, 1) }, { "probe.ts:2 readFileSync": { count: 2, reason: "audited" } });
+  assert.equal(stale.length, 1, "fewer sites than the audited count must be reported as stale");
+  assert.match(stale[0], /stale/);
+});
+
 test("the real central loop files produce exactly the audited allow-list", async () => {
   const guard = await loadGuard();
   const { unlisted, listed } = guard.checkRepo(root);
