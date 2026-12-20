@@ -51,6 +51,20 @@ test('M-a4: cli-registry.ts does not exit 2 on transient central_unavailable (so
     'operator pause refusal must be preserved (intentional stop)');
 });
 
+// M-a5: storm jitter & non-destructive ensure — verify the source-level change.
+test('M-a5: shim-bridge.js runs a load-bounded probe before ensureReplacement (source check)', () => {
+  const ROOT = process.cwd();
+  const src = readFileSync(join(ROOT, 'packages', 'h2a', 'src', 'runtime', 'handover', 'shim-bridge.js'), 'utf8');
+  // M-a5: before ensureReplacement(), a longer-timeout probe (2s) gives a
+  // slow-but-alive central time to answer, preventing 16 shims from piling
+  // onto launchCentral() during a benign attach storm.
+  const ensureSection = src.slice(src.indexOf('M-a5:'), src.indexOf('await ensureReplacement()', src.indexOf('M-a5:')));
+  assert.ok(ensureSection.includes('centralMcpPing'), 
+    'M-a5: a load-bounded probe must run before ensureReplacement()');
+  assert.ok(ensureSection.includes('2000'),
+    'M-a5: the probe must use a longer timeout (2s) than the handshake (1.5s)');
+});
+
 test('M-a1 part 1: initialize answers locally within 500ms when central handshake is delayed beyond 1.5s', async t => {
   let tick = null;
   const interval = globalThis.setInterval;

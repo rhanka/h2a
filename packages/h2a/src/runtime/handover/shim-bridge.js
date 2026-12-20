@@ -520,6 +520,15 @@ export async function bridgeCentralMcpStdio(options) {
               // only becomes provable on the next recovery tick.
               const identity = currentIdentity();
               if (ownerLiveness(owner.marker, identity) === 'dead') checkDeadOwnerRelaunch(owner.marker, identity);
+              // M-a5: before ensuring a replacement, run one more load-bounded
+              // probe with a longer timeout. Under a 16-session attach storm
+              // the central is alive but slow; a single 500ms ping can time out
+              // on a healthy central. A 2s probe gives it time to answer,
+              // preventing 16 shims from piling onto launchCentral().
+              if (ownerLiveness(owner.marker, identity) !== 'dead') {
+                const probe = await centralMcpPing(owner.marker.endpoint, 2000).catch(() => ({ kind: 'ambiguous' }));
+                if (probe.kind === 'generation' && probe.generation === owner.generation) throw handshakeError;
+              }
               await ensureReplacement();
               marker = readCentralClientMarker(markerPath);
               if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
