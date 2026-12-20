@@ -1092,7 +1092,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_remote_status",
     description:
-      "Remote-control status (safe direction). Reports link, agent and kill-flag state via the same service as the `h2a remote status` CLI verb; every verb needs H2A_REMOTE_CONTROL=1. Never run `h2a remote enrol`, `h2a remote up` or `h2a remote on` — those are terminal-only verbs for the human at the terminal.",
+      "Remote-control status (safe direction). Reports link, agent and kill-flag state via the same service as the `h2a remote status` CLI verb; enabled by default (`H2A_REMOTE_CONTROL=0` disables it). Never run `h2a remote up` or `h2a remote on` — those are terminal-only verbs for the human at the terminal.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -1102,7 +1102,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_remote_off",
     description:
-      "Remote-control off (safe direction). Stops sharing one session from the site via the same service as the `h2a remote off` CLI verb; needs H2A_REMOTE_CONTROL=1. Never run `h2a remote enrol`, `h2a remote up` or `h2a remote on` — those are terminal-only verbs for the human at the terminal.",
+      "Remote-control off (safe direction). Stops sharing one session from the site via the same service as the `h2a remote off` CLI verb; enabled by default (`H2A_REMOTE_CONTROL=0` disables it). Never run `h2a remote up` or `h2a remote on` — those are terminal-only verbs for the human at the terminal.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1114,7 +1114,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_remote_kill",
     description:
-      "Remote-control kill (safe direction). Releases remote leases, closes the link, stops the agent and sets the local kill flag via the same service as the `h2a remote kill` CLI verb; needs H2A_REMOTE_CONTROL=1. Never run `h2a remote enrol`, `h2a remote up` or `h2a remote on` — those are terminal-only verbs for the human at the terminal.",
+      "Remote-control kill (safe direction). Releases remote leases, closes the link, stops the agent and sets the local kill flag via the same service as the `h2a remote kill` CLI verb; enabled by default (`H2A_REMOTE_CONTROL=0` disables it). Never run `h2a remote up` or `h2a remote on` — those are terminal-only verbs for the human at the terminal.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -1124,7 +1124,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_remote_rc",
     description:
-      "Remote-control /h2a:rc (request-only). Asks to share the caller's attached session from a linked workspace; it never approves, starts the agent or shares anything. Only the human approves, on a trusted local prompt; until the workspace is linked the request pauses locally. Takes no argument; needs H2A_REMOTE_CONTROL=1.",
+      "Remote-control /h2a:rc (request-only). Asks to share the caller's attached session from a linked workspace; it never approves, starts the agent or shares anything. Only the human approves, on a trusted local prompt; until the workspace is linked the request pauses locally. Takes no argument; enabled by default (`H2A_REMOTE_CONTROL=0` disables it).",
     inputSchema: {
       type: "object",
       properties: {},

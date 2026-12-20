@@ -13,13 +13,12 @@ You have exactly three remote-control MCP tools, the safe directions only:
 - `h2a_remote_off` — stop sharing one session from the site (same service as the `h2a remote off` CLI verb).
 - `h2a_remote_kill` — release remote leases, close the link, stop the agent and set the local kill flag (same service as the `h2a remote kill` CLI verb).
 
-Every tool needs `H2A_REMOTE_CONTROL=1` on the workstation. When it is off, report the refusal as-is; do not retry around it.
+Remote control is enabled by default on the workstation (`H2A_REMOTE_CONTROL=0` disables it). When it is off, report the refusal as-is; do not retry around it.
 
 ## What is terminal-only, never an agent action
 
-Enrolling, starting or switching the agent on, and revoking the node key, are terminal-only verbs for the human at an interactive terminal. There is no MCP tool for them by construction. Never run them yourself from Bash and never ask the user to type them into this chat. Print the command and stop:
+Starting or switching the agent on, and revoking the node key, are terminal-only verbs for the human at an interactive terminal. There is no MCP tool for them by construction. Never run them yourself from Bash and never ask the user to type them into this chat. Print the command and stop:
 
-- `h2a remote enrol --confirm enrol` — enroll this workstation node on the remote-control site.
 - `h2a remote up --confirm up` — start the per-account agent.
 - `h2a remote on <session> --confirm on` — share a session with the site.
 - `h2a remote revoke --confirm revoke` — revoke the node key on the site, then delete it locally.
