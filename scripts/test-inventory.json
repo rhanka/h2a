@@ -735,6 +735,12 @@
   "packages/h2a/test/mcp-startup-contention.test.js": [],
   "packages/h2a/test/mcp-stdio.test.js": [],
   "packages/h2a/test/mcp-storage-readonly.test.js": [],
+  "packages/h2a/test/mcp-tool-admission.test.js": [
+    "the admission card template exists with the nine fixed fields of contract section 12",
+    "every card in docs/contracts/tool-admissions is well formed",
+    "the gate refuses an added name with no card, an empty verdict, or a placement that differs from the verdict",
+    "every name added to the golden list since the merge base carries an admission card"
+  ],
   "packages/h2a/test/memory-admit-client.test.js": [],
   "packages/h2a/test/memory-contracts-drift-guard.test.js": [],
   "packages/h2a/test/memory-d11-ceremony.test.js": [],
