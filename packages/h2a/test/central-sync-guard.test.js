@@ -179,7 +179,11 @@ test("the four direct mcp-central-* helpers are scope files with audited entries
   for (const rel of helpers) {
     const sites = guard.scanFile(join(root, "packages/h2a/src", rel));
     assert.ok(sites.length > 0, `${rel} must have sync sites`);
-    const findings = guard.findUnlisted({ [rel]: sites }, allowlist);
+    // Only this file's entries: findUnlisted flags allow-list keys with no
+    // scanned site as stale, so the other files' entries must stay out.
+    const own = Object.fromEntries(Object.entries(allowlist).filter(([k]) => k.startsWith(`${rel}:`)));
+    assert.ok(Object.keys(own).length > 0, `${rel} must have audited allow-list entries`);
+    const findings = guard.findUnlisted({ [rel]: sites }, own);
     assert.deepEqual(findings, [], `${rel} sites must all be allow-listed with a reason`);
   }
   // The operator helper carries the spawnSync the ruling calls out.

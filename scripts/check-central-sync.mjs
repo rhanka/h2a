@@ -20,7 +20,12 @@ export const SCOPE_FILES = [
   "runtime/mcp-central.ts", "runtime/mcp-central-attachment.ts",
   "runtime/mcp/server.ts", "runtime/mcp/handlers.ts", "runtime/mcp/stdio.ts",
   "runtime/mcp/index.ts", "runtime/mcp/tools.ts", "runtime/mcp/sessions.ts",
-  "runtime/mcp/notifications.ts"
+  "runtime/mcp/notifications.ts",
+  // Ruling A3 (review MINOR-9, first part): every runtime/mcp-central*.ts
+  // module imported directly by a scope file. The runtime/mcp/* helpers named
+  // in MINOR-9 go to MR-10c/MR-10d.
+  "runtime/mcp-central-policy.ts", "runtime/mcp-central-context.ts",
+  "runtime/mcp-central-discovery.ts", "runtime/mcp-central-operator.ts"
 ];
 
 // Audited allow-list, measured on the MR-10 base (2026-12-20). Key:
@@ -52,7 +57,31 @@ export const ALLOWLIST = {
   "runtime/mcp/stdio.ts:400 unlinkSync": "readiness ACK: best-effort temp cleanup, once per serve start",
   "runtime/mcp/stdio.ts:1148 readFileSync": "cluster-mesh activation: reads the identity signing key once per activation",
   "runtime/mcp/stdio.ts:1168 readFileSync": "activation fallback: reads the identity signing key when not prepared",
-  "runtime/mcp/stdio.ts:1248 readFileSync": "activation fallback, second site: reads the identity signing key when not prepared"
+  "runtime/mcp/stdio.ts:1248 readFileSync": "activation fallback, second site: reads the identity signing key when not prepared",
+  // mcp-central-policy.ts — attachment admission and central settings reads.
+  "runtime/mcp-central-policy.ts:86 existsSync": "attachment admission: checks the operator pause record exists before reading it, once per attach diagnosis",
+  "runtime/mcp-central-policy.ts:92 readFileSync": "attachment admission: fallback parse of the pause record when the state reader fails, once per attach diagnosis",
+  "runtime/mcp-central-policy.ts:171 existsSync": "centralConfigPath: picks the h2a config directory when it exists, once per settings read",
+  "runtime/mcp-central-policy.ts:193 readFileSync": "centralSettings: reads the central config file once per settings read (boot and routing decisions)",
+  "runtime/mcp-central-policy.ts:209 readFileSync": "readCentralMemoryConfig: reads the central config file once per memory-config check",
+  // mcp-central-context.ts — attachment context capture reads /proc.
+  "runtime/mcp-central-context.ts:38 readFileSync": "attachment context: reads the parent process cmdline from /proc once per attach",
+  "runtime/mcp-central-context.ts:44 readFileSync": "attachment context: reads own cgroup from /proc once per attach",
+  // mcp-central-discovery.ts — marker rendezvous validation.
+  "runtime/mcp-central-discovery.ts:187 lstatSync": "readCentralClientMarker: validates the runtime base directory ownership and mode, once per marker read",
+  "runtime/mcp-central-discovery.ts:189 lstatSync": "readCentralClientMarker: validates the marker parent directory ownership and mode, once per marker read",
+  "runtime/mcp-central-discovery.ts:192 lstatSync": "readCentralClientMarker: validates the marker file ownership and mode, once per marker read",
+  "runtime/mcp-central-discovery.ts:198 readFileSync": "readCentralClientMarker: reads the marker token from the private rendezvous file, once per marker read",
+  // mcp-central-operator.ts — operator stop/compact/residue paths.
+  "runtime/mcp-central-operator.ts:23 mkdirSync": "operator stop: creates the state directory 0700 before writing the pause record, once per stop",
+  "runtime/mcp-central-operator.ts:120 existsSync": "central compact: checks the state directory exists before restoring, once per compact",
+  "runtime/mcp-central-operator.ts:188 mkdirSync": "central compact: creates the canonical root 0700 before establishing writer control, once per compact",
+  "runtime/mcp-central-operator.ts:237 spawnSync": "residue report: git ls-files per candidate entry to tell tracked from untracked, once per candidate host config (operator CLI path, not a central handler)",
+  "runtime/mcp-central-operator.ts:251 existsSync": "residue report: checks a candidate host config exists before reading it, once per candidate",
+  "runtime/mcp-central-operator.ts:251 lstatSync": "residue report: confirms the candidate is a regular file, once per candidate",
+  "runtime/mcp-central-operator.ts:251 readFileSync": "residue report: reads the candidate host config to detect the mcp-central-connect entry, once per candidate",
+  "runtime/mcp-central-operator.ts:258 readFileSync": "residue report repair: re-reads the candidate config to preserve a prior automatic opt-in, once per repaired candidate",
+  "runtime/mcp-central-operator.ts:279 existsSync": "residue report: checks the repo-store sentinel files exist, once per sentinel path"
 };
 
 const SYNC_NAME = /Sync$/;
@@ -89,6 +118,14 @@ export function scanFile(path) {
 }
 const key = (file, site) => `${file}:${site.line} ${site.name}`;
 
+// The audited allow-list for a repo root. Today the entries live inline in
+// ALLOWLIST; ruling A4 moves them to docs/contracts/central-sync-allowlist.json
+// (docs is excluded from the production-line budget, like MR-22's
+// writer-inventory.json). Callers go through this loader, not the constant.
+export function loadAllowlist(root) {
+  return ALLOWLIST;
+}
+
 // Findings: sites beyond an entry's audited count, plus stale entries.
 // Occurrences are counted per "<file>:<line> <callee>" key (ruling A1,
 // review BLOCKING-2): an entry audits `count` calls on the site (default 1),
@@ -116,7 +153,7 @@ export function findUnlisted(scanned, allowlist) {
 
 // Scans the scope files under <root>/packages/h2a/src against ALLOWLIST.
 // Returns { unlisted, listed } where listed counts matched sites.
-export function checkRepo(root, allowlist = ALLOWLIST) {
+export function checkRepo(root, allowlist = loadAllowlist(root)) {
   const scanned = {};
   for (const rel of SCOPE_FILES) {
     const sites = scanFile(join(root, "packages/h2a/src", rel));
