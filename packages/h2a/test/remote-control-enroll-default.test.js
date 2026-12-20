@@ -1,14 +1,17 @@
-// Owner rc.10 requests:
-// (1) `enroll` (two l) is the canonical remote-control verb; `enrol` stays a
-//     backward-compatible alias with the same behaviour.
-// (2) Remote control is ENABLED BY DEFAULT: no variable needed. Disabling is
-//     explicit (`H2A_REMOTE_CONTROL=0`), and the kill switch keeps priority.
+// PR-A / A2 (SUPPORT-PASS B4):
+// (1) `remote enrol` and `remote enroll` are BOTH removed (no alias, no stub);
+//     typing either yields the unknown-subcommand refusal. Enrollment lives
+//     only at `h2a cluster enroll` (landing with its behaviour in PR-B).
+// (2) Remote control is ENABLED BY DEFAULT: unset or empty (and "1") enable it.
+//     Explicit off values ("0", "false", "off", "no", "disabled") and unknown
+//     values disable it. The kill switch (`H2A_REMOTE_OFF`, kill file) still wins.
+// (3) skills/remote/SKILL.md and skills/rc/SKILL.md name no remote enrol(l) command.
 // Every case runs under a temporary store root and config dir derived from
 // TMPDIR; no live state and no network.
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { runCli, renderCliHelp, createMcpServer, createLocalStore } from "../dist/index.js";
@@ -43,51 +46,50 @@ function captureStreams() {
   };
 }
 
-test("enroll is the canonical verb; enrol is not listed as canonical", () => {
-  assert.equal(REMOTE_CONTROL_VERBS.includes("enroll"), true);
+test("enrol and enroll are both removed from remote control verb lists", () => {
+  assert.equal(REMOTE_CONTROL_VERBS.includes("enroll"), false);
   assert.equal(REMOTE_CONTROL_VERBS.includes("enrol"), false);
-  assert.equal(REMOTE_CONTROL_GATED_VERBS.includes("enroll"), true);
+  assert.equal(REMOTE_CONTROL_GATED_VERBS.includes("enroll"), false);
   assert.equal(REMOTE_CONTROL_GATED_VERBS.includes("enrol"), false);
 });
 
-test("remote enroll and the remote enrol alias reach the same service", () => {
+test("service refuses both remote enroll and remote enrol as unknown subcommands", () => {
   const dirs = makeRoot();
   try {
     const env = { XDG_CONFIG_HOME: dirs.config };
-    for (const [typed, confirm] of [["enroll", "enroll"], ["enrol", "enrol"], ["enrol", "enroll"]]) {
-      const r = runRemoteControlVerb(typed, { root: dirs.root, env, isInteractive: true, confirm });
-      assert.equal(r.ok, true, `${typed} --confirm ${confirm}: ${JSON.stringify(r)}`);
-      assert.equal(r.verb, "enroll");
+    for (const typed of ["enroll", "enrol"]) {
+      const r = runRemoteControlVerb(typed, { root: dirs.root, env, isInteractive: true, confirm: typed });
+      assert.equal(r.ok, false, `${typed} must be refused`);
+      assert.equal(r.reason, "unknown-subcommand", `${typed}: ${JSON.stringify(r)}`);
+      const listed = r.message.slice(r.message.indexOf("("));
+      assert.doesNotMatch(listed, /\benrol\b|\benroll\b/, `unknown-subcommand list must not advertise ${typed}: ${r.message}`);
     }
-    const gated = runRemoteControlVerb("enrol", { root: dirs.root, env, isInteractive: false, confirm: "enrol" });
-    assert.equal(gated.ok, false);
-    assert.equal(gated.reason, "terminal-gate");
-    assert.match(gated.message, /--confirm enroll/);
   } finally {
     rmSync(dirs.base, { recursive: true, force: true });
   }
 });
 
-test("CLI accepts remote enroll and remote enrol (terminal gate, never unknown subcommand)", async () => {
+test("CLI refuses both remote enroll and remote enrol as unknown subcommands", async () => {
   const dirs = makeRoot();
   try {
     for (const verb of ["enroll", "enrol"]) {
       const { streams, err } = captureStreams();
       const rc = await runCli(["remote", verb, "--root", dirs.root], streams, { env: { XDG_CONFIG_HOME: dirs.config } });
       assert.equal(rc, 1);
-      assert.doesNotMatch(err(), /unknown subcommand/);
-      assert.match(err(), /h2a remote enroll: requires an interactive terminal/);
+      assert.match(err(), /unknown subcommand/);
+      assert.doesNotMatch(err(), /requires an interactive terminal/);
     }
   } finally {
     rmSync(dirs.base, { recursive: true, force: true });
   }
 });
 
-test("remote control is enabled with no variable; only an explicit off value disables it", () => {
+test("remote control is enabled when unset, empty or 1; explicit off and unknown values disable it", () => {
   assert.equal(isRemoteControlEnabled({}), true);
   assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "" }), true);
+  assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "   " }), true);
   assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "1" }), true);
-  for (const off of ["0", "false", "off", "no", " OFF "]) {
+  for (const off of ["0", "false", "off", "no", "disabled", " OFF ", "true", "yes", "maybe", "2"]) {
     assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: off }), false, `${JSON.stringify(off)} must disable`);
   }
 });
@@ -151,10 +153,21 @@ test("the kill switch still wins over the default-on flag", () => {
   }
 });
 
-test("help lists remote enroll with no variable and never shows enrol as canonical", () => {
+test("help lists remote status with no variable, omits remote enrol/enroll, and hides remote verbs on 0", () => {
   const help = renderCliHelp({});
-  assert.match(help, /h2a remote enroll \[--root <path>\] \[--confirm enroll\]/);
+  assert.match(help, /h2a remote status \[--root <path>\]/);
   assert.doesNotMatch(help, /h2a remote enrol\b/);
+  assert.doesNotMatch(help, /h2a remote enroll\b/);
   assert.doesNotMatch(help, /needs H2A_REMOTE_CONTROL=1/);
-  assert.doesNotMatch(renderCliHelp({ H2A_REMOTE_CONTROL: "0" }), /h2a remote enroll/);
+  assert.doesNotMatch(renderCliHelp({ H2A_REMOTE_CONTROL: "0" }), /h2a remote status/);
+});
+
+test("remote and rc skills name no remote enrol(l) command and reflect default-on", () => {
+  const remoteSkill = readFileSync(new URL("../skills/remote/SKILL.md", import.meta.url), "utf8");
+  const rcSkill = readFileSync(new URL("../skills/rc/SKILL.md", import.meta.url), "utf8");
+  for (const [name, text] of [["remote", remoteSkill], ["rc", rcSkill]]) {
+    assert.doesNotMatch(text, /h2a remote enrol\b/, `${name} skill must not name h2a remote enrol`);
+    assert.doesNotMatch(text, /h2a remote enroll\b/, `${name} skill must not name h2a remote enroll`);
+    assert.doesNotMatch(text, /needs `H2A_REMOTE_CONTROL=1`|`H2A_REMOTE_CONTROL=1` is not set/, `${name} skill must reflect default-on`);
+  }
 });

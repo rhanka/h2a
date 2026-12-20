@@ -128,12 +128,13 @@ test("both CLIs launch the same h2a MCP server, which exposes the tool once", ()
 });
 
 test("the tool is hidden from CLI help while remote control is off", () => {
-  assert.equal(renderCliHelp({}).includes(TOOL), false);
+  assert.equal(renderCliHelp({ H2A_REMOTE_CONTROL: "0" }).includes(TOOL), false);
+  assert.equal(renderCliHelp({}).includes(TOOL), true);
   assert.equal(renderCliHelp({ H2A_REMOTE_CONTROL: "1" }).includes(TOOL), true);
 });
 
 test("the request is refused while remote control is off, env-killed or durably killed", () => {
-  withServer(undefined, (server) => {
+  withServer("0", (server) => {
     const result = server.callTool(TOOL, {});
     assert.match(String(result.error), /remote-control-disabled/);
     assert.equal(result.approved, undefined);

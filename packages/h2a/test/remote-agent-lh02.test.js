@@ -39,7 +39,7 @@ function makeRoot() {
   const prevXdgConfigHome = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = config;
   const ENABLED = { H2A_REMOTE_CONTROL: "1", XDG_CONFIG_HOME: config };
-  const DISABLED = { XDG_CONFIG_HOME: config };
+  const DISABLED = { H2A_REMOTE_CONTROL: "0", XDG_CONFIG_HOME: config };
   return { base, root, config, prevXdgConfigHome, ENABLED, DISABLED };
 }
 
@@ -66,7 +66,7 @@ function captureStreams() {
 test("every new verb parses and reaches its service behind the flag", async () => {
   const dirs = makeRoot();
   try {
-    assert.deepEqual([...REMOTE_CONTROL_VERBS], ["enrol", "up", "down", "status", "off", "on", "kill", "reactivate", "revoke"]);
+    assert.deepEqual([...REMOTE_CONTROL_VERBS], ["up", "down", "status", "off", "on", "kill", "reactivate", "revoke"]);
     // `off` clears an opt-in the store must already hold, so the session is
     // shared first; the verb then reaches its service and reports the removal.
     assert.equal(
@@ -94,7 +94,7 @@ test("every new verb parses and reaches its service behind the flag", async () =
     // cannot confirm the cleanup acknowledgement, and only a fresh interactive
     // `up` clears that latch. Sharing first then un-sharing is also the order a
     // real operator uses.
-    const order = ["enrol", "up", "down", "status", "on", "off", "kill", "reactivate", "revoke"];
+    const order = ["up", "down", "status", "on", "off", "kill", "reactivate", "revoke"];
     assert.deepEqual([...order].sort(), [...REMOTE_CONTROL_VERBS].sort(), "every declared verb is exercised");
     for (const verb of order) {
       const result = await runVerb(verb, {
@@ -167,7 +167,6 @@ test("flag off means no new verb starts and every verb refuses", async () => {
       // the CLI reads `options.env`, and the async verbs write their refusal to
       // the stream after the mutation would already have been rolled back.
       const env = { ...dirs.DISABLED };
-      delete env.H2A_REMOTE_CONTROL;
       const rc = await runCli(["remote", verb, "--root", dirs.root], streams, { env });
       assert.equal(rc, 1, `${verb} via CLI must refuse while disabled`);
       if (JSON_VERBS.has(verb)) {
@@ -184,10 +183,10 @@ test("flag off means no new verb starts and every verb refuses", async () => {
   }
 });
 
-test("enrol, up and on refuse without an interactive terminal or typed confirmation", async () => {
+test("up, on and reactivate refuse without an interactive terminal or typed confirmation", async () => {
   const dirs = makeRoot();
   try {
-    for (const verb of ["enrol", "up", "on", "reactivate"]) {
+    for (const verb of ["up", "on", "reactivate"]) {
       const sessionOpt = verb === "on" ? { session: "lh02-sess-1" } : {};
       // piped / non-tty caller
       const noTty = runRemoteControlVerb(verb, { root: dirs.root, env: dirs.ENABLED, isInteractive: false, confirm: verb, ...sessionOpt });
@@ -202,7 +201,7 @@ test("enrol, up and on refuse without an interactive terminal or typed confirmat
       assert.equal(wrong.ok, false, `${verb} must refuse a wrong confirmation`);
     }
     // CLI in the test process (never interactive) refuses the gated verbs
-    for (const verb of ["enrol", "up", "on", "reactivate"]) {
+    for (const verb of ["up", "on", "reactivate"]) {
       const { streams, err } = captureStreams();
       const save = process.env.H2A_REMOTE_CONTROL;
       process.env.H2A_REMOTE_CONTROL = "1";
