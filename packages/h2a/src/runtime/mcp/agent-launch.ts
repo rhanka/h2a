@@ -25,6 +25,7 @@ import { VIBE_GATE_TIMEOUT_CODE } from "../vibe-gate.js";
 
 const PRECREATE_ONBOARDING_CODES = new Set([
   "cli-workspace-not-trusted",
+  "agy-workspace-untrusted",
   "cli-first-run-wizard",
   "cli-hooks-review-required",
   "cli-trust-config-unreadable",
@@ -98,6 +99,8 @@ export type H2aRunRequest = {
   outputFile?: string;
   /** Server-attested launch provenance; never supplied by the MCP caller. */
   delegation?: H2aRunDelegation;
+  /** Server-attested caller workspace; never supplied by the MCP caller. */
+  callerWorkspace?: string;
 };
 
 export type H2aRunDelegation = {
@@ -652,7 +655,11 @@ export function executeH2aRunWithSpawn(
 ): unknown {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath({ ...process.env, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({
+    ...process.env,
+    H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
+    ...(request.profile === "agy" && request.callerWorkspace ? { H2A_RUN_CALLER_WORKSPACE: request.callerWorkspace } : {}),
+  }, invocation.args[0] ?? "");
   const result = spawn(invocation.command, invocation.args, {
     cwd: invocation.cwd,
     input: invocation.input,
@@ -788,7 +795,11 @@ export async function executeH2aRunWithAsyncSpawn(
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
-  const spawnEnv = ensureH2aRunEnvPath({ ...environment, H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance }, invocation.args[0] ?? "");
+  const spawnEnv = ensureH2aRunEnvPath({
+    ...environment,
+    H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
+    ...(request.profile === "agy" && request.callerWorkspace ? { H2A_RUN_CALLER_WORKSPACE: request.callerWorkspace } : {}),
+  }, invocation.args[0] ?? "");
   const laneEnv = { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken };
   const child = spawnRuntime === spawn
     ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command,

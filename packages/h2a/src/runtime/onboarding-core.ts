@@ -49,6 +49,7 @@ export const AGY_FLOCK_CANDIDATES: readonly string[] = Object.freeze([
 
 export type OnboardingFailureCode =
   | "cli-workspace-not-trusted"
+  | "agy-workspace-untrusted"
   | "agy-run-trust-disabled"
   | "agy-slot-unavailable"
   | "agy-grant-journal-error"
@@ -1639,7 +1640,8 @@ export interface TrustAuditEvent {
     | "revoke"
     | "expire"
     | "policy-update"
-    | "kill-switch";
+    | "kill-switch"
+    | "session-override";
   readonly path: string;
   readonly scope?: "subtree" | "exact";
   readonly actor: string;
