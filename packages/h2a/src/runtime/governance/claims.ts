@@ -11,10 +11,22 @@ import { safeRealpath } from "../onboarding-core.js";
 // ---------------------------------------------------------------------------
 
 export const OPERATOR_GRANT_ASSURANCE = "operator-grant" as const;
+export const LEGACY_CLAIM_ASSURANCE = "legacy-claim" as const;
 export type ConductorGrantAssurance = typeof OPERATOR_GRANT_ASSURANCE;
+export type ConductorSeatAssurance = ConductorGrantAssurance | typeof LEGACY_CLAIM_ASSURANCE;
+export const LEGACY_CLAIM_CUTOFF_FILE = "conductor-legacy-cutoff.json";
 export const DEFAULT_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
 export const MAX_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_GRANT_REASON_LENGTH = 500;
+
+export interface LegacyClaimCutoff {
+  readonly version: 1;
+  readonly lineCount: number;
+  readonly byteLength: number;
+  readonly revision: string;
+  readonly capturedAt: string;
+  readonly digest: string;
+}
 
 export interface ConductorGrantorRef {
   readonly instance: string;
@@ -77,6 +89,77 @@ function claimsFile(root: string): string {
   return join(governanceDir(root), "conductor-claims.jsonl");
 }
 
+export function legacyCutoffFile(root: string): string {
+  return join(governanceDir(root), LEGACY_CLAIM_CUTOFF_FILE);
+}
+
+const HEX64_RE = /^[a-f0-9]{64}$/;
+
+export function computeLegacyCutoffDigest(fields: Omit<LegacyClaimCutoff, "digest">): string {
+  return createHash("sha256")
+    .update(JSON.stringify({
+      version: fields.version,
+      lineCount: fields.lineCount,
+      byteLength: fields.byteLength,
+      revision: fields.revision,
+      capturedAt: fields.capturedAt
+    }))
+    .digest("hex");
+}
+
+/**
+ * Read and verify the write-once tamper-evident legacy cutoff record, if present.
+ * Throws `claim-journal-reconciliation-required` if symlinked, hardlinked, malformed,
+ * or if the integrity digest does not match.
+ */
+export function readLegacyClaimCutoff(root: string): LegacyClaimCutoff | undefined {
+  const invalid = (): never => { throw new Error("claim-journal-reconciliation-required"); };
+  if (lstatSync(governanceDir(root), { throwIfNoEntry: false })?.isSymbolicLink()) invalid();
+  const file = legacyCutoffFile(root);
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return undefined;
+  if (!info.isFile() || info.nlink !== 1) invalid();
+  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+  if (!raw.endsWith("\n")) invalid();
+  const line = raw.slice(0, -1);
+  const row = JSON.parse(line);
+  const allowed = ["version", "lineCount", "byteLength", "revision", "capturedAt", "digest"];
+  if (typeof row !== "object" || row === null || Array.isArray(row) ||
+      JSON.stringify(row) !== line ||
+      Object.keys(row).length !== allowed.length ||
+      !allowed.every(k => Object.hasOwn(row, k)) ||
+      row.version !== 1 ||
+      !Number.isSafeInteger(row.lineCount) || row.lineCount < 0 ||
+      !Number.isSafeInteger(row.byteLength) || row.byteLength < 0 ||
+      typeof row.revision !== "string" || !HEX64_RE.test(row.revision) ||
+      typeof row.capturedAt !== "string" || new Date(row.capturedAt).toISOString() !== row.capturedAt ||
+      typeof row.digest !== "string" || !HEX64_RE.test(row.digest)) invalid();
+  const expected = computeLegacyCutoffDigest({
+    version: 1,
+    lineCount: row.lineCount,
+    byteLength: row.byteLength,
+    revision: row.revision,
+    capturedAt: row.capturedAt
+  });
+  if (row.digest !== expected) invalid();
+  return row as LegacyClaimCutoff;
+}
+
+/** True iff the event at `index` is a pre-cutoff claim without providerEvidence. */
+export function isQualifiedLegacyClaim(
+  event: ConductorClaimEvent,
+  index: number,
+  cutoff: LegacyClaimCutoff | undefined
+): boolean {
+  return Boolean(
+    cutoff &&
+    index >= 0 &&
+    index < cutoff.lineCount &&
+    event.type === "claim" &&
+    event.providerEvidence === undefined
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Store operations
 // ---------------------------------------------------------------------------
@@ -99,8 +182,16 @@ export function claimJournal(root: string) {
   if (lstatSync(governanceDir(root), { throwIfNoEntry: false })?.isSymbolicLink()) invalid();
   const info = lstatSync(file, { throwIfNoEntry: false });
   if (info && (!info.isFile() || info.nlink !== 1)) invalid();
-  const lines = info ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file)).split("\n") : [""];
+  const rawBytes = info ? readFileSync(file) : Buffer.alloc(0);
+  const cutoff = readLegacyClaimCutoff(root);
+  const lines = info ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes).split("\n") : [""];
   if (lines.pop() !== "") invalid();
+  if (cutoff) {
+    if (cutoff.byteLength > rawBytes.byteLength || cutoff.lineCount > lines.length) invalid();
+    const prefixLen = Buffer.byteLength(lines.slice(0, cutoff.lineCount).map(l => l + "\n").join(""), "utf8");
+    if (prefixLen !== cutoff.byteLength) invalid();
+    if (createHash("sha256").update(rawBytes.subarray(0, cutoff.byteLength)).digest("hex") !== cutoff.revision) invalid();
+  }
   const ids = new Set<string>();
   const text = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.trim() === v;
   const hex64 = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -118,7 +209,8 @@ export function claimJournal(root: string) {
   const validSig = (s: unknown, by: string): boolean =>
     validObjKeys(s, ["by", "alg", "value"], ["by", "alg", "value"]) &&
     s.by === by && s.alg === "ed25519" && text(s.value);
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]!;
     const row = JSON.parse(line), { type, workspaceId, instance, at, gitCommonDir, sessionId, decisionId, switchId, receiver } = row;
     if (JSON.stringify(row) !== line || !["claim", "release", "grant", "revoke"].includes(type) || !text(workspaceId) ||
         !text(at) || new Date(at).toISOString() !== at || (gitCommonDir !== undefined && !normalizeGitCommonDir(gitCommonDir))) invalid();
@@ -157,12 +249,12 @@ export function claimJournal(root: string) {
         keys.push("providerEvidence");
       }
       ids.add(decisionId);
-    } else if (ids.size) invalid();
+    } else if (cutoff ? idx >= cutoff.lineCount : ids.size > 0) invalid();
     if (Object.keys(row).some(k => !keys.includes(k))) invalid();
     hash.update(line + "\n");
     events.push(row);
   }
-  return { file, events, revision: hash.digest("hex") };
+  return { file, events, revision: hash.digest("hex"), cutoff };
 }
 
 /**
