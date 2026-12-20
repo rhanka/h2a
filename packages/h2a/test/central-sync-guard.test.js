@@ -99,11 +99,9 @@ test("the guard reports a second sync call on an allow-listed line", async () =>
   const one = guard.findUnlisted({ "probe.ts": sites }, { "probe.ts:2 readFileSync": "audited" });
   assert.equal(one.length, 1, "an extra call on an allow-listed line must be reported, not masked");
   assert.match(one[0], /probe\.ts:2 readFileSync/);
-  // Both occurrences audited (the second entry carries the occurrence index):
-  // the line clears.
+  // Both occurrences audited (the entry carries count 2): the line clears.
   const two = guard.findUnlisted({ "probe.ts": sites }, {
-    "probe.ts:2 readFileSync": "audited",
-    "probe.ts:2 readFileSync #2": "audited"
+    "probe.ts:2 readFileSync": { count: 2, reason: "audited" }
   });
   assert.deepEqual(two, []);
 });
