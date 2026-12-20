@@ -101,6 +101,7 @@ import { createLocalStore } from "./local-files/index.js";
 import { openCentralAttachment, type CentralAttachmentHandle } from "./mcp-central-attachment.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
 import { parseCentralAttachment } from "./mcp-central-context.js";
+import { normalizeBridgeVersion } from "./mcp-version-alignment.js";
 import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import { createFocusBuildManager, type FocusBuildManagerOptions } from "./mcp/focus-jobs.js";
 import { centralPausePath } from "./mcp-central-operator.js";
@@ -647,7 +648,16 @@ function createCentralApp(
     ledgerMigrationComplete: options.precheck ? true : Boolean(participants()?.ledger.ledgerMigrationComplete),
     ...(authId === "control" ? { blockers: blockers() } : {}),
     ...(residue.length > 0 ? { wakeResidue: residue } : {}),
-    transports: [...transports.attachments.values()].map(a => ({ attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state })),
+    transports: [...transports.attachments.values()].map(a => {
+      const bridgeVersion = a.bridgeVersion ?? normalizeBridgeVersion(a.advertisement?.shimVersion) ?? "unknown";
+      const instanceId = typeof a.expectedInstance === "string" && a.expectedInstance !== "identity_disabled" ? a.expectedInstance : null;
+      const sessionId = a.context?.env?.CLAUDE_CODE_SESSION_ID?.trim() || a.activation?.transport?.sessionId || null;
+      return {
+        attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state, bridgeVersion,
+        ...(instanceId ? { instanceId } : {}),
+        ...(sessionId ? { sessionId } : {})
+      };
+    }),
     eventLoopLagMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
     ...(options.handover ? options.handover.status() : {})
     });
@@ -1001,6 +1011,8 @@ function createCentralApp(
       attachment = created = { participant, transport, handle, touched: clock.now() };
       everAttached = true;
       attachment.logical = transports.attach(logicalId, captured ?? { id: logicalId, workspace }, () => attachment!);
+      const reportedBridgeVersion = normalizeBridgeVersion(context.req.header("x-h2a-bridge-version"));
+      if (reportedBridgeVersion) attachment.logical.bridgeVersion = reportedBridgeVersion;
       try { await protocol.connect(transport); }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
     }

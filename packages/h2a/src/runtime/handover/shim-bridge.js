@@ -167,6 +167,7 @@ export async function bridgeCentralMcpStdio(options) {
   const headers = owner => ({ 'content-type': 'application/json', accept: 'application/json, text/event-stream',
     'x-h2a-workspace': encodeURIComponent(options.workspaceRoot ?? process.cwd()),
     'x-h2a-attachment-id': attachmentId, 'x-h2a-transport-epoch': String(owner.transportEpoch),
+    ...(buildInfo.packageVersion ? { 'x-h2a-bridge-version': buildInfo.packageVersion } : {}),
     ...(options.attachment ? { 'x-h2a-attachment': Buffer.from(JSON.stringify(options.attachment)).toString('base64url') } : {}),
     ...(owner.sessionId ? { 'mcp-session-id': owner.sessionId } : {}) });
   const post = async (owner, message, signal, binding) => {
