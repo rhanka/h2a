@@ -449,9 +449,11 @@ if (argv[0] === "__operator-break") {
   );
 } else if (shouldDispatchRuntime(argv)) {
   runAsync(`runtime:${argv[0]}`, dispatchRuntime());
-} else if (argv[0] === "doctor" && argv[1] !== "no-tmp" && !argv.includes("--identity-quarantine") && !argv.includes("--skip-central")) {
+} else if (argv[0] === "doctor" && argv[1] !== "no-tmp" && !argv.includes("--help") && !argv.includes("-h") && !argv.includes("--identity-quarantine") && !argv.includes("--skip-central")) {
   runAsync("doctor", (async () => {
     const flagVal = (name: string): string | undefined => {
+      const eq = argv.find(a => a.startsWith(`--${name}=`));
+      if (eq) return eq.slice(name.length + 3) || undefined;
       const idx = argv.indexOf(`--${name}`);
       const next = idx >= 0 ? argv[idx + 1] : undefined;
       return next && !next.startsWith("--") ? next : undefined;
