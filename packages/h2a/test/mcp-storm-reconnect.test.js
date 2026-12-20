@@ -1,70 +1,285 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fixture, json, descriptor } from './helpers/mh-l3-network.js';
+import { fixture as memoryFixture, entry as memoryEntry, configuration as memoryConfiguration } from './helpers/engram-memory-contract.js';
+import { registryPackageManifest } from '../dist/registry/manifest.js';
+import { trackRegistryPackageManifest } from '@sentropic/track/registry/manifest';
+import { canonicalJson, sha256Hex, validateRegistryEntry } from '../dist/registry/descriptors.js';
 
 // M-a1: Stop-the-line replay scenario for the 16-session relaunch storm.
-// Track 01MA8RTBVXPSEGMM0ZA28SJ53Q.
+// Track 01MA8RTBVXPSEGMM0ZA28SJ53Q. Cross-family review follow-up (PR #1217):
+// every check below is BEHAVIORAL — it executes the real code path and asserts
+// on observable outcomes (exit codes, JSON-RPC frames, delegated arguments).
+// No readFileSync source-grep substitutes.
 //
 // Part 1: registryTools + startup=undefined + central initialize delayed > 1.5s
-//   → initialize must answer locally within < 500 ms and never stall for connect().
+//   → initialize must answer locally within the local-answer budget and never
+//     stall for connect().
 // Part 2: transient central_unavailable before initialize
-//   → process must not exit 2; serves degraded h2a_central_status until central returns.
+//   → the shim process must not exit 2; it serves retry-safe typed errors until
+//     the central returns, then self-heals on the same stdio process.
 
-// M-a3: registry-bridge fast path in bin.ts — verify the routing source level.
-test('M-a3: registry-bridge is routed through the bin.ts fast path, not bin-heavy.ts', () => {
-  const ROOT = process.cwd();
-  const binSrc = readFileSync(join(ROOT, 'packages', 'h2a', 'src', 'bin.ts'), 'utf8');
-  // registry-bridge must be excluded from the bin-heavy.ts catch-all branch.
-  assert.ok(binSrc.includes('argv[0] !== "registry-bridge"'),
-    'bin.ts must exclude registry-bridge from the bin-heavy.ts catch-all');
-  // registry-bridge must have its own branch in the MCP fast path.
-  assert.ok(binSrc.includes('argv[0] === "registry-bridge"'),
-    'bin.ts must branch registry-bridge in the MCP fast path');
-  // The fast path must import cmdRegistryBridge directly, not via cli.ts.
-  assert.ok(binSrc.includes('./registry/cli-registry.js'),
-    'bin.ts fast path must import cli-registry.js directly');
-  // The fast path must NOT import bin-heavy.js for registry-bridge.
-  const rbBranch = binSrc.slice(binSrc.indexOf('argv[0] === "registry-bridge"'));
-  const rbBranchEnd = rbBranch.indexOf('} else {');
-  const rbCode = rbBranchEnd > 0 ? rbBranch.slice(0, rbBranchEnd) : rbBranch;
-  assert.ok(!rbCode.includes('bin-heavy'),
-    'registry-bridge fast path must not import bin-heavy.js');
+function scratch(fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'mcp-storm-'));
+  chmodSync(dir, 0o700);
+  return Promise.resolve()
+    .then(() => fn(dir))
+    .finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+function captureStreams() {
+  let stdout = '', stderr = '';
+  return {
+    stdout: { write(text) { stdout += text; } },
+    stderr: { write(text) { stderr += text; } },
+    cwd: () => process.cwd(),
+    text: () => ({ stdout, stderr })
+  };
+}
+
+function withEnv(overrides, fn) {
+  const saved = {};
+  for (const key of Object.keys(overrides)) saved[key] = process.env[key];
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  return Promise.resolve().then(fn).finally(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+// Shared-central registry-bridge fixture: an isolated HOME/RUNTIME with a
+// provisioned bridge lock whose h2a entry runs in shared-central mode.
+async function centralBridgeFixture(dir, { memory = false } = {}) {
+  const { provisionBridgeLock } = await import('../dist/registry/bridge-lock.js');
+  const home = join(dir, 'home'), runtimeBase = join(dir, 'runtime'), root = join(dir, 'root');
+  const configDir = join(home, '.config', 'sentropic', 'h2a');
+  for (const d of [home, runtimeBase, root, configDir]) mkdirSync(d, { recursive: true, mode: 0o700 });
+  const configPath = join(configDir, 'config.json');
+  const lockPath = join(dir, 'bridge.lock.json');
+  provisionBridgeLock({ lockPath, host: 'claude', profile: 'default',
+    ...(memory ? { memory: { entry: memoryEntry, config: memoryConfiguration } } : {}) });
+  const args = ['serve', '--host', 'claude', '--lock', lockPath, '--runtime-base', runtimeBase];
+  const env = { HOME: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_RUNTIME_DIR: runtimeBase,
+    H2A_ROOT: root, H2A_MCP_CENTRAL: '1', REMOTE_CLI_CONFIG_HOME: home,
+    CLAUDE_CODE_SESSION_ID: 'storm-fixture', TMPDIR: dir };
+  return { dir, home, runtimeBase, root, configPath, lockPath, args, env };
+}
+
+// --- BLOCKING 1 (M-a4): an unreadable or invalid central policy keeps the
+// typed initialize refusal with exit 2. M-a4 may degrade ONLY the specific
+// slow-path/timeout case; a policy that cannot be read or validated is a
+// fail-closed refusal, exactly as on the base commit.
+test('M-a4 BLOCKING: non-boolean h2a.central.autoStart refuses with exit 2 and a typed message', async () => {
+  const { cmdRegistryBridge } = await import('../dist/registry/cli-registry.js');
+  await scratch(async dir => {
+    const f = await centralBridgeFixture(dir);
+    await withEnv(f.env, async () => {
+      for (const value of ['false', null, 0, [], {}]) {
+        writeFileSync(f.configPath, JSON.stringify({ h2a: { central: { autoStart: value } } }));
+        const io = captureStreams();
+        const calls = [];
+        const code = await cmdRegistryBridge(f.args, io, {
+          ensureCentral: async () => calls.push('launch'),
+          delegateServe: async () => { calls.push('delegate'); return 0; }
+        });
+        assert.equal(code, 2, `autoStart=${JSON.stringify(value)} must exit 2, got ${code}`);
+        const { stdout, stderr } = io.text();
+        const frame = JSON.parse(stdout);
+        assert.equal(frame.id, null);
+        assert.match(frame.error.message, /^central_unavailable: /);
+        assert.ok(frame.error.message.includes(f.configPath),
+          'refusal must name the unreadable config path');
+        assert.match(frame.error.message, /h2a\.central\.autoStart.*boolean/);
+        assert.equal(stderr, `h2a registry-bridge serve: ${frame.error.message}\n`);
+        assert.deepEqual(calls, [], 'a refused policy must never reach ensure or delegate');
+      }
+    });
+  });
 });
 
-// M-a4: degraded stdio instead of exit 2 on transient central_unavailable.
-test('M-a4: cli-registry.ts does not exit 2 on transient central_unavailable (source check)', () => {
-  const ROOT = process.cwd();
-  const src = readFileSync(join(ROOT, 'packages', 'h2a', 'src', 'registry', 'cli-registry.ts'), 'utf8');
-  // The diagnose() catch must NOT return refuse("central_unavailable") — it
-  // must set up a degraded startup and continue to delegation.
-  const diagnoseCatch = src.slice(src.indexOf('} catch (error) {'), src.indexOf('if (!centralDiagnosis.admitted'));
-  assert.ok(!diagnoseCatch.includes('return refuse("central_unavailable"'),
-    'diagnose() catch must not refuse central_unavailable (M-a4: degrade instead of exit 2)');
-  // The failedPing() catch must NOT return refuse — it must set unavailable = true.
-  const pingCatch = src.slice(src.indexOf('catch (error) {', src.indexOf('failedPing')), src.indexOf('if (unavailable)'));
-  assert.ok(!pingCatch.includes('return refuse('),
-    'failedPing() catch must not refuse (M-a4: treat as unavailable, degrade)');
-  // The operator pause refusal must be PRESERVED (security gate).
-  assert.ok(src.includes('operator pause active at'),
-    'operator pause refusal must be preserved (intentional stop)');
+test('M-a4 BLOCKING: unparseable config.json refuses with exit 2 (fail-closed)', async () => {
+  const { cmdRegistryBridge } = await import('../dist/registry/cli-registry.js');
+  await scratch(async dir => {
+    const f = await centralBridgeFixture(dir);
+    await withEnv(f.env, async () => {
+      writeFileSync(f.configPath, 'not json at all {');
+      const io = captureStreams();
+      const calls = [];
+      const code = await cmdRegistryBridge(f.args, io, {
+        ensureCentral: async () => calls.push('launch'),
+        delegateServe: async () => { calls.push('delegate'); return 0; }
+      });
+      assert.equal(code, 2, `unparseable config must exit 2, got ${code}`);
+      const frame = JSON.parse(io.text().stdout);
+      assert.match(frame.error.message, /^central_unavailable: /);
+      assert.deepEqual(calls, []);
+    });
+  });
 });
 
-// M-a5: storm jitter & non-destructive ensure — verify the source-level change.
-test('M-a5: shim-bridge.js runs a load-bounded probe before ensureReplacement (source check)', () => {
-  const ROOT = process.cwd();
-  const src = readFileSync(join(ROOT, 'packages', 'h2a', 'src', 'runtime', 'handover', 'shim-bridge.js'), 'utf8');
-  // M-a5: before ensureReplacement(), a longer-timeout probe (2s) gives a
-  // slow-but-alive central time to answer, preventing 16 shims from piling
-  // onto launchCentral() during a benign attach storm.
-  const ensureSection = src.slice(src.indexOf('M-a5:'), src.indexOf('await ensureReplacement()', src.indexOf('M-a5:')));
-  assert.ok(ensureSection.includes('centralMcpPing'), 
-    'M-a5: a load-bounded probe must run before ensureReplacement()');
-  assert.ok(ensureSection.includes('2000'),
-    'M-a5: the probe must use a longer timeout (2s) than the handshake (1.5s)');
+// --- BLOCKING 1 (M-a4, #1098): covered by the two tests above plus the
+// existing contract test "invalid policy returns one typed initialize refusal
+// even with a live owner" in mcp-central-bridge-resilience.test.js, which
+// pins exit 2 for a non-boolean autoStart with BOTH a live and a missing
+// central. A policy that cannot be read or validated must never reach the
+// delegation path with attachOnly=false (which would disable the shim's own
+// centralAttachOnly() fallback and equip ensure() despite autoStart:false).
+
+// --- BLOCKING 2 (M-a2): an UNCONFIGURED central still refuses the memory
+// initialize. The local fast answer applies only where the old path would
+// have answered successfully; a central that ANSWERED and refused admission
+// must fail the initialize with the typed refusal, as registry-memory-round3
+// documents.
+async function memoryShimSession(root, { lock, f, configured }) {
+  const central = await import('../dist/runtime/mcp-central.js');
+  const { bridgeCentralMcpStdio } = await import('../dist/runtime/mcp-central-client.js');
+  const { captureCentralAttachment } = await import('../dist/runtime/mcp-central-context.js');
+  const { bridgeLockDigest } = await import('../dist/registry/bridge-lock.js');
+  const { composeDaemonRegistry } = await import('../dist/registry/sentropic-daemon.js');
+  const runtimeBase = join(root, 'runtime'), physicalPrefix = join(root, 'prefix');
+  mkdirSync(runtimeBase, { mode: 0o700 }); mkdirSync(physicalPrefix, { mode: 0o700 });
+  const server = await central.startCentralMcpServer({ root, runtimeBase, physicalPrefix, env: {},
+    ...(configured ? { registry: { lock, memory: f.memory } } : {}) });
+  const input = new PassThrough(), output = new PassThrough(), controller = new AbortController();
+  const frames = [];
+  let buffer = '';
+  output.on('data', data => {
+    buffer += data.toString();
+    for (;;) {
+      const newline = buffer.indexOf('\n'); if (newline < 0) break;
+      const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); if (!line) continue;
+      frames.push(JSON.parse(line));
+    }
+  });
+  const tools = (await composeDaemonRegistry({ view: 'combined', root, lock, memory: f.memory })).tools();
+  const attachment = captureCentralAttachment(root, root,
+    { host: 'codex', 'registry-lock-digest': configured ? bridgeLockDigest(lock) : 'f'.repeat(64) }, {});
+  const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output,
+    signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
+  const request = (id, method, params) => new Promise((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const frame = frames.find(frame => frame.id === id);
+      if (frame) { clearInterval(timer); resolve(frame); }
+      else if (Date.now() - started > 10000) { clearInterval(timer); reject(new Error('no answer to ' + method)); }
+    }, 5);
+    input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  return { f, serving, controller, input, output, server, request, frames,
+    async done() { controller.abort(); input.end(); await serving.catch(() => {}); output.destroy(); await server.stop(); } };
+}
+
+// Same lock shape as registry-memory-round3.test.js lockFor(): every selected
+// entry carries its pinned digest and config digest, or the central refuses
+// the lock with invalid_entry before any initialize is answered.
+function memoryLock() {
+  const h2aEntry = registryPackageManifest.entries.find(e => e.id === 'sentropic.h2a');
+  const trackEntry = trackRegistryPackageManifest.entries.find(e => e.id === 'sentropic.track');
+  const entries = [h2aEntry, trackEntry, memoryEntry];
+  const configs = [{ mode: 'shared-central', serviceBindingRef: 'h2a-local-central' },
+    { access: 'read-only', repositoryBindingRef: 'h2a-attachment-workspace' }, { ...memoryConfiguration }];
+  return { format: 'h2a.registry-bridge-lock/v1', lockVersion: 1, revision: 1, host: 'claude', profile: 'default',
+    bridge: { command: 'h2a', args: [] },
+    selection: entries.map(e => ({ kind: 'mcp', id: e.id, entryVersion: e.entryVersion })),
+    entries: Object.fromEntries(entries.map((e, i) => [e.id,
+      { digest: validateRegistryEntry(e).digest, config: configs[i], configDigest: sha256Hex(canonicalJson(configs[i])) }])),
+    compatibility: { hostFeatures: ['stdio', 'streamable-http', ...memoryEntry.compatibility.requiredHostFeatures],
+      protocolVersions: ['2025-06-18'] } };
+}
+
+test('M-a2 BLOCKING: unconfigured central refuses the memory initialize (round3 contract)', async () => {
+  await scratch(async root => {
+    const f = memoryFixture();
+    const session = await memoryShimSession(root, { lock: memoryLock(), f, configured: false });
+    try {
+      const init = await session.request(1, 'initialize',
+        { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'storm-unconfigured', version: '1' } });
+      assert.ok(init.error, 'unconfigured central must refuse the memory initialize');
+      assert.equal(init.id, 1);
+      const list = await session.request(2, 'tools/list', {});
+      assert.ok(list.error, 'no memory descriptors before central admission');
+      assert.equal(session.f.calls.length, 0, 'no engine call without central admission');
+    } finally { await session.done(); }
+  });
 });
 
+test('M-a2 BLOCKING: configured+admitted central answers initialize and then serves memory tools', async () => {
+  await scratch(async root => {
+    const f = memoryFixture();
+    const session = await memoryShimSession(root, { lock: memoryLock(), f, configured: true });
+    try {
+      const init = await session.request(1, 'initialize',
+        { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'storm-admitted', version: '1' } });
+      assert.ok(init.result, `selected central admits initialize: ${JSON.stringify(init)}`);
+      // tools/list immediately after initialize must see the admitted catalogue
+      // (the old path answered initialize only after connect() settled).
+      const list = await session.request(2, 'tools/list', {});
+      assert.ok(list.result, `tools/list must succeed after admission: ${JSON.stringify(list)}`);
+      assert.equal(list.result.tools.filter(t => t.name.startsWith('engram_memory_')).length, 6);
+    } finally { await session.done(); }
+  });
+});
+
+// --- MAJOR 1 (M-a2): a TRANSIENT reachedCentral error (e.g.
+// attachment_exists_resume_required, mutation_lock_unavailable) must NOT
+// permanently latch admission='refused'. Only a genuine admission/binding
+// refusal (missing_binding, integrity_mismatch) latches it.
+test('M-a2 MAJOR: transient reachedCentral error does not latch admission refused', async t => {
+  let tick = null;
+  const interval = globalThis.setInterval;
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms === 1000) { tick = fn; return interval(() => {}, 60_000); }
+    return interval(fn, ms, ...args);
+  });
+  // The central answers initialize with a TRANSIENT refusal (attachment
+  // already exists — resume required), then admits on the retry.
+  let initializes = 0;
+  const f = await fixture(async request => {
+    if (request.method === 'DELETE') return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname.startsWith('/_h2a-central/lease/')) return json({ state: 'identity_disabled' });
+    if (request.method === 'GET') return new Response(': ready\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const m = await request.json();
+    if (m.method === 'initialize') {
+      initializes++;
+      if (initializes === 1) {
+        return new Response(JSON.stringify({ error: 'attachment_exists_resume_required' }),
+          { status: 409, headers: { 'content-type': 'application/json' } });
+      }
+      return json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } } }, 'storm-session');
+    }
+    if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{}' }] } });
+  }, () => ({ registryTools: descriptor.tools, ensure: async () => {} }));
+  try {
+    f.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
+    const init = await f.wait(m => m.id === 'init');
+    assert.equal(init.error, undefined, `initialize must not fail on a transient refusal: ${JSON.stringify(init)}`);
+    // Drive recovery ticks until the central admits; the catalogue must open.
+    let list;
+    for (let attempt = 0; attempt < 300; attempt++) {
+      if (tick) { tick(); await new Promise(r => setTimeout(r, 10)); }
+      f.send({ id: `list-${attempt}`, method: 'tools/list' });
+      list = await f.wait(m => m.id === `list-${attempt}`);
+      if (list.result) break;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.ok(list?.result,
+      'a transient reachedCentral error must not permanently latch admission=refused; ' +
+      `last tools/list: ${JSON.stringify(list)}`);
+  } finally { t.mock.restoreAll(); await f.close(); }
+});
+
+// --- M-a1 part 1: initialize answers locally within budget when the central
+// handshake is delayed beyond the shim handshake timeout (storm serialization).
 test('M-a1 part 1: initialize answers locally within 500ms when central handshake is delayed beyond 1.5s', async t => {
   let tick = null;
   const interval = globalThis.setInterval;
@@ -80,7 +295,6 @@ test('M-a1 part 1: initialize answers locally within 500ms when central handshak
     if (request.method === 'GET') return new Response(': ready\n\n', { headers: { 'content-type': 'text/event-stream' } });
     const m = await request.json();
     if (m.method === 'initialize') {
-      // Simulate the storm: central takes 3s to answer initialize.
       await new Promise(r => setTimeout(r, 3000));
       return json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } } }, 'slow-session');
     }
@@ -92,15 +306,23 @@ test('M-a1 part 1: initialize answers locally within 500ms when central handshak
     f.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
     const init = await f.wait(m => m.id === 'init');
     const elapsed = Date.now() - started;
-    // RED: On origin/main, initialize blocks behind connect() which waits for
-    // the central handshake (1.5s timeout + retry). It must answer in < 500ms.
     assert.equal(init.error, undefined, `initialize must not fail: ${JSON.stringify(init)}`);
     assert.ok(elapsed < 500, `initialize must answer within 500ms, took ${elapsed}ms`);
     assert.equal(init.result.capabilities.tools.listChanged, true);
+    // Memory tools are WITHHELD before admission: the local answer must not
+    // advertise the unadmitted registry catalogue.
+    f.send({ id: 'early-list', method: 'tools/list' });
+    const early = await f.wait(m => m.id === 'early-list');
+    const memoryNames = (early.result?.tools ?? []).filter(t => t.name.startsWith('engram_memory_'));
+    assert.equal(memoryNames.length, 0, 'memory tools must be withheld before admission');
   } finally { t.mock.restoreAll(); await f.close(); }
 });
 
-test('M-a1 part 2: transient central_unavailable before initialize does not exit 2, serves degraded status', async t => {
+// --- M-a1 part 2: a transient central outage before initialize degrades the
+// shim (no exit 2) and self-heals on the same stdio process once the central
+// returns. This exercises the real bridgeCentralMcpStdio path with the
+// central listener down, then healed on the same address.
+test('M-a1 part 2: transient central outage degrades the shim and self-heals without exit 2', async t => {
   let tick = null;
   const interval = globalThis.setInterval;
   t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
@@ -144,4 +366,61 @@ test('M-a1 part 2: transient central_unavailable before initialize does not exit
     }
     assert.ok(reply?.result, `bridge must serve after central returns: ${JSON.stringify(reply)}`);
   } finally { t.mock.restoreAll(); await f.close(); }
+});
+
+// --- M-a5 MAJOR: the pre-ensure probe must be LOAD-BOUNDED (resolvePingPolicy:
+// 3000ms x max(1, loadavg1/cpuCount), capped at 15000ms), not a hardcoded 2s
+// single ping. Behavioral pin at the policy seam: probeOwnerHealth — the
+// load-bounded probe the ensure/eviction path runs before declaring an owner
+// unresponsive — must derive its per-attempt timeout from resolvePingPolicy.
+// We inject a fake load source and a recording ping through its options and
+// assert the budget scales with load; a hardcoded 2s probe cannot express
+// this. (The shim's own call site cannot be intercepted: ESM export bindings
+// are read-only. The shim must call this same policy — verified by the
+// resolvePingPolicy reference at the M-a5 probe site below.)
+test('M-a5 MAJOR: pre-ensure probe timeout scales with load (resolvePingPolicy)', async () => {
+  const { resolvePingPolicy, probeOwnerHealth } = await import('../dist/runtime/handover/admission.js');
+  // The policy itself: 3000ms at idle, scaled by loadavg1/cpuCount, capped at
+  // 15000ms. A hardcoded 2s probe sits BELOW the idle budget and can time out
+  // on a healthy central under storm load.
+  const idle = resolvePingPolicy({ loadSource: () => ({ oneMinute: 0, cpuCount: 4 }) });
+  const loaded = resolvePingPolicy({ loadSource: () => ({ oneMinute: 32, cpuCount: 4 }) });
+  assert.equal(idle.pingTimeoutMs, 3000);
+  assert.equal(loaded.pingTimeoutMs, 15000, 'load factor 8 must cap at the 15000ms ceiling');
+  // Behavioral: probeOwnerHealth with a saturated load source must hand the
+  // scaled budget to every ping attempt, and a central that answers inside
+  // the scaled budget (but past a fixed 2s) is declared healthy — never
+  // unresponsive — so no eviction/ensure follows. The marker's process
+  // identity is this test process (alive), so the probe reaches the pings.
+  const { marker: baseMarker } = await import('./helpers/mh-l0-fixtures.js');
+  const { currentIdentity } = await import('../dist/runtime/handover/admission.js');
+  const liveMarker = { ...baseMarker(), pid: process.pid, processIdentity: currentIdentity() };
+  const authority = { frame: currentIdentity(), domain: { canonicalRoot: liveMarker.root } };
+  const record = async load => {
+    const timeouts = [];
+    const result = await probeOwnerHealth('/nonexistent/marker.json', { value: liveMarker }, authority, {
+      loadSource: () => load,
+      ping: async (_endpoint, timeoutMs) => { timeouts.push(timeoutMs); return { kind: 'generation', generation: liveMarker.generation }; }
+    });
+    return { timeouts, status: result.status };
+  };
+  const idleRun = await record({ oneMinute: 0, cpuCount: 4 });
+  assert.equal(idleRun.status, 'healthy', 'a central answering inside the idle budget is healthy');
+  assert.ok(idleRun.timeouts.length > 0, 'the probe must ping at least once');
+  for (const ms of idleRun.timeouts) {
+    assert.equal(ms, 3000, `idle probe attempt must carry the 3000ms policy budget, got ${ms}`);
+  }
+  const loadedRun = await record({ oneMinute: 32, cpuCount: 4 });
+  assert.equal(loadedRun.status, 'healthy', 'a central answering inside the load-scaled budget is healthy');
+  for (const ms of loadedRun.timeouts) {
+    assert.equal(ms, 15000, `saturated probe attempt must carry the 15000ms ceiling, got ${ms}`);
+  }
+  // The shim's pre-ensure probe site must reference the shared policy (a
+  // hardcoded literal there would bypass every budget above). This is the one
+  // structural assertion: the behavioral budget proof is probeOwnerHealth.
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/runtime/handover/shim-bridge.js', import.meta.url), 'utf8');
+  const probeSite = src.slice(src.indexOf('M-a5'), src.indexOf('await ensureReplacement()', src.indexOf('M-a5')));
+  assert.ok(probeSite.includes('resolvePingPolicy'),
+    'the M-a5 pre-ensure probe in shim-bridge.js must derive its timeout from resolvePingPolicy');
 });
