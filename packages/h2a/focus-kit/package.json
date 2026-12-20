@@ -7,12 +7,12 @@
     "build": "node ../../../scripts/build-focus-dossier.mjs"
   },
   "dependencies": {
-    "@sentropic/design-system-elements": "0.22.0",
+    "@sentropic/design-system-elements": "0.24.2",
     "@sentropic/design-system-svelte": "0.51.0",
     "@sentropic/design-system-themes": "0.19.0",
     "@sentropic/design-system-tokens": "0.19.0",
-    "@sentropic/diagram-canvas": "0.30.0",
-    "@sentropic/diagram-core": "0.19.0",
+    "@sentropic/diagram-canvas": "0.33.2",
+    "@sentropic/diagram-core": "0.22.0",
     "svelte": "5.56.4"
   },
   "overrides": {
@@ -24,6 +24,7 @@
     "@sveltejs/vite-plugin-svelte": "6.2.4",
     "esbuild": "0.25.12",
     "playwright": "1.63.0",
+    "terser": "5.51.4",
     "typescript": "5.9.3",
     "vite": "7.3.8"
   }
