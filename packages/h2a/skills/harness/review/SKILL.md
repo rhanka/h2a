@@ -122,8 +122,10 @@ retry.
 Effective immediately under owner decision `decision:pr-and-commit-size-2026-12` (2026-12-19, Track
 `01MA8RYMPZ4TASR7MYTJ76Y58G`; 4-week observation **2026-12-20 to 2027-01-16**, review clause **2027-01-16**):
 
-- **Per-commit + whole-diff verdicts:** Because a PR now batches **at least 10 commits (target 20)** and
-  ~150 production lines per commit is advisory, each AI review leg MUST give a **verdict per commit**
+- **Per-commit + whole-diff verdicts:** Because a PR now batches **at least 10 commits (target 20)** — an
+  **advisory minimum, never a blocking rule**: a smaller PR is fine when the lot is genuinely smaller (do not
+  pad commits; owner clarification 2026-12-19 ~23:25, Track `01MA8TV8TZ36QBDZDQWGSQBCHZ`) — and ~150
+  production lines per commit is advisory, each AI review leg MUST give a **verdict per commit**
   (inspecting every non-merge commit individually so bug detection does not degrade on wide diffs) **plus**
   one overall verdict on the **whole diff** (covering cross-commit interactions and combined rollback).
 - **Pre-CI merge when CI is congested (D4 directive):** When CI is congested, merge ready, already-reviewed

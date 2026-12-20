@@ -10,7 +10,7 @@
 | ID | Choice | Rule & verbatim owner note |
 |---|---|---|
 | D1 `commit-limit-mode` | `advisory-commit` | 150 added production lines per non-merge commit becomes an **advisory** target (`::warning::`), no longer a blocking CI failure. The G0 merge-commit integrity check (hand-resolved production files) **stays blocking**. The PR cumulative total stays printed, non-blocking. |
-| D2 `pr-cumulative-ceiling` | `commits-10-20-per-commit-review` | A PR carries **at least 10 commits, target 20** (keeping RED/GREEN pairs). The AI reviewer gives a **verdict per commit** plus one on the whole diff. |
+| D2 `pr-cumulative-ceiling` | `commits-10-20-per-commit-review` | A PR carries **at least 10 commits, target 20** (keeping RED/GREEN pairs) — this minimum is **advisory, never a blocking rule**: a smaller PR is fine when the lot is genuinely smaller (do not pad commits to reach 10). Owner clarification 2026-12-19 ~23:25 (Track `01MA8TV8TZ36QBDZDQWGSQBCHZ`): « *Pour le harnais - le minimum de 10 commit doit etre indicatif pour une PR* ». The AI reviewer gives a **verdict per commit** plus one on the whole diff. |
 | D3 `pilot-protocol` | `shadow-then-pilot` | « *Tu deploies immediatement + 4 semaines d observation clause de revoyure* » — deploy now, observe 4 weeks (2026-12-20 to 2027-01-16), review clause on 2027-01-16. |
 | D4 `parked-ci-increments` | `minimal-retarget-fix` | « *Il faut ajouter les directive de fusion pre ci lors que le ci est engorger* » — minimal CI re-run after retarget to `main` (already landed on `origin/main` via C1a/C1b-fallback/r4), plus a harness directive in `packages/h2a/skills/harness/review/SKILL.md` to merge ready, already-reviewed sibling branches before starting CI when CI is congested. |
 
