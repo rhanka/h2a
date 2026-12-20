@@ -971,14 +971,14 @@ test('the DS views closure remains portable and the older focus-views/1 companio
   const svelte = JSON.parse(readFileSync(join(kit, 'package.json'))).dependencies
   const vue = JSON.parse(readFileSync(join(kit, 'vue/package.json'))).dependencies
   // The DS renderer and its companions are pinned exactly; the Vue page draws no diagram.
-  assert.equal(svelte['@sentropic/design-system-elements'], '0.24.2')
-  assert.equal(svelte['@sentropic/diagram-canvas'], '0.33.2')
+  assert.equal(svelte['@sentropic/design-system-elements'], '0.25.0')
+  assert.equal(svelte['@sentropic/diagram-canvas'], '0.34.1')
   assert.equal(svelte['@sentropic/diagram-core'], '0.22.0')
   for (const dep of ['design-system-themes', 'design-system-tokens']) {
     assert.equal(svelte['@sentropic/' + dep], vue['@sentropic/' + dep])
   }
   // The DS drawing engine moved from the page (renderer.html) to the build-time Node closure (diagram-views.mjs).
-  // elements 0.24.2 draws Sparx-faithful ArchiMate notation on diagram-canvas 0.33.2 and diagram-core 0.22.0,
+  // elements 0.25.0 draws Sparx-faithful ArchiMate notation on diagram-canvas 0.34.1 and diagram-core 0.22.0,
   // post-minified with pinned Terser 5.51.4 to stay within the 256 KiB gzip cap.
   for (const [asset, limit] of [['diagram-views.mjs', 256 * 1024], ['renderer.html', 120 * 1024]]) {
     const bytes = gzipSync(readFileSync(join(kit, asset)), { level: 9 }).byteLength
@@ -1092,11 +1092,11 @@ test('the DS workflow family guard refuses a workflow drawn over components', ()
 
 test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
   const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
-  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.24.2' })
+  assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.25.0' })
   const lock = JSON.parse(readFileSync(join(kit, 'package-lock.json'), 'utf8')).packages
-  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.24.2')
+  assert.equal(lock['node_modules/@sentropic/design-system-elements'].version, '0.25.0')
   assert.match(lock['node_modules/@sentropic/design-system-elements'].integrity, /^sha512-/)
-  assert.equal(lock['node_modules/@sentropic/diagram-canvas'].version, '0.33.2')
+  assert.equal(lock['node_modules/@sentropic/diagram-canvas'].version, '0.34.1')
   assert.match(lock['node_modules/@sentropic/diagram-canvas'].integrity, /^sha512-/)
   assert.equal(lock['node_modules/@sentropic/diagram-core'].version, '0.22.0')
   assert.match(lock['node_modules/@sentropic/diagram-core'].integrity, /^sha512-/)
@@ -1107,8 +1107,8 @@ test('the kit records the pinned DS renderer and the page bundles no diagram eng
     assert.doesNotMatch(readFileSync(join(kit, asset), 'utf8'), /st-dossier__diagramViewport|layoutScene/, `${asset} draws no diagram itself`)
   }
   const viewsText = readFileSync(join(kit, 'diagram-views.mjs'), 'utf8')
-  assert.ok(viewsText.includes('@sentropic/diagram-canvas@0.33.2'), 'diagram-views banner notices include canvas 0.33.2')
-  assert.ok(viewsText.includes('@sentropic/design-system-elements@0.24.2'), 'diagram-views banner notices include elements 0.24.2')
+  assert.ok(viewsText.includes('@sentropic/diagram-canvas@0.34.1'), 'diagram-views banner notices include canvas 0.34.1')
+  assert.ok(viewsText.includes('@sentropic/design-system-elements@0.25.0'), 'diagram-views banner notices include elements 0.25.0')
   const viewsCode = viewsText.slice(viewsText.indexOf('*/\n') + 3)
   assert.equal((viewsCode.match(/\\n/g) ?? []).length >= 70, true, 'Terser keeps escaped newlines in string constants')
   assert.equal((viewsCode.match(/\r?\n/g) ?? []).length <= 2, true, 'Terser does not introduce raw multi-line string constants')
