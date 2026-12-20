@@ -128,6 +128,23 @@ Effective immediately under owner decision `decision:pr-and-commit-size-2026-12`
   production lines per commit is advisory, each AI review leg MUST give a **verdict per commit**
   (inspecting every non-merge commit individually so bug detection does not degrade on wide diffs) **plus**
   one overall verdict on the **whole diff** (covering cross-commit interactions and combined rollback).
+- **2026-12-20 open-question decisions** (Track `01MA9QVCM5RHA6STNG7NZ0KA06`, dossier
+  `decision:pr-and-commit-size-2026-12`):
+  - **Advisory upper cap (`soft-upper-cap-commits`):** warn above **30 commits per PR**, or **50** for
+    homogeneous mechanical sweeps (renames, imports); **never blocking**.
+  - **High-risk classes (`high-risk-classes-policy`):** changes touching **trust, security, protocols, or
+    CI/harness-policy** go in **dedicated PRs** with a **300 added production lines advisory** target (never
+    blocking), **double AI review from two distinct model families**, and a **human alert** that includes
+    **executed test evidence**. Canonical repo-derived path list:
+    `docs/specs/2026-12-19-pr-commit-size-observation.md` (mirrored in `scripts/pr-size-observation.mjs`).
+  - **RED/GREEN pair review, digest cache, and integration map (`per-commit-review-details`):**
+    1. Review each **RED/GREEN pair together** with its **direct callers** and **RED/GREEN test evidence**.
+    2. **Cache validations by content digest** (never re-review an unchanged pair on subsequent pushes).
+    3. Run **one integration pass over the whole PR on a structured map** checking cross-commit contracts
+       and combined rollback.
+  - **Review-clause indicators (`review-clause-metrics`):** track CI machine time, queue and API quota
+    (one-shot snapshot, never polling), lot lead time, reverts within 14 days, and per-commit review
+    findings for the **2027-01-16** review clause (via `scripts/pr-size-observation.mjs`).
 - **Pre-CI merge when CI is congested (D4 directive):** When CI is congested, merge ready, already-reviewed
   sibling branches into **one PR** before starting CI, rather than firing separate 19-job CI runs per branch.
   Keep each branch's reviewed commits and regular merges (never rewrite history, and never hand-resolve

@@ -39,6 +39,15 @@ const isHandshakeFailoverError = error => {
   return false;
 };
 const rpc = value => value && value.jsonrpc === '2.0' && !Array.isArray(value);
+// Review fix (PR #1217 MAJOR 1): only a genuine ADMISSION/BINDING refusal the
+// central answered latches admission='refused'. Transient storm errors
+// (attachment_exists_resume_required, attachment_capacity,
+// mutation_lock_unavailable, HTTP 503) are retryable — latching them would
+// permanently close the registry catalogue for the process lifetime.
+const ADMISSION_REFUSAL_PREFIXES = ['missing_binding', 'integrity_mismatch', 'missing_lock', 'invalid_entry',
+  'invalid_parameters', 'unsupported_host', 'incompatible_version', 'duplicate_entry'];
+const isAdmissionRefusal = error => typeof error === 'string' &&
+  ADMISSION_REFUSAL_PREFIXES.some(prefix => error === prefix || error.startsWith(`${prefix}:`) || error.startsWith(`${prefix} `));
 function messages(text, type) {
   if (!text.trim()) return [];
   const chunks = type?.includes('text/event-stream') ? text.split(/\r?\n\r?\n/).flatMap(event => {
@@ -520,7 +529,23 @@ export async function bridgeCentralMcpStdio(options) {
               // this replacement request to the same generation even if death
               // only becomes provable on the next recovery tick.
               const identity = currentIdentity();
-              if (ownerLiveness(owner.marker, identity) === 'dead') checkDeadOwnerRelaunch(owner.marker, identity);
+              // Review fix (PR #1217 MINOR 1): read liveness once; the same
+              // verdict drives both the dead-owner relaunch check and the
+              // pre-ensure probe gate.
+              const liveness = ownerLiveness(owner.marker, identity);
+              if (liveness === 'dead') checkDeadOwnerRelaunch(owner.marker, identity);
+              // M-a5 (review fix, PR #1217 MAJOR 4): before ensuring a
+              // replacement, run one more LOAD-BOUNDED probe whose timeout
+              // comes from resolvePingPolicy (3000ms x max(1, loadavg1/cpuCount),
+              // capped at 15000ms) — not a hardcoded literal. Under a
+              // 16-session attach storm the central is alive but slow; a fixed
+              // 2s probe sits below the idle policy base and can time out on a
+              // healthy central, pushing every shim onto launchCentral().
+              if (liveness !== 'dead') {
+                const { resolvePingPolicy } = await import('./admission.js');
+                const probe = await centralMcpPing(owner.marker.endpoint, resolvePingPolicy().pingTimeoutMs).catch(() => ({ kind: 'ambiguous' }));
+                if (probe.kind === 'generation' && probe.generation === owner.generation) throw handshakeError;
+              }
               await ensureReplacement();
               marker = readCentralClientMarker(markerPath);
               if (marker.schemaVersion !== 2 || marker.protocol !== 2) throw new Error('legacy_requires_cold_upgrade');
@@ -582,6 +607,16 @@ export async function bridgeCentralMcpStdio(options) {
       healthySince ??= clock.now(); unavailableReason = 'central_unavailable';
       relaunch = { generation: null, attempts: 0, dead: false }; return owner;
     }).catch(e => {
+      // M-a2 (review fix, PR #1217 MAJOR 1): only a genuine admission/binding
+      // refusal the central ANSWERED (reachedCentral + a registered admission
+      // code) latches admission='refused'. Transient storm errors
+      // (attachment_exists_resume_required, mutation_lock_unavailable, …)
+      // stay retryable: supervision keeps reconnecting and a later generation
+      // can still admit the catalogue.
+      if (admitted && admission === 'pending' && e?.reachedCentral === true &&
+          typeof e.refusal?.error === 'string' && isAdmissionRefusal(e.refusal.error)) {
+        admission = 'refused';
+      }
       if (e.message === 'legacy_requires_cold_upgrade' || e.message === 'deferred_paused') unavailableReason = e.message;
       else if (unavailableReason === 'deferred_paused') unavailableReason = 'central_unavailable';
       transportState = 'DEGRADED_TRANSPORT'; healthySince = undefined; recoveryStarted ??= clock.now(); failures++;
@@ -731,29 +766,28 @@ export async function bridgeCentralMcpStdio(options) {
       const handshake = { protocolVersion };
       initialized = handshake;
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
+      // M-a2 (review fix, PR #1217 BLOCKING 2): answer initialize locally and
+      // immediately ONLY where the old path would have answered successfully —
+      // a central outage (connect() fails without a verified central answer)
+      // or an already-degraded bridge (startup set). A central that ANSWERED
+      // and refused admittance (missing memory binding, lock digest mismatch)
+      // still fails the initialize with the typed refusal, as
+      // registry-memory-round3.test.js documents: the local fast answer must
+      // not hide a real misconfiguration. The host's ~15-minute failure cache
+      // is protected on the outage path, which is the storm case.
       if (startup || !options.registryTools) {
         answered = true;
         reply();
         if (!lazy) track(connect().catch(() => {}));
         return;
       }
-      // Answer the handshake locally on a central OUTAGE: a downstream host
-      // caches a failed handshake for ~15 minutes and pins itself to a dead
-      // server. A central that ANSWERED and refused admittance (no memory
-      // binding, a lock mismatch, a signed non-admission proof) still fails
-      // it, so a real misconfiguration is reported instead of hiding behind an
-      // unadmitted catalogue. Wait for this initial connect() attempt to settle
-      // (every network call inside connect() is timeout-bounded, and ensure()
-      // may legitimately need several seconds to evict a frozen central and
-      // launch its successor before answering).
       const answerLocal = () => { if (initialized === handshake && !answered) { answered = true; reply(); } };
-      // A TYPED non-admission the central ANSWERED (an unconfigured central
-      // trips no memory binding, a reachable one refuses a bad lock digest) is
-      // a refusal, not an outage: `post` stamps `reachedCentral` on the error
-      // directly from the verified response. A transport death carries no
-      // verified response, so it stays a local acknowledgement.
+      // A TYPED non-admission the central ANSWERED is a refusal, not an
+      // outage: `post` stamps `reachedCentral` on the error directly from the
+      // verified response. A transport death carries no verified response, so
+      // it stays a local acknowledgement.
       const refused = e => nonAdmissionMatches(e.refusal, handshake, message) ||
-        (e?.reachedCentral === true && typeof e.refusal?.error === 'string');
+        (e?.reachedCentral === true && typeof e.refusal?.error === 'string' && isAdmissionRefusal(e.refusal.error));
       track(connect().then(() => false, e => refused(e))
         .then(isRefusal => {
           if (!isRefusal) { answerLocal(); return; }
