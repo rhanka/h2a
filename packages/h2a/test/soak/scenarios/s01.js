@@ -1,5 +1,5 @@
-// Scenario S01: Boot with central down, then up (#1080).
-// Runs against the real built binary under every host profile in the matrix.
+// Scenario S01: single-shot boot with central absent (#1080).
+// Boots each host profile once against an empty disposable env (no central started or stopped).
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createDisposableEnv, startMcpClient } from "../fleet.js";
@@ -39,7 +39,7 @@ export async function runS01({
     const env = createDisposableEnv(hostDir);
     const args = argsForHost(profile, env);
 
-    // Phase 1: central down (no marker in XDG_RUNTIME_DIR, no bridge lock provisioned).
+    // Central absent (no marker in XDG_RUNTIME_DIR, no bridge lock provisioned); central-up transition is deferred.
     const client = startMcpClient({ hostProfile: profile, args, env, timeoutMs });
     let init;
     try {
