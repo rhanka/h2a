@@ -1326,6 +1326,19 @@
   "packages/h2a-runtime/src/wt-reap-proof.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-proof-pr.test.ts": [],
   "packages/h2a-runtime/src/wt-reap.test.ts": [],
+  "packages/h2a/test/soak-core.test.js": [
+    "soak core: host model defines every matrix host with unknown rows until MR-01b",
+    "soak core: SLO report schema v1 validates adopted A1..A15 and byHost breakdown",
+    "soak core: fault preload is inert when unconfigured and injects fs errors when configured",
+    "soak core: probes parse status payloads and summarize latency percentiles",
+    "soak core: S01 runs under every host profile and emits a valid SLO report"
+  ],
+  "packages/h2a/test/journal-bounds.test.js": [
+    "journal bounds: writes one 0600 file per process with host and population and no locks",
+    "journal bounds: strips sensitive fields and enforces 4 KiB atomic line cap",
+    "journal bounds: flood rotates files and keeps directory within cap by dropping oldest",
+    "journal bounds: separate processes write separate files with no lock dependency"
+  ],
   "packages/h2a/test/release-predecessor-digests.test.js": [
     "MR-07 RED replay: the v0.98.12 release graph fails because the rc.40 and rc.41 digests are missing",
     "MR-07 GREEN: the same graph passes once every predecessor in the window carries its digest",
