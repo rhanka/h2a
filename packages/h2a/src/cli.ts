@@ -6869,12 +6869,14 @@ function cmdDoctor(
     };
   }
 
-  // 3b. Bridge liveness: is there a live h2a MCP bridge for this host?
-  // After a Claude Code account switch or plugin upgrade, the host drops the
-  // MCP stdio child and does not respawn it until /reload-plugins. This check
+  // 3b. Bridge liveness: is there a live h2a MCP bridge on this bus?
+  // After a host account switch or plugin upgrade, the host drops the MCP
+  // stdio child and does not respawn it until /reload-plugins. This check
   // surfaces that condition as a WARNING in doctor output (same diagnosis as
   // the bridge-liveness hook). It never flips report.ok — doctor stays the
-  // non-mutating bus-health probe.
+  // non-mutating bus-health probe. Any host counts (claude, codex, vibe,
+  // …): the bus is shared, and a live bridge of any host proves the bus is
+  // served; the per-session attribution is the hook's job, not doctor's.
   try {
     const now = Date.now();
     const HEARTBEAT_FRESH_MS = 5 * 60 * 1000;
@@ -6894,14 +6896,13 @@ function cmdDoctor(
       }
       return true;
     });
-    const claudeBridges = liveBridges.filter((s) => s.host === "claude");
-    if (claudeBridges.length > 0) {
-      checks.bridgeLiveness = { ok: true, count: claudeBridges.length };
+    if (liveBridges.length > 0) {
+      checks.bridgeLiveness = { ok: true, count: liveBridges.length };
     } else {
       checks.bridgeLiveness = {
         ok: false,
         message:
-          "no live h2a MCP bridge for host=claude; h2a MCP is disconnected in this session " +
+          "no live h2a MCP bridge on this bus; h2a MCP is disconnected in this session " +
           "(account switch or upgrade): run /reload-plugins"
       };
       warnings.push({
