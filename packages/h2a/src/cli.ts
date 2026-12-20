@@ -8745,15 +8745,25 @@ function delegateToTrackNative(
  * Registry-bridge serve delegation table. Every route enters through the
  * central attachment shim — attached when the policy admits the request,
  * plain otherwise (the shim and the central lane policy own per-connection
- * admission). The bridge only forwards flags, stdio and the outcome. The
- * legacy `runMcpServe` path is deliberately absent from this table: it must
- * never become the delegated target again (F-03).
+ * admission) — UNLESS the operator explicitly opted into direct stdio
+ * (H2A_BRIDGE_DIRECT_STDIO=1, claim-central increment 1), in which case the
+ * bridge serves stdio in-process: no central, no relay, no silent fallback.
+ * The legacy `runMcpServe` path stays absent from the central table (F-03);
+ * it is reached only through the explicit opt-in branch below.
  */
 const REGISTRY_BRIDGE_SERVE_DELEGATES = {
   delegateServe: (serveFlags: Record<string, string>, registry?: Parameters<BridgeServeDeps["delegateServe"]>[1]) =>
-    runCentralShim(serveFlags, canonicalCentralRoot(),
-      registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
-      registry?.startup, registry?.attachOnly)
+    registry?.directStdio
+      ? runMcpServe(serveFlags, {
+          stdin: process.stdin,
+          stdout: process.stdout,
+          stderr: process.stderr,
+          cwd: () => process.cwd(),
+          env: process.env
+        })
+      : runCentralShim(serveFlags, canonicalCentralRoot(),
+          registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
+          registry?.startup, registry?.attachOnly)
 } as const;
 
 export function runCli(
