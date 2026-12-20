@@ -98,18 +98,23 @@ function payloadFor(nonce) {
   return { nonce, meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, serverTime: SERVER_TIME, nodeId: NODE, enrolmentRef: REF, protocolVersions: VERSIONS, clientTime: 1700000000000 };
 }
 
-test("flag is off by default and only 1 enables it", () => {
+test("flag is on by default; explicit off and unknown values disable it", () => {
   const dirs = makeFixtureDirs();
   try {
     assert.equal(REMOTE_CONTROL_ENV, "H2A_REMOTE_CONTROL");
-    assert.equal(isRemoteControlEnabled({}), false);
-    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "0" }), false);
-    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "true" }), false);
-    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "" }), false);
+    assert.equal(isRemoteControlEnabled({}), true);
+    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "" }), true);
     assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "1" }), true);
+    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "0" }), false);
+    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "false" }), false);
+    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "off" }), false);
+    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "no" }), false);
+    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "disabled" }), false);
+    assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "true" }), false);
+    assert.doesNotThrow(() => assertRemoteControlEnabled({}));
     assert.doesNotThrow(() => assertRemoteControlEnabled({ H2A_REMOTE_CONTROL: "1" }));
     assert.throws(
-      () => assertRemoteControlEnabled({}),
+      () => assertRemoteControlEnabled({ H2A_REMOTE_CONTROL: "0" }),
       (err) => err instanceof Error && err.message.includes("site-side approval")
     );
     assert.equal(REMOTE_CONTROL_DISABLED_REASON, "remote-control-disabled");
@@ -129,7 +134,7 @@ test("flag off refuses link without creating one", () => {
     const payload = payloadFor("nonce-flagoff");
     const challenge = challengeFor("nonce-flagoff");
     const signature = signTrunkAuthPayload(payload, keys.privateKeyPem);
-    const trunk = new FakeTrunkEndpoint({ tenantId: TENANT, endpoint: ENDPOINT, meshId: MESH, env: {} });
+    const trunk = new FakeTrunkEndpoint({ tenantId: TENANT, endpoint: ENDPOINT, meshId: MESH, env: { H2A_REMOTE_CONTROL: "0" } });
     trunk.registerFixtureKey({ nodeId: NODE, publicKeyPem: keys.publicKeyPem, enrolmentRef: REF });
     const issued = trunk.issueChallenge(challenge);
     assert.equal(issued.ok, true);
@@ -268,7 +273,7 @@ test("enrolment fake refuses when the flag is off", () => {
   const dirs = makeFixtureDirs();
   try {
     const keys = fixtureKeys("enrol-flagoff");
-    const verifier = new FakeEnrolmentVerifier({ tenantId: TENANT, endpoint: ENDPOINT, env: {} });
+    const verifier = new FakeEnrolmentVerifier({ tenantId: TENANT, endpoint: ENDPOINT, env: { H2A_REMOTE_CONTROL: "0" } });
     verifier.registerNode({ nodeId: NODE, publicKeyPem: keys.publicKeyPem, fingerprint: "fp" });
     const payload = { nodeId: NODE, publicKeyPem: keys.publicKeyPem, deviceName: "dev", nonce: "n-flagoff", meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT };
     const sig = signTrunkAuthPayload(payload, keys.privateKeyPem);

@@ -1187,7 +1187,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
 
   // Flag off -> zero key access, zero connector, zero timers
   {
-    const fx = makeClientFixture({ env: { ...FIXTURE_DIRS }, skipKeyGen: true, skipRegister: true });
+    const fx = makeClientFixture({ env: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "0" }, skipKeyGen: true, skipRegister: true });
     try {
       const res = fx.client.start();
       assert.equal(res.ok, false);
