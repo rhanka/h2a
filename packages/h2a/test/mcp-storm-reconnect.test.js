@@ -293,13 +293,138 @@ test('M-a2 MAJOR: transient reachedCentral error does not latch admission refuse
   } finally { t.mock.restoreAll(); await f.close(); }
 });
 
+// --- M-a3 BLOCKING: the bin.ts registry-bridge fast path must stay thin at
+// RUNTIME. Behavioral pin (replaces the deleted source-grep test): spawn the
+// real dist/bin.js with `registry-bridge serve` under a module-load tracking
+// loader and assert the heavy modules (cli.js monolith, bin-heavy.js,
+// focus/serve.js, phase-trace.js) are never loaded. The bridge refuses fast
+// (exit 2, missing_lock) on a nonexistent lock — the refusal happens after
+// the fast-path imports, so the load set is exactly what the fast path pays.
+test('M-a3 BLOCKING: bin.js registry-bridge serve never loads cli.js/bin-heavy.js (runtime import isolation)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  await scratch(async dir => {
+    // ESM loader hook: record every resolved module URL, one per line.
+    // Node 22 requires module.register() — a bare --import of the hook file
+    // does not install it as a loader.
+    const logPath = join(dir, 'loaded-modules.txt');
+    const hookPath = join(dir, 'load-tracker.mjs');
+    const registerPath = join(dir, 'register-tracker.mjs');
+    writeFileSync(hookPath, `
+import { appendFileSync } from 'node:fs';
+export async function resolve(specifier, context, nextResolve) {
+  const result = await nextResolve(specifier, context);
+  try { appendFileSync(${JSON.stringify(logPath)}, result.url + '\\n'); } catch {}
+  return result;
+}
+`);
+    writeFileSync(registerPath, `
+import { register } from 'node:module';
+register(${JSON.stringify(hookPath)}, import.meta.url);
+`);
+    const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+    const home = join(dir, 'home');
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const run = spawnSync(process.execPath, [
+      '--import', registerPath, bin, 'registry-bridge', 'serve',
+      '--host', 'claude', '--lock', join(dir, 'nonexistent.lock.json'),
+      '--runtime-base', join(dir, 'runtime')
+    ], {
+      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
+        XDG_RUNTIME_DIR: join(dir, 'runtime'), H2A_ROOT: join(dir, 'root'),
+        REMOTE_CLI_CONFIG_HOME: home, CLAUDE_CODE_SESSION_ID: 'storm-m-a3',
+        H2A_MCP_CENTRAL: '1', H2A_BRIDGE_DIRECT_STDIO: undefined, TMPDIR: dir },
+      encoding: 'utf8', timeout: 60_000
+    });
+    // The fast path must reach the bridge and refuse on the missing lock
+    // (exit 2, typed missing_lock frame) — not crash on an import error.
+    assert.equal(run.status, 2, `expected the typed missing_lock refusal, got status ${run.status}: ${run.stderr}`);
+    const frame = JSON.parse(run.stdout.trim().split('\n')[0]);
+    assert.match(frame.error.message, /^missing_lock: /, `unexpected refusal: ${run.stdout}`);
+    const { readFileSync } = await import('node:fs');
+    const loaded = readFileSync(logPath, 'utf8').trim().split('\n');
+    const heavy = loaded.filter(url =>
+      /\/dist\/cli\.js$/.test(url) || /\/dist\/bin-heavy\.js$/.test(url) ||
+      /\/dist\/runtime\/focus\/serve\.js$/.test(url) || /phase-trace/.test(url));
+    assert.deepEqual(heavy, [],
+      `the registry-bridge fast path must not load the heavy modules, loaded: ${heavy.join(', ')}`);
+    // Sanity: the fast path DID load its own modules (the tracker works and
+    // the bridge really ran) — cli-registry.js must be present.
+    assert.ok(loaded.some(url => /\/dist\/registry\/cli-registry\.js$/.test(url)),
+      'the fast path must load cli-registry.js (tracker sanity)');
+  });
+});
+
+// --- M-a3 + #1213 BLOCKING 1 (bin.ts directStdio forwarding, behavioral):
+// under the explicit H2A_BRIDGE_DIRECT_STDIO=1 opt-in the fast path must
+// forward registry?.directStdio exactly like cli.ts:8789 — the delegate runs
+// runMcpServe, serving the FULL proven registry tool surface in-process. A
+// fast path that ignores directStdio silently routes the opt-in through
+// runCentralShim, whose bridge (admission pending, no central) WITHHOLDS the
+// registry-only tools (list_components, get_schema, render, submit_intent,
+// render_*): 98 tools instead of 105. That silent bypass is the #1213
+// regression this test pins RED (old bin.ts) / GREEN (forwarding bin.ts).
+test('M-a3/#1213 BLOCKING: bin.js registry-bridge serve under H2A_BRIDGE_DIRECT_STDIO=1 serves the full registry surface via runMcpServe (not the central shim)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  await scratch(async dir => {
+    // Valid lock + central disabled: without the opt-in the bridge refuses
+    // (F-03); with the opt-in it must serve stdio in-process via runMcpServe.
+    const { provisionBridgeLock } = await import('../dist/registry/bridge-lock.js');
+    const home = join(dir, 'home');
+    const root = join(home, 'h2a-workspace', '.h2a');
+    const runtime = join(dir, 'runtime');
+    for (const d of [home, root, runtime]) mkdirSync(d, { recursive: true, mode: 0o700 });
+    const lock = join(dir, 'fixture.lock.json');
+    provisionBridgeLock(lock);
+    const configDir = join(home, '.config', 'sentropic', 'h2a');
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({ h2a: { central: { enabled: false } } }));
+    const bin = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
+    const run = spawnSync(process.execPath, [
+      bin, 'registry-bridge', 'serve',
+      '--host', 'claude', '--lock', lock, '--runtime-base', runtime
+    ], {
+      env: { ...process.env, HOME: home, H2A_ROOT: root, XDG_CONFIG_HOME: join(home, '.config'),
+        XDG_RUNTIME_DIR: runtime, REMOTE_CLI_CONFIG_HOME: home,
+        CLAUDE_CODE_SESSION_ID: 'storm-m-a3-direct',
+        H2A_MCP_CENTRAL: '0', H2A_BRIDGE_DIRECT_STDIO: '1', TMPDIR: dir },
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '0' } } }) + '\n' +
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n',
+      encoding: 'utf8', timeout: 60_000
+    });
+    assert.equal(run.status, 0, `direct opt-in serve must succeed, got ${run.status}: ${run.stderr}`);
+    const frames = run.stdout.trim().split('\n').map(line => JSON.parse(line));
+    const init = frames.find(f => f.id === 1);
+    assert.ok(init?.result, `initialize must be answered: ${run.stdout}`);
+    const tools = frames.find(f => f.id === 2)?.result?.tools ?? [];
+    const names = tools.map(t => t.name);
+    // The direct runMcpServe path serves the FULL proven registry surface.
+    // The bypassed central-shim path withholds the registry-only tools
+    // (admission never proves without a central): list_components & friends
+    // are absent there (98 tools) and present here (105).
+    for (const registryOnly of ['list_components', 'get_schema', 'render', 'submit_intent']) {
+      assert.ok(names.includes(registryOnly),
+        `under H2A_BRIDGE_DIRECT_STDIO=1 the direct serve must expose the registry-only tool ${registryOnly}; ` +
+        `a fast path that ignores registry?.directStdio routes through the central shim and withholds it ` +
+        `(served ${names.length} tools: ${names.slice(0, 5).join(', ')}…)`);
+    }
+  });
+});
+
 // --- M-a1 part 1: initialize answers locally within budget when the central
 // handshake is delayed beyond the shim handshake timeout (storm serialization).
 // The central is reachable but SLOW (3s initialize delay > 1.5s shim budget):
 // the first connect() attempt dies at the transport with no verified central
-// answer, so the outage carve-out answers initialize locally within budget.
-// Memory tools stay withheld until a generation proves admission.
-test('M-a1 part 1: initialize answers locally within 500ms when central handshake is delayed beyond 1.5s', async t => {
+// answer, so the outage carve-out answers initialize locally once the
+// handshake timeout (1.5s) plus the connect() cascade elapse — the answer is
+// local and bounded, not stalled for the full 3s central delay or beyond the
+// connect() bound. Memory tools stay withheld until a generation proves
+// admission. (Title corrected per PR #1217 re-review: the local answer lands
+// after the 1.5s handshake timeout and the connect() cascade, ~4.6s observed,
+// not within 500ms; the assertion bounds it by the connect() budget.)
+test('M-a1 part 1: initialize answers locally once the delayed central handshake times out (bounded by connect(), not stalled)', async t => {
   let tick = null;
   const interval = globalThis.setInterval;
   t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
@@ -328,6 +453,12 @@ test('M-a1 part 1: initialize answers locally within 500ms when central handshak
     assert.equal(init.error, undefined, `initialize must not fail: ${JSON.stringify(init)}`);
     assert.ok(elapsed < 20000, `initialize must answer within the connect() bound, took ${elapsed}ms`);
     assert.equal(init.result.capabilities.tools.listChanged, true);
+    // The answer must be the LOCAL one, not the central's delayed proxied
+    // reply: the local answer names '@sentropic/h2a', the fixture central
+    // names itself 'fixture'. This is what makes the answer local rather
+    // than a stalled proxy.
+    assert.equal(init.result.serverInfo?.name, '@sentropic/h2a',
+      `initialize must be answered locally, not proxied from the slow central: ${JSON.stringify(init.result?.serverInfo)}`);
     // Memory tools are WITHHELD before admission: the local answer must not
     // advertise the unadmitted registry catalogue.
     f.send({ id: 'early-list', method: 'tools/list' });
@@ -394,9 +525,9 @@ test('M-a1 part 2: transient central outage degrades the shim and self-heals wit
 // unresponsive — must derive its per-attempt timeout from resolvePingPolicy.
 // We inject a fake load source and a recording ping through its options and
 // assert the budget scales with load; a hardcoded 2s probe cannot express
-// this. (The shim's own call site cannot be intercepted: ESM export bindings
-// are read-only. The shim must call this same policy — verified by the
-// resolvePingPolicy reference at the M-a5 probe site below.)
+// this. The shim's own pre-ensure call site is pinned BEHAVIORALLY by the
+// next test (slow-but-alive central → ensureReplacement never runs); the
+// source grep that used to sit here was removed per the PR #1217 re-review.
 test('M-a5 MAJOR: pre-ensure probe timeout scales with load (resolvePingPolicy)', async () => {
   const { resolvePingPolicy, probeOwnerHealth } = await import('../dist/runtime/handover/admission.js');
   // The policy itself: 3000ms at idle, scaled by loadavg1/cpuCount, capped at
@@ -434,12 +565,66 @@ test('M-a5 MAJOR: pre-ensure probe timeout scales with load (resolvePingPolicy)'
   for (const ms of loadedRun.timeouts) {
     assert.equal(ms, 15000, `saturated probe attempt must carry the 15000ms ceiling, got ${ms}`);
   }
-  // The shim's pre-ensure probe site must reference the shared policy (a
-  // hardcoded literal there would bypass every budget above). This is the one
-  // structural assertion: the behavioral budget proof is probeOwnerHealth.
-  const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../src/runtime/handover/shim-bridge.js', import.meta.url), 'utf8');
-  const probeSite = src.slice(src.indexOf('M-a5'), src.indexOf('await ensureReplacement()', src.indexOf('M-a5')));
-  assert.ok(probeSite.includes('resolvePingPolicy'),
-    'the M-a5 pre-ensure probe in shim-bridge.js must derive its timeout from resolvePingPolicy');
+});
+
+// --- M-a5 MAJOR (shim path, behavioral): the pre-ensure probe in
+// shim-bridge.js must let a SLOW-BUT-ALIVE central skip ensureReplacement().
+// Scenario: the central's initialize answer is delayed past the 1.5s shim
+// handshake timeout (storm serialization), and its ping answers are delayed
+// 2500ms — too slow for the 500ms health ping (so the shim correctly treats
+// the central as unresponsive and reaches the pre-ensure probe site) but
+// inside the load-bounded policy budget (>= 3000ms at idle). The probe then
+// proves the generation is still alive and the shim must NOT call ensure()
+// (no replacement launch). A hardcoded 2s probe would time out on the
+// 2500ms-delayed ping and wrongly trigger ensureReplacement() — this test
+// fails on that code (RED) and passes with resolvePingPolicy (GREEN).
+test('M-a5 MAJOR: slow-but-alive central at the pre-ensure probe skips ensureReplacement (shim path)', async t => {
+  // Capture the 1s recovery tick so the cascade runs exactly once.
+  let tick = null;
+  const interval = globalThis.setInterval;
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+    if (ms === 1000) { tick = fn; return interval(() => {}, 60_000); }
+    return interval(fn, ms, ...args);
+  });
+  // Delay only the ping path (centralMcpPing uses global fetch; the
+  // authenticated handshake uses node:http and is unaffected). The delay
+  // honors the caller's AbortSignal so a too-short timeout still aborts.
+  const realFetch = globalThis.fetch;
+  const abortableDelay = (ms, signal) => new Promise((resolve, reject) => {
+    const abortError = () => Object.assign(new Error('the operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' });
+    if (signal?.aborted) { reject(abortError()); return; }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(abortError()); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (!String(url).includes('/_h2a-central/ping')) return realFetch(url, options);
+    await abortableDelay(2500, options?.signal);
+    return realFetch(url, options);
+  });
+  let ensureCalls = 0;
+  // The central delays its initialize response by 3s (> 1.5s handshake
+  // timeout): the handshake dies at the transport with no verified answer.
+  const f = await fixture(async request => {
+    if (request.method === 'DELETE') return new Response(null, { status: 204 });
+    if (new URL(request.url).pathname.startsWith('/_h2a-central/lease/')) return json({ state: 'identity_disabled' });
+    if (request.method === 'GET') return new Response(': ready\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    const m = await request.json();
+    if (m.method === 'initialize') {
+      await new Promise(r => setTimeout(r, 3000));
+      return json({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fixture', version: '1' } } }, 'slow-session');
+    }
+    if (m.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    return json({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{}' }] } });
+  }, () => ({ registryTools: descriptor.tools, ensure: async () => { ensureCalls++; } }));
+  try {
+    f.send({ id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
+    const init = await waitFrame(f, m => m.id === 'init');
+    assert.equal(init.error, undefined, `initialize must be answered locally after the probe proves the central alive: ${JSON.stringify(init)}`);
+    // The behavioral pin: the load-bounded pre-ensure probe saw the matching
+    // generation through the 2500ms-delayed ping, so the shim threw the
+    // handshake error instead of launching a replacement central.
+    assert.equal(ensureCalls, 0,
+      'a slow-but-alive central must not trigger ensureReplacement(); the pre-ensure probe must derive its timeout from resolvePingPolicy (a hardcoded 2s probe times out on the 2500ms ping and wrongly ensures)');
+  } finally { t.mock.restoreAll(); await f.close(); }
 });

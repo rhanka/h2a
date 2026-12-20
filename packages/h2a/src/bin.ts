@@ -69,10 +69,24 @@ try {
     process.exitCode = await cmdRegistryBridge(argv.slice(1), {
       stdout: process.stdout, stderr: process.stderr, cwd: () => process.cwd()
     }, {
-      delegateServe: (serveFlags, registry) =>
-        runCentralShim(serveFlags, canonicalCentralRoot(),
-          registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
-          registry?.startup, registry?.attachOnly)
+      // PR #1217 BLOCKING 1 / #1213: forward registry?.directStdio exactly
+      // like cli.ts REGISTRY_BRIDGE_SERVE_DELEGATES — an explicit
+      // H2A_BRIDGE_DIRECT_STDIO=1 opt-in must serve stdio in-process via
+      // runMcpServe, never be silently routed through the central shim.
+      // runMcpServe lives in the cli.ts monolith, so it is imported lazily
+      // ONLY on the directStdio branch: the normal fast path stays light.
+      delegateServe: async (serveFlags, registry) =>
+        registry?.directStdio
+          ? (await import("./cli.js")).runMcpServe(serveFlags, {
+              stdin: process.stdin,
+              stdout: process.stdout,
+              stderr: process.stderr,
+              cwd: () => process.cwd(),
+              env: process.env
+            })
+          : runCentralShim(serveFlags, canonicalCentralRoot(),
+              registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
+              registry?.startup, registry?.attachOnly)
     });
   } else {
   const isMcp = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
