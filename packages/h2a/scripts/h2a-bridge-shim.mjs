@@ -305,6 +305,17 @@ function readShimPluginMetadata(shimRoot) {
 
 if (isMainModule) {
   const rawArgs = process.argv.slice(2);
+  // Claim-central increment 1: under the explicit direct-stdio opt-in this
+  // shim must NOT relay. It spawns `h2a` as a child, which makes the shim the
+  // server's parent — a relay that directProvider() rejects
+  // (attachment-provider-unverified). Refuse loudly and name the direct
+  // invocation instead of silently relaying or falling back.
+  if (process.env.H2A_BRIDGE_DIRECT_STDIO === "1") {
+    const message = "direct_stdio_relay_refused: H2A_BRIDGE_DIRECT_STDIO=1 requires h2a to be spawned directly by the provider, but this shim would insert itself as a relay parent (directProvider rejects relays). Point the host MCP entry at h2a directly, e.g. command \"h2a\" with args [\"registry-bridge\", \"serve\", \"--host\", \"<host>\", \"--profile\", \"default\", \"--auto-open\"] (or \"mcp-serve\"), keeping H2A_BRIDGE_DIRECT_STDIO=1; the shim cannot provide direct stdio.";
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } })}\n`);
+    process.stderr.write(`h2a registry-bridge serve: ${message}\n`);
+    process.exit(2);
+  }
   const forwardedArgs = rawArgs[0] === "registry-bridge"
     ? rawArgs
     : rawArgs[0] === "serve"

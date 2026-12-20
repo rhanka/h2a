@@ -1359,7 +1359,7 @@ export function checkConductorClaim(
   }
 
   if (options?.transport === "central") return { ok: false, error: "attachment-provider-unverified", transport: "central", changed: false,
-    refusals: ["Central cannot tie this connection to the provider. Keep the session open and use verified direct stdio or reconcile with the operator."] };
+    refusals: ["Central cannot tie this connection to the provider. Keep the session open and use verified direct stdio (explicit opt-in H2A_BRIDGE_DIRECT_STDIO=1 with h2a spawned directly by the provider, no relay) or reconcile a proven-dead claim with the operator: h2a conductor reconcile --workspace <id|path> --instance <holder> --release-dead."] };
   const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
