@@ -230,7 +230,7 @@ test("a valid request pauses locally and grants nothing until the human approves
 });
 
 test("on a lazy stdio bridge, h2a_remote_rc never starts identity activation, whatever the arguments or gates", async () => {
-  for (const gates of [{ flag: "1" }, { flag: undefined }, { flag: "1", off: "1" }, { flag: "1", kill: true }]) {
+  for (const gates of [{ flag: "1" }, { flag: undefined }, { flag: "0" }, { flag: "1", off: "1" }, { flag: "1", kill: true }]) {
     await withServer(gates.flag, async (_server, { root, store }) => {
       if (gates.off) process.env.H2A_REMOTE_OFF = gates.off;
       if (gates.kill) setRemoteControlKillFlag(root);
@@ -272,7 +272,7 @@ test("on a lazy stdio bridge, h2a_remote_rc never starts identity activation, wh
           stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: TOOL, ...params } })}\n`);
           const res = await reply(id++);
           const body = JSON.parse(res.result?.content?.[0]?.text ?? "{}");
-          if (gates.flag === "1" && !gates.off && !gates.kill && (params.arguments === undefined || JSON.stringify(params.arguments) === "{}")) {
+          if ((gates.flag === "1" || gates.flag === undefined) && !gates.off && !gates.kill && (params.arguments === undefined || JSON.stringify(params.arguments) === "{}")) {
             assert.deepEqual([body.requested, body.approved, body.state, body.reason], [true, false, "paused", "workspace-not-linked"]);
           } else {
             assert.equal(res.result?.isError, true, JSON.stringify({ gates, params, body }));
