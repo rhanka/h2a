@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { conductorFor, createLocalStore, listConductorClaims, runCli, writePresence } from "../dist/index.js";
+import { handleConductorClaim } from "../dist/runtime/mcp/handlers.js";
 import { observeProcess } from "../dist/runtime/handover/admission.js";
 import { readProcessFrame } from "../dist/runtime/handover/proc-identity.js";
 import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
@@ -57,15 +58,19 @@ function fixture(t) {
     writeFileSync(file, JSON.stringify(row) + "\n");
     return row;
   }
-  function livePresence(pid = process.pid, startTime = observeProcess(process.pid).startTime) {
+  function livePresence(pid = process.pid, startTime = observeProcess(process.pid).startTime, who = instance, sessionId = holder.sessionId) {
     const now = new Date().toISOString();
-    store.registerInstance({ id: instance, instance, roles: ["AGENTS"], scopes: [workspaceId], capabilities: [],
+    store.registerInstance({ id: who, instance: who, roles: ["AGENTS"], scopes: [workspaceId], capabilities: [],
       endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: now });
-    writePresence(root, { instance, sessionId: holder.sessionId, state: "live", startedAt: now, heartbeatAt: now,
+    writePresence(root, { instance: who, sessionId, state: "live", startedAt: now, heartbeatAt: now,
       interests: { scopes: [], negotiations: [] }, subscribedTopics: [], pid, startTime,
       providerTransport: "stdio", providerEvidence: proof(pid, startTime),
-      workspace: { id: workspaceId, path, host: "claude", label: "fixture" } });
+      workspace: { id: workspaceId, path, host: who.split(":")[0], label: "fixture" } });
   }
+  // A verified direct-stdio claim call for a live presence, as the MCP handler sees it.
+  const claimArgs = (who, sessionId) => [root, { instance: who, workspacePath: path }, {
+    provider: s => s.providerEvidence, env: { H2A_SESSION_CLASS: "human" },
+    identity: { state: "identity_ready", instance: who, sessionId } }];
   const elect = () => conductorFor({ root, workspaceId, gitCommonDir });
   const reconcile = (overrides = {}) => reconcileDeadConductorClaim({
     root, workspaceId, workspacePath: path, instance, actor: "operator:fixture", ...overrides
@@ -76,7 +81,7 @@ function fixture(t) {
       { stdout: { write: s => stdout += s }, stderr: { write: s => stderr += s }, cwd: () => path });
     return { rc, stdout, stderr };
   };
-  return { dir, root, path, workspaceId, gitCommonDir, file, instance, holder, seedClaim, livePresence, elect, reconcile, cli };
+  return { dir, root, path, workspaceId, gitCommonDir, file, instance, holder, seedClaim, livePresence, claimArgs, elect, reconcile, cli };
 }
 
 test("a live holder is refused and the journal is untouched", t => {
@@ -236,4 +241,36 @@ test("after reconcile, a verified direct-stdio session can claim cleanly", t => 
   const elect = f.elect();
   assert.equal(elect.reason, undefined, JSON.stringify(elect));
   assert.equal(elect.standing.length, 0);
+  // B-1: the reconcile release row carries receiver/switchId (claimJournal
+  // requires them on v1 releases), but it is an operator dead-claim release,
+  // NOT a handover transfer reservation: a verified direct-stdio session must
+  // be able to claim the vacancy cleanly through handleConductorClaim.
+  const claimer = "claude:pine:bbbbbbbbbbbb", sessionId = "sess:claimer";
+  const startTime = observeProcess(process.pid).startTime;
+  f.livePresence(process.pid, startTime, claimer, sessionId);
+  const claimed = handleConductorClaim(...f.claimArgs(claimer, sessionId));
+  assert.equal(claimed.error, undefined, JSON.stringify(claimed));
+  assert.equal(claimed.claimedBy, claimer);
+  assert.equal(f.elect().claimedBy, claimer);
+});
+
+test("an attended agent-switch release still reserves the vacancy (transfer reservation intact)", t => {
+  const f = fixture(t);
+  f.seedClaim(proof(process.pid, 1));
+  // An attended handover release row exactly as checkConductorClaim writes it
+  // for a transfer: receiver is the target instance, switchId is the handover
+  // id (a plain UUID, never "reconcile-"-prefixed).
+  const first = readFileSync(f.file, "utf8");
+  const revision = createHash("sha256").update(first).digest("hex");
+  const row = { version: 1, decisionId: "33333333-3333-4333-8444-555555555555", revision,
+    type: "release", workspaceId: f.workspaceId, gitCommonDir: f.gitCommonDir, instance: f.instance,
+    at: "2026-01-01T00:00:01.000Z", sessionId: f.holder.sessionId,
+    receiver: "muse:oak:cccccccccccc", switchId: "44444444-4444-4444-8444-555555555555" };
+  writeFileSync(f.file, first + JSON.stringify(row) + "\n");
+  const claimer = "claude:pine:bbbbbbbbbbbb", sessionId = "sess:claimer";
+  const startTime = observeProcess(process.pid).startTime;
+  f.livePresence(process.pid, startTime, claimer, sessionId);
+  const claimed = handleConductorClaim(...f.claimArgs(claimer, sessionId));
+  assert.match(claimed.error, /claim-transfer-reserved/);
+  assert.equal(listConductorClaims(f.root).length, 2, "no claim appended while the transfer is reserved");
 });
