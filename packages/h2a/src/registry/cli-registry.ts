@@ -843,13 +843,6 @@ export async function cmdRegistryBridge(
       if (centralDiagnosis.admitted || missing(centralDiagnosis)) attachOnly = centralAttachOnly();
       allowAutoEnsure = !attachOnly && (flags["auto-open"] === "true" || flags["auto-upgrade"] === "true");
     } catch {
-      // Review fix (PR #1217 BLOCKING 1): an unreadable or invalid central
-      // policy is a fail-closed refusal, exactly as on the base commit. M-a4
-      // may degrade ONLY the slow-path/timeout case (the failedPing catch
-      // below); a policy that cannot be read or validated (non-boolean
-      // h2a.central.autoStart, unparseable config.json) keeps the typed
-      // initialize refusal with exit 2 — and attachOnly is never forced to
-      // false, so autoStart:false stays fail-closed (#1098).
       return refuse("central_unavailable", `check read access and JSON in ${centralConfigPath()}. Set h2a.central.autoStart to a JSON boolean`);
     }
     if (!centralDiagnosis.admitted && !missing(centralDiagnosis)) {
@@ -873,11 +866,7 @@ export async function cmdRegistryBridge(
     };
     let unavailable: boolean;
     try { unavailable = missing(centralDiagnosis) || await failedPing(); }
-    catch (error) {
-      // M-a4: a transient ping failure under storm load is treated as
-      // "central unavailable" — the shim degrades and retries, never exit 2.
-      unavailable = true;
-    }
+    catch (error) { return refuse("central_unavailable", (error as Error).message); }
     if (unavailable) {
       const { readState } = await import("../runtime/handover/state.js");
       const pauseRecord = () => {
@@ -888,17 +877,10 @@ export async function cmdRegistryBridge(
           throw new Error(`operator pause unreadable at ${path}`);
         }
       };
-      let pausePath: string | undefined;
       try {
-        pausePath = pauseRecord();
-      } catch (error) {
-        // Review fix (PR #1217): an unreadable operator-stop.json is a
-        // fail-closed signal — restore the base exit-2 refusal. Only the
-        // slow-path/timeout case (failedPing) may degrade.
-        return refuse("central_unavailable", (error as Error).message);
-      }
-      // An explicit operator pause is an intentional stop: keep refusing.
-      if (pausePath) return refuse("central_unavailable", `operator pause active at ${pausePath}`);
+        const pausePath = pauseRecord();
+        if (pausePath) return refuse("central_unavailable", `operator pause active at ${pausePath}`);
+      } catch (error) { return refuse("central_unavailable", (error as Error).message); }
       const hint = attachOnly
         ? "attach-only, waiting for central. Run h2a central status" + (paths.runtimeBase ? " --runtime-base " + quoteShellPath(paths.runtimeBase) : "")
         : centralDiagnosis.remediation ?? "";
@@ -1054,11 +1036,7 @@ export async function cmdRegistryBridge(
   return deps.delegateServe(passthrough, {
     lock,
     memory: deps.memory,
-    // Review fix (PR #1217 BLOCKING 1, #1098): never pass an explicit
-    // attachOnly: false. `undefined` lets runCentralShim re-read the policy
-    // itself via centralAttachOnly(), so autoStart:false stays fail-closed
-    // even if the config changed between this read and the shim's.
-    ...(attachOnly ? { attachOnly: true } : {}),
+    attachOnly,
     tools: selectedTools!,
     ...(startup ? { startup } : {}),
     ...(pluginVersion ? { pluginVersion } : {}),
