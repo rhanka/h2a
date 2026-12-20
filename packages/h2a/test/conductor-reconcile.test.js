@@ -208,6 +208,40 @@ test("a concurrent revision change fails closed (claim-revision-changed)", t => 
   assert.equal(events[1].receiver, "operator:competitor");
 });
 
+test("workspaceId-only reconcile refuses an ambiguous clone (review m-2)", t => {
+  const f = fixture(t);
+  f.seedClaim(proof(process.pid, 1));
+  // A second clone of the same repo shares the workspaceId but has its own
+  // git common dir; a workspaceId-only reconcile cannot prove which clone the
+  // claim belongs to and must refuse instead of releasing across clones.
+  const clone = join(f.dir, "clone");
+  execFileSync("git", ["clone", "-q", "--local", f.path, clone], { cwd: f.dir });
+  const otherDir = join(clone, ".git");
+  const first = readFileSync(f.file, "utf8");
+  const revision = createHash("sha256").update(first).digest("hex");
+  const row = { version: 1, decisionId: "55555555-5555-4555-8444-555555555555", revision,
+    type: "claim", workspaceId: f.workspaceId, gitCommonDir: otherDir, instance: "claude:pine:dddddddddddd",
+    at: "2026-01-01T00:00:02.000Z", sessionId: "sess:other-clone" };
+  writeFileSync(f.file, first + JSON.stringify(row) + "\n");
+  // No workspacePath: the workspaceId alone spans two git common dirs.
+  const result = f.reconcile({ workspacePath: undefined });
+  assert.equal(result.released, false);
+  assert.equal(result.error, "claim-clone-ambiguous");
+  assert.equal(listConductorClaims(f.root).length, 2, "no release appended across clones");
+});
+
+test("an uninitialized store reports claim-journal-unavailable (review m-5)", t => {
+  const f = fixture(t);
+  f.seedClaim(proof(process.pid, 1));
+  // Remove the registry dir so the registry lock cannot be created: the store
+  // is unavailable, not a torn journal needing reconciliation.
+  rmSync(join(f.root, "registry"), { recursive: true, force: true });
+  const result = f.reconcile();
+  assert.equal(result.released, false);
+  assert.equal(result.error, "claim-journal-unavailable");
+  assert.equal(listConductorClaims(f.root).length, 1);
+});
+
 test("CLI: h2a conductor reconcile --release-dead releases a proven-dead claim", t => {
   const f = fixture(t);
   f.seedClaim(proof(process.pid, 1));
