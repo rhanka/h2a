@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Production-line gate (increment A0, ticket rhanka/h2a#826, design section 6).
-// Fails a PR if any non-merge commit adds more than 150 production lines or a merge commit
-// differs from the automatic merge on production-path files (G0; #826 design section 6).
+// Production-line gate (increment A0, ticket rhanka/h2a#826, design section 6;
+// owner decision decision:pr-and-commit-size-2026-12, D1 advisory-commit, 2026-12-19).
+// Prints a GitHub ::warning:: if any non-merge commit adds more than 150 production lines
+// (advisory target, non-blocking). Fails a PR if a merge commit differs from the automatic
+// merge on production-path files (G0 integrity check; stays blocking).
 // Production lines = added lines in files outside the excluded classes:
 // tests (*.test.* / *.spec.*, test[s]/__tests__ dirs, test-* harness files),
 // fixtures (fixtures/__fixtures__ dirs), docs (docs dir, *.md/*.rst/...),
@@ -15,7 +17,8 @@
 // pull_request payload at $GITHUB_EVENT_PATH, whose base SHA is audit-only. Fixed 150 limit,
 // script-relative exemptions whose bytes must match the blob pinned in prod-lines-policy.mjs (G3).
 // Base defaults to $GITHUB_BASE_SHA, then $PROD_LINES_BASE, then origin/main.
-// Exit: 0 at or under the limit (or matching an audited exemption), 1 above it, 2 on errors.
+// Exit: 0 when merge-commit integrity passes (even if a commit warns above limit),
+// 1 on a blocking merge-commit integrity failure, 2 on errors.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -173,8 +176,9 @@ function checkMergeCommit(sha, parents, cwd) {
   return { sha, merge: true, total: 0, ok: prodPaths.length === 0, prodPaths, files: [] };
 }
 
-/** Per-commit gate (G0): every non-merge commit in base..head must stay <= limit; merge commits
- * may differ from the automatic merge only on non-production paths. Exemptions keep PR-head scope. */
+/** Per-commit gate (G0, D1 advisory-commit 2026-12-19): non-merge commits over limit are
+ * reported in `overCommits` as advisory warnings; merge commits differing from the automatic
+ * merge on production paths stay blocking in `badMerges`. Exemptions keep PR-head scope. */
 export function evaluateCommits(base, head, limit = MAX_PRODUCTION_LINES, options = {}) {
   const { pr = null, exemptions = [], cwd = process.cwd() } = options;
   const prInv = readInventory(base, head, { cwd, isProductionPath });
@@ -189,7 +193,7 @@ export function evaluateCommits(base, head, limit = MAX_PRODUCTION_LINES, option
   const badMerges = commits.filter((c) => c.merge && !c.ok);
   const overCommits = commits.filter((c) => !c.merge && !c.ok);
   const exemption = overCommits.length > 0 && prResult.exemption ? prResult.exemption : null;
-  const ok = badMerges.length === 0 && (overCommits.length === 0 || Boolean(exemption));
+  const ok = badMerges.length === 0;
   return { ...prResult, ok, exemption, commits, badMerges, overCommits };
 }
 
@@ -285,12 +289,14 @@ export function main(argv = process.argv.slice(2), env = process.env, blob = nul
       const scope = `PR #${ex.pr} lot ${ex.lot} head ${ex.headSha}`;
       console.log(`Exemption applied: ${scope} (${result.total}/${ex.ceiling} lines; ${ex.review})`);
     }
+    if (!result.exemption) {
+      for (const c of result.overCommits) {
+        console.error(`::warning::Commit ${c.sha.slice(0, 12)} adds ${c.total} production lines (limit ${result.limit}, +${c.total - result.limit}); split the commit (ticket rhanka/h2a#826, G0).`);
+      }
+    }
     if (!result.ok) {
       for (const c of result.badMerges) {
         console.error(`::error::Merge commit ${c.sha.slice(0, 12)} differs from automatic merge on production paths: ${c.prodPaths.join(', ')} (G0).`);
-      }
-      for (const c of result.overCommits) {
-        console.error(`::error::Commit ${c.sha.slice(0, 12)} adds ${c.total} production lines (limit ${result.limit}, +${c.total - result.limit}); split the commit (ticket rhanka/h2a#826, G0).`);
       }
       return 1;
     }
