@@ -83,6 +83,8 @@ import {
   callTrackReadTool
 } from "@sentropic/track/mcp";
 
+import { appendJsonlPrivate, h2aTrustAuditPath } from "../onboarding-core.js";
+import { randomUUID } from "node:crypto";
 import { H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from "@sentropic/h2a";
 import {
   executeH2aRun,
@@ -423,6 +425,7 @@ function identityFailedError(
 export function createMcpRunExecutor(
   root: string,
   delegationEnv: Readonly<NodeJS.ProcessEnv> = process.env,
+  callerWorkspace?: string,
 ): H2aRunExecutor {
   return async request => {
     // The journal may already hold child and brief admissions. Only a refusal
@@ -430,7 +433,7 @@ export function createMcpRunExecutor(
     const runtimePackage: string = "@sentropic/h2a-runtime";
     const runtime = await import(runtimePackage) as {
       OnboardingLaunchError?: typeof import("@sentropic/h2a-runtime").OnboardingLaunchError;
-      checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string; env?: Readonly<NodeJS.ProcessEnv>; actor?: { instance?: string } }) => unknown;
+      checkProfileTrustPreflightSync?: (input: { profile: string; cwd: string; env?: Readonly<NodeJS.ProcessEnv>; actor?: { instance?: string }; callerWorkspace?: string }) => { trustedWorkspacesAdded?: readonly string[] } | undefined;
       launchVibeHeadless?: (
         run: H2aRunRequest & { detached: boolean; delegationEnv: Readonly<NodeJS.ProcessEnv>; liveSessions: (lane: string) => readonly string[] },
         authorize: (lane: string, main: string) => void,
@@ -438,26 +441,59 @@ export function createMcpRunExecutor(
       ) => Promise<unknown>;
     };
     if (typeof runtime.checkProfileTrustPreflightSync !== "function") throw new Error("h2a_run: runtime does not support the trust preflight");
+    const resolvedCaller = request.callerWorkspace ?? callerWorkspace;
     const preflight = { profile: request.profile, cwd: request.workspace, env: delegationEnv,
-      ...(request.delegation?.delegatorInstance ? { actor: { instance: request.delegation.delegatorInstance } } : {}) };
+      ...(request.delegation?.delegatorInstance ? { actor: { instance: request.delegation.delegatorInstance } } : {}),
+      ...(request.profile === "agy" && resolvedCaller ? { callerWorkspace: resolvedCaller } : {}) };
+    let preflightResult: { trustedWorkspacesAdded?: readonly string[] } | undefined;
     try {
-      runtime.checkProfileTrustPreflightSync(preflight);
+      preflightResult = runtime.checkProfileTrustPreflightSync(preflight);
     } catch (error) {
       if (runtime.OnboardingLaunchError && error instanceof runtime.OnboardingLaunchError) {
         return error.toRunFailure(request.name);
       }
       throw error;
     }
-    if (request.profile !== "vibe" || !request.headless) return executeH2aRun(request);
-    if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
-    return runtime.launchVibeHeadless({
-      ...request, detached: true, delegationEnv,
-      liveSessions: lane => liveWorkspaceSessions(root, lane)
-    }, (lane, main) => authorizeMcpVibeDelegation(root, lane, main, request.delegation), pid => {
-      if (!request.launchAuthority) return;
-      const startTime = observeProcess(pid).startTime;
-      if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
-    });
+    const addedPaths = preflightResult?.trustedWorkspacesAdded ?? [];
+    if (addedPaths.length > 0) {
+      const now = new Date().toISOString();
+      for (const p of addedPaths) {
+        appendJsonlPrivate(h2aTrustAuditPath(delegationEnv), {
+          id: `agy-session-override-${randomUUID()}`,
+          timestamp: now,
+          cli: "agy",
+          action: "session-override",
+          path: p,
+          scope: "exact",
+          actor: request.delegation?.delegatorInstance ?? "h2a_run",
+          settingsWritten: false,
+          channel: "mcp",
+          reason: "caller-workspace-same-git-common-dir",
+        });
+      }
+    }
+    const effectiveRequest = resolvedCaller && !request.callerWorkspace ? { ...request, callerWorkspace: resolvedCaller } : request;
+    const outcome = (request.profile !== "vibe" || !request.headless)
+      ? await executeH2aRun(effectiveRequest)
+      : await (async () => {
+          if (typeof runtime.launchVibeHeadless !== "function") throw new Error("h2a_run: runtime does not support headless Vibe");
+          return runtime.launchVibeHeadless({
+            ...effectiveRequest, detached: true, delegationEnv,
+            liveSessions: lane => liveWorkspaceSessions(root, lane)
+          }, (lane, main) => authorizeMcpVibeDelegation(root, lane, main, effectiveRequest.delegation), pid => {
+            if (!effectiveRequest.launchAuthority) return;
+            const startTime = observeProcess(pid).startTime;
+            if (Number.isSafeInteger(startTime)) effectiveRequest.launchAuthority.onSpawn({ ...currentIdentity(), pid, startTime });
+          });
+        })();
+    if (addedPaths.length > 0 && outcome && typeof outcome === "object" && !("error" in outcome)) {
+      return {
+        ...(outcome as Record<string, unknown>),
+        trustedWorkspacesAdded: addedPaths,
+        agyTrust: { mode: "settings-override", settingsFileModified: false, addedPaths },
+      };
+    }
+    return outcome;
   };
 }
 
@@ -654,7 +690,8 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
     }
   }
 
-  const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv);
+  const workspaceRoot = options.workspaceRoot ?? process.cwd();
+  const executor = options.runExecutor ?? createMcpRunExecutor(store.paths.root, options.focusEnv, workspaceRoot);
   const authorizeRun = (request: H2aRunRequest): Promise<void> => {
     // A pure presence verdict; the launch re-proves it before spawning. Async:
     // the lane derivation lives in the lazily-loaded runtime peer (dynamic
@@ -673,7 +710,6 @@ export function createMcpServer(options: CreateMcpServerOptions): McpServer {
       : recordMcpRunDelegation(store.paths.root, result, request.delegation),
     options.onCompletionError);
 
-  const workspaceRoot = options.workspaceRoot ?? process.cwd();
   const subcontractorOptions: SubcontractorOptions = {
     ...options.subcontractor, store, channel: "mcp", workspaceRoot, launch,
     trustDeps: { env: options.focusEnv, ...options.subcontractor?.trustDeps },
