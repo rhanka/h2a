@@ -25,7 +25,14 @@ detailed:
 
 ## Lots & commit discipline
 
-- One logical change per lot/commit; max ~10–15 files and **under 150 lines** per commit.
+- One PR per lot of **at least 10 commits, target 20** (owner decision `decision:pr-and-commit-size-2026-12`,
+  2026-12-19, Track `01MA8RYMPZ4TASR7MYTJ76Y58G`; 4-week observation from 2026-12-20 with review clause on
+  **2027-01-16**).
+- One logical change per commit, keeping **RED/GREEN pairs**; max ~10–15 files as a scope prompt, and
+  **~150 production lines per commit is an advisory target** (non-blocking `::warning::`, not a hard failure).
+  The merge-commit integrity check (no hand-resolved production files) stays blocking.
+- When CI is congested, merge ready, already-reviewed sibling branches into one PR before starting CI
+  (see **Pre-CI merge when CI is congested** in `harness/review`).
 - Selective staging (`git add <files>` — never `git add .`); commit via `make commit MSG="type: …"`.
 - Update `BRANCH.md` checkboxes WITHIN each commit.
 - Multi-need work → multi-branch with a root `PLAN.md` (waves ≤4 orthogonal branches).
