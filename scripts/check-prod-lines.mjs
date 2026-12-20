@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Production-line gate (increment A0, ticket rhanka/h2a#826, design section 6).
-// Fails a PR that adds more than 150 production lines over its base.
+// Fails a PR if any non-merge commit adds more than 150 production lines or a merge commit
+// differs from the automatic merge on production-path files (G0; #826 design section 6).
 // Production lines = added lines in files outside the excluded classes:
 // tests (*.test.* / *.spec.*, test[s]/__tests__ dirs, test-* harness files),
 // fixtures (fixtures/__fixtures__ dirs), docs (docs dir, *.md/*.rst/...),
@@ -137,10 +138,65 @@ export function evaluate(entries, limit = MAX_PRODUCTION_LINES, options = {}) {
   return { total, rawTotal, limit, ok: Boolean(exemption), files, exemption };
 }
 
+const HEX_TREE_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const MAX_DIFF_BUFFER = 67108864;
+
+function listCommits(base, head, cwd) {
+  const out = git(['rev-list', '--parents', '--reverse', `${base}..${head}`], { cwd }).trim();
+  if (!out) return [];
+  return out.split('\n').map((line) => {
+    const [sha, ...parents] = line.split(' ');
+    return { sha, parents };
+  });
+}
+
+function checkMergeCommit(sha, parents, cwd) {
+  assertRule(parents.length === 2, `merge commit ${sha} has ${parents.length} parents; only 2-parent merges are supported`);
+  const mt = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '-z', parents[0], parents[1]], {
+    cwd, encoding: 'utf8', maxBuffer: MAX_DIFF_BUFFER,
+  });
+  if (mt.error) throw new Error(`git merge-tree failed: ${mt.error.message}`);
+  if (mt.status !== 0 && mt.status !== 1) throw new Error(`git merge-tree failed for ${sha}: ${String(mt.stderr || '').trim()}`);
+  const tokens = mt.stdout.split('\0');
+  const autoTree = tokens[0];
+  assertRule(HEX_TREE_SHA.test(autoTree), `git merge-tree returned invalid tree for ${sha}`);
+  const commitTree = git(['rev-parse', '--verify', `${sha}^{tree}`], { cwd }).trim();
+  const changed = new Set();
+  if (mt.status === 1) {
+    for (let i = 1; i < tokens.length && tokens[i] !== ''; i++) changed.add(tokens[i]);
+  }
+  if (autoTree !== commitTree) {
+    const diffOut = git(['diff-tree', '-r', '--name-only', '-z', '--no-renames', autoTree, commitTree], { cwd, maxBuffer: MAX_DIFF_BUFFER });
+    for (const part of diffOut.split('\0')) if (part) changed.add(part);
+  }
+  const prodPaths = [...changed].filter((p) => isProductionPath(p)).sort();
+  return { sha, merge: true, total: 0, ok: prodPaths.length === 0, prodPaths, files: [] };
+}
+
+/** Per-commit gate (G0): every non-merge commit in base..head must stay <= limit; merge commits
+ * may differ from the automatic merge only on non-production paths. Exemptions keep PR-head scope. */
+export function evaluateCommits(base, head, limit = MAX_PRODUCTION_LINES, options = {}) {
+  const { pr = null, exemptions = [], cwd = process.cwd() } = options;
+  const prInv = readInventory(base, head, { cwd, isProductionPath });
+  const prResult = evaluate(prInv.rows, limit, { pr, headSha: prInv.head, exemptions });
+  const commits = listCommits(prInv.mergeBase, prInv.head, cwd).map(({ sha, parents }) => {
+    if (parents.length === 0) throw new Error(`root commit ${sha} is not supported`);
+    if (parents.length > 1) return checkMergeCommit(sha, parents, cwd);
+    const inv = readInventory(parents[0], sha, { cwd, isProductionPath });
+    const res = evaluate(inv.rows, limit);
+    return { sha, merge: false, total: res.total, ok: res.ok, prodPaths: [], files: res.files };
+  });
+  const badMerges = commits.filter((c) => c.merge && !c.ok);
+  const overCommits = commits.filter((c) => !c.merge && !c.ok);
+  const exemption = overCommits.length > 0 && prResult.exemption ? prResult.exemption : null;
+  const ok = badMerges.length === 0 && (overCommits.length === 0 || Boolean(exemption));
+  return { ...prResult, ok, exemption, commits, badMerges, overCommits };
+}
+
 function git(args, options = {}) {
   const result = spawnSync('git', args, { encoding: 'utf8', ...options });
   if (result.error) throw new Error(`git ${args[0]} failed: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(result.stderr || '').trim()}`);
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${String(result.stderr || '').trim()}`);
   return result.stdout;
 }
 
@@ -214,17 +270,28 @@ export function main(argv = process.argv.slice(2), env = process.env, blob = nul
   }
   try {
     const exemptions = loadExemptions(exemptionsPath, { blob });
-    const { head: headSha, rows: entries } = readInventory(base, head, { isProductionPath });
-    const result = evaluate(entries, limit, { pr, headSha, exemptions });
+    const result = evaluateCommits(base, head, limit, { pr, exemptions });
     console.log(`Production lines added: ${result.total} (limit ${result.limit})`);
     for (const file of result.files) console.log(`  ${file.additions}\t${file.path}`);
+    if (result.commits.length > 0) {
+      console.log(`Commits checked: ${result.commits.length} (per-commit limit ${result.limit})`);
+      for (const c of result.commits) {
+        const tag = c.merge ? (c.ok ? 'merge ok' : `merge diff: ${c.prodPaths.join(', ')}`) : `${c.total} lines`;
+        console.log(`  ${c.sha.slice(0, 12)}\t${tag}`);
+      }
+    }
     if (result.exemption) {
       const ex = result.exemption;
       const scope = `PR #${ex.pr} lot ${ex.lot} head ${ex.headSha}`;
       console.log(`Exemption applied: ${scope} (${result.total}/${ex.ceiling} lines; ${ex.review})`);
     }
     if (!result.ok) {
-      console.error(`::error::Production lines added (${result.total}) exceed the limit (${result.limit}) by ${result.total - result.limit}; split the PR (ticket rhanka/h2a#826, increment A0).`);
+      for (const c of result.badMerges) {
+        console.error(`::error::Merge commit ${c.sha.slice(0, 12)} differs from automatic merge on production paths: ${c.prodPaths.join(', ')} (G0).`);
+      }
+      for (const c of result.overCommits) {
+        console.error(`::error::Commit ${c.sha.slice(0, 12)} adds ${c.total} production lines (limit ${result.limit}, +${c.total - result.limit}); split the commit (ticket rhanka/h2a#826, G0).`);
+      }
       return 1;
     }
     return 0;
