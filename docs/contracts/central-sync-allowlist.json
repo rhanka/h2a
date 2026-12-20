@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 1,
+  "increment": "MR-10",
+  "invariant": "INV-5",
+  "ruling": "MR-10 scope ruling 2026-12-19 (tmp/h-cond/mcp-reliability/MR10-SCOPE-RULING.md), additions A1-A4; review REVIEW-1208 BLOCKING-2, MINOR-5, MINOR-7, MINOR-9",
+  "generated": "2026-12-20",
+  "scope": "Direct synchronous call sites in the MR-10 scope files (scripts/check-central-sync.mjs SCOPE_FILES): the central's own event-loop files plus, per ruling A3, every runtime/mcp-central*.ts module imported directly by a scope file.",
+  "rule": "One entry per site, key \"<file>:<line> <callee>\", value { count, reason }. count is the number of audited occurrences on that site (default 1): more call sites than count is a finding, fewer is a stale finding, so a site that shrinks or moves must be re-audited here in the same PR. A site with no entry fails until audited. Alias calls (const r = fs.readFileSync; r()) are out of the static scan's scope; MR-10b attributes them at runtime.",
+  "entries": {
+    "runtime/mcp-central.ts:901 statSync": {
+      "count": 1,
+      "reason": "attachment request: validates the x-h2a-workspace header is an existing directory, once per attach"
+    },
+    "runtime/mcp-central.ts:902 realpathSync": {
+      "count": 1,
+      "reason": "attachment request: canonicalises the workspace path, once per attach"
+    },
+    "runtime/mcp-central.ts:1199 existsSync": {
+      "count": 1,
+      "reason": "central boot: refuses to start when the runtime base is absent"
+    },
+    "runtime/mcp-central.ts:1203 existsSync": {
+      "count": 1,
+      "reason": "central boot: reads the marker observation only when the marker exists"
+    },
+    "runtime/mcp-central.ts:1314 unlinkSync": {
+      "count": 1,
+      "reason": "central boot: clears a stale standby record, best effort"
+    },
+    "runtime/mcp-central.ts:1537 realpathSync": {
+      "count": 2,
+      "reason": "central boot: drift check compares planned and installed entrypoints; 2 realpathSync calls on this line (manifest path comparison), 1 more on 1538"
+    },
+    "runtime/mcp-central.ts:1538 realpathSync": {
+      "count": 1,
+      "reason": "central boot: drift check, manifest file comparison"
+    },
+    "runtime/mcp-central.ts:1604 mkdirSync": {
+      "count": 1,
+      "reason": "central boot: creates the state directory 0700 before durable marker publication"
+    },
+    "runtime/mcp/server.ts:444 checkProfileTrustPreflightSync": {
+      "count": 1,
+      "reason": "h2a_run handler: synchronous trust preflight (policy + grant ledger reads); bounded sync on the handler path, targeted for async conversion by MR-23..MR-27b"
+    },
+    "runtime/mcp/handlers.ts:1405 withLockSync": {
+      "count": 1,
+      "reason": "claim tool: registry/.lock advisory lock inside withWriterMutation; bounded by the 25 ms cap, targeted by MR-23..MR-27b"
+    },
+    "runtime/mcp/stdio.ts:279 spawnSync": {
+      "count": 1,
+      "reason": "tmux session lookup for the sidecar, timeout 250 ms, once per serve start"
+    },
+    "runtime/mcp/stdio.ts:292 spawnSync": {
+      "count": 1,
+      "reason": "tmux owner option write, timeout 250 ms, once per serve start"
+    },
+    "runtime/mcp/stdio.ts:384 writeFileSync": {
+      "count": 1,
+      "reason": "readiness ACK: writes the temp file then hard-links it (atomic publish), once per serve start"
+    },
+    "runtime/mcp/stdio.ts:397 linkSync": {
+      "count": 1,
+      "reason": "readiness ACK: atomic hard-link publish, once per serve start"
+    },
+    "runtime/mcp/stdio.ts:400 unlinkSync": {
+      "count": 1,
+      "reason": "readiness ACK: best-effort temp cleanup, once per serve start"
+    },
+    "runtime/mcp/stdio.ts:1148 readFileSync": {
+      "count": 1,
+      "reason": "cluster-mesh activation: reads the identity signing key once per activation"
+    },
+    "runtime/mcp/stdio.ts:1168 readFileSync": {
+      "count": 1,
+      "reason": "activation fallback: reads the identity signing key when not prepared"
+    },
+    "runtime/mcp/stdio.ts:1248 readFileSync": {
+      "count": 1,
+      "reason": "activation fallback, second site: reads the identity signing key when not prepared"
+    },
+    "runtime/mcp-central-policy.ts:86 existsSync": {
+      "count": 1,
+      "reason": "attachment admission: checks the operator pause record exists before reading it, once per attach diagnosis"
+    },
+    "runtime/mcp-central-policy.ts:92 readFileSync": {
+      "count": 1,
+      "reason": "attachment admission: fallback parse of the pause record when the state reader fails, once per attach diagnosis"
+    },
+    "runtime/mcp-central-policy.ts:171 existsSync": {
+      "count": 1,
+      "reason": "centralConfigPath: picks the h2a config directory when it exists, once per settings read"
+    },
+    "runtime/mcp-central-policy.ts:193 readFileSync": {
+      "count": 1,
+      "reason": "centralSettings: reads the central config file once per settings read (boot and routing decisions)"
+    },
+    "runtime/mcp-central-policy.ts:209 readFileSync": {
+      "count": 1,
+      "reason": "readCentralMemoryConfig: reads the central config file once per memory-config check"
+    },
+    "runtime/mcp-central-context.ts:38 readFileSync": {
+      "count": 1,
+      "reason": "attachment context: reads the parent process cmdline from /proc once per attach"
+    },
+    "runtime/mcp-central-context.ts:44 readFileSync": {
+      "count": 1,
+      "reason": "attachment context: reads own cgroup from /proc once per attach"
+    },
+    "runtime/mcp-central-discovery.ts:187 lstatSync": {
+      "count": 1,
+      "reason": "readCentralClientMarker: validates the runtime base directory ownership and mode, once per marker read"
+    },
+    "runtime/mcp-central-discovery.ts:189 lstatSync": {
+      "count": 1,
+      "reason": "readCentralClientMarker: validates the marker parent directory ownership and mode, once per marker read"
+    },
+    "runtime/mcp-central-discovery.ts:192 lstatSync": {
+      "count": 1,
+      "reason": "readCentralClientMarker: validates the marker file ownership and mode, once per marker read"
+    },
+    "runtime/mcp-central-discovery.ts:198 readFileSync": {
+      "count": 1,
+      "reason": "readCentralClientMarker: reads the marker token from the private rendezvous file, once per marker read"
+    },
+    "runtime/mcp-central-operator.ts:23 mkdirSync": {
+      "count": 1,
+      "reason": "operator stop: creates the state directory 0700 before writing the pause record, once per stop"
+    },
+    "runtime/mcp-central-operator.ts:120 existsSync": {
+      "count": 1,
+      "reason": "central compact: checks the state directory exists before restoring, once per compact"
+    },
+    "runtime/mcp-central-operator.ts:188 mkdirSync": {
+      "count": 1,
+      "reason": "central compact: creates the canonical root 0700 before establishing writer control, once per compact"
+    },
+    "runtime/mcp-central-operator.ts:237 spawnSync": {
+      "count": 1,
+      "reason": "residue report: git ls-files per candidate entry to tell tracked from untracked, once per candidate host config (operator CLI path, not a central handler)"
+    },
+    "runtime/mcp-central-operator.ts:251 existsSync": {
+      "count": 1,
+      "reason": "residue report: checks a candidate host config exists before reading it, once per candidate"
+    },
+    "runtime/mcp-central-operator.ts:251 lstatSync": {
+      "count": 1,
+      "reason": "residue report: confirms the candidate is a regular file, once per candidate"
+    },
+    "runtime/mcp-central-operator.ts:251 readFileSync": {
+      "count": 1,
+      "reason": "residue report: reads the candidate host config to detect the mcp-central-connect entry, once per candidate"
+    },
+    "runtime/mcp-central-operator.ts:258 readFileSync": {
+      "count": 1,
+      "reason": "residue report repair: re-reads the candidate config to preserve a prior automatic opt-in, once per repaired candidate"
+    },
+    "runtime/mcp-central-operator.ts:279 existsSync": {
+      "count": 1,
+      "reason": "residue report: checks the repo-store sentinel files exist, once per sentinel path"
+    }
+  }
+}
