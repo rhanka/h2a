@@ -348,6 +348,7 @@ import {
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
 import { reconcileDeadConductorClaim } from "./runtime/governance/reconcile.js";
+import { CHILD_MARKERS } from "./runtime/trust/role-proof.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
 import {
@@ -6287,7 +6288,8 @@ function resolveConductorWorkspaceId(
  */
 function cmdConductor(
   argv: readonly string[],
-  streams: H2ACliStreams
+  streams: H2ACliStreams,
+  options: H2ACliOptions = {}
 ): number {
   // Only "claim"/"release"/"reconcile" are subverbs. Otherwise the first token is a flag
   // (e.g. `conductor --workspace …`) — parseFlags would consume it as the
@@ -6311,9 +6313,16 @@ function cmdConductor(
 
   // Subverb: reconcile — operator dead-claim release (claim-central inc 2):
   // releases a standing claim ONLY on proof of death of its holder; a live
-  // or unprovable holder is refused with no journal append.
+  // or unprovable holder is refused with no journal append. Delegated child
+  // or background sessions never hold the operator role (review M-1): the same
+  // child/background markers that gate h2a_conductor_claim gate this verb.
   if (sub === "reconcile") {
-    if (!flags.instance || flags["release-dead"] === undefined) {
+    const env = options.env ?? process.env;
+    if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some((k) => env[k]?.trim())) {
+      streams.stderr.write("h2a conductor reconcile: trust-caller-subagent-forbidden: child or background sessions cannot run the operator reconcile verb\n");
+      return 2;
+    }
+    if (!flags.instance || flags["release-dead"] !== "true") {
       streams.stderr.write(`h2a conductor reconcile: --instance <holder> and --release-dead are required (releases only a proven-dead claim; a live holder is always refused)\n`);
       return 1;
     }
@@ -8992,7 +9001,7 @@ export function runCli(
       runSubcontractorCli(argv.slice(1), root, streams, { env: options.env, machineId: options.subcontractorMachineId,
         trustPolicy: options.subcontractorTrustPolicy, stdinIsTTY: options.ttys?.stdin, stdoutIsTTY: options.ttys?.stdout }));
   }
-  if (command === "conductor") return cmdConductor(argv.slice(1), streams);
+  if (command === "conductor") return cmdConductor(argv.slice(1), streams, options);
   if (command === "conductor-launch-check") return cmdConductorLaunchCheck(argv.slice(1), streams);
   if (command === "conductor-launch") return cmdConductorLaunch(argv.slice(1), streams);
   if (command === "wake-request") return cmdWakeRequest(argv.slice(1), streams);
