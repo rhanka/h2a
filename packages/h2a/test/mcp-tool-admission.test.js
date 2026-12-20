@@ -60,7 +60,8 @@ export function parseCard(text) {
   const lines = text.split("\n");
   if (lines.length > 40) errors.push(`card has ${lines.length} lines (40 at most)`);
   const field = (label) => {
-    const line = lines.find((l) => new RegExp(`^\\s*\\d*\\.?\\s*\\**${label}\\**\\s*[:.]`, "i").test(l));
+    const re = new RegExp(`^\\s*(?:\\d+\\.\\s*)?${label}(?:\\s*\\([^)]*\\))?\\s*[:.]`, "i");
+    const line = lines.find((l) => re.test(l.replace(/\*\*/g, "")));
     return line ?? null;
   };
   for (const label of ["need", "fold check", "host bound", "lock profile", "catalogue cost", "host matrix", "placement", "architect recommendation", "owner verdict"]) {
@@ -130,8 +131,16 @@ function readCardFrom(dir) {
 test("the admission card template exists with the nine fixed fields of contract section 12", () => {
   const path = join(root, TEMPLATE);
   assert.ok(existsSync(path), `${TEMPLATE} does not exist: the MR-06b card template is absent`);
-  const parsed = parseCard(readFileSync(path, "utf8"));
-  assert.deepEqual(parsed.errors, [], `template card is not well formed:\n  ${parsed.errors.join("\n  ")}`);
+  // The template carries placeholder verdict values; only the nine fixed fields
+  // are required of it. Real cards are checked for a filled verdict by the
+  // well-formedness and gate tests below.
+  const text = readFileSync(path, "utf8");
+  const lines = text.split("\n");
+  assert.ok(lines.length <= 40, `template has ${lines.length} lines (40 at most)`);
+  for (const label of ["need", "fold check", "host bound", "lock profile", "catalogue cost", "host matrix", "placement", "architect recommendation", "owner verdict"]) {
+    const re = new RegExp(`^\\s*(?:\\d+\\.\\s*)?${label}(?:\\s*\\([^)]*\\))?\\s*[:.]`, "im");
+    assert.ok(re.test(text.replace(/\*\*/g, "")), `template field missing: ${label}`);
+  }
 });
 
 test("every card in docs/contracts/tool-admissions is well formed", () => {
