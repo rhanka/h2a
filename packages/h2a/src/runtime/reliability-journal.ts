@@ -102,6 +102,7 @@ export function createReliabilityJournal(options: ReliabilityJournalOptions) {
       line = `${JSON.stringify(record)}\n`;
     }
     const buf = Buffer.from(line, "utf8");
+    if (buf.length > maxFileBytes) throw new Error(`Journal record (${buf.length} bytes) exceeds maxFileBytes (${maxFileBytes})`);
     if (bytesWritten > 0 && bytesWritten + buf.length > maxFileBytes) rotate(buf.length);
     writeSync(fd, buf);
     bytesWritten += buf.length;
