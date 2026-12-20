@@ -7,8 +7,10 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { buildFocusDossier } from '../../dist/focus-build.js';
 
-// Phone-rendering regression test for archimate@2 dossiers (owner report 20/12:
-// card text clipped on the right inside zones at phone widths).
+// Phone-rendering characterization and clipping-guard test for archimate@2 dossiers
+// (owner report 20/12: card text clipped on the right inside zones at phone widths).
+// Note: DS card-overflow refuses overflowing content in both 0.24.2 and 0.25.0, so these
+// fixtures verify current rendering rather than discriminating pre-fix vs post-fix bundles.
 const kit = new URL('../', import.meta.url);
 const baseDossier = () => JSON.parse(readFileSync(new URL('dossier.template.json', kit), 'utf8'));
 const r7Section = () => JSON.parse(readFileSync(new URL('test/fixtures/r7-components.section.json', kit), 'utf8'));
@@ -86,7 +88,7 @@ function measurePhoneClips() {
     const shape = group.querySelector(':scope > rect, :scope > path');
     const cardRect = shape ? shape.getBoundingClientRect() : group.getBoundingClientRect();
     const entity = group.closest('[data-scene-occurrence]')?.getAttribute('data-scene-occurrence') ?? group.getAttribute('data-archimate-type');
-    for (const text of group.querySelectorAll(':scope > g > text')) {
+    for (const text of group.querySelectorAll('text')) {
       const rect = text.getBoundingClientRect();
       if (rect.width === 0) continue;
       if (rect.right > cardRect.right + 0.5 || rect.left < cardRect.left - 0.5 || rect.bottom > cardRect.bottom + 0.5) {
@@ -180,14 +182,16 @@ test('archimate@2 dossiers with zones and long card text render without clipping
       }
     }
 
-    // Negative control: verify the clipping detector catches text extending past the right edge of an ArchiMate card.
+    // Negative control: verify the clipping detector catches text extending past the right edge
+    // of an ArchiMate card at both shallow (g > text) and deep-nested (g > g > text) depths.
     const badPath = join(root, 'negative-control.html');
-    writeFileSync(badPath, `<!doctype html><html><body style="margin:0"><div class="focus-diagram-expanded"><div class="focus-diagram-narrow"><svg width="360" height="200" viewBox="0 0 360 200"><g data-scene-occurrence="occurrence:e.bad"><g class="st-diagramArchimateCard"><rect width="120" height="80" x="10" y="10"/><g><text data-archimate-role="body" x="16" y="50" font-size="18">Texte qui deborde largement a droite</text></g></g></g></svg></div></div></body></html>`);
+    writeFileSync(badPath, `<!doctype html><html><body style="margin:0"><div class="focus-diagram-expanded"><div class="focus-diagram-narrow"><svg width="360" height="220" viewBox="0 0 360 220"><g data-scene-occurrence="occurrence:e.bad"><g class="st-diagramArchimateCard"><rect width="120" height="80" x="10" y="10"/><g><text data-archimate-role="body" x="16" y="50" font-size="18">Texte qui deborde largement a droite</text></g></g></g><g data-scene-occurrence="occurrence:e.bad-deep"><g class="st-diagramArchimateCard"><rect width="120" height="80" x="10" y="110"/><g><g><text data-archimate-role="title" x="16" y="150" font-size="18">Titre imbrique qui deborde a droite</text></g></g></g></g></svg></div></div></body></html>`);
     const badContext = await browser.newContext({ offline: true, viewport: { width: 360, height: 400 } });
     const badPage = await badContext.newPage();
     await badPage.goto(pathToFileURL(badPath).href, { waitUntil: 'load' });
     const badReport = await badPage.evaluate(measurePhoneClips);
-    assert.ok(badReport.clips.some(clip => clip.kind === 'archimate-text-outside-card'), `negative control must detect right-edge clipping: ${JSON.stringify(badReport)}`);
+    assert.ok(badReport.clips.some(clip => clip.kind === 'archimate-text-outside-card' && clip.entity === 'occurrence:e.bad'), `negative control must detect shallow right-edge clipping: ${JSON.stringify(badReport)}`);
+    assert.ok(badReport.clips.some(clip => clip.kind === 'archimate-text-outside-card' && clip.entity === 'occurrence:e.bad-deep'), `negative control must detect deep-nested right-edge clipping: ${JSON.stringify(badReport)}`);
     await badContext.close();
   } finally {
     await browser?.close();
