@@ -14,7 +14,7 @@ description: Request remote control of this session from the remote-control site
 
 | Answer | Meaning |
 |---|---|
-| `remote-control-disabled` | `H2A_REMOTE_CONTROL=1` is not set on the workstation. |
+| `remote-control-disabled` | Remote control is disabled on the workstation (`H2A_REMOTE_CONTROL=0` or unrecognized value). |
 | `killed` | The remote kill switch is on. Recovery is a terminal action for the human. |
 | `invalid-arguments` | An argument was passed. The request was refused and nothing was filed. |
 | `state: "paused"`, `reason: "workspace-not-linked"` | Nothing is shared and nothing is approved. In this increment every accepted request answers this way; linked-workspace resumption and the human consent prompt are later increments. |
@@ -22,7 +22,7 @@ description: Request remote control of this session from the remote-control site
 ## What you never do
 
 - Only the human approves. Never answer, type or simulate the consent prompt, and never claim approval.
-- Never pass a session, a flag, a TTY or a consent value, and never run `h2a remote on`, `h2a remote up` or `h2a remote enrol` yourself. For enrollment and other terminal-only verbs, follow the `remote` skill: print the command for the human and stop.
+- Never pass a session, a flag, a TTY or a consent value, and never run `h2a remote on`, `h2a remote up` or `h2a cluster enroll` yourself. For enrollment and other terminal-only verbs, follow the `remote` skill: print the command for the human and stop.
 - Never show login URLs, codes, tokens or nonces in the chat.
 
 ## Open gaps
