@@ -56,10 +56,25 @@ export {
   type FocusCheckRequest,
   type FocusCheckResult,
   type FocusRefusal,
+  type FocusRendererIdentity,
+  type FocusRendererStaleWarning,
   type FocusSubmitBuildRequest,
   type FocusTemplateKind,
-  type FocusTemplateResult
+  type FocusTemplateResult,
+  type FocusVersionStatusProvider
 } from "./focus.js";
+
+export {
+  FOCUS_RENDERER_STALE_CODE,
+  FOCUS_RENDERER_STALE_HINT,
+  appendFocusStaleWarningContent,
+  evaluateFocusStaleWarning,
+  extractFocusStaleWarning,
+  readFocusRendererIdentity,
+  readInstalledVersionStatus,
+  type FocusRendererBackend,
+  type FocusVersionStatus
+} from "./focus-renderer-identity.js";
 
 export {
   createFocusBuildManager,
