@@ -6899,16 +6899,18 @@ function cmdDoctor(
     if (liveBridges.length > 0) {
       checks.bridgeLiveness = { ok: true, count: liveBridges.length };
     } else {
+      // Host-agnostic guidance: /reload-plugins is Claude Code's reload
+      // command; other hosts reload their own plugin/MCP configuration.
+      const guidance =
+        "h2a MCP is disconnected in this session (account switch or upgrade): " +
+        "reload the host's plugins (Claude Code: /reload-plugins)";
       checks.bridgeLiveness = {
         ok: false,
-        message:
-          "no live h2a MCP bridge on this bus; h2a MCP is disconnected in this session " +
-          "(account switch or upgrade): run /reload-plugins"
+        message: `no live h2a MCP bridge on this bus; ${guidance}`
       };
       warnings.push({
         check: "bridgeLiveness",
-        message:
-          "h2a MCP is disconnected in this session (account switch or upgrade): run /reload-plugins"
+        message: guidance
       });
     }
   } catch (error) {
