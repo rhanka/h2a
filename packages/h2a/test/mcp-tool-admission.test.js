@@ -54,38 +54,58 @@ function cardPath(dir, name) {
 // Parse one admission card. Returns { ok, errors, verdict, placement, lines }.
 // A card is well formed when it carries the nine fixed fields of contract
 // section 12, at most 40 lines, a non-empty architect recommendation and an
-// owner verdict with a Track decision id and a date.
+// owner verdict with a Track decision id and a date. The verdict and
+// recommendation tokens are anchored to the first word of the field value
+// (review BLOCKING-1): a template placeholder list ("a | b | ...") or leading
+// prose is refused, and an empty or unrecognised placement fails closed when
+// the verdict is admit-default or admit-opt-in.
 export function parseCard(text) {
   const errors = [];
   const lines = text.split("\n");
   if (lines.length > 40) errors.push(`card has ${lines.length} lines (40 at most)`);
-  const field = (label) => {
-    const re = new RegExp(`^\\s*(?:\\d+\\.\\s*)?${label}(?:\\s*\\([^)]*\\))?\\s*[:.]`, "i");
-    const line = lines.find((l) => re.test(l.replace(/\*\*/g, "")));
-    return line ?? null;
+  // The value of a field is the text right after its label separator.
+  const fieldValue = (label) => {
+    const re = new RegExp(`^\\s*(?:\\d+\\.\\s*)?${label}(?:\\s*\\([^)]*\\))?\\s*[:.]\\s*(.*)$`, "i");
+    for (const raw of lines) {
+      const m = re.exec(raw.replace(/\*\*/g, ""));
+      if (m) return m[1].trim();
+    }
+    return null;
   };
   for (const label of ["need", "fold check", "host bound", "lock profile", "catalogue cost", "host matrix", "placement", "architect recommendation", "owner verdict"]) {
-    if (!field(label)) errors.push(`field missing: ${label}`);
+    if (fieldValue(label) === null) errors.push(`field missing: ${label}`);
   }
-  const recommendation = field("architect recommendation");
-  if (recommendation) {
-    const value = /(admit-default|admit-opt-in|fold-into:[a-z][a-z0-9_]*|reject)/.exec(recommendation);
-    if (!value) errors.push("architect recommendation is not one of admit-default | admit-opt-in | fold-into:<tool> | reject");
+  // One allowed token, anchored at the start of the value; a "|" placeholder
+  // list or any leading prose refuses the field instead of matching later.
+  const TOKEN = /^(admit-default|admit-opt-in|fold-into:[a-z][a-z0-9_]*|reject)(?![a-z0-9_-])/;
+  const anchoredToken = (value) => {
+    if (!value || value.includes("|")) return null;
+    const m = TOKEN.exec(value);
+    return m ? m[1] : null;
+  };
+  const recommendation = fieldValue("architect recommendation");
+  if (recommendation !== null && !anchoredToken(recommendation)) {
+    errors.push("architect recommendation is not one of admit-default | admit-opt-in | fold-into:<tool> | reject");
   }
-  const verdictLine = field("owner verdict");
+  const verdictValue = fieldValue("owner verdict");
   let verdict = null;
-  if (verdictLine) {
-    const value = /(admit-default|admit-opt-in|fold-into:[a-z][a-z0-9_]*|reject)/.exec(verdictLine);
-    if (!value) errors.push("owner verdict is empty or not one of the admitted values");
-    else verdict = value[1];
-    if (value && !TRACK_ID.test(verdictLine)) errors.push("owner verdict carries no Track decision id");
-    if (value && !DATE.test(verdictLine)) errors.push("owner verdict carries no date");
+  if (verdictValue !== null) {
+    verdict = anchoredToken(verdictValue);
+    if (!verdict) errors.push("owner verdict is empty or not one of the admitted values");
+    if (verdict && !TRACK_ID.test(verdictValue)) errors.push("owner verdict carries no Track decision id");
+    if (verdict && !DATE.test(verdictValue)) errors.push("owner verdict carries no date");
   }
-  const placementLine = field("placement");
+  const placementValue = fieldValue("placement");
   let placement = null;
-  if (placementLine) {
-    if (/opt-in/i.test(placementLine)) placement = "admit-opt-in";
-    else if (/default/i.test(placementLine)) placement = "admit-default";
+  if (placementValue !== null) {
+    // Match the leading value right after "placement:" (review MINOR-1).
+    if (/^opt-in\b/i.test(placementValue)) placement = "admit-opt-in";
+    else if (/^default\b/i.test(placementValue)) placement = "admit-default";
+    else if (verdict === "admit-default" || verdict === "admit-opt-in") {
+      // Fail closed (review BLOCKING-1): an empty or unrecognised placement on
+      // a served verdict is a parse error, not a skipped agreement check.
+      errors.push("placement is empty or not one of default catalogue | opt-in toolset");
+    }
   }
   return { ok: errors.length === 0, errors, verdict, placement, lines: lines.length };
 }
