@@ -425,6 +425,17 @@
   "packages/h2a/test/canevas.test.js": [],
   "packages/h2a/test/canonical.test.js": [],
   "packages/h2a/test/causation-correlation.test.js": [],
+  "packages/h2a/test/central-sync-guard.test.js": [
+    "the guard detects a seeded readFileSync in a fixture handler",
+    "the guard detects spawnSync and Atomics.wait, and clears an allow-listed site",
+    "the real central loop files produce exactly the audited allow-list",
+    "a new sync call on a real scope file fails the repo check",
+    "the guard reports a second sync call on an allow-listed line",
+    "an allow-list entry carries a count of audited occurrences per site",
+    "the guard detects element access with a string literal and globalThis.Atomics.wait",
+    "the four direct mcp-central-* helpers are scope files with audited entries",
+    "the audited allow-list lives in docs/contracts/central-sync-allowlist.json"
+  ],
   "packages/h2a/test/central-unmanaged-handover.test.js": [
     "handover gate holds work, then releases it as reopened or committed",
     "passive drift sensor reports served vs installed version from one stat per poll",
@@ -516,6 +527,7 @@
   "packages/h2a/test/feed-local-reader.test.js": [],
   "packages/h2a/test/fixtures.test.js": [],
   "packages/h2a/test/focus-dossier-answers.test.js": [],
+  "packages/h2a/test/focus-dossier-relay.test.js": [],
   "packages/h2a/test/focus-h2a-target.test.js": [],
   "packages/h2a/test/focus-serve.test.js": [],
   "packages/h2a/test/gate-execution-evidence.test.js": [],
@@ -735,6 +747,18 @@
   "packages/h2a/test/mcp-startup-contention.test.js": [],
   "packages/h2a/test/mcp-stdio.test.js": [],
   "packages/h2a/test/mcp-storage-readonly.test.js": [],
+  "packages/h2a/test/mcp-tool-admission.test.js": [
+    "the admission card template exists with the nine fixed fields of contract section 12",
+    "every card in docs/contracts/tool-admissions is well formed",
+    "the gate refuses an added name with no card, an empty verdict, or a placement that differs from the verdict",
+    "the gate refuses a placeholder or prose verdict, a prose recommendation, and an empty or unrecognised placement",
+    "every name added to the golden list since the merge base carries an admission card"
+  ],
+  "packages/h2a/test/mcp-writer-inventory.test.js": [
+    "the writer inventory exists and maps every store-lock call site to its process role",
+    "the gate refuses a new writer file and a stale entry",
+    "the gate refuses an absent inventory"
+  ],
   "packages/h2a/test/memory-admit-client.test.js": [],
   "packages/h2a/test/memory-contracts-drift-guard.test.js": [],
   "packages/h2a/test/memory-d11-ceremony.test.js": [],
@@ -1325,6 +1349,19 @@
   "packages/h2a-runtime/src/wt-reap-proof.test.ts": [],
   "packages/h2a-runtime/src/wt-reap-proof-pr.test.ts": [],
   "packages/h2a-runtime/src/wt-reap.test.ts": [],
+  "packages/h2a/test/soak-core.test.js": [
+    "soak core: host model defines every matrix host with unknown rows until MR-01b",
+    "soak core: SLO report schema v1 validates adopted A1..A15 and byHost breakdown",
+    "soak core: fault preload is inert when unconfigured and injects fs errors when configured",
+    "soak core: probes parse status payloads and summarize latency percentiles",
+    "soak core: S01 runs under every host profile and emits a valid SLO report"
+  ],
+  "packages/h2a/test/journal-bounds.test.js": [
+    "journal bounds: writes one 0600 file per process with host and population and no locks",
+    "journal bounds: strips sensitive fields and enforces 4 KiB atomic line cap",
+    "journal bounds: flood rotates files and keeps directory within cap by dropping oldest",
+    "journal bounds: separate processes write separate files with no lock dependency"
+  ],
   "packages/h2a/test/release-predecessor-digests.test.js": [
     "MR-07 RED replay: the v0.98.12 release graph fails because the rc.40 and rc.41 digests are missing",
     "MR-07 GREEN: the same graph passes once every predecessor in the window carries its digest",
