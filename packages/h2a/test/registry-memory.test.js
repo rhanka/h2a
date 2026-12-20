@@ -271,24 +271,33 @@ async function refusedMemoryBridge(root, configured) {
       const newline = buffer.indexOf("\n"); if (newline < 0) break;
       const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1); if (!line) continue;
       const frame = JSON.parse(line); frames.set(frame.id, frame);
-      if (frames.has(1) && frames.has(2)) resolveFrames();
+      if (frames.has(1) && frames.has(2) && frames.has(3)) resolveFrames();
     }
   });
   const tools = (await composeDaemonRegistry({ view: "combined", root, lock, memory: f.memory })).tools();
   const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": configured ? "f".repeat(64) : bridgeLockDigest(lock) }, {});
   const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
   try {
-    for (const frame of [
-      { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "l2-unconfigured", version: "1" } } },
-      { id: 2, method: "tools/list", params: {} }
-    ]) input.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+    // Review fix (PR #1217 BLOCKING 3): the base contract is restored — a
+    // central that ANSWERED and refused admittance fails the initialize with
+    // the typed refusal. initialize and tools/list are sent back-to-back, but
+    // the assertions wait for the connect() attempt to settle (frame 3 is
+    // sent only after frame 1's answer), so a reachedCentral refusal must
+    // have latched admission='refused' — not merely be pending.
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "l2-unconfigured", version: "1" } } }) + "\n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
+    // Wait until frame 1 has been answered before sending frame 3: by then
+    // connect() has settled and the refusal (if any) has latched.
+    for (let i = 0; i < 400 && !frames.has(1); i++) await new Promise(r => setTimeout(r, 5));
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }) + "\n");
     await completed;
-    // M-a2: initialize ALWAYS answers locally (never poisons the host's
-    // 15-min failure cache). A central that ANSWERED and refused admittance
-    // transitions admission to 'refused': the registry catalogue is never
-    // listed or dispatched. The refusal surfaces on tools/list, not initialize.
-    assert.ok(frames.get(1).result, "initialize answers locally even when the central refuses admission");
+    assert.ok(frames.get(1).error, "unconfigured central must refuse memory initialize");
     assert.ok(frames.get(2).error, "no memory descriptors before central admission");
+    // Frame 3 is answered after connect() settled: the refusal must have
+    // latched admission='refused', so the catalogue stays closed — this is
+    // what the back-to-back frames.get(2) alone could not prove.
+    assert.ok(frames.get(3).error, "a latched admission refusal keeps the catalogue closed after connect() settles");
     assert.equal(f.calls.length, 0);
   } finally { controller.abort(); input.end(); await serving; output.destroy(); await server.stop(); }
 }
@@ -351,7 +360,7 @@ test("L2: during a central outage the shim acknowledges initialize but withholds
     } finally { await session.done(); }
   }));
 
-test("L2: a memory shim answers initialize locally but refuses discovery when the central binding is unconfigured", { timeout: 10000 },
+test("L2: a memory shim refuses initialize and discovery when the central binding is unconfigured", { timeout: 10000 },
   async () => scratch(root => refusedMemoryBridge(root, false)));
 // The outage carve-out must not swallow a TYPED refusal. A transport death
 // carries no proof at all; a verified response the central SENT — even a 4xx
@@ -366,7 +375,7 @@ test("L2: only a verified response proves the central was reached", async () => 
   assert.equal(typeof authenticatedHttpRequest, "function");
   assert.equal(typeof shimEvidenceOptions, "function");
 });
-test("L2: a memory shim answers initialize locally but refuses a central lock mismatch before discovery or dispatch", { timeout: 10000 },
+test("L2: a memory shim refuses a central lock mismatch before discovery or dispatch", { timeout: 10000 },
   async () => scratch(root => refusedMemoryBridge(root, true)));
 test("L2: bridge refuses absent bindings and bad lock digests before delegation", async () => scratch(async root => {
   const path = join(root, "lock.json"), f = fixture();
