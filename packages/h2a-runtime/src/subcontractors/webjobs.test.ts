@@ -591,7 +591,10 @@ describe("increment 4: journal capacity and the per-active-job reserve", () => {
     expect(admit({ records: MAX_JOURNAL_RECORDS - 1, bytes: 0, active: 1, lineBytes: 290, terminal: true })).toBe("ok");
   });
 
-  it("should reach the 256 active-job ceiling before the record ceiling", () => {
+  /* 256 synchronous enqueue+commit through the real write path cost ~1.7 s idle
+   * (nice -n 19) and ~4-5 s on a loaded runner (measured under CPU burn), so the
+   * vitest 5 s default is too tight; the assertion itself needs every commit. */
+  it("should reach the 256 active-job ceiling before the record ceiling", { timeout: 30_000 }, () => {
     for (let index = 0; index < MAX_ACTIVE_JOBS; index++) {
       expect(commit(enqueue({ key: key(index) }), T0).code).toBe(0);
     }
