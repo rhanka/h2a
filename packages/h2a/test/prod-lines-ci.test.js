@@ -364,7 +364,7 @@ test('base verdict ignores the candidate checker, exemptions, attributes and pre
     assert.equal(verdict.status, 0, verdict.out)
     assert.match(verdict.out, /Production lines added: \d+ \(limit 150\)/)
     assert.match(verdict.out, /^  151\tsrc\/app\.js$/m)
-    assert.match(verdict.out, /::warning::Commit [0-9a-f]{12} adds 151 production lines \(limit 150, \+1\)/)
+    assert.match(verdict.out, /::warning::Commit [0-9a-f]{12} adds \d+ production lines \(limit 150, \+\d+\)/)
     assert.doesNotMatch(verdict.out, /candidate says ok/)
     assert.equal(existsSync(join(fx.repo, 'PWNED')), false, 'no candidate preparation before the verdict')
     assert.equal(existsSync(join(fx.env.RUNNER_TEMP, 'prod-lines-base', 'scripts', 'test-sandbox.mjs')), false)

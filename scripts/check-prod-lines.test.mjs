@@ -501,14 +501,16 @@ describe('CLI against a throwaway git lab', () => {
     return join(dir, 'gate', 'check-prod-lines.mjs');
   }
 
-  it('--ci passes at 150 and fails at 151 with event-verified base, head and PR (legacy E = B)', () => {
-    for (const [n, status] of [[150, 0], [151, 1]]) {
+  it('--ci passes at 150 and warns (non-blocking) at 151 with event-verified base, head and PR (legacy E = B)', () => {
+    for (const [n, warns] of [[150, false], [151, true]]) {
       const { lab, base, head, merge } = ciLab([['src/a.js', n]]);
       try {
         const ev = eventFile(lab, { base, head, pr: 7 });
         const r = runCi(lab, ['--ci', '--base', base, '--head', head, '--pr', '7'], ev, { sha: merge });
-        assert.equal(r.status, status, r.stdout + r.stderr);
+        assert.equal(r.status, 0, r.stdout + r.stderr);
         assert.match(r.stdout, new RegExp(`added: ${n} \\(limit 150\\)`));
+        if (warns) assert.match(r.stderr, /::warning::Commit [0-9a-f]{12} adds 151 production lines/);
+        else assert.doesNotMatch(r.stderr, /::warning::/);
       } finally { rmSync(lab, { recursive: true, force: true }); }
     }
   });
