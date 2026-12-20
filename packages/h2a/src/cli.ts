@@ -2498,6 +2498,7 @@ export async function runMcpServe(
     agentStartTime?: number;
     runExecutor?: H2aRunExecutor;
     focusBuildManager?: import("./runtime/mcp/focus-jobs.js").FocusBuildManager;
+    focusVersionStatus?: import("./runtime/mcp/focus-renderer-identity.js").FocusVersionStatusProvider;
     /**
      * The central's shared identity-worker gate. Every attachment of one central
      * must join the SAME gate, or the concurrency bound applies per attachment
@@ -2747,6 +2748,7 @@ export async function runMcpServe(
         runExecutor: request => executeH2aRunWithAsyncSpawn(request, spawn, undefined, readinessEnv)
       } : {}),
       ...(io.focusBuildManager ? { focusBuildManager: io.focusBuildManager } : {}),
+      ...(io.focusVersionStatus ? { focusVersionStatus: io.focusVersionStatus } : {}),
       ...(io.identityWorkerGate ? { identityWorkerGate: io.identityWorkerGate } : {}),
       stdin: io.stdin as never,
       stdout: io.stdout as never,

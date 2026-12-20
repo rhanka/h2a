@@ -17,8 +17,18 @@ import {
   type FocusPublishRequestSpec,
   type FocusRefusal
 } from "./focus-jobs.js";
+import {
+  evaluateFocusStaleWarning,
+  readFocusRendererIdentity,
+  readInstalledVersionStatus,
+  type FocusRendererBackend,
+  type FocusRendererIdentity,
+  type FocusRendererStaleWarning,
+  type FocusVersionStatusProvider
+} from "./focus-renderer-identity.js";
 
 export type { FocusRefusal } from "./focus-jobs.js";
+export type { FocusRendererIdentity, FocusRendererStaleWarning, FocusVersionStatusProvider } from "./focus-renderer-identity.js";
 
 export const FOCUS_TEMPLATE_KINDS = ["dossier", "evidence", "all"] as const;
 export type FocusTemplateKind = (typeof FOCUS_TEMPLATE_KINDS)[number];
@@ -51,6 +61,8 @@ export type FocusBuildResult =
       readonly output: string;
       readonly bytes: number;
       readonly warnings: readonly string[];
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
       [key: string]: unknown;
     }
   | {
@@ -59,12 +71,18 @@ export type FocusBuildResult =
       readonly jobId: string;
       readonly state: "queued" | "running";
       readonly output: string;
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     }
   | {
       readonly ok: false;
       readonly error: string;
       readonly refusals: readonly FocusRefusal[];
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     };
 
@@ -79,12 +97,18 @@ export type FocusCheckResult =
       readonly anchors: readonly FocusAnchorEntry[];
       readonly retiredRefs: readonly string[];
       readonly revisionSeq: number;
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     }
   | {
       readonly ok: false;
       readonly error: string;
       readonly refusals: readonly FocusRefusal[];
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     };
 
@@ -688,21 +712,45 @@ function extractRefusals(error: unknown): { message: string; refusals: FocusRefu
   return { message: extracted.message, refusals: extracted.refusals };
 }
 
+function requestedRenderer(args: Record<string, unknown> | undefined): FocusRendererBackend {
+  return args?.renderer === "vue" ? "vue" : "svelte";
+}
+
+function withFocusDiagnostics<const T extends Record<string, unknown>>(
+  base: T,
+  renderer: FocusRendererBackend,
+  versionStatus?: FocusVersionStatusProvider,
+  workerIdentity?: FocusRendererIdentity
+): T & { rendererIdentity: FocusRendererIdentity; staleWarning?: FocusRendererStaleWarning } {
+  const rendererIdentity = workerIdentity ?? readFocusRendererIdentity(renderer);
+  const staleWarning = evaluateFocusStaleWarning(readInstalledVersionStatus(versionStatus));
+  if (!staleWarning) {
+    return { ...base, rendererIdentity };
+  }
+  const existingWarnings = Array.isArray(base.warnings) ? (base.warnings as readonly unknown[]) : [];
+  const warnings = existingWarnings.includes(staleWarning.message)
+    ? existingWarnings
+    : [...existingWarnings, staleWarning.message];
+  return { ...base, rendererIdentity, staleWarning, warnings };
+}
+
 export async function handleH2aFocusSubmitBuild(
   args: Record<string, unknown> | undefined,
   workspaceRoot: string,
   manager: FocusBuildManager,
-  env?: Readonly<Record<string, string | undefined>>
+  env?: Readonly<Record<string, string | undefined>>,
+  versionStatus?: FocusVersionStatusProvider
 ): Promise<FocusBuildSubmitResult> {
+  const fallbackRenderer = requestedRenderer(args);
   let request: FocusSubmitBuildRequest;
   try {
     request = await validateFocusSubmitBuildRequest(args, workspaceRoot);
   } catch (error) {
     const { message, refusals } = extractRefusals(error);
-    return { ok: false, error: message, refusals };
+    return withFocusDiagnostics({ ok: false, error: message, refusals }, fallbackRenderer, versionStatus);
   }
 
-  return manager.submit({
+  const submitted = manager.submit({
     workspaceRoot,
     input: request.input,
     ...(request.output !== undefined ? { output: request.output } : {}),
@@ -710,33 +758,46 @@ export async function handleH2aFocusSubmitBuild(
     options: request.options,
     ...(env !== undefined ? { env } : {})
   });
+  return withFocusDiagnostics(
+    submitted,
+    request.options.renderer ?? "svelte",
+    versionStatus
+  );
 }
 
 export async function handleH2aFocusBuildResult(
   args: Record<string, unknown> | undefined,
-  manager: FocusBuildManager
+  manager: FocusBuildManager,
+  versionStatus?: FocusVersionStatusProvider
 ): Promise<FocusBuildJobResultResponse> {
   let query: FocusBuildResultQuery;
   try {
     query = validateFocusBuildResultRequest(args);
   } catch (error) {
     const { message, refusals } = extractRefusals(error);
-    return { ok: false, error: message, refusals };
+    return withFocusDiagnostics({ ok: false, error: message, refusals }, "svelte", versionStatus);
   }
-  return manager.getResult(query.jobId, query.waitMs);
+  const outcome = await manager.getResult(query.jobId, query.waitMs);
+  return withFocusDiagnostics(
+    outcome,
+    outcome.rendererIdentity?.renderer ?? "svelte",
+    versionStatus,
+    outcome.rendererIdentity
+  );
 }
 
 export async function handleH2aFocusBuild(
   args: Record<string, unknown> | undefined,
   workspaceRoot: string,
-  manager?: FocusBuildManager
+  manager?: FocusBuildManager,
+  versionStatus?: FocusVersionStatusProvider
 ): Promise<FocusBuildResult> {
   let request: FocusBuildRequest;
   try {
     request = validateFocusBuildRequest(args, workspaceRoot);
   } catch (error) {
     const { message, refusals } = extractRefusals(error);
-    return { ok: false, error: message, refusals };
+    return withFocusDiagnostics({ ok: false, error: message, refusals }, "svelte", versionStatus);
   }
 
   let ephemeralRoot: string | undefined;
@@ -755,42 +816,56 @@ export async function handleH2aFocusBuild(
       options: {}
     });
     if (!submitted.ok) {
-      return { ok: false, error: submitted.error, refusals: submitted.refusals };
+      return withFocusDiagnostics({ ok: false, error: submitted.error, refusals: submitted.refusals }, "svelte", versionStatus);
     }
 
     const boundedWait = Math.min(FOCUS_BUILD_RESULT_MAX_WAIT_MS, activeManager.syncBuildWaitMs);
     const outcome = await activeManager.getResult(submitted.jobId, boundedWait);
 
     if (!outcome.ok) {
-      return {
-        ok: false,
-        error: outcome.error,
-        refusals: outcome.refusals
-      };
+      return withFocusDiagnostics(
+        { ok: false, error: outcome.error, refusals: outcome.refusals },
+        outcome.rendererIdentity?.renderer ?? "svelte",
+        versionStatus,
+        outcome.rendererIdentity
+      );
     }
     if (outcome.state === "succeeded") {
-      return {
-        ok: true,
-        output: outcome.output ?? request.output,
-        bytes: outcome.bytes,
-        warnings: [...outcome.warnings]
-      };
+      return withFocusDiagnostics(
+        {
+          ok: true,
+          output: outcome.output ?? request.output,
+          bytes: outcome.bytes,
+          warnings: [...outcome.warnings]
+        },
+        outcome.rendererIdentity?.renderer ?? "svelte",
+        versionStatus,
+        outcome.rendererIdentity
+      );
     }
     if (!manager) {
       const msg = "Focus build exceeded bounded wait without a persistent job manager";
-      return {
-        ok: false,
-        error: msg,
-        refusals: [{ code: "build_timeout", message: msg }]
-      };
+      return withFocusDiagnostics(
+        {
+          ok: false,
+          error: msg,
+          refusals: [{ code: "build_timeout", message: msg }]
+        },
+        "svelte",
+        versionStatus
+      );
     }
-    return {
-      ok: true,
-      pending: true,
-      jobId: submitted.jobId,
-      state: outcome.state,
-      output: request.output
-    };
+    return withFocusDiagnostics(
+      {
+        ok: true,
+        pending: true,
+        jobId: submitted.jobId,
+        state: outcome.state,
+        output: request.output
+      },
+      "svelte",
+      versionStatus
+    );
   } finally {
     if (ephemeralRoot !== undefined && !manager) {
       await activeManager.close().catch(() => {});
@@ -801,14 +876,15 @@ export async function handleH2aFocusBuild(
 
 export async function handleH2aFocusCheck(
   args: Record<string, unknown> | undefined,
-  workspaceRoot: string
+  workspaceRoot: string,
+  versionStatus?: FocusVersionStatusProvider
 ): Promise<FocusCheckResult> {
   let request: FocusCheckRequest;
   try {
     request = validateFocusCheckRequest(args, workspaceRoot);
   } catch (error) {
     const { message, refusals } = extractRefusals(error);
-    return { ok: false, error: message, refusals };
+    return withFocusDiagnostics({ ok: false, error: message, refusals }, "svelte", versionStatus);
   }
 
   let document: unknown;
@@ -816,11 +892,15 @@ export async function handleH2aFocusCheck(
     document = JSON.parse(readFileSync(request.input, "utf8")) as unknown;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      error: message,
-      refusals: [{ code: "invalid_json", message }]
-    };
+    return withFocusDiagnostics(
+      {
+        ok: false,
+        error: message,
+        refusals: [{ code: "invalid_json", message }]
+      },
+      "svelte",
+      versionStatus
+    );
   }
 
   let previousManifest: unknown;
@@ -829,11 +909,15 @@ export async function handleH2aFocusCheck(
       previousManifest = JSON.parse(readFileSync(request.previousManifest, "utf8")) as unknown;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return {
-        ok: false,
-        error: message,
-        refusals: [{ path: "$.previousManifest", code: "invalid_json", message }]
-      };
+      return withFocusDiagnostics(
+        {
+          ok: false,
+          error: message,
+          refusals: [{ path: "$.previousManifest", code: "invalid_json", message }]
+        },
+        "svelte",
+        versionStatus
+      );
     }
   }
 
@@ -847,28 +931,36 @@ export async function handleH2aFocusCheck(
     const error = `invalid DecisionDossierDocument: ${result.issues
       .map((i) => `${i.path} ${i.code}: ${i.message}`)
       .join("; ")}`;
-    return {
-      ok: false,
-      error,
-      refusals: result.issues.map((i) => ({
-        path: i.path,
-        code: i.code,
-        message: i.message
-      }))
-    };
+    return withFocusDiagnostics(
+      {
+        ok: false,
+        error,
+        refusals: result.issues.map((i) => ({
+          path: i.path,
+          code: i.code,
+          message: i.message
+        }))
+      },
+      "svelte",
+      versionStatus
+    );
   }
 
-  return {
-    ok: true,
-    documentType: result.documentType,
-    schemaId: result.schemaId,
-    bindingName: result.bindingName,
-    documentDigest: result.documentDigest,
-    bytes: result.bytes,
-    anchors: result.anchors,
-    retiredRefs: result.retiredRefs,
-    revisionSeq: result.revisionSeq
-  };
+  return withFocusDiagnostics(
+    {
+      ok: true,
+      documentType: result.documentType,
+      schemaId: result.schemaId,
+      bindingName: result.bindingName,
+      documentDigest: result.documentDigest,
+      bytes: result.bytes,
+      anchors: result.anchors,
+      retiredRefs: result.retiredRefs,
+      revisionSeq: result.revisionSeq
+    },
+    "svelte",
+    versionStatus
+  );
 }
 
 function readShippedTemplate(name: "dossier.template.json" | "dossier.evidence.template.json"): unknown {

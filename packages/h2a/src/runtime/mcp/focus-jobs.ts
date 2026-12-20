@@ -13,6 +13,8 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import type { FocusRendererIdentity, FocusRendererStaleWarning } from "./focus-renderer-identity.js";
+
 export const FOCUS_BUILD_RESULT_DEFAULT_WAIT_MS = 15_000;
 export const FOCUS_BUILD_RESULT_MAX_WAIT_MS = 20_000;
 export const FOCUS_SYNC_WAIT_MS_DEFAULT = 20_000;
@@ -88,6 +90,7 @@ export interface FocusBuildJobRecord {
   readonly options: FocusBuildWorkerOptions;
   readonly bytes?: number;
   readonly warnings?: readonly string[];
+  readonly rendererIdentity?: FocusRendererIdentity;
   readonly publishResult?: FocusPublishOutcomeSummary;
   readonly error?: string;
   readonly refusals?: readonly FocusRefusal[];
@@ -108,12 +111,14 @@ export type FocusWorkerResult =
       readonly output?: string;
       readonly bytes: number;
       readonly warnings: readonly string[];
+      readonly rendererIdentity?: FocusRendererIdentity;
       readonly publish?: FocusPublishOutcomeSummary;
     }
   | {
       readonly ok: false;
       readonly error: string;
       readonly refusals: readonly FocusRefusal[];
+      readonly rendererIdentity?: FocusRendererIdentity;
     };
 
 export type FocusBuildSubmitResult =
@@ -121,12 +126,18 @@ export type FocusBuildSubmitResult =
       readonly ok: true;
       readonly jobId: string;
       readonly state: "queued";
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     }
   | {
       readonly ok: false;
       readonly error: string;
       readonly refusals: readonly FocusRefusal[];
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     };
 
@@ -136,6 +147,9 @@ export type FocusBuildJobResultResponse =
       readonly jobId: string;
       readonly state: "queued" | "running";
       readonly output?: string;
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     }
   | {
@@ -145,6 +159,8 @@ export type FocusBuildJobResultResponse =
       readonly output?: string;
       readonly bytes: number;
       readonly warnings: readonly string[];
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
       readonly publish?: FocusPublishOutcomeSummary;
       [key: string]: unknown;
     }
@@ -154,6 +170,9 @@ export type FocusBuildJobResultResponse =
       readonly state?: "failed";
       readonly error: string;
       readonly refusals: readonly FocusRefusal[];
+      readonly rendererIdentity?: FocusRendererIdentity;
+      readonly staleWarning?: FocusRendererStaleWarning;
+      readonly warnings?: readonly string[];
       [key: string]: unknown;
     };
 
@@ -220,6 +239,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function formatTerminalRecord(record: FocusBuildJobRecord): FocusBuildJobResultResponse {
+  const rendererIdentity = record.rendererIdentity;
   if (record.state === "succeeded") {
     return {
       ok: true,
@@ -228,6 +248,7 @@ function formatTerminalRecord(record: FocusBuildJobRecord): FocusBuildJobResultR
       ...(record.output !== undefined ? { output: record.output } : {}),
       bytes: record.bytes ?? 0,
       warnings: record.warnings ?? [],
+      ...(rendererIdentity !== undefined ? { rendererIdentity } : {}),
       ...(record.publishResult !== undefined ? { publish: record.publishResult } : {})
     };
   }
@@ -242,14 +263,16 @@ function formatTerminalRecord(record: FocusBuildJobRecord): FocusBuildJobResultR
       jobId: record.jobId,
       state: "failed",
       error,
-      refusals
+      refusals,
+      ...(rendererIdentity !== undefined ? { rendererIdentity } : {})
     };
   }
   return {
     ok: true,
     jobId: record.jobId,
     state: record.state,
-    ...(record.output !== undefined ? { output: record.output } : {})
+    ...(record.output !== undefined ? { output: record.output } : {}),
+    ...(rendererIdentity !== undefined ? { rendererIdentity } : {})
   };
 }
 
@@ -261,6 +284,9 @@ function parseWorkerResultStdout(stdoutText: string): FocusWorkerResult | undefi
     try {
       const parsed = JSON.parse(line.slice(FOCUS_WORKER_RESULT_MARKER.length)) as unknown;
       if (!isRecord(parsed) || typeof parsed.ok !== "boolean") return undefined;
+      const rendererIdentity = isRecord(parsed.rendererIdentity)
+        ? (parsed.rendererIdentity as unknown as FocusRendererIdentity)
+        : undefined;
       if (parsed.ok) {
         return {
           ok: true,
@@ -269,6 +295,7 @@ function parseWorkerResultStdout(stdoutText: string): FocusWorkerResult | undefi
           warnings: Array.isArray(parsed.warnings)
             ? parsed.warnings.filter((w): w is string => typeof w === "string")
             : [],
+          ...(rendererIdentity !== undefined ? { rendererIdentity } : {}),
           ...(isRecord(parsed.publish) ? { publish: parsed.publish as unknown as FocusPublishOutcomeSummary } : {})
         };
       }
@@ -278,7 +305,12 @@ function parseWorkerResultStdout(stdoutText: string): FocusWorkerResult | undefi
       const refusals = Array.isArray(parsed.refusals) && parsed.refusals.length > 0
         ? (parsed.refusals as FocusRefusal[])
         : [{ code: "build_refused", message }];
-      return { ok: false, error: message, refusals };
+      return {
+        ok: false,
+        error: message,
+        refusals,
+        ...(rendererIdentity !== undefined ? { rendererIdentity } : {})
+      };
     } catch {
       return undefined;
     }
@@ -534,6 +566,7 @@ export class FocusBuildManager {
           options: record.options,
           bytes: outcome.bytes,
           warnings: outcome.warnings,
+          ...(outcome.rendererIdentity !== undefined ? { rendererIdentity: outcome.rendererIdentity } : {}),
           ...(outcome.publish !== undefined ? { publishResult: outcome.publish } : {})
         }
       : {
@@ -549,6 +582,7 @@ export class FocusBuildManager {
           ...(record.output !== undefined ? { output: record.output } : {}),
           ...(record.publish !== undefined ? { publish: record.publish } : {}),
           options: record.options,
+          ...(outcome.rendererIdentity !== undefined ? { rendererIdentity: outcome.rendererIdentity } : {}),
           error: outcome.error,
           refusals: outcome.refusals
         };

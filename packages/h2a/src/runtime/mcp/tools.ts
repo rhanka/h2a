@@ -1002,7 +1002,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_focus_build",
     description:
-      "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file and build a single portable offline HTML dossier in a bounded off-loop worker process, running the same focus-kit validator, diagram renderer and atomic file writer as `h2a focus build` without shelling out to the CLI or blocking the central event loop. Both input and output must be absolute paths within the MCP server startup workspace (/tmp and OS temp directories are refused, symlinks escaping the workspace are refused, output must end with .html and never overwrites non-.html files or symlinks, and output must differ from input). Returns { ok: true, output, bytes, warnings } on completion, { ok: true, pending: true, jobId, state, output } if the bounded wait is exceeded so the caller can fetch completion with h2a_focus_build_result, or { ok: false, error, refusals } carrying all builder refusal messages verbatim.",
+      "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file and build a single portable offline HTML dossier in a bounded off-loop worker process, running the same focus-kit validator, diagram renderer and atomic file writer as `h2a focus build` without shelling out to the CLI or blocking the central event loop. Both input and output must be absolute paths within the MCP server startup workspace (/tmp and OS temp directories are refused, symlinks escaping the workspace are refused, output must end with .html and never overwrites non-.html files or symlinks, and output must differ from input). Every result includes rendererIdentity (h2aVersion, rendererVersion, validatorVersion, renderer, rendererDigest, dsElementsVersion, diagramCanvasVersion) and, when serving an h2a version older than installed on disk, a non-blocking staleWarning (code 'focus-renderer-stale') surfaced prominently. Returns { ok: true, output, bytes, warnings, rendererIdentity, staleWarning? } on completion, { ok: true, pending: true, jobId, state, output, rendererIdentity, staleWarning? } if the bounded wait is exceeded so the caller can fetch completion with h2a_focus_build_result, or { ok: false, error, refusals, rendererIdentity, staleWarning? } carrying all builder refusal messages verbatim.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1026,7 +1026,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_focus_submit_build",
     description:
-      "Validate inputs immediately and enqueue an asynchronous off-loop Focus dossier build job returning { ok: true, jobId, state: 'queued' } without blocking the central event loop. Supports local portable HTML emission (output) and/or publication to the bound Sentropic artifact surface via the artifacts_ensure + artifacts_publish release flow keeping access restricted (publish), or both together. Poll or await completion with h2a_focus_build_result({ jobId, waitMs? }).",
+      "Validate inputs immediately and enqueue an asynchronous off-loop Focus dossier build job returning { ok: true, jobId, state: 'queued', rendererIdentity, staleWarning? } without blocking the central event loop (warnings only when serving an older h2a version than installed on disk). Supports local portable HTML emission (output) and/or publication to the bound Sentropic artifact surface via the artifacts_ensure + artifacts_publish release flow keeping access restricted (publish), or both together. Poll or await completion with h2a_focus_build_result({ jobId, waitMs? }).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1101,7 +1101,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_focus_build_result",
     description:
-      "Retrieve the status or completed output of an asynchronous Focus dossier build submitted with h2a_focus_submit_build (or timed out from h2a_focus_build), waiting up to waitMs (bounded at 20000 ms, default 15000 ms). Survives MCP client reconnects via durable central job journaling.",
+      "Retrieve the status or completed output of an asynchronous Focus dossier build submitted with h2a_focus_submit_build (or timed out from h2a_focus_build), waiting up to waitMs (bounded at 20000 ms, default 15000 ms). Survives MCP client reconnects via durable central job journaling. Includes rendererIdentity (actual worker versions and renderer.html digest) and, when serving an older h2a version than installed on disk, a non-blocking staleWarning ('focus-renderer-stale').",
     inputSchema: {
       type: "object",
       properties: {
@@ -1125,7 +1125,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_focus_check",
     description:
-      "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file against the common FA-H1 artifact gate (schema, readability, R2/R5/R6 anchors, doc.ref header anchor, focus:<ref> bindingName ceiling, 1 MiB canonical size ceiling, and R3/R4 revision rules when previousManifest is supplied) without mutating any file. All paths must be absolute paths within the MCP server startup workspace (/tmp and escaping symlinks are refused).",
+      "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file against the common FA-H1 artifact gate (schema, readability, R2/R5/R6 anchors, doc.ref header anchor, focus:<ref> bindingName ceiling, 1 MiB canonical size ceiling, and R3/R4 revision rules when previousManifest is supplied) without mutating any file. All paths must be absolute paths within the MCP server startup workspace (/tmp and escaping symlinks are refused). Every result includes rendererIdentity (h2aVersion, rendererVersion, validatorVersion, renderer, rendererDigest, dsElementsVersion, diagramCanvasVersion) and, when serving an h2a version older than installed on disk, a non-blocking staleWarning ('focus-renderer-stale').",
     inputSchema: {
       type: "object",
       properties: {

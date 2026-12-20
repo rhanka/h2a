@@ -34,6 +34,7 @@ import { AttachmentTransports } from "./handover/attachment-transports.js";
 import { describeCatalogue } from "./handover/catalogue.js";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "./mcp/tools.js";
 import { createIdentityWorkerGate } from "./mcp/identity-state.js";
+import { appendFocusStaleWarningContent, type FocusVersionStatusProvider } from "./mcp/focus-renderer-identity.js";
 import { reapOrphanIdentityWorkers } from "./handover/identity-worker-reap.js";
 import { validate } from "./handover/formats.js";
 import { recordGenerationEnd } from "./handover/generation-end.js";
@@ -159,6 +160,15 @@ function lockRefusalMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function formatCentralToolResult(name: string, result: unknown): CallToolResult {
+  if (isMcpTransportResult(result)) return result as CallToolResult;
+  return appendFocusStaleWarningContent(result, {
+    content: [{ type: "text", text: JSON.stringify(result) }],
+    isError: Boolean(result && typeof result === "object" && "error" in result &&
+      !(name === "h2a_run" && "state" in result && result.state === "unknown"))
+  });
+}
+
 async function centralToolResult(
   server: McpServer,
   name: string,
@@ -167,13 +177,7 @@ async function centralToolResult(
   lockFreeRead: boolean
 ): Promise<CallToolResult> {
   const result = await server.callTool(name, args, context);
-  const shaped: CallToolResult = isMcpTransportResult(result)
-    ? (result as CallToolResult)
-    : {
-        content: [{ type: "text", text: JSON.stringify(result) }],
-        isError: Boolean(result && typeof result === "object" && "error" in result &&
-          !(name === "h2a_run" && "state" in result && result.state === "unknown"))
-      };
+  const shaped: CallToolResult = formatCentralToolResult(name, result);
   // Break up large tool-result serialization from boundCallToolResultAsync frame encoding.
   if (shaped.content.some((item) => item.type === "text" && typeof item.text === "string" && item.text.length > 65_536)) {
     await new Promise<void>((resolveYield) => {
@@ -414,6 +418,15 @@ function createCentralApp(
       try { return await execute(request); } finally { launches--; drainRevision++; }
     };
   };
+  const focusVersionStatus: FocusVersionStatusProvider | undefined = options.handover?.status
+    ? () => {
+        const snapshot = options.handover!.status!();
+        return {
+          servedVersion: typeof snapshot.servedVersion === "string" ? snapshot.servedVersion : null,
+          installedVersion: typeof snapshot.installedVersion === "string" ? snapshot.installedVersion : null
+        };
+      }
+    : undefined;
   const focusBuildManager = createFocusBuildManager({
     stateRoot: root,
     ...(options.env ? { env: options.env } : {}),
@@ -992,6 +1005,7 @@ function createCentralApp(
         }
       }, makeRunExecutor, participant, registry, {
         env: options.env, focusBuildManager, browserDriver: options.browserDriver,
+        ...(focusVersionStatus ? { focusVersionStatus } : {}),
         browserLeaseLive: () => created?.browserTouched !== undefined &&
           clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing,
         identityWorkerGate
