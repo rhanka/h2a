@@ -1,0 +1,439 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+import type { H2ASession } from "../../session.js";
+import { signCanonical, verifyCanonical } from "../../signature.js";
+import { observeProcess } from "../handover/admission.js";
+import { withWriterMutation } from "../handover/mutation.js";
+import { appendDurable } from "../identity/durable.js";
+import { operatorKeyId, ownerOperatorKeyId } from "../identity/operator-grant.js";
+import { withLockSync } from "../local-files/locks.js";
+import { canonicalAddress } from "../local-files/paths.js";
+import { hasLivePresenceOwner, listPresence, withGovernanceLock } from "../local-files/presence.js";
+import { createLocalStore, type LocalStore } from "../local-files/store.js";
+import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath } from "../onboarding-core.js";
+import { CHILD_MARKERS } from "../trust/role-proof.js";
+import type { H2ASendSigner } from "../send.js";
+import {
+  claimJournal,
+  DEFAULT_GRANT_TTL_MS,
+  foldActiveClaims,
+  MAX_GRANT_REASON_LENGTH,
+  MAX_GRANT_TTL_MS,
+  normalizeGitCommonDir,
+  OPERATOR_GRANT_ASSURANCE,
+  type ConductorClaimEvent,
+  type ConductorGranteeRef,
+  type ConductorGrantorRef
+} from "./claims.js";
+
+export interface GrantConductorSeatInput {
+  readonly root: string;
+  readonly grantor: H2ASendSigner | undefined;
+  readonly instance: string;
+  readonly workspaceId?: string;
+  readonly workspacePath?: string;
+  readonly reason?: string;
+  readonly ttlMs?: number;
+  readonly expiresAt?: string;
+  readonly sessionId?: string;
+  readonly keyId?: string;
+  readonly attachmentId?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly now?: () => number;
+}
+
+export interface RevokeConductorSeatInput {
+  readonly root: string;
+  readonly grantor: H2ASendSigner | undefined;
+  readonly grantId: string;
+  readonly workspaceId?: string;
+  readonly workspacePath?: string;
+  readonly reason?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly now?: () => number;
+}
+
+export interface GrantResolutionOutcome {
+  readonly grant?: ConductorClaimEvent & {
+    readonly decisionId: string;
+    readonly expiresAt: string;
+    readonly grantor: ConductorGrantorRef;
+    readonly grantee: ConductorGranteeRef;
+  };
+  readonly error?: string;
+  readonly bindingMismatch?: boolean;
+}
+
+function unsignedBody(row: ConductorClaimEvent): Record<string, unknown> {
+  const copy = { ...row } as Record<string, unknown>;
+  delete copy.signature;
+  return copy;
+}
+
+function activeKeyMatches(store: LocalStore, instance: string, keyId: string): string | undefined {
+  for (const pem of store.listInstanceKeys(instance)) {
+    try {
+      if (operatorKeyId(pem) === keyId) return pem;
+    } catch {
+      // Ignore non-Ed25519 legacy keys when matching Ed25519 grant keyIds.
+    }
+  }
+  return undefined;
+}
+
+function verifyGrantRow(row: ConductorClaimEvent, store: LocalStore): boolean {
+  if (!row.grantor || !row.grantee || !row.signature) return false;
+  if (row.grantor.instance.includes("~")) return false;
+  if (canonicalAddress(row.grantor.instance) === canonicalAddress(row.grantee.instance)) return false;
+  if (row.grantor.keyId === row.grantee.keyId) return false;
+  const pem = activeKeyMatches(store, row.grantor.instance, row.grantor.keyId);
+  if (!pem) return false;
+  return verifyCanonical(unsignedBody(row), row.signature, pem);
+}
+
+function verifyRevokeRow(row: ConductorClaimEvent, grant: ConductorClaimEvent, store: LocalStore): boolean {
+  if (!row.grantor || !grant.grantee || !row.signature) return false;
+  if (row.grantor.instance.includes("~")) return false;
+  if (canonicalAddress(row.grantor.instance) === canonicalAddress(grant.grantee.instance)) return false;
+  if (row.grantor.keyId === grant.grantee.keyId) return false;
+  const pem = activeKeyMatches(store, row.grantor.instance, row.grantor.keyId);
+  if (!pem) return false;
+  return verifyCanonical(unsignedBody(row), row.signature, pem);
+}
+
+function assertOperatorGrantor(signer: H2ASendSigner | undefined, env: Readonly<Record<string, string | undefined>>): H2ASendSigner {
+  if (!signer?.instance || !signer.privateKeyPem) throw new Error("operator-grant-signer-required");
+  if (signer.instance.includes("~")) throw new Error("trust-caller-subagent-forbidden");
+  if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some(k => env[k]?.trim())) {
+    throw new Error("trust-caller-subagent-forbidden");
+  }
+  return signer;
+}
+
+function validateReason(reason: unknown): string {
+  if (typeof reason !== "string") throw new Error("operator-grant-reason-required");
+  const trimmed = reason.trim();
+  if (!trimmed || trimmed.length > MAX_GRANT_REASON_LENGTH) throw new Error("operator-grant-reason-invalid");
+  return trimmed;
+}
+
+function resolveExpiresAt(nowMs: number, ttlMs: unknown, expiresAt: unknown): string {
+  if (ttlMs !== undefined && expiresAt !== undefined) throw new Error("operator-grant-ttl-ambiguous");
+  if (expiresAt !== undefined) {
+    if (typeof expiresAt !== "string" || !expiresAt.trim()) throw new Error("operator-grant-expiry-invalid");
+    let parsed: number;
+    try { parsed = Date.parse(expiresAt); } catch { throw new Error("operator-grant-expiry-invalid"); }
+    if (!Number.isFinite(parsed) || new Date(parsed).toISOString() !== expiresAt) throw new Error("operator-grant-expiry-invalid");
+    const delta = parsed - nowMs;
+    if (delta <= 0 || delta > MAX_GRANT_TTL_MS) throw new Error("operator-grant-ttl-out-of-range");
+    return expiresAt;
+  }
+  if (ttlMs !== undefined) {
+    if (typeof ttlMs !== "number" || !Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_GRANT_TTL_MS) {
+      throw new Error("operator-grant-ttl-out-of-range");
+    }
+    return new Date(nowMs + ttlMs).toISOString();
+  }
+  return new Date(nowMs + DEFAULT_GRANT_TTL_MS).toISOString();
+}
+
+function liveOwnerOk(session: H2ASession, epoch: { bootId?: string | null; bootTimeMs?: number | null }): boolean {
+  if (session.pid === undefined) return true;
+  const seen = observeProcess(session.pid).startTime;
+  return hasLivePresenceOwner(session, epoch) && (seen === undefined || session.startTime === undefined || seen === session.startTime);
+}
+
+/**
+ * Resolve the single active operator grant (if any) for `(workspaceId, gitCommonDir)`.
+ * Expired and validly revoked grants stop electing immediately and never block
+ * later verified claims. Invalid signatures / self-grants / conflicting distinct
+ * grantees fail closed.
+ */
+export function resolveActiveOperatorGrant(input: {
+  readonly root: string;
+  readonly events: readonly ConductorClaimEvent[];
+  readonly workspaceId: string;
+  readonly legacyIds: readonly string[];
+  readonly gitCommonDir: string | undefined;
+  readonly inWorkspace: readonly H2ASession[];
+  readonly now: number;
+}): GrantResolutionOutcome {
+  const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
+  const common = normalizeGitCommonDir(input.gitCommonDir);
+  const scopeEvents = input.events.filter(ev =>
+    (ev.type === "grant" || ev.type === "revoke") &&
+    workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
+    (common === undefined || normalizeGitCommonDir(ev.gitCommonDir) === common)
+  );
+  if (scopeEvents.length === 0) return {};
+
+  const grants = scopeEvents.filter(e => e.type === "grant");
+  const revokesByGrant = new Map<string, ConductorClaimEvent[]>();
+  for (const ev of scopeEvents) {
+    if (ev.type === "revoke" && ev.grantId) {
+      const bucket = revokesByGrant.get(ev.grantId) ?? [];
+      bucket.push(ev);
+      revokesByGrant.set(ev.grantId, bucket);
+    }
+  }
+
+  let store: LocalStore | undefined;
+  const getStore = () => (store ??= createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true }));
+
+  const liveByGrantee = new Map<string, ConductorClaimEvent>();
+  for (const grant of grants) {
+    if (!grant.expiresAt || !grant.decisionId || !grant.grantor || !grant.grantee) {
+      return { error: "operator-grant-invalid" };
+    }
+    const expiresMs = Date.parse(grant.expiresAt);
+    const atMs = Date.parse(grant.at);
+    // Expired grants stop electing immediately with zero writes and never block or poison.
+    if (input.now >= expiresMs) continue;
+    // Future-dated grant fails closed.
+    if (atMs > input.now) return { error: "operator-grant-invalid" };
+
+    const revokes = revokesByGrant.get(grant.decisionId) ?? [];
+    let revoked = false;
+    for (const rev of revokes) {
+      if (Date.parse(rev.at) <= atMs) return { error: "operator-grant-invalid" };
+      if (!verifyRevokeRow(rev, grant, getStore())) return { error: "operator-grant-invalid" };
+      revoked = true;
+    }
+    if (revoked) continue;
+
+    if (!verifyGrantRow(grant, getStore())) return { error: "operator-grant-invalid" };
+    const granteeKey = canonicalAddress(grant.grantee.instance);
+    const prev = liveByGrantee.get(granteeKey);
+    if (!prev || grant.at > prev.at) liveByGrantee.set(granteeKey, grant);
+  }
+
+  if (liveByGrantee.size === 0) return {};
+  if (liveByGrantee.size > 1) return { error: "multiple-claims-reconciliation-required" };
+
+  const grant = [...liveByGrantee.values()][0]!;
+  const grantee = grant.grantee!;
+  const s = getStore();
+  if (!activeKeyMatches(s, grantee.instance, grantee.keyId)) return { bindingMismatch: true };
+  if (grantee.agentUuid !== undefined) {
+    const reg = s.findInstance(grantee.instance);
+    if (!reg || reg.agentUuid !== grantee.agentUuid) return { bindingMismatch: true };
+  }
+  const matches = input.inWorkspace.filter(sess =>
+    canonicalAddress(sess.instance) === canonicalAddress(grantee.instance) &&
+    sess.sessionId === grantee.sessionId
+  );
+  if (matches.length !== 1) return { bindingMismatch: true };
+  if (grantee.attachmentId !== undefined && matches[0]!.attachmentId !== grantee.attachmentId) {
+    return { bindingMismatch: true };
+  }
+  return {
+    grant: grant as GrantResolutionOutcome["grant"]
+  };
+}
+
+export function grantConductorSeat(input: GrantConductorSeatInput) {
+  const env = input.env ?? process.env;
+  const grantor = assertOperatorGrantor(input.grantor, env);
+  if (!input.instance || typeof input.instance !== "string") throw new Error("operator-grant-grantee-required");
+  if (input.instance.includes("~")) throw new Error("trust-caller-subagent-forbidden");
+  if (canonicalAddress(grantor.instance) === canonicalAddress(input.instance)) {
+    throw new Error("operator-grant-self-forbidden");
+  }
+  const reason = validateReason(input.reason);
+  const nowMs = (input.now ?? Date.now)();
+  const expiresAt = resolveExpiresAt(nowMs, input.ttlMs, input.expiresAt);
+  const canonical = safeRealpath(input.root);
+  if (!canonical) throw new Error("claim-journal-unavailable");
+
+  const grantorKeyId = ownerOperatorKeyId(grantor.privateKeyPem);
+  const store = createLocalStore({ root: canonical, initialize: false });
+  if (!activeKeyMatches(store, grantor.instance, grantorKeyId)) {
+    throw new Error("operator-grant-grantor-unregistered");
+  }
+
+  const granteeKeys = store.listInstanceKeys(input.instance);
+  if (granteeKeys.length === 0) throw new Error("operator-grant-grantee-unregistered");
+  const granteeKeyId = input.keyId !== undefined
+    ? (activeKeyMatches(store, input.instance, input.keyId) ? input.keyId : (() => { throw new Error("operator-grant-grantee-key-invalid"); })())
+    : (() => {
+        for (const pem of granteeKeys) {
+          try { return operatorKeyId(pem); } catch { /* skip non-Ed25519 */ }
+        }
+        throw new Error("operator-grant-grantee-key-invalid");
+      })();
+  if (grantorKeyId === granteeKeyId) throw new Error("operator-grant-self-forbidden");
+
+  const machineId = readTrustMachineId();
+  const sessions = listPresence(canonical, { sweep: false, now: nowMs });
+  const initialCandidates = sessions.filter(s =>
+    s.mirroredAt === undefined && s.state !== "closed" && s.state !== "expired" &&
+    Date.parse(s.heartbeatAt) <= nowMs &&
+    canonicalAddress(s.instance) === canonicalAddress(input.instance) &&
+    s.workspace?.path !== undefined && s.workspace?.id !== undefined &&
+    (!input.workspaceId || canonicalAddress(s.workspace.id) === canonicalAddress(input.workspaceId)) &&
+    liveOwnerOk(s, {})
+  );
+  const wsPath = input.workspacePath ?? (initialCandidates.length === 1 ? initialCandidates[0]!.workspace!.path : undefined);
+  if (!wsPath || !machineId) throw new Error("claim-clone-ambiguous");
+  const binding = resolveLocalRepoBinding(wsPath, machineId, env);
+  if (!binding) throw new Error("claim-clone-ambiguous");
+  if (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot) {
+    throw new Error("trust-not-main-root");
+  }
+  if (input.workspaceId && canonicalAddress(input.workspaceId) !== canonicalAddress(binding.workspaceId)) {
+    throw new Error("claim-clone-ambiguous");
+  }
+  const { workspaceId, gitCommonDir, legacyWorkspaceId, repoMainRoot } = binding;
+  const matching = initialCandidates.filter(s =>
+    safeRealpath(s.workspace!.path!) === repoMainRoot &&
+    canonicalAddress(s.workspace!.id!) === canonicalAddress(workspaceId) &&
+    (!input.sessionId || s.sessionId === input.sessionId)
+  );
+  if (matching.length !== 1) throw new Error("trust-presence-not-live");
+  const presence = matching[0]!;
+  if (input.attachmentId !== undefined && presence.attachmentId !== input.attachmentId) {
+    throw new Error("operator-grant-attachment-mismatch");
+  }
+
+  const granteeReg = store.findInstance(presence.instance);
+  const grantee: ConductorGranteeRef = {
+    instance: presence.instance,
+    ...(granteeReg?.agentUuid ? { agentUuid: granteeReg.agentUuid } : {}),
+    keyId: granteeKeyId,
+    sessionId: presence.sessionId,
+    ...(presence.attachmentId ? { attachmentId: presence.attachmentId } : {})
+  };
+  const grantorRef: ConductorGrantorRef = { instance: grantor.instance, keyId: grantorKeyId };
+
+  const decisionId = randomUUID();
+  const at = new Date(nowMs).toISOString();
+  let finalRevision = "";
+  withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
+    withLockSync(join(canonical, "registry", ".lock"), () => {
+      const journal = claimJournal(canonical);
+      const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir });
+      if (standing.length > 0) throw new Error("conductor-claim-conflict");
+      const last = journal.events
+        .filter(e => normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
+          [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId)))
+        .at(-1);
+      if (last && at <= last.at) throw new Error("claim-order-ambiguous");
+      const unsigned = {
+        version: 1,
+        revision: journal.revision,
+        decisionId,
+        type: "grant",
+        workspaceId,
+        gitCommonDir,
+        at,
+        expiresAt,
+        reason,
+        grantor: grantorRef,
+        grantee,
+        assurance: OPERATOR_GRANT_ASSURANCE
+      };
+      const signature = signCanonical(unsigned, { by: grantor.instance, privateKeyPem: grantor.privateKeyPem });
+      const row = { ...unsigned, signature };
+      appendDurable(journal.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === journal.revision);
+      finalRevision = claimJournal(canonical).revision;
+    }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+
+  return {
+    granted: true as const,
+    grantId: decisionId,
+    workspaceId,
+    gitCommonDir,
+    grantor: grantorRef,
+    grantee,
+    assurance: OPERATOR_GRANT_ASSURANCE,
+    providerVerified: false as const,
+    reason,
+    at,
+    expiresAt,
+    revision: finalRevision
+  };
+}
+
+export function revokeConductorSeat(input: RevokeConductorSeatInput) {
+  const env = input.env ?? process.env;
+  const grantor = assertOperatorGrantor(input.grantor, env);
+  if (!input.grantId || typeof input.grantId !== "string") throw new Error("operator-grant-id-required");
+  const reason = validateReason(input.reason);
+  const nowMs = (input.now ?? Date.now)();
+  const canonical = safeRealpath(input.root);
+  if (!canonical) throw new Error("claim-journal-unavailable");
+
+  const grantorKeyId = ownerOperatorKeyId(grantor.privateKeyPem);
+  const store = createLocalStore({ root: canonical, initialize: false });
+  if (!activeKeyMatches(store, grantor.instance, grantorKeyId)) {
+    throw new Error("operator-grant-grantor-unregistered");
+  }
+
+  const decisionId = randomUUID();
+  const at = new Date(nowMs).toISOString();
+  let revokedWorkspaceId = "";
+  let revokedGitCommonDir = "";
+  let finalRevision = "";
+  const grantorRef: ConductorGrantorRef = { instance: grantor.instance, keyId: grantorKeyId };
+
+  withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
+    withLockSync(join(canonical, "registry", ".lock"), () => {
+      const journal = claimJournal(canonical);
+      const grant = journal.events.find(e => e.type === "grant" && e.decisionId === input.grantId);
+      if (!grant || !grant.grantee || !grant.gitCommonDir) throw new Error("grant-not-found");
+      if (input.workspaceId && canonicalAddress(input.workspaceId) !== canonicalAddress(grant.workspaceId)) {
+        throw new Error("grant-workspace-mismatch");
+      }
+      if (input.workspacePath) {
+        const machineId = readTrustMachineId();
+        const binding = machineId ? resolveLocalRepoBinding(input.workspacePath, machineId, env) : undefined;
+        if (!binding || binding.gitCommonDir !== normalizeGitCommonDir(grant.gitCommonDir)) {
+          throw new Error("grant-workspace-mismatch");
+        }
+      }
+      if (canonicalAddress(grantor.instance) === canonicalAddress(grant.grantee.instance) || grantorKeyId === grant.grantee.keyId) {
+        throw new Error("operator-grant-self-revoke-forbidden");
+      }
+      const alreadyRevoked = journal.events.some(e =>
+        e.type === "revoke" && e.grantId === grant.decisionId && verifyRevokeRow(e, grant, store)
+      );
+      if (alreadyRevoked) throw new Error("grant-already-revoked");
+      const common = normalizeGitCommonDir(grant.gitCommonDir)!;
+      const last = journal.events
+        .filter(e => normalizeGitCommonDir(e.gitCommonDir) === common &&
+          canonicalAddress(e.workspaceId) === canonicalAddress(grant.workspaceId))
+        .at(-1);
+      if (last && at <= last.at) throw new Error("claim-order-ambiguous");
+      const unsigned = {
+        version: 1,
+        revision: journal.revision,
+        decisionId,
+        type: "revoke",
+        workspaceId: grant.workspaceId,
+        gitCommonDir: common,
+        grantId: grant.decisionId!,
+        at,
+        reason,
+        grantor: grantorRef
+      };
+      const signature = signCanonical(unsigned, { by: grantor.instance, privateKeyPem: grantor.privateKeyPem });
+      const row = { ...unsigned, signature };
+      appendDurable(journal.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === journal.revision);
+      revokedWorkspaceId = grant.workspaceId;
+      revokedGitCommonDir = common;
+      finalRevision = claimJournal(canonical).revision;
+    }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+
+  return {
+    revoked: true as const,
+    grantId: input.grantId,
+    decisionId,
+    workspaceId: revokedWorkspaceId,
+    gitCommonDir: revokedGitCommonDir,
+    grantor: grantorRef,
+    reason,
+    at,
+    revision: finalRevision
+  };
+}

@@ -1,0 +1,241 @@
+// End-to-end test over a REAL shared central MCP server on an isolated state
+// root: two plugin-like central-attached sessions (grantor = swarm, grantee =
+// running workspace session). No relaunch, no provider proof:
+//  1. Grantee's h2a_conductor_claim is refused over central.
+//  2. Both sessions have central-owned attachmentId stamped on their presence.
+//  3. Grantor calls h2a_conductor_grant over central for grantee.
+//  4. h2a_conductor on both sessions shows grantee with assurance=operator-grant,
+//     providerVerified=false, claimedBy=null; launch-check sees conductorLive=true.
+//  5. Grantee's h2a_trust is refused (trust-not-conductor); h2a_conductor_release
+//     cannot drop the grant.
+//  6. Grantor calls h2a_conductor_revoke over central; conductor clears to null.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+
+import { conductorLaunchCheck, listPresence } from "../dist/index.js";
+import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
+import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
+import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
+import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { qualificationRoot } from "./helpers/qual-env.js";
+import { fixtureCommit } from "./helpers/claim-history.js";
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function fixture() {
+  mkdirSync(qualificationRoot, { recursive: true });
+  const dir = mkdtempSync(join(qualificationRoot, "op-grant-e2e-"));
+  for (const name of ["home", "runtime", "config", "swarm-ws", "target-ws"]) {
+    mkdirSync(join(dir, name), { mode: 0o700 });
+  }
+  const root = join(dir, "state");
+  const runtimeBase = join(dir, "runtime");
+  const swarmWs = join(dir, "swarm-ws");
+  const targetWs = join(dir, "target-ws");
+  execFileSync("git", ["init", "-q", swarmWs], { cwd: dir });
+  writeFileSync(join(swarmWs, "swarm.txt"), "swarm operator repo\n");
+  execFileSync("git", ["add", "swarm.txt"], { cwd: swarmWs });
+  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", "swarm"], { cwd: swarmWs });
+  execFileSync("git", ["init", "-q", targetWs], { cwd: dir });
+  fixtureCommit(targetWs);
+  const env = {
+    PATH: process.env.PATH, LANG: "C.UTF-8",
+    HOME: join(dir, "home"), XDG_RUNTIME_DIR: runtimeBase,
+    XDG_CONFIG_HOME: join(dir, "config"), XDG_STATE_HOME: join(dir, "state-home"),
+    XDG_DATA_HOME: join(dir, "data"), XDG_CACHE_HOME: join(dir, "cache"),
+    H2A_ROOT: root, H2A_MCP_CENTRAL: "1"
+  };
+  return { dir, root, runtimeBase, swarmWs, targetWs, env, cleanup() { rmSync(dir, { recursive: true, force: true }); } };
+}
+
+async function endpoint() {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return `http://127.0.0.1:${port}/mcp`;
+}
+
+function rpcChannel(input, output) {
+  const pending = new Map();
+  let nextId = 0;
+  const reader = createInterface({ input: output });
+  reader.on("line", line => {
+    const frame = JSON.parse(line);
+    const handler = pending.get(frame.id);
+    if (handler) { pending.delete(frame.id); handler(frame); }
+  });
+  return {
+    call(method, params, timeout = 15_000) {
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`RPC ${method} timed out`)); }, timeout);
+        pending.set(id, frame => { clearTimeout(timer); resolve(frame); });
+        input.write(JSON.stringify({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }) + "\n");
+      });
+    },
+    close() { reader.close(); input.end(); }
+  };
+}
+
+function connect(f, url, host, workspace, sessionId) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const controller = new AbortController();
+  const flags = { host, "auto-open": "true" };
+  const channel = rpcChannel(input, output);
+  const env = host === "claude" ? { CLAUDE_CODE_SESSION_ID: sessionId } : {};
+  const running = bridgeCentralMcpStdio({
+    endpoint: url, runtimeBase: f.runtimeBase, stdin: input, stdout: output, signal: controller.signal,
+    attachment: captureCentralAttachment(f.root, workspace, flags, env)
+  });
+  return { ...channel, async close() { controller.abort(); channel.close(); await running; output.end(); } };
+}
+
+async function waitReady(channel) {
+  const end = Date.now() + 20_000;
+  while (Date.now() < end) {
+    const response = await channel.call("tools/call", { name: "h2a_identity_status", arguments: {} });
+    if (!response.error) {
+      const status = JSON.parse(response.result.content[0].text);
+      if (status.state === "identity_ready") return status;
+      if (status.state === "identity_failed") throw new Error(JSON.stringify(status));
+    }
+    await delay(100);
+  }
+  throw new Error("identity never became ready");
+}
+
+function parseToolResult(response) {
+  assert.equal(response.error, undefined, `RPC error: ${JSON.stringify(response.error)}`);
+  return JSON.parse(response.result.content[0].text);
+}
+
+test("E2E central: swarm grants and revokes conductor seat of an already-attached session with no relaunch", { timeout: 90_000 }, async () => {
+  const f = fixture();
+  let server;
+  let grantorCh;
+  let granteeCh;
+  try {
+    const url = await endpoint();
+    server = await startCentralMcpServer({
+      root: f.root, runtimeBase: f.runtimeBase,
+      env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: url },
+      runExecutor: request => ({ workspace: request.workspace })
+    });
+
+    grantorCh = connect(f, url, "claude", f.swarmWs, "e2e-grantor-conv");
+    assert.ok(!(await grantorCh.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } })).error);
+    const grantor = await waitReady(grantorCh);
+
+    granteeCh = connect(f, url, "claude", f.targetWs, "e2e-grantee-conv");
+    assert.ok(!(await granteeCh.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } })).error);
+    const grantee = await waitReady(granteeCh);
+    assert.notEqual(grantor.instance, grantee.instance);
+
+    // Wait for both sessions to publish presence with central attachmentId
+    const deadline = Date.now() + 10_000;
+    let granteePresence;
+    while (Date.now() < deadline) {
+      granteePresence = listPresence(f.root, { sweep: false }).find(s => s.instance === grantee.instance);
+      if (granteePresence?.attachmentId) break;
+      await delay(100);
+    }
+    assert.ok(granteePresence?.sessionId, "grantee presence must be live");
+    assert.ok(granteePresence?.attachmentId, "central attachmentId must be plumbed onto H2ASession presence");
+
+    const workspaceId = durableWorkspaceId(f.targetWs);
+
+    // 1. Before grant: direct claim is refused over central; conductor is null
+    const deniedClaim = parseToolResult(await granteeCh.call("tools/call", {
+      name: "h2a_conductor_claim", arguments: { instance: grantee.instance, workspacePath: f.targetWs }
+    }));
+    assert.equal(deniedClaim.error, "attachment-provider-unverified");
+
+    const before = parseToolResult(await granteeCh.call("tools/call", {
+      name: "h2a_conductor", arguments: { workspacePath: f.targetWs }
+    }));
+    assert.equal(before.conductor, null);
+
+    // 2. Swarm grants the seat over central (NO relaunch, NO provider proof)
+    const granted = parseToolResult(await grantorCh.call("tools/call", {
+      name: "h2a_conductor_grant",
+      arguments: { instance: grantee.instance, workspacePath: f.targetWs, reason: "e2e swarm delegation" }
+    }));
+    assert.equal(granted.granted, true, JSON.stringify(granted));
+    assert.equal(granted.assurance, "operator-grant");
+    assert.equal(granted.providerVerified, false);
+    assert.equal(granted.grantee.attachmentId, granteePresence.attachmentId);
+    assert.equal(granted.grantee.sessionId, granteePresence.sessionId);
+
+    // 3. Both sessions now see grantee as conductor with operator-grant assurance
+    const seenByGrantee = parseToolResult(await granteeCh.call("tools/call", {
+      name: "h2a_conductor", arguments: { workspacePath: f.targetWs }
+    }));
+    const seenByGrantor = parseToolResult(await grantorCh.call("tools/call", {
+      name: "h2a_conductor", arguments: { workspacePath: f.targetWs }
+    }));
+    for (const view of [seenByGrantee, seenByGrantor]) {
+      assert.equal(view.conductor, grantee.instance);
+      assert.equal(view.claimedBy, null);
+      assert.equal(view.assurance, "operator-grant");
+      assert.equal(view.providerVerified, false);
+      assert.equal(view.grantId, granted.grantId);
+      assert.equal(view.grantedBy, grantor.instance);
+    }
+
+    // Piloting: launch-check sees grantee live as conductor
+    const lc = conductorLaunchCheck({
+      root: f.root, workspaceId,
+      runTrackActivity: () => ({ pending: 1, stalled: [{ id: "s1", title: "stalled" }] })
+    });
+    assert.equal(lc.conductor, grantee.instance);
+    assert.equal(lc.conductorLive, true);
+
+    // Security: h2a_trust stays refused for an operator-granted seat
+    const trustRes = parseToolResult(await granteeCh.call("tools/call", {
+      name: "h2a_trust", arguments: { action: "list" }
+    }));
+    assert.match(JSON.stringify(trustRes), /trust-not-conductor|operator-grant/);
+
+    // Release cannot drop a grant (must revoke)
+    const relRes = parseToolResult(await granteeCh.call("tools/call", {
+      name: "h2a_conductor_release", arguments: { instance: grantee.instance, workspacePath: f.targetWs }
+    }));
+    assert.ok(relRes.error, "h2a_conductor_release must not drop an operator grant");
+
+    // 4. Grantor revokes over central; seat clears immediately
+    const revoked = parseToolResult(await grantorCh.call("tools/call", {
+      name: "h2a_conductor_revoke",
+      arguments: { grantId: granted.grantId, workspacePath: f.targetWs, reason: "e2e revoke" }
+    }));
+    assert.equal(revoked.revoked, true, JSON.stringify(revoked));
+
+    const after = parseToolResult(await granteeCh.call("tools/call", {
+      name: "h2a_conductor", arguments: { workspacePath: f.targetWs }
+    }));
+    assert.equal(after.conductor, null);
+    const lcAfter = conductorLaunchCheck({
+      root: f.root, workspaceId,
+      runTrackActivity: () => ({ pending: 1, stalled: [{ id: "s1", title: "stalled" }] })
+    });
+    assert.equal(lcAfter.conductor, null);
+    assert.equal(lcAfter.conductorLive, false);
+  } finally {
+    await grantorCh?.close().catch(() => {});
+    await granteeCh?.close().catch(() => {});
+    if (server) {
+      await centralOperator("stop", { runtimeBase: f.runtimeBase }).catch(() => {});
+      await server.stop?.().catch(() => {});
+    }
+    f.cleanup();
+  }
+});

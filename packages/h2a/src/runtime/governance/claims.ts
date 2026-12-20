@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
+import type { H2ASignature } from "../../types.js";
 import { canonicalAddress, localStorePaths } from "../local-files/index.js";
 import { safeRealpath } from "../onboarding-core.js";
 
@@ -9,18 +10,47 @@ import { safeRealpath } from "../onboarding-core.js";
 // Types
 // ---------------------------------------------------------------------------
 
+export const OPERATOR_GRANT_ASSURANCE = "operator-grant" as const;
+export type ConductorGrantAssurance = typeof OPERATOR_GRANT_ASSURANCE;
+export const DEFAULT_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
+export const MAX_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
+export const MAX_GRANT_REASON_LENGTH = 500;
+
+export interface ConductorGrantorRef {
+  readonly instance: string;
+  readonly keyId: string;
+}
+
+export interface ConductorGranteeRef {
+  readonly instance: string;
+  readonly agentUuid?: string;
+  readonly keyId: string;
+  readonly sessionId: string;
+  readonly attachmentId?: string;
+}
+
 type Proof = import("@sentropic/h2a-runtime/provider-evidence").ProviderEvidence & { attemptId: string };
 export type ProviderProof = (session: import("../../session.js").H2ASession) => Proof | undefined;
 export interface ConductorClaimEvent {
+  readonly version?: number;
+  readonly revision?: string;
   readonly providerEvidence?: Proof;
   readonly decisionId?: string; readonly sessionId?: string;
   readonly receiver?: string; readonly switchId?: string;
-  readonly type: "claim" | "release";
+  readonly type: "claim" | "release" | "grant" | "revoke";
   readonly workspaceId: string;
   readonly instance: string;
   /** ISO 8601 timestamp of the event. */
   readonly at: string;
   readonly gitCommonDir?: string;
+  /** Operator grant/revoke fields (present only on type "grant" | "revoke"). */
+  readonly expiresAt?: string;
+  readonly reason?: string;
+  readonly grantId?: string;
+  readonly grantor?: ConductorGrantorRef;
+  readonly grantee?: ConductorGranteeRef;
+  readonly assurance?: ConductorGrantAssurance;
+  readonly signature?: H2ASignature;
 }
 export type ClaimFilterOptions = { readonly gitCommonDir?: string; readonly legacyClaimants?: ReadonlySet<string> };
 export const normalizeGitCommonDir = (dir: unknown): string | undefined => typeof dir === "string" && isAbsolute(dir) ? (safeRealpath(dir) ?? resolve(dir)) : undefined;
@@ -72,11 +102,47 @@ export function claimJournal(root: string) {
   const lines = info ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file)).split("\n") : [""];
   if (lines.pop() !== "") invalid();
   const ids = new Set<string>();
-  const text = (v: unknown) => typeof v === "string" && !!v.trim() && v.trim() === v;
+  const text = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.trim() === v;
+  const hex64 = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  const validObjKeys = (v: unknown, allowed: readonly string[], required: readonly string[]): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v) &&
+    required.every(k => Object.hasOwn(v, k)) &&
+    Object.keys(v).every(k => allowed.includes(k));
+  const validGrantor = (g: unknown): g is ConductorGrantorRef =>
+    validObjKeys(g, ["instance", "keyId"], ["instance", "keyId"]) && text(g.instance) && hex64(g.keyId);
+  const validGrantee = (g: unknown): g is ConductorGranteeRef =>
+    validObjKeys(g, ["instance", "agentUuid", "keyId", "sessionId", "attachmentId"], ["instance", "keyId", "sessionId"]) &&
+    text(g.instance) && hex64(g.keyId) && text(g.sessionId) &&
+    (g.agentUuid === undefined || text(g.agentUuid)) &&
+    (g.attachmentId === undefined || text(g.attachmentId));
+  const validSig = (s: unknown, by: string): boolean =>
+    validObjKeys(s, ["by", "alg", "value"], ["by", "alg", "value"]) &&
+    s.by === by && s.alg === "ed25519" && text(s.value);
   for (const line of lines) {
     const row = JSON.parse(line), { type, workspaceId, instance, at, gitCommonDir, sessionId, decisionId, switchId, receiver } = row;
-    if (JSON.stringify(row) !== line || !["claim", "release"].includes(type) || !text(workspaceId) || !text(instance) ||
+    if (JSON.stringify(row) !== line || !["claim", "release", "grant", "revoke"].includes(type) || !text(workspaceId) ||
         !text(at) || new Date(at).toISOString() !== at || (gitCommonDir !== undefined && !normalizeGitCommonDir(gitCommonDir))) invalid();
+    if (type === "grant" || type === "revoke") {
+      if (row.version !== 1 || row.revision !== hash.copy().digest("hex") || !text(decisionId) || ids.has(decisionId) ||
+          !gitCommonDir || !text(row.reason) || row.reason.length > MAX_GRANT_REASON_LENGTH || !validGrantor(row.grantor) ||
+          !validSig(row.signature, row.grantor.instance)) invalid();
+      const allowed = type === "grant"
+        ? ["version", "revision", "decisionId", "type", "workspaceId", "gitCommonDir", "at", "expiresAt", "reason", "grantor", "grantee", "assurance", "signature"]
+        : ["version", "revision", "decisionId", "type", "workspaceId", "gitCommonDir", "grantId", "at", "reason", "grantor", "signature"];
+      if (type === "grant") {
+        if (!text(row.expiresAt) || new Date(row.expiresAt).toISOString() !== row.expiresAt ||
+            Date.parse(row.expiresAt) <= Date.parse(at) || Date.parse(row.expiresAt) - Date.parse(at) > MAX_GRANT_TTL_MS ||
+            row.assurance !== OPERATOR_GRANT_ASSURANCE || !validGrantee(row.grantee) ||
+            canonicalAddress(row.grantor.instance) === canonicalAddress(row.grantee.instance) ||
+            row.grantor.keyId === row.grantee.keyId) invalid();
+      } else if (!text(row.grantId)) invalid();
+      if (Object.keys(row).some(k => !allowed.includes(k))) invalid();
+      ids.add(decisionId);
+      hash.update(line + "\n");
+      events.push(row);
+      continue;
+    }
+    if (!text(instance)) invalid();
     const keys = ["type", "workspaceId", "instance", "at", "gitCommonDir"];
     if (row.version !== undefined) {
       if (row.version !== 1 || row.revision !== hash.copy().digest("hex") || !text(decisionId) || ids.has(decisionId) || !text(sessionId) ||
@@ -126,6 +192,7 @@ export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspa
 
   const latest = new Map<string, ConductorClaimEvent>();
   for (const ev of events) {
+    if (ev.type !== "claim" && ev.type !== "release") continue;
     if (!workspaceIds.has(canonicalAddress(ev.workspaceId))) continue;
     const instance = canonicalAddress(ev.instance);
     if (normCommon !== undefined) {
@@ -224,6 +291,7 @@ function latestClaimEvent(
   const target = canonicalAddress(instance);
   let latest: ConductorClaimEvent | undefined;
   for (const event of events) {
+    if (event.type !== "claim" && event.type !== "release") continue;
     if (canonicalAddress(event.workspaceId) !== targetWorkspace) continue;
     if (canonicalAddress(event.instance) !== target) continue;
     if (latest === undefined || event.at >= latest.at) latest = event;
