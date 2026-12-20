@@ -425,6 +425,12 @@
   "packages/h2a/test/canevas.test.js": [],
   "packages/h2a/test/canonical.test.js": [],
   "packages/h2a/test/causation-correlation.test.js": [],
+  "packages/h2a/test/central-sync-guard.test.js": [
+    "the guard detects a seeded readFileSync in a fixture handler",
+    "the guard detects spawnSync and Atomics.wait, and clears an allow-listed site",
+    "the real central loop files produce exactly the audited allow-list",
+    "a new sync call on a real scope file fails the repo check"
+  ],
   "packages/h2a/test/central-unmanaged-handover.test.js": [
     "handover gate holds work, then releases it as reopened or committed",
     "passive drift sensor reports served vs installed version from one stat per poll",
