@@ -54,7 +54,7 @@ import { activateHostedLock, draftHostedLock, verifyHostedLock } from "./hosted.
 import { registryPackageManifest } from "./manifest.js";
 import { centralStateDirectory, readCentralMcpMarker } from "../runtime/mcp-central-discovery.js";
 import { comparePluginAndCentralVersions } from "../runtime/mcp-version-alignment.js";
-import { canonicalCentralRoot, centralAttachOnly, centralConfigPath, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
+import { canonicalCentralRoot, centralAttachOnly, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
 import { listPresence } from "../runtime/local-files/presence.js";
 import { MEMORY_PROVIDER_ID, resolveHostMemoryRegistration, type MemoryProviderRegistration } from "./memory-provider.js";
 import type { ComposeDaemonOptions } from "./sentropic-daemon.js";
@@ -838,14 +838,22 @@ export async function cmdRegistryBridge(
     const diagnose = () => diagnoseBridgeCentralAttachment({ host, ...flags });
     const missing = (d: ReturnType<typeof diagnose>) => d.condition === 4 && d.markerMissing === true && !d.paused;
     let centralDiagnosis: ReturnType<typeof diagnose>, allowAutoEnsure: boolean;
+    let diagnoseError: string | null = null;
     try {
       centralDiagnosis = diagnose();
       if (centralDiagnosis.admitted || missing(centralDiagnosis)) attachOnly = centralAttachOnly();
       allowAutoEnsure = !attachOnly && (flags["auto-open"] === "true" || flags["auto-upgrade"] === "true");
-    } catch {
-      return refuse("central_unavailable", `check read access and JSON in ${centralConfigPath()}. Set h2a.central.autoStart to a JSON boolean`);
+    } catch (error) {
+      // M-a4: a transient config read failure under storm load must not exit 2
+      // before initialize (INV-1 / MR-04a). Delegate to the shim with a
+      // degraded startup that retries the diagnosis; the shim answers
+      // initialize locally and self-heals when the central returns.
+      diagnoseError = (error as Error).message;
+      centralDiagnosis = { condition: 4, markerMissing: true, paused: false, admitted: false,
+        reason: `diagnosis failed: ${diagnoseError}` } as ReturnType<typeof diagnose>;
+      allowAutoEnsure = flags["auto-open"] === "true" || flags["auto-upgrade"] === "true";
     }
-    if (!centralDiagnosis.admitted && !missing(centralDiagnosis)) {
+    if (!centralDiagnosis.admitted && !missing(centralDiagnosis) && !diagnoseError) {
       const why = centralDiagnosis.reason ?? "central admission failed";
       const remedyText = centralDiagnosis.remediation ?? "run: h2a mcp-central-serve (or h2a central status)";
       return refuse(
@@ -866,7 +874,11 @@ export async function cmdRegistryBridge(
     };
     let unavailable: boolean;
     try { unavailable = missing(centralDiagnosis) || await failedPing(); }
-    catch (error) { return refuse("central_unavailable", (error as Error).message); }
+    catch (error) {
+      // M-a4: a transient ping failure under storm load is treated as
+      // "central unavailable" — the shim degrades and retries, never exit 2.
+      unavailable = true;
+    }
     if (unavailable) {
       const { readState } = await import("../runtime/handover/state.js");
       const pauseRecord = () => {
@@ -877,10 +889,16 @@ export async function cmdRegistryBridge(
           throw new Error(`operator pause unreadable at ${path}`);
         }
       };
+      let pausePath: string | undefined;
       try {
-        const pausePath = pauseRecord();
-        if (pausePath) return refuse("central_unavailable", `operator pause active at ${pausePath}`);
-      } catch (error) { return refuse("central_unavailable", (error as Error).message); }
+        pausePath = pauseRecord();
+      } catch (error) {
+        // M-a4: a transient pause-file read error must not exit 2. Log and
+        // continue degraded; the startup callback re-checks the pause.
+        streams.stderr.write(`h2a registry-bridge serve: operator pause unreadable (${(error as Error).message}); continuing degraded\n`);
+      }
+      // An explicit operator pause is an intentional stop: keep refusing.
+      if (pausePath) return refuse("central_unavailable", `operator pause active at ${pausePath}`);
       const hint = attachOnly
         ? "attach-only, waiting for central. Run h2a central status" + (paths.runtimeBase ? " --runtime-base " + quoteShellPath(paths.runtimeBase) : "")
         : centralDiagnosis.remediation ?? "";
