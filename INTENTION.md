@@ -30,6 +30,26 @@ The protocol must therefore frame **multi-human** as a possible federation of hu
 
 This multi-human organization must also treat **CONTROL** and **POLICY** as first-class elements: controls carry the transverse responsibilities (cyber, finance, ethics, legal, quality), while policies express the durable rules applicable to a mini-organization, a federation, an engagement or an umbrella activity.
 
+## Intention extension — cluster-mesh native, sentropic design (2026-12-19)
+
+PRINCIPAL verbatims, preserved in the original French:
+
+> « Dans tes fondations indique bien stp que toutes les fonctions doivent etre pensees nativement et sans exception via cluster mesh, avec un design de sentropic. Toute exception doit etee justifiee pas parce qu on est pressé mais parce qu on parle d une fonction locale. Mais attention meme pour ca cluster mesh doit piloter les processus des cli, le mcp h2a, le wrapping pty etc. A priori h2a ne doit traiter que ce qui releve de sa competemce de harnais human to agents »
+
+> « Sentropic autorité d archi et provablement 90% du code dans le repo sentropic car cluster mesh »
+
+> « N oublie pas ta conception n a aucune valeur si le flux retour ne passe pas par cluster mesh et n est pas own a 90% par sentropic donc co-concu par sentropic »
+
+Translation and binding reading:
+
+1. **Every function is designed natively through cluster-mesh, with no exception, and with a sentropic design.** Sentropic holds architecture authority.
+2. **An exception must be justified because the function is local, never because of time pressure.** Each exception is recorded with that justification.
+3. **Even for a local function, cluster-mesh pilots the processes.** This covers the CLI processes, the h2a MCP and the PTY wrapping.
+4. **h2a only handles what belongs to its competence as a human-to-agents harness.**
+5. **The code is provably about 90% in the sentropic repository** (cluster-mesh). A design states the measured line split per repository as proof.
+
+Every design, spec and decision downstream (`SPEC.md`, `DECISIONS.md`, design dossiers, lane briefs) must show how it satisfies points 1 to 5. A design that does not is not ready for review.
+
 ## Project perimeter
 
 - **Target package**: `@sentropic/{name-to-be-defined}-modules`, npm, TypeScript.
