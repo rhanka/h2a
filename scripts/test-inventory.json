@@ -706,6 +706,11 @@
   "packages/h2a/test/mcp-central.test.js": [],
   "packages/h2a/test/mcp-discovery-budget.test.js": [],
   "packages/h2a/test/mcp-discovery-pagination.test.js": [],
+  "packages/h2a/test/mcp-error-registry.test.js": [
+    "every MCP-boundary refusal code is registered in the reliability contract",
+    "every active registry code is reachable from a boundary site and every entry is complete",
+    "the contract declares INV-1..INV-17, A1..A15, the recorded owner decisions and the required sections"
+  ],
   "packages/h2a/test/mcp-focus-async.test.js": [],
   "packages/h2a/test/mcp-frame-budget.test.js": [],
   "packages/h2a/test/mcp-identity-burst.test.js": [],
