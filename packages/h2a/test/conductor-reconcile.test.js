@@ -75,10 +75,11 @@ function fixture(t) {
   const reconcile = (overrides = {}) => reconcileDeadConductorClaim({
     root, workspaceId, workspacePath: path, instance, actor: "operator:fixture", ...overrides
   });
-  const cli = (args) => {
+  const cli = (args, env) => {
     let stdout = "", stderr = "";
     const rc = runCli(["conductor", "reconcile", ...args, "--root", root],
-      { stdout: { write: s => stdout += s }, stderr: { write: s => stderr += s }, cwd: () => path });
+      { stdout: { write: s => stdout += s }, stderr: { write: s => stderr += s }, cwd: () => path },
+      env ? { env } : {});
     return { rc, stdout, stderr };
   };
   return { dir, root, path, workspaceId, gitCommonDir, file, instance, holder, seedClaim, livePresence, claimArgs, elect, reconcile, cli };
@@ -273,4 +274,33 @@ test("an attended agent-switch release still reserves the vacancy (transfer rese
   const claimed = handleConductorClaim(...f.claimArgs(claimer, sessionId));
   assert.match(claimed.error, /claim-transfer-reserved/);
   assert.equal(listConductorClaims(f.root).length, 2, "no claim appended while the transfer is reserved");
+});
+
+test("CLI: reconcile refuses delegated child and background session markers (review M-1)", t => {
+  const f = fixture(t);
+  f.seedClaim(proof(process.pid, 1));
+  for (const env of [{ H2A_JOB_ID: "job:1" }, { REMOTE_JOB_ID: "remote:1" },
+    { CLAUDE_CODE_CHILD_SESSION: "1" }, { H2A_SUBAGENT: "1" }, { H2A_SESSION_CLASS: "background" }]) {
+    const out = f.cli(["--workspace", f.path, "--instance", f.instance, "--release-dead"], env);
+    assert.equal(out.rc, 2, JSON.stringify({ env, out }));
+    assert.match(out.stderr, /subagent-forbidden/);
+    assert.equal(listConductorClaims(f.root).length, 1, `no append under ${JSON.stringify(env)}`);
+  }
+  // An operator terminal (no markers) still reconciles.
+  const out = f.cli(["--workspace", f.path, "--instance", f.instance, "--release-dead"], {});
+  assert.equal(out.rc, 0, out.stderr);
+  assert.equal(listConductorClaims(f.root).length, 2);
+});
+
+test("CLI: --release-dead must be exactly true (review m-1)", t => {
+  const f = fixture(t);
+  f.seedClaim(proof(process.pid, 1));
+  for (const value of ["false", "0", "yes"]) {
+    const out = f.cli(["--workspace", f.path, "--instance", f.instance, "--release-dead", value]);
+    assert.equal(out.rc, 1, JSON.stringify({ value, out }));
+    assert.equal(listConductorClaims(f.root).length, 1, `no append for --release-dead ${value}`);
+  }
+  const out = f.cli(["--workspace", f.path, "--instance", f.instance, "--release-dead"]);
+  assert.equal(out.rc, 0, out.stderr);
+  assert.equal(listConductorClaims(f.root).length, 2);
 });
