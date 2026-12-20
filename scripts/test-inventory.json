@@ -741,6 +741,11 @@
     "the gate refuses an added name with no card, an empty verdict, or a placement that differs from the verdict",
     "every name added to the golden list since the merge base carries an admission card"
   ],
+  "packages/h2a/test/mcp-writer-inventory.test.js": [
+    "the writer inventory exists and maps every store-lock call site to its process role",
+    "the gate refuses a new writer file and a stale entry",
+    "the gate refuses an absent inventory"
+  ],
   "packages/h2a/test/memory-admit-client.test.js": [],
   "packages/h2a/test/memory-contracts-drift-guard.test.js": [],
   "packages/h2a/test/memory-d11-ceremony.test.js": [],
