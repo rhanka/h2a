@@ -25,6 +25,10 @@ export const SCOPE_FILES = [
 
 // Audited allow-list, measured on the MR-10 base (2026-12-20). Key:
 // "<file>:<line> <callee>"; a new site or a moved line fails until audited.
+// Occurrences are counted per key (review BLOCKING-2): the first call on a
+// line matches the plain key, the n-th extra call on the SAME line matches
+// "<key> #n", so an extra sync call on an allow-listed line is reported
+// instead of being masked by the first one.
 export const ALLOWLIST = {
   // mcp-central.ts — boot/serve paths, run once at startup or per attach.
   "runtime/mcp-central.ts:901 statSync": "attachment request: validates the x-h2a-workspace header is an existing directory, once per attach",
@@ -32,7 +36,8 @@ export const ALLOWLIST = {
   "runtime/mcp-central.ts:1199 existsSync": "central boot: refuses to start when the runtime base is absent",
   "runtime/mcp-central.ts:1203 existsSync": "central boot: reads the marker observation only when the marker exists",
   "runtime/mcp-central.ts:1314 unlinkSync": "central boot: clears a stale standby record, best effort",
-  "runtime/mcp-central.ts:1537 realpathSync": "central boot: drift check compares planned and installed entrypoints (x3 on one line)",
+  "runtime/mcp-central.ts:1537 realpathSync": "central boot: drift check compares planned and installed entrypoints (first of 2 calls on this line)",
+  "runtime/mcp-central.ts:1537 realpathSync #2": "central boot: drift check, second realpathSync on the same line (manifest path comparison)",
   "runtime/mcp-central.ts:1538 realpathSync": "central boot: drift check, manifest file comparison",
   "runtime/mcp-central.ts:1604 mkdirSync": "central boot: creates the state directory 0700 before durable marker publication",
   // mcp/server.ts — h2a_run trust preflight.
@@ -79,12 +84,19 @@ export function scanFile(path) {
 const key = (file, site) => `${file}:${site.line} ${site.name}`;
 
 // Findings: sites with no allow-list entry, plus stale allow-list entries.
+// Occurrences are counted per key (review BLOCKING-2): the first call on a
+// line matches the plain key, the n-th call on the same line matches
+// "<key> #n"; an extra call on an allow-listed line is therefore reported.
 export function findUnlisted(scanned, allowlist) {
   const findings = [];
   const seen = new Set();
+  const occurrences = new Map();
   for (const [file, sites] of Object.entries(scanned)) {
     for (const site of sites) {
-      const k = key(file, site);
+      const base = key(file, site);
+      const n = (occurrences.get(base) ?? 0) + 1;
+      occurrences.set(base, n);
+      const k = n === 1 ? base : `${base} #${n}`;
       seen.add(k);
       if (!(k in allowlist)) findings.push(`${k} is not on the audited allow-list (MR-10)`);
     }
@@ -105,8 +117,14 @@ export function checkRepo(root, allowlist = ALLOWLIST) {
   }
   const unlisted = findUnlisted(scanned, allowlist);
   let listed = 0;
+  const occurrences = new Map();
   for (const [file, sites] of Object.entries(scanned)) {
-    for (const site of sites) if (key(file, site) in allowlist) listed++;
+    for (const site of sites) {
+      const base = key(file, site);
+      const n = (occurrences.get(base) ?? 0) + 1;
+      occurrences.set(base, n);
+      if ((n === 1 ? base : `${base} #${n}`) in allowlist) listed++;
+    }
   }
   return { unlisted, listed };
 }
