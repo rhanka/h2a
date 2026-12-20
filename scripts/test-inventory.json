@@ -745,6 +745,7 @@
     "the admission card template exists with the nine fixed fields of contract section 12",
     "every card in docs/contracts/tool-admissions is well formed",
     "the gate refuses an added name with no card, an empty verdict, or a placement that differs from the verdict",
+    "the gate refuses a placeholder or prose verdict, a prose recommendation, and an empty or unrecognised placement",
     "every name added to the golden list since the merge base carries an admission card"
   ],
   "packages/h2a/test/mcp-writer-inventory.test.js": [

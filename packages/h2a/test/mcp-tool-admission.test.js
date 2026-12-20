@@ -186,6 +186,44 @@ test("the gate refuses an added name with no card, an empty verdict, or a placem
   }
 });
 
+// Review BLOCKING-1 (REVIEW-1208): the verdict and recommendation parsing must
+// be anchored to the single token immediately following the label, template
+// placeholders and prose must be refused, and an empty or unrecognised
+// placement must fail closed instead of skipping the agreement check.
+test("the gate refuses a placeholder or prose verdict, a prose recommendation, and an empty or unrecognised placement", () => {
+  const base = ["h2a_alpha", "h2a_beta"];
+  const head = ["h2a_alpha", "h2a_beta", "h2a_gamma"];
+  const card = ({ verdict, recommendation, placement }) => [
+    "# Admission card: h2a_gamma",
+    "",
+    "1. need: the conductor lane needs a gamma probe.",
+    "2. fold check: h2a_alpha cannot carry it (different caller).",
+    "3. host bound: under 25 s, no job.",
+    "4. lock profile: read-only through a snapshot.",
+    "5. catalogue cost: +1 tool, 200 schema bytes.",
+    "6. host matrix: all hosts covered; live validation on Claude Code and Muse Code.",
+    `7. placement: ${placement}`,
+    `8. architect recommendation: ${recommendation}`,
+    `9. owner verdict: ${verdict}`,
+    ""
+  ].join("\n");
+  const ID = "(Track 01MA85K4Y1094ZQQJ2H9TK83VD, 2026-12-19)";
+  const filled = { verdict: `admit-default ${ID}`, recommendation: "admit-default, one sentence reason.", placement: "default catalogue" };
+  const cases = [
+    { name: "template placeholder verdict", card: card({ ...filled, verdict: `admit-default | admit-opt-in | fold-into:<tool> | reject ${ID}` }), expect: /owner verdict/ },
+    { name: "prose verdict", card: card({ ...filled, verdict: `pending owner review of admit-default ${ID}` }), expect: /owner verdict/ },
+    { name: "prose recommendation", card: card({ ...filled, recommendation: "pending architect review of admit-default" }), expect: /architect recommendation/ },
+    { name: "empty placement", card: card({ ...filled, placement: "" }), expect: /placement/ },
+    { name: "unrecognised placement", card: card({ ...filled, placement: "TBD" }), expect: /placement/ },
+    { name: "valid card still passes", card: card(filled), expect: null }
+  ];
+  for (const c of cases) {
+    const refusals = admissionRefusals({ base, head, readCard: () => c.card });
+    if (c.expect === null) assert.deepEqual(refusals, [], `${c.name}: expected no refusal, got ${refusals.join("; ")}`);
+    else assert.ok(refusals.some((r) => c.expect.test(r)), `${c.name}: expected a refusal matching ${c.expect}, got ${JSON.stringify(refusals)}`);
+  }
+});
+
 test("every name added to the golden list since the merge base carries an admission card", () => {
   const base = mergeBase(root);
   const refusals = admissionRefusals({
