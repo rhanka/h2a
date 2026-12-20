@@ -361,9 +361,10 @@ test('base verdict ignores the candidate checker, exemptions, attributes and pre
     assert.doesNotMatch(fromM.stdout, /src\/app\.js/)
 
     const verdict = verifyThenVerdict(fx)
-    assert.equal(verdict.status, 1, verdict.out)
+    assert.equal(verdict.status, 0, verdict.out)
     assert.match(verdict.out, /Production lines added: \d+ \(limit 150\)/)
     assert.match(verdict.out, /^  151\tsrc\/app\.js$/m)
+    assert.match(verdict.out, /::warning::Commit [0-9a-f]{12} adds 151 production lines \(limit 150, \+1\)/)
     assert.doesNotMatch(verdict.out, /candidate says ok/)
     assert.equal(existsSync(join(fx.repo, 'PWNED')), false, 'no candidate preparation before the verdict')
     assert.equal(existsSync(join(fx.env.RUNNER_TEMP, 'prod-lines-base', 'scripts', 'test-sandbox.mjs')), false)
@@ -380,19 +381,21 @@ test('base verdict ignores the candidate checker, exemptions, attributes and pre
   } finally { rmSync(fx.lab, { recursive: true, force: true }) }
 })
 
-test('E = B = T passes at 150 and fails at 151 through the GITHUB_ENV handoff', () => {
-  for (const [lines, status] of [[150, 0], [151, 1]]) {
+test('E = B = T passes at 150 and warns (non-blocking) at 151 through the GITHUB_ENV handoff', () => {
+  for (const [lines, warns] of [[150, false], [151, true]]) {
     const fx = policyFixture('same', lines)
     try {
       const verdict = verifyThenVerdict(fx)
-      assert.equal(verdict.status, status, verdict.out)
+      assert.equal(verdict.status, 0, verdict.out)
       assert.match(verdict.out, new RegExp(`Production lines added: ${lines} \\(limit 150\\)`))
+      if (warns) assert.match(verdict.out, /::warning::Commit [0-9a-f]{12} adds 151 production lines/)
+      else assert.doesNotMatch(verdict.out, /::warning::/)
     } finally { cleanup(fx) }
   }
 })
 
-test('moved main E -> B -> T passes at 150 without an exemption and fails at 151 through the GITHUB_ENV handoff', () => {
-  for (const [lines, status] of [[150, 0], [151, 1]]) {
+test('moved main E -> B -> T passes at 150 without an exemption and warns (non-blocking) at 151 through the GITHUB_ENV handoff', () => {
+  for (const [lines, warns] of [[150, false], [151, true]]) {
     const fx = policyFixture('moved', lines, { exempt: false })
     try {
       assert.notEqual(fx.E, fx.B)
@@ -404,9 +407,11 @@ test('moved main E -> B -> T passes at 150 without an exemption and fails at 151
       assert.equal(verify.status, 0, `${lines}: ${verify.out}`)
       assert.deepEqual(handoff(fx), { B: fx.B }, 'VERIFY exports exactly B = first parent of M')
       const verdict = runStep(fx, VERDICT, { ...base, ...handoff(fx) })
-      assert.equal(verdict.status, status, verdict.out)
+      assert.equal(verdict.status, 0, verdict.out)
       assert.match(verdict.out, new RegExp(`Production lines added: ${lines} \\(limit 150\\)`))
       assert.doesNotMatch(verdict.out, /Exemption applied|fixture review/, 'no exemption consumed')
+      if (warns) assert.match(verdict.out, /::warning::Commit [0-9a-f]{12} adds 151 production lines/)
+      else assert.doesNotMatch(verdict.out, /::warning::/)
       const tree = join(fx.env.RUNNER_TEMP, 'prod-lines-base')
       assert.equal(readFileSync(join(tree, 'POLICY'), 'utf8'), 'B-policy\n', 'B owns the verdict')
       assert.deepEqual(JSON.parse(readFileSync(join(tree, 'scripts/prod-lines-exemptions.json'), 'utf8')), { exemptions: [] })
@@ -427,13 +432,15 @@ for (const shape of ['moved', 'stale']) {
       assert.equal(verdict.status, 0, verdict.out)
       assert.match(verdict.out, /Exemption applied: .*B-policy fixture review/)
       assert.equal(readFileSync(join(fx.env.RUNNER_TEMP, 'prod-lines-base', 'POLICY'), 'utf8'), 'B-policy\n')
-      // Counter-witness: E's and T's policies alone would fail this diff.
+      // Counter-witness: E's and T's policies alone would warn without applying B's exemption.
       for (const other of [fx.E, fx.T]) {
         const tree = join(fx.lab, `policy-${other}`)
         git(fx.repo, ['worktree', 'add', '-q', '--detach', tree, other])
         const r = spawnSync(process.execPath, ['scripts/check-prod-lines.mjs', '--base', fx.B, '--head', fx.H, '--pr', '7'],
           { cwd: tree, encoding: 'utf8', env: { PATH: process.env.PATH } })
-        assert.equal(r.status, 1, `${other}: ${r.stdout}${r.stderr}`)
+        assert.equal(r.status, 0, `${other}: ${r.stdout}${r.stderr}`)
+        assert.doesNotMatch(r.stdout, /Exemption applied:/)
+        assert.match(r.stderr, /::warning::Commit /)
       }
       // CLI substitution of E or T for B is refused by the verdict step.
       for (const sub of [fx.E, fx.T]) {
