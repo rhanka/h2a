@@ -1,0 +1,114 @@
+// MR-10 (MCP Reliability v1.1, INV-5): static guard against synchronous calls
+// on the central's event loop.
+//
+// Plan r2 row MR-10: "Static guard: no *Sync, spawnSync, Atomics.wait reachable
+// from central handlers or timers; audited allow-list | <= 120 (script) | RED:
+// a seeded readFileSync in a fixture handler is not detected | GREEN: detected".
+//
+// The guard lives in scripts/check-central-sync.mjs. It scans the central's own
+// event-loop files (the files whose code runs ON the central loop: the central
+// entry, the attachment path, the MCP server, the tool handlers, the stdio
+// serve path used in-process by context attachments) with the TypeScript AST
+// and fails on any call whose base name ends with Sync, plus spawnSync,
+// execSync, execFileSync and Atomics.wait, unless the exact site (file, line,
+// callee) is on the audited allow-list inside the script.
+//
+// SCOPE DEVIATION, recorded for the owner: a literal transitive import-closure
+// scan reaches ~1,175 sync sites in 92 files (measured on this base) — an
+// allow-list of that size is unreviewable and exceeds the 120-line budget by an
+// order of magnitude. The guard therefore covers the central loop surface
+// files. Store/lock primitives reached from handlers (store.ts, mutation.js,
+// locks.ts) stay out of the literal scan: they are bounded by the
+// centralEventLoopMaxSyncWaitMs=25 cap and are the target of MR-13 and
+// MR-23..MR-27b; runtime attribution of any section over 50 ms (including
+// transitive stalls, which a literal scan cannot see) is MR-10b.
+//
+// The guard itself is the production script (<= 120 lines); this test file
+// adds no production lines. RED on the base: the guard module does not exist
+// yet, so the import fails (MR-07 pattern). Scratch dirs stay under the
+// repository's gitignored tmp/ (never the system temp dir).
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const SCRATCH = join(root, "tmp");
+
+function scratchDir() {
+  mkdirSync(SCRATCH, { recursive: true });
+  return mkdtempSync(join(SCRATCH, "central-sync-"));
+}
+
+async function loadGuard() {
+  return import("../../../scripts/check-central-sync.mjs");
+}
+
+test("the guard detects a seeded readFileSync in a fixture handler", async () => {
+  const guard = await loadGuard();
+  const file = join(scratchDir(), "fixture-handler.ts");
+  writeFileSync(file, [
+    'import { readFileSync } from "node:fs";',
+    "export function handler() {",
+    '  const text = readFileSync("payload.json", "utf8");',
+    "  return text;",
+    "}",
+    ""
+  ].join("\n"));
+  const sites = guard.scanFile(file);
+  assert.deepEqual(sites.map((s) => s.name), ["readFileSync"]);
+  const findings = guard.findUnlisted({ "fixture-handler.ts": sites }, {});
+  assert.equal(findings.length, 1, "a seeded readFileSync must be reported");
+  assert.match(findings[0], /fixture-handler\.ts:3 readFileSync/);
+});
+
+test("the guard detects spawnSync and Atomics.wait, and clears an allow-listed site", async () => {
+  const guard = await loadGuard();
+  const file = join(scratchDir(), "fixture-handler.ts");
+  writeFileSync(file, [
+    'import { spawnSync } from "node:child_process";',
+    "export function handler(shared) {",
+    '  spawnSync("tmux", ["display-message"]);',
+    "  Atomics.wait(shared, 0, 0, 100);",
+    "}",
+    ""
+  ].join("\n"));
+  const sites = guard.scanFile(file);
+  assert.deepEqual(sites.map((s) => s.name).sort(), ["Atomics.wait", "spawnSync"]);
+  const key = (s) => `fixture-handler.ts:${s.line} ${s.name}`;
+  const allowlist = Object.fromEntries(sites.map((s) => [key(s), "audited"]));
+  assert.deepEqual(guard.findUnlisted({ "fixture-handler.ts": sites }, allowlist), []);
+  assert.equal(guard.findUnlisted({ "fixture-handler.ts": sites }, {}).length, 2);
+});
+
+test("the real central loop files produce exactly the audited allow-list", async () => {
+  const guard = await loadGuard();
+  const { unlisted, listed } = guard.checkRepo(root);
+  assert.deepEqual(unlisted, [], "every sync site on the central loop must be allow-listed with a reason");
+  assert.ok(listed > 0, "the allow-list must not be empty: it pins the known sites so drift fails");
+});
+
+test("a new sync call on a real scope file fails the repo check", async () => {
+  const guard = await loadGuard();
+  // A fake repo root: the real scope files, plus one seeded readFileSync in
+  // the handlers file. The guard must report exactly the seeded site.
+  const fake = scratchDir();
+  const srcDir = join(fake, "packages/h2a/src");
+  mkdirSync(join(srcDir, "runtime/mcp"), { recursive: true });
+  for (const rel of guard.SCOPE_FILES) {
+    const target = join(srcDir, rel);
+    mkdirSync(join(target, ".."), { recursive: true });
+    const real = join(root, "packages/h2a/src", rel);
+    let text = readFileSync(real, "utf8");
+    if (rel === "runtime/mcp/handlers.ts") {
+      text = 'import { readFileSync } from "node:fs";\n' + text.replace(
+        "export ", 'const seeded = readFileSync("x", "utf8");\nexport ');
+    }
+    writeFileSync(target, text);
+  }
+  const { unlisted } = guard.checkRepo(fake);
+  const seeded = unlisted.filter((f) => f.includes("readFileSync"));
+  assert.equal(seeded.length, 1, "the seeded readFileSync must be the only new finding");
+  assert.match(seeded[0], /runtime\/mcp\/handlers\.ts:\d+ readFileSync/);
+});
