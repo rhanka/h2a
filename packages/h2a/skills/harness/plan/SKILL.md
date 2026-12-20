@@ -25,9 +25,12 @@ detailed:
 
 ## Lots & commit discipline
 
-- One PR per lot of **at least 10 commits, target 20** (owner decision `decision:pr-and-commit-size-2026-12`,
-  2026-12-19, Track `01MA8RYMPZ4TASR7MYTJ76Y58G`; 4-week observation from 2026-12-20 with review clause on
-  **2027-01-16**).
+- One PR per lot of **at least 10 commits, target 20** — this minimum is **advisory, never a blocking
+  rule**: a smaller PR is fine when the lot is genuinely smaller (do not pad commits to reach 10). (Owner
+  decision `decision:pr-and-commit-size-2026-12`, 2026-12-19, Track `01MA8RYMPZ4TASR7MYTJ76Y58G`; 4-week
+  observation from 2026-12-20 with review clause on **2027-01-16**; owner clarification 2026-12-19 ~23:25,
+  Track `01MA8TV8TZ36QBDZDQWGSQBCHZ`: « Pour le harnais - le minimum de 10 commit doit etre indicatif pour
+  une PR »).
 - One logical change per commit, keeping **RED/GREEN pairs**; max ~10–15 files as a scope prompt, and
   **~150 production lines per commit is an advisory target** (non-blocking `::warning::`, not a hard failure).
   The merge-commit integrity check (no hand-resolved production files) stays blocking.
