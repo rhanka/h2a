@@ -37,7 +37,7 @@ type Launch = { leader: number; entry: string; invocation: string; cwd: string; 
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const BOOT = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/, UUID = new RegExp(BOOT.source, "i");
 const ORIGIN = ["H2A_JOB_ID", "REMOTE_JOB_ID", "H2A_SUBAGENT", "CLAUDE_CODE_CHILD_SESSION", "REMOTE_DELEGATE_DEPTH", "H2A_LANE_CONDUCTOR"];
-const PIN_FLAG: Record<string, string> = { claude: "--session-id", codex: "resume" };
+const PIN_FLAG: Record<string, string> = { claude: "--session-id", codex: "resume", muse: "resume" };
 // One explicit h2a launch pin: Claude `--session-id <uuid>` as the first two arguments, Codex `resume <uuid>` as the subcommand
 // and its first positional. Any later session, resume, continue, fork or --last token before an end-of-options delimiter pins nothing.
 function pinOf(host: string, args: readonly string[]): string | undefined {

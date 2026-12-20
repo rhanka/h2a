@@ -581,11 +581,31 @@ export interface BridgeServeDeps {
     registry?: Pick<ComposeDaemonOptions, "lock" | "memory"> & {
       startup?: BridgeStartup;
       attachOnly?: boolean;
+      /** Explicit operator opt-in (H2A_BRIDGE_DIRECT_STDIO=1): serve stdio in-process, no central. */
+      directStdio?: boolean;
       tools: ReturnType<McpServer["listTools"]>;
       pluginVersion?: string;
       warnedVersionPair?: string;
     }
   ) => Promise<number>;
+}
+
+/**
+ * The ONLY explicit direct-stdio opt-in for `registry-bridge serve`
+ * (claim-central increment 1). "1" is the single accepted value: any other
+ * value, including "true", keeps the central route and its refusals, so the
+ * opt-in can never be tripped accidentally and central outages never fall
+ * back to a substituted server (F-03).
+ *
+ * The opt-in is honored only when `h2a` itself is the process the provider
+ * spawned: the plugin shim (`h2a-bridge-shim.mjs`) spawns `h2a` as a child,
+ * which makes the shim the server's parent — a relay that `directProvider()`
+ * rejects — so the shim refuses under the opt-in and names the direct
+ * invocation instead of silently relaying.
+ */
+export const H2A_BRIDGE_DIRECT_STDIO_ENV = "H2A_BRIDGE_DIRECT_STDIO";
+export function bridgeDirectStdioOptIn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[H2A_BRIDGE_DIRECT_STDIO_ENV] === "1";
 }
 
 /**
@@ -834,7 +854,16 @@ export async function cmdRegistryBridge(
   }
   let startup: BridgeStartup | undefined;
   let attachOnly = false;
-  if (modes.includes("shared-central") && flags["instance"] === undefined) {
+  // Explicit operator opt-in (claim-central increment 1): serve direct stdio
+  // in-process. Central admission, its marker/ping/pause machinery and the
+  // central shim are all skipped; the delegate receives directStdio and runs
+  // the stdio server itself. Without the opt-in every central refusal below
+  // is unchanged (F-03: no silent substitution).
+  const directStdio = bridgeDirectStdioOptIn();
+  if (directStdio) {
+    streams.stderr.write(`h2a registry-bridge serve: ${H2A_BRIDGE_DIRECT_STDIO_ENV}=1: explicit direct stdio opt-in; central admission skipped (no relay, no fallback)\n`);
+  }
+  if (!directStdio && modes.includes("shared-central") && flags["instance"] === undefined) {
     const diagnose = () => diagnoseBridgeCentralAttachment({ host, ...flags });
     const missing = (d: ReturnType<typeof diagnose>) => d.condition === 4 && d.markerMissing === true && !d.paused;
     let centralDiagnosis: ReturnType<typeof diagnose>, allowAutoEnsure: boolean;
@@ -1000,7 +1029,7 @@ export async function cmdRegistryBridge(
     }
   }
   let warnedVersionPair: string | undefined;
-  if (pluginVersion && modes.includes("shared-central") && flags["instance"] === undefined) {
+  if (!directStdio && pluginVersion && modes.includes("shared-central") && flags["instance"] === undefined) {
     try {
       const markerPaths = flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {};
       const centralMarker = readCentralMcpMarker(markerPaths);
@@ -1037,6 +1066,7 @@ export async function cmdRegistryBridge(
     lock,
     memory: deps.memory,
     attachOnly,
+    ...(directStdio ? { directStdio: true } : {}),
     tools: selectedTools!,
     ...(startup ? { startup } : {}),
     ...(pluginVersion ? { pluginVersion } : {}),
