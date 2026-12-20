@@ -3,6 +3,7 @@ import { MutationLockUnavailableError, mutationLockAsync, readLockQueueSnapshot,
 import { createCentralProgress, type CentralProgressSnapshot } from "./central-progress.js";
 import { CentralCallDrain, HANDOVER_CALL_CANCELLED, type WaitFor } from "./central-call-drain.js";
 import { LockTimeoutError, lockTimeoutMessage } from "./local-files/locks.js";
+import { captureLegacyClaimCutoff } from "./governance/operator-seat-grant.js";
 import { startPresenceJanitor } from "./local-files/presence.js";
 /**
  * Machine-local central MCP server. Election is independent of endpoint and
@@ -1615,6 +1616,7 @@ export async function startCentralMcpServer(
         deferConsentHistoryVerification: true,
         centralEventLoopMaxSyncWaitMs: 25
       });
+      if (!options.precheck) captureLegacyClaimCutoff(root);
       const catalogServer = createMcpServer({ root, store: sharedStore });
       if (registry) {
         const { configureMcpServerRegistry } = await import("../registry/sentropic-daemon.js");

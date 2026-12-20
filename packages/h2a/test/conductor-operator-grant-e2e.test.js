@@ -20,6 +20,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { conductorLaunchCheck, listPresence } from "../dist/index.js";
+import { readLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
 import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
 import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
 import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
@@ -232,6 +233,124 @@ test("E2E central: swarm grants and revokes conductor seat of an already-attache
   } finally {
     await grantorCh?.close().catch(() => {});
     await granteeCh?.close().catch(() => {});
+    if (server) {
+      await centralOperator("stop", { runtimeBase: f.runtimeBase }).catch(() => {});
+      await server.stop?.().catch(() => {});
+    }
+    f.cleanup();
+  }
+});
+
+test("E2E central upgrade: rc.8 unversioned claim survives upgrade as legacy-claim until swarm replaces with operator grant", { timeout: 90_000 }, async () => {
+  const f = fixture();
+  let server;
+  let holderCh;
+  let swarmCh;
+  try {
+    // Phase 1: create real identities for holder and swarm (simulating existing fleet before rollback).
+    const url1 = await endpoint();
+    server = await startCentralMcpServer({
+      root: f.root, runtimeBase: f.runtimeBase,
+      env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: url1 },
+      runExecutor: request => ({ workspace: request.workspace })
+    });
+    holderCh = connect(f, url1, "claude", f.targetWs, "e2e-legacy-holder-conv");
+    assert.ok(!(await holderCh.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } })).error);
+    const holder = await waitReady(holderCh);
+    await holderCh.close(); holderCh = undefined;
+    await centralOperator("stop", { runtimeBase: f.runtimeBase }).catch(() => {});
+    await server.stop?.().catch(() => {});
+    server = undefined;
+
+    // Phase 2: simulate rollback to rc.8 (remove cutoff if present, write rc.8 unversioned claim without providerEvidence).
+    const govDir = join(f.root, "governance");
+    mkdirSync(govDir, { recursive: true, mode: 0o700 });
+    rmSync(join(govDir, "conductor-legacy-cutoff.json"), { force: true });
+    const workspaceId = durableWorkspaceId(f.targetWs);
+    const gitCommonDir = join(f.targetWs, ".git");
+    writeFileSync(
+      join(govDir, "conductor-claims.jsonl"),
+      JSON.stringify({ type: "claim", workspaceId, instance: holder.instance, at: "2026-12-20T13:00:00.000Z", gitCommonDir }) + "\n"
+    );
+
+    // Phase 3: upgrade central boots on the rc.8 journal and records the tamper-evident cutoff ONCE.
+    const url2 = await endpoint();
+    server = await startCentralMcpServer({
+      root: f.root, runtimeBase: f.runtimeBase,
+      env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: url2 },
+      runExecutor: request => ({ workspace: request.workspace })
+    });
+    const cutoff = readLegacyClaimCutoff(f.root);
+    assert.ok(cutoff, "upgrade central boot must capture legacy cutoff");
+    assert.equal(cutoff.lineCount, 1);
+
+    holderCh = connect(f, url2, "claude", f.targetWs, "e2e-legacy-holder-conv");
+    assert.ok(!(await holderCh.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } })).error);
+    const holderRe = await waitReady(holderCh);
+    assert.equal(holderRe.instance, holder.instance);
+
+    swarmCh = connect(f, url2, "claude", f.swarmWs, "e2e-legacy-swarm-conv");
+    assert.ok(!(await swarmCh.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } })).error);
+    await waitReady(swarmCh);
+
+    // Wait for live presence of holder
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      if (listPresence(f.root, { sweep: false }).some(s => s.instance === holder.instance)) break;
+      await delay(100);
+    }
+
+    // Legacy seat still elects with piloting-only scope!
+    const view = parseToolResult(await holderCh.call("tools/call", {
+      name: "h2a_conductor", arguments: { workspacePath: f.targetWs }
+    }));
+    assert.equal(view.conductor, holder.instance, JSON.stringify(view));
+    assert.equal(view.claimedBy, null);
+    assert.equal(view.assurance, "legacy-claim");
+    assert.equal(view.providerVerified, false);
+
+    const lc = conductorLaunchCheck({
+      root: f.root, workspaceId,
+      runTrackActivity: () => ({ pending: 1, stalled: [{ id: "s1", title: "stalled" }] })
+    });
+    assert.equal(lc.conductor, holder.instance);
+    assert.equal(lc.conductorLive, true);
+
+    // New unverified claim over central stays refused; h2a_trust stays refused.
+    const deniedClaim = parseToolResult(await holderCh.call("tools/call", {
+      name: "h2a_conductor_claim", arguments: { instance: holder.instance, workspacePath: f.targetWs }
+    }));
+    assert.equal(deniedClaim.error, "attachment-provider-unverified");
+    const trustRes = parseToolResult(await holderCh.call("tools/call", {
+      name: "h2a_trust", arguments: { action: "list" }
+    }));
+    assert.match(JSON.stringify(trustRes), /trust-not-conductor|legacy-claim/);
+
+    // Swarm replaces legacy seat with an operator grant; revoking clears it (no resurrection).
+    const granted = parseToolResult(await swarmCh.call("tools/call", {
+      name: "h2a_conductor_grant",
+      arguments: { instance: holder.instance, workspacePath: f.targetWs, reason: "replace legacy seat with grant" }
+    }));
+    assert.equal(granted.granted, true, JSON.stringify(granted));
+    const afterGrant = parseToolResult(await holderCh.call("tools/call", {
+      name: "h2a_conductor", arguments: { workspacePath: f.targetWs }
+    }));
+    assert.equal(afterGrant.assurance, "operator-grant");
+    assert.equal(afterGrant.providerVerified, false);
+    assert.equal(afterGrant.claimedBy, null);
+
+    const revoked = parseToolResult(await swarmCh.call("tools/call", {
+      name: "h2a_conductor_revoke",
+      arguments: { grantId: granted.grantId, workspacePath: f.targetWs, reason: "end replaced grant" }
+    }));
+    assert.equal(revoked.revoked, true, JSON.stringify(revoked));
+    const afterRevoke = parseToolResult(await holderCh.call("tools/call", {
+      name: "h2a_conductor", arguments: { workspacePath: f.targetWs }
+    }));
+    assert.equal(afterRevoke.conductor, null);
+  } finally {
+    await holderCh?.close().catch(() => {});
+    await swarmCh?.close().catch(() => {});
     if (server) {
       await centralOperator("stop", { runtimeBase: f.runtimeBase }).catch(() => {});
       await server.stop?.().catch(() => {});

@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants as fsConstants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import type { H2ASession } from "../../session.js";
 import { signCanonical, verifyCanonical } from "../../signature.js";
@@ -16,15 +17,20 @@ import { CHILD_MARKERS } from "../trust/role-proof.js";
 import type { H2ASendSigner } from "../send.js";
 import {
   claimJournal,
+  computeLegacyCutoffDigest,
   DEFAULT_GRANT_TTL_MS,
   foldActiveClaims,
+  isQualifiedLegacyClaim,
+  legacyCutoffFile,
   MAX_GRANT_REASON_LENGTH,
   MAX_GRANT_TTL_MS,
   normalizeGitCommonDir,
   OPERATOR_GRANT_ASSURANCE,
+  readLegacyClaimCutoff,
   type ConductorClaimEvent,
   type ConductorGranteeRef,
-  type ConductorGrantorRef
+  type ConductorGrantorRef,
+  type LegacyClaimCutoff
 } from "./claims.js";
 
 export interface GrantConductorSeatInput {
@@ -142,6 +148,110 @@ function liveOwnerOk(session: H2ASession, epoch: { bootId?: string | null; bootT
   if (session.pid === undefined) return true;
   const seen = observeProcess(session.pid).startTime;
   return hasLivePresenceOwner(session, epoch) && (seen === undefined || session.startTime === undefined || seen === session.startTime);
+}
+
+/**
+ * Record the write-once tamper-evident cutoff for pre-upgrade unverified claims.
+ * Safe to call on every central boot: if a valid cutoff already exists it is
+ * validated against the journal prefix and returned untouched.
+ * Refuses to re-capture if grant/revoke rows already exist without a cutoff.
+ */
+export function captureLegacyClaimCutoff(root: string, now: () => number = Date.now): LegacyClaimCutoff {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const canonical = safeRealpath(root);
+  if (!canonical) throw new Error("claim-journal-unavailable");
+  return withGovernanceLock(canonical, () => {
+    const existing = readLegacyClaimCutoff(canonical);
+    if (existing) {
+      claimJournal(canonical);
+      return existing;
+    }
+    const cutoffPath = legacyCutoffFile(canonical);
+    const govDir = dirname(cutoffPath);
+    if (lstatSync(govDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error("claim-journal-reconciliation-required");
+    }
+    const claimsPath = join(govDir, "conductor-claims.jsonl");
+    const info = lstatSync(claimsPath, { throwIfNoEntry: false });
+    if (info && (!info.isFile() || info.nlink !== 1)) {
+      throw new Error("claim-journal-reconciliation-required");
+    }
+    const rawBytes = info ? readFileSync(claimsPath) : Buffer.alloc(0);
+    const lines = info ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes).split("\n") : [""];
+    if (lines.pop() !== "") throw new Error("claim-journal-reconciliation-required");
+    const text = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.trim() === v;
+    for (const line of lines) {
+      const row = JSON.parse(line);
+      if (JSON.stringify(row) !== line) throw new Error("claim-journal-reconciliation-required");
+      if (row.type === "grant" || row.type === "revoke") {
+        // Cutoff was deleted after post-upgrade operator grants were written: fail closed.
+        throw new Error("claim-journal-reconciliation-required");
+      }
+      if (!["claim", "release"].includes(row.type) || !text(row.workspaceId) || !text(row.instance) ||
+          !text(row.at) || new Date(row.at).toISOString() !== row.at ||
+          (row.gitCommonDir !== undefined && !normalizeGitCommonDir(row.gitCommonDir))) {
+        throw new Error("claim-journal-reconciliation-required");
+      }
+    }
+    const fields = {
+      version: 1 as const,
+      lineCount: lines.length,
+      byteLength: rawBytes.byteLength,
+      revision: createHash("sha256").update(rawBytes).digest("hex"),
+      capturedAt: new Date(now()).toISOString()
+    };
+    const cutoff: LegacyClaimCutoff = { ...fields, digest: computeLegacyCutoffDigest(fields) };
+    mkdirSync(govDir, { recursive: true, mode: 0o700 });
+    const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+    let fd: number | undefined;
+    try {
+      fd = openSync(cutoffPath, flags, 0o600);
+      writeFileSync(fd, JSON.stringify(cutoff) + "\n", "utf8");
+      fsyncSync(fd);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        const winner = readLegacyClaimCutoff(canonical);
+        if (!winner) throw new Error("claim-journal-reconciliation-required");
+        claimJournal(canonical);
+        return winner;
+      }
+      throw error;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    const dirFd = openSync(govDir, fsConstants.O_RDONLY);
+    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+    return cutoff;
+  });
+}
+
+/**
+ * True when a validly signed non-self operator grant in the same scope was issued
+ * strictly after `claimAt`. A legacy claim replaced by a grant never resurrects
+ * when that grant later expires or is revoked.
+ */
+export function isLegacyClaimSupersededByGrant(input: {
+  readonly root: string;
+  readonly events: readonly ConductorClaimEvent[];
+  readonly workspaceId: string;
+  readonly legacyIds: readonly string[];
+  readonly gitCommonDir: string | undefined;
+  readonly claimAt: string;
+}): { readonly superseded: boolean; readonly error?: string } {
+  const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
+  const common = normalizeGitCommonDir(input.gitCommonDir);
+  const laterGrants = input.events.filter(ev =>
+    ev.type === "grant" &&
+    workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
+    (common === undefined || normalizeGitCommonDir(ev.gitCommonDir) === common) &&
+    ev.at > input.claimAt
+  );
+  if (laterGrants.length === 0) return { superseded: false };
+  const store = createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true });
+  for (const grant of laterGrants) {
+    if (!verifyGrantRow(grant, store)) return { superseded: false, error: "operator-grant-invalid" };
+  }
+  return { superseded: true };
 }
 
 /**
@@ -313,7 +423,19 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
     withLockSync(join(canonical, "registry", ".lock"), () => {
       const journal = claimJournal(canonical);
       const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir });
-      if (standing.length > 0) throw new Error("conductor-claim-conflict");
+      if (standing.length > 0) {
+        const scopeIds = new Set([workspaceId, legacyWorkspaceId].map(canonicalAddress));
+        const allLegacy = standing.every(c => {
+          const idx = journal.events.findIndex(e =>
+            e.type === "claim" && e.at === c.at &&
+            canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
+            normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
+            scopeIds.has(canonicalAddress(e.workspaceId))
+          );
+          return idx >= 0 && isQualifiedLegacyClaim(journal.events[idx]!, idx, journal.cutoff);
+        });
+        if (!allLegacy) throw new Error("conductor-claim-conflict");
+      }
       const last = journal.events
         .filter(e => normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
           [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId)))

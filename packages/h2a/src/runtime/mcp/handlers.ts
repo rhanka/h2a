@@ -1398,7 +1398,9 @@ export function checkConductorClaim(
     const scope = { root, workspaceId, gitCommonDir, workspacePath: binding.repoMainRoot }, canonical = safeRealpath(root)!;
     const before = conductorFor(scope);
     if (before.reason || !before.standing) return { error: before.reason ?? "claim-journal-unavailable" };
-    if (release ? !transfer || before.claimedBy !== claimInstance || before.standing[0]?.at !== transfer.ref : before.standing.length)
+    const upgradingOwnLegacy = !release && before.assurance === "legacy-claim" &&
+      before.standing.length === 1 && canonicalAddress(before.standing[0]!.instance) === canonicalAddress(claimInstance);
+    if (release ? !transfer || before.claimedBy !== claimInstance || before.standing[0]?.at !== transfer.ref : (before.standing.length > 0 && !upgradingOwnLegacy))
       return { error: "conductor-claim-conflict" };
     const providerEvidence = options?.provider?.(presence);
     if (!providerEvidence || presence.providerTransport !== "stdio" || JSON.stringify(providerEvidence) !== JSON.stringify(presence.providerEvidence)) return { error: "attachment-provider-unverified", changed: false };
