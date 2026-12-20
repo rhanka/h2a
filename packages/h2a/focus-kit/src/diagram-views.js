@@ -5,11 +5,11 @@ import { canonicalJson } from '@sentropic/focus/editing';
 // drawing for the narrow view, see below).
 import { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
 import { resolveDossierScene } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-source.js';
-import { checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, explainDiagramError, scopeSvgIds, svgViewBox } from './diagram-gates.js';
+import { checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, checkR7Text, explainDiagramError, scopeSvgIds, svgViewBox } from './diagram-gates.js';
 
 export { renderDossierDiagramSvg } from '@sentropic/design-system-elements/diagram-svg';
 export { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics };
-export { FocusDiagramGateError, checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH, OWNER_NARROW_CHECK_WIDTH } from './diagram-gates.js';
+export { FocusDiagramGateError, checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, checkR7Text, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH, OWNER_NARROW_CHECK_WIDTH } from './diagram-gates.js';
 
 /** The DS package that draws every dossier diagram (pinned in the kit lockfile). */
 export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: __DS_ELEMENTS_VERSION__ };
@@ -43,6 +43,7 @@ const isGeneric1 = scene => Array.isArray(scene?.profileRefs) && scene.profileRe
 function layoutDiagram(section) {
   const { dsScene } = stripIntentExt(section.scene);
   const wide = prepareDossierDiagram(section.id, section.alt, dsScene);
+  checkR7Text(section.id, dsScene, wide.expanded.scene);
   // generic@1 refuses extensions, so it never carries the ds-layout-hints stage columns that enable
   // the DS phone restack: its DS narrow layout is the wide layout at another zoom. Reuse the wide
   // drawing (scaled to the phone column by the page) instead of laying the scene out twice more.

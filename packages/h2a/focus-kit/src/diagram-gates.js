@@ -256,6 +256,46 @@ function checkNarrowView(sectionId, wide, narrow) {
 }
 
 /**
+ * Restore the owner R7 strict text gate (non-empty kicker, title and
+ * subtitle/body on every R7 container and card), which DS 0.24.2 skips for
+ * archimate@2 elements and fills with a default type kicker.
+ */
+export function checkR7Text(sectionId, scene, expandedScene) {
+  if (!expandedScene?.r7Connectors || scene?.flowchart === true) return;
+  const profiles = Array.isArray(scene?.profileRefs) ? scene.profileRefs : [];
+  if (profiles.length === 1 && profiles[0] === 'generic@1') return;
+  const presentation = presentationOf(scene);
+  const incomplete = [];
+  for (const node of expandedScene.nodes ?? []) {
+    const form = node?.presentation?.form;
+    if (form !== 'card' && form !== 'container') continue;
+    const entityId = node.entity;
+    if (typeof entityId !== 'string' || entityId.length === 0) continue;
+    const authored = authoredEntry(presentation, entityId);
+    const localId = entityId.startsWith('entity:') ? entityId.slice('entity:'.length) : entityId;
+    const occurrence = node.occurrence ?? `occurrence:e.${localId}`;
+    const description = form === 'container' ? 'subtitle' : 'body';
+    const text = {
+      kicker: authored?.text?.kicker,
+      title: authored?.text?.title ?? node.presentation?.text?.title,
+      [description]: authored?.text?.[description],
+    };
+    const missing = ['kicker', 'title', description].filter(field => typeof text[field] !== 'string' || text[field].trim() === '');
+    if (missing.length > 0) {
+      incomplete.push(`R7 ${form} ${occurrence} requires non-empty ${missing.join(' and ')} text`);
+    }
+  }
+  if (incomplete.length > 0) {
+    throw new FocusDiagramGateError(
+      sectionId,
+      'diagram-layout-refused',
+      `Diagram "${sectionId}": ${incomplete.join('\n')}`,
+      incomplete.map(message => ({ code: 'diagram-layout-refused', message })),
+    );
+  }
+}
+
+/**
  * Check one `renderDossierDiagramSvg` result. Throws a FocusDiagramGateError
  * naming the section; returns the measured viewBoxes otherwise.
  */
