@@ -20,6 +20,7 @@ import {
 
 const KIT_DIR = fileURLToPath(new URL("../focus-kit/", import.meta.url));
 const H2A_PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const KIT_PKG = JSON.parse(readFileSync(join(KIT_DIR, "package.json"), "utf8"));
 const RENDERER_MANIFEST = JSON.parse(readFileSync(join(KIT_DIR, "renderer-manifest.json"), "utf8"));
 const RENDERER_HTML_DIGEST = `sha256:${createHash("sha256").update(readFileSync(join(KIT_DIR, "renderer.html"))).digest("hex")}`;
 const RENDERER_VUE_MANIFEST = JSON.parse(readFileSync(join(KIT_DIR, "renderer-vue-manifest.json"), "utf8"));
@@ -57,8 +58,8 @@ function assertRendererIdentity(identity, expectedRenderer = "svelte") {
     assert.equal(identity.validatorVersion, RENDERER_MANIFEST.validatorVersion);
     assert.equal(identity.rendererDigest, RENDERER_HTML_DIGEST);
   }
-  assert.equal(identity.dsElementsVersion, "0.24.2");
-  assert.equal(identity.diagramCanvasVersion, "0.33.2");
+  assert.equal(identity.dsElementsVersion, KIT_PKG.dependencies["@sentropic/design-system-elements"]);
+  assert.equal(identity.diagramCanvasVersion, KIT_PKG.dependencies["@sentropic/diagram-canvas"]);
 }
 
 function assertStaleWarning(result, servedVersion, installedVersion) {
