@@ -347,6 +347,7 @@ import {
   type H2AEnrollmentChallenge
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
+import { reconcileDeadConductorClaim } from "./runtime/governance/reconcile.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
 import {
@@ -6281,19 +6282,19 @@ function resolveConductorWorkspaceId(
 }
 
 /**
- * `h2a conductor [claim|release] [--instance <self>] [--workspace <id|path>] [--root <path>]`
+ * `h2a conductor [claim|release|reconcile] [--instance <self>] [--workspace <id|path>] [--root <path>]`
  *
  */
 function cmdConductor(
   argv: readonly string[],
   streams: H2ACliStreams
 ): number {
-  // Only "claim"/"release" are subverbs. Otherwise the first token is a flag
+  // Only "claim"/"release"/"reconcile" are subverbs. Otherwise the first token is a flag
   // (e.g. `conductor --workspace …`) — parseFlags would consume it as the
   // command and DROP --workspace, silently defaulting to cwd. Prepend a
   // placeholder so all flags parse from the full argv in the no-subverb case.
   const sub =
-    argv[0] === "claim" || argv[0] === "release" ? argv[0] : undefined;
+    argv[0] === "claim" || argv[0] === "release" || argv[0] === "reconcile" ? argv[0] : undefined;
   const { flags } = parseFlags(sub ? argv : ["", ...argv]);
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
@@ -6306,6 +6307,29 @@ function cmdConductor(
     }
     streams.stderr.write("conductor-unverified-writer: use an authenticated session\n");
     return 2;
+  }
+
+  // Subverb: reconcile — operator dead-claim release (claim-central inc 2):
+  // releases a standing claim ONLY on proof of death of its holder; a live
+  // or unprovable holder is refused with no journal append.
+  if (sub === "reconcile") {
+    if (!flags.instance || flags["release-dead"] === undefined) {
+      streams.stderr.write(`h2a conductor reconcile: --instance <holder> and --release-dead are required (releases only a proven-dead claim; a live holder is always refused)\n`);
+      return 1;
+    }
+    const workspaceId = resolveConductorWorkspaceId(flags, cwd);
+    const workspacePath = flags.workspace?.startsWith("ws:") ? undefined : flags.workspace || cwd();
+    try {
+      const result = reconcileDeadConductorClaim({
+        root, workspaceId, ...(workspacePath ? { workspacePath } : {}),
+        instance: flags.instance, actor: `operator:${process.getuid?.() ?? "unknown"}`
+      });
+      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return result.released ? 0 : result.error === "conductor-claim-live" || result.error === "conductor-claim-liveness-unknown" ? 2 : 1;
+    } catch (error) {
+      streams.stderr.write(`h2a conductor reconcile: ${(error as Error).message}\n`);
+      return 1;
+    }
   }
 
   // No subverb (or unrecognized subverb treated as workspace flag for back-compat):

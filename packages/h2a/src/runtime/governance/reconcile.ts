@@ -1,0 +1,123 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+
+import { canonicalAddress } from "../local-files/paths.js";
+import { withGovernanceLock } from "../local-files/presence.js";
+import { withLockSync } from "../local-files/locks.js";
+import { observeProcess, ownerLiveness } from "../handover/admission.js";
+import { readProcessFrame } from "../handover/proc-identity.js";
+import { withWriterMutation } from "../handover/mutation.js";
+import { appendDurable } from "../identity/durable.js";
+import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath } from "../onboarding-core.js";
+import { claimJournal, foldActiveClaims, normalizeGitCommonDir } from "./claims.js";
+
+/**
+ * Operator dead-claim reconciliation (claim-central increment 2). Releases a
+ * standing claim ONLY when the holder's recorded provider evidence proves
+ * death, reusing ownerLiveness's kernel primitives (classifyDurableProcFrame
+ * + observeProcess on /proc, never HTTP): stale boot id, established
+ * /proc/<pid> absence, or a recycled pid (start time changed) are dead; a
+ * matching live pid is ALIVE (refused); anything unreadable, foreign, or a
+ * legacy claim without provider evidence is UNKNOWN (refused, fail closed).
+ * The release is one hash-chained version:1 event under the
+ * writer/governance/registry locks, fenced on the journal revision and event
+ * order. It never overwrites a live claimant and never bypasses
+ * directProvider on the subsequent claim (#1098 intent intact).
+ */
+
+export type ReconcileDeathProof = "pid-gone" | "start-time-changed" | "stale-boot";
+
+export interface ReconcileDeadClaimInput {
+  readonly root: string;
+  readonly workspaceId: string;
+  readonly workspacePath?: string;
+  readonly instance: string;
+  readonly actor: string;
+  readonly now?: () => string;
+  /** Test seam: runs after the initial journal read, before the locked write. */
+  readonly beforeAppend?: () => void;
+}
+
+export interface ReconcileDeadClaimResult {
+  readonly released: boolean;
+  readonly error?: string;
+  readonly proof?: ReconcileDeathProof;
+  readonly decisionId?: string;
+  readonly revision?: string;
+}
+
+/** Proof of death for one recorded provider identity; "unknown" when unprovable. */
+export function proveClaimHolderDeath(evidence: { agentProcessIdentity?: Record<string, unknown> } | undefined,
+  current: ReturnType<typeof readProcessFrame> = readProcessFrame(),
+  observe: (pid: number) => ReturnType<typeof observeProcess> = observeProcess
+): ReconcileDeathProof | "alive" | "unknown" {
+  const recorded = evidence?.agentProcessIdentity;
+  if (!recorded || typeof recorded.pid !== "number" || typeof recorded.startTime !== "number") return "unknown";
+  const verdict = ownerLiveness({ processIdentity: recorded }, current, observe);
+  if (verdict !== "dead") return verdict;
+  return recorded.bootId !== current.bootId ? "stale-boot"
+    : observe(recorded.pid as number).absent ? "pid-gone" : "start-time-changed";
+}
+
+export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): ReconcileDeadClaimResult {
+  const refuse = (error: string): ReconcileDeadClaimResult => ({ released: false, error });
+  const canonical = safeRealpath(input.root);
+  if (!canonical) return refuse("claim-journal-unavailable");
+  const machineId = readTrustMachineId();
+  const binding = input.workspacePath && machineId
+    ? resolveLocalRepoBinding(input.workspacePath, machineId) : undefined;
+  if ((input.workspacePath && !binding) || (binding && canonicalAddress(binding.workspaceId) !== canonicalAddress(input.workspaceId))) {
+    return refuse("claim-clone-ambiguous");
+  }
+  const workspaceId = binding?.workspaceId ?? input.workspaceId;
+  const gitCommonDir = binding?.gitCommonDir;
+  const instance = canonicalAddress(input.instance);
+  let journal: ReturnType<typeof claimJournal>;
+  try { journal = claimJournal(canonical); } catch { return refuse("claim-journal-reconciliation-required"); }
+  let standing: ReturnType<typeof foldActiveClaims>;
+  try {
+    standing = foldActiveClaims(journal.events, workspaceId,
+      binding ? [binding.legacyWorkspaceId] : [],
+      gitCommonDir ? { gitCommonDir } : {});
+  } catch { return refuse("claim-journal-reconciliation-required"); }
+  if (standing.length > 1) return refuse("multiple-claims-reconciliation-required");
+  const claim = standing.find(c => canonicalAddress(c.instance) === instance);
+  if (!claim) return refuse("no-standing-claim");
+  const event = journal.events.find(e => e.at === claim.at && e.type === "claim"
+    && canonicalAddress(e.instance) === instance
+    && (gitCommonDir === undefined || normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir));
+  if (!event) return refuse("no-standing-claim");
+  // A legacy claim without evidence is unprovable: fail closed, never invent death.
+  const proof = proveClaimHolderDeath(event.providerEvidence as { agentProcessIdentity?: Record<string, unknown> } | undefined);
+  if (proof === "alive") return refuse("conductor-claim-live");
+  if (proof === "unknown") return refuse("conductor-claim-liveness-unknown");
+  input.beforeAppend?.();
+  const at = (input.now ?? (() => new Date().toISOString()))();
+  const decisionId = randomUUID();
+  try {
+    withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
+      withLockSync(join(canonical, "registry", ".lock"), () => {
+        const fresh = claimJournal(canonical);
+        if (fresh.revision !== journal.revision) throw new Error("claim-revision-changed");
+        const last = fresh.events.filter(e => canonicalAddress(e.instance) === instance
+          && canonicalAddress(e.workspaceId) === canonicalAddress(workspaceId)).at(-1);
+        if (last && at <= last.at) throw new Error("claim-order-ambiguous");
+        const common = normalizeGitCommonDir(event.gitCommonDir) ?? gitCommonDir;
+        const sessionId = (event as { sessionId?: string }).sessionId;
+        if (!common || !sessionId) throw new Error("claim-clone-unknown");
+        const row = {
+          version: 1, revision: fresh.revision, decisionId, type: "release",
+          workspaceId: event.workspaceId, gitCommonDir: common, instance: event.instance,
+          at, sessionId, receiver: input.actor, switchId: `reconcile-${decisionId}`
+        };
+        appendDurable(fresh.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === fresh.revision);
+      }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+  } catch (error) {
+    const message = (error as Error).message;
+    return refuse(["claim-revision-changed", "claim-order-ambiguous", "claim-clone-unknown"].includes(message)
+      ? message : "claim-journal-reconciliation-required");
+  }
+  let revision: string | undefined;
+  try { revision = claimJournal(canonical).revision; } catch { revision = undefined; }
+  return { released: true, proof, decisionId, revision };
+}
