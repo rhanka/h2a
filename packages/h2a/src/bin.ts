@@ -29,6 +29,7 @@ try {
     argv[0] !== "mcp-central-precheck" &&
     argv[0] !== "mcp-serve" &&
     argv[0] !== "mcp-central-connect" &&
+    argv[0] !== "registry-bridge" &&
     !(argv[0] === "central" && ["status", "stop", "residues", "compact"].includes(argv[1]))
   ) {
     // ARCH.md §1 L3.2: non-MCP entrypoints (including bare `h2a` and `h2a restore`)
@@ -56,6 +57,23 @@ try {
     process.stdout.write(JSON.stringify({ precheckReady: true, manifestDigest: flags["manifest-digest"],
       buildId: trial.manifest.buildId, processIdentity: trial.processIdentity }) + "\n");
     await started.stop();
+  } else if (argv[0] === "registry-bridge") {
+    // M-a3: thin fast path for registry-bridge serve. Loads only
+    // cli-registry.js + mcp-central-shim.js, never the 9,354-line cli.ts
+    // monolith, focus/serve.js, or phase-trace.js. Under a 16-session
+    // relaunch storm every spawn pays this import cost before stdin is
+    // read; the fast path keeps time-to-initialize bounded.
+    const { cmdRegistryBridge } = await import("./registry/cli-registry.js");
+    const { canonicalCentralRoot } = await import("./runtime/mcp-central-policy.js");
+    const { runCentralShim } = await import("./runtime/mcp-central-shim.js");
+    process.exitCode = await cmdRegistryBridge(argv.slice(1), {
+      stdout: process.stdout, stderr: process.stderr, cwd: () => process.cwd()
+    }, {
+      delegateServe: (serveFlags, registry) =>
+        runCentralShim(serveFlags, canonicalCentralRoot(),
+          registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
+          registry?.startup, registry?.attachOnly)
+    });
   } else {
   const isMcp = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
   // Structured sidecars must acknowledge their readiness challenge without
