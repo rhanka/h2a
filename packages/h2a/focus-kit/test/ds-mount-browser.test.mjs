@@ -10,6 +10,7 @@ import { buildFocusDossier } from '../../dist/focus-build.js';
 const kit = new URL('../', import.meta.url);
 const readJson = rel => JSON.parse(readFileSync(new URL(rel, kit), 'utf8'));
 const screenshotDir = process.env.DS_MOUNT_SCREENSHOT_DIR;
+const screenshotSuffix = process.env.DS_MOUNT_SCREENSHOT_SUFFIX ?? '';
 const viewports = [360, 412];
 
 function makeR7Dossier() {
@@ -31,17 +32,16 @@ function countNonContainsRelations(scene) {
   return Object.values(scene?.relations ?? {}).filter(rel => rel && rel.type !== 'contains').length;
 }
 
-function measurePortraitClips(diagramId) {
+function measureMountClips(diagramId) {
   const innerWidth = window.innerWidth;
   const scrollWidth = document.documentElement.scrollWidth;
   const figure = document.querySelector(`[data-focus-diagram="${diagramId}"]`);
-  const svg = figure?.querySelector('.focus-diagram-portrait .focus-diagram-expanded > .focus-diagram-view > svg');
-  const svgRect = svg?.getBoundingClientRect();
+  const viewport = figure?.querySelector('.focus-diagram-mount .st-diagramSceneFigure-viewport');
   const clips = [];
-  if (!svg || !svgRect || svgRect.width === 0) {
-    return { innerWidth, scrollWidth, clips: [{ kind: 'missing-portrait-svg', diagramId }] };
+  if (!viewport) {
+    return { innerWidth, scrollWidth, clips: [{ kind: 'missing-mount-viewport', diagramId }] };
   }
-  for (const group of svg.querySelectorAll('g.st-diagramArchimateCard')) {
+  for (const group of viewport.querySelectorAll('g.st-diagramArchimateCard')) {
     const shape = group.querySelector(':scope > rect, :scope > path');
     const cardRect = shape ? shape.getBoundingClientRect() : group.getBoundingClientRect();
     const entity = group.closest('[data-scene-occurrence]')?.getAttribute('data-scene-occurrence');
@@ -53,7 +53,7 @@ function measurePortraitClips(diagramId) {
       }
     }
   }
-  for (const card of svg.querySelectorAll('svg.st-diagramCard')) {
+  for (const card of viewport.querySelectorAll('svg.st-diagramCard')) {
     const cardRect = card.getBoundingClientRect();
     const entity = card.getAttribute('data-entity');
     for (const text of card.querySelectorAll('text')) {
@@ -64,17 +64,39 @@ function measurePortraitClips(diagramId) {
       }
     }
   }
-  for (const text of svg.querySelectorAll('text')) {
-    const rect = text.getBoundingClientRect();
-    if (rect.width === 0) continue;
-    if (rect.right > svgRect.right + 0.5 || rect.left < svgRect.left - 0.5) {
-      clips.push({ kind: 'text-outside-svg', text: text.textContent, textRight: +rect.right.toFixed(1), svgRight: +svgRect.right.toFixed(1) });
+  for (const svg of viewport.querySelectorAll('svg')) {
+    const svgRect = svg.getBoundingClientRect();
+    if (svgRect.width === 0) continue;
+    for (const text of svg.querySelectorAll('text')) {
+      const rect = text.getBoundingClientRect();
+      if (rect.width === 0) continue;
+      if (rect.right > svgRect.right + 0.5 || rect.left < svgRect.left - 0.5) {
+        clips.push({ kind: 'text-outside-svg', text: text.textContent, textRight: +rect.right.toFixed(1), svgRight: +svgRect.right.toFixed(1) });
+      }
+    }
+  }
+  // Check leaf HTML diagram cards (generic@2 / process@1) for text extending past the card box.
+  for (const node of viewport.querySelectorAll('[data-scene-occurrence]:not([data-scene-kind="zone"])')) {
+    const nodeRect = node.getBoundingClientRect();
+    if (nodeRect.width === 0) continue;
+    const entity = node.getAttribute('data-scene-occurrence');
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let current;
+    while ((current = walker.nextNode())) {
+      if (!current.textContent?.trim() || current.parentElement?.closest('svg, button, .sr-only')) continue;
+      const range = document.createRange();
+      range.selectNodeContents(current);
+      const rect = range.getBoundingClientRect();
+      if (rect.width === 0) continue;
+      if (rect.right > nodeRect.right + 0.5 || rect.left < nodeRect.left - 0.5 || rect.bottom > nodeRect.bottom + 0.5) {
+        clips.push({ kind: 'html-text-outside-card', entity, text: current.textContent.trim(), textRight: +rect.right.toFixed(1), cardRight: +nodeRect.right.toFixed(1) });
+      }
     }
   }
   return { innerWidth, scrollWidth, clips };
 }
 
-test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, 9:16 portrait mode, arrows, phone safety and answer line', async () => {
+test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no clipping, phone safety and answer line', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-ds-mount-'));
   if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
   let browser;
@@ -166,7 +188,7 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, 9:16 portra
         assert.equal(await foldFig.locator(`[data-scene-occurrence="${childOcc}"]`).isVisible(), true, `${name} @ ${width}px child visible before fold`);
         if (screenshotDir) {
           await foldFig.scrollIntoViewIfNeeded();
-          await page.locator(`[data-focus-diagram="${fold.diagramId}"]`).screenshot({ path: join(screenshotDir, `${name}-${width}px-expanded.png`) });
+          await page.locator(`[data-focus-diagram="${fold.diagramId}"]`).screenshot({ path: join(screenshotDir, `${name}-${width}px-expanded${screenshotSuffix}.png`) });
         }
         await toggle.click();
         await page.waitForFunction(
@@ -175,30 +197,21 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, 9:16 portra
         );
         assert.equal(await toggle.getAttribute('aria-expanded'), 'false', `${name} @ ${width}px zone collapsed`);
         if (screenshotDir) {
-          await page.locator(`[data-focus-diagram="${fold.diagramId}"]`).screenshot({ path: join(screenshotDir, `${name}-${width}px-folded.png`) });
+          await page.locator(`[data-focus-diagram="${fold.diagramId}"]`).screenshot({ path: join(screenshotDir, `${name}-${width}px-folded${screenshotSuffix}.png`) });
         }
         await toggle.click();
         await foldFig.locator(`[data-scene-occurrence="${childOcc}"]`).waitFor({ state: 'visible', timeout: 4000 });
-        assert.equal(await toggle.getAttribute('aria-expanded'), 'true', `${name} @ ${width}px zone re-expanded`);
+        assert.equal(await zoneNode.locator('button[aria-expanded]').first().getAttribute('aria-expanded'), 'true', `${name} @ ${width}px zone re-expanded`);
 
-        // (2) & (4b) Portrait 9:16 mode exists, can be selected, and has no clipping at 360 and 412 px.
+        // (4b) No home-made h2a portrait/stacking toggle, and no clipped card text inside the live DS mount.
         const targetFigure = page.locator(`[data-focus-diagram="${fold.diagramId}"]`);
-        const portraitBtn = targetFigure.locator('[data-focus-portrait-toggle]');
-        assert.equal(await portraitBtn.count(), 1, `${name} @ ${width}px has Portrait 9:16 toggle`);
-        assert.equal(await portraitBtn.getAttribute('aria-pressed'), 'false', `${name} @ ${width}px portrait starts inactive`);
-        await portraitBtn.click();
-        assert.equal(await portraitBtn.getAttribute('aria-pressed'), 'true', `${name} @ ${width}px portrait active after click`);
-        await targetFigure.locator('.focus-diagram-portrait .focus-diagram-expanded > .focus-diagram-view > svg').waitFor({ state: 'visible', timeout: 4000 });
-        const clipReport = await page.evaluate(measurePortraitClips, fold.diagramId);
-        assert.ok(clipReport.scrollWidth <= clipReport.innerWidth, `${name} @ ${width}px portrait scrollWidth ${clipReport.scrollWidth} > innerWidth ${clipReport.innerWidth}`);
-        assert.deepEqual(clipReport.clips, [], `${name} @ ${width}px portrait clipped: ${JSON.stringify(clipReport.clips)}`);
-        if (screenshotDir) {
-          await targetFigure.scrollIntoViewIfNeeded();
-          await targetFigure.screenshot({ path: join(screenshotDir, `${name}-${width}px-portrait-9x16.png`) });
+        assert.equal(await targetFigure.locator('[data-focus-portrait-toggle]').count(), 0, `${name} @ ${width}px must not render a home-made h2a portrait toggle`);
+        assert.equal(await targetFigure.locator('.focus-diagram-portrait').count(), 0, `${name} @ ${width}px must not render h2a-side portrait stacking`);
+        for (const section of doc.sections.filter(s => s.kind === 'diagram')) {
+          const clipReport = await page.evaluate(measureMountClips, section.id);
+          assert.ok(clipReport.scrollWidth <= clipReport.innerWidth, `${name}/${section.id} @ ${width}px scrollWidth ${clipReport.scrollWidth} > innerWidth ${clipReport.innerWidth}`);
+          assert.deepEqual(clipReport.clips, [], `${name}/${section.id} @ ${width}px clipped: ${JSON.stringify(clipReport.clips)}`);
         }
-        await portraitBtn.click();
-        assert.equal(await portraitBtn.getAttribute('aria-pressed'), 'false', `${name} @ ${width}px switches back to interactive`);
-        await targetFigure.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').waitFor({ state: 'visible', timeout: 4000 });
 
         // (5) Option selection and copyable answer line still work.
         const firstOption = page.locator('button.option-card').first();
@@ -221,3 +234,5 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, 9:16 portra
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test.todo('9:16 phone layout from DS-1 (DS branch feat/focus-mount-phone): two compact R7 cards per row per zone, stacked zones, orthogonal labelled arrows in reserved lanes, no text < 10 CSS px');
