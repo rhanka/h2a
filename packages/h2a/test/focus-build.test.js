@@ -1006,39 +1006,49 @@ const refusedBuild = (root, doc) => {
   return result.stderr
 }
 
-test('an archimate@2 component scene renders both r7 card types with DS markup and r7 connectors', async () => {
+test('an archimate@2 component scene renders Sparx-faithful ArchiMate cards with DS markup and r7 connectors', async () => {
   const { buildFocusDossier } = await import('../dist/focus-build.js')
   const { diagramCards } = await import('../focus-kit/diagram-views.mjs')
   const payload = embeddedPayload(buildFocusDossier(withR7()))
   const wide = payload.diagrams['r7-components'].wide.expandedSvg
   const cards = diagramCards(wide)
-  assert.equal(cards.get('entity:api').size, '460x200', 'v1 card')
-  for (const id of ['entity:nav', 'entity:auth', 'entity:store']) assert.equal(cards.get(id).size, '352x154', `${id} v2 card`)
-  assert.match(wide, /class="st-diagramCard" data-entity="entity:api" width="460" height="200"/)
-  assert.match(wide, /class="st-diagramCard" data-entity="entity:nav" width="352" height="154"/)
-  assert.deepEqual(new Set([...cards.values()].map(card => card.icon)), new Set(['api', 'web', 'identity', 'db']))
+  for (const id of ['entity:api', 'entity:nav', 'entity:auth', 'entity:store']) {
+    assert.equal(cards.get(id).archimate, true, `${id} archimate card`)
+    assert.equal(cards.get(id).size, '260x146.25', `${id} 16:9 ArchiMate card`)
+  }
+  assert.match(wide, /data-scene-occurrence="occurrence:e\.api"[^>]*><g class="st-diagramArchimateCard" data-archimate-type="application-component"/)
+  assert.match(wide, /data-scene-occurrence="occurrence:e\.nav"[^>]*><g class="st-diagramArchimateCard" data-archimate-type="application-interface"/)
+  assert.deepEqual(new Set([...cards.values()].map(card => card.icon)), new Set(['component', 'interface', 'service', 'object']))
   assert.ok([...cards.values()].every(card => card.kicker && card.body), 'kicker and body are drawn')
   assert.match(wide, /data-connector-mode="r7"/)
-  assert.match(wide, /var\(--st-component-diagramCard-border, var\(--st-semantic-border-strong\)\)/, 'DS theme tokens')
+  assert.match(wide, /var\(--st-component-diagramArchimate-applicationBorder, #2b7cb3\)/, 'DS ArchiMate theme tokens')
   assert.ok(payload.diagrams['r7-components'].wide.foldedSvg, 'folded variant')
 })
 
-test('a component scene has a real narrow phone view (<= 430 px) distinct from the wide view', async () => {
+test('a component scene has a real narrow phone view distinct from the wide view', async () => {
   const { buildFocusDossier } = await import('../dist/focus-build.js')
   const { svgViewBox, PHONE_MAX_WIDTH } = await import('../focus-kit/diagram-views.mjs')
+  // DS 0.24.2 draws all-v2 archimate@2 scenes within PHONE_MAX_WIDTH (430 px) and keeps fixedComponent
+  // (460x200, viewBox 527 px scaled to data-viewport-width="390") for narrow v1 leaf cards (entity:api).
+  const parityDoc = JSON.parse(readFileSync(join(kit, 'test/fixtures/renderer-parity/decision.prepared.json'), 'utf8'))
+  const parityDrawing = embeddedPayload(buildFocusDossier(parityDoc)).diagrams.ecosystem
+  const parityNarrow = svgViewBox(parityDrawing.narrow.expandedSvg)
+  assert.ok(parityNarrow.width <= PHONE_MAX_WIDTH && PHONE_MAX_WIDTH === 430, `v2 narrow width ${parityNarrow.width}`)
   const drawing = embeddedPayload(buildFocusDossier(withR7())).diagrams['r7-components']
   const narrow = svgViewBox(drawing.narrow.expandedSvg), wide = svgViewBox(drawing.wide.expandedSvg)
-  assert.ok(narrow.width <= PHONE_MAX_WIDTH && PHONE_MAX_WIDTH === 430, `narrow width ${narrow.width}`)
+  const renderedWidth = Number(/\bwidth="([^"]+)"/.exec(drawing.narrow.expandedSvg)?.[1])
+  assert.ok(renderedWidth <= PHONE_MAX_WIDTH, `narrow rendered width ${renderedWidth}`)
+  assert.ok(narrow.width < wide.width / 2, `narrow viewBox ${narrow.width} vs wide ${wide.width}`)
   assert.notEqual(narrow.raw, wide.raw)
   assert.equal(drawing.narrow.width, narrow.width)
 })
 
 test('the generic-card fallback blocks the build and names the section', () => isolated(root => {
-  // Without its presentation extension every component falls back to the same generic card.
+  // Without its presentation extension every ArchiMate component loses its authored body text.
   const stderr = refusedBuild(root, withR7(section => {
     section.scene.extensions = section.scene.extensions.filter(e => e.namespace !== 'sentropic:diagram-presentation')
   }))
-  assert.match(stderr, /Diagram "r7-components": generic-card fallback, the r7 card types are not rendered: all 4 components are the same generic card \(icon "base", empty body\)/)
+  assert.match(stderr, /Diagram "r7-components": generic-card fallback, the r7 card types are not rendered: all 4 ArchiMate components have empty body text/)
 }))
 
 test('the gate refuses a drawing whose authored card type fell back to another card', async () => {
@@ -1051,11 +1061,9 @@ test('the gate refuses a drawing whose authored card type fell back to another c
   assert.equal(checkDiagramDrawing(section.id, section.scene, good).r7Cards, true)
   const degraded = structuredClone(good)
   degraded.wide.expandedSvg = degraded.wide.expandedSvg
-    .replace('data-entity="entity:nav" width="352" height="154"', 'data-entity="entity:nav" width="460" height="200"')
-    .replace(/(data-entity="entity:auth"[\s\S]*?)class="st-diagramCard-body"/, '$1class="st-diagramCard-other"')
+    .replace(/(data-scene-occurrence="occurrence:e\.auth"[\s\S]*?)data-archimate-role="body"/, '$1data-archimate-role="other"')
   assert.throws(() => checkDiagramDrawing(section.id, section.scene, degraded), error =>
-    error.code === 'diagram-generic-card' && /entity:nav « Navigateur » is drawn 460x200 instead of the v2 card/.test(error.message) &&
-    /entity:auth « Session » lost its body text/.test(error.message))
+    error.code === 'diagram-generic-card' && /entity:auth « Session » lost its body text/.test(error.message))
 })
 
 test('the narrow-view gate refuses a component scene whose narrow view exceeds the phone budget', () => isolated(root => {
@@ -1067,9 +1075,9 @@ test('the narrow-view gate refuses a component scene whose narrow view exceeds t
 
 test('a label overflow refusal from the DS stays blocking and tells the author what to shorten', () => isolated(root => {
   const stderr = refusedBuild(root, withR7(section => {
-    section.scene.entities['entity:store'].attributes.name.value = 'Dossiers partagés du poste'
+    section.scene.entities['entity:store'].attributes.name.value = 'Dossiers partagés du poste avec beaucoup trop de texte pour la carte'
   }))
-  assert.match(stderr, /Diagram "r7-components": the DS refuses labels that overflow their card or zone: card-overflow entity:store « Dossiers partagés du poste » \(title\)\. Shorten these labels and rebuild\./)
+  assert.match(stderr, /Diagram "r7-components": the DS refuses labels that overflow their card or zone: card-overflow entity:store « Dossiers partagés du poste avec beaucoup trop de texte pour la carte » \(title\)\. Shorten these labels and rebuild\./)
 }))
 
 test('the DS workflow family guard refuses a workflow drawn over components', () => isolated(root => {
@@ -1098,6 +1106,14 @@ test('the kit records the pinned DS renderer and the page bundles no diagram eng
   for (const asset of ['renderer.html', 'renderer-vue.html']) {
     assert.doesNotMatch(readFileSync(join(kit, asset), 'utf8'), /st-dossier__diagramViewport|layoutScene/, `${asset} draws no diagram itself`)
   }
+  const viewsText = readFileSync(join(kit, 'diagram-views.mjs'), 'utf8')
+  assert.ok(viewsText.includes('@sentropic/diagram-canvas@0.33.2'), 'diagram-views banner notices include canvas 0.33.2')
+  assert.ok(viewsText.includes('@sentropic/design-system-elements@0.24.2'), 'diagram-views banner notices include elements 0.24.2')
+  const viewsCode = viewsText.slice(viewsText.indexOf('*/\n') + 3)
+  assert.equal((viewsCode.match(/\\n/g) ?? []).length >= 70, true, 'Terser keeps escaped newlines in string constants')
+  assert.equal((viewsCode.match(/\r?\n/g) ?? []).length <= 2, true, 'Terser does not introduce raw multi-line string constants')
+  const focusWorkflow = readFileSync(join(kit, '../../../.github/workflows/focus-dossier.yml'), 'utf8')
+  assert.match(focusWorkflow, /npm --prefix packages\/h2a\/focus-kit ci --ignore-scripts/, 'Focus CI kit install uses --ignore-scripts')
 })
 
 test('the kit drawings are byte-identical to the DS renderDossierDiagramSvg', async () => {

@@ -35,7 +35,7 @@ jobs:
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/focus-build.test.js
       - name: Fresh H1 package template and build without checkout imports
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/distribution-increments.test.js
-      - run: npm --prefix packages/h2a/focus-kit ci --no-audit --no-fund
+      - run: npm --prefix packages/h2a/focus-kit ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix packages/h2a/focus-kit exec -- playwright install --with-deps chromium
       - name: Qualify the central browser on pinned Chromium
         run: |
