@@ -31,6 +31,16 @@ detailed:
   observation from 2026-12-20 with review clause on **2027-01-16**; owner clarification 2026-12-19 ~23:25,
   Track `01MA8TV8TZ36QBDZDQWGSQBCHZ`: « Pour le harnais - le minimum de 10 commit doit etre indicatif pour
   une PR »).
+- **Advisory upper cap on commits per PR** (`soft-upper-cap-commits`, owner decision 2026-12-20, Track
+  `01MA9QVCM5RHA6STNG7NZ0KA06`): **30 commits per PR** (or **50 commits** for homogeneous mechanical sweeps
+  such as renames and imports). **Never blocking** — keeps bisection and rebases manageable while allowing
+  large mechanical sweeps.
+- **High-risk classes go in dedicated PRs** (`high-risk-classes-policy`, owner decision 2026-12-20, Track
+  `01MA9QVCM5RHA6STNG7NZ0KA06`): isolate **trust, security, protocols, and CI/harness-policy** changes from
+  wide behavioral lots into dedicated PRs. Target **300 added production lines advisory** (never a blocking
+  CI gate), with **double AI review (two distinct model families)** and a **human alert** including
+  **executed test evidence**. Canonical repo-derived path list: `docs/specs/2026-12-19-pr-commit-size-observation.md`
+  (mirrored in `scripts/pr-size-observation.mjs`).
 - One logical change per commit, keeping **RED/GREEN pairs**; max ~10–15 files as a scope prompt, and
   **~150 production lines per commit is an advisory target** (non-blocking `::warning::`, not a hard failure).
   The merge-commit integrity check (no hand-resolved production files) stays blocking.

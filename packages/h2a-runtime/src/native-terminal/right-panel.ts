@@ -1,6 +1,8 @@
 import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
 import { paneLaneIdentifiers } from "../pane-core/sessions.js";
-import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webjobMappedState } from "./right-panel-webjobs.js";
+import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webLaneLines, webjobMappedState } from "./right-panel-webjobs.js";
+import { foldWebjobs } from "../subcontractors/webjobs-fold.js";
+import { projectWebLanes } from "../subcontractors/webjobs-lanes.js";
 import type { PaneWebjobRefresher, PaneWebjobSweep } from "./right-panel-webjobs.js";
 import {
   DEFAULT_PANEL_SIDE,
@@ -2511,6 +2513,7 @@ export class RightPanelController {
   /** QA-5 inc 8: the recurring expiry sweep, present only while the pane runs. */
   readonly #webjobSweep: { root: string; options: Omit<ConstructorParameters<typeof PaneWebjobSweeper>[0], "root"> };
   #webjobSweeper: PaneWebjobSweeper | undefined;
+  #webLanes: { atMs: number; lines: readonly string[] } | undefined;
   #snapshot: RightPanelSnapshot;
   #open = false;
   #focus = false;
@@ -2679,6 +2682,17 @@ export class RightPanelController {
   }
 
   stop(): void { this.#webjobSweeper?.dispose(); this.#webjobSweeper = undefined; }
+
+  /** Web lanes H2: a pure read of the shared ledger (any CLI), at most once per sweep interval. */
+  #webLaneLines(): readonly string[] {
+    const sweep = this.#webjobSweep;
+    if (sweep === undefined || sweep.root === "") return [];
+    const nowMs = sweep.options.nowMs();
+    if (this.#webLanes === undefined || Math.abs(nowMs - this.#webLanes.atMs) >= PANE_WEBJOB_SWEEP_INTERVAL_MS) {
+      this.#webLanes = { atMs: nowMs, lines: webLaneLines(projectWebLanes(foldWebjobs(sweep.root, { nowMs, bootId: undefined }), nowMs)) };
+    }
+    return this.#webLanes.lines;
+  }
 
   side(): PanelSide {
     return this.#side;
@@ -4685,6 +4699,7 @@ export class RightPanelController {
       });
     });
 
+    for (const line of this.#webLaneLines()) rows.push({ text: truncate(line, width) });
     for (const footer of this.#snapshot.footerRows ?? []) {
       rows.push({ text: truncate(footer, width) });
     }
