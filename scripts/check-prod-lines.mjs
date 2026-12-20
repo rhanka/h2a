@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Production-line gate (increment A0, ticket rhanka/h2a#826, design section 6).
-// Fails a PR that adds more than 150 production lines over its base.
+// Fails a PR if any non-merge commit adds more than 150 production lines or a merge commit
+// differs from the automatic merge on production-path files (G0; #826 design section 6).
 // Production lines = added lines in files outside the excluded classes:
 // tests (*.test.* / *.spec.*, test[s]/__tests__ dirs, test-* harness files),
 // fixtures (fixtures/__fixtures__ dirs), docs (docs dir, *.md/*.rst/...),
@@ -12,14 +13,16 @@
 // CI (increment C4a): --ci --base <sha> --head <sha> --pr <n>, each exactly once. --base is the
 // first parent of the event merge $GITHUB_SHA (--head its second); --head and --pr equal the
 // pull_request payload at $GITHUB_EVENT_PATH, whose base SHA is audit-only. Fixed 150 limit,
-// script-relative exemptions.
+// script-relative exemptions whose bytes must match the blob pinned in prod-lines-policy.mjs (G3).
 // Base defaults to $GITHUB_BASE_SHA, then $PROD_LINES_BASE, then origin/main.
 // Exit: 0 at or under the limit (or matching an audited exemption), 1 above it, 2 on errors.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readInventory, readNumstatZ } from './prod-lines-diff.mjs';
+import { EXEMPTIONS_BLOB } from './prod-lines-policy.mjs';
 
 export const MAX_PRODUCTION_LINES = 150;
 export const DEFAULT_EXEMPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), 'prod-lines-exemptions.json');
@@ -63,15 +66,25 @@ function assertRule(ok, message) {
   if (!ok) throw new Error(message);
 }
 
+const ENTRY_KEYS = ['pr', 'lot', 'headSha', 'ceiling', 'review', 'paths'];
+
+/** Git blob SHA-1 of raw bytes (`git hash-object` without filters). */
+export function gitBlobSha(bytes) {
+  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+}
+
 function validateExemption(entry, index) {
   const tag = `exemption[${index}]`;
-  assertRule(entry && typeof entry === 'object', `${tag} must be an object`);
+  assertRule(entry && typeof entry === 'object' && !Array.isArray(entry), `${tag} must be an object`);
+  const unknown = Object.keys(entry).filter((key) => !ENTRY_KEYS.includes(key));
+  assertRule(unknown.length === 0, `${tag} has unexpected keys: ${unknown.join(', ')}`);
   assertRule(Number.isInteger(entry.pr) && entry.pr >= 1, `${tag}.pr must be a positive integer`);
   assertRule(typeof entry.lot === 'string' && entry.lot.trim(), `${tag}.lot must be a non-empty string`);
   assertRule(typeof entry.headSha === 'string' && HEX_SHA_40.test(entry.headSha), `${tag}.headSha must be 40-char hex`);
   assertRule(Number.isInteger(entry.ceiling) && entry.ceiling >= 1, `${tag}.ceiling must be a positive integer`);
   assertRule(typeof entry.review === 'string' && entry.review.trim(), `${tag}.review must be a non-empty string`);
   assertRule(Array.isArray(entry.paths) && entry.paths.length > 0, `${tag}.paths must be a non-empty array`);
+  assertRule(entry.paths.every((p) => typeof p === 'string' && p), `${tag}.paths must hold non-empty strings`);
   const paths = entry.paths.map(normalizePath);
   const validPaths = new Set(paths).size === paths.length && paths.every((p) => isProductionPath(p));
   assertRule(validPaths, `${tag}.paths must list unique production paths`);
@@ -85,10 +98,18 @@ function validateExemption(entry, index) {
   };
 }
 
-export function loadExemptions(filePath = DEFAULT_EXEMPTIONS_PATH) {
-  const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-  assertRule(parsed && Array.isArray(parsed.exemptions), `exemptions file ${filePath} requires an exemptions array`);
-  return parsed.exemptions.map(validateExemption);
+/** With `blob`, the bytes read must hash to that pinned Git blob before they are parsed (G3). */
+export function loadExemptions(filePath = DEFAULT_EXEMPTIONS_PATH, { blob = null } = {}) {
+  const bytes = readFileSync(filePath);
+  const actual = gitBlobSha(bytes);
+  assertRule(blob === null || actual === blob, `exemptions file ${filePath} is blob ${actual}, pinned ${blob}`);
+  const parsed = JSON.parse(bytes.toString('utf8'));
+  const shape = parsed && typeof parsed === 'object' && Array.isArray(parsed.exemptions);
+  assertRule(shape && Object.keys(parsed).length === 1, `exemptions file ${filePath} requires only an exemptions array`);
+  const entries = parsed.exemptions.map(validateExemption);
+  const keys = new Set(entries.map((e) => `${e.pr}:${e.headSha}`));
+  assertRule(keys.size === entries.length, `exemptions file ${filePath} repeats a PR/head exemption key`);
+  return entries;
 }
 
 export function findExemption(exemptions, { pr, headSha, paths }) {
@@ -117,10 +138,65 @@ export function evaluate(entries, limit = MAX_PRODUCTION_LINES, options = {}) {
   return { total, rawTotal, limit, ok: Boolean(exemption), files, exemption };
 }
 
+const HEX_TREE_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const MAX_DIFF_BUFFER = 67108864;
+
+function listCommits(base, head, cwd) {
+  const out = git(['rev-list', '--parents', '--reverse', `${base}..${head}`], { cwd }).trim();
+  if (!out) return [];
+  return out.split('\n').map((line) => {
+    const [sha, ...parents] = line.split(' ');
+    return { sha, parents };
+  });
+}
+
+function checkMergeCommit(sha, parents, cwd) {
+  assertRule(parents.length === 2, `merge commit ${sha} has ${parents.length} parents; only 2-parent merges are supported`);
+  const mt = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '-z', parents[0], parents[1]], {
+    cwd, encoding: 'utf8', maxBuffer: MAX_DIFF_BUFFER,
+  });
+  if (mt.error) throw new Error(`git merge-tree failed: ${mt.error.message}`);
+  if (mt.status !== 0 && mt.status !== 1) throw new Error(`git merge-tree failed for ${sha}: ${String(mt.stderr || '').trim()}`);
+  const tokens = mt.stdout.split('\0');
+  const autoTree = tokens[0];
+  assertRule(HEX_TREE_SHA.test(autoTree), `git merge-tree returned invalid tree for ${sha}`);
+  const commitTree = git(['rev-parse', '--verify', `${sha}^{tree}`], { cwd }).trim();
+  const changed = new Set();
+  if (mt.status === 1) {
+    for (let i = 1; i < tokens.length && tokens[i] !== ''; i++) changed.add(tokens[i]);
+  }
+  if (autoTree !== commitTree) {
+    const diffOut = git(['diff-tree', '-r', '--name-only', '-z', '--no-renames', autoTree, commitTree], { cwd, maxBuffer: MAX_DIFF_BUFFER });
+    for (const part of diffOut.split('\0')) if (part) changed.add(part);
+  }
+  const prodPaths = [...changed].filter((p) => isProductionPath(p)).sort();
+  return { sha, merge: true, total: 0, ok: prodPaths.length === 0, prodPaths, files: [] };
+}
+
+/** Per-commit gate (G0): every non-merge commit in base..head must stay <= limit; merge commits
+ * may differ from the automatic merge only on non-production paths. Exemptions keep PR-head scope. */
+export function evaluateCommits(base, head, limit = MAX_PRODUCTION_LINES, options = {}) {
+  const { pr = null, exemptions = [], cwd = process.cwd() } = options;
+  const prInv = readInventory(base, head, { cwd, isProductionPath });
+  const prResult = evaluate(prInv.rows, limit, { pr, headSha: prInv.head, exemptions });
+  const commits = listCommits(prInv.mergeBase, prInv.head, cwd).map(({ sha, parents }) => {
+    if (parents.length === 0) throw new Error(`root commit ${sha} is not supported`);
+    if (parents.length > 1) return checkMergeCommit(sha, parents, cwd);
+    const inv = readInventory(parents[0], sha, { cwd, isProductionPath });
+    const res = evaluate(inv.rows, limit);
+    return { sha, merge: false, total: res.total, ok: res.ok, prodPaths: [], files: res.files };
+  });
+  const badMerges = commits.filter((c) => c.merge && !c.ok);
+  const overCommits = commits.filter((c) => !c.merge && !c.ok);
+  const exemption = overCommits.length > 0 && prResult.exemption ? prResult.exemption : null;
+  const ok = badMerges.length === 0 && (overCommits.length === 0 || Boolean(exemption));
+  return { ...prResult, ok, exemption, commits, badMerges, overCommits };
+}
+
 function git(args, options = {}) {
   const result = spawnSync('git', args, { encoding: 'utf8', ...options });
   if (result.error) throw new Error(`git ${args[0]} failed: ${result.error.message}`);
-  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${(result.stderr || '').trim()}`);
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${String(result.stderr || '').trim()}`);
   return result.stdout;
 }
 
@@ -153,11 +229,11 @@ export function parseCiArgs(argv, env = process.env) {
   return { base, head, pr: Number(pr) };
 }
 
-export function main(argv = process.argv.slice(2), env = process.env) {
+export function main(argv = process.argv.slice(2), env = process.env, blob = null) {
   if (argv[0] === '--ci') {
     try {
       const ci = parseCiArgs(argv.slice(1), env);
-      return main(['--base', ci.base, '--head', ci.head, '--pr', String(ci.pr)], {});
+      return main(['--base', ci.base, '--head', ci.head, '--pr', String(ci.pr)], {}, EXEMPTIONS_BLOB);
     } catch (error) {
       console.error(`check-prod-lines: ${error.message}`);
       return 2;
@@ -193,18 +269,29 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     return 2;
   }
   try {
-    const exemptions = loadExemptions(exemptionsPath);
-    const { head: headSha, rows: entries } = readInventory(base, head, { isProductionPath });
-    const result = evaluate(entries, limit, { pr, headSha, exemptions });
+    const exemptions = loadExemptions(exemptionsPath, { blob });
+    const result = evaluateCommits(base, head, limit, { pr, exemptions });
     console.log(`Production lines added: ${result.total} (limit ${result.limit})`);
     for (const file of result.files) console.log(`  ${file.additions}\t${file.path}`);
+    if (result.commits.length > 0) {
+      console.log(`Commits checked: ${result.commits.length} (per-commit limit ${result.limit})`);
+      for (const c of result.commits) {
+        const tag = c.merge ? (c.ok ? 'merge ok' : `merge diff: ${c.prodPaths.join(', ')}`) : `${c.total} lines`;
+        console.log(`  ${c.sha.slice(0, 12)}\t${tag}`);
+      }
+    }
     if (result.exemption) {
       const ex = result.exemption;
       const scope = `PR #${ex.pr} lot ${ex.lot} head ${ex.headSha}`;
       console.log(`Exemption applied: ${scope} (${result.total}/${ex.ceiling} lines; ${ex.review})`);
     }
     if (!result.ok) {
-      console.error(`::error::Production lines added (${result.total}) exceed the limit (${result.limit}) by ${result.total - result.limit}; split the PR (ticket rhanka/h2a#826, increment A0).`);
+      for (const c of result.badMerges) {
+        console.error(`::error::Merge commit ${c.sha.slice(0, 12)} differs from automatic merge on production paths: ${c.prodPaths.join(', ')} (G0).`);
+      }
+      for (const c of result.overCommits) {
+        console.error(`::error::Commit ${c.sha.slice(0, 12)} adds ${c.total} production lines (limit ${result.limit}, +${c.total - result.limit}); split the commit (ticket rhanka/h2a#826, G0).`);
+      }
       return 1;
     }
     return 0;

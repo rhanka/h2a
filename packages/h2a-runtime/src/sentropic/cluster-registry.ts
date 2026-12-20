@@ -101,6 +101,8 @@ function updateRegistry(path: string, alias?: string): ClusterRegistry {
   }
 }
 export const loadClusterRegistry = (path: string): ClusterRegistry => readRegistry(path) ?? updateRegistry(path);
+/** The registry as stored, or its initial display in memory: never written (status and alias resolution are reads). */
+const peekClusterRegistry = (path: string): ClusterRegistry => readRegistry(path) ?? predefinedRegistry();
 function findCluster(registry: ClusterRegistry, alias: string | null): ClusterRecord {
   if (alias === null) throw new SentropicPublishError("usage", "No default cluster. Pass --cluster or run h2a cluster use.");
   const entry = registry.clusters.find((cluster) => cluster.alias === alias);
@@ -145,7 +147,7 @@ export function registerClusterCommand(program: Command, {
     .action((alias: string) => run(() => updateRegistry(path, alias)));
   /** The registry half of `cluster status`: default, trust and redacted auth state per cluster. A `--federation` name with no registry entry yet is shown as declared. */
   function registryLines(explicitAlias?: string): string[] {
-    const registry = loadClusterRegistry(path);
+    const registry = peekClusterRegistry(path);
     const alias = explicitAlias ?? registry.defaultAlias;
     const entries = alias === null ? registry.clusters : [registry.clusters.find((entry) => entry.alias === alias) ?? { alias, trust: "declared" }];
     return [`Default cluster: ${registry.defaultAlias ?? "none"}`, ...entries.map((entry) => `${entry.alias}: ${entry.trust}`), ...entries.map((entry) => `${entry.alias}: ${authStateLine(deps, entry.alias)}`)];
@@ -153,9 +155,9 @@ export function registerClusterCommand(program: Command, {
 
   /** `--cluster`, or the selected default cluster (`null` when none is selected). A federation the publish config declares is a cluster name too. */
   function resolveAlias(explicit?: string): string | null {
-    if (explicit === undefined) return loadClusterRegistry(path).defaultAlias;
+    if (explicit === undefined) return peekClusterRegistry(path).defaultAlias;
     if (readSentropicUserConfig(deps.env, deps.homeDir()).federations.some((entry) => entry.name === explicit)) return explicit;
-    return findCluster(loadClusterRegistry(path), explicit).alias;
+    return findCluster(peekClusterRegistry(path), explicit).alias;
   }
   registerClusterAuthVerbs(cluster, deps, resolveAlias, registryLines);
 }
