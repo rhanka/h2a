@@ -4,7 +4,8 @@ import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
 import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
-import { claimJournal, foldActiveClaims, normalizeGitCommonDir } from "./claims.js";
+import { claimJournal, foldActiveClaims, normalizeGitCommonDir, type ConductorGrantAssurance } from "./claims.js";
+import { resolveActiveOperatorGrant } from "./operator-seat-grant.js";
 import type { H2ASession } from "../../session.js";
 
 /** One live in-workspace agent. */
@@ -34,6 +35,13 @@ export interface ConductorResolution {
   readonly workspaceId: string;
   readonly conductor: string | null;
   readonly claimedBy: string | null;
+  /** Set to "operator-grant" when the seat is held via an operator grant rather than a verified claim. */
+  readonly assurance?: ConductorGrantAssurance;
+  /** false when the seat is held via an operator grant (no #1098 provider proof). */
+  readonly providerVerified?: boolean;
+  readonly grantId?: string;
+  readonly grantedBy?: string;
+  readonly expiresAt?: string;
   /**
    * All live sessions whose workspace.id matches (canonical-compared) the
    * requested workspaceId. The conductor (if any) is also in this list.
@@ -130,7 +138,27 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     const standing = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common });
     const claim = standing[0], snapshot = { ...result, standing, revision };
     if (standing.length > 1) return { ...snapshot, reason: "multiple-claims-reconciliation-required" };
-    if (!claim) return snapshot;
+    const grantEval = resolveActiveOperatorGrant({
+      root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common,
+      inWorkspace, now: now ?? Date.now()
+    });
+    if (grantEval.error) return { ...snapshot, reason: grantEval.error };
+    if (claim && grantEval.grant) return { ...snapshot, reason: "multiple-claims-reconciliation-required" };
+    if (!claim) {
+      if (grantEval.grant) {
+        return {
+          ...snapshot,
+          conductor: grantEval.grant.grantee.instance,
+          claimedBy: null,
+          assurance: "operator-grant",
+          providerVerified: false,
+          grantId: grantEval.grant.decisionId,
+          grantedBy: grantEval.grant.grantor.instance,
+          expiresAt: grantEval.grant.expiresAt
+        };
+      }
+      return grantEval.bindingMismatch ? { ...snapshot, reason: "operator-grant-binding-mismatch" } : snapshot;
+    }
     const matches = inWorkspace.filter(s => canonicalAddress(s.instance) === canonicalAddress(claim.instance));
     const event = events.find(e => e.at === claim.at && e.instance === claim.instance && normalizeGitCommonDir(e.gitCommonDir) === common && [targetId, ...aliases].includes(canonicalAddress(e.workspaceId)));
     if (matches.length !== 1 || (event?.sessionId && event.sessionId !== matches[0].sessionId)) return { ...snapshot, reason: "claim-dormant" };

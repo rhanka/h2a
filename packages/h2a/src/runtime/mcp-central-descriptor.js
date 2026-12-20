@@ -941,6 +941,84 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "h2a_conductor_grant",
+    "description": "Grant the conductor piloting seat of a workspace to an existing live central-attached session (delegated to the fleet operator session; signed with the caller's active registered Ed25519 key, grantor != grantee). Piloting only: h2a_trust and agent-switch over central stay refused. Mandatory TTL (default 4h, max 24h), renewable by a new grant, revocable with h2a_conductor_revoke.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The grantee instance id (perennial, host:label:uuid12). Must differ from the caller."
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Workspace id in ws:<sha256> form. Mutually exclusive with workspacePath."
+        },
+        "workspacePath": {
+          "type": "string",
+          "description": "Main repository root path; resolved to a workspaceId and gitCommonDir."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Non-empty justification for the operator grant (max 500 chars)."
+        },
+        "ttlMs": {
+          "type": "number",
+          "description": "Optional TTL in milliseconds (default 14400000 = 4h, max 86400000 = 24h). Mutually exclusive with expiresAt."
+        },
+        "expiresAt": {
+          "type": "string",
+          "description": "Optional ISO-8601 UTC expiry timestamp (max 24h from now). Mutually exclusive with ttlMs."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Optional exact grantee live sessionId to verify/bind."
+        },
+        "keyId": {
+          "type": "string",
+          "description": "Optional exact active grantee keyId (64-hex SPKI digest) to verify/bind."
+        },
+        "attachmentId": {
+          "type": "string",
+          "description": "Optional exact central attachmentId to verify/bind against the grantee presence."
+        }
+      },
+      "required": [
+        "instance",
+        "reason"
+      ]
+    }
+  },
+  {
+    "name": "h2a_conductor_revoke",
+    "description": "Revoke a previously issued operator conductor seat grant by grantId (signed with the caller's active registered Ed25519 key; grantee cannot self-revoke). Effective immediately on the next conductorFor read.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "grantId": {
+          "type": "string",
+          "description": "The grant decisionId returned by h2a_conductor_grant."
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Optional workspace id in ws:<sha256> form to cross-check the grant."
+        },
+        "workspacePath": {
+          "type": "string",
+          "description": "Optional main repository root path to cross-check the grant."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Non-empty justification for revoking the grant (max 500 chars)."
+        }
+      },
+      "required": [
+        "grantId",
+        "reason"
+      ]
+    }
+  },
+  {
     "name": "h2a_conductor_launch_check",
     "description": "DRY-RUN (D3): poll track workspace-activity and return a recommendation to launch a conductor if work is durably stalled and no conductor is live. h2a does NOT spawn anything — this is advisory only. The launch is parked pending a spawn policy and remote-trigger support. Returns: { workspaceId, trackAvailable, conductor, conductorLive, pending, stalled, recommendation, reason, suggestedHosts? }.",
     "inputSchema": {

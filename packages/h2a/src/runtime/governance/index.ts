@@ -12,9 +12,23 @@ export {
   foldActiveClaims,
   reassertHeldConductorClaim,
   CLAIM_CONFLICT_CODE,
+  OPERATOR_GRANT_ASSURANCE,
+  DEFAULT_GRANT_TTL_MS,
+  MAX_GRANT_TTL_MS,
   type ClaimReassertResult,
-  type ConductorClaimEvent
+  type ConductorClaimEvent,
+  type ConductorGrantAssurance,
+  type ConductorGrantorRef,
+  type ConductorGranteeRef
 } from "./claims.js";
+
+export {
+  grantConductorSeat,
+  revokeConductorSeat,
+  resolveActiveOperatorGrant,
+  type GrantConductorSeatInput,
+  type RevokeConductorSeatInput
+} from "./operator-seat-grant.js";
 
 export {
   reassertAttachment,

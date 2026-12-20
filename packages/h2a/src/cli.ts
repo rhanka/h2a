@@ -347,7 +347,9 @@ import {
   type H2AEnrollmentChallenge
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
+import { grantConductorSeat, revokeConductorSeat } from "./runtime/governance/operator-seat-grant.js";
 import { reconcileDeadConductorClaim } from "./runtime/governance/reconcile.js";
+import { privateOperatorFile } from "./runtime/identity/operator-grant.js";
 import { CHILD_MARKERS } from "./runtime/trust/role-proof.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
@@ -617,6 +619,8 @@ export function renderCliHelp(
     "  h2a agent switch <self> (--ready | --release | --claim) <envelope-id>",
     "  h2a subcontractor --help  (workspace trust, hooks, seats, launch and audit)",
     "  h2a conductor [--workspace <id|path>] [--root <path>]   (show the standing claim, live candidates and clone election)",
+    "  h2a conductor grant --instance <grantee> --workspace <id|path> --grantor <operator> --reason <text> [--grantor-signing-key <pem>] [--ttl-ms <ms> | --expires-at <iso>] [--session-id <id>] [--key-id <hex>] [--attachment-id <id>] [--root <path>]   (operator grant of piloting seat; default 4h, max 24h)",
+    "  h2a conductor revoke --grant <grantId> --grantor <operator> --reason <text> [--workspace <id|path>] [--grantor-signing-key <pem>] [--root <path>]   (revoke an operator grant immediately)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
     "  h2a doctor no-tmp [--audit]   (check lane processes; audit recent host temp entries and notify conductors)",
@@ -6296,7 +6300,8 @@ function cmdConductor(
   // command and DROP --workspace, silently defaulting to cwd. Prepend a
   // placeholder so all flags parse from the full argv in the no-subverb case.
   const sub =
-    argv[0] === "claim" || argv[0] === "release" || argv[0] === "reconcile" ? argv[0] : undefined;
+    argv[0] === "claim" || argv[0] === "release" || argv[0] === "reconcile" || argv[0] === "grant" || argv[0] === "revoke"
+      ? argv[0] : undefined;
   const { flags } = parseFlags(sub ? argv : ["", ...argv]);
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
@@ -6338,6 +6343,83 @@ function cmdConductor(
     } catch (error) {
       streams.stderr.write(`h2a conductor reconcile: ${(error as Error).message}\n`);
       return 1;
+    }
+  }
+
+  // Subverbs: grant / revoke — operator seat grant delegated to the fleet
+  // operator session (swarm). Signed with the grantor instance's active key;
+  // NO ownerTerminalRefusal (child/background session markers remain refused).
+  if (sub === "grant" || sub === "revoke") {
+    const env = options.env ?? process.env;
+    if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some((k) => env[k]?.trim())) {
+      streams.stderr.write(`h2a conductor ${sub}: trust-caller-subagent-forbidden: child or background sessions cannot run operator ${sub}\n`);
+      return 2;
+    }
+    const grantorInstance = flags.grantor || env.H2A_INSTANCE;
+    if (!grantorInstance || !flags.reason) {
+      streams.stderr.write(`h2a conductor ${sub}: --grantor <operator> and --reason <text> are required\n`);
+      return 1;
+    }
+    if (sub === "grant" && !flags.instance) {
+      streams.stderr.write("h2a conductor grant: --instance <grantee> is required\n");
+      return 1;
+    }
+    if (sub === "revoke" && !flags.grant) {
+      streams.stderr.write("h2a conductor revoke: --grant <grantId> is required\n");
+      return 1;
+    }
+    const keyPath = flags["grantor-signing-key"] || identityKeyPaths(root, grantorInstance).privateKeyPath;
+    let privateKeyPem: string | undefined;
+    try {
+      privateKeyPem = privateOperatorFile(keyPath);
+    } catch (error) {
+      streams.stderr.write(`h2a conductor ${sub}: ${(error as Error).message}\n`);
+      return 2;
+    }
+    if (!privateKeyPem) {
+      streams.stderr.write(`h2a conductor ${sub}: grantor signing key not found: ${keyPath}\n`);
+      return 2;
+    }
+    const workspaceId = flags.workspace?.startsWith("ws:") ? flags.workspace : undefined;
+    const workspacePath = flags.workspace?.startsWith("ws:") ? undefined : flags.workspace || cwd();
+    const grantor = { instance: grantorInstance, privateKeyPem };
+    try {
+      if (sub === "grant") {
+        let ttlMs: number | undefined;
+        if (flags["ttl-ms"] !== undefined) {
+          ttlMs = Number(flags["ttl-ms"]);
+          if (!Number.isSafeInteger(ttlMs)) {
+            streams.stderr.write(`h2a conductor grant: invalid --ttl-ms: ${flags["ttl-ms"]}\n`);
+            return 1;
+          }
+        }
+        const result = grantConductorSeat({
+          root, grantor, instance: flags.instance!,
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(workspacePath ? { workspacePath } : {}),
+          reason: flags.reason,
+          ...(ttlMs !== undefined ? { ttlMs } : {}),
+          ...(flags["expires-at"] ? { expiresAt: flags["expires-at"] } : {}),
+          ...(flags["session-id"] ? { sessionId: flags["session-id"] } : {}),
+          ...(flags["key-id"] ? { keyId: flags["key-id"] } : {}),
+          ...(flags["attachment-id"] ? { attachmentId: flags["attachment-id"] } : {}),
+          env
+        });
+        streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return 0;
+      }
+      const result = revokeConductorSeat({
+        root, grantor, grantId: flags.grant!,
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(workspacePath ? { workspacePath } : {}),
+        reason: flags.reason,
+        env
+      });
+      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      streams.stderr.write(`h2a conductor ${sub}: ${(error as Error).message}\n`);
+      return 2;
     }
   }
 
