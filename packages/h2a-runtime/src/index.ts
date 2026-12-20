@@ -7040,6 +7040,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     .option("--interactive", "keep a detached Vibe prompt in interactive mode")
     .option("--idle-timeout-ms <ms>", "headless Vibe idle watchdog delay in milliseconds (default 120000)")
     .option("--max-duration-ms <ms>", "headless Vibe total run budget in milliseconds (default 3600000, ceiling 10800000)")
+    .option("--completion-marker <marker>", "headless Vibe completion marker required on final line (default DONE)")
+    .option("--max-resumes <count>", "headless Vibe bounded session resume attempts on missing marker (default 4, max 10)")
     .option("--json", "emit one machine-readable h2a.run.result object")
     .option(
       "--llm-gateway",
@@ -7092,6 +7094,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           launchBudgetMs?: string;
           idleTimeoutMs?: string;
           maxDurationMs?: string;
+          completionMarker?: string;
+          maxResumes?: string;
           interactive?: boolean;
         },
       ) => {
@@ -7212,6 +7216,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        if ((opts.completionMarker !== undefined || opts.maxResumes !== undefined) && !vibeHeadless) {
+          process.stderr.write("[h2a] --completion-marker/--max-resumes require a headless Vibe run\n");
+          process.exitCode = 2;
+          return;
+        }
         if (vibeHeadless) {
           if (opts.role !== undefined && opts.role !== "build" && opts.role !== "review") {
             process.stderr.write("[h2a] Vibe headless is reserved for delegated builds and reviews\n");
@@ -7238,6 +7247,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(opts.model ? { model: opts.model } : {}), ...(opts.effort ? { effort: opts.effort } : {}),
             ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: Number(opts.idleTimeoutMs) } : {}),
             ...(opts.maxDurationMs !== undefined ? { maxDurationMs: Number(opts.maxDurationMs) } : {}),
+            ...(opts.completionMarker !== undefined ? { completionMarker: opts.completionMarker } : {}),
+            ...(opts.maxResumes !== undefined ? { maxResumes: /^\d+$/.test(opts.maxResumes) ? Number(opts.maxResumes) : Number.NaN } : {}),
           }, authorizeVibe);
           if (opts.json) process.stdout.write(`${JSON.stringify(result)}\n`);
           if (result.state === "not-started") {
