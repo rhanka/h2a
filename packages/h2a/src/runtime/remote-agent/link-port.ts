@@ -32,7 +32,7 @@ export interface LinkPort {
   close(): Promise<void>;
 }
 export function remoteLinkGate(root: string, env: Readonly<Record<string, string | undefined>> = process.env): LinkGate {
-  return () => (!isRemoteControlEnabled(env) ? REMOTE_CONTROL_DISABLED_REASON : isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(root).kill ? "killed" : undefined);
+  return () => (isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(root).kill ? "killed" : !isRemoteControlEnabled(env) ? REMOTE_CONTROL_DISABLED_REASON : undefined);
 }
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const fits = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max && Buffer.byteLength(value, "utf8") <= max;

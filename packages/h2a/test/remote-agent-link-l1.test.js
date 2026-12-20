@@ -33,7 +33,7 @@ test("flag off or kill set refuses every exchange and the transport is not calle
   const peer = createFakeLinkPeer();
   const root = join(base, "killed");
   const calls = (port) => Promise.all([port.publishSnapshot({}), port.publishTurns("s-1", 0, []), port.publishScreen("s-1", ""), port.claimIntents(null, 0), port.settleIntent("i-1", { outcome: "done" })]);
-  for (const [env, reason] of [[{}, "remote-control-disabled"], [{ H2A_REMOTE_CONTROL: "true" }, "remote-control-disabled"], [{ ...ON, H2A_REMOTE_OFF: "1" }, "killed"]]) {
+  for (const [env, reason] of [[{ H2A_REMOTE_CONTROL: "0" }, "remote-control-disabled"], [{ H2A_REMOTE_CONTROL: "true" }, "remote-control-disabled"], [{ ...ON, H2A_REMOTE_OFF: "1" }, "killed"]]) {
     for (const reply of await calls(createLinkPort(peer.transport, remoteLinkGate(root, env)))) assert.deepEqual(reply, { ok: false, reason });
   }
   const port = createLinkPort(peer.transport, remoteLinkGate(root, ON));
