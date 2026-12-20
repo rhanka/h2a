@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { TerminalReplayBuffer } from "./replay-buffer.js";
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 
 describe("TerminalReplayBuffer", () => {
   it("should preserve modes and a split escape sequence across replay eviction", () => {

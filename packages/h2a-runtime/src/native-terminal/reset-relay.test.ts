@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { NATIVE_TERMINAL_RESET_MARKER, TerminalResetRelay } from "./reset-relay.js";
+import { NATIVE_TERMINAL_RESET_MARKER, TerminalResetRelay } from "@sentropic/cluster-mesh/workstation/terminal";
 import { TerminalReplayBuffer } from "./replay-buffer.js";
 
 it("should replace split wrapper requests with exactly the resets before the next prompt", () => {

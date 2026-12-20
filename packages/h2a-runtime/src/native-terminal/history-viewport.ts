@@ -4,7 +4,7 @@
  * the session area. Nothing here reaches the session: these frames are
  * painted locally, the session never receives a byte from them.
  */
-import { plainRow } from "./screen-shadow.js";
+import { plainRow } from "@sentropic/cluster-mesh/workstation/terminal";
 
 const SYNC_BEGIN = "\x1b[?2026h";
 const SYNC_END = "\x1b[?2026l";

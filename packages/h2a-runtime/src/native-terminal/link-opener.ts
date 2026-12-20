@@ -8,9 +8,9 @@
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 
-import { validateLinkTarget } from "./session-links.js";
+import { validateLinkTarget } from "@sentropic/cluster-mesh/workstation/terminal";
 
-export { validateLinkTarget } from "./session-links.js";
+export { validateLinkTarget } from "@sentropic/cluster-mesh/workstation/terminal";
 
 export type LinkSpawn = (
   command: string,

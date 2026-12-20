@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import type * as NodePty from "node-pty";
 import { NativeTerminalHostSupervisor } from "./supervisor.js";
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 import { LOCAL_WRAPPER } from "../tmux.js";
 
 const pty: typeof NodePty = createRequire(import.meta.url)("node-pty");

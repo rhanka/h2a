@@ -46,7 +46,7 @@ import {
 import { createSessionView, type SessionViewStatusBar } from "./session-view.js";
 import { readStationState } from "./station-state.js";
 import { runStation } from "./station.js";
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod

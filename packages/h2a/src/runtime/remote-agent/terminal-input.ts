@@ -25,7 +25,7 @@ import {
 import {
   createTerminalReplyFilter,
   type TerminalReplyFilter
-} from "./terminal-reply-filter.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
 import type { TrunkChannelContext, TrunkTerminalConsumer } from "./trunk-client.js";
 import {
   TERMINAL_INPUT_MAX_BYTES,

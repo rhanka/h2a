@@ -1,4 +1,4 @@
-import type { MouseEncoding, MouseTrackingMode } from "./terminal-modes.js";
+import type { MouseEncoding, MouseTrackingMode } from "@sentropic/cluster-mesh/workstation/terminal";
 import { paneLaneIdentifiers } from "../pane-core/sessions.js";
 import { PANE_WEBJOB_SWEEP_INTERVAL_MS, PaneWebjobSweeper, formatSubcontractedRow, isWebjobOrigin, webLaneLines, webjobMappedState } from "./right-panel-webjobs.js";
 import { foldWebjobs } from "../subcontractors/webjobs-fold.js";

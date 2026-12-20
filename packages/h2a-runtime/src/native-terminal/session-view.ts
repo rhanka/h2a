@@ -13,15 +13,15 @@ import {
   H2A_OUTER_MOUSE_ENABLE,
   H2A_OUTER_MOUSE_RESET,
   TerminalModeTracker,
-} from "./terminal-modes.js";
-import { TerminalResetRelay } from "./reset-relay.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { TerminalResetRelay } from "@sentropic/cluster-mesh/workstation/terminal";
 import { ReplayFilter } from "./replay-filter.js";
 import {
   catchUpWouldScroll,
   condenseCatchUp,
   type CondensedCatchUp,
 } from "./catch-up-screen.js";
-import { composeScreenPaint, type ScreenFrame } from "./screen-shadow.js";
+import { composeScreenPaint, type ScreenFrame } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   OBSERVER_INPUT_PENDING_TIMEOUT_MS,
   ObserverInputClassifier,
