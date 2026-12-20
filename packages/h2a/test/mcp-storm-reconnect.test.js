@@ -33,6 +33,24 @@ test('M-a3: registry-bridge is routed through the bin.ts fast path, not bin-heav
     'registry-bridge fast path must not import bin-heavy.js');
 });
 
+// M-a4: degraded stdio instead of exit 2 on transient central_unavailable.
+test('M-a4: cli-registry.ts does not exit 2 on transient central_unavailable (source check)', () => {
+  const ROOT = process.cwd();
+  const src = readFileSync(join(ROOT, 'packages', 'h2a', 'src', 'registry', 'cli-registry.ts'), 'utf8');
+  // The diagnose() catch must NOT return refuse("central_unavailable") — it
+  // must set up a degraded startup and continue to delegation.
+  const diagnoseCatch = src.slice(src.indexOf('} catch (error) {'), src.indexOf('if (!centralDiagnosis.admitted'));
+  assert.ok(!diagnoseCatch.includes('return refuse("central_unavailable"'),
+    'diagnose() catch must not refuse central_unavailable (M-a4: degrade instead of exit 2)');
+  // The failedPing() catch must NOT return refuse — it must set unavailable = true.
+  const pingCatch = src.slice(src.indexOf('catch (error) {', src.indexOf('failedPing')), src.indexOf('if (unavailable)'));
+  assert.ok(!pingCatch.includes('return refuse('),
+    'failedPing() catch must not refuse (M-a4: treat as unavailable, degrade)');
+  // The operator pause refusal must be PRESERVED (security gate).
+  assert.ok(src.includes('operator pause active at'),
+    'operator pause refusal must be preserved (intentional stop)');
+});
+
 test('M-a1 part 1: initialize answers locally within 500ms when central handshake is delayed beyond 1.5s', async t => {
   let tick = null;
   const interval = globalThis.setInterval;
