@@ -412,6 +412,18 @@ function assertC1aEventContract(source) {
         title: { from: 'previous title' },
       },
     })],
+    ['edited retarget from MAIN to main + title (exact main target qualifies)', makePrContext({
+      runId: '50423800009',
+      action: 'edited',
+      baseRef: 'main',
+      baseSha: SHA_B2,
+      headSha: SHA_H1,
+      mergeSha: SHA_M2,
+      changes: {
+        base: { ref: { from: 'MAIN' }, sha: { from: SHA_B1 } },
+        title: { from: 'previous title' },
+      },
+    })],
     ['edited ambiguous (no changes payload)', makePrContext({ runId: '50423800003', action: 'edited' })],
     ['edited ambiguous (empty changes object)', makePrContext({ runId: '50423800004', action: 'edited', changes: {} })],
     ['edited ambiguous (unknown changes key)', makePrContext({
