@@ -69,7 +69,8 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // Remote identity (increment 1): adds `h2a remote identity [--config-dir <path>] [--json]`
 // (+53 bytes, cli.ts renderCliHelp only).
 // Remote identity --create (increment 2): adds `[--create]` (+11 bytes, cli.ts renderCliHelp only).
-const CORE_HELP_SHA256 = "d1342df288882be9b59dfce9b609cddcb7b7cd7dc7e580b5662043cc9971dc56";
+// PR-A / A2 (B4): remote control enabled by default (+1541 bytes: 8 remote verbs shown, `enrol` line and `needs H2A_REMOTE_CONTROL=1` removed).
+const CORE_HELP_SHA256 = "56704b12a69a88f2bf5c82f2fb8c9c592615e79d8778cae7a544851e8a2a18f6";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -196,7 +197,8 @@ function assertCoreHelp(result) {
   // + 11 for `[--create]` on `h2a remote identity` (increment 2).
   // + 116 for the `h2a sessions --muse` usage line.
   // - 94 for the claim-based conductor help line (#1098).
-  assert.equal(Buffer.byteLength(result.stdout), 17719);
+  // + 1541 for PR-A / A2 (B4): remote control verbs shown by default (no `enrol`, no `needs H2A_REMOTE_CONTROL=1`).
+  assert.equal(Buffer.byteLength(result.stdout), 19260);
 }
 
 function assertMissingRuntime(result, firstToken) {
