@@ -3228,9 +3228,9 @@ export async function runNativeTerminalOp(
           }
           throw error;
         }
-        const { socketPath: _droppedStateSocket, generation: _droppedStateGeneration, ...stateRest } = state as Record<string, unknown>;
-        emit({ ...stateRest, hostPid: ping.hostPid, socketPath: launchSocket, generation: ping.generation,
-          launchFence: ping.launchFence === true });
+        // The create reply generation is projected as received: the provider binding validates it, never the ping value.
+        const { socketPath: _droppedStateSocket, ...stateRest } = state as Record<string, unknown>;
+        emit({ ...stateRest, hostPid: ping.hostPid, socketPath: launchSocket, launchFence: ping.launchFence === true });
         return 0;
       } finally {
         client.close();

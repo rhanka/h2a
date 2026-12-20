@@ -47,17 +47,17 @@ export type PtyProcess = Readonly<{
 }>;
 
 /** Linux's kernel view of the PTY. CPU and comm play no part in it. */
-export function readPtyProcess(pid: number): PtyProcess | undefined {
+export function readPtyProcess(pid: number, stat?: string): PtyProcess | undefined {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try {
-    const contents = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const contents = stat ?? readFileSync(`/proc/${pid}/stat`, "utf8");
     const close = contents.lastIndexOf(")");
-    if (close < 0 || Number(contents.slice(0, contents.indexOf(" "))) !== pid) return undefined;
+    if (close < 0 || !contents.startsWith(`${pid} (`) || contents[close + 1] !== " ") return undefined;
     const fields = contents.slice(close + 1).trim().split(/\s+/);
-    const state = fields[0];
-    const [parent, processGroup, session, tty, foregroundProcessGroup] = fields.slice(1, 6).map(Number);
-    const birth = fields[19];
-    if (!state || !birth || !/^\d+$/.test(birth) ||
+    // Every token is validated as the kernel prints it (one state letter, canonical decimals, tpgid may be -1) before any comparison.
+    const state = fields[0] ?? "", birth = fields[19] ?? "", tokens = fields.slice(1, 6), DEC = /^(0|[1-9]\d*)$/;
+    const [parent, processGroup, session, tty, foregroundProcessGroup] = tokens.map(Number);
+    if (!/^[RSDZTtXxKWPI]$/.test(state) || !DEC.test(birth) || !tokens.every((t, i) => (i === 4 ? /^(-1|0|[1-9]\d*)$/ : DEC).test(t)) ||
         parent === undefined || processGroup === undefined || session === undefined ||
         tty === undefined || foregroundProcessGroup === undefined ||
         ![parent, processGroup, session, tty, foregroundProcessGroup].every(Number.isSafeInteger)) {

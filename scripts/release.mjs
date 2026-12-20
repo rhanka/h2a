@@ -531,7 +531,7 @@ function runStep(label, command, args, options = {}) {
   }
 }
 
-function canonicalJsonValue(value) {
+export function canonicalJsonValue(value) {
   if (value === null || typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
   if (typeof value === "number") return Object.is(value, -0) ? "0" : JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map((item) => canonicalJsonValue(item)).join(",")}]`;

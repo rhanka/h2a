@@ -930,3 +930,60 @@ describe("web lanes H1: webjobs schema v2", () => {
     expect(serializeWebjobEvent({ ...v2Enqueue(), pad: "x".repeat(MAX_EVENT_BYTES) })).toEqual({ ok: false, code: 64 });
   });
 });
+
+/* Review #1201 (BLOCKING 1-3): the version of an `end` comes from the folded record, not the mutation. */
+describe("review #1201: a v2 record threads its version through end, replay and state", () => {
+  const HELIUM = { queue: "gemini-helium", model: "gemini-helium", slot: 3, account: "trash" } as const;
+  const endLine = () => journalText().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(line => line.event === "end");
+
+  it.each([[69, "no-model"], [71, "browser-down"], [3, "done-degraded"], [4, "wrong-model"]] as const)(
+    "should journal exit %i on a v2 job without a hold reason as a v2 %s line and report that state", (exitCode, outcome) => {
+      const ticket = key();
+      expect(commit(enqueue({ key: ticket, ...HELIUM }), T0).code).toBe(0);
+      expect(commit({ kind: "end", key: ticket, reporterUuid: REPORTER, exitCode }, T0 + 1_000))
+        .toMatchObject({ code: 0, state: outcome, deduped: false });
+      expect(endLine().map(line => [line.v, line.outcome])).toEqual([[2, outcome]]);
+    });
+
+  it("should report the journaled v2 outcome as the response state when a hold reason forces v2", () => {
+    const ticket = key();
+    expect(commit(enqueue({ key: ticket }), T0).code).toBe(0);
+    expect(commit({ kind: "end", key: ticket, reporterUuid: REPORTER, exitCode: 3, holdReason: "dom-drift" }, T0 + 1_000))
+      .toMatchObject({ code: 0, state: "done-degraded" });
+    expect(endLine().map(line => line.outcome)).toEqual(["done-degraded"]);
+  });
+
+  it("should dedup an identical retried v2 end, live and after compaction", () => {
+    const ticket = key(), end = { kind: "end", key: ticket, reporterUuid: REPORTER, exitCode: 69, holdReason: "quota" } as const;
+    expect(commit(enqueue({ key: ticket, ...HELIUM }), T0).code).toBe(0);
+    expect(commit(end, T0 + 1_000)).toMatchObject({ code: 0, state: "no-model", deduped: false });
+    expect(commit(end, T0 + 2_000)).toMatchObject({ code: 0, state: "no-model", deduped: true });
+    expect(compactWebjobs(root, { nowMs: T0 + 3_000, bootId: BOOT, force: true })).toBe(0);
+    expect(commit(end, T0 + 4_000)).toMatchObject({ code: 0, deduped: true });
+    expect(endLine()).toHaveLength(0);
+  });
+
+  it("should refuse a retried end with a different hold reason as a 65 conflict", () => {
+    const ticket = key();
+    expect(commit(enqueue({ key: ticket, ...HELIUM }), T0).code).toBe(0);
+    expect(commit({ kind: "end", key: ticket, reporterUuid: REPORTER, exitCode: 75, holdReason: "quota" }, T0 + 1_000).code).toBe(0);
+    expect(commit({ kind: "end", key: ticket, reporterUuid: REPORTER, exitCode: 75, holdReason: "signin" }, T0 + 2_000).code).toBe(65);
+  });
+
+  it("should keep a v2 job's start and heartbeat lines at v2", () => {
+    const ticket = key();
+    expect(commit(enqueue({ key: ticket, ...HELIUM }), T0).code).toBe(0);
+    expect(commit({ kind: "start", key: ticket, reporterUuid: REPORTER, proc: PROC }, T0 + 1_000).code).toBe(0);
+    expect(commit({ kind: "heartbeat", key: ticket, reporterUuid: REPORTER, proc: PROC, seq: 1 }, T0 + 2_000).code).toBe(0);
+    const lines = journalText().split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(line => line.event !== "watermark");
+    expect(lines.map(line => [line.event, line.v])).toEqual([["enqueue", 2], ["start", 2], ["heartbeat", 2]]);
+  });
+
+  it("should refuse a re-enqueue of the same key with a different slot or account as a 65 conflict", () => {
+    const ticket = key();
+    expect(commit(enqueue({ key: ticket, ...HELIUM }), T0).code).toBe(0);
+    expect(commit(enqueue({ key: ticket, ...HELIUM }), T0 + 1)).toMatchObject({ code: 0, deduped: true });
+    expect(commit(enqueue({ key: ticket, ...HELIUM, slot: 5 }), T0 + 2).code).toBe(65);
+    expect(commit(enqueue({ key: ticket, ...HELIUM, account: "primary" }), T0 + 3).code).toBe(65);
+  });
+});
