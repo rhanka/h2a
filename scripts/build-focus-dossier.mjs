@@ -56,6 +56,7 @@ if (process.argv.includes('--check')) {
   const { build } = await import(pathToFileURL(join(kit, 'node_modules/vite/dist/node/index.js')).href);
   const { svelte } = await import(pathToFileURL(join(kit, 'node_modules/@sveltejs/vite-plugin-svelte/src/index.js')).href);
   const { build: bundleWithEsbuild } = await import(pathToFileURL(join(kit, 'node_modules/esbuild/lib/main.js')).href);
+  const { minify: minifyWithTerser } = await import(pathToFileURL(join(kit, 'node_modules/terser/dist/bundle.min.js')).href);
   const staging = scopedMkdtemp('focus-renderer-', process.cwd(), "tools");
   try {
     const result = await build({ configFile: false, envDir: false, root: kit, plugins: [svelte()],
@@ -102,7 +103,13 @@ if (process.argv.includes('--check')) {
     const viewInputs = Object.keys(views.metafile.inputs);
     const viewsBanner = `${readFileSync(join(kit, '../../../LICENSE'), 'utf8')}\nBundled third-party code:\n\n${noticesOf(viewInputs.map(input => join(kit, input)))}\n`;
     if (viewsBanner.includes('*/')) throw new Error('A bundled notice would close the diagram-views.mjs banner');
-    writeFileSync(join(kit, 'diagram-views.mjs'), `/*!\n${viewsBanner}*/\n${views.outputFiles[0].text}`);
+    const minifiedViews = await minifyWithTerser(views.outputFiles[0].text, {
+      module: true, ecma: 2022, compress: { passes: 1 }, format: { comments: false },
+    });
+    if (!minifiedViews || typeof minifiedViews.code !== 'string' || minifiedViews.code.length === 0) {
+      throw new Error('Terser produced empty output for diagram-views.mjs');
+    }
+    writeFileSync(join(kit, 'diagram-views.mjs'), `/*!\n${viewsBanner}*/\n${minifiedViews.code}`);
     writeFileSync(join(kit, 'dossier.schema.json'), readFileSync(join(kit, '../../focus/schemas/decision-dossier-document.v1.schema.json')));
     writeFileSync(join(kit, 'dossier.v2.schema.json'), readFileSync(join(kit, '../../focus/schemas/decision-dossier-document.v2.schema.json')));
     writeFileSync(join(kit, 'report.schema.json'), readFileSync(join(kit, '../../focus/schemas/report-document.v1.schema.json')));

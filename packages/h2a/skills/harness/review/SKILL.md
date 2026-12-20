@@ -117,6 +117,33 @@ retry.
      na: <touched units without coverage>
    ```
 
+## Per-commit review and pre-CI merge (2026-12-19 policy)
+
+Effective immediately under owner decision `decision:pr-and-commit-size-2026-12` (2026-12-19, Track
+`01MA8RYMPZ4TASR7MYTJ76Y58G`; 4-week observation **2026-12-20 to 2027-01-16**, review clause **2027-01-16**):
+
+- **Per-commit + whole-diff verdicts:** Because a PR now batches **at least 10 commits (target 20)** — an
+  **advisory minimum, never a blocking rule**: a smaller PR is fine when the lot is genuinely smaller (do not
+  pad commits; owner clarification 2026-12-19 ~23:25, Track `01MA8TV8TZ36QBDZDQWGSQBCHZ`) — and ~150
+  production lines per commit is advisory, each AI review leg MUST give a **verdict per commit**
+  (inspecting every non-merge commit individually so bug detection does not degrade on wide diffs) **plus**
+  one overall verdict on the **whole diff** (covering cross-commit interactions and combined rollback).
+- **Pre-CI merge when CI is congested (D4 directive):** When CI is congested, merge ready, already-reviewed
+  sibling branches into **one PR** before starting CI, rather than firing separate 19-job CI runs per branch.
+  Keep each branch's reviewed commits and regular merges (never rewrite history, and never hand-resolve
+  production files in a merge commit — the G0 merge integrity check stays blocking).
+- **What counts as congested** (measured in `SOTA.md` across 300 PRs merged 5–18 December 2026 and the
+  owner dossier; baseline single clean run = 19 jobs, **48.9 min** median elapsed / **102.3 min** p90,
+  **151.7** median summed job-minutes):
+  - **1–4 concurrent PR branches** (72 runs): 0.4 min median to first job, 44.2 min median to finish — normal.
+  - **5–9 concurrent PR branches** (46 runs): **5.1 min** median to first job, **65.4 min** median to finish — **congested** (batch ready, reviewed branches pre-CI).
+  - **≥10 concurrent PR branches** (9 runs): **11.0 min** median to first job, **82.3 min** median to finish — **severely congested**. Peak measured on 2026-12-19 (~19:00): **~46 queued CI runs**.
+- **Checking congestion sparingly:** Query queued workflow runs with a single lightweight REST call:
+  `gh api "repos/<owner>/<repo>/actions/runs?status=queued&per_page=1" --jq '.total_count'`
+  (optionally add one call with `status=in_progress` if queued is low). Treat **≥5 queued/active PR runs**
+  as congested (≥10 severe). Check only before opening a PR or starting CI and reuse the result within the
+  turn/session — **never poll in a loop** (the account hit the GitHub API rate limit on 2026-12-19).
+
 ## Receiving review (technical rigor, not performative agreement)
 
 Before implementing a suggestion, verify it. If feedback is unclear or technically questionable, push back

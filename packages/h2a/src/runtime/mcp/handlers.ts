@@ -48,7 +48,7 @@ import { conductorFor } from "../governance/conductor.js";
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
 import { appendDurable } from "../identity/durable.js";
-import { claimJournal, normalizeGitCommonDir } from "../governance/claims.js";
+import { claimJournal, normalizeGitCommonDir, RECONCILE_SWITCH_PREFIX } from "../governance/claims.js";
 import {
   conductorLaunchCheck,
   conductorLaunchCheckAsync,
@@ -1359,7 +1359,7 @@ export function checkConductorClaim(
   }
 
   if (options?.transport === "central") return { ok: false, error: "attachment-provider-unverified", transport: "central", changed: false,
-    refusals: ["Central cannot tie this connection to the provider. Keep the session open and use verified direct stdio or reconcile with the operator."] };
+    refusals: ["Central cannot tie this connection to the provider. Keep the session open and use verified direct stdio (explicit opt-in H2A_BRIDGE_DIRECT_STDIO=1 with h2a spawned directly by the provider, no relay) or reconcile a proven-dead claim with the operator: h2a conductor reconcile --workspace <id|path> --instance <holder> --release-dead."] };
   const workspaceId = conductorWorkspaceId(args);
 
   if (!workspaceId) {
@@ -1409,7 +1409,15 @@ export function checkConductorClaim(
         if (transfer && (transfer.participants.length !== 2 || !transfer.participants.some(p => p.sessionId === presence.sessionId) ||
             JSON.stringify(transfer.actorKeys) !== JSON.stringify(createLocalStore({ root: canonical, initialize: false }).listInstanceKeys(claimInstance))))
           throw new Error("claim-signer-changed");
-        if (!release && (transfer || last?.receiver) && (!transfer || last?.switchId !== transfer.id || last?.at !== transfer.ref || last.receiver !== claimInstance))
+        // A release row with a receiver reserves the vacancy for the attended
+        // handover transfer that names it (switchId = transfer id, a strict
+        // UUID per agent-switch). An operator dead-claim reconcile release is
+        // NOT a transfer reservation: reconcileDeadConductorClaim marks its
+        // rows with the RECONCILE_SWITCH_PREFIX switchId, which no handover id
+        // can take (UUID-validated), so the vacancy it proves dead stays
+        // claimable by a verified session.
+        const reserved = last?.receiver !== undefined && !last.switchId?.startsWith(RECONCILE_SWITCH_PREFIX);
+        if (!release && (transfer || reserved) && (!transfer || last?.switchId !== transfer.id || last?.at !== transfer.ref || last.receiver !== claimInstance))
           throw new Error("claim-transfer-reserved");
         const fresh = listPresence(canonical, { sweep: false });
         for (const p of transfer?.participants ?? [presence]) {
