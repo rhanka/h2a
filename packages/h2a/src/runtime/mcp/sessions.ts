@@ -114,7 +114,7 @@ export interface OpenSessionRequest {
 }
 
 export interface SessionRegistryOptions {
-  provider?: (request: OpenSessionRequest) => Pick<H2ASession, "providerEvidence" | "providerTransport">;
+  provider?: (request: OpenSessionRequest) => Pick<H2ASession, "providerEvidence" | "providerTransport" | "attachmentId">;
   /** Heartbeat interval (ms). Defaults to H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS. */
   readonly heartbeatIntervalMs?: number;
   /** Expiry window (ms). Defaults to H2A_SESSION_DEFAULT_EXPIRY_MS. */
@@ -700,10 +700,11 @@ export class SessionRegistry {
     try { this.touchAttempted?.(attempt); } catch { /* diagnostic only */ }
   }
 
-  private providerFields(request: OpenSessionRequest): Pick<H2ASession, "providerEvidence" | "providerTransport"> {
-    const { providerEvidence, providerTransport } = this.provider?.(request) ?? {};
+  private providerFields(request: OpenSessionRequest): Pick<H2ASession, "providerEvidence" | "providerTransport" | "attachmentId"> {
+    const { providerEvidence, providerTransport, attachmentId } = this.provider?.(request) ?? {};
     return { ...(providerTransport !== undefined ? { providerTransport } : {}),
-      ...(providerEvidence !== undefined ? { providerEvidence } : {}) };
+      ...(providerEvidence !== undefined ? { providerEvidence } : {}),
+      ...(attachmentId !== undefined ? { attachmentId } : {}) };
   }
 
   private buildSession(request: OpenSessionRequest, sessionId: string, now: string): H2ASession {
@@ -897,6 +898,7 @@ export class SessionRegistry {
     // stale one, and the row never holds an undefined key (canonical checkpoints refuse it).
     delete next.providerEvidence;
     delete next.providerTransport;
+    delete next.attachmentId;
     return { ...next, ...this.providerFields({ ...session, ...request } as OpenSessionRequest) } as unknown as H2ASession;
   }
 
