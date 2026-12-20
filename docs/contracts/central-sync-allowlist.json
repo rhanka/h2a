@@ -7,43 +7,43 @@
   "scope": "Direct synchronous call sites in the MR-10 scope files (scripts/check-central-sync.mjs SCOPE_FILES): the central's own event-loop files plus, per ruling A3, every runtime/mcp-central*.ts module imported directly by a scope file.",
   "rule": "One entry per site, key \"<file>:<line> <callee>\", value { count, reason }. count is the number of audited occurrences on that site (default 1): more call sites than count is a finding, fewer is a stale finding, so a site that shrinks or moves must be re-audited here in the same PR. A site with no entry fails until audited. Alias calls (const r = fs.readFileSync; r()) are out of the static scan's scope; MR-10b attributes them at runtime.",
   "entries": {
-    "runtime/mcp-central.ts:901 statSync": {
+    "runtime/mcp-central.ts:902 statSync": {
       "count": 1,
       "reason": "attachment request: validates the x-h2a-workspace header is an existing directory, once per attach"
     },
-    "runtime/mcp-central.ts:902 realpathSync": {
+    "runtime/mcp-central.ts:903 realpathSync": {
       "count": 1,
       "reason": "attachment request: canonicalises the workspace path, once per attach"
     },
-    "runtime/mcp-central.ts:1199 existsSync": {
+    "runtime/mcp-central.ts:1200 existsSync": {
       "count": 1,
       "reason": "central boot: refuses to start when the runtime base is absent"
     },
-    "runtime/mcp-central.ts:1203 existsSync": {
+    "runtime/mcp-central.ts:1204 existsSync": {
       "count": 1,
       "reason": "central boot: reads the marker observation only when the marker exists"
     },
-    "runtime/mcp-central.ts:1314 unlinkSync": {
+    "runtime/mcp-central.ts:1315 unlinkSync": {
       "count": 1,
       "reason": "central boot: clears a stale standby record, best effort"
     },
-    "runtime/mcp-central.ts:1537 realpathSync": {
-      "count": 2,
-      "reason": "central boot: drift check compares planned and installed entrypoints; 2 realpathSync calls on this line (manifest path comparison), 1 more on 1538"
-    },
     "runtime/mcp-central.ts:1538 realpathSync": {
+      "count": 2,
+      "reason": "central boot: drift check compares planned and installed entrypoints; 2 realpathSync calls on this line (manifest path comparison), 1 more on 1539"
+    },
+    "runtime/mcp-central.ts:1539 realpathSync": {
       "count": 1,
       "reason": "central boot: drift check, manifest file comparison"
     },
-    "runtime/mcp-central.ts:1604 mkdirSync": {
+    "runtime/mcp-central.ts:1605 mkdirSync": {
       "count": 1,
       "reason": "central boot: creates the state directory 0700 before durable marker publication"
     },
-    "runtime/mcp/server.ts:444 checkProfileTrustPreflightSync": {
+    "runtime/mcp/server.ts:448 checkProfileTrustPreflightSync": {
       "count": 1,
       "reason": "h2a_run handler: synchronous trust preflight (policy + grant ledger reads); bounded sync on the handler path, targeted for async conversion by MR-23..MR-27b"
     },
-    "runtime/mcp/handlers.ts:1405 withLockSync": {
+    "runtime/mcp/handlers.ts:1408 withLockSync": {
       "count": 1,
       "reason": "claim tool: registry/.lock advisory lock inside withWriterMutation; bounded by the 25 ms cap, targeted by MR-23..MR-27b"
     },
