@@ -20,7 +20,7 @@
  * Every root lives under the worktree `tmp/` (never `/tmp`, never the real
  * host trust state) so no test can observe or mutate `~/.gemini`.
  */
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCommit, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
@@ -109,12 +109,13 @@ function makeBox(t, options = {}) {
 
   const claimFor = options.claimFor === undefined ? HOLDER : options.claimFor;
   if (claimFor !== null) {
-    seedClaimHistory(storeRoot, {
-      type: "claim", workspaceId: binding.workspaceId, instance: claimFor, at, gitCommonDir: binding.gitCommonDir,
+    seedVerifiedClaim(storeRoot, {
+      type: "claim", workspaceId: binding.workspaceId, instance: claimFor, sessionId: SESSION, at, gitCommonDir: binding.gitCommonDir,
     });
   }
   mkdirSync(join(storeRoot, "presence"), { recursive: true });
   writeFileSync(join(storeRoot, "presence", `${SESSION}.json`), `${JSON.stringify({
+    ...fixtureAttachment(HOLDER),
     instance: HOLDER, name: NAME, state: "live", sessionId: SESSION, heartbeatAt: at, startedAt: at,
     pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
     interests: { scopes: [], negotiations: [] }, subscribedTopics: [],

@@ -449,3 +449,22 @@ test("10. conductorFor marks assurance='operator-grant' and providerVerified=fal
   assert.equal(granted.grantedBy, f.grantor.instance);
   assert.equal(granted.expiresAt, g.expiresAt);
 });
+
+test("11. M1 regression: revoking a renewed grant does not resurrect the older unexpired grant", async t => {
+  const f = fixture(t);
+  f.livePresence(f.grantee);
+  const swarm = f.serverFor(f.grantor);
+  const g1 = await swarm.callTool("h2a_conductor_grant", { instance: f.grantee.instance, workspacePath: f.mainRepo, reason: "first grant" });
+  assert.equal(g1.granted, true);
+  await new Promise(r => setTimeout(r, 5));
+  const g2 = await swarm.callTool("h2a_conductor_grant", { instance: f.grantee.instance, workspacePath: f.mainRepo, reason: "renewed grant" });
+  assert.equal(g2.granted, true);
+  assert.equal(f.elect().grantId, g2.grantId);
+
+  await new Promise(r => setTimeout(r, 5));
+  const r2 = await swarm.callTool("h2a_conductor_revoke", { grantId: g2.grantId, workspacePath: f.mainRepo, reason: "revoke latest" });
+  assert.equal(r2.revoked, true);
+  const after = f.elect();
+  assert.equal(after.conductor, null, `older grant ${g1.grantId} must not resurrect after revoking ${g2.grantId}`);
+  assert.equal(after.grantId, undefined);
+});
