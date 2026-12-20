@@ -1,21 +1,28 @@
 #!/usr/bin/env node
 // MR-10 (MCP Reliability v1.1, INV-5): static guard against synchronous calls
-// on the central's event loop. Plan r2 row MR-10: "no *Sync, spawnSync,
-// Atomics.wait reachable from central handlers or timers; audited allow-list".
-// Scope: the central's own event-loop files (SCOPE_FILES). A literal transitive
-// import-closure scan reaches ~1,175 sync sites in 92 files (measured on the
-// MR-10 base): unreviewable and over the 120-line budget, so store/lock
-// primitives reached from handlers (store.ts, mutation.js, locks.ts) stay out
-// of the literal scan; they are bounded by centralEventLoopMaxSyncWaitMs=25
-// and targeted by MR-13 and MR-23..MR-27b. Transitive stalls are attributed at
-// runtime by MR-10b (sections > 50 ms). A site is a call whose callee base name
-// ends with "Sync", plus Atomics.wait (also via element access with a string
-// literal and globalThis.Atomics.wait, ruling A2). Anything not on the audited
-// allow-list (docs/contracts/central-sync-allowlist.json) fails; a stale entry
-// fails too. Usage: node scripts/check-central-sync.mjs [repoRoot]
+// on the central's event loop. Scope and additions A1-A4 are ruled by the
+// MR-10 scope ruling of 2026-12-19 (architect, lane mcp-rel; recorded in
+// tmp/h-cond/mcp-reliability/MR10-SCOPE-RULING.md), which accepts the reduced
+// scope as the first MR-10 increment and closes the builder's "owner
+// arbitrage" request: no owner decision is needed. Plan r2 row MR-10: "no
+// *Sync, spawnSync, Atomics.wait reachable from central handlers or timers;
+// audited allow-list". Scope: the central's own event-loop files plus, per
+// ruling A3, every runtime/mcp-central*.ts module imported directly by a scope
+// file (SCOPE_FILES). A literal transitive import-closure scan reaches ~1,175
+// sync sites in 92 files (measured on the MR-10 base): unreviewable and over
+// the 120-line budget, so store/lock primitives reached from handlers
+// (store.ts, mutation.js, locks.ts) stay out of the literal scan; they are
+// bounded by centralEventLoopMaxSyncWaitMs=25 and targeted by MR-13 and
+// MR-23..MR-27b. The rest of the row's "reachable" closure is MR-10c (closure
+// ratchet) and MR-10d (audit batches); transitive stalls are attributed at
+// runtime by MR-10b (sections > 50 ms). A site is a call whose callee base
+// name ends with "Sync", plus Atomics.wait (also via element access with a
+// string literal and globalThis.Atomics.wait, ruling A2). Anything not on the
+// audited allow-list (docs/contracts/central-sync-allowlist.json, ruling A4)
+// fails; a stale entry fails too. Usage: node scripts/check-central-sync.mjs [repoRoot]
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 export const SCOPE_FILES = [
@@ -127,7 +134,7 @@ export function checkRepo(root, allowlist = loadAllowlist(root)) {
   return { unlisted, listed };
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url));
   const { unlisted, listed } = checkRepo(root);
   for (const f of unlisted) console.error("FAIL", f);
