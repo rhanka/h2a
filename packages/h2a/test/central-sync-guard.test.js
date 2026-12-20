@@ -135,6 +135,29 @@ test("an allow-list entry carries a count of audited occurrences per site", asyn
   assert.match(stale[0], /stale/);
 });
 
+// MR-10 scope ruling addition A2 (review MINOR-5): the matcher must also see
+// element access with a string literal (fs["readFileSync"], Atomics["wait"])
+// and globalThis.Atomics.wait. Aliased calls (const r = fs.readFileSync; r())
+// stay out of scope: MR-10b attributes them at runtime.
+test("the guard detects element access with a string literal and globalThis.Atomics.wait", async () => {
+  const guard = await loadGuard();
+  const file = join(scratchDir(), "probe.ts");
+  writeFileSync(file, [
+    'import * as fs from "node:fs";',
+    "declare const shared: SharedArrayBuffer;",
+    'fs["readFileSync"]("x", "utf8");',
+    'Atomics["wait"](shared, 0, 0, 100);',
+    "globalThis.Atomics.wait(shared, 0, 0, 100);",
+    ""
+  ].join("\n"));
+  const sites = guard.scanFile(file);
+  assert.deepEqual(
+    sites.map((s) => `${s.line} ${s.name}`).sort(),
+    ["3 readFileSync", "4 Atomics.wait", "5 Atomics.wait"].sort(),
+    "bracket string-literal access and globalThis.Atomics.wait must be flagged"
+  );
+});
+
 test("the real central loop files produce exactly the audited allow-list", async () => {
   const guard = await loadGuard();
   const { unlisted, listed } = guard.checkRepo(root);
