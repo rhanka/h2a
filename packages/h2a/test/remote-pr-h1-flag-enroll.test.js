@@ -12,6 +12,7 @@ import {
   REMOTE_CONTROL_VERBS,
   runRemoteControlVerb
 } from "../dist/runtime/remote-agent/index.js";
+import { resolveRemoteControlEnabled } from "../dist/runtime/remote-agent/flag.js";
 import { registerClusterCommand } from "../../h2a-runtime/dist/sentropic/cluster-registry.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -33,7 +34,8 @@ test("PR-H1 R1 flag resolver: default-on for unset/empty/1, off for explicit off
   for (const val of ["0", "false", "FALSE", "off", "no", "disabled", "true", "yes", "unknown"]) {
     assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: val }), false, `expected disabled for ${val}`);
   }
-  assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "1", H2A_REMOTE_OFF: "1" }), false);
+  assert.equal(resolveRemoteControlEnabled({ H2A_REMOTE_CONTROL: "1", H2A_REMOTE_OFF: "1" }), false);
+  assert.equal(isRemoteControlEnabled({ H2A_REMOTE_CONTROL: "1", H2A_REMOTE_OFF: "1" }), true);
   assert.equal(isRemoteControlKilledByEnv({ H2A_REMOTE_OFF: "1" }), true);
   assert.equal(isRemoteControlKilledByEnv({ H2A_REMOTE_OFF: "0" }), false);
 });
