@@ -29,6 +29,7 @@ try {
     argv[0] !== "mcp-central-precheck" &&
     argv[0] !== "mcp-serve" &&
     argv[0] !== "mcp-central-connect" &&
+    argv[0] !== "registry-bridge" &&
     !(argv[0] === "central" && ["status", "stop", "residues", "compact"].includes(argv[1]))
   ) {
     // ARCH.md §1 L3.2: non-MCP entrypoints (including bare `h2a` and `h2a restore`)
@@ -56,6 +57,37 @@ try {
     process.stdout.write(JSON.stringify({ precheckReady: true, manifestDigest: flags["manifest-digest"],
       buildId: trial.manifest.buildId, processIdentity: trial.processIdentity }) + "\n");
     await started.stop();
+  } else if (argv[0] === "registry-bridge") {
+    // M-a3: thin fast path for registry-bridge serve. Loads only
+    // cli-registry.js + mcp-central-shim.js, never the 9,354-line cli.ts
+    // monolith, focus/serve.js, or phase-trace.js. Under a 16-session
+    // relaunch storm every spawn pays this import cost before stdin is
+    // read; the fast path keeps time-to-initialize bounded.
+    const { cmdRegistryBridge } = await import("./registry/cli-registry.js");
+    const { canonicalCentralRoot } = await import("./runtime/mcp-central-policy.js");
+    const { runCentralShim } = await import("./runtime/mcp-central-shim.js");
+    process.exitCode = await cmdRegistryBridge(argv.slice(1), {
+      stdout: process.stdout, stderr: process.stderr, cwd: () => process.cwd()
+    }, {
+      // PR #1217 BLOCKING 1 / #1213: forward registry?.directStdio exactly
+      // like cli.ts REGISTRY_BRIDGE_SERVE_DELEGATES — an explicit
+      // H2A_BRIDGE_DIRECT_STDIO=1 opt-in must serve stdio in-process via
+      // runMcpServe, never be silently routed through the central shim.
+      // runMcpServe lives in the cli.ts monolith, so it is imported lazily
+      // ONLY on the directStdio branch: the normal fast path stays light.
+      delegateServe: async (serveFlags, registry) =>
+        registry?.directStdio
+          ? (await import("./cli.js")).runMcpServe(serveFlags, {
+              stdin: process.stdin,
+              stdout: process.stdout,
+              stderr: process.stderr,
+              cwd: () => process.cwd(),
+              env: process.env
+            })
+          : runCentralShim(serveFlags, canonicalCentralRoot(),
+              registry?.lock?.selection.some(selected => selected.id === "sentropic.engram.memory") ? registry : undefined,
+              registry?.startup, registry?.attachOnly)
+    });
   } else {
   const isMcp = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
   // Structured sidecars must acknowledge their readiness challenge without
@@ -130,7 +162,7 @@ try {
   }
 } catch (error) {
   const line = `h2a ${argv[0] ?? ""}: ${(error as Error).message}\n`;
-  const isMcpInvocation = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
+  const isMcpInvocation = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect" || argv[0] === "registry-bridge";
   if (isMcpInvocation) process.stdin.destroy();
   const isMcpPrecheck = argv[0] === "mcp-central-precheck";
   const discardOnTTY = (isMcpInvocation || isMcpPrecheck) && process.stderr.isTTY === true;
