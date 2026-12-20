@@ -75,11 +75,15 @@ function fixture(t) {
   const reconcile = (overrides = {}) => reconcileDeadConductorClaim({
     root, workspaceId, workspacePath: path, instance, actor: "operator:fixture", ...overrides
   });
-  const cli = (args, env) => {
+  // An operator terminal env: no child/background markers. Tests that exercise
+  // marker refusal pass their marker env explicitly; the ambient process env of
+  // a test runner may itself carry markers and must not leak into the verb.
+  const OPERATOR_ENV = { PATH: process.env.PATH, HOME: process.env.HOME };
+  const cli = (args, env = OPERATOR_ENV) => {
     let stdout = "", stderr = "";
     const rc = runCli(["conductor", "reconcile", ...args, "--root", root],
       { stdout: { write: s => stdout += s }, stderr: { write: s => stderr += s }, cwd: () => path },
-      env ? { env } : {});
+      { env });
     return { rc, stdout, stderr };
   };
   return { dir, root, path, workspaceId, gitCommonDir, file, instance, holder, seedClaim, livePresence, claimArgs, elect, reconcile, cli };
