@@ -39,6 +39,15 @@ const isHandshakeFailoverError = error => {
   return false;
 };
 const rpc = value => value && value.jsonrpc === '2.0' && !Array.isArray(value);
+// Review fix (PR #1217 MAJOR 1): only a genuine ADMISSION/BINDING refusal the
+// central answered latches admission='refused'. Transient storm errors
+// (attachment_exists_resume_required, attachment_capacity,
+// mutation_lock_unavailable, HTTP 503) are retryable — latching them would
+// permanently close the registry catalogue for the process lifetime.
+const ADMISSION_REFUSAL_PREFIXES = ['missing_binding', 'integrity_mismatch', 'missing_lock', 'invalid_entry',
+  'invalid_parameters', 'unsupported_host', 'incompatible_version', 'duplicate_entry'];
+const isAdmissionRefusal = error => typeof error === 'string' &&
+  ADMISSION_REFUSAL_PREFIXES.some(prefix => error === prefix || error.startsWith(`${prefix}:`) || error.startsWith(`${prefix} `));
 function messages(text, type) {
   if (!text.trim()) return [];
   const chunks = type?.includes('text/event-stream') ? text.split(/\r?\n\r?\n/).flatMap(event => {
@@ -519,14 +528,21 @@ export async function bridgeCentralMcpStdio(options) {
               // this replacement request to the same generation even if death
               // only becomes provable on the next recovery tick.
               const identity = currentIdentity();
-              if (ownerLiveness(owner.marker, identity) === 'dead') checkDeadOwnerRelaunch(owner.marker, identity);
-              // M-a5: before ensuring a replacement, run one more load-bounded
-              // probe with a longer timeout. Under a 16-session attach storm
-              // the central is alive but slow; a single 500ms ping can time out
-              // on a healthy central. A 2s probe gives it time to answer,
-              // preventing 16 shims from piling onto launchCentral().
-              if (ownerLiveness(owner.marker, identity) !== 'dead') {
-                const probe = await centralMcpPing(owner.marker.endpoint, 2000).catch(() => ({ kind: 'ambiguous' }));
+              // Review fix (PR #1217 MINOR 1): read liveness once; the same
+              // verdict drives both the dead-owner relaunch check and the
+              // pre-ensure probe gate.
+              const liveness = ownerLiveness(owner.marker, identity);
+              if (liveness === 'dead') checkDeadOwnerRelaunch(owner.marker, identity);
+              // M-a5 (review fix, PR #1217 MAJOR 4): before ensuring a
+              // replacement, run one more LOAD-BOUNDED probe whose timeout
+              // comes from resolvePingPolicy (3000ms x max(1, loadavg1/cpuCount),
+              // capped at 15000ms) — not a hardcoded literal. Under a
+              // 16-session attach storm the central is alive but slow; a fixed
+              // 2s probe sits below the idle policy base and can time out on a
+              // healthy central, pushing every shim onto launchCentral().
+              if (liveness !== 'dead') {
+                const { resolvePingPolicy } = await import('./admission.js');
+                const probe = await centralMcpPing(owner.marker.endpoint, resolvePingPolicy().pingTimeoutMs).catch(() => ({ kind: 'ambiguous' }));
                 if (probe.kind === 'generation' && probe.generation === owner.generation) throw handshakeError;
               }
               await ensureReplacement();
@@ -590,12 +606,14 @@ export async function bridgeCentralMcpStdio(options) {
       healthySince ??= clock.now(); unavailableReason = 'central_unavailable';
       relaunch = { generation: null, attempts: 0, dead: false }; return owner;
     }).catch(e => {
-      // M-a2: a TYPED non-admission the central ANSWERED (reachedCentral) is a
-      // refusal, not an outage. Transition admission to 'refused' so registry
-      // tools are never listed or dispatched. Subsequent calls fail with the
-      // typed central_unavailable error (the onMessage gate below handles this
-      // via `admission !== 'admitted'`).
-      if (admitted && admission === 'pending' && e?.reachedCentral === true && typeof e.refusal?.error === 'string') {
+      // M-a2 (review fix, PR #1217 MAJOR 1): only a genuine admission/binding
+      // refusal the central ANSWERED (reachedCentral + a registered admission
+      // code) latches admission='refused'. Transient storm errors
+      // (attachment_exists_resume_required, mutation_lock_unavailable, …)
+      // stay retryable: supervision keeps reconnecting and a later generation
+      // can still admit the catalogue.
+      if (admitted && admission === 'pending' && e?.reachedCentral === true &&
+          typeof e.refusal?.error === 'string' && isAdmissionRefusal(e.refusal.error)) {
         admission = 'refused';
       }
       if (e.message === 'legacy_requires_cold_upgrade' || e.message === 'deferred_paused') unavailableReason = e.message;
@@ -747,17 +765,36 @@ export async function bridgeCentralMcpStdio(options) {
       const handshake = { protocolVersion };
       initialized = handshake;
       const reply = () => write({ jsonrpc: '2.0', id: message.id, result: { protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: '@sentropic/h2a', version: buildInfo.packageVersion } } });
-      // M-a2: ALWAYS answer initialize locally and immediately. A downstream
-      // host caches a failed handshake for ~15 minutes ("Skipping connection,
-      // recent failure cached") and pins the whole session to a dead server.
-      // Under a 16-session relaunch storm the central's POST /mcp initialize
-      // serializes on .mutation.lock and can exceed the host's MCP_TIMEOUT,
-      // so blocking initialize behind connect() poisons the cache. The
-      // handshake is LOCAL; admission gating below still prevents registry
-      // tools from being listed or dispatched until a generation proves them.
-      answered = true;
-      reply();
-      if (!lazy) track(connect().catch(() => {}));
+      // M-a2 (review fix, PR #1217 BLOCKING 2): answer initialize locally and
+      // immediately ONLY where the old path would have answered successfully —
+      // a central outage (connect() fails without a verified central answer)
+      // or an already-degraded bridge (startup set). A central that ANSWERED
+      // and refused admittance (missing memory binding, lock digest mismatch)
+      // still fails the initialize with the typed refusal, as
+      // registry-memory-round3.test.js documents: the local fast answer must
+      // not hide a real misconfiguration. The host's ~15-minute failure cache
+      // is protected on the outage path, which is the storm case.
+      if (startup || !options.registryTools) {
+        answered = true;
+        reply();
+        if (!lazy) track(connect().catch(() => {}));
+        return;
+      }
+      const answerLocal = () => { if (initialized === handshake && !answered) { answered = true; reply(); } };
+      // A TYPED non-admission the central ANSWERED is a refusal, not an
+      // outage: `post` stamps `reachedCentral` on the error directly from the
+      // verified response. A transport death carries no verified response, so
+      // it stays a local acknowledgement.
+      const refused = e => nonAdmissionMatches(e.refusal, handshake, message) ||
+        (e?.reachedCentral === true && typeof e.refusal?.error === 'string' && isAdmissionRefusal(e.refusal.error));
+      track(connect().then(() => false, e => refused(e))
+        .then(isRefusal => {
+          if (!isRefusal) { answerLocal(); return; }
+          // The central refused admittance: the handshake fails and the
+          // admitted catalogue never becomes visible to this session.
+          admission = 'refused'; initialized = undefined;
+          error(message.id, 'central_unavailable', 'the central refused this attachment admission');
+        }));
       return;
     }
     // Registry tools are only served once a generation admits them; the local

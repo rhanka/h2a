@@ -148,7 +148,7 @@ try {
   }
 } catch (error) {
   const line = `h2a ${argv[0] ?? ""}: ${(error as Error).message}\n`;
-  const isMcpInvocation = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect";
+  const isMcpInvocation = argv[0] === "mcp-serve" || argv[0] === "mcp-central-connect" || argv[0] === "registry-bridge";
   if (isMcpInvocation) process.stdin.destroy();
   const isMcpPrecheck = argv[0] === "mcp-central-precheck";
   const discardOnTTY = (isMcpInvocation || isMcpPrecheck) && process.stderr.isTTY === true;

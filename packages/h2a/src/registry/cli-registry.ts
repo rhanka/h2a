@@ -54,7 +54,7 @@ import { activateHostedLock, draftHostedLock, verifyHostedLock } from "./hosted.
 import { registryPackageManifest } from "./manifest.js";
 import { centralStateDirectory, readCentralMcpMarker } from "../runtime/mcp-central-discovery.js";
 import { comparePluginAndCentralVersions } from "../runtime/mcp-version-alignment.js";
-import { canonicalCentralRoot, centralAttachOnly, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
+import { canonicalCentralRoot, centralAttachOnly, centralConfigPath, diagnoseBridgeCentralAttachment } from "../runtime/mcp-central-policy.js";
 import { listPresence } from "../runtime/local-files/presence.js";
 import { MEMORY_PROVIDER_ID, resolveHostMemoryRegistration, type MemoryProviderRegistration } from "./memory-provider.js";
 import type { ComposeDaemonOptions } from "./sentropic-daemon.js";
@@ -838,22 +838,21 @@ export async function cmdRegistryBridge(
     const diagnose = () => diagnoseBridgeCentralAttachment({ host, ...flags });
     const missing = (d: ReturnType<typeof diagnose>) => d.condition === 4 && d.markerMissing === true && !d.paused;
     let centralDiagnosis: ReturnType<typeof diagnose>, allowAutoEnsure: boolean;
-    let diagnoseError: string | null = null;
     try {
       centralDiagnosis = diagnose();
       if (centralDiagnosis.admitted || missing(centralDiagnosis)) attachOnly = centralAttachOnly();
       allowAutoEnsure = !attachOnly && (flags["auto-open"] === "true" || flags["auto-upgrade"] === "true");
-    } catch (error) {
-      // M-a4: a transient config read failure under storm load must not exit 2
-      // before initialize (INV-1 / MR-04a). Delegate to the shim with a
-      // degraded startup that retries the diagnosis; the shim answers
-      // initialize locally and self-heals when the central returns.
-      diagnoseError = (error as Error).message;
-      centralDiagnosis = { condition: 4, markerMissing: true, paused: false, admitted: false,
-        reason: `diagnosis failed: ${diagnoseError}` } as ReturnType<typeof diagnose>;
-      allowAutoEnsure = flags["auto-open"] === "true" || flags["auto-upgrade"] === "true";
+    } catch {
+      // Review fix (PR #1217 BLOCKING 1): an unreadable or invalid central
+      // policy is a fail-closed refusal, exactly as on the base commit. M-a4
+      // may degrade ONLY the slow-path/timeout case (the failedPing catch
+      // below); a policy that cannot be read or validated (non-boolean
+      // h2a.central.autoStart, unparseable config.json) keeps the typed
+      // initialize refusal with exit 2 — and attachOnly is never forced to
+      // false, so autoStart:false stays fail-closed (#1098).
+      return refuse("central_unavailable", `check read access and JSON in ${centralConfigPath()}. Set h2a.central.autoStart to a JSON boolean`);
     }
-    if (!centralDiagnosis.admitted && !missing(centralDiagnosis) && !diagnoseError) {
+    if (!centralDiagnosis.admitted && !missing(centralDiagnosis)) {
       const why = centralDiagnosis.reason ?? "central admission failed";
       const remedyText = centralDiagnosis.remediation ?? "run: h2a mcp-central-serve (or h2a central status)";
       return refuse(
@@ -893,9 +892,10 @@ export async function cmdRegistryBridge(
       try {
         pausePath = pauseRecord();
       } catch (error) {
-        // M-a4: a transient pause-file read error must not exit 2. Log and
-        // continue degraded; the startup callback re-checks the pause.
-        streams.stderr.write(`h2a registry-bridge serve: operator pause unreadable (${(error as Error).message}); continuing degraded\n`);
+        // Review fix (PR #1217): an unreadable operator-stop.json is a
+        // fail-closed signal — restore the base exit-2 refusal. Only the
+        // slow-path/timeout case (failedPing) may degrade.
+        return refuse("central_unavailable", (error as Error).message);
       }
       // An explicit operator pause is an intentional stop: keep refusing.
       if (pausePath) return refuse("central_unavailable", `operator pause active at ${pausePath}`);
@@ -1054,7 +1054,11 @@ export async function cmdRegistryBridge(
   return deps.delegateServe(passthrough, {
     lock,
     memory: deps.memory,
-    attachOnly,
+    // Review fix (PR #1217 BLOCKING 1, #1098): never pass an explicit
+    // attachOnly: false. `undefined` lets runCentralShim re-read the policy
+    // itself via centralAttachOnly(), so autoStart:false stays fail-closed
+    // even if the config changed between this read and the shim's.
+    ...(attachOnly ? { attachOnly: true } : {}),
     tools: selectedTools!,
     ...(startup ? { startup } : {}),
     ...(pluginVersion ? { pluginVersion } : {}),
