@@ -24,7 +24,10 @@ import {
   CATALOGUE_SNAPSHOT_MAX_PARTS,
   createCatalogueProjector,
   generateNodeKey,
+  isInternalCompanionNativeId,
+  mintShareRevision,
   nativeCatalogueSid,
+  resolveShareAllowlistFilePath,
   setSessionExcluded,
   TrunkClient,
   wireInstanceId
@@ -195,6 +198,41 @@ function makeNativeSession(id, overrides = {}) {
   };
 }
 
+/** Seed V9 live shares for the fixture's non-companion native sessions in one write. */
+const fixtureShareRevisions = new WeakMap();
+function shareFixtureInventory(iso, inventory) {
+  let cache = fixtureShareRevisions.get(iso);
+  if (!cache) { cache = new Map(); fixtureShareRevisions.set(iso, cache); }
+  const bySid = new Map();
+  let changed = false;
+  for (const s of inventory.sessions) {
+    if (isInternalCompanionNativeId(s.id)) continue;
+    const sid = nativeCatalogueSid(s.id);
+    if (bySid.has(sid)) continue;
+    const key = `${sid}\0${s.generation}\0${s.incarnation}`;
+    let shareRevision = cache.get(key);
+    if (!shareRevision) {
+      shareRevision = mintShareRevision();
+      cache.set(key, shareRevision);
+      changed = true;
+    }
+    bySid.set(sid, {
+      hostGeneration: s.generation,
+      incarnation: s.incarnation,
+      optedInAt: "2026-11-21T10:00:00.000Z",
+      shareRevision,
+      sid
+    });
+  }
+  if (changed || !cache.has("__written")) {
+    cache.set("__written", "1");
+    const filePath = resolveShareAllowlistFilePath({ configDir: iso.configDir, env: iso.env });
+    mkdirSync(join(filePath, ".."), { recursive: true, mode: 0o700 });
+    writeFileSync(filePath, `${JSON.stringify({ version: 1, entries: [...bySid.values()] }, null, 2)}\n`, { mode: 0o600 });
+  }
+  return inventory;
+}
+
 function reconstructCatalogueFromFrames(receivedCatalogue) {
   assert.ok(receivedCatalogue.length > 0, "expected at least one catalogue frame on channel 1");
   const expectedNodeId = receivedCatalogue[0].record.nodeId;
@@ -294,7 +332,7 @@ test("LH-07 + LH-06 integration: offline ready.revokedInstances marks A revoked 
       configDir: iso.configDir,
       env: iso.env,
       clock,
-      readNativeInventory: async () => inventory
+      readNativeInventory: async () => shareFixtureInventory(iso, inventory)
     });
 
     const contract = createSimulatedTrunkContractProvider();
@@ -449,7 +487,7 @@ test("LH-07 + LH-06 integration: live instance.revoked push emits status-only de
       configDir: iso.configDir,
       env: iso.env,
       clock,
-      readNativeInventory: async () => inventory
+      readNativeInventory: async () => shareFixtureInventory(iso, inventory)
     });
 
     const contract = createSimulatedTrunkContractProvider();
@@ -707,7 +745,7 @@ function setupPaginatedHarness(iso, {
     configDir: iso.configDir,
     env: iso.env,
     clock,
-    readNativeInventory,
+    readNativeInventory: async () => shareFixtureInventory(iso, await readNativeInventory()),
     readPresences,
     onAudit: (ev) => audits.push(ev)
   });
@@ -879,8 +917,8 @@ test("R11 inc-5 gate 2: sizes 0, 1, 16, 17, 512, 513 yield 0, 1, 1, 2, 32, 32 pa
         makePresence(`pmax-${idx}`, {
           instance: `claude:maxinst-${idx}:deadbeefcafe`,
           host: "claude-maxhost-1",
-          name: `N${idx}-` + "x".repeat(58),
-          workspace: { id: `ws-${idx}`, host: "claude", label: `W${idx}-` + "y".repeat(58) },
+          name: `N${idx}-` + "x".repeat(38),
+          workspace: { id: `ws-${idx}`, host: "claude", label: `W${idx}-` + "y".repeat(38) },
           launchContext: { cwd: `/private/max-${idx}`, command: "claude", nativePty: { session: nativeId } }
         })
       );
@@ -1057,7 +1095,7 @@ test("R11 inc-5 gate 5: audit after 250ms coalesce window suppresses 0->1->0 osc
       env: iso.env,
       clock,
       pollIntervalMs: 100,
-      readNativeInventory: async () => ({ complete: true, sessions: current.nativeSessions }),
+      readNativeInventory: async () => shareFixtureInventory(iso, { complete: true, sessions: current.nativeSessions }),
       readPresences: () => current.presences,
       onAudit: (ev) => audits.push(ev)
     });
@@ -1185,7 +1223,7 @@ test("R11 inc-5 gate 7: suspending 20-page snapshot after 8 records preserves pr
     let current = initial513;
     const h = setupPaginatedHarness(iso, {
       enrolmentRef: "enr-swap20",
-      readNativeInventory: async () => ({ complete: true, sessions: current.nativeSessions }),
+      readNativeInventory: async () => shareFixtureInventory(iso, { complete: true, sessions: current.nativeSessions }),
       readPresences: () => current.presences
     });
     assert.equal(h.client.start().ok, true);
@@ -1568,7 +1606,7 @@ test("LH-07 + LH-06 integration: 512-row (>32 KiB) catalogue splits cleanly at 8
         configDir: iso.configDir,
         env: iso.env,
         clock,
-        readNativeInventory: async () => customInventory,
+        readNativeInventory: async () => shareFixtureInventory(iso, customInventory),
         readPresences: () => customPresences,
         onAudit: (ev) => audits.push(ev)
       });

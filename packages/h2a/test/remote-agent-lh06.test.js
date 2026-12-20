@@ -28,6 +28,8 @@ import {
   runRemoteControlVerbAsync,
   enableRemoteControlServing,
   setShareOptIn,
+  mintShareRevision,
+  resolveShareAllowlistFilePath,
   readShareAllowlist,
   isShareOptedIn,
   signTrunkAuthPayload,
@@ -449,6 +451,14 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
       ]
     };
 
+    const sidN = nativeCatalogueSid("N");
+    const sidS = nativeCatalogueSid("S");
+    const sidTmux = presenceCatalogueSid("P-tmux");
+    const sidUnk = presenceCatalogueSid("P-unk");
+    // V9: only sessions with a live share enter the catalogue.
+    assert.equal(setShareOptIn({ sid: sidN, hostGeneration: "g1", incarnation: "i1", configDir: fx.explicitConfigDir, env: fx.env }).ok, true);
+    assert.equal(setShareOptIn({ sid: sidS, hostGeneration: "g1", incarnation: "i2", configDir: fx.explicitConfigDir, env: fx.env }).ok, true);
+
     const messages = [];
     const unavailableEvents = [];
     const projector = createCatalogueProjector({
@@ -470,19 +480,15 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     const snap1 = messages[0];
     assert.equal(snap1.truncatedRows, 0);
 
-    const sidN = nativeCatalogueSid("N");
-    const sidS = nativeCatalogueSid("S");
-    const sidTmux = presenceCatalogueSid("P-tmux");
-    const sidUnk = presenceCatalogueSid("P-unk");
     assert.match(sidN, /^n-[0-9a-f]{32}$/);
     assert.match(sidTmux, /^p-[0-9a-f]{32}$/);
 
     const byId = (rows) => new Map(rows.map((r) => [r.sessionId, r]));
     const rows1 = byId(snap1.rows);
 
-    // State 1: plain user shell S without presence
+    // State 1: shared plain user shell S without presence
     const rowS = rows1.get(sidS);
-    assert.ok(rowS, "plain user PTY S without presence must be listed");
+    assert.ok(rowS, "shared plain user PTY S without presence must be listed");
     assert.equal(rowS.hostKind, "native");
     assert.equal(rowS.operable, true);
     assert.equal(rowS.workStatus, "unknown");
@@ -491,18 +497,9 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     assert.equal(rowS.startedAt, undefined, "native-only row must not fabricate startedAt");
     assert.equal(rowS.heartbeatAt, undefined, "native-only row must not fabricate heartbeatAt");
 
-    // State 2: presence-only rows (tmux + unknown), mirrored/future/invalid excluded
-    const rowTmux = rows1.get(sidTmux);
-    assert.ok(rowTmux, "fresh tmux presence must be visible");
-    assert.equal(rowTmux.hostKind, "tmux");
-    assert.equal(rowTmux.operable, false);
-    assert.equal(rowTmux.operabilityReason, "not-operable-tmux");
-
-    const rowUnk = rows1.get(sidUnk);
-    assert.ok(rowUnk, "fresh unknown presence must be visible");
-    assert.equal(rowUnk.hostKind, "unknown");
-    assert.equal(rowUnk.operable, false);
-    assert.equal(rowUnk.operabilityReason, "open-with-h2a-to-operate");
+    // State 2: V9 — unshared non-native presences (tmux/unknown) and mirrored/future/invalid are excluded
+    assert.equal(rows1.has(sidTmux), false, "unshared tmux presence must not enter catalogue");
+    assert.equal(rows1.has(sidUnk), false, "unshared unknown presence must not enter catalogue");
 
     assert.equal(rows1.has(presenceCatalogueSid("P-mirrored")), false, "mirrored presence must be ignored");
     assert.equal(rows1.has(presenceCatalogueSid("P-future")), false, "future heartbeat must not extend freshness");
@@ -545,11 +542,9 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     removePresenceFile(fx.root, "P-b");
     await clock.advance(2_250); // now = T0 + 4500
 
-    // Freshness boundary: at T0 + 14_999 ms, P-tmux & P-unk are STILL visible; N still has workStatus=working
+    // Freshness boundary: at T0 + 14_999 ms, N still has workStatus=working
     await clock.advance(T0 + 14_999 - clock.now());
     view = messages[messages.length - 1].rows;
-    assert.ok(byId(view).has(sidTmux), "presence-only row must still be visible at 14999 ms");
-    assert.ok(byId(view).has(sidUnk), "unknown presence-only row must still be visible at 14999 ms");
     assert.equal(byId(view).get(sidN).workStatus, "working", "joined presence must still be fresh at 14999 ms");
 
     // Advance 1 ms -> T0 + 15_000 ms (exact expiry!)
@@ -561,8 +556,6 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     await clock.advance(1); // T0 + 15_250 -> projection emits!
     assert.equal(messages.length, countBeforeExpiry + 1, "removal/degrade projection must emit at 250 ms");
     view = messages[messages.length - 1].rows;
-    assert.equal(byId(view).has(sidTmux), false, "tmux presence-only row must expire at 15000 ms");
-    assert.equal(byId(view).has(sidUnk), false, "unknown presence-only row must expire at 15000 ms");
 
     // State 4: stale presence + live PTY N -> same sid, operable=true, workStatus=unknown, heartbeatAt preserved
     const staleN = byId(view).get(sidN);
@@ -603,7 +596,7 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     };
     await clock.advance(2_250);
     view = messages[messages.length - 1].rows;
-    assert.equal(byId(view).get(sidN).operable, false, "ambiguous native owner must not be operable");
+    assert.equal(byId(view).has(sidN), false, "V9: ambiguous native owner must be absent from catalogue");
     const openAmbig = await projector.resolveOpen(sidN);
     assert.equal(openAmbig.ok, false);
     assert.equal(openAmbig.reason, "not-operable");
@@ -662,7 +655,7 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     await clock.advance(2_250);
     assert.equal(unavailableEvents.length, 1, "exit notification must be emitted only once for old incarnation");
 
-    // New live incarnation (g1, i3) of N replaces the old one cleanly
+    // New live incarnation (g1, i3) of N: stale share for i1 does not publish it until re-shared.
     currentInventory = {
       complete: true,
       sessions: [
@@ -672,12 +665,16 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     };
     await clock.advance(2_250);
     view = messages[messages.length - 1].rows;
-    assert.ok(byId(view).has(sidN), "new live incarnation must reappear");
+    assert.equal(byId(view).has(sidN), false, "V9: stale share for old incarnation must not publish new incarnation");
+    assert.equal(setShareOptIn({ sid: sidN, hostGeneration: "g1", incarnation: "i3", configDir: fx.explicitConfigDir, env: fx.env }).ok, true);
+    await clock.advance(2_250);
+    view = messages[messages.length - 1].rows;
+    assert.ok(byId(view).has(sidN), "newly shared live incarnation must reappear");
     const openReborn = await projector.resolveOpen(sidN);
     assert.equal(openReborn.ok, true);
     assert.equal(openReborn.incarnation, "i3");
 
-    // Presence naming nativePty BEFORE host discovery keeps n-<hash> sid
+    // Presence naming nativePty BEFORE host discovery stays absent under V9 (no verified share)
     writePresenceFile(fx.root, makePresence("P-early", {
       instance: "inst-early",
       heartbeatAt: new Date(clock.now()).toISOString(),
@@ -686,8 +683,7 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     await clock.advance(2_250);
     view = messages[messages.length - 1].rows;
     const sidEarly = nativeCatalogueSid("N-future");
-    assert.ok(byId(view).has(sidEarly), "presence naming nativePty must already use n-<hash> before host discovery");
-    assert.equal(byId(view).get(sidEarly).operable, false, "unconfirmed native target must be inoperable");
+    assert.equal(byId(view).has(sidEarly), false, "V9: unconfirmed native target without share must stay absent");
 
     projector.stopWatch();
   } finally {
@@ -718,6 +714,7 @@ test("LH-06 MCP companion *.h2a is invisible in catalogue and refused with unkno
       ]
     };
 
+    assert.equal(setShareOptIn({ sid: parentSid, hostGeneration: "g1", incarnation: "i1", configDir: fx.explicitConfigDir, env: fx.env }).ok, true);
     const messages = [];
     const projector = createCatalogueProjector({
       root: fx.root,
@@ -941,6 +938,9 @@ test("LH-06 privacy: strips sentinels, paths, file:// URIs, controls, coordinate
       launchContext: { cwd: "/x", command: "SENTINEL_CMD_8374", nativePty: { session: "h2a-priv-4" } }
     }));
 
+    for (const name of ["h2a-priv-1", "h2a-priv-2", "h2a-priv-3", "h2a-priv-4"]) {
+      assert.equal(setShareOptIn({ sid: nativeCatalogueSid(name), hostGeneration: "gen-1", incarnation: "inc-1", configDir: fx.explicitConfigDir, env: fx.env }).ok, true);
+    }
     const envWithSecret = { ...fx.env, MY_SECRET_TOKEN: "SENTINEL_ENV_SECRET_5512", FILE_URL: "file:///SENTINEL_FILE_URI_4412" };
     const messages = [];
     const audits = [];
@@ -1136,15 +1136,8 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const projA = createCatalogueProjector({ root: fx.root, env: fx.env, clock, readNativeInventory: async () => inv });
     projA.startWatch((m) => msgsRootA.push(m));
     await clock.flushMicrotasks();
-    for (const sid of [sidOne, sidTwo]) {
-      const r = msgsRootA[0].rows.find((row) => row.sessionId === sid);
-      // `excluded` is only serialised when it is true, so a row that carries
-      // no exclusion has no such field at all. Operability is a property of the
-      // PTY, not of sharing: a running native session stays operable, and the
-      // share gate is what refuses to serve it.
-      assert.equal(r.excluded, undefined, "off removes an opt-in; it writes no exclusion");
-      assert.equal(r.operable, true);
-    }
+    // V9: neither session is shared any more, so neither appears in the catalogue.
+    assert.equal(msgsRootA[0].rows.length, 0, "off removed opt-ins; V9 omits unshared rows");
     projA.stopWatch();
 
     // Second presence root B sharing the same account XDG_CONFIG_HOME sees the
@@ -1153,11 +1146,7 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     const projB = createCatalogueProjector({ root: fx.rootB, env: fx.env, clock, readNativeInventory: async () => inv });
     projB.startWatch((m) => msgsRootB.push(m));
     await clock.flushMicrotasks();
-    for (const sid of [sidOne, sidTwo]) {
-      const r = msgsRootB[0].rows.find((row) => row.sessionId === sid);
-      assert.equal(r.excluded, undefined, "second presence root sharing account configDir sees the same store");
-      assert.equal(r.operable, true);
-    }
+    assert.equal(msgsRootB[0].rows.length, 0, "second presence root sharing account configDir sees the same empty share store");
     projB.stopWatch();
 
     // Separate Node process reading the opt-in store: both entries are gone, and
@@ -1805,6 +1794,18 @@ test("LH-06 watch lifecycle: 249/250ms coalesce, suspended list + stopWatch, 65 
     const sessions513 = Array.from({ length: 513 }, (_, idx) =>
       makeNativeSession(`h2a-row-${String(idx).padStart(4, "0")}`, { socketPath: join(fx.runtimeDir, "s1.sock") })
     );
+    const allow513Path = resolveShareAllowlistFilePath({ configDir: fx.explicitConfigDir, env: fx.env });
+    mkdirSync(dirname(allow513Path), { recursive: true, mode: 0o700 });
+    writeFileSync(allow513Path, `${JSON.stringify({
+      version: 1,
+      entries: sessions513.map((s) => ({
+        hostGeneration: s.generation,
+        incarnation: s.incarnation,
+        optedInAt: "2026-11-21T10:00:00.000Z",
+        shareRevision: mintShareRevision(),
+        sid: nativeCatalogueSid(s.id)
+      }))
+    })}\n`, { mode: 0o600 });
     let activeSessions = sessions513;
     const boundRoot = join(fx.base, "store-bounds");
     mkdirSync(boundRoot, { recursive: true, mode: 0o700 });
@@ -1875,12 +1876,22 @@ test("LH-06 watch lifecycle: 249/250ms coalesce, suspended list + stopWatch, 65 
       writePresenceFile(boundRoot, makePresence(`P-heavy-${i}`, {
         instance: `inst-heavy-${i}`,
         host: "claude",
-        name: `é🚀\\"`.repeat(120),
-        workspace: { id: `ws-${i}`, host: "claude", label: `日本語\\"label\\`.repeat(80) },
+        name: i % 2 === 0 ? `é🚀\\"`.repeat(120) : `short-${i}`,
+        workspace: { id: `ws-${i}`, host: "claude", label: i % 2 === 1 ? `日本語\\"label\\`.repeat(80) : `ws-${i}` },
         heartbeatAt: new Date(boundClock.now()).toISOString(),
         launchContext: { cwd: "/x", command: "claude", nativePty: { session: id } }
       }));
     }
+    writeFileSync(allow513Path, `${JSON.stringify({
+      version: 1,
+      entries: heavySessions.map((s) => ({
+        hostGeneration: s.generation,
+        incarnation: s.incarnation,
+        optedInAt: "2026-11-21T10:00:00.000Z",
+        shareRevision: mintShareRevision(),
+        sid: nativeCatalogueSid(s.id)
+      }))
+    })}\n`, { mode: 0o600 });
     activeSessions = heavySessions;
     await boundClock.advance(2_250);
 
@@ -1976,6 +1987,7 @@ test("R11 inc-2: 34-byte sids, v1->v2 exclusions migration, and 66-byte CLI/API 
       heartbeatAt: new Date(T0).toISOString(),
       launchContext: { cwd: "/secret", command: "claude", tmux: { session: "t", pane: "%1" } }
     }));
+    assert.equal(setShareOptIn({ sid: oldNativeSid.slice(0, 34), hostGeneration: "gen-1", incarnation: "inc-1", configDir: fx.explicitConfigDir, env: fx.env }).ok, true);
     const proj = createCatalogueProjector({
       root: fx.root,
       configDir: fx.explicitConfigDir,
@@ -1992,11 +2004,10 @@ test("R11 inc-2: 34-byte sids, v1->v2 exclusions migration, and 66-byte CLI/API 
     const snap = emitted[0];
     const rowNative = snap.rows.find((r) => r.sessionId.startsWith("n-"));
     const rowPres = snap.rows.find((r) => r.sessionId.startsWith("p-"));
-    assert.ok(rowNative && rowPres);
+    assert.ok(rowNative);
+    assert.equal(rowPres, undefined, "V9: unshared non-native presence must not appear");
     assert.match(rowNative.sessionId, /^n-[0-9a-f]{32}$/);
-    assert.match(rowPres.sessionId, /^p-[0-9a-f]{32}$/);
     assert.equal(rowNative.sessionId, oldNativeSid.slice(0, 34));
-    assert.equal(rowPres.sessionId, oldPresenceSid.slice(0, 34));
     proj.stopWatch();
 
     // 2. Hand-crafted v1 exclusions.json with old 66-byte sid and alias + duplicate entries merging

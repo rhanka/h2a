@@ -206,11 +206,11 @@ test("V9: only live-shared sessions enter snapshot across all candidate paths an
     // Incomplete inventory keeps the live-shared suspended session, nothing else.
     inventory = { complete: false, sessions: [] };
     await fx.clock.advance(2_300);
-    assert.deepEqual(projector.getProjection().rows.map((r) => r.sid), [sharedSid]);
+    assert.deepEqual(projector.getProjection().rows.map((r) => r.sessionId), [sharedSid]);
 
     // Restore complete inventory and revoke the share: next delta removes it.
     inventory = { complete: true, sessions: [sharedClaude, unsharedCodex, staleGemini, ambigA, ambigB] };
-    assert.equal(clearShareOptIn({ sid: sharedSid, configDir: fx.configDir, env: fx.env }).ok, true);
+    assert.equal(clearShareOptIn(sharedSid, { configDir: fx.configDir, env: fx.env }).ok, true);
     const beforeRevoke = emits[emits.length - 1];
     await fx.clock.advance(2_300);
     const afterRevoke = emits[emits.length - 1];

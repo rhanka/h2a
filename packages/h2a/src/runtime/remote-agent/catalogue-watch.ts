@@ -31,7 +31,7 @@ import {
   writeCatalogueIdsIndex,
   type ShareAllowedResult
 } from "./exclusions.js";
-import { readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
+import { readShareAllowlist, readShareOptIn, withShareGateDecision, type StoredShareOptInEntry } from "./share-allowlist.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -419,6 +419,13 @@ export function createCatalogueProjector(
       }
     }
 
+    // 3b. V9: read the share allowlist once per projection (fail closed on error).
+    const shareRes = readShareAllowlist({ configDir, env });
+    const sharesBySid = new Map<string, StoredShareOptInEntry>();
+    if (shareRes.ok) {
+      for (const entry of shareRes.file.entries) sharesBySid.set(entry.sid, entry);
+    }
+
     // 4. Native lifecycle tracking & exit notifications (only during real native polls).
     if (isNativePoll) {
       for (const [nativeId, prev] of [...knownLiveNatives.entries()]) {
@@ -523,8 +530,8 @@ export function createCatalogueProjector(
         ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
         : false;
       // Only a currently authorized entry is published, and the row carries
-      // the revision the share lives under (BRIEF r4 §5).
-      const share = readShareOptIn({ sid: nSid, configDir, env });
+      // the revision the share lives under (BRIEF r4 §5, V9).
+      const share = sharesBySid.get(nSid);
       const rawInstanceId = winner?.session.instance;
       const instanceWireId = rawInstanceId ? wireInstanceId(rawInstanceId) : undefined;
       const instanceStatus: CatalogueInstanceStatus | undefined =
@@ -543,18 +550,6 @@ export function createCatalogueProjector(
           ambiguous: true
         });
         admissibleSids.push(nSid);
-        rows.push(
-          projectJoinedCatalogueRow({
-            sessionId: nSid,
-            hostKind: "native",
-            operable: false,
-            excluded,
-            state: winner && winner.fresh ? winner.session.state : "running",
-            presence: winner?.session,
-            presenceFresh: winner?.fresh ?? false,
-            instanceStatus
-          })
-        );
       } else if (matches.length === 1 && (matches[0]!.status === "running" || matches[0]!.status === "stopping")) {
         const cur = matches[0]!;
         privateIndex.set(nSid, {
@@ -566,29 +561,31 @@ export function createCatalogueProjector(
           ambiguous: false
         });
         admissibleSids.push(nSid);
-        const operable = cur.status === "running" && exclRes.ok;
-        const state =
-          cur.status === "stopping"
-            ? "stopping"
-            : winner && winner.fresh
-              ? winner.session.state
-              : "running";
-        rows.push(
-          projectJoinedCatalogueRow({
-            sessionId: nSid,
-            hostKind: "native",
-            operable,
-            excluded,
-            state,
-            presence: winner?.session,
-            presenceFresh: winner?.fresh ?? false,
-            instanceStatus,
-            socketPath: cur.socketPath,
-            generation: cur.generation,
-            incarnation: cur.incarnation,
-            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
-          })
-        );
+        if (share !== undefined && share.hostGeneration === cur.generation && share.incarnation === cur.incarnation) {
+          const operable = cur.status === "running" && exclRes.ok;
+          const state =
+            cur.status === "stopping"
+              ? "stopping"
+              : winner && winner.fresh
+                ? winner.session.state
+                : "running";
+          rows.push(
+            projectJoinedCatalogueRow({
+              sessionId: nSid,
+              hostKind: "native",
+              operable,
+              excluded,
+              state,
+              presence: winner?.session,
+              presenceFresh: winner?.fresh ?? false,
+              instanceStatus,
+              socketPath: cur.socketPath,
+              generation: cur.generation,
+              incarnation: cur.incarnation,
+              shareRevision: share.shareRevision
+            })
+          );
+        }
       } else if (matches.length === 0 && liveRec) {
         // Missing during incomplete inventory: keep suspended (not operable), no exit.
         privateIndex.set(nSid, {
@@ -600,38 +597,28 @@ export function createCatalogueProjector(
           ambiguous: false
         });
         admissibleSids.push(nSid);
-        rows.push(
-          projectJoinedCatalogueRow({
-            sessionId: nSid,
-            hostKind: "native",
-            operable: false,
-            excluded,
-            state: winner && winner.fresh ? winner.session.state : liveRec.status,
-            presence: winner?.session,
-            presenceFresh: winner?.fresh ?? false,
-            instanceStatus,
-            socketPath: liveRec.socketPath,
-            generation: liveRec.generation,
-            incarnation: liveRec.incarnation,
-            ...(share !== undefined ? { shareRevision: share.shareRevision } : {})
-          })
-        );
+        if (share !== undefined && share.hostGeneration === liveRec.generation && share.incarnation === liveRec.incarnation) {
+          rows.push(
+            projectJoinedCatalogueRow({
+              sessionId: nSid,
+              hostKind: "native",
+              operable: false,
+              excluded,
+              state: winner && winner.fresh ? winner.session.state : liveRec.status,
+              presence: winner?.session,
+              presenceFresh: winner?.fresh ?? false,
+              instanceStatus,
+              socketPath: liveRec.socketPath,
+              generation: liveRec.generation,
+              incarnation: liveRec.incarnation,
+              shareRevision: share.shareRevision
+            })
+          );
+        }
       } else if (matches.length === 0 && !liveRec && winner && winner.fresh) {
         // Presence naming a native target before host discovery: uses `n-` sid, inoperable.
         knownNonNativeSids.add(nSid);
         admissibleSids.push(nSid);
-        rows.push(
-          projectJoinedCatalogueRow({
-            sessionId: nSid,
-            hostKind: "native",
-            operable: false,
-            excluded,
-            state: winner.session.state,
-            presence: winner.session,
-            presenceFresh: true,
-            instanceStatus
-          })
-        );
       } else {
         continue;
       }
@@ -659,24 +646,6 @@ export function createCatalogueProjector(
       const pSid = presenceCatalogueSid(ev.session.sessionId);
       knownNonNativeSids.add(pSid);
       admissibleSids.push(pSid);
-      const hostKind = classifyLaunchHost(ev.session.launchContext);
-      const excluded = exclRes.ok ? isSidExcluded(exclRes.file, pSid) : false;
-      const instanceStatus: CatalogueInstanceStatus =
-        ev.session.instance && revokedInstances.has(wireInstanceId(ev.session.instance))
-          ? "revoked"
-          : "live";
-      rows.push(
-        projectJoinedCatalogueRow({
-          sessionId: pSid,
-          hostKind,
-          operable: false,
-          excluded,
-          state: ev.session.state,
-          presence: ev.session,
-          presenceFresh: true,
-          instanceStatus
-        })
-      );
     }
 
     // 6. Persist admissible sid index on complete native inventory.
