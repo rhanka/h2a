@@ -95,9 +95,18 @@ test("detectBridgeVersionSkew handles unknown, matching, mismatch, and legacy sh
   assert.equal(typeof mod.detectBridgeVersionSkew, "function");
 
   assert.equal(mod.normalizeBridgeVersion(" 0.98.13-rc.10 "), "0.98.13-rc.10");
+  assert.equal(mod.normalizeBridgeVersion("0.98.13+build.1"), "0.98.13+build.1");
+  assert.equal(mod.normalizeBridgeVersion("0.98.13_dev"), "0.98.13_dev");
   assert.equal(mod.normalizeBridgeVersion(""), null);
   assert.equal(mod.normalizeBridgeVersion(null), null);
   assert.equal(mod.normalizeBridgeVersion("bad\nversion"), null);
+  assert.equal(mod.normalizeBridgeVersion("\x1b[31m0.98.13"), null);
+  assert.equal(mod.normalizeBridgeVersion("\x9b31m0.98.13"), null);
+  assert.equal(mod.normalizeBridgeVersion("0.98\x8013"), null);
+  assert.equal(mod.normalizeBridgeVersion("0.98\x9f13"), null);
+  assert.equal(mod.normalizeBridgeVersion("0.98\u202e13"), null);
+  assert.equal(mod.normalizeBridgeVersion("0.98.13 rc.10"), null);
+  assert.equal(mod.normalizeBridgeVersion("0.98.13;drop"), null);
   assert.equal(mod.normalizeBridgeVersion("v".repeat(200)), null);
 
   const transports = [
@@ -105,11 +114,13 @@ test("detectBridgeVersionSkew handles unknown, matching, mismatch, and legacy sh
     { attachmentId: "att-old-none", sessionId: "sess-old" },
     { attachmentId: "att-mismatch", sessionId: "sess-skew", instanceId: "claude:skew", bridgeVersion: "0.98.13-rc.9" },
     { attachmentId: "att-legacy-reg", sessionId: "sess-legacy", shimVersion: "0.98.13-rc.8" },
+    { attachmentId: "att-empty-fallback", sessionId: "sess-empty-fb", bridgeVersion: "", shimVersion: "0.98.13-rc.9" },
+    { attachmentId: "att-invalid-fallback", sessionId: "sess-invalid-fb", bridgeVersion: "\x9b31m", shimVersion: "0.98.13-rc.9" },
     { attachmentId: "att-bad", sessionId: "sess-bad", bridgeVersion: "bad\x00ver" }
   ];
 
   const drift = mod.detectBridgeVersionSkew(transports, "0.98.13-rc.10");
-  assert.equal(drift.length, 4, "matching attachment produces no entry");
+  assert.equal(drift.length, 6, "matching attachment produces no entry");
   assert.equal(drift.some((d) => d.attachmentId === "att-match"), false);
 
   const none = drift.find((d) => d.attachmentId === "att-old-none");
@@ -142,6 +153,14 @@ test("detectBridgeVersionSkew handles unknown, matching, mismatch, and legacy sh
   const bad = drift.find((d) => d.attachmentId === "att-bad");
   assert.equal(bad.bridgeVersion, "unknown");
   assert.equal(bad.reason, "unknown");
+
+  const emptyFb = drift.find((d) => d.attachmentId === "att-empty-fallback");
+  assert.equal(emptyFb.bridgeVersion, "0.98.13-rc.9");
+  assert.equal(emptyFb.reason, "mismatch");
+
+  const invalidFb = drift.find((d) => d.attachmentId === "att-invalid-fallback");
+  assert.equal(invalidFb.bridgeVersion, "0.98.13-rc.9");
+  assert.equal(invalidFb.reason, "mismatch");
 
   assert.deepEqual(
     mod.detectBridgeVersionSkew(
@@ -234,16 +253,56 @@ test("central tracks bridgeVersion per attachment without altering admission and
     });
     assert.equal(badHdrInit.status, 200, "overlong version header does not refuse admission");
 
-    // 4. Real shim-bridge attaches with its own embeddedPackageVersion (matching).
-    const realAtt = captureCentralAttachment(root, dir, { host: "claude" }, { CLAUDE_CODE_SESSION_ID: "matching-shim-sess" });
+    // 3c. Control-character headers that pass Fetch new Headers() -> admitted, downgraded to "unknown".
+    const ctrlCases = [
+      { label: "esc", header: "\x1b[31m0.98.13" },
+      { label: "csi", header: "\x9b31m0.98.13" },
+      { label: "tab", header: "0.98\t13" },
+      { label: "del", header: "0.98\x7f13" }
+    ];
+    const ctrlAtts = [];
+    for (const c of ctrlCases) {
+      const att = captureCentralAttachment(root, dir, { host: "claude" }, { CLAUDE_CODE_SESSION_ID: `ctrl-${c.label}-sess` });
+      const res = await initializeRaw(central.markerPath, marker, {
+        attachment: att,
+        headers: { "x-h2a-bridge-version": c.header }
+      });
+      assert.equal(res.status, 200, `control header ${c.label} must not refuse admission`);
+      ctrlAtts.push({ ...c, att });
+    }
+
+    // 4. Real shim-bridge attaches with its own embeddedPackageVersion (matching) and auto-open identity.
+    const realAtt = captureCentralAttachment(root, dir, { host: "claude", "auto-open": "true", name: "bridge-ver-match" }, { CLAUDE_CODE_SESSION_ID: "matching-shim-sess" });
     const frames = [];
     reader = createInterface({ input: output });
     reader.on("line", (line) => frames.push(JSON.parse(line)));
     running = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: abort.signal, attachment: realAtt });
     input.write(JSON.stringify({ jsonrpc: "2.0", id: "init", method: "initialize", params: { protocolVersion: "2025-06-18" } }) + "\n");
     await until(() => frames.some((f) => f.id === "init"), 8000, "shim init");
+    input.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 
-    // Wait until central reflects all 5 attachments.
+    // Wait for identity_ready on the live central transport so instanceId is asserted end-to-end.
+    let realInstanceId;
+    let lastIdentity;
+    for (let i = 0; i < 40 && !realInstanceId; i++) {
+      const callId = `id-${i}`;
+      input.write(JSON.stringify({ jsonrpc: "2.0", id: callId, method: "tools/call", params: { name: "h2a_identity_status", arguments: {} } }) + "\n");
+      await until(() => frames.some((f) => f.id === callId), 8000, `identity status ${callId}`);
+      const frame = frames.find((f) => f.id === callId);
+      const text = frame?.result?.content?.[0]?.text;
+      if (text) {
+        const parsed = JSON.parse(text);
+        lastIdentity = parsed;
+        if (parsed.state === "identity_ready" && parsed.instance) realInstanceId = parsed.instance;
+      } else {
+        lastIdentity = frame;
+      }
+      if (!realInstanceId) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(realInstanceId, `real shim transport should reach identity_ready: ${JSON.stringify(lastIdentity)}`);
+
+    // Wait until central reflects all 9 attachments.
+    const expectedCount = 5 + ctrlAtts.length;
     let status;
     const fetchStatus = async () => {
       const res = await authenticatedHttpRequest(
@@ -255,22 +314,46 @@ test("central tracks bridgeVersion per attachment without altering admission and
     };
     for (let i = 0; i < 40; i++) {
       status = await fetchStatus();
-      if (status.transports?.length === 5) break;
+      if (status.transports?.length === expectedCount) break;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    assert.equal(status.transports.length, 5);
+    assert.equal(status.transports.length, expectedCount);
 
     const byId = new Map(status.transports.map((t) => [t.attachmentId, t]));
     assert.equal(byId.get(oldAtt.id).bridgeVersion, "unknown");
     assert.equal(byId.get(oldAtt.id).sessionId, "old-bridge-sess");
     assert.equal(byId.get(badHdrAtt.id).bridgeVersion, "unknown");
     assert.equal(byId.get(badHdrAtt.id).sessionId, "bad-header-sess");
+    for (const c of ctrlAtts) {
+      assert.equal(byId.get(c.att.id).bridgeVersion, "unknown", `control header ${c.label} must downgrade to unknown`);
+      assert.equal(byId.get(c.att.id).sessionId, `ctrl-${c.label}-sess`);
+    }
     assert.equal(byId.get(legacyAtt.id).bridgeVersion, "0.98.13-rc.9");
     assert.equal(byId.get(legacyAtt.id).sessionId, "legacy-rc9-sess");
     assert.equal(byId.get(skewAtt.id).bridgeVersion, "0.98.13-rc.8");
     assert.equal(byId.get(skewAtt.id).sessionId, "skew-header-sess");
     assert.equal(byId.get(realAtt.id).bridgeVersion, embeddedPackageVersion);
     assert.equal(byId.get(realAtt.id).sessionId, "matching-shim-sess");
+    assert.equal(byId.get(realAtt.id).instanceId, realInstanceId);
+
+    // End-to-end MCP tools/call for h2a_central_status (scoped to this temp marker via H2A_MCP_AUTHORITY).
+    const prevAuthority = process.env.H2A_MCP_AUTHORITY;
+    process.env.H2A_MCP_AUTHORITY = central.markerPath;
+    let mcpStatus;
+    try {
+      input.write(JSON.stringify({ jsonrpc: "2.0", id: "central-status", method: "tools/call", params: { name: "h2a_central_status", arguments: {} } }) + "\n");
+      await until(() => frames.some((f) => f.id === "central-status"), 8000, "h2a_central_status tools/call");
+      const statusFrame = frames.find((f) => f.id === "central-status");
+      assert.ok(statusFrame?.result?.content?.[0]?.text, `unexpected tools/call response: ${JSON.stringify(statusFrame)}`);
+      mcpStatus = JSON.parse(statusFrame.result.content[0].text);
+    } finally {
+      if (prevAuthority === undefined) delete process.env.H2A_MCP_AUTHORITY;
+      else process.env.H2A_MCP_AUTHORITY = prevAuthority;
+    }
+    assert.ok(Array.isArray(mcpStatus.bridgeVersionDrift), "MCP h2a_central_status must include bridgeVersionDrift");
+    assert.equal(mcpStatus.bridgeVersionDrift.length, expectedCount - 1);
+    assert.equal(mcpStatus.bridgeVersionHint, EXPECTED_HINT);
+    assert.equal(mcpStatus.bridgeVersionDrift.some((d) => d.attachmentId === realAtt.id), false);
 
     // centralStatusReport lists unknown + legacy mismatch + header mismatch, NOT matching.
     const report = await centralStatusReport({ runtimeBase });
@@ -310,9 +393,18 @@ test("central tracks bridgeVersion per attachment without altering admission and
     assert.equal(docRes.status, 0, docRes.stderr);
     const docJson = JSON.parse(docRes.stdout);
     assert.equal(docJson.ok, true);
-    assert.equal(docJson.checks.bridgeVersionDrift.mismatchedCount, 4);
+    assert.equal(docJson.checks.bridgeVersionDrift.mismatchedCount, expectedCount - 1);
     assert.equal(docJson.checks.bridgeVersionDrift.hint, EXPECTED_HINT);
     assert.ok(docJson.warnings.some((w) => w.check === "bridgeVersionDrift"));
+
+    // --runtime-base=<val> syntax also resolves the matching central.
+    const eqBaseRes = await runBin(
+      ["doctor", "--root", root, `--runtime-base=${runtimeBase}`, "--skip-hosts"],
+      { ...process.env, HOME: fakeHome, H2A_ROOT: root }
+    );
+    assert.equal(eqBaseRes.status, 0, eqBaseRes.stderr);
+    const eqBaseJson = JSON.parse(eqBaseRes.stdout);
+    assert.equal(eqBaseJson.checks.bridgeVersionDrift.mismatchedCount, expectedCount - 1);
 
     const otherRoot = join(dir, "other-store");
     initStore(otherRoot);
@@ -323,6 +415,15 @@ test("central tracks bridgeVersion per attachment without altering admission and
     assert.equal(otherRes.status, 0, otherRes.stderr);
     const otherJson = JSON.parse(otherRes.stdout);
     assert.equal(otherJson.checks.bridgeVersionDrift.skipped, true);
+
+    // --root=<otherRoot> skips central even when H2A_ROOT matches marker.root.
+    const eqRootRes = await runBin(
+      ["doctor", `--root=${otherRoot}`, `--runtime-base=${runtimeBase}`, "--skip-hosts"],
+      { ...process.env, HOME: fakeHome, H2A_ROOT: root }
+    );
+    assert.equal(eqRootRes.status, 0, eqRootRes.stderr);
+    const eqRootJson = JSON.parse(eqRootRes.stdout);
+    assert.equal(eqRootJson.checks.bridgeVersionDrift.skipped, true);
   } finally {
     abort.abort();
     input.end();
@@ -381,6 +482,20 @@ test("h2a doctor reports bridgeVersionDrift as a non-fatal warning and emits no 
     assert.match(warning.message, /0\.98\.13-rc\.10/);
     assert.match(warning.message, /unknown/);
     assert.match(warning.message, /\/reload-plugins/);
+
+    // --skip-central must not invoke options.centralStatus programmatically.
+    let centralCalled = false;
+    const skipIo = makeIo(dir);
+    const skipExit = runCli(["doctor", "--root", root, "--skip-hosts", "--skip-central"], skipIo, {
+      centralStatus: () => {
+        centralCalled = true;
+        return { running: true, root, installedVersion: "0.98.13-rc.10", transports: [] };
+      }
+    });
+    assert.equal(skipExit, 0);
+    assert.equal(centralCalled, false, "doctor --skip-central must not call options.centralStatus");
+    const skipReport = JSON.parse(skipIo.getStdout());
+    assert.equal(skipReport.checks.bridgeVersionDrift.skipped, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
