@@ -15,8 +15,11 @@ import { fixtureCommit } from "./helpers/claim-history.js";
 
 // Well-formed v1 proof values (claimJournal validates formats strictly):
 // 64-hex ids, real machine/boot id shapes, numeric namespaces, human class.
-const MACHINE = readProcessFrame().machineId ?? "0123456789abcdef0123456789abcdef";
-const BOOT = readProcessFrame().bootId ?? "0f0e0d0c-0b0a-4908-8706-050403020100";
+// The identity frame MUST match the real current frame (readProcessFrame) or
+// classifyDurableProcFrame returns foreign-frame and death is unprovable.
+const FRAME = readProcessFrame();
+const MACHINE = FRAME.machineId ?? "0123456789abcdef0123456789abcdef";
+const BOOT = FRAME.bootId ?? "0f0e0d0c-0b0a-4908-8706-050403020100";
 const hex = (ch, n = 64) => ch.repeat(n);
 
 function proof(pid, startTime, overrides = {}) {
@@ -24,7 +27,8 @@ function proof(pid, startTime, overrides = {}) {
     host: "claude", sessionClass: "human", origin: [],
     attachmentId: hex("a"), attemptId: hex("b"), launchId: hex("c"),
     agentProcessIdentity: {
-      machineId: MACHINE, bootId: BOOT, pidNamespace: "4026531836", nsNet: "4026531992",
+      machineId: MACHINE, bootId: BOOT,
+      pidNamespace: FRAME.pidNamespace ?? "4026531836", nsNet: FRAME.nsNet ?? "4026531992",
       pid, startTime, ...overrides
     }
   };
