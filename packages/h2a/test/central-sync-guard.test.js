@@ -82,6 +82,32 @@ test("the guard detects spawnSync and Atomics.wait, and clears an allow-listed s
   assert.equal(guard.findUnlisted({ "fixture-handler.ts": sites }, {}).length, 2);
 });
 
+// Review BLOCKING-2 (REVIEW-1208): the allow-list must count occurrences per
+// "<file>:<line> <callee>" key, so an extra sync call on an already
+// allow-listed line is reported instead of being masked by the first one.
+test("the guard reports a second sync call on an allow-listed line", async () => {
+  const guard = await loadGuard();
+  const file = join(scratchDir(), "probe.ts");
+  writeFileSync(file, [
+    'import { readFileSync } from "node:fs";',
+    'const a = readFileSync("x"); const b = readFileSync("y");',
+    ""
+  ].join("\n"));
+  const sites = guard.scanFile(file);
+  assert.equal(sites.length, 2, "both calls on line 2 must be scanned");
+  // One audited occurrence: the extra call on the same line is reported.
+  const one = guard.findUnlisted({ "probe.ts": sites }, { "probe.ts:2 readFileSync": "audited" });
+  assert.equal(one.length, 1, "an extra call on an allow-listed line must be reported, not masked");
+  assert.match(one[0], /probe\.ts:2 readFileSync/);
+  // Both occurrences audited (the second entry carries the occurrence index):
+  // the line clears.
+  const two = guard.findUnlisted({ "probe.ts": sites }, {
+    "probe.ts:2 readFileSync": "audited",
+    "probe.ts:2 readFileSync #2": "audited"
+  });
+  assert.deepEqual(two, []);
+});
+
 test("the real central loop files produce exactly the audited allow-list", async () => {
   const guard = await loadGuard();
   const { unlisted, listed } = guard.checkRepo(root);

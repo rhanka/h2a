@@ -429,7 +429,8 @@
     "the guard detects a seeded readFileSync in a fixture handler",
     "the guard detects spawnSync and Atomics.wait, and clears an allow-listed site",
     "the real central loop files produce exactly the audited allow-list",
-    "a new sync call on a real scope file fails the repo check"
+    "a new sync call on a real scope file fails the repo check",
+    "the guard reports a second sync call on an allow-listed line"
   ],
   "packages/h2a/test/central-unmanaged-handover.test.js": [
     "handover gate holds work, then releases it as reopened or committed",
