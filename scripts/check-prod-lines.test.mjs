@@ -1427,3 +1427,197 @@ describe('G3 exemptions contract (pinned snapshot, strict validation, historical
     });
   }
 });
+
+describe('G0 per-commit production-line gate and merge-commit check', () => {
+  const ID = ['-c', 'user.name=prod-lines-test', '-c', 'user.email=prod-lines@example.invalid'];
+  function git(cwd, args) {
+    const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  }
+  function gitStatus(cwd, args) {
+    return spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  }
+  function write(lab, p, content) {
+    mkdirSync(join(lab, dirname(p)), { recursive: true });
+    writeFileSync(join(lab, p), content);
+  }
+  function commit(lab, message) {
+    git(lab, ['add', '-A']);
+    git(lab, [...ID, 'commit', '-qm', message]);
+    return git(lab, ['rev-parse', 'HEAD']);
+  }
+  function newLab() {
+    const lab = scopedMkdtemp('check-prod-lines-g0-', process.cwd(), 'tests');
+    git(lab, ['init', '-q', '-b', 'main']);
+    return lab;
+  }
+  function run(lab, args) {
+    return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: lab, encoding: 'utf8' });
+  }
+
+  it('passes two commits of 100 production lines each (net 200 <= 150 per commit)', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.js', 'base\n');
+      const base = commit(lab, 'base');
+      write(lab, 'src/c1.js', 'a\n'.repeat(100));
+      commit(lab, 'c1: 100 lines');
+      write(lab, 'src/c2.js', 'b\n'.repeat(100));
+      const head = commit(lab, 'c2: 100 lines');
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /Commits checked: 2/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('fails a single commit of 160 production lines', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.js', 'base\n');
+      const base = commit(lab, 'base');
+      write(lab, 'src/big.js', 'x\n'.repeat(160));
+      const head = commit(lab, 'big: 160 lines');
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /160/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('fails a 160-line commit even when a later commit shrinks the net PR total below 150', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.js', 'base\n');
+      const base = commit(lab, 'base');
+      write(lab, 'src/big.js', 'x\n'.repeat(160));
+      commit(lab, 'big: 160 lines');
+      write(lab, 'src/big.js', 'x\n'.repeat(110));
+      const head = commit(lab, 'trim: -50 lines');
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /160/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('fails a merge commit with a hand-resolved production hunk (conflict resolution)', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/p.js', 'a\nb\nc\n');
+      const ancestor = commit(lab, 'ancestor');
+      write(lab, 'src/p.js', 'a\nMAIN\nc\n');
+      const base = commit(lab, 'main changes p.js');
+      git(lab, ['checkout', '-q', '-b', 'br', ancestor]);
+      write(lab, 'src/p.js', 'a\nBR\nc\n');
+      commit(lab, 'branch changes p.js');
+      const merged = gitStatus(lab, [...ID, 'merge', '--no-ff', base]);
+      assert.equal(merged.status, 1, 'fixture must produce a real conflict');
+      write(lab, 'src/p.js', 'a\nMAIN+BR\nc\n');
+      const head = commit(lab, 'resolve p.js by hand');
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /src\/p\.js/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('fails an evil merge commit that sneaks in production lines without a conflict', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.js', 'base\n');
+      const ancestor = commit(lab, 'ancestor');
+      write(lab, 'src/main.js', 'm\n'.repeat(20));
+      const base = commit(lab, 'main advances');
+      git(lab, ['checkout', '-q', '-b', 'br', ancestor]);
+      write(lab, 'src/br.js', 'b\n'.repeat(10));
+      commit(lab, 'branch commit');
+      git(lab, [...ID, 'merge', '-q', '--no-commit', '--no-ff', base]);
+      write(lab, 'src/evil.js', 'e\n'.repeat(20));
+      const head = commit(lab, 'evil merge');
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /src\/evil\.js/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('allows a clean merge of main into the branch and counts it as 0', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.js', 'base\n');
+      const ancestor = commit(lab, 'ancestor');
+      write(lab, 'src/main.js', 'm\n'.repeat(200));
+      const base = commit(lab, 'main adds 200 lines');
+      git(lab, ['checkout', '-q', '-b', 'br', ancestor]);
+      write(lab, 'src/br.js', 'b\n'.repeat(100));
+      commit(lab, 'branch adds 100 lines');
+      git(lab, [...ID, 'merge', '-q', '--no-ff', '--no-edit', base]);
+      const head = git(lab, ['rev-parse', 'HEAD']);
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /merge ok/);
+      assert.match(r.stdout, /added: 100/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('allows a merge commit hand-resolved only on non-production files (e.g. scripts/test-inventory.json)', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.js', 'base\n');
+      write(lab, 'scripts/test-inventory.json', '{"items":[]}\n');
+      const ancestor = commit(lab, 'ancestor');
+      write(lab, 'src/main.js', 'm\n'.repeat(200));
+      write(lab, 'scripts/test-inventory.json', '{"items":["main"]}\n');
+      const base = commit(lab, 'main advances');
+      git(lab, ['checkout', '-q', '-b', 'br', ancestor]);
+      write(lab, 'src/br.js', 'b\n'.repeat(100));
+      write(lab, 'scripts/test-inventory.json', '{"items":["br"]}\n');
+      commit(lab, 'branch commit');
+      const merged = gitStatus(lab, [...ID, 'merge', '--no-ff', base]);
+      assert.equal(merged.status, 1, 'fixture must conflict on test-inventory.json');
+      write(lab, 'scripts/test-inventory.json', '{"items":["main","br"]}\n');
+      const head = commit(lab, 'resolve test-inventory.json by hand');
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /merge ok/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('fails a merge commit with a modify/delete conflict on a production path even if the modified blob is kept', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/dm.js', 'orig\n');
+      const ancestor = commit(lab, 'ancestor');
+      git(lab, ['rm', '-q', 'src/dm.js']);
+      const base = commit(lab, 'main deletes dm.js');
+      git(lab, ['checkout', '-q', '-b', 'br', ancestor]);
+      write(lab, 'src/dm.js', 'modified\n');
+      commit(lab, 'branch modifies dm.js');
+      const merged = gitStatus(lab, [...ID, 'merge', '--no-ff', base]);
+      assert.equal(merged.status, 1, 'fixture must conflict on dm.js');
+      git(lab, ['add', 'src/dm.js']);
+      const head = commit(lab, 'keep modified dm.js');
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /src\/dm\.js/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('fails closed (exit 2) on an octopus merge inside the PR range', () => {
+    const lab = newLab();
+    try {
+      write(lab, 'src/a.js', 'base\n');
+      const base = commit(lab, 'base');
+      write(lab, 'src/b1.js', '1\n');
+      const b1 = commit(lab, 'b1');
+      git(lab, ['checkout', '-q', '-b', 's2', base]);
+      write(lab, 'src/b2.js', '2\n');
+      const b2 = commit(lab, 'b2');
+      git(lab, ['checkout', '-q', '-b', 's3', base]);
+      write(lab, 'src/b3.js', '3\n');
+      commit(lab, 'b3');
+      git(lab, [...ID, 'merge', '-q', '--no-edit', b1, b2]);
+      const head = git(lab, ['rev-parse', 'HEAD']);
+      const r = run(lab, ['--base', base, '--head', head]);
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+      assert.match(r.stderr, /3 parents/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+});
