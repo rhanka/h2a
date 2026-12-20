@@ -158,6 +158,35 @@ test("the guard detects element access with a string literal and globalThis.Atom
   );
 });
 
+// MR-10 scope ruling addition A3 (review MINOR-9, first part): the four
+// runtime/mcp-central-* helpers imported directly by mcp-central.ts are scope
+// files too, with audited allow-list entries (20 sites: policy 5, context 2,
+// discovery 4, operator 9 incl. a spawnSync). Tier rule: every
+// runtime/mcp-central*.ts module imported directly by a scope file.
+test("the four direct mcp-central-* helpers are scope files with audited entries", async () => {
+  const guard = await loadGuard();
+  const helpers = [
+    "runtime/mcp-central-policy.ts",
+    "runtime/mcp-central-context.ts",
+    "runtime/mcp-central-discovery.ts",
+    "runtime/mcp-central-operator.ts"
+  ];
+  for (const rel of helpers) {
+    assert.ok(guard.SCOPE_FILES.includes(rel), `${rel} must be a scope file (ruling A3)`);
+  }
+  // Each helper's real sites are exactly the audited allow-list entries.
+  const allowlist = guard.loadAllowlist(root);
+  for (const rel of helpers) {
+    const sites = guard.scanFile(join(root, "packages/h2a/src", rel));
+    assert.ok(sites.length > 0, `${rel} must have sync sites`);
+    const findings = guard.findUnlisted({ [rel]: sites }, allowlist);
+    assert.deepEqual(findings, [], `${rel} sites must all be allow-listed with a reason`);
+  }
+  // The operator helper carries the spawnSync the ruling calls out.
+  const operator = guard.scanFile(join(root, "packages/h2a/src/runtime/mcp-central-operator.ts"));
+  assert.ok(operator.some((s) => s.name === "spawnSync"), "mcp-central-operator.ts must have its spawnSync audited");
+});
+
 test("the real central loop files produce exactly the audited allow-list", async () => {
   const guard = await loadGuard();
   const { unlisted, listed } = guard.checkRepo(root);
