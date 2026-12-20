@@ -1,0 +1,481 @@
+{
+  "ref": "decision:mujoco-simulations",
+  "subject": "Simulations des bras : où tourne MuJoCo",
+  "title": "Montrer les simulations : rejouer ou manipuler en direct",
+  "hash": "draft:3d-framing-round7-mujoco",
+  "cursor": "draft:1",
+  "readability": {
+    "ownerRequestQuote": "Ca manque de clarte sur les enjeux je veux un decision dossier stp avec diagramme r7",
+    "stakes": "Ce choix fixe ce que vous pourrez faire devant un bras simulé : regarder un calcul, ou le pousser en direct.",
+    "stakesLevel": "medium",
+    "readingBudgetMinutes": 6,
+    "glossary": [
+      {
+        "term": "MuJoCo",
+        "definition": "Simulateur physique libre pour robots, édité par Google DeepMind."
+      },
+      {
+        "term": "AR",
+        "definition": "Réalité augmentée : des éléments affichés par-dessus la vue réelle."
+      },
+      {
+        "term": "Rejeu",
+        "definition": "Lecture d'un calcul déjà fait, que l'on peut mettre en pause et regarder sous tous les angles."
+      },
+      {
+        "term": "Havok",
+        "definition": "Moteur physique générique fourni avec Babylon.js."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "kind": "prose",
+      "id": "contexte",
+      "targetRef": "contexte",
+      "markdown": "## Pourquoi cette question se pose\n\n**Le blocage.** La version publiée de MuJoCo fabrique du code au démarrage. La sécurité de nos pages interdit tout code fabriqué en cours de route.\n\n**Pourquoi cette règle.** Elle empêche un contenu piégé de faire exécuter son propre code. L'assouplir pour un simulateur ouvrirait la même porte à tout le reste.\n\n**Ce qui n'est pas bloqué.** MuJoCo tourne sans souci hors de nos pages. Il peut calculer ailleurs, et nos pages peuvent montrer le résultat."
+    },
+    {
+      "kind": "diagram",
+      "id": "archi",
+      "targetRef": "archi",
+      "alt": "Cinq endroits où une simulation peut tourner, et les moteurs physiques prévus dans chacun.",
+      "syntax": "mermaid",
+      "source": "The embedded scene is authoritative.",
+      "scene": {
+        "documentId": "document:mujoco-backends",
+        "schemaVersion": {
+          "major": 1,
+          "minor": 1
+        },
+        "revision": 0,
+        "profileRefs": [
+          "generic@2"
+        ],
+        "typeDefinitions": {},
+        "entities": {
+          "entity:node": {
+            "id": "entity:node",
+            "profile": "generic@2",
+            "type": "container",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Enregistreur"
+              }
+            }
+          },
+          "entity:outil": {
+            "id": "entity:outil",
+            "profile": "generic@2",
+            "type": "container",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Outil du projet robot"
+              }
+            }
+          },
+          "entity:page": {
+            "id": "entity:page",
+            "profile": "generic@2",
+            "type": "container",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Page du design system"
+              }
+            }
+          },
+          "entity:fil": {
+            "id": "entity:fil",
+            "profile": "generic@2",
+            "type": "container",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Fil séparé de la page"
+              }
+            }
+          },
+          "entity:vue": {
+            "id": "entity:vue",
+            "profile": "generic@2",
+            "type": "container",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Casque ou téléphone"
+              }
+            }
+          },
+          "entity:mjrec": {
+            "id": "entity:mjrec",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "MuJoCo hors page"
+              }
+            }
+          },
+          "entity:mjlive": {
+            "id": "entity:mjlive",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "MuJoCo en direct"
+              }
+            }
+          },
+          "entity:rejeu": {
+            "id": "entity:rejeu",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Rejeu"
+              }
+            }
+          },
+          "entity:script": {
+            "id": "entity:script",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Mouvement scripté"
+              }
+            }
+          },
+          "entity:mjpage": {
+            "id": "entity:mjpage",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "MuJoCo reconstruit"
+              }
+            }
+          },
+          "entity:havok": {
+            "id": "entity:havok",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Havok"
+              }
+            }
+          },
+          "entity:maison": {
+            "id": "entity:maison",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Solveur maison"
+              }
+            }
+          },
+          "entity:ar": {
+            "id": "entity:ar",
+            "profile": "generic@2",
+            "type": "node",
+            "attributes": {
+              "name": {
+                "kind": "text",
+                "value": "Vue en AR"
+              }
+            }
+          }
+        },
+        "relations": {
+          "relation:c1": {
+            "id": "relation:c1",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:node"
+              },
+              {
+                "role": "child",
+                "target": "entity:mjrec"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:c2": {
+            "id": "relation:c2",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:outil"
+              },
+              {
+                "role": "child",
+                "target": "entity:mjlive"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:c3": {
+            "id": "relation:c3",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:page"
+              },
+              {
+                "role": "child",
+                "target": "entity:rejeu"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:c4": {
+            "id": "relation:c4",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:page"
+              },
+              {
+                "role": "child",
+                "target": "entity:script"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:c5": {
+            "id": "relation:c5",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:fil"
+              },
+              {
+                "role": "child",
+                "target": "entity:mjpage"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:c6": {
+            "id": "relation:c6",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:fil"
+              },
+              {
+                "role": "child",
+                "target": "entity:havok"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:c7": {
+            "id": "relation:c7",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:fil"
+              },
+              {
+                "role": "child",
+                "target": "entity:maison"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:c8": {
+            "id": "relation:c8",
+            "profile": "generic@2",
+            "type": "contains",
+            "endpoints": [
+              {
+                "role": "parent",
+                "target": "entity:vue"
+              },
+              {
+                "role": "child",
+                "target": "entity:ar"
+              }
+            ],
+            "attributes": {}
+          },
+          "relation:l1": {
+            "id": "relation:l1",
+            "profile": "generic@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:mjrec"
+              },
+              {
+                "role": "target",
+                "target": "entity:rejeu"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "enregistrement"
+              }
+            }
+          },
+          "relation:l2": {
+            "id": "relation:l2",
+            "profile": "generic@2",
+            "type": "link",
+            "endpoints": [
+              {
+                "role": "source",
+                "target": "entity:rejeu"
+              },
+              {
+                "role": "target",
+                "target": "entity:ar"
+              }
+            ],
+            "attributes": {
+              "label": {
+                "kind": "text",
+                "value": "poses"
+              }
+            }
+          }
+        },
+        "ports": {},
+        "resources": {},
+        "extensions": [
+          {
+            "namespace": "sentropic:diagram-presentation",
+            "schemaVersion": "2",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:1f33cfba3a96b738",
+            "source": "{\"anatomy\":\"v1\",\"entities\":{\"entity:node\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Enregistreur\",\"subtitle\":\"Calcul hors page, sur serveur\"}},\"entity:outil\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Outil du projet robot\",\"subtitle\":\"Ses propres règles de sécurité\"}},\"entity:page\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Page du design system\",\"subtitle\":\"Sécurité stricte\"}},\"entity:fil\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Fil séparé de la page\",\"subtitle\":\"Calcul lourd, hors affichage\"}},\"entity:vue\":{\"text\":{\"kicker\":\"Zone\",\"title\":\"Casque ou téléphone\",\"subtitle\":\"Réalité augmentée\"}},\"entity:mjrec\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Physique\",\"title\":\"MuJoCo hors page\",\"body\":\"Calcule puis écrit un enregistrement\",\"footer\":\"design-system · sim\"}},\"entity:mjlive\":{\"anatomy\":\"v1\",\"icon\":\"web\",\"text\":{\"kicker\":\"Physique\",\"title\":\"MuJoCo en direct\",\"body\":\"Pousser et toucher le bras\",\"footer\":\"stp-robot · aperçu\"}},\"entity:rejeu\":{\"anatomy\":\"v1\",\"icon\":\"db\",\"text\":{\"kicker\":\"Sans calcul\",\"title\":\"Rejeu\",\"body\":\"Lit un enregistrement\",\"footer\":\"design-system · sim\"}},\"entity:script\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Sans physique\",\"title\":\"Mouvement scripté\",\"body\":\"Bouge les articulations\",\"footer\":\"design-system · sim\"}},\"entity:mjpage\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Si reconstruit\",\"title\":\"MuJoCo reconstruit\",\"body\":\"En direct, après reconstruction\",\"footer\":\"design-system · sim\"}},\"entity:havok\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Non planifié\",\"title\":\"Havok\",\"body\":\"Physique générique de Babylon.js\",\"footer\":\"tiers · @babylonjs/havok\"}},\"entity:maison\":{\"anatomy\":\"v1\",\"icon\":\"api\",\"text\":{\"kicker\":\"Non planifié\",\"title\":\"Solveur maison\",\"body\":\"Physique écrite par nous\",\"footer\":\"design-system · sim\"}},\"entity:ar\":{\"anatomy\":\"v1\",\"icon\":\"web\",\"text\":{\"kicker\":\"Affichage\",\"title\":\"Vue en AR\",\"body\":\"Montre le rejeu sur le bras réel\",\"footer\":\"design-system · scene3d\"}}}}"
+          },
+          {
+            "namespace": "sentropic:ds-layout-hints",
+            "schemaVersion": "2",
+            "scope": {
+              "kind": "document"
+            },
+            "validation": "validated",
+            "contentHash": "fnv1a64:3bec234d141f4a15",
+            "source": "{\"vocabulary\":\"ds-layout-hints@2\",\"mode\":\"stage-columns\",\"grids\":{\"root\":{\"stage_columns\":[\"calcul\",\"page\",\"vue\"],\"transverse_bands\":[{\"id\":\"haut\",\"items\":[\"entity:node\",\"entity:page\",\"entity:vue\"]},{\"id\":\"bas\",\"items\":[\"entity:outil\",\"entity:fil\"]}],\"cells\":{\"entity:node\":{\"column\":\"calcul\"},\"entity:outil\":{\"column\":\"calcul\"},\"entity:page\":{\"column\":\"page\"},\"entity:fil\":{\"column\":\"page\"},\"entity:vue\":{\"column\":\"vue\",\"to_band\":\"bas\"}}}}}"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "prose",
+      "id": "lecture-archi",
+      "targetRef": "lecture-archi",
+      "markdown": "## Où tourne chaque moteur\n\n**Une seule interface.** Tous ces moteurs se branchent sur la même interface physique. La vue 3D ne sait pas lequel calcule.\n\n**Dans la page.** Le rejeu et le mouvement scripté sont légers. Ils tournent partout, même sur les pages les plus strictes.\n\n**À part.** Les moteurs lourds calculent hors de l'affichage. Aucun n'est validé à ce jour."
+    },
+    {
+      "kind": "diagram",
+      "id": "parcours",
+      "targetRef": "parcours",
+      "alt": "Six étapes mènent des fichiers du bras au bras animé en 3D dans la page.",
+      "syntax": "mermaid",
+      "source": "%% sentropic:diagram-intent {\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Suite des étapes entre le calcul d'une simulation et son affichage dans une page.\",\"purpose\":\"process-flow\"}\nflowchart LR\na[\"Fichiers du bras\"]\nb[\"Calcul MuJoCo hors page\"]\nc[\"Enregistrement daté et sourcé\"]\nd[\"Publication avec la page\"]\ne[\"Rejeu dans la page\"]\nf[\"Bras animé en 3D\"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d\nd -->|puis| e\ne -->|puis| f"
+    },
+    {
+      "kind": "prose",
+      "id": "ce-que-vous-voyez",
+      "targetRef": "ce-que-vous-voyez",
+      "questionId": "mujoco",
+      "markdown": "## Ce que vous voyez et faites\n\n**Avec un rejeu.** Vous lancez, mettez en pause, reculez, ralentissez, et tournez autour du bras. Les couples et les contacts calculés s'affichent.\n\n**Ce qu'un rejeu ne permet pas.** Vous ne pouvez pas pousser le bras ni changer la charge. Chaque scénario doit avoir été calculé avant.\n\n**Avec le mouvement scripté.** Vous bougez les articulations à la main, sur nos pages. Rien ne tombe, rien ne force : il n'y a pas de physique.\n\n**En direct.** Vous poussez le bras, changez la charge, et la physique répond tout de suite.\n\n**En AR.** L'AR passe par nos pages. Elle montre donc ce que nos pages savent montrer."
+    },
+    {
+      "kind": "question",
+      "id": "mujoco",
+      "targetRef": "mujoco",
+      "question": "Comment montrer les simulations des bras, et où faire tourner MuJoCo ?",
+      "context": "Nos pages refusent la version publiée de MuJoCo. Trois voies existent : rejouer des calculs faits ailleurs, reconstruire MuJoCo pour nos pages, ou renoncer au direct. L'outil du projet robot a ses propres règles et accepte MuJoCo tel quel.",
+      "recommendedAnswer": "Rejeu sur nos pages et direct dans l'outil robot : vous voyez les simulations sans rien reconstruire ni assouplir.",
+      "recommendedOptionId": "opt-a",
+      "readingTimeMinutes": 2,
+      "state": "open"
+    },
+    {
+      "kind": "optionSet",
+      "id": "voies",
+      "targetRef": "voies",
+      "questionId": "mujoco",
+      "title": "Trois voies possibles",
+      "options": [
+        {
+          "kind": "option",
+          "id": "opt-a",
+          "targetRef": "opt-a",
+          "label": "Rejeu sur nos pages, direct dans l'outil du projet robot",
+          "body": "Coût : celui déjà prévu dans la voie des bras. Retour : reconstruire plus tard reste possible, sans rien refaire.",
+          "consequence": "Simulations visibles partout, AR comprise ; pousser le bras en direct seulement dans l'outil robot.",
+          "annotation": "none"
+        },
+        {
+          "kind": "option",
+          "id": "opt-b",
+          "targetRef": "opt-b",
+          "label": "Reconstruire MuJoCo pour nos pages",
+          "body": "Coût : un lot de construction, un binaire d'environ 1 750 Kio à valider, puis une reconstruction à chaque version. Retour : garder le rejeu.",
+          "consequence": "Direct possible sur nos pages et en AR ; un binaire de plus à valider et à entretenir.",
+          "annotation": "none"
+        },
+        {
+          "kind": "option",
+          "id": "opt-c",
+          "targetRef": "opt-c",
+          "label": "Rejeu partout, aucun direct",
+          "body": "Coût : le plus faible. Retour : les deux autres voies restent ouvertes, l'interface ne change pas.",
+          "consequence": "Le plus simple ; personne ne peut pousser le bras, même dans l'outil robot.",
+          "annotation": "none"
+        }
+      ]
+    },
+    {
+      "kind": "prose",
+      "id": "raisons",
+      "targetRef": "raisons",
+      "questionId": "mujoco",
+      "markdown": "## Ce que chaque voie engage\n\n**Reconstruire, en clair.** Il faut recompiler MuJoCo depuis ses sources, sans fabrication de code ; la faisabilité n'est pas vérifiée. Le binaire obtenu devient le nôtre : à valider, à héberger, à refaire à chaque version.\n\n**Ce que la reconstruction débloque.** Pousser et charger le bras en direct, sur nos pages et en AR. Rien d'autre ne l'exige aujourd'hui.\n\n**Rien n'est définitif.** Rejeu, scripté, MuJoCo, Havok et solveur maison partagent la même interface. Changer de voie ajoute un moteur ; les vues ne bougent pas.\n\n**Effet sur le comparatif de robots.** Aucun, quelle que soit la voie. Le comparatif n'utilise pas de physique.\n\n**Effet sur la voie des bras.** La première voie suit le plan actuel. La reconstruction ajoute un lot et une validation ; le rejeu seul retire le direct de l'outil robot.\n\n## L'objection la plus forte\n\n**Un rejeu ne répond qu'aux questions prévues.** Pousser le bras à un endroit imprévu n'a de réponse que si ce cas a été calculé. Avec la voie recommandée, ce geste se fait dans l'outil robot, pas sur nos pages.\n\n**Ce qui ferait basculer vers la reconstruction.** Un besoin de manipulation en direct sur nos pages ou en AR. Ou une version officielle de MuJoCo sans code fabriqué, qui rendrait cette voie presque gratuite.\n\n**Non vérifié.** Le poids des enregistrements n'est pas mesuré. Aucun de ces moteurs n'est encore branché."
+    }
+  ],
+  "interactions": [],
+  "provenance": {
+    "source": "owner-answer:2026-12-20-dossier-3d-version-7-mujoco",
+    "readAt": "2026-12-20T10:30:00Z"
+  },
+  "amendmentTrace": []
+}

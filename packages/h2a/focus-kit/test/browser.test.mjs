@@ -148,12 +148,12 @@ test('portable Focus works offline on desktop and phone with responsive DS diagr
       page.on('request', req => { if (/^https?:/.test(req.url())) network.push(req.url()); });
       await page.goto(pathToFileURL(output).href);
       await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-      const activeSvg = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
-      await activeSvg.waitFor({ state: 'visible' });
+      const activeMount = page.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first();
+      await activeMount.waitFor({ state: 'visible' });
       assert.equal(await page.title(), await page.locator('h1').innerText());
       assert.equal(await page.locator('.focus-glossary summary').innerText(), 'Glossaire (1 terme)');
       assert.equal(await page.locator('.focus-glossary').evaluate(el => el.open), false);
-      assert.equal(await page.locator('img').count(), 0);
+      assert.equal(await page.locator('img:not(.st-dossier__diagramFallback)').count(), 0);
       assert.match(await page.locator('main').innerText(), /<img src=x onerror=alert\(1\)>/);
       assert.ok(await page.locator('h1').evaluate(el => parseFloat(getComputedStyle(el).fontSize) <= 20));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal page overflow');
@@ -165,10 +165,10 @@ test('portable Focus works offline on desktop and phone with responsive DS diagr
       await page.getByRole('button', { name: 'Thème sombre' }).click();
       assert.equal(await page.locator('.focus-page').getAttribute('data-mode'), 'dark');
       assert.equal(await page.locator('.st-card').first().evaluate(el => getComputedStyle(el).borderTopWidth), '1px');
-      assert.ok(await activeSvg.locator('[data-scene-connectors] [data-scene-edge]').count() > 0, 'DS connectors rendered');
-      assert.ok(await activeSvg.locator('[data-scene-occurrence]').count() > 0, 'DS nodes rendered');
+      assert.ok(await activeMount.locator('[data-scene-edge]').count() > 0, 'DS connectors rendered');
+      assert.ok(await activeMount.locator('[data-scene-occurrence]').count() > 0, 'DS nodes rendered');
       await page.getByRole('button', { name: 'Thème clair' }).click();
-      const box = await activeSvg.boundingBox();
+      const box = await activeMount.boundingBox();
       assert.ok(box && box.width > 0 && box.height > 0, `DS diagram has non-zero rendered bounds`);
       assert.deepEqual(errors, [], 'no browser runtime errors');
       assert.deepEqual(network, [], 'no network requests');
@@ -207,7 +207,7 @@ test('presents all option sets with their question and resolves labels across se
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(pathToFileURL(output).href);
     await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-    await page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg').waitFor({ state: 'visible' });
+    await page.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first().waitFor({ state: 'visible' });
     await t.test('selection in one set is named in all sets of the same question', async () => {
       for (const label of ['Fichier portable', 'Page hébergée']) {
         await page.getByRole('button', { name: new RegExp(label) }).click();
@@ -233,7 +233,7 @@ test('presents all option sets with their question and resolves labels across se
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('the browser shows the build-time DS drawing of an embedded scene and never lays out a scene itself', async () => {
+test('the browser mounts an embedded scene through DS 0.25.0 dossier-mount even when static drawings are omitted', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-no-views-browser-'));
   let browser;
   try {
@@ -265,20 +265,18 @@ test('the browser shows the build-time DS drawing of an embedded scene and never
     page.on('pageerror', e => errors.push(e.message));
     page.on('request', req => { if (/^https?:/.test(req.url())) network.push(req.url()); });
     await page.goto(pathToFileURL(output).href);
-    const activeSvg = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
-    await activeSvg.waitFor({ state: 'visible' });
-    assert.equal(await activeSvg.locator('g[data-scene-occurrence]').count(), Object.keys(semantic.entities).length);
+    const activeMount = page.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first();
+    await activeMount.waitFor({ state: 'visible' });
+    assert.equal(await activeMount.locator('[data-scene-occurrence]').count(), Object.keys(semantic.entities).length);
     for (const entityId of Object.keys(semantic.entities)) {
-      const node = activeSvg.locator(`g[data-scene-occurrence="occurrence:e.${entityId.slice('entity:'.length)}"]`);
+      const node = activeMount.locator(`[data-scene-occurrence="occurrence:e.${entityId.slice('entity:'.length)}"]`);
       const box = await node.boundingBox();
       assert.ok(box && box.width > 0 && box.height > 0, `${entityId} is not an empty 0x0 node`);
     }
     assert.equal(await page.locator('[role="alert"]').count(), 0);
     await page.goto(withoutDrawings);
-    const alert = page.locator('[role="alert"]');
-    await alert.waitFor({ timeout: 10000 });
-    assert.match(await alert.innerText(), /Diagramme absent du fichier/);
-    assert.equal(await page.locator('[data-focus-diagram] svg').count(), 0, 'no engine draws the scene in the page');
+    await activeMount.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await activeMount.locator('[data-scene-occurrence]').count(), Object.keys(semantic.entities).length, 'DS mount draws the embedded scene live');
     assert.deepEqual(errors, [], 'no browser runtime errors');
     assert.deepEqual(network, [], 'no network requests');
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
@@ -303,7 +301,7 @@ test('artifact fragment renders at 390 and 800 px inside an artifact shell with 
       page.on('pageerror', error => errors.push(error.message));
       await page.goto(pathToFileURL(file).href);
       await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-      const active = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
+      const active = page.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first();
       await active.waitFor({ state: 'visible' });
       assert.equal(await page.locator('h1').innerText(), doc.title);
       assert.equal(await page.locator('.focus-glossary summary').innerText(), 'Glossaire (1 terme)');
