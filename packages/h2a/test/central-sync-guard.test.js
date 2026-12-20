@@ -216,6 +216,10 @@ test("a new sync call on a real scope file fails the repo check", async () => {
     }
     writeFileSync(target, text);
   }
+  // The fake root needs the audited allow-list contract the loader reads.
+  mkdirSync(join(fake, "docs/contracts"), { recursive: true });
+  writeFileSync(join(fake, "docs/contracts/central-sync-allowlist.json"),
+    readFileSync(join(root, "docs/contracts/central-sync-allowlist.json"), "utf8"));
   const { unlisted } = guard.checkRepo(fake);
   const seeded = unlisted.filter((f) => f.includes("readFileSync"));
   assert.equal(seeded.length, 1, "the seeded readFileSync must be the only new finding");
