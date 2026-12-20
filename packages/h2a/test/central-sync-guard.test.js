@@ -28,7 +28,7 @@
 // yet, so the import fails (MR-07 pattern). Scratch dirs stay under the
 // repository's gitignored tmp/ (never the system temp dir).
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -39,14 +39,18 @@ mkdirSync(SCRATCH, { recursive: true });
 // Review MINOR-6: scratch dirs must not leak. Snapshot what exists at load so
 // the exit check only sees what THIS run created.
 const scratchAtLoad = new Set(readdirSync(SCRATCH).filter((d) => d.startsWith("central-sync-")));
+const createdScratch = [];
 
 function scratchDir() {
-  return mkdtempSync(join(SCRATCH, "central-sync-"));
+  const dir = mkdtempSync(join(SCRATCH, "central-sync-"));
+  createdScratch.push(dir);
+  return dir;
 }
 
-// RED for MINOR-6: no cleanup yet, so this hook fails while any test above
-// leaked its scratch directory.
+// MINOR-6: remove every scratch directory this run created, then assert none
+// leaked (the assertion is the RED→GREEN witness for the cleanup).
 after(() => {
+  for (const dir of createdScratch) rmSync(dir, { recursive: true, force: true });
   const leftovers = readdirSync(SCRATCH).filter((d) => d.startsWith("central-sync-") && !scratchAtLoad.has(d));
   assert.deepEqual(leftovers, [], `scratch directories leaked in tmp/: ${leftovers.join(", ")}`);
 });
