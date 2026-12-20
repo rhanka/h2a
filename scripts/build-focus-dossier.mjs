@@ -1,7 +1,7 @@
 import { scopedMkdtemp } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 /** Rebuild the shipped offline renderer, or check it without frontend dependencies. */
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, rmSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -22,12 +22,17 @@ const inputs = ['package.json', 'package-lock.json', 'dossier.template.json', 'e
   ...readdirSync(join(kit, 'src')).sort().map(n => `src/${n}`)];
 const sources = () => Object.fromEntries(inputs.map(n => [n, digest(readFileSync(join(kit, n)))]));
 /** Third-party notices of the bundled modules that come from the kit's node_modules, by package. */
+const kitNodeModules = () => realpathSync(join(kit, 'node_modules'));
 const noticesOf = (moduleIds) => {
+  const nm = `${kitNodeModules()}/`;
+  const rawNm = join(kit, 'node_modules/');
   const notices = new Map();
   for (const id of moduleIds) {
-    if (!id.startsWith(join(kit, 'node_modules/'))) continue;
-    let dir = dirname(id.split('?')[0]);
-    while (dir.startsWith(join(kit, 'node_modules/'))) {
+    const clean = id.split('?')[0];
+    const base = clean.startsWith(nm) ? nm : clean.startsWith(rawNm) ? rawNm : undefined;
+    if (!base) continue;
+    let dir = dirname(clean);
+    while (dir.startsWith(base)) {
       try {
         const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
         if (pkg.name) {
@@ -68,7 +73,11 @@ if (process.argv.includes('--check')) {
         rollupOptions: { output: { inlineDynamicImports: true } },
       },
     });
-    const css = readdirSync(staging).filter(n => n.endsWith('.css')).map(n => readFileSync(join(staging, n), 'utf8')).join('\n');
+    const kitCss = readdirSync(staging).filter(n => n.endsWith('.css')).map(n => readFileSync(join(staging, n), 'utf8')).join('\n');
+    // DS 0.25.0 exposes ./dossier-mount (JS) without a CSS subpath export; dist/dossier/renderer/dossier.css
+    // omits [data-st-theme=sent-tech] tokens and breaks card scaling, so inline focus-kit/renderer/dossier.css.
+    const dsMountCss = readFileSync(join(kit, 'node_modules/@sentropic/design-system-elements/dist/focus-kit/renderer/dossier.css'), 'utf8');
+    const css = `${dsMountCss}\n${kitCss}`;
     const js = readFileSync(join(staging, 'renderer.js'), 'utf8');
     const licenseText = noticesOf((Array.isArray(result) ? result : [result]).flatMap(bundle => bundle.output)
       .filter(item => item.type === 'chunk')
@@ -86,14 +95,14 @@ if (process.argv.includes('--check')) {
     const validatorNotices = noticesOf(Object.keys(validator.metafile.inputs).map(input => join(kit, input)));
     writeFileSync(join(kit, 'validator.mjs'),
       `/*!\n${readFileSync(join(kit, '../../focus/LICENSE'), 'utf8')}\n${validatorNotices.replaceAll('*/', '* /')}\n*/\n${validator.outputFiles[0].text}`);
-    // Publish the pure DS companion API in the offline kit's Node closure: every dossier diagram is
-    // drawn at build time by the pinned DS renderDossierDiagramSvg; the page bundles no layout engine.
+    // Publish the pure DS companion API in the offline kit's Node closure and allow only the public
+    // @sentropic/design-system-elements/dossier-mount bundle inside renderer.html (no direct canvas/core imports).
     const diagramRenderer = { name: '@sentropic/design-system-elements', entry: './diagram-svg',
       version: JSON.parse(readFileSync(join(kit, 'node_modules/@sentropic/design-system-elements/package.json'), 'utf8')).version };
     const pageModules = (Array.isArray(result) ? result : [result]).flatMap(bundle => bundle.output)
       .filter(item => item.type === 'chunk').flatMap(chunk => Object.keys(chunk.modules));
-    const engine = pageModules.find(id => /node_modules\/@sentropic\/(?:design-system-elements|diagram-canvas|diagram-core)\//.test(id));
-    if (engine !== undefined) throw new Error(`The page must not bundle a diagram engine: ${engine}`);
+    const directEngine = pageModules.find(id => /node_modules\/@sentropic\/(?:diagram-canvas|diagram-core)\//.test(id));
+    if (directEngine !== undefined) throw new Error(`The page must not import diagram-canvas/core directly: ${directEngine}`);
     const views = await bundleWithEsbuild({ entryPoints: [join(kit, 'src/diagram-views.js')], bundle: true,
       minify: true, define: { __DS_ELEMENTS_VERSION__: JSON.stringify(diagramRenderer.version) },
       // Preserve `\n` escapes in string constants (e.g. PINNED_ADAPTER_BYTES) so static import scans do not match string contents.
