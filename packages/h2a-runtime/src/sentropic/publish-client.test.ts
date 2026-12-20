@@ -57,13 +57,13 @@ import { bindingFilePath, bindingsDir, readBinding, writeBinding } from "./works
 
 const SENTINEL = "zzSENTINELzz";
 const CLIENT_ID = "h2a-cli";
+const LOOP = "loop";
 /** Scopes the preprod h2a-cli registration lets this client request. */
 const CLIENT_ALLOWED_SCOPES = [
   "mcp:discover", "mcp:resources:read", "mcp:tools:invoke", "immo:artifacts:read", "immo:artifacts:write", "offline_access",
 ];
 /** One token, one audience: the sentropic MCP server checks the mcp:* scopes only. */
 const PUBLISH_SCOPES = ["mcp:discover", "mcp:resources:read", "mcp:tools:invoke"];
-const PREPROD_SCOPES = ["mcp:discover", "mcp:tools:invoke"];
 const SUBJECT = "user-0b9c8f1e";
 const TENANT = "tenant-acme";
 const LOCAL_WS = `ws:${"c".repeat(64)}`;
@@ -226,8 +226,13 @@ class FakeSentropic {
     }
   }
 
+  private federationConfig: string | undefined;
+  /** No built-in preprod (Remote V6 §1 P): the loopback fixture is a declared default federation. */
   env(dir: string, extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+    const config = (this.federationConfig ??= join(mkdtempSync(join(tmpdir(), "h2a-loop-federation-")), "config.json"));
+    writeFileSync(config, JSON.stringify({ defaultFederation: LOOP, federations: [{ name: LOOP, issuer: this.asUrl, mcpUrl: this.mcpUrl, clientId: CLIENT_ID }] }));
     return {
+      H2A_SENTROPIC_CONFIG: config,
       H2A_SENTROPIC_ISSUER: this.asUrl,
       H2A_SENTROPIC_MCP_URL: this.mcpUrl,
       H2A_SENTROPIC_CLIENT_ID: CLIENT_ID,
@@ -667,7 +672,7 @@ describe("h2a cluster login", () => {
     expect(authz.get("response_type")).toBe("code");
     expect(authz.get("client_id")).toBe(CLIENT_ID);
     expect(authz.get("resource")).toBe(f.mcpUrl);
-    expect((authz.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES].sort());
+    expect((authz.get("scope") ?? "").split(" ").sort()).toEqual([...PUBLISH_SCOPES].sort());
     const tok = f.tokenRequests[0]!;
     expect(tok.get("grant_type")).toBe("authorization_code");
     expect(tok.get("redirect_uri")).toBe(authz.get("redirect_uri"));
@@ -689,16 +694,16 @@ describe("h2a cluster login", () => {
     await expect(fetch(browser.callbacks[0]!)).rejects.toThrow();
   });
 
-  it("asks only for discovery and tool invocation on built-in preprod", async () => {
+  it("asks only for the publish scopes on a declared federation", async () => {
     const f = await fake();
     const { run } = await login(f, freshDir());
     expect(run.code, run.err).toBe(0);
     const scopes = (f.authorizeRequests[0]!.get("scope") ?? "").split(" ");
-    expect([...scopes].sort()).toEqual([...PREPROD_SCOPES].sort());
+    expect([...scopes].sort()).toEqual([...PUBLISH_SCOPES].sort());
     for (const scope of scopes) expect(CLIENT_ALLOWED_SCOPES).toContain(scope);
   });
 
-  it("signs in on built-in preprod with the account from the access token", async () => {
+  it("signs in on a declared federation with the account from the access token", async () => {
     const f = await fake();
     const dir = freshDir();
     const { run } = await login(f, dir);
@@ -748,7 +753,7 @@ describe("h2a cluster login", () => {
     expect(storedToken(f, dir)?.subject).toBe(SUBJECT);
   });
 
-  it("prints the ephemeral preprod loopback redirect with --no-browser and the default client", async () => {
+  it("prints the ephemeral loopback redirect with --no-browser and the declared client", async () => {
     const f = await fake();
     const dir = freshDir();
     const browser = simulatedBrowser();
@@ -770,7 +775,7 @@ describe("h2a cluster login", () => {
     const redirectUri = printed!.searchParams.get("redirect_uri");
     expect(redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/callback$/);
     expect(printed!.searchParams.get("client_id")).toBe("h2a-cli");
-    expect((printed!.searchParams.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES].sort());
+    expect((printed!.searchParams.get("scope") ?? "").split(" ").sort()).toEqual([...PUBLISH_SCOPES].sort());
     expect(f.tokenRequests[0]!.get("redirect_uri")).toBe(redirectUri);
     expect(f.authorizeRequests[0]!.get("client_id")).toBe("h2a-cli");
   });
@@ -929,10 +934,10 @@ describe("h2a cluster login", () => {
     const f = await fake({ grantedScope: "mcp:discover" });
     const { run } = await login(f, freshDir());
     expect(run.code, run.err).toBe(0);
-    expect(run.err).toMatch(/mcp:tools:invoke was not granted/);
+    expect(run.err).toMatch(/mcp:tools:invoke were not granted/);
   });
 
-  it("uses the built-in preprod client id when none is configured, and requireClientId still refuses a client-less config", async () => {
+  it("uses the declared client id when no override is set, and requireClientId still refuses a client-less config", async () => {
     const f = await fake();
     const dir = freshDir();
     const run = await runCli(["login"], {
@@ -950,7 +955,7 @@ describe("h2a cluster login", () => {
   it("refuses an issuer that is neither https nor loopback http", async () => {
     const dir = freshDir();
     const run = await runCli(["login"], {
-      env: { H2A_SENTROPIC_ISSUER: "http://auth.example", H2A_SENTROPIC_CLIENT_ID: CLIENT_ID, H2A_SENTROPIC_HOME: dir },
+      env: { H2A_SENTROPIC_FEDERATION: "prod", H2A_SENTROPIC_ISSUER: "http://auth.example", H2A_SENTROPIC_CLIENT_ID: CLIENT_ID, H2A_SENTROPIC_HOME: dir },
     });
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/https/);
@@ -966,14 +971,14 @@ describe("h2a cluster login", () => {
     expect(run.code, run.err).toBe(0);
     // The AS advertises refresh per client: the discovery read names ours.
     expect(refreshing.discoveryRequests.map((q) => q.get("client_id"))).toEqual([CLIENT_ID]);
-    expect((refreshing.authorizeRequests[0]!.get("scope") ?? "").split(" ").sort()).toEqual([...PREPROD_SCOPES, "offline_access"].sort());
+    expect((refreshing.authorizeRequests[0]!.get("scope") ?? "").split(" ").sort()).toEqual([...PUBLISH_SCOPES, "offline_access"].sort());
     expect(storedToken(refreshing, dir)?.refreshToken).toContain("rt-");
     const noRefresh = await runCli(["login", "--no-refresh"], {
       env: refreshing.env(freshDir()),
       openBrowser: simulatedBrowser().open,
     });
     expect(noRefresh.code, noRefresh.err).toBe(0);
-    expect(refreshing.authorizeRequests[1]!.get("scope")).toBe(PREPROD_SCOPES.join(" "));
+    expect(refreshing.authorizeRequests[1]!.get("scope")).toBe(PUBLISH_SCOPES.join(" "));
   });
 
   it("fails cleanly on a token endpoint error or an unreadable token response, storing nothing", async () => {
@@ -1124,8 +1129,8 @@ describe("h2a cluster bind / unbind", () => {
     expect(again.code).toBe(1);
     expect(again.err).toMatch(/not publishable/);
     expect(f.toolCalls.filter((c) => c.name === "workspaces_list")).toHaveLength(2);
-    // The cluster registry seeded by runCli in this temp home is the only extra file.
-    expect(readdirSync(dir).sort()).toEqual(["clusters.json", "h2a-auth.json", "h2a-bindings"]);
+    // Alias resolution only reads the cluster registry: no extra file in this temp home.
+    expect(readdirSync(dir).sort()).toEqual(["h2a-auth.json", "h2a-bindings"]);
     expect(readdirSync(bindingsDir(dir))).toHaveLength(1);
     const stored = readFileSync(bindingFilePath(serverKey(f.mcpUrl), LOCAL_WS, dir), "utf8");
     for (const listed of ["publishable", "role", "Sentropic one", "ws-viewer", "workspaces"]) expect(stored).not.toContain(listed);
@@ -1206,7 +1211,7 @@ describe("h2a cluster workspaces", () => {
     // The membership row is deleted: train 1b refuses BOUND at authentication, and workspaces_list no longer lists it.
     f.opts.members = ["ws-viewer"];
     f.opts.directory = DIRECTORY.filter((entry) => entry.workspaceRef !== BOUND);
-    const tools = await runCli(["tools", "--preprod"], { env: f.env(dir) });
+    const tools = await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
     expect(tools.code).toBe(1);
     expect(tools.err).toContain(`refused workspace ${BOUND} (access_denied)`);
     expect(tools.err).toContain("h2a cluster workspaces");
@@ -1241,7 +1246,7 @@ describe("h2a cluster workspaces", () => {
     const f = await fake({ directory: [] });
     const dir = freshDir();
     await login(f, dir);
-    for (const args of [["workspaces"], ["tools", "--preprod"]]) {
+    for (const args of [["workspaces"], ["tools", "--federation", LOOP]]) {
       const run = await runCli(args, { env: f.env(dir), resolveWorkspace: () => undefined });
       expect(run.code, args.join(" ")).toBe(1);
       expect(run.err).toContain("the resource server finds no workspace for this account (access_denied without a workspaceRef)");
@@ -1270,14 +1275,14 @@ describe("h2a cluster workspaces", () => {
   });
 });
 
-describe("h2a cluster tools --preprod (MCP tools/list)", () => {
-  it("refuses without the explicit --preprod flag and calls nothing", async () => {
+describe("h2a cluster tools (MCP tools/list)", () => {
+  it("refuses without an explicit --cluster or --federation and calls nothing", async () => {
     const f = await fake();
     const dir = freshDir();
     await login(f, dir);
     const run = await runCli(["tools"], { env: f.env(dir) });
     expect(run.code).toBe(1);
-    expect(run.err).toContain("--preprod");
+    expect(run.err).toContain("--cluster <alias>");
     expect(f.rsRequests).toHaveLength(0);
   });
 
@@ -1286,7 +1291,7 @@ describe("h2a cluster tools --preprod (MCP tools/list)", () => {
     const dir = freshDir();
     await login(f, dir);
     await runCli(["bind", BOUND], { env: f.env(dir) });
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir) });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
     expect(run.code, run.err).toBe(0);
     expect(run.out).toContain("artifacts_list");
     expect(run.out).toContain("artifacts_publish");
@@ -1295,19 +1300,19 @@ describe("h2a cluster tools --preprod (MCP tools/list)", () => {
     expect((list.body.params as { workspaceRef?: string }).workspaceRef).toBe(BOUND);
   });
 
-  it("refuses a resource server other than sentropic preprod or a loopback test server, before any network call", async () => {
+  it("refuses a resource server other than the declared one, before any network call", async () => {
     const dir = freshDir();
     const mcpUrl = "https://rs.example.test/api/v1/mcp";
     writeAuth({
       server: serverKey(mcpUrl),
-      issuer: "https://preprod.auth.sent-tech.ca",
+      issuer: "https://auth.example.test",
       accessToken: `at-${SENTINEL}`,
       expiresAt: new Date(Date.now() + HOUR).toISOString(),
       subject: SUBJECT,
     }, dir);
     const calls: string[] = [];
-    const run = await runCli(["tools", "--preprod"], {
-      env: { H2A_SENTROPIC_MCP_URL: mcpUrl, H2A_SENTROPIC_CLIENT_ID: CLIENT_ID, H2A_SENTROPIC_HOME: dir },
+    const run = await runCli(["tools", "--federation", "prod"], {
+      env: { H2A_SENTROPIC_FEDERATION: "prod", H2A_SENTROPIC_MCP_URL: mcpUrl, H2A_SENTROPIC_CLIENT_ID: CLIENT_ID, H2A_SENTROPIC_HOME: dir },
       resolveWorkspace: () => undefined,
       fetch: async (input) => {
         calls.push(String(input));
@@ -1328,7 +1333,7 @@ describe("h2a cluster tools --preprod (MCP tools/list)", () => {
       Object.assign(f.opts, { tid: TENANT, sub: SUBJECT }, change);
       expect((await login(f, dir)).run.code).toBe(0);
       const before = f.rsRequests.length;
-      const run = await runCli(["tools", "--preprod"], { env: f.env(dir) });
+      const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
       expect(run.code, JSON.stringify(change)).toBe(1);
       expect(run.err).toMatch(/another account or in another tenant/);
       expect(run.err).toContain("h2a cluster bind");
@@ -1343,7 +1348,7 @@ describe("h2a cluster tools --preprod (MCP tools/list)", () => {
     expect((await runCli(["bind", BOUND], { env: f.env(dir) })).code).toBe(0);
     // Revoked after the bind: the server lists no publish tool for it any more.
     f.opts.directory = DIRECTORY.filter((entry) => entry.workspaceRef !== BOUND);
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir) });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
     expect(run.code).toBe(1);
     expect(run.err).toContain(BOUND);
     expect(run.err).toContain("h2a cluster workspaces");
@@ -1353,12 +1358,12 @@ describe("h2a cluster tools --preprod (MCP tools/list)", () => {
     const f = await fake({ workspacesTool: false, defaultWorkspace: "ws-in-another-tenant" });
     const dir = freshDir();
     await login(f, dir);
-    const unbound = await runCli(["tools", "--preprod"], { env: f.env(dir), resolveWorkspace: () => undefined });
+    const unbound = await runCli(["tools", "--federation", LOOP], { env: f.env(dir), resolveWorkspace: () => undefined });
     expect(unbound.code).toBe(1);
     expect(unbound.err).toContain("-32603");
     expect(unbound.err).toContain("h2a cluster bind");
     expect((await runCli(["bind", BOUND], { env: f.env(dir) })).code).toBe(0);
-    const bound = await runCli(["tools", "--preprod"], { env: f.env(dir) });
+    const bound = await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
     expect(bound.code, bound.err).toBe(0);
     expect(bound.out).toContain("artifacts_publish");
     const lists = f.rsRequests.filter((r) => r.body.method === "tools/list");
@@ -1370,7 +1375,7 @@ describe("h2a cluster tools --preprod (MCP tools/list)", () => {
     const f = await fake();
     const dir = freshDir();
     await login(f, dir);
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/expired/i);
     expect(run.err).toContain("h2a cluster login");
@@ -1383,7 +1388,7 @@ describe("h2a cluster tools --preprod (MCP tools/list)", () => {
     const dir = freshDir();
     await login(f, dir);
     for (const at of f.accessTokens.values()) at.active = false;
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir) });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
     expect(run.code).toBe(1);
     expect(run.err).toContain("invalid_token");
     expect(run.err).toContain("h2a cluster login");
@@ -1447,7 +1452,7 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
     await login(f, dir);
     const first = storedToken(f, dir)!;
     const later = Date.now() + 2 * HOUR;
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => later });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => later });
     expect(run.code, run.err).toBe(0);
     const refresh = refreshGrants(f)[0]!;
     expect(refresh.get("refresh_token")).toBe(first.refreshToken);
@@ -1461,7 +1466,7 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
     expect(readFileSync(authFilePath(dir), "utf8")).not.toContain(first.refreshToken!);
     expect(Date.parse(second.expiresAt!)).toBeGreaterThan(later);
     // The next refresh presents the rotated token, never the old one.
-    const again = await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => later + 2 * HOUR });
+    const again = await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => later + 2 * HOUR });
     expect(again.code, again.err).toBe(0);
     expect(refreshGrants(f)[1]!.get("refresh_token")).toBe(second.refreshToken);
     expect(refreshGrants(f)[1]!.getAll("resource")).toEqual([f.mcpUrl]);
@@ -1482,7 +1487,7 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
       }
       return res;
     };
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => later, fetch: racingFetch });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => later, fetch: racingFetch });
     expect(run.code, run.err).toBe(0);
     const stored = storedToken(f, dir)!;
     expect(stored.refreshToken).toBe(theirs.refreshToken);
@@ -1497,8 +1502,8 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
     await login(f, dir);
     const later = Date.now() + 2 * HOUR;
     const [a, b] = await Promise.all([
-      runCli(["tools", "--preprod"], { env: f.env(dir), now: () => later }),
-      runCli(["tools", "--preprod"], { env: f.env(dir), now: () => later }),
+      runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => later }),
+      runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => later }),
     ]);
     expect(a.code, a.err).toBe(0);
     expect(b.code, b.err).toBe(0);
@@ -1514,7 +1519,7 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
     await login(f, dir);
     const lock = `${authFilePath(dir)}.refresh.lock`;
     writeFileSync(lock, "4242:another-process", { mode: 0o600 });
-    const run = await runCli(["tools", "--preprod"], {
+    const run = await runCli(["tools", "--federation", LOOP], {
       env: f.env(dir),
       now: () => Date.now() + 2 * HOUR,
       refreshLockWaitMs: 300,
@@ -1540,7 +1545,7 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
       writeAuth({ ...first, accessToken: theirs.accessToken, refreshToken: theirs.refreshToken, expiresAt: new Date(later + HOUR).toISOString() }, dir);
       rmSync(lock, { force: true });
     }, 150);
-    const waited = await runCli(["tools", "--preprod"], {
+    const waited = await runCli(["tools", "--federation", LOOP], {
       env: f.env(dir),
       now: () => later,
       refreshLockWaitMs: 5000,
@@ -1552,7 +1557,7 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
     writeFileSync(lock, "4243:dead-process", { mode: 0o600 });
     const old = new Date(Date.now() - 10 * 60_000);
     utimesSync(lock, old, old);
-    const broke = await runCli(["tools", "--preprod"], {
+    const broke = await runCli(["tools", "--federation", LOOP], {
       env: f.env(dir),
       now: () => later + 2 * HOUR,
       refreshLockWaitMs: 5000,
@@ -1568,7 +1573,7 @@ describe("refresh-token rotation (when the server issues refresh tokens)", () =>
     const dir = freshDir();
     await login(f, dir);
     f.opts.refuseRefresh = true;
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
     expect(run.code).toBe(1);
     expect(run.thrown).toBeUndefined();
     expect(run.err).toContain("invalid_grant");
@@ -1636,19 +1641,19 @@ describe("no secret ever reaches the output or an error (sentinel)", () => {
         await runCli(["workspaces"], { env: f.env(dir) });
         await runCli(["bind", BOUND], { env: f.env(dir) });
         await runCli(["workspaces", "--json"], { env: f.env(dir) });
-        await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
         await runCli(["logout"], { env: f.env(dir) });
       } },
       { opts: { refresh: true }, steps: async (f, dir) => {
         f.opts.refuseRefresh = true;
-        await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
       } },
       { opts: {}, steps: async (f, dir) => {
         await runCli(["bind", "ws-unknown"], { env: f.env(dir) });
         await runCli(["bind", "ws-viewer"], { env: f.env(dir) });
         await runCli(["bind", BOUND], { env: f.env(dir) });
         f.opts.directory = DIRECTORY.filter((entry) => entry.workspaceRef !== BOUND);
-        await runCli(["tools", "--preprod"], { env: f.env(dir) });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
         await runCli(["workspaces"], { env: f.env(dir) });
         await runCli(["workspaces", "--json"], { env: f.env(dir) });
         f.opts.directoryDenied = true;
@@ -1657,25 +1662,25 @@ describe("no secret ever reaches the output or an error (sentinel)", () => {
       } },
       { opts: { directory: [] }, steps: async (f, dir) => {
         await runCli(["workspaces"], { env: f.env(dir), resolveWorkspace: () => undefined });
-        await runCli(["tools", "--preprod"], { env: f.env(dir), resolveWorkspace: () => undefined });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir), resolveWorkspace: () => undefined });
       } },
       { opts: { workspacesTool: false }, steps: async (f, dir) => {
         await runCli(["workspaces"], { env: f.env(dir) });
         await runCli(["bind", "ws-anything"], { env: f.env(dir) });
       } },
       { opts: { workspacesTool: false, defaultWorkspace: "ws-in-another-tenant" }, steps: async (f, dir) => {
-        await runCli(["tools", "--preprod"], { env: f.env(dir), resolveWorkspace: () => undefined });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir), resolveWorkspace: () => undefined });
         await runCli(["workspaces"], { env: f.env(dir), resolveWorkspace: () => undefined });
         await runCli(["bind", BOUND], { env: f.env(dir) });
-        await runCli(["tools", "--preprod"], { env: f.env(dir) });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
       } },
       { opts: {}, steps: async (f, dir) => {
         f.opts.rsFailure = "500";
-        await runCli(["tools", "--preprod"], { env: f.env(dir) });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
         await runCli(["workspaces"], { env: f.env(dir) });
         delete f.opts.rsFailure;
         for (const at of f.accessTokens.values()) at.active = false;
-        await runCli(["tools", "--preprod"], { env: f.env(dir) });
+        await runCli(["tools", "--federation", LOOP], { env: f.env(dir) });
         await runCli(["bind", BOUND], { env: f.env(dir) });
         f.opts.revokeFailure = true;
         await runCli(["logout"], { env: f.env(dir) });
@@ -1696,7 +1701,7 @@ describe("no secret ever reaches the output or an error (sentinel)", () => {
         throw new Error(`git exploded on ${SENTINEL}`);
       },
     });
-    await runCli(["tools", "--preprod"], {
+    await runCli(["tools", "--federation", LOOP], {
       env: unexpected.env(unexpectedDir),
       fetch: async () => {
         throw new TypeError(`fetch failed for http://127.0.0.1/callback?code=${SENTINEL}`);
@@ -1723,19 +1728,9 @@ describe("no secret ever reaches the output or an error (sentinel)", () => {
 describe("configurable OAuth/MCP federations", () => {
   it("parses declarative federations and defaultFederation from user config alongside the built-ins", () => {
     const empty = parseSentropicUserConfig(undefined);
-    expect(empty.defaultFederation).toBe("preprod");
+    // Remote V6 §1 P: no built-in preprod and no default.
+    expect(empty.defaultFederation).toBeUndefined();
     expect(empty.federations).toEqual([
-      {
-        name: "preprod",
-        issuer: SENTROPIC_ENVIRONMENTS.preprod.issuer,
-        mcpUrl: SENTROPIC_ENVIRONMENTS.preprod.mcpUrl,
-        server: serverKey(SENTROPIC_ENVIRONMENTS.preprod.mcpUrl),
-        clientId: "h2a-cli",
-        redirectPort: 0,
-        scopes: [...PREPROD_SCOPES],
-        label: undefined,
-        builtIn: true,
-      },
       {
         name: "prod",
         issuer: "https://auth.sent-tech.ca",
@@ -1771,7 +1766,7 @@ describe("configurable OAuth/MCP federations", () => {
       },
     });
     expect(parsed.defaultFederation).toBe("mesh-alpha");
-    expect(parsed.federations.map((f) => f.name)).toEqual(["preprod", "prod", "mesh-alpha", "mesh-beta"]);
+    expect(parsed.federations.map((f) => f.name)).toEqual(["prod", "mesh-alpha", "mesh-beta"]);
     const alpha = parsed.federations.find((f) => f.name === "mesh-alpha")!;
     expect(alpha).toEqual({
       name: "mesh-alpha",
@@ -1866,12 +1861,10 @@ describe("configurable OAuth/MCP federations", () => {
     expect(meta.tokenEndpoint).toBe(`${issuer}/oauth/token`);
   });
 
-  it("applies selection precedence: flag (--federation) > env (H2A_SENTROPIC_FEDERATION) > config default > built-in (preprod)", () => {
+  it("applies selection precedence: flag (--federation) > env (H2A_SENTROPIC_FEDERATION) > config default, with no built-in fallback", () => {
     const home = freshDir();
-    // 1. Built-in default (no user config, no env, no flag) -> preprod.
-    const builtIn = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home);
-    expect(builtIn.federation).toBe("preprod");
-    expect(builtIn.issuer).toBe(SENTROPIC_ENVIRONMENTS.preprod.issuer);
+    // 1. No user config, no env, no flag: nothing is selected and nothing falls back (Remote V6 §1 P).
+    expect(() => resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home)).toThrow(/no cluster selected/);
 
     writeUserConfig(home, {
       sentropic: {
@@ -1903,7 +1896,7 @@ describe("configurable OAuth/MCP federations", () => {
       },
     });
 
-    // 2. Config default beats built-in.
+    // 2. Config default.
     const fromConfig = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home);
     expect(fromConfig.federation).toBe("alpha");
     expect(fromConfig.issuer).toBe("https://auth.alpha.example.test");
@@ -1949,18 +1942,18 @@ describe("configurable OAuth/MCP federations", () => {
     expect(fromFlag.label).toBe("Gamma");
   });
 
-  it("defaults to h2a-cli and an ephemeral port only for built-in preprod while honoring client ID overrides", () => {
+  it("defaults to h2a-cli and an ephemeral port only for the built-in entry while honoring client ID overrides", () => {
     const home = freshDir();
-    const defaults = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home);
-    expect(defaults.federation).toBe("preprod");
+    const defaults = resolvePublishConfig({ H2A_SENTROPIC_HOME: home, H2A_SENTROPIC_FEDERATION: "prod" }, home);
+    expect(defaults.federation).toBe("prod");
     expect(defaults.builtIn).toBe(true);
     expect(defaults.clientId).toBe("h2a-cli");
     expect(defaults.redirectPort).toBe(0);
-    expect(defaults.scopes).toEqual(PREPROD_SCOPES);
 
     const envOverride = resolvePublishConfig(
       {
         H2A_SENTROPIC_HOME: home,
+        H2A_SENTROPIC_FEDERATION: "prod",
         H2A_SENTROPIC_CLIENT_ID: "override-cli",
         H2A_SENTROPIC_REDIRECT_PORT: "18999",
       },
@@ -1979,13 +1972,6 @@ describe("configurable OAuth/MCP federations", () => {
             mcpUrl: "https://mcp.alpha.example.test/api/v1/mcp",
             clientId: "alpha-cli",
           },
-          {
-            name: "preprod",
-            issuer: "https://preprod.auth.sent-tech.ca",
-            mcpUrl: "https://preprod.sentropic.sent-tech.ca/api/v1/mcp",
-            clientId: "custom-cli",
-            redirectPort: 18444,
-          },
         ],
       },
     });
@@ -2002,12 +1988,11 @@ describe("configurable OAuth/MCP federations", () => {
       /H2A_SENTROPIC_REDIRECT_PORT/u,
     );
 
-    const explicitPreprod = resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home, { federation: "preprod" });
-    expect(explicitPreprod.federation).toBe("preprod");
-    expect(explicitPreprod.builtIn).toBe(false);
-    expect(explicitPreprod.clientId).toBe("custom-cli");
-    expect(explicitPreprod.redirectPort).toBe(18444);
-    expect(explicitPreprod.scopes).toBeUndefined();
+    // Remote V6 §1 P: a declared preprod target is refused fail-closed; only a verified qualification profile reaches one.
+    for (const preprod of [{ name: "preprod", host: "qual.example.test" }, { name: "qual", host: "preprod.example.test" }]) {
+      writeUserConfig(home, { sentropic: { federations: [{ name: preprod.name, issuer: `https://auth.${preprod.host}`, mcpUrl: `https://mcp.${preprod.host}/api/v1/mcp`, clientId: "custom-cli" }] } });
+      expect(() => resolvePublishConfig({ H2A_SENTROPIC_HOME: home }, home, { federation: preprod.name })).toThrow(/qualification profile/);
+    }
   });
 
   it("signs in to multiple federations at once, records federation in workspace bindings, and lists all federations in status", async () => {
@@ -2090,7 +2075,7 @@ describe("configurable OAuth/MCP federations", () => {
     expect(statusAll.out).toContain("Beta Federation");
     expect(statusAll.out).toContain("user-beta");
     expect(statusAll.out).toContain("ws-beta-1");
-    expect(statusAll.out).toContain("sentropic preprod");
+    expect(statusAll.out).toContain("sentropic prod");
     expect(statusAll.out).not.toContain(SENTINEL);
 
     const statusJsonRun = await runCli(["status", "--json"], { env: baseEnv, homeDir: () => dir });
@@ -2103,7 +2088,7 @@ describe("configurable OAuth/MCP federations", () => {
     };
     expect(parsed.federation).toBe("alpha");
     expect(parsed.defaultFederation).toBe("alpha");
-    expect(parsed.federations.map((f) => f.federation)).toEqual(["preprod", "prod", "alpha", "beta"]);
+    expect(parsed.federations.map((f) => f.federation)).toEqual(["prod", "alpha", "beta"]);
     expect(parsed.federations.find((f) => f.federation === "alpha")).toMatchObject({
       loggedIn: true,
       subject: "user-alpha",
@@ -2125,7 +2110,7 @@ describe("configurable OAuth/MCP federations", () => {
     expect(storedToken(fAlpha, dir)?.subject).toBe("user-alpha");
   });
 
-  it("tools accepts any declared federation via --federation, keeps --preprod as an alias for preprod, and refuses undeclared servers or cross-federation tokens", async () => {
+  it("tools accepts any declared federation via --federation, has no --preprod alias, and refuses undeclared servers or cross-federation tokens", async () => {
     const fAlpha = await fake({
       directory: [{ workspaceRef: "ws-alpha-1", name: "Alpha Workspace", role: "editor", publishable: true }],
     });
@@ -2158,15 +2143,14 @@ describe("configurable OAuth/MCP federations", () => {
       (fAlpha.rsRequests.filter((r) => r.body.method === "tools/list").at(-1)!.body.params as { workspaceRef?: string }).workspaceRef,
     ).toBe("ws-alpha-1");
 
-    // 2. `--preprod` remains an alias for `--federation preprod`, and conflicts with `--federation alpha`.
+    // 2. No `--preprod` alias and no built-in `preprod` federation (Remote V6 §1 P); a second declared federation works.
     expect((await login(fPreprod, dir)).run.code).toBe(0);
-    const viaPreprodAlias = await runCli(["tools", "--preprod"], { env: fPreprod.env(dir), homeDir: () => dir });
-    expect(viaPreprodAlias.code, viaPreprodAlias.err).toBe(0);
-    const viaExplicitPreprod = await runCli(["tools", "--federation", "preprod"], { env: fPreprod.env(dir), homeDir: () => dir });
-    expect(viaExplicitPreprod.code, viaExplicitPreprod.err).toBe(0);
-    const conflict = await runCli(["tools", "--preprod", "--federation", "alpha"], { env: baseEnv, homeDir: () => dir });
-    expect(conflict.code).toBe(1);
-    expect(conflict.err).toMatch(/--preprod/);
+    const viaLoop = await runCli(["tools", "--federation", LOOP], { env: fPreprod.env(dir), homeDir: () => dir });
+    expect(viaLoop.code, viaLoop.err).toBe(0);
+    const viaPreprod = await runCli(["tools", "--federation", "preprod"], { env: baseEnv, homeDir: () => dir });
+    expect(viaPreprod.code).toBe(1);
+    expect(viaPreprod.err).toMatch(/unknown federation "preprod"/);
+    expect((await runCli(["tools", "--preprod"], { env: baseEnv, homeDir: () => dir })).err).toMatch(/unknown option '--preprod'/);
 
     // 3. Undeclared federation name is refused before any network call.
     const unknownFed = await runCli(["tools", "--federation", "undeclared"], { env: baseEnv, homeDir: () => dir });
@@ -2177,7 +2161,7 @@ describe("configurable OAuth/MCP federations", () => {
     const alphaToken = storedToken(fAlpha, dir)!;
     writeAuth({ ...alphaToken, server: serverKey(fPreprod.mcpUrl), issuer: fPreprod.asUrl }, dir);
     const beforePreprodCalls = fPreprod.rsRequests.length;
-    const crossToken = await runCli(["tools", "--federation", "preprod"], { env: fPreprod.env(dir), homeDir: () => dir });
+    const crossToken = await runCli(["tools", "--federation", LOOP], { env: fPreprod.env(dir), homeDir: () => dir });
     expect(crossToken.code).toBe(1);
     expect(crossToken.err).toMatch(/audience/i);
     expect(fPreprod.rsRequests.length).toBe(beforePreprodCalls);
@@ -2189,7 +2173,7 @@ describe("configurable OAuth/MCP federations", () => {
     expect((await login(f, dir)).run.code).toBe(0);
     const first = storedToken(f, dir)!;
     f.opts.sub = "different-subject";
-    const run = await runCli(["tools", "--preprod"], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
+    const run = await runCli(["tools", "--federation", LOOP], { env: f.env(dir), now: () => Date.now() + 2 * HOUR });
     expect(run.code).toBe(1);
     expect(run.err).toMatch(/another subject/);
     expect(storedToken(f, dir)?.accessToken).toBe(first.accessToken);
@@ -2276,8 +2260,8 @@ describe("configurable OAuth/MCP federations", () => {
         expect(res.err).toMatch(/limited to/);
       }
     }
-    const toolsUndeclared = await runCli(["tools", "--preprod"], {
-      env: { ...baseEnv, H2A_SENTROPIC_FEDERATION: "preprod", H2A_SENTROPIC_MCP_URL: "https://undeclared.example.test/api/v1/mcp" },
+    const toolsUndeclared = await runCli(["tools", "--federation", "prod"], {
+      env: { ...baseEnv, H2A_SENTROPIC_FEDERATION: "prod", H2A_SENTROPIC_MCP_URL: "https://undeclared.example.test/api/v1/mcp" },
       homeDir: () => dir,
     });
     expect(toolsUndeclared.code).toBe(1);
@@ -2306,29 +2290,13 @@ describe("configurable OAuth/MCP federations", () => {
     expect(fForeign.revokeRequests.length).toBe(beforeForeignRevoke);
     expect(storedToken(fAlpha, dir)).toBeUndefined();
 
-    // 4. `assertDeclaredResourceServer` on built-in `preprod` rejects a loopback `mcpUrl` paired with a non-loopback `issuer`,
-    //    and rejects a loopback port belonging to another declared federation (`otherDeclaredServers`).
-    const loopbackPreprodWithEvilIssuer = resolvePublishConfig(
-      {
-        H2A_SENTROPIC_HOME: dir,
-        H2A_SENTROPIC_FEDERATION: "preprod",
-        H2A_SENTROPIC_MCP_URL: fForeign.mcpUrl,
-        H2A_SENTROPIC_ISSUER: "https://evil.auth.example.test",
-      },
-      dir,
-    );
-    expect(() => assertDeclaredResourceServer(loopbackPreprodWithEvilIssuer)).toThrow(/limited to/);
-
-    const preprodStealingAlphaPort = resolvePublishConfig(
-      {
-        H2A_SENTROPIC_HOME: dir,
-        H2A_SENTROPIC_FEDERATION: "preprod",
-        H2A_SENTROPIC_MCP_URL: fAlpha.mcpUrl,
-        H2A_SENTROPIC_ISSUER: fAlpha.asUrl,
-      },
-      dir,
-    );
-    expect(() => assertDeclaredResourceServer(preprodStealingAlphaPort)).toThrow(/limited to/);
+    // 4. No built-in `preprod` remains to accept a loopback override (Remote V6 §1 P): env cannot select one.
+    for (const [mcpUrl, issuer] of [[fForeign.mcpUrl, "https://evil.auth.example.test"], [fAlpha.mcpUrl, fAlpha.asUrl]]) {
+      expect(() => resolvePublishConfig(
+        { H2A_SENTROPIC_HOME: dir, H2A_SENTROPIC_FEDERATION: "preprod", H2A_SENTROPIC_MCP_URL: mcpUrl, H2A_SENTROPIC_ISSUER: issuer },
+        dir,
+      )).toThrow(/unknown federation "preprod"/);
+    }
   });
 
   it("refuses loopback endpoint overrides for built-in prod", () => {
@@ -2347,7 +2315,7 @@ describe("configurable OAuth/MCP federations", () => {
     );
   });
 
-  it("enforces flag > env > config > built-in precedence for --federation preprod and --preprod so env overrides never replace an explicitly selected federation (P2-1)", async () => {
+  it("enforces flag > env > config precedence for --federation prod so env overrides never replace an explicitly selected federation, and --preprod resolves nothing (P2-1)", async () => {
     const fBeta = await fake({ refresh: true, sub: "user-beta", tid: "tenant-beta" });
     const home = freshDir();
     writeUserConfig(home, {
@@ -2380,7 +2348,7 @@ describe("configurable OAuth/MCP federations", () => {
     ).toBe(0);
     expect(storedToken(fBeta, home)?.subject).toBe("user-beta");
 
-    // Env targets `beta` (or config default `alpha`) with H2A_SENTROPIC_* overrides, while CLI explicitly selects `preprod`.
+    // Env targets `beta` (or config default `alpha`) with H2A_SENTROPIC_* overrides, while CLI explicitly selects `prod`.
     const envWithOverrides = {
       H2A_SENTROPIC_HOME: home,
       H2A_SENTROPIC_FEDERATION: "beta",
@@ -2389,18 +2357,18 @@ describe("configurable OAuth/MCP federations", () => {
       H2A_SENTROPIC_CLIENT_ID: "override-cli",
       H2A_SENTROPIC_REDIRECT_PORT: "18999",
     };
+    const resolved = resolvePublishConfig(envWithOverrides, home, { federation: "prod" });
+    expect(resolved.federation).toBe("prod");
+    expect(resolved.issuer).toBe(SENTROPIC_ENVIRONMENTS.prod.issuer);
+    expect(resolved.mcpUrl).toBe(SENTROPIC_ENVIRONMENTS.prod.mcpUrl);
+    expect(resolved.clientId).toBe("h2a-cli");
+    expect(resolved.redirectPort).toBe(0);
     for (const opts of [{ federation: "preprod" }, { preprod: true }] as const) {
-      const resolved = resolvePublishConfig(envWithOverrides, home, opts);
-      expect(resolved.federation).toBe("preprod");
-      expect(resolved.issuer).toBe(SENTROPIC_ENVIRONMENTS.preprod.issuer);
-      expect(resolved.mcpUrl).toBe(SENTROPIC_ENVIRONMENTS.preprod.mcpUrl);
-      expect(resolved.clientId).toBe("h2a-cli");
-      expect(resolved.redirectPort).toBe(0);
-      expect(resolved.scopes).toEqual(PREPROD_SCOPES);
+      expect(() => resolvePublishConfig(envWithOverrides, home, opts)).toThrow(/unknown federation "preprod"/);
     }
 
-    // `logout --federation preprod` under those env vars must NOT revoke or delete `beta`'s token.
-    const logoutPreprod = await runCli(["logout", "--federation", "preprod"], {
+    // `logout --federation prod` under those env vars must NOT revoke or delete `beta`'s token.
+    const logoutPreprod = await runCli(["logout", "--federation", "prod"], {
       env: envWithOverrides,
       homeDir: () => home,
     });
