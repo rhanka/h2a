@@ -16,6 +16,30 @@
 
 Owner instruction: « *Tout ca asap dans le harnais a faire deployer immediatement par swarm et test 4 semaines mais quand meme publication immediate* ».
 
+### 1.1. Owner Answers to the 4 Open Questions (2026-12-20)
+
+**Track:** `01MA9QVCM5RHA6STNG7NZ0KA06` (dossier `decision:pr-and-commit-size-2026-12`, options answered 2026-12-20)
+
+| ID | Choice | Rule & rationale |
+|---|---|---|
+| Q1 `soft-upper-cap-commits` | `soft-cap-30-mech-50` | Advisory upper cap of **30 commits per PR**, raised to **50** for homogeneous mechanical sweeps (renames, imports). **Never blocking.** Keeps bisection and rebases manageable while allowing large mechanical sweeps. |
+| Q2 `high-risk-classes-policy` | `risk-isolate-300-advisory-double` | **Trust, security, protocols, and CI/harness-policy** changes go in **dedicated PRs** (do not mix with unrelated wide lots). **300 added production lines advisory** (never a blocking CI gate), **double AI review (two distinct model families)**, and a **human alert** with **executed test evidence** (motivated by arXiv 2612.25697: 83% of plausible security alerts claimed fixed without cited executed tests). |
+| Q3 `per-commit-review-details` | `review-pair-cached-plus-integration` | Review each **RED/GREEN pair together** (with direct callers and RED/GREEN test evidence), **cache validations by content digest** (never re-review an unchanged pair), plus **one integration pass over the whole PR on a structured map** checking cross-commit contracts and combined rollback. |
+| Q4 `review-clause-metrics` | `metrics-full-balanced` | Track **5 balanced indicators** for the **2027-01-16** review clause: (1) **CI machine time**, (2) **queue and API quota**, (3) **lot lead time**, (4) **reverts within 14 days**, and (5) **per-commit review findings**. |
+
+### 1.2. High-Risk Path Classification (Derived from Repo)
+
+Used by `scripts/pr-size-observation.mjs` (`HIGH_RISK_RULES`) to flag high-risk PRs, check whether they exceed 300 added production lines (advisory), and detect mixing with non-risk production files:
+
+| Class | Repo paths / patterns |
+|---|---|
+| `trust` | `packages/h2a/src/runtime/trust/**`, `packages/h2a-runtime/src/{*-,}trust{-,.,}*.ts`, `packages/h2a-runtime/src/agy-grant-journal.ts`, `packages/h2a-runtime/src/agy-enforcement-manifest*.ts`, `packages/h2a/src/{confiance,signature,authority,governance-boundary}.ts` |
+| `security` | `packages/h2a-runtime/src/{agy-,}auth-*.ts`, `packages/h2a-runtime/src/{cred-*,secrets,secret-scrubber,cage-polic*,agy-cage-*,session-content-policy-proof}.ts`, `packages/h2a/src/runtime/identity/**`, `packages/h2a/src/runtime/mcp-http/oauth/**`, `packages/h2a/skills/harness/security/**`, `scripts/audit-security-debt.mjs` |
+| `protocol` | `packages/remote-protocol/**`, `packages/h2a-runtime/src/protocol-*.ts`, `packages/h2a/src/runtime/{mcp,mcp-registry,mcp-http}/**`, `packages/h2a/src/runtime/mcp-central*.ts`, `packages/h2a-runtime/src/central-mcp.ts`, `packages/track/src/mcp/**` |
+| `ci-harness-policy` | `.github/workflows/**`, `packages/h2a/{skills,schema,src/vendor}/harness/**`, `packages/h2a/src/policy-precedence.ts`, `packages/h2a-runtime/src/cli-upgrade-policy*.ts`, `scripts/{check-prod-lines.mjs,prod-lines-*.{mjs,json},check-no-python.*,audit-commit-identity.mjs,pr-size-observation.mjs}` |
+
+Note: paths such as `packages/h2a/src/runtime/mcp-http/oauth/*` and `packages/h2a/skills/harness/security/*` match two classes intentionally.
+
 ## 2. Baseline (Before 2026-12-19)
 
 Measured in `SOTA.md` across 300 PRs merged 5–18 December 2026 (Toronto time), including 191 post-gate PRs opened after #839 merged on 11 December 2026:
@@ -49,14 +73,15 @@ Historical `source-gap` items (not available in the baseline): AI review round c
 
 ## 3. Observation Protocol (2026-12-20 to 2027-01-16)
 
-1. Run `node scripts/pr-size-observation.mjs --since 2026-12-20 --until 2027-01-16` weekly (and at close on 2027-01-16) to record per merged PR:
-   - non-merge commit count (and total commits),
-   - production lines added (computed locally via `scripts/check-prod-lines.mjs` rules when SHAs are present, or clearly flagged fallback to GitHub `additions` when unavailable),
-   - elapsed time from open to merge (minutes),
-   - CI workflow runs count (`ci.yml`),
-   - revert indicator (title/commit headline match).
-2. Rate-limit hygiene: the script uses batched GraphQL queries (`30` PRs per request) plus a single paginated REST scan of `ci.yml` runs rather than per-PR REST polling. Avoid running it in tight loops.
-3. Track serious defects and AI review rounds separately in Track because GitHub PR reviews are not the repository's primary AI review channel (`0/300` GitHub reviews in the baseline).
+1. Run `node scripts/pr-size-observation.mjs --since 2026-12-20 --until 2027-01-16` weekly (and at close on 2027-01-16) to record the **5 review-clause indicators** (Q4 `metrics-full-balanced`) plus Q1/Q2 policy signals per merged PR:
+   - **CI machine time:** elapsed minutes summed per PR from the existing paginated `ci.yml` runs scan (`run_started_at`/`created_at` to `updated_at`, 0 extra API calls). Note: summed per-job minutes require per-run `/jobs` calls and are intentionally not fetched in the default scan to protect API quota (pass `ciJobMinutes` in fixtures when pre-collected).
+   - **Queue and API quota:** one-shot REST snapshot (`queued`, `in_progress`, `rate_limit.core`, `rate_limit.graphql` — 3 calls total, **never polled in a loop**; skip with `--skip-snapshot` or `--skip-ci`).
+   - **Lot lead time:** elapsed minutes from PR open to merge (single-PR proxy for lot start to last merge; p50 and p90 reported).
+   - **Reverts within 14 days:** local `git log` scan matching `This reverts commit <sha>` against the PR merge commit SHA or `Revert "<PR title>"` within 14 days of `mergedAt` (0 extra API calls; distinct from in-PR revert headlines; skip with `--skip-git-reverts`).
+   - **Per-commit review findings:** read from Track / local review dossiers via `--findings <json>` (`{ source, totalFindings, pairsReviewed }`). Explicitly reported as `source-gap` when omitted because GitHub PR reviews are not the repository's primary AI review channel (`0/300` GitHub reviews in the baseline; `reviews.totalCount` is still logged separately as a partial signal).
+   - **Policy signals (Q1/Q2):** non-merge commit count with advisory flags (`>30`, `>50`), production lines added (local `scripts/check-prod-lines.mjs` rules via `readInventory`, or flagged fallback to GitHub `additions`), and high-risk path detection (`HIGH_RISK_RULES` in Section 1.2: `highRisk`, `>300` advisory, `mixedWithNonRisk`).
+2. Rate-limit hygiene: the script uses Node built-ins only, batched GraphQL queries (`30` PRs per request), one paginated REST scan of `ci.yml` runs, and one 3-call queue/quota snapshot rather than per-PR REST polling. Avoid running it in tight loops.
+3. Track serious defects and AI review rounds separately in Track (exportable to `--findings <json>`).
 
 ## 4. Review Criteria (2027-01-16 Review Clause)
 
