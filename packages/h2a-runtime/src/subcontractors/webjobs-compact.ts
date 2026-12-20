@@ -10,8 +10,8 @@ import { constants, closeSync, fdatasyncSync, fsyncSync, openSync, renameSync, r
 import { join } from "node:path";
 
 import { webjobPaths } from "./webjobs-journal.js";
-import { isActive, keyEpochMs, mapExitCode, recordVersion, watermarkEvent } from "./webjobs-schema.js";
-import type { ExternalJobRecord, TombstoneEvent } from "./webjobs-schema.js";
+import { isActive, keyEpochMs, recordVersion, watermarkEvent } from "./webjobs-schema.js";
+import type { ExternalJobOutcome, ExternalJobRecord, TombstoneEvent } from "./webjobs-schema.js";
 
 export const MAX_JOURNAL_RECORDS = 8_192, SOFT_JOURNAL_RECORDS = 6_144, MAX_ACTIVE_JOBS = 256;
 export const MAX_JOURNAL_BYTES = 12 * 1_048_576, PER_JOB_TERMINAL_RESERVE_BYTES = 512;
@@ -126,11 +126,11 @@ export function admitWrite(root: string, view: FoldView, kind: string, size: num
 
 /**
  * r4 §2.2(1) Step 3 on a compacted job: only an identical `end` replays, and only
- * for the reporter that owns the tombstone. Everything else is a `65` conflict.
+ * for the reporter that owns the tombstone. Everything else is a `65` conflict. `outcome` is the
+ * candidate line's, already mapped through the tombstone's version (review #1201).
  */
-export function replayTombstone(stone: Tombstone, mutation: { reporterUuid: string; kind: string; exitCode?: number }, jobId: string): { code: 0 | 65; jobId: string; state: ExternalJobRecord["state"]; deduped?: boolean } {
-  const mapped = mutation.exitCode === undefined ? undefined : mapExitCode(mutation.exitCode);
+export function replayTombstone(stone: Tombstone, mutation: { reporterUuid: string; kind: string; exitCode?: number; outcome?: ExternalJobOutcome | undefined }, jobId: string): { code: 0 | 65; jobId: string; state: ExternalJobRecord["state"]; deduped?: boolean } {
   const replay = stone.reporterUuid === mutation.reporterUuid && mutation.kind === "end" &&
-    stone.exitCode === mutation.exitCode && mapped === stone.outcome;
+    stone.exitCode === mutation.exitCode && mutation.outcome === stone.outcome;
   return replay ? { code: 0, jobId, state: stone.state, deduped: true } : { code: 65, jobId, state: stone.state };
 }
