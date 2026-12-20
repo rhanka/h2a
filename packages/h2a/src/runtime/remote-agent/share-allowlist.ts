@@ -35,6 +35,13 @@ import {
   type ExclusionsLocationOptions
 } from "./exclusions.js";
 import { isShareRevision } from "./authority-ids.js";
+import {
+  isRemoteControlEnabled,
+  isRemoteControlKilledByEnv,
+  REMOTE_CONTROL_DISABLED_MESSAGE,
+  REMOTE_CONTROL_DISABLED_REASON,
+  REMOTE_CONTROL_OFF_ENV
+} from "./flag.js";
 import { isCanonicalCatalogueSid, nativeCatalogueSid } from "./wire-ids.js";
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
@@ -83,6 +90,8 @@ export type ShareOptInResult =
   | {
       readonly ok: false;
       readonly reason:
+        | "killed-by-env"
+        | "remote-control-disabled"
         | "invalid-session"
         | "excluded"
         | "exclusion-state-unavailable"
@@ -476,6 +485,21 @@ export function setShareOptIn(
     readonly expectedStoreStamp?: string;
   }
 ): ShareOptInResult {
+  const env = input.env ?? process.env;
+  if (isRemoteControlKilledByEnv(env)) {
+    return {
+      ok: false,
+      reason: "killed-by-env",
+      message: `killed-by-env: remote control is killed by ${REMOTE_CONTROL_OFF_ENV}`
+    };
+  }
+  if (!isRemoteControlEnabled(env)) {
+    return {
+      ok: false,
+      reason: REMOTE_CONTROL_DISABLED_REASON,
+      message: REMOTE_CONTROL_DISABLED_MESSAGE
+    };
+  }
   const pre = preflight(input.sid, input);
   if (!("filePath" in pre)) return pre;
   try {

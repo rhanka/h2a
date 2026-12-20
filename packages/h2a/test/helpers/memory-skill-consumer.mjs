@@ -50,6 +50,10 @@ export function memorySkillConsumer(t, { packed = false, raw } = {}) {
     fs.symlinkSync(join(repo, 'node_modules', name), join(modules, name));
   for (const name of fs.readdirSync(join(repo, 'node_modules/@sentropic'))) if (!['h2a', 'track', 'engram'].includes(name))
     fs.symlinkSync(join(repo, 'node_modules/@sentropic', name), join(scoped, name));
+  const nestedScoped = join(repo, 'packages/h2a/node_modules/@sentropic');
+  if (fs.existsSync(nestedScoped))
+    for (const name of fs.readdirSync(nestedScoped)) if (!['h2a', 'track', 'engram'].includes(name) && !fs.existsSync(join(scoped, name)))
+      fs.symlinkSync(join(nestedScoped, name), join(scoped, name));
   const producer = join(scoped, 'engram');
   fs.mkdirSync(join(producer, 'dist/nested'), { recursive: true });
   fs.writeFileSync(join(producer, 'package.json'), JSON.stringify({ name: '@sentropic/engram', version: '0.22.1', type: 'module', exports: { '.': { import: './dist/nested/index.js' } } }));
