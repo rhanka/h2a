@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { isOsTemporaryPath } from "../path-safety.js";
 import { WORKSPACE_OUTSIDE_STARTUP_CODE, workspaceOutsideStartupMessage } from "./workspace-scope.js";
 import { assertAgyClaudeBuildAllowed, isAgyClaudeModel, normalizeAgyEffort, resolveAgyModel, resolveLaunchModelAlias } from "../agy-claude.js";
-import { MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
+import { issueCallerWorkspaceAttestation, MCP_AGY_LAUNCH_BUDGET_MS } from "../onboarding-core.js";
 import { VIBE_GATE_TIMEOUT_CODE } from "../vibe-gate.js";
 
 const PRECREATE_ONBOARDING_CODES = new Set([
@@ -646,6 +646,11 @@ export function ensureH2aRunEnvPath(
   return { ...baseEnv, PATH: nextPath };
 }
 
+function stripCallerWorkspaceEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { H2A_RUN_CALLER_WORKSPACE: _ws, H2A_RUN_CALLER_WORKSPACE_TOKEN: _tok, ...rest } = env;
+  return rest;
+}
+
 export function executeH2aRunWithSpawn(
   request: H2aRunRequest,
   spawn: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) =>
@@ -655,22 +660,31 @@ export function executeH2aRunWithSpawn(
 ): unknown {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
+  const baseEnv = stripCallerWorkspaceEnv(process.env);
+  const attestation = !alreadySpawned && request.profile === "agy" && request.callerWorkspace
+    ? issueCallerWorkspaceAttestation({ launchToken, launchId: request.name, profile: request.profile, workspace: request.workspace, callerWorkspace: request.callerWorkspace, env: baseEnv })
+    : undefined;
   const spawnEnv = ensureH2aRunEnvPath({
-    ...process.env,
+    ...baseEnv,
     H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
-    ...(request.profile === "agy" && request.callerWorkspace ? { H2A_RUN_CALLER_WORKSPACE: request.callerWorkspace } : {}),
+    ...(attestation ? { H2A_RUN_CALLER_WORKSPACE_TOKEN: attestation.token } : {}),
   }, invocation.args[0] ?? "");
-  const result = spawn(invocation.command, invocation.args, {
-    cwd: invocation.cwd,
-    input: invocation.input,
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "pipe"],
-    shell: false,
-    env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
-    // Readiness + paste + activity + native RPCs + cleanup (agy includes start serialization queue).
-    timeout: request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
-    maxBuffer: 1_048_576,
-  });
+  let result: Pick<SpawnSyncReturns<string>, "status" | "stdout" | "stderr" | "error">;
+  try {
+    result = spawn(invocation.command, invocation.args, {
+      cwd: invocation.cwd,
+      input: invocation.input,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false,
+      env: { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken },
+      // Readiness + paste + activity + native RPCs + cleanup (agy includes start serialization queue).
+      timeout: request.profile === "codex" || request.profile === "muse" ? 270_000 : request.profile === "agy" ? MCP_AGY_LAUNCH_BUDGET_MS : 180_000,
+      maxBuffer: 1_048_576,
+    });
+  } finally {
+    attestation?.cleanup();
+  }
   if (result.error) {
     const timedOut = (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
     if (timedOut) {
@@ -795,57 +809,65 @@ export async function executeH2aRunWithAsyncSpawn(
 ): Promise<Record<string, unknown>> {
   const invocation = buildH2aRunInvocation(request);
   const launchToken = request.launchAuthority?.token ?? randomUUID();
+  const baseEnv = stripCallerWorkspaceEnv(environment);
+  const attestation = request.profile === "agy" && request.callerWorkspace
+    ? issueCallerWorkspaceAttestation({ launchToken, launchId: request.name, profile: request.profile, workspace: request.workspace, callerWorkspace: request.callerWorkspace, env: baseEnv })
+    : undefined;
   const spawnEnv = ensureH2aRunEnvPath({
-    ...environment,
+    ...baseEnv,
     H2A_LANE_CONDUCTOR: request.delegation?.delegatorInstance,
-    ...(request.profile === "agy" && request.callerWorkspace ? { H2A_RUN_CALLER_WORKSPACE: request.callerWorkspace } : {}),
+    ...(attestation ? { H2A_RUN_CALLER_WORKSPACE_TOKEN: attestation.token } : {}),
   }, invocation.args[0] ?? "");
   const laneEnv = { ...spawnEnv, ...scopedLaunchEnv(spawnEnv, invocation.cwd, request.name), H2A_RUN_LAUNCH_TOKEN: launchToken };
-  const child = spawnRuntime === spawn
-    ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command,
-        args: invocation.args, cwd: invocation.cwd, env: laneEnv })
-    : spawnRuntime(invocation.command, invocation.args, {
-        cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: laneEnv,
+  let result: { status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean };
+  try {
+    const child = spawnRuntime === spawn
+      ? await placeLaneInOwnScope({ runId: request.name, incarnation: launchToken, command: invocation.command,
+          args: invocation.args, cwd: invocation.cwd, env: laneEnv })
+      : spawnRuntime(invocation.command, invocation.args, {
+          cwd: invocation.cwd, shell: false, stdio: ["pipe", "pipe", "pipe"], env: laneEnv,
+        });
+    result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
+      let stdout = "", stderr = "", timedOut = false, overflow = false;
+      let escalation: ReturnType<typeof setTimeout> | undefined;
+      let closeDeadline: ReturnType<typeof setTimeout> | undefined;
+      const terminate = () => {
+        child.kill("SIGTERM");
+        escalation ??= setTimeout(() => child.kill("SIGKILL"), 5_000);
+      };
+      const timer = setTimeout(() => { timedOut = true;
+        if (!request.headless) closeDeadline = setTimeout(() => { child.stdout!.destroy(); child.stderr!.destroy(); child.stdin!.destroy(); resolve({ status: null, stdout, stderr, timedOut: true }); }, 6_000);
+        terminate(); }, runtimeBudgetMs);
+      const collect = (stream: "stdout" | "stderr", chunk: string) => {
+        if (stream === "stdout") stdout += chunk; else stderr += chunk;
+        if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 1_048_576) {
+          overflow = true;
+          terminate();
+          stdout = stdout.slice(-524_288); stderr = stderr.slice(-524_288);
+        }
+      };
+      child.stdout!.setEncoding("utf8").on("data", (data: string) => collect("stdout", data));
+      child.stderr!.setEncoding("utf8").on("data", (data: string) => collect("stderr", data));
+      child.stdin!.on("error", () => {}); // A refused runtime may close stdin first.
+      child.on("error", error => { clearTimeout(timer); clearTimeout(escalation); clearTimeout(closeDeadline); reject(error); });
+      child.on("close", (status, signal) => {
+        clearTimeout(timer);
+        clearTimeout(escalation);
+        clearTimeout(closeDeadline);
+        if (overflow) reject(new Error("h2a_run: runtime output exceeded its buffer budget"));
+        else resolve({ status, signal: signal ?? undefined, stdout, stderr, timedOut: timedOut || (request.headless && status === null) });
       });
-  const result = await new Promise<{ status: number | null; signal?: NodeJS.Signals; stdout: string; stderr: string; timedOut: boolean }>((resolve, reject) => {
-    let stdout = "", stderr = "", timedOut = false, overflow = false;
-    let escalation: ReturnType<typeof setTimeout> | undefined;
-    let closeDeadline: ReturnType<typeof setTimeout> | undefined;
-    const terminate = () => {
-      child.kill("SIGTERM");
-      escalation ??= setTimeout(() => child.kill("SIGKILL"), 5_000);
-    };
-    const timer = setTimeout(() => { timedOut = true;
-      if (!request.headless) closeDeadline = setTimeout(() => { child.stdout!.destroy(); child.stderr!.destroy(); child.stdin!.destroy(); resolve({ status: null, stdout, stderr, timedOut: true }); }, 6_000);
-      terminate(); }, runtimeBudgetMs);
-    const collect = (stream: "stdout" | "stderr", chunk: string) => {
-      if (stream === "stdout") stdout += chunk; else stderr += chunk;
-      if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > 1_048_576) {
-        overflow = true;
-        terminate();
-        stdout = stdout.slice(-524_288); stderr = stderr.slice(-524_288);
+      child.stdin!.end(invocation.input);
+      if (request.launchAuthority && child.pid) {
+        try {
+          const startTime = observeProcess(child.pid).startTime;
+          if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid: child.pid, startTime }, true);
+        } catch { /* A lost identity stays conservatively unresolved in the memo. */ }
       }
-    };
-    child.stdout!.setEncoding("utf8").on("data", (data: string) => collect("stdout", data));
-    child.stderr!.setEncoding("utf8").on("data", (data: string) => collect("stderr", data));
-    child.stdin!.on("error", () => {}); // A refused runtime may close stdin first.
-    child.on("error", error => { clearTimeout(timer); clearTimeout(escalation); clearTimeout(closeDeadline); reject(error); });
-    child.on("close", (status, signal) => {
-      clearTimeout(timer);
-      clearTimeout(escalation);
-      clearTimeout(closeDeadline);
-      if (overflow) reject(new Error("h2a_run: runtime output exceeded its buffer budget"));
-      else resolve({ status, signal: signal ?? undefined, stdout, stderr, timedOut: timedOut || (request.headless && status === null) });
     });
-    child.stdin!.end(invocation.input);
-    if (request.launchAuthority && child.pid) {
-      try {
-        const startTime = observeProcess(child.pid).startTime;
-        if (Number.isSafeInteger(startTime)) request.launchAuthority.onSpawn({ ...currentIdentity(), pid: child.pid, startTime }, true);
-      } catch { /* A lost identity stays conservatively unresolved in the memo. */ }
-    }
-
-  });
+  } finally {
+    attestation?.cleanup();
+  }
   const path = join(request.workspace, ".h2a", "runs", request.name, "launch.json");
   const readReceipt = () => durableLaunchReceipt(request.workspace, request.name, launchToken);
   const recoveredStart = () => ({ ok: true, state: "started", launchId: request.name, workspace: request.workspace, retrySafe: false, bookkeepingWarning: { code: "launch_response_lost" } });

@@ -4,7 +4,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -20,6 +20,7 @@ import {
   realpathSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
   writeSync,
   appendFileSync,
@@ -2499,4 +2500,86 @@ export function verifyNativeHostScopeFromProc(
   } catch {
     return false;
   }
+}
+
+export const CALLER_WORKSPACE_ATTESTATION_TTL_MS = 120_000;
+const CALLER_WORKSPACE_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const CALLER_WORKSPACE_SCHEMA_KIND = "h2a.caller-workspace-attestation" as const;
+
+export function h2aCallerWorkspaceAttestationDir(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return join(resolveXdgStateHome(env), "h2a", "caller-workspace-attestations");
+}
+
+const attestationTokenHash = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
+const safeEqualStrings = (a: string, b: string): boolean => {
+  const ab = Buffer.from(a, "utf8"), bb = Buffer.from(b, "utf8");
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
+};
+const isRealDirectory = (path: string): boolean => { try { return statSync(path).isDirectory(); } catch { return false; } };
+function isPrivateOwnedDir(dir: string, forbiddenRoots: readonly string[]): boolean {
+  try {
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || (st.mode & 0o022) !== 0) return false;
+    if (typeof process.geteuid === "function" && st.uid !== process.geteuid()) return false;
+    const real = realpathSync(dir);
+    return !forbiddenRoots.some((root) => isPathUnderPrefix(real, root));
+  } catch { return false; }
+}
+
+export interface IssuedCallerWorkspaceAttestation { readonly token: string; readonly path: string; readonly cleanup: () => void; }
+
+/** Issue a one-shot server-owned caller-workspace attestation bound to a single AGY spawn. */
+export function issueCallerWorkspaceAttestation(input: {
+  readonly launchToken: string; readonly launchId: string; readonly profile: string; readonly workspace: string;
+  readonly callerWorkspace: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly nowMs?: number; readonly ttlMs?: number;
+}): IssuedCallerWorkspaceAttestation | undefined {
+  if (input.profile !== "agy" || !input.launchToken || !input.launchId) return undefined;
+  const realWs = safeRealpath(input.workspace), realCaller = safeRealpath(input.callerWorkspace);
+  if (!realWs || !realCaller || !isRealDirectory(realWs) || !isRealDirectory(realCaller)) return undefined;
+  const dir = h2aCallerWorkspaceAttestationDir(input.env ?? process.env);
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return undefined; }
+  if (!isPrivateOwnedDir(dir, [realWs, realCaller])) return undefined;
+  const token = randomBytes(32).toString("base64url"), tokenHash = attestationTokenHash(token), path = join(dir, `${tokenHash}.json`);
+  const issuedAtMs = input.nowMs ?? Date.now(), expiresAtMs = issuedAtMs + (input.ttlMs ?? CALLER_WORKSPACE_ATTESTATION_TTL_MS);
+  try {
+    writeFileAtomicPrivate(path, `${JSON.stringify({ version: 1, kind: CALLER_WORKSPACE_SCHEMA_KIND, tokenHash, launchToken: input.launchToken, launchId: input.launchId, profile: "agy", workspace: realWs, callerWorkspace: realCaller, issuedAtMs, expiresAtMs })}\n`);
+  } catch { return undefined; }
+  return { token, path, cleanup: () => { try { unlinkSync(path); } catch { /* already consumed or removed */ } } };
+}
+
+/** Atomically consume and verify a one-shot caller-workspace attestation for the spawned AGY CLI. */
+export function consumeCallerWorkspaceAttestation(input: {
+  readonly token: string | undefined; readonly launchToken: string | undefined; readonly launchId: string | undefined;
+  readonly profile: string; readonly cwd: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly nowMs?: number;
+}): string | undefined {
+  if (input.profile !== "agy" || !input.token || !CALLER_WORKSPACE_TOKEN_RE.test(input.token) || !input.launchToken || !input.launchId) return undefined;
+  const realCwd = safeRealpath(input.cwd);
+  if (!realCwd) return undefined;
+  const dir = h2aCallerWorkspaceAttestationDir(input.env ?? process.env);
+  if (!isPrivateOwnedDir(dir, [realCwd])) return undefined;
+  const tokenHash = attestationTokenHash(input.token), path = join(dir, `${tokenHash}.json`);
+  let st;
+  try { st = lstatSync(path); } catch { return undefined; }
+  if (!st.isFile() || st.nlink !== 1 || st.size > 4096 || (st.mode & 0o077) !== 0) return undefined;
+  if (typeof process.geteuid === "function" && st.uid !== process.geteuid()) return undefined;
+  const consumed = `${path}.consumed.${process.pid}.${randomUUID()}`;
+  try { renameSync(path, consumed); } catch { return undefined; }
+  let raw: string;
+  try { raw = readFileSync(consumed, "utf8"); } catch { return undefined; } finally { try { unlinkSync(consumed); } catch { /* ignore */ } }
+  let doc: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    doc = parsed as Record<string, unknown>;
+  } catch { return undefined; }
+  const now = input.nowMs ?? Date.now();
+  if (doc.version !== 1 || doc.kind !== CALLER_WORKSPACE_SCHEMA_KIND || doc.profile !== "agy") return undefined;
+  if (typeof doc.tokenHash !== "string" || !safeEqualStrings(doc.tokenHash, tokenHash)) return undefined;
+  if (typeof doc.launchToken !== "string" || !safeEqualStrings(doc.launchToken, input.launchToken)) return undefined;
+  if (doc.launchId !== input.launchId || typeof doc.issuedAtMs !== "number" || typeof doc.expiresAtMs !== "number") return undefined;
+  if (!Number.isFinite(doc.issuedAtMs) || !Number.isFinite(doc.expiresAtMs) || doc.issuedAtMs > now + 5_000 || now > doc.expiresAtMs) return undefined;
+  if (typeof doc.workspace !== "string" || safeRealpath(doc.workspace) !== realCwd || typeof doc.callerWorkspace !== "string") return undefined;
+  const realCaller = safeRealpath(doc.callerWorkspace);
+  if (!realCaller || !isRealDirectory(realCaller) || !isPrivateOwnedDir(dir, [realCwd, realCaller])) return undefined;
+  return realCaller;
 }
