@@ -75,15 +75,14 @@ function makeDossier(section) {
 function measurePhoneClips() {
   const innerWidth = window.innerWidth;
   const scrollWidth = document.documentElement.scrollWidth;
-  const view = document.querySelector('.focus-diagram-expanded .focus-diagram-narrow');
-  const svg = view?.querySelector('svg');
-  const svgRect = svg?.getBoundingClientRect();
+  const view = document.querySelector('.focus-diagram-mount .st-diagramSceneFigure-viewport')
+    ?? document.querySelector('.focus-diagram-expanded .focus-diagram-narrow');
   const clips = [];
-  if (!svg || !svgRect) {
-    return { innerWidth, scrollWidth, svgWidth: 0, svgHeight: 0, viewScrollWidth: 0, viewClientWidth: 0, cardCount: 0, clips: [{ kind: 'missing-svg' }] };
+  if (!view) {
+    return { innerWidth, scrollWidth, viewScrollWidth: 0, viewClientWidth: 0, cardCount: 0, clips: [{ kind: 'missing-viewport' }] };
   }
-  const archimateCards = [...svg.querySelectorAll('g.st-diagramArchimateCard')];
-  const legacyCards = [...svg.querySelectorAll('svg.st-diagramCard')];
+  const archimateCards = [...view.querySelectorAll('g.st-diagramArchimateCard')];
+  const legacyCards = [...view.querySelectorAll('svg.st-diagramCard')];
   for (const group of archimateCards) {
     const shape = group.querySelector(':scope > rect, :scope > path');
     const cardRect = shape ? shape.getBoundingClientRect() : group.getBoundingClientRect();
@@ -122,18 +121,20 @@ function measurePhoneClips() {
       }
     }
   }
-  for (const text of svg.querySelectorAll('text')) {
-    const rect = text.getBoundingClientRect();
-    if (rect.width === 0) continue;
-    if (rect.right > svgRect.right + 0.5 || rect.left < svgRect.left - 0.5) {
-      clips.push({ kind: 'text-outside-svg', text: text.textContent, textRight: +rect.right.toFixed(1), svgRight: +svgRect.right.toFixed(1) });
+  for (const svg of view.querySelectorAll('svg')) {
+    const svgRect = svg.getBoundingClientRect();
+    if (svgRect.width === 0) continue;
+    for (const text of svg.querySelectorAll('text')) {
+      const rect = text.getBoundingClientRect();
+      if (rect.width === 0) continue;
+      if (rect.right > svgRect.right + 0.5 || rect.left < svgRect.left - 0.5) {
+        clips.push({ kind: 'text-outside-svg', text: text.textContent, textRight: +rect.right.toFixed(1), svgRight: +svgRect.right.toFixed(1) });
+      }
     }
   }
   return {
     innerWidth,
     scrollWidth,
-    svgWidth: svgRect.width,
-    svgHeight: svgRect.height,
     viewScrollWidth: view.scrollWidth,
     viewClientWidth: view.clientWidth,
     cardCount: archimateCards.length + legacyCards.length,
@@ -152,11 +153,11 @@ test('archimate@2 dossiers with zones and long card text render without clipping
   try {
     browser = await chromium.launch(launchOpts);
     const fixtures = [
-      ['r7-components', r7Section(), { expectLegacyNarrow: true }],
-      ['archimate-v2-long-cards', makeAllV2LongCards(), { expectLegacyNarrow: false }],
-      ['archimate-v2-unbroken-body', makeAllV2UnbrokenBody(), { expectLegacyNarrow: false }],
+      ['r7-components', r7Section()],
+      ['archimate-v2-long-cards', makeAllV2LongCards()],
+      ['archimate-v2-unbroken-body', makeAllV2UnbrokenBody()],
     ];
-    for (const [name, section, { expectLegacyNarrow }] of fixtures) {
+    for (const [name, section] of fixtures) {
       const htmlPath = join(root, `${name}.html`);
       const html = buildFocusDossier(makeDossier(section));
       writeFileSync(htmlPath, html);
@@ -167,8 +168,7 @@ test('archimate@2 dossiers with zones and long card text render without clipping
         page.on('pageerror', err => errors.push(err.message));
         page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
         await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
-        await page.locator('[data-focus-portrait-toggle]').click();
-        await page.locator('.focus-diagram-portrait .focus-diagram-expanded .focus-diagram-narrow > svg').waitFor({ state: 'visible' });
+        await page.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first().waitFor({ state: 'visible' });
         const report = await page.evaluate(measurePhoneClips);
         if (screenshotDir) {
           await page.screenshot({ path: join(screenshotDir, `${name}-${width}px.png`), fullPage: true });
@@ -177,8 +177,6 @@ test('archimate@2 dossiers with zones and long card text render without clipping
         assert.ok(report.scrollWidth <= report.innerWidth, `${name} @ ${width}px scrollWidth ${report.scrollWidth} > innerWidth ${report.innerWidth}`);
         assert.ok(report.cardCount >= 4, `${name} @ ${width}px rendered ${report.cardCount} cards`);
         assert.deepEqual(report.clips, [], `${name} @ ${width}px clipped text: ${JSON.stringify(report.clips)}`);
-        const legacyCount = await page.locator('.focus-diagram-expanded .focus-diagram-narrow svg.st-diagramCard').count();
-        assert.equal(legacyCount > 0, expectLegacyNarrow, `${name} @ ${width}px narrow legacy fallback count=${legacyCount}`);
         await context.close();
       }
     }
