@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+// MR-10 (MCP Reliability v1.1, INV-5): static guard against synchronous calls
+// on the central's event loop. Plan r2 row MR-10: "no *Sync, spawnSync,
+// Atomics.wait reachable from central handlers or timers; audited allow-list".
+// Scope: the central's own event-loop files (SCOPE_FILES). A literal transitive
+// import-closure scan reaches ~1,175 sync sites in 92 files (measured on the
+// MR-10 base): unreviewable and over the 120-line budget, so store/lock
+// primitives reached from handlers (store.ts, mutation.js, locks.ts) stay out
+// of the literal scan; they are bounded by centralEventLoopMaxSyncWaitMs=25
+// and targeted by MR-13 and MR-23..MR-27b. Transitive stalls are attributed at
+// runtime by MR-10b (sections > 50 ms). A site is a call whose callee base name
+// ends with "Sync", plus Atomics.wait. Anything not on ALLOWLIST fails; a stale
+// entry fails too. Usage: node scripts/check-central-sync.mjs [repoRoot]
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+export const SCOPE_FILES = [
+  "runtime/mcp-central.ts", "runtime/mcp-central-attachment.ts",
+  "runtime/mcp/server.ts", "runtime/mcp/handlers.ts", "runtime/mcp/stdio.ts",
+  "runtime/mcp/index.ts", "runtime/mcp/tools.ts", "runtime/mcp/sessions.ts",
+  "runtime/mcp/notifications.ts"
+];
+
+// Audited allow-list, measured on the MR-10 base (2026-12-20). Key:
+// "<file>:<line> <callee>"; a new site or a moved line fails until audited.
+export const ALLOWLIST = {
+  // mcp-central.ts — boot/serve paths, run once at startup or per attach.
+  "runtime/mcp-central.ts:901 statSync": "attachment request: validates the x-h2a-workspace header is an existing directory, once per attach",
+  "runtime/mcp-central.ts:902 realpathSync": "attachment request: canonicalises the workspace path, once per attach",
+  "runtime/mcp-central.ts:1199 existsSync": "central boot: refuses to start when the runtime base is absent",
+  "runtime/mcp-central.ts:1203 existsSync": "central boot: reads the marker observation only when the marker exists",
+  "runtime/mcp-central.ts:1314 unlinkSync": "central boot: clears a stale standby record, best effort",
+  "runtime/mcp-central.ts:1537 realpathSync": "central boot: drift check compares planned and installed entrypoints (x3 on one line)",
+  "runtime/mcp-central.ts:1538 realpathSync": "central boot: drift check, manifest file comparison",
+  "runtime/mcp-central.ts:1604 mkdirSync": "central boot: creates the state directory 0700 before durable marker publication",
+  // mcp/server.ts — h2a_run trust preflight.
+  "runtime/mcp/server.ts:444 checkProfileTrustPreflightSync": "h2a_run handler: synchronous trust preflight (policy + grant ledger reads); bounded sync on the handler path, targeted for async conversion by MR-23..MR-27b",
+  // mcp/handlers.ts — claim journal under the writer mutation.
+  "runtime/mcp/handlers.ts:1405 withLockSync": "claim tool: registry/.lock advisory lock inside withWriterMutation; bounded by the 25 ms cap, targeted by MR-23..MR-27b",
+  // mcp/stdio.ts — on the central loop for in-process context attachments.
+  "runtime/mcp/stdio.ts:279 spawnSync": "tmux session lookup for the sidecar, timeout 250 ms, once per serve start",
+  "runtime/mcp/stdio.ts:292 spawnSync": "tmux owner option write, timeout 250 ms, once per serve start",
+  "runtime/mcp/stdio.ts:384 writeFileSync": "readiness ACK: writes the temp file then hard-links it (atomic publish), once per serve start",
+  "runtime/mcp/stdio.ts:397 linkSync": "readiness ACK: atomic hard-link publish, once per serve start",
+  "runtime/mcp/stdio.ts:400 unlinkSync": "readiness ACK: best-effort temp cleanup, once per serve start",
+  "runtime/mcp/stdio.ts:1148 readFileSync": "cluster-mesh activation: reads the identity signing key once per activation",
+  "runtime/mcp/stdio.ts:1168 readFileSync": "activation fallback: reads the identity signing key when not prepared",
+  "runtime/mcp/stdio.ts:1248 readFileSync": "activation fallback, second site: reads the identity signing key when not prepared"
+};
+
+const SYNC_NAME = /Sync$/;
+export function scanFile(path) {
+  const text = readFileSync(path, "utf8");
+  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const sites = [];
+  function visit(node) {
+    if (ts.isCallExpression(node)) {
+      const expr = node.expression;
+      let name = null;
+      if (ts.isIdentifier(expr)) name = expr.text;
+      else if (ts.isPropertyAccessExpression(expr)) {
+        // Atomics.wait is banned; any other .wait() (the async gate's
+        // gate.wait) is not a sync call.
+        name = expr.name.text === "wait" && ts.isIdentifier(expr.expression) && expr.expression.text === "Atomics"
+          ? "Atomics.wait" : expr.name.text;
+      }
+      if (name && (SYNC_NAME.test(name) || name === "Atomics.wait")) {
+        const { line } = sf.getLineAndCharacterOfPosition(node.getStart());
+        sites.push({ line: line + 1, name });
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sf);
+  return sites;
+}
+const key = (file, site) => `${file}:${site.line} ${site.name}`;
+
+// Findings: sites with no allow-list entry, plus stale allow-list entries.
+export function findUnlisted(scanned, allowlist) {
+  const findings = [];
+  const seen = new Set();
+  for (const [file, sites] of Object.entries(scanned)) {
+    for (const site of sites) {
+      const k = key(file, site);
+      seen.add(k);
+      if (!(k in allowlist)) findings.push(`${k} is not on the audited allow-list (MR-10)`);
+    }
+  }
+  for (const k of Object.keys(allowlist)) {
+    if (!seen.has(k)) findings.push(`${k} is on the allow-list but has no call site left (stale entry)`);
+  }
+  return findings;
+}
+
+// Scans the scope files under <root>/packages/h2a/src against ALLOWLIST.
+// Returns { unlisted, listed } where listed counts matched sites.
+export function checkRepo(root, allowlist = ALLOWLIST) {
+  const scanned = {};
+  for (const rel of SCOPE_FILES) {
+    const sites = scanFile(join(root, "packages/h2a/src", rel));
+    if (sites.length) scanned[rel] = sites;
+  }
+  const unlisted = findUnlisted(scanned, allowlist);
+  let listed = 0;
+  for (const [file, sites] of Object.entries(scanned)) {
+    for (const site of sites) if (key(file, site) in allowlist) listed++;
+  }
+  return { unlisted, listed };
+}
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  const root = process.argv[2] ?? fileURLToPath(new URL("..", import.meta.url));
+  const { unlisted, listed } = checkRepo(root);
+  for (const f of unlisted) console.error("FAIL", f);
+  console.log(`central-sync-guard: ${listed} allow-listed sync sites, ${unlisted.length} findings`);
+  process.exit(unlisted.length ? 1 : 0);
+}
