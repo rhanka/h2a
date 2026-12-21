@@ -72,8 +72,10 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // Conductor operator grant (#1230, 2f5ba28c0): adds `h2a conductor grant` (+302 bytes) and
 // `h2a conductor revoke` (+189 bytes) usage lines (+491 bytes, cli.ts renderCliHelp) plus
 // `, h2a_conductor_grant, h2a_conductor_revoke` in `MCP tools:` (+43 bytes, mcp.ts) = +534 bytes.
-// Removing those insertions recovers origin/main's 17,719-byte stream and its SHA-256 byte-for-byte.
-const CORE_HELP_SHA256 = "f669e4407b2b9b7bf6b8feae1e7ad5785641d14c7ff9295b0525e4b34d030382";
+// PR-H1 / A2 (B4): remote control enabled by default (+1541 bytes: 8 remote verbs shown,
+// `enrol` line and `needs H2A_REMOTE_CONTROL=1` removed).
+// Combined delta over 17,719-byte merge-base stream: +2075 bytes (= 19,794 bytes).
+const CORE_HELP_SHA256 = "bb90d81cbc9511b2dfa3bc38b43e840066e99b435f0d32c291f7ada0ace3dff6";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -202,7 +204,8 @@ function assertCoreHelp(result) {
   // - 94 for the claim-based conductor help line (#1098).
   // + 534 for conductor operator grant/revoke (#1230, 2f5ba28c0): +302 grant line,
   // +189 revoke line, +43 `, h2a_conductor_grant, h2a_conductor_revoke` in MCP tools.
-  assert.equal(Buffer.byteLength(result.stdout), 18253);
+  // + 1541 for PR-H1 / A2 (B4): remote control verbs shown by default (no `enrol`, no `needs H2A_REMOTE_CONTROL=1`).
+  assert.equal(Buffer.byteLength(result.stdout), 19794);
 }
 
 function assertMissingRuntime(result, firstToken) {

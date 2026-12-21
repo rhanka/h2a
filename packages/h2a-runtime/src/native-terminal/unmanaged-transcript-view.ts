@@ -1,5 +1,6 @@
 import { clip, displayWidth } from "./history-viewport.js";
-import { loadHeadlessTerminal, type HeadlessTerminal } from "./screen-shadow.js";
+import { type HeadlessTerminal } from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
 import { renderSessionRows, selectionText, type SelectionTerminal, type SessionArea, type SessionSelection } from "./session-selection.js";
 import type { UnmanagedTranscript } from "./unmanaged-transcript.js";
 

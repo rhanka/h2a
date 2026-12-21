@@ -23,7 +23,7 @@ import xtermMod from "@xterm/headless";
 import type { NativeTerminalClient } from "./client.js";
 import { NativeTerminalHostSupervisor } from "./supervisor.js";
 import { STATION_STATE_FILE_NAME } from "./station-state.js";
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod

@@ -944,14 +944,6 @@ export class TrunkClient {
 
   #checkPreConnectGuards(): { readonly ok: true; readonly env: Readonly<Record<string, string | undefined>> } | { readonly ok: false; readonly reason: string } {
     const env = this.#resolveEnv();
-    if (!isRemoteControlEnabled(env)) {
-      this.#clearReconnectTimer();
-      // Remote control is off: nothing local may keep authorizing effects.
-      this.#fenceRunnerAuthority();
-      this.#state = "disabled";
-      this.#notifyTermination("disabled", this.#opts.clock.now());
-      return { ok: false, reason: "remote-control-disabled" };
-    }
     if (isRemoteControlKilledByEnv(env)) {
       const at = this.#opts.clock.now();
       this.#terminalStopped = true;
@@ -964,6 +956,14 @@ export class TrunkClient {
       this.#fenceRunnerAuthority();
       this.#notifyTermination("killed", at);
       return { ok: false, reason: "killed-by-env" };
+    }
+    if (!isRemoteControlEnabled(env)) {
+      this.#clearReconnectTimer();
+      // Remote control is off: nothing local may keep authorizing effects.
+      this.#fenceRunnerAuthority();
+      this.#state = "disabled";
+      this.#notifyTermination("disabled", this.#opts.clock.now());
+      return { ok: false, reason: "remote-control-disabled" };
     }
     if (readRemoteControlKillFlag(this.#opts.root).kill) {
       const at = this.#opts.clock.now();

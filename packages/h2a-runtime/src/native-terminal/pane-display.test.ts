@@ -29,10 +29,10 @@ import {
   activeRows,
   composeScreenPaint,
   frameFromRetained,
-  loadHeadlessTerminal,
   plainRow,
   splitUnfinishedSequence,
-} from "./screen-shadow.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
 import {
   historyViewportFrame,
   lastTextLines,
@@ -201,7 +201,7 @@ describe("subject 2 — the current screen, painted in place", () => {
     const shadow = await shadowOf(raw, 100, 30);
     const live = await shadow.snapshot();
     shadow.dispose();
-    const rebuilt = await frameFromRetained(raw, 77, 100, 30);
+    const rebuilt = await frameFromRetained(raw, 77, 100, 30, undefined, await loadHeadlessTerminal());
     expect(rebuilt).toBeDefined();
     expect(rebuilt!.seq).toBe(77);
     expect(rebuilt!.normal).toEqual(live.normal);

@@ -236,6 +236,8 @@ export interface CatalogueSessionRow {
    * revision invalidates every old channel and controller lease for the session.
    */
   readonly shareRevision?: string;
+  /** Optional verified Sentropic workspace ID (SG-8; never local `ws:` prefix). */
+  readonly workspaceId?: string;
 }
 
 export type CatalogueWireRow = Readonly<Record<string, unknown>>;

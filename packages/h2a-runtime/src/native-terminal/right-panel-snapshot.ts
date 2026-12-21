@@ -114,7 +114,8 @@ import {
   type CliQuestionHostReader,
   type CliQuestionSessionInput,
   type CliQuestionWatcher,
-} from "./cli-question.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
 import {
   collectNativeInventory,
   resolveNativeOwner,
@@ -2682,7 +2683,11 @@ export function readCliQuestionDecisions(args: {
   }
   const found = watcher.latest(inputs);
   try {
-    watcher.schedule(inputs, args.open ?? connectReadOnlyHost);
+    const openHost = args.open ?? connectReadOnlyHost;
+    watcher.schedule(inputs, async (socketPath) => {
+      await loadHeadlessTerminal();
+      return await openHost(socketPath);
+    });
   } catch {
     /* a failed schedule keeps the last known questions */
   }
