@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { headlessCommand } from "../dist/tmux.js";
 import { buildVibeHeadlessArgs, buildVibeHeadlessResumeArgs, createVibeIdleWatchdog, launchVibeHeadless, reapVibeGroup, resolveVibeApiKey, vibeOutputHasCompletionMarker, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
 
 let root: string;
@@ -255,8 +256,10 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     const done = await receipt(launch.result.path);
     expect(done).toMatchObject({ state: "done", exitCode: 0, completionMarker: "DONE", maxResumes: 4, resumes: 0 });
     const result = JSON.parse(readFileSync(launch.logs.path, "utf8").split("\n")[0]!);
-    expect(result).toMatchObject({ cwd: lane, prompt: "Fictitious brief", TMPDIR: join(lane, ".tmp"),
+    expect(result).toMatchObject({ cwd: lane, TMPDIR: join(lane, ".tmp"),
       TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp"), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" });
+    expect(result.prompt).toContain("Fictitious brief");
+    expect(result.prompt).toContain("DONE");
     expect(result.argv).toEqual(buildVibeHeadlessArgs(result.argv[1], lane, "deepseek-4.1-flash", undefined, undefined, done.sessionId));
     expect(existsSync(result.argv[1])).toBe(false);
   });
@@ -622,7 +625,8 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     const result = JSON.parse(readFileSync(launch.logs.path, "utf8").split("\n")[0]!);
     // The gate receives the exact Vibe argv; the prompt stays in its file.
     expect(received).toEqual(["vibe", ...result.argv]);
-    expect(result.prompt).toBe("Fictitious brief");
+    expect(result.prompt).toContain("Fictitious brief");
+    expect(result.prompt).toContain("DONE");
     expect(received.join(" ")).not.toContain("Fictitious brief");
   });
 
@@ -1083,6 +1087,81 @@ exec "$@"
         kind: "h2a.run.failure", state: "failed", code: "vibe-process-failed", exitCode: 7, resumes: 0,
       });
       expect(readFileSync(callsFile, "utf8").trim().split("\n")).toHaveLength(1);
+    });
+
+    it("instructs the initial prompt to end with the completion marker (M1)", async () => {
+      const promptCopy = join(root, "initial-prompt.txt");
+      fakeVibe(`
+        import { readFileSync, writeFileSync } from 'node:fs';
+        const argv = process.argv.slice(2);
+        const promptPath = argv[argv.indexOf('--prompt-file') + 1];
+        writeFileSync(${JSON.stringify(promptCopy)}, readFileSync(promptPath, 'utf8'));
+        console.log('DONE');
+      `);
+      const launch = await launchTracked({ ...fixture(lane, "initial-marker-note"), prompt: "Fictitious task without marker" }, authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", resumes: 0 });
+      const sent = readFileSync(promptCopy, "utf8");
+      expect(sent).toContain("Fictitious task without marker");
+      expect(sent).toContain("DONE");
+    });
+
+    it("routes headlessCommand('vibe', ...) through the completion guard and bounded same-session resume (B2)", () => {
+      const cmd = headlessCommand("vibe", "vibe", ["-p", "Fictitious delegate task"],
+        join(root, "delegate-a", "result.json"), join(root, "delegate-a", "output.log"), "");
+      expect(cmd[0]).toBe(process.execPath);
+      expect(cmd[1]).toMatch(/vibe-headless\.js$/);
+      expect(cmd[2]).toBe("--delegate");
+
+      const dirDone = join(root, "delegate-done");
+      mkdirSync(dirDone, { mode: 0o700 });
+      const callsDone = join(root, "delegate-done-calls.jsonl");
+      const binDir = join(root, "bin");
+      mkdirSync(binDir, { recursive: true });
+      const fake = join(binDir, "vibe");
+      writeFileSync(fake, `#!${process.execPath}\n`
+        + `import { appendFileSync, existsSync, readFileSync } from 'node:fs';\n`
+        + `const argv = process.argv.slice(2);\n`
+        + `const callsFile = ${JSON.stringify(callsDone)};\n`
+        + `const count = existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\\n').filter(Boolean).length : 0;\n`
+        + `const promptIdx = argv.indexOf('--prompt-file');\n`
+        + `const prompt = promptIdx >= 0 ? readFileSync(argv[promptIdx + 1], 'utf8') : '';\n`
+        + `appendFileSync(callsFile, JSON.stringify({ argv, prompt }) + '\\n');\n`
+        + `if (count === 0) { console.log('Let me finish this next.'); } else { console.log('Finished.'); console.log('DONE'); }\n`,
+        { mode: 0o700 });
+      const doneCmd = headlessCommand("vibe", fake, ["-p", "Fictitious delegate task"],
+        join(dirDone, "result.json"), join(dirDone, "output.log"), "");
+      const doneRun = spawnSync(doneCmd[0]!, doneCmd.slice(1), { cwd: lane, encoding: "utf8" });
+      expect(doneRun.status).toBe(0);
+      const calls = readFileSync(callsDone, "utf8").trim().split("\n").map(line => JSON.parse(line) as { argv: string[]; prompt: string });
+      expect(calls).toHaveLength(2);
+      const sessionId = calls[0]!.argv[calls[0]!.argv.indexOf("--session-id") + 1]!;
+      expect(calls[1]!.argv[calls[1]!.argv.indexOf("--resume") + 1]).toBe(sessionId);
+      expect(calls[0]!.prompt).toContain("Fictitious delegate task");
+      expect(calls[0]!.prompt).toContain("DONE");
+      expect(JSON.parse(readFileSync(join(dirDone, "result.json"), "utf8"))).toMatchObject({
+        kind: "h2a.run.completion", state: "done", exitCode: 0, sessionId, completionMarker: "DONE", maxResumes: 4, resumes: 1,
+      });
+
+      const dirIncomplete = join(root, "delegate-incomplete");
+      mkdirSync(dirIncomplete, { mode: 0o700 });
+      const promptFile = join(dirIncomplete, "result.json.prompt");
+      writeFileSync(promptFile, "Fictitious prompt from file", { mode: 0o600 });
+      const callsInc = join(root, "delegate-inc-calls.jsonl");
+      writeFileSync(fake, `#!${process.execPath}\n`
+        + `import { appendFileSync } from 'node:fs';\n`
+        + `appendFileSync(${JSON.stringify(callsInc)}, JSON.stringify({ argv: process.argv.slice(2) }) + '\\n');\n`
+        + `console.log('Still thinking...');\n`, { mode: 0o700 });
+      const incCmd = headlessCommand("vibe", fake, [],
+        join(dirIncomplete, "result.json"), join(dirIncomplete, "output.log"), promptFile);
+      const incRun = spawnSync(incCmd[0]!, incCmd.slice(1), { cwd: lane, encoding: "utf8" });
+      expect(incRun.status).not.toBe(0);
+      expect(existsSync(promptFile)).toBe(false);
+      const incCalls = readFileSync(callsInc, "utf8").trim().split("\n").map(line => JSON.parse(line).argv as string[]);
+      expect(incCalls).toHaveLength(5);
+      expect(JSON.parse(readFileSync(join(dirIncomplete, "result.json"), "utf8"))).toMatchObject({
+        kind: "h2a.run.failure", state: "incomplete", code: "vibe-incomplete", exitCode: 0, resumes: 4, maxResumes: 4, retrySafe: false,
+      });
     });
   });
 });
