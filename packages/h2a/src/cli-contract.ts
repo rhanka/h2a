@@ -1039,6 +1039,42 @@ export const H2A_CLI_VERB_CONTRACTS: readonly H2ACliVerbContract[] = [
       "Refuse unverified CLI writes with exit 2. A missing instance returns 1."
   },
   {
+    verb: "conductor grant",
+    outputShape: "resource",
+    exitCodes: [0, 1, 2],
+    requiredFlags: ["instance", "grantor", "reason"],
+    optionalFlags: [
+      "workspace",
+      "grantor-signing-key",
+      "ttl-ms",
+      "expires-at",
+      "session-id",
+      "key-id",
+      "attachment-id",
+      "root"
+    ],
+    description:
+      "Issue a signed operator grant for a workspace conductor seat (default TTL 4h, max 24h); refuses unauthorized or missing-key callers with exit 2."
+  },
+  {
+    verb: "conductor revoke",
+    outputShape: "resource",
+    exitCodes: [0, 1, 2],
+    requiredFlags: ["grant", "grantor", "reason"],
+    optionalFlags: ["workspace", "grantor-signing-key", "root"],
+    description:
+      "Revoke an operator conductor seat grant immediately with a signed journal entry; refuses unauthorized or missing-key callers with exit 2."
+  },
+  {
+    verb: "conductor reconcile",
+    outputShape: "resource",
+    exitCodes: [0, 1, 2],
+    requiredFlags: ["instance", "release-dead"],
+    optionalFlags: ["workspace", "root"],
+    description:
+      "Release a proven-dead standing conductor claim for a workspace; refuses live, unprovable, or delegated callers with exit 2."
+  },
+  {
     verb: "conductor-launch-check",
     outputShape: "resource",
     exitCodes: [0, 1, 3],
