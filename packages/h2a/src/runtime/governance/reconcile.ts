@@ -70,7 +70,11 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   const machineId = readTrustMachineId();
   const binding = input.workspacePath && machineId
     ? resolveLocalRepoBinding(input.workspacePath, machineId) : undefined;
-  if ((input.workspacePath && !binding) || (binding && canonicalAddress(binding.workspaceId) !== canonicalAddress(input.workspaceId))) {
+  const matchesBinding = binding && (
+    canonicalAddress(binding.workspaceId) === canonicalAddress(input.workspaceId) ||
+    canonicalAddress(binding.legacyWorkspaceId) === canonicalAddress(input.workspaceId)
+  );
+  if ((input.workspacePath && !binding) || (binding && !matchesBinding)) {
     return refuse("claim-clone-ambiguous");
   }
   const workspaceId = binding?.workspaceId ?? input.workspaceId;
@@ -121,8 +125,9 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
       withLockSync(join(canonical, "registry", ".lock"), () => {
         const fresh = claimJournal(canonical);
         if (fresh.revision !== journal.revision) throw new Error("claim-revision-changed");
+        const scopeIds = [workspaceId, ...(binding ? [binding.legacyWorkspaceId] : [])].map(canonicalAddress);
         const last = fresh.events.filter(e => e.instance !== undefined && canonicalAddress(e.instance) === instance
-          && [workspaceId, ...(binding ? [binding.legacyWorkspaceId] : [])].includes(canonicalAddress(e.workspaceId))).at(-1);
+          && scopeIds.includes(canonicalAddress(e.workspaceId))).at(-1);
         if (last && at <= last.at) throw new Error("claim-order-ambiguous");
         const common = normalizeGitCommonDir(event.gitCommonDir) ?? gitCommonDir;
         const sessionId = (event as { sessionId?: string }).sessionId;
