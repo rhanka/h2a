@@ -49,7 +49,7 @@ import { grantConductorSeat, revokeConductorSeat } from "../governance/operator-
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
 import { appendDurable } from "../identity/durable.js";
-import { claimJournal, normalizeGitCommonDir, RECONCILE_SWITCH_PREFIX } from "../governance/claims.js";
+import { claimJournal, normalizeGitCommonDir, RECONCILE_SWITCH_PREFIX, rowMatchesGitCommonDir } from "../governance/claims.js";
 import {
   conductorLaunchCheck,
   conductorLaunchCheckAsync,
@@ -1406,9 +1406,9 @@ export function checkConductorClaim(
     if (!providerEvidence || presence.providerTransport !== "stdio" || JSON.stringify(providerEvidence) !== JSON.stringify(presence.providerEvidence)) return { error: "attachment-provider-unverified", changed: false };
     withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
       withLockSync(join(canonical, "registry", ".lock"), () => {
-        const { events, file, revision } = claimJournal(canonical);
+        const { events, file, revision, cutoff } = claimJournal(canonical);
         if (revision !== before.revision) throw new Error("claim-revision-changed");
-        const last = events.filter(e => normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir && [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId))).at(-1);
+        const last = events.filter((e, i) => rowMatchesGitCommonDir(e, i, gitCommonDir, cutoff?.lineCount) && [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId))).at(-1);
         if (transfer && (transfer.participants.length !== 2 || !transfer.participants.some(p => p.sessionId === presence.sessionId) ||
             JSON.stringify(transfer.actorKeys) !== JSON.stringify(createLocalStore({ root: canonical, initialize: false }).listInstanceKeys(claimInstance))))
           throw new Error("claim-signer-changed");

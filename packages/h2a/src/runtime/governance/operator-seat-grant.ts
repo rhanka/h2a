@@ -20,6 +20,7 @@ import {
   computeLegacyCutoffDigest,
   DEFAULT_GRANT_TTL_MS,
   foldActiveClaims,
+  isPreCutoffRow,
   isQualifiedLegacyClaim,
   LEGACY_CUTOFF_WORKSPACE_ID,
   legacyCutoffFile,
@@ -29,6 +30,7 @@ import {
   OPERATOR_GRANT_ASSURANCE,
   readLegacyClaimCutoff,
   readRegularFileNoFollow,
+  rowMatchesGitCommonDir,
   validateClaimReleaseRow,
   type ConductorClaimEvent,
   type ConductorGranteeRef,
@@ -266,13 +268,14 @@ export function isLegacyClaimSupersededByGrant(input: {
   readonly legacyIds: readonly string[];
   readonly gitCommonDir: string | undefined;
   readonly claimAt: string;
+  readonly cutoffLineCount?: number;
 }): { readonly superseded: boolean; readonly error?: string } {
   const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
   const common = normalizeGitCommonDir(input.gitCommonDir);
-  const laterGrants = input.events.filter(ev =>
+  const laterGrants = input.events.filter((ev, idx) =>
     ev.type === "grant" &&
     workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
-    (common === undefined || normalizeGitCommonDir(ev.gitCommonDir) === common) &&
+    rowMatchesGitCommonDir(ev, idx, common, input.cutoffLineCount) &&
     ev.at > input.claimAt
   );
   if (laterGrants.length === 0) return { superseded: false };
@@ -297,13 +300,14 @@ export function resolveActiveOperatorGrant(input: {
   readonly gitCommonDir: string | undefined;
   readonly inWorkspace: readonly H2ASession[];
   readonly now: number;
+  readonly cutoffLineCount?: number;
 }): GrantResolutionOutcome {
   const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
   const common = normalizeGitCommonDir(input.gitCommonDir);
-  const scopeEvents = input.events.filter(ev =>
+  const scopeEvents = input.events.filter((ev, idx) =>
     (ev.type === "grant" || ev.type === "revoke") &&
     workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
-    (common === undefined || normalizeGitCommonDir(ev.gitCommonDir) === common)
+    rowMatchesGitCommonDir(ev, idx, common, input.cutoffLineCount)
   );
   if (scopeEvents.length === 0) return {};
 
@@ -457,14 +461,15 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
   withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
     withLockSync(join(canonical, "registry", ".lock"), () => {
       const journal = claimJournal(canonical);
-      const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir });
+      const cutoffLineCount = journal.cutoff?.lineCount;
+      const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir, cutoffLineCount });
       if (standing.length > 0) {
         const scopeIds = new Set([workspaceId, legacyWorkspaceId].map(canonicalAddress));
         const allLegacy = standing.every(c => {
-          const idx = journal.events.findIndex(e =>
+          const idx = journal.events.findIndex((e, i) =>
             e.type === "claim" && e.at === c.at && e.instance !== undefined &&
             canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
-            normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
+            rowMatchesGitCommonDir(e, i, gitCommonDir, cutoffLineCount) &&
             scopeIds.has(canonicalAddress(e.workspaceId))
           );
           return idx >= 0 && isQualifiedLegacyClaim(journal.events[idx]!, idx, journal.cutoff);
@@ -472,7 +477,7 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
         if (!allLegacy) throw new Error("conductor-claim-conflict");
       }
       const last = journal.events
-        .filter(e => normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
+        .filter((e, i) => rowMatchesGitCommonDir(e, i, gitCommonDir, cutoffLineCount) &&
           [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId)))
         .at(-1);
       if (last && at <= last.at) throw new Error("claim-order-ambiguous");
@@ -557,8 +562,9 @@ export function revokeConductorSeat(input: RevokeConductorSeatInput) {
       );
       if (alreadyRevoked) throw new Error("grant-already-revoked");
       const common = normalizeGitCommonDir(grant.gitCommonDir)!;
+      const cutoffLineCount = journal.cutoff?.lineCount;
       const last = journal.events
-        .filter(e => normalizeGitCommonDir(e.gitCommonDir) === common &&
+        .filter((e, i) => rowMatchesGitCommonDir(e, i, common, cutoffLineCount) &&
           canonicalAddress(e.workspaceId) === canonicalAddress(grant.workspaceId))
         .at(-1);
       if (last && at <= last.at) throw new Error("claim-order-ambiguous");
