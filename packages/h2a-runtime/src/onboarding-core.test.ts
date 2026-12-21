@@ -547,8 +547,7 @@ describe("command classification, guards, and Q4-A modals", () => {
       outcome: "blocked",
       reason: "cli-hooks-review-required",
     });
-    expect(codexGuard.ok === false && codexGuard.modal?.hint).toContain("Continue without trusting");
-    expect(codexGuard.ok === false && codexGuard.modal?.hint).toContain("persistence not verified");
+    expect(codexGuard.ok === false && codexGuard.modal?.hint).toContain("review and approve hooks once interactively");
 
     const museHooks = "Review plugin hooks\n1. Approve\nEnter to confirm";
     expect(guardPaneBeforeAutomatedInput(museHooks, "muse", "cli-input")).toMatchObject({
@@ -984,7 +983,7 @@ describe("Vibe update modal", () => {
       const detected = detectHostModal(modal, profile);
       expect(detected?.code).toBe("cli-update-modal-blocking");
       expect(detected?.reason).toContain("A new Vibe release is available");
-      expect(detected?.hint).toContain("vibe update");
+      expect(detected?.hint).toContain("update Vibe yourself");
       expect(detected?.hint).toContain("enable_update_checks = false");
       expect(paneIsReady(modal, profile)).toBe(false);
     }

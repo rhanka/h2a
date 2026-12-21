@@ -1139,7 +1139,7 @@ describe("Vibe update modal before the composer", () => {
     if (result.state !== "host-modal") throw new Error("expected a host-modal refusal");
     expect(result.code).toBe("cli-update-modal-blocking");
     expect(result.reason).toContain("A new Vibe release is available");
-    expect(result.hint).toContain("vibe update");
+    expect(result.hint).toContain("update Vibe yourself");
     expect(result.hint).toContain("enable_update_checks = false");
     // FAST: the 90 s readiness budget is never spent waiting for a composer.
     expect(clock).toBeLessThan(1_000);
