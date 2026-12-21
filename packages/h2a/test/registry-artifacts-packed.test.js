@@ -32,7 +32,7 @@ const H2A_PKG = join(REPO, "packages", "h2a", "package.json");
 
 /** M0 acceptance tuple (plan §2 M0-L1; re-check §1.1 on npm). */
 const TUPLE = Object.freeze({
-  clusterMesh: "0.33.0",
+  clusterMesh: "0.42.0",
   mcpPlatform: "0.4.4",
   artifacts: "0.2.6",
 });
