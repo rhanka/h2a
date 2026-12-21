@@ -1,31 +1,24 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { withFileLock } from "./file-lock.js";
+import { basename, dirname, join, resolve } from "node:path";
 import {
-  agySettingsPath, canonicalizeWorkspacePath, codexConfigPath, h2aTrustApprovalsPath,
-  isUnsupportedTrustRoot, museTrustConfigPath, OnboardingLaunchError, safeRealpath, writeFileAtomicPrivate,
+  agySettingsPath, canonicalizeWorkspacePath, codexConfigLockPath, codexConfigPath, h2aTrustApprovalsPath,
+  isPathUnderPrefix, isUnsupportedTrustRoot, museTrustConfigPath, museTrustLockPath, OnboardingLaunchError, safeRealpath,
 } from "./onboarding-core.js";
 import { coerceCliProfileName } from "./profiles.js";
-import { buildCodexTrustContent, buildMuseTrustContent, claudeProject, nativeTrustPath, parseCodexTrustSync, vibeTrustLists } from "./trust-cli.js";
+import {
+  buildCodexTrustContent, buildMuseTrustContent, claudeProject, nativeTrustPath, parseCodexTrustSync,
+  readApprovalsMutable, readNativeTrustFile, vibeTrustLists, withTrustFileMutationLocksSync,
+  withTrustMutationLocksSync, writeTrustConfigVerifiedSync, type TrustCliDeps,
+} from "./trust-cli.js";
 
 export type RunTrustProfile = "agy" | "muse" | "codex" | "claude" | "vibe";
 export interface RunTrustResult { readonly profile: RunTrustProfile; readonly path: string; readonly file: string; readonly changed: boolean; }
+export interface RunTrustOptions { readonly startLockPath?: string; readonly flockCandidates?: readonly string[]; readonly now?: () => number; }
 
 const TRUST_PROFILES: ReadonlySet<string> = new Set<RunTrustProfile>(["agy", "muse", "codex", "claude", "vibe"]);
 function failUnreadable(message: string): never {
   throw new OnboardingLaunchError({ code: "cli-trust-config-unreadable", phase: "onboarding", message, retrySafe: true });
 }
 const samePath = (a: string, realDir: string): boolean => (safeRealpath(a) ?? resolve(a)) === realDir;
-
-function readRegularFile(file: string): string | undefined {
-  let st;
-  try { st = lstatSync(file); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    failUnreadable(`cannot inspect trust config ${file}: ${(error as Error).message}`);
-  }
-  if (st.isSymbolicLink() || !st.isFile()) failUnreadable(`refusing non-regular or symlinked trust config ${file}`);
-  try { return readFileSync(file, "utf8"); } catch (error) { failUnreadable(`cannot read trust config ${file}: ${(error as Error).message}`); }
-}
 
 function parseObject(raw: string, file: string): Record<string, unknown> {
   let parsed: unknown;
@@ -34,14 +27,16 @@ function parseObject(raw: string, file: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+/** Strict agy refusal: a refused root covers itself and every descendant; any unreadable approvals file fails closed. */
 function agyIsRefused(env: Readonly<Record<string, string | undefined>>, realDir: string): boolean {
   const approvalsPath = h2aTrustApprovalsPath(env);
-  if (!existsSync(approvalsPath)) return false;
+  if (readNativeTrustFile(approvalsPath) === undefined) return false;
   try {
-    const raw = readRegularFile(approvalsPath);
-    const refused = raw ? (parseObject(raw, approvalsPath)["agy"] as { refused?: unknown } | undefined)?.refused : undefined;
-    return Array.isArray(refused) && refused.some((entry) => typeof entry === "string" && samePath(entry, realDir));
-  } catch { return false; }
+    return readApprovalsMutable(approvalsPath).agy.refused.some((entry) => isPathUnderPrefix(realDir, safeRealpath(entry) ?? resolve(entry)));
+  } catch (error) {
+    if (error instanceof OnboardingLaunchError) throw error;
+    failUnreadable(`invalid trust approvals ${approvalsPath}`);
+  }
 }
 
 function trustFileFor(profile: RunTrustProfile, env: Readonly<Record<string, string | undefined>>): string {
@@ -77,9 +72,7 @@ function nextTrustContent(
   if (profile === "codex") {
     const text = raw ?? "";
     const section = parseCodexTrustSync(text, realDir);
-    if (section.headerCount === 1 && section.trustLevelLines.length === 1) {
-      if (section.value === "untrusted" || section.value === "trusted") return undefined;
-    } else if (section.headerCount > 0) return undefined;
+    if (section.headerCount === 1 && section.trustLevelLines.length === 1 && (section.value === "untrusted" || section.value === "trusted")) return undefined;
     return buildCodexTrustContent(text, raw !== undefined, section, realDir, "trusted");
   }
   if (profile === "claude") {
@@ -95,9 +88,9 @@ function nextTrustContent(
   return `trusted = ${JSON.stringify([...lists.trusted, realDir])}\nuntrusted = ${JSON.stringify(lists.untrusted)}\n`;
 }
 
-/** Register `dir` as trusted in the launched CLI's native trust file, atomically, preserving all other keys. */
+/** Register `dir` as trusted in the launched CLI's native trust file, under the trust locks, preserving all other keys. */
 export function ensureRunWorkspaceTrustSync(
-  profile: string, dir: string, env: Readonly<Record<string, string | undefined>> = process.env,
+  profile: string, dir: string, env: Readonly<Record<string, string | undefined>> = process.env, opts: RunTrustOptions = {},
 ): RunTrustResult | undefined {
   const canonical = coerceCliProfileName(profile);
   if (!canonical || !TRUST_PROFILES.has(canonical)) return undefined;
@@ -105,10 +98,22 @@ export function ensureRunWorkspaceTrustSync(
   if (isUnsupportedTrustRoot(realDir, env)) return undefined;
   const target = canonical as RunTrustProfile;
   const file = trustFileFor(target, env);
-  return withFileLock(file, () => {
-    const next = nextTrustContent(target, file, readRegularFile(file), realDir, env);
+  const nowMs = (opts.now ?? Date.now)();
+  const deps: TrustCliDeps = {
+    env,
+    ...(opts.startLockPath ? { startLockPath: opts.startLockPath } : {}),
+    ...(opts.flockCandidates ? { flockCandidates: opts.flockCandidates } : {}),
+    ...(opts.now ? { now: opts.now } : {}),
+  };
+  const mutate = (): RunTrustResult => {
+    const raw = readNativeTrustFile(file);
+    const next = nextTrustContent(target, file, raw, realDir, env);
     if (next === undefined) return { profile: target, path: realDir, file, changed: false };
-    writeFileAtomicPrivate(file, next);
+    writeTrustConfigVerifiedSync(file, raw, next, nowMs);
     return { profile: target, path: realDir, file, changed: true };
-  });
+  };
+  if (target === "agy") return withTrustMutationLocksSync(deps, mutate);
+  const lockPath = target === "muse" ? museTrustLockPath(env) : target === "codex" ? codexConfigLockPath(env)
+    : join(dirname(file), `.${basename(file).replace(/^\./, "")}.lock`);
+  return withTrustFileMutationLocksSync(deps, lockPath, mutate);
 }

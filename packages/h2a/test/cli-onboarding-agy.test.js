@@ -494,6 +494,7 @@ test("CLI integration in disposable HOME: h2a run agy pre-check refusal, owner-o
       [BIN_JS, "trust", "agy", ws],
       { env: { ...baseEnv, H2A_SESSION_CLASS: "human" }, input: "wrong\n", encoding: "utf8" },
     );
+    assert.notEqual(trustInsideRes.status, 0);
     assert.doesNotMatch(trustInsideRes.stderr, /forbidden inside any h2a session|interactive owner TTY required/i);
 
     // 3. Out-of-band entry in settings.json surfaces alert on stderr in `h2a ls --local` and `h2a status`.

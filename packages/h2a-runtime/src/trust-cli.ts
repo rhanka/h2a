@@ -1,9 +1,9 @@
 /**
- * Owner-only trust baseline, approval, refusal, and audit CLI (`h2a trust`).
+ * Trust baseline, approval, refusal, and audit CLI (`h2a trust`).
  *
  * Security invariants (Q1-A, Q2-C):
- * - Refuses in non-TTY terminals or inside ANY h2a session (`H2A_SESSION_CLASS`
- *   set, `H2A_NATIVE_TERMINAL=1`, etc.) for all state-mutating operations.
+ * - `h2a trust` handlers run without a session/TTY gate (owner lines 1+2);
+ *   `assertOwnerTerminalAccess` remains for the subcontractor owner flow.
  * - Requires owner to retype the folder basename before approving/refusing.
  * - Acquires double flock (`~/.local/state/h2a/trust-write.lock` -> `/run/user/<uid>/agy-start.lock`)
  *   and creates `settings.json.bak-<ts>` (`0600`) + atomic write before mutation.
@@ -297,7 +297,7 @@ function readSettingsRawStrict(settingsFile: string): Record<string, unknown> {
   return obj;
 }
 
-function readApprovalsMutable(approvalsFile: string): {
+export function readApprovalsMutable(approvalsFile: string): {
   version: 1;
   agy: { subtrees: string[]; exact: string[]; refused: string[] };
 } {
@@ -673,7 +673,7 @@ export function buildCodexTrustContent(
  * re-read verification. Returns the backup path (if any) for audit-failure
  * restoration.
  */
-function writeTrustConfigVerifiedSync(
+export function writeTrustConfigVerifiedSync(
   configPath: string,
   previousRaw: string | undefined,
   nextContent: string,
@@ -1275,7 +1275,7 @@ export function nativeTrustPath(cli: "claude" | "vibe", env: NodeJS.ProcessEnv):
   return join(env.VIBE_HOME || join(home, ".vibe"), "trusted_folders.toml");
 }
 
-function readNativeTrustFile(file: string): string | undefined {
+export function readNativeTrustFile(file: string): string | undefined {
   try {
     if (!lstatSync(file)) return undefined;
   } catch (error) {
@@ -2162,7 +2162,7 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
   const trust = program
     .command("trust")
     .description(
-      "CLI workspace trust approvals, conductor delegations, and audit log (owner TTY, or workspace conductor via --as/--reason).",
+      "CLI workspace trust approvals, conductor delegations, and audit log (basename retype, or workspace conductor via --as/--reason).",
     );
 
   trust
@@ -2183,7 +2183,7 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
     trust
       .command(`${cli} <dir>`)
       .description(
-        `Approve or refuse ${cli} workspace trust for <dir> (exact scope only; owner TTY + retype, or conductor via --as/--reason)`,
+        `Approve or refuse ${cli} workspace trust for <dir> (exact scope only; retype, or conductor via --as/--reason)`,
       )
       .option("--refuse", "explicitly refuse <dir> (owner only; sticky until owner re-approval)")
       .option("--exact", "no-op: T0 approvals are always exact-directory scope")
@@ -2235,7 +2235,7 @@ export function registerTrustCommand(program: Command, deps: TrustCliDeps = {}):
     .option("--profile <profile>", "only this profile").option("--prefix <dir>", "only grants under <dir>")
     .option("--all", "include expired, stale and revoked grants").option("--json", "output JSON")
     .action((opts: { profile?: string; prefix?: string; all?: boolean; json?: boolean }) => runVerb(() => runTrustListCommand(opts, deps)));
-  trust.command("revoke <grantId>").description("Revoke a ledger trust grant (owner TTY); the agy grant leaves no native trust behind")
+  trust.command("revoke <grantId>").description("Revoke a ledger trust grant; the agy grant leaves no native trust behind")
     .option("--reason <text>", "why the grant is revoked")
     .action((grantId: string, opts: { reason?: string }) => runVerb(() => runTrustRevokeCommand(grantId, opts, deps)));
 
