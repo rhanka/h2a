@@ -578,4 +578,32 @@ describe("L5 pin writer", () => {
       agentRef: oldId, profileRef: "agy",
     });
   });
+
+  it("dryRun retool validates feasibility (including duplicate newConvId) without writing config or journal", () => {
+    const oldId = "c0000000-0000-4000-8000-000000000020";
+    const newId = "c0000000-0000-4000-8000-000000000021";
+    const takenId = "c0000000-0000-4000-8000-000000000022";
+    const { root, configPath } = configWith([
+      {
+        title: "Ops",
+        managerConvId: oldId,
+        pinned: [
+          { convId: oldId, label: "ops", role: "conductor", profile: "claude" },
+          { convId: takenId, label: "other", profile: "codex" },
+        ],
+        managers: [{ agentRef: oldId, profileRef: "claude", roleRef: "conductor" }],
+      },
+    ]);
+    const before = readFileSync(configPath, "utf8");
+    const feasible = writePortfolioPin({
+      configPath, action: "retool", convId: oldId, newConvId: newId, profile: "muse", dryRun: true,
+    });
+    expect(feasible).toMatchObject({ ok: true, status: "saved", changed: true });
+    const duplicate = writePortfolioPin({
+      configPath, action: "retool", convId: oldId, newConvId: takenId, profile: "muse", dryRun: true,
+    });
+    expect(duplicate).toMatchObject({ ok: false, status: "ambiguous" });
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+    expect(existsSync(join(root, "cfg", "policy-journal.jsonl"))).toBe(false);
+  });
 });

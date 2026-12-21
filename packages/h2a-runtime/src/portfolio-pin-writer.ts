@@ -224,6 +224,8 @@ export function writePortfolioPin(args: {
   label?: string;
   restoreTarget?: { workspaceId: string; scopeRef: string };
   expectedRevision?: number;
+  /** Validate under the lock and report `changed` without writing the config or journal. */
+  dryRun?: boolean;
   opId?: string;
 } & (
   | { action: PinWriteAction; target: string }
@@ -505,6 +507,9 @@ export function writePortfolioPin(args: {
     const reparsedGroups = (reparsed.layout as Record<string, unknown>).groups as unknown[];
     if (reparsedGroups.length !== rawGroups.length) {
       return fail("error", "group-count-changed");
+    }
+    if (args.dryRun) {
+      return { ok: true, status: "saved", changed, opId, groupKey: groupKeyOf(group, idx) };
     }
     let digest: string | undefined;
     if (proof && before && args.action === "replace") {
