@@ -26,11 +26,8 @@ import { fileURLToPath } from "node:url";
 import { nativePtyRequirements } from "./pty.js";
 import {
   HEADLESS_TERMINAL_SIZE,
+  buildLocalWrapperCommand,
   headlessCommand,
-  LOCAL_WRAPPER,
-  STRUCTURED_LOCAL_WRAPPER,
-  NATIVE_LOCAL_WRAPPER,
-  NATIVE_STRUCTURED_LOCAL_WRAPPER,
   localRelaunchCommand,
   localSessionName,
   procReaderDeps,
@@ -702,21 +699,23 @@ function launchNativeSession(
     }
     return { name, slug, pid: existing.session.pid };
   }
-  const agentCommand = metadata.terminateOnAgentExit
-    ? ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, command, ...args]
-    : [
-        "/bin/bash",
-        "-lc",
-        LOCAL_WRAPPER,
-        localRelaunchCommand(
-          profile,
-          cwd,
-          label,
-          metadata.resumeId ? ["--resume", metadata.resumeId] : [],
-        ),
-        command,
-        ...args,
-      ];
+  const agentCommand = buildLocalWrapperCommand({
+    profile,
+    command,
+    args,
+    name: label ?? slug,
+    ...(metadata.resumeId ? { resumeId: metadata.resumeId } : {}),
+    ...(metadata.terminateOnAgentExit
+      ? { terminateOnAgentExit: true }
+      : {
+          relaunch: localRelaunchCommand(
+            profile,
+            cwd,
+            label,
+            metadata.resumeId ? ["--resume", metadata.resumeId] : [],
+          ),
+        }),
+  });
   const isAgy = isAgyNativeLaunch(profile, command, args);
   assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
@@ -831,33 +830,23 @@ async function launchNativeSessionSingleShot(
 ): Promise<NativeSingleShotResult> {
   const slug = slugify(label ?? cwd);
   const name = localSessionName(slug);
-  const advertisePresence = ["codex", "muse", "agy", "vibe"].includes(profile);
-  const presenceArgs = advertisePresence
-    ? [profile, label ?? slug, `${profile}:${metadata.resumeId ? `resume:${metadata.resumeId}` : randomUUID()}`]
-    : [];
-  const agentCommand = metadata.terminateOnAgentExit
-    ? [
-        "/bin/bash",
-        "-lc",
-        advertisePresence ? NATIVE_STRUCTURED_LOCAL_WRAPPER : STRUCTURED_LOCAL_WRAPPER,
-        command,
-        ...presenceArgs,
-        ...args,
-      ]
-    : [
-        "/bin/bash",
-        "-lc",
-        advertisePresence ? NATIVE_LOCAL_WRAPPER : LOCAL_WRAPPER,
-        localRelaunchCommand(
-          profile,
-          cwd,
-          label,
-          metadata.resumeId ? ["--resume", metadata.resumeId] : [],
-        ),
-        ...presenceArgs,
-        command,
-        ...args,
-      ];
+  const agentCommand = buildLocalWrapperCommand({
+    profile,
+    command,
+    args,
+    name: label ?? slug,
+    ...(metadata.resumeId ? { resumeId: metadata.resumeId } : {}),
+    ...(metadata.terminateOnAgentExit
+      ? { terminateOnAgentExit: true }
+      : {
+          relaunch: localRelaunchCommand(
+            profile,
+            cwd,
+            label,
+            metadata.resumeId ? ["--resume", metadata.resumeId] : [],
+          ),
+        }),
+  });
   const isAgy = isAgyNativeLaunch(profile, command, args);
   assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
@@ -1195,21 +1184,23 @@ export function softRespawnNativeSessionIfIncarnation(
 ): NativeSoftRespawnResult {
   const slug = slugify(label);
   const name = fence.name;
-  const agentCommand = metadata.terminateOnAgentExit
-    ? ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, command, ...args]
-    : [
-        "/bin/bash",
-        "-lc",
-        LOCAL_WRAPPER,
-        localRelaunchCommand(
-          profile,
-          cwd,
-          label,
-          metadata.resumeId ? ["--resume", metadata.resumeId] : [],
-        ),
-        command,
-        ...args,
-      ];
+  const agentCommand = buildLocalWrapperCommand({
+    profile,
+    command,
+    args,
+    name: label ?? slug,
+    ...(metadata.resumeId ? { resumeId: metadata.resumeId } : {}),
+    ...(metadata.terminateOnAgentExit
+      ? { terminateOnAgentExit: true }
+      : {
+          relaunch: localRelaunchCommand(
+            profile,
+            cwd,
+            label,
+            metadata.resumeId ? ["--resume", metadata.resumeId] : [],
+          ),
+        }),
+  });
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(metadata.seat?.childEnv ?? process.env)) {
     if (value !== undefined) env[key] = value;
