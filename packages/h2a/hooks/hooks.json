@@ -1,6 +1,30 @@
 {
-  "description": "Prevents manual H2A MCP bypass, AI attribution trailers in commits/PRs, and artifact publishes of pages that are not a Focus build.",
+  "description": "Prevents manual H2A MCP bypass, AI attribution trailers in commits/PRs, and artifact publishes of pages that are not a Focus build. Guides /reload-plugins when the h2a MCP bridge is lost after an account switch.",
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/bridge-liveness.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/bridge-liveness.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",

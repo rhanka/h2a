@@ -6955,6 +6955,57 @@ function cmdDoctor(
     };
   }
 
+  // 3b. Bridge liveness: is there a live h2a MCP bridge on this bus?
+  // After a host account switch or plugin upgrade, the host drops the MCP
+  // stdio child and does not respawn it until /reload-plugins. This check
+  // surfaces that condition as a WARNING in doctor output (same diagnosis as
+  // the bridge-liveness hook). It never flips report.ok — doctor stays the
+  // non-mutating bus-health probe. Any host counts (claude, codex, vibe,
+  // …): the bus is shared, and a live bridge of any host proves the bus is
+  // served; the per-session attribution is the hook's job, not doctor's.
+  try {
+    const now = Date.now();
+    const HEARTBEAT_FRESH_MS = 5 * 60 * 1000;
+    const sessions = listPresence(root, { sweep: false });
+    const liveBridges = sessions.filter((s) => {
+      if (s.state === "closed" || s.state === "expired") return false;
+      if (s.mirroredAt !== undefined) return false;
+      const heartbeat = Date.parse(s.heartbeatAt ?? "");
+      if (!Number.isFinite(heartbeat)) return false;
+      if (now - heartbeat > HEARTBEAT_FRESH_MS) return false;
+      if (s.pid !== undefined) {
+        try {
+          process.kill(s.pid, 0);
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    });
+    if (liveBridges.length > 0) {
+      checks.bridgeLiveness = { ok: true, count: liveBridges.length };
+    } else {
+      // Host-agnostic guidance: /reload-plugins is Claude Code's reload
+      // command; other hosts reload their own plugin/MCP configuration.
+      const guidance =
+        "h2a MCP is disconnected in this session (account switch or upgrade): " +
+        "reload the host's plugins (Claude Code: /reload-plugins)";
+      checks.bridgeLiveness = {
+        ok: false,
+        message: `no live h2a MCP bridge on this bus; ${guidance}`
+      };
+      warnings.push({
+        check: "bridgeLiveness",
+        message: guidance
+      });
+    }
+  } catch (error) {
+    checks.bridgeLiveness = {
+      ok: false,
+      message: `cannot verify bridge liveness: ${(error as Error).message}`
+    };
+  }
+
   // 4. h2a binary reachable (self-check via existing API)
   checks.cliBinary = { ok: true };
 
