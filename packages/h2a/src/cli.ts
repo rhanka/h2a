@@ -5917,7 +5917,7 @@ function mergeStopHooksFile(
     claudeDriveReceiveHookEntry(receive)
   ];
   // Remove the former default scope hooks unless this invocation opts in.
-  // Keep unrelated hooks, including deny-manual-h2a-cli, unchanged.
+  // Keep unrelated hooks unchanged.
   const retainedHooks = { ...existingHooks };
   for (const event of ['SessionStart', 'PreToolUse']) {
     if (Array.isArray(retainedHooks[event])) retainedHooks[event] = withoutWorkspaceScopeGuardHooks(retainedHooks[event]);

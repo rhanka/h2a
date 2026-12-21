@@ -38,7 +38,7 @@ contract](specs/2026-07-23-host-operator-capability-contract.md) and the
 
 | Policy: forbid manual `h2a` shell invocation | State | Evidence |
 |---|---|---|
-| Claude Code | enforced | packaged `PreToolUse(Bash)` guard + policy corpus tests |
+| Claude Code | gap | packaged `PreToolUse(Bash)` guard removed from the h2a plugin |
 | Codex | gap | marketplace lifecycle hooks do not evidence pre-shell interception |
 | Hermes | gap | MCP/skill integration is not a pre-shell guard |
 | OpenCode | gap | MCP/skill integration is not a pre-shell guard |
