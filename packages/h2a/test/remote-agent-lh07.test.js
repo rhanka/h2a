@@ -1187,7 +1187,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
 
   // Flag off -> zero key access, zero connector, zero timers
   {
-    const fx = makeClientFixture({ env: { ...FIXTURE_DIRS }, skipKeyGen: true, skipRegister: true });
+    const fx = makeClientFixture({ env: { ...FIXTURE_DIRS, H2A_REMOTE_CONTROL: "0" }, skipKeyGen: true, skipRegister: true });
     try {
       const res = fx.client.start();
       assert.equal(res.ok, false);
@@ -1268,7 +1268,7 @@ test("kill-switch before connect and before reconnect: H2A_REMOTE_OFF, kill file
 
       if (mode === "env-off") env.H2A_REMOTE_OFF = "1";
       else if (mode === "kill-file") setRemoteControlKillFlag(fx.dirs.root);
-      else delete env.H2A_REMOTE_CONTROL;
+      else env.H2A_REMOTE_CONTROL = "0";
 
       fx.clock.advance(60_000);
       assert.equal(fx.peer.attemptsFor("client-1"), attemptsBefore, `${mode}: zero extra attempts at backoff expiry`);

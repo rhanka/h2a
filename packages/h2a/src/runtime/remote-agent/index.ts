@@ -314,7 +314,7 @@ export {
   type TerminalReplyClock,
   type TerminalReplyCheckResult,
   type TerminalReplyFilter
-} from "./terminal-reply-filter.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
 export {
   REMOTE_CONTROL_ACTIVITY_WINDOW_MS,
   REMOTE_CONTROL_IDLE_TIMEOUT_MS,

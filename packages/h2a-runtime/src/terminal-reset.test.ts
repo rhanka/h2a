@@ -1,6 +1,6 @@
 import { constants as osConstants } from "node:os";
 import { describe, expect, it } from "vitest";
-import { TerminalModeTracker } from "./native-terminal/terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   CLIENT_TERMINAL_RESET_SEQUENCE,
   resetClientTerminal,

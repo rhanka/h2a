@@ -45,10 +45,10 @@ import {
   HistoryRender,
   activeRows,
   frameFromRetained,
-  loadHeadlessTerminal,
   retainedText,
   type ScreenFrame,
-} from "./screen-shadow.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
 import {
   HISTORY_WHEEL_LINES,
   historyViewportFrame,
@@ -155,7 +155,7 @@ import {
   writeStationState,
   type StationState,
 } from "./station-state.js";
-import { CliQuestionWatcher } from "./cli-question.js";
+import { CliQuestionWatcher } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   PROVENANCE_INDETERMINATE_LABEL,
   SubagentRegistryProjector,
@@ -172,7 +172,7 @@ import {
   type DraftRecoveryRecord,
   type DraftSubmissionOutcome,
 } from "./draft-recovery-view.js";
-import { H2A_OUTER_MOUSE_ENABLE, H2A_OUTER_MOUSE_RESET } from "./terminal-modes.js";
+import { H2A_OUTER_MOUSE_ENABLE, H2A_OUTER_MOUSE_RESET } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   isOnlyFocusReports,
   osc52CopySequence,
@@ -6340,6 +6340,7 @@ class Station {
           cols,
           rows,
           () => Boolean(this.#ended) || this.#view !== view,
+          await loadHeadlessTerminal(),
         ).catch(() => undefined);
       }
       if (this.#ended || this.#view !== view || this.#transcript) return;

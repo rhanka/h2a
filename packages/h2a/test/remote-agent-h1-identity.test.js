@@ -61,7 +61,8 @@ async function fixture(t, presenceOnly = false, liveChat = true) {
   });
   t.after(() => { bridge.dispose(); catalogue.stopWatch(); rmSync(root, { recursive: true }); });
   await new Promise(resolve => catalogue.startWatch(resolve));
-  assert.equal(catalogue.getProjection().rows[0].operable, !presenceOnly);
+  assert.equal(catalogue.getProjection().rows.length, presenceOnly ? 0 : 1);
+  if (!presenceOnly) assert.equal(catalogue.getProjection().rows[0].operable, true);
   bridge.onOpen({ ch: 2, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0, shareRevision }, {
     sendControl: record => sent.push(record), availableOutput: () => ({ records: 0, bytes: 0 }), close() {}
   });

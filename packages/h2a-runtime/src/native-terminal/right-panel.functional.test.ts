@@ -21,7 +21,7 @@ import type * as NodePty from "node-pty";
 import xtermMod from "@xterm/headless";
 
 import { NativeTerminalHostSupervisor } from "./supervisor.js";
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod

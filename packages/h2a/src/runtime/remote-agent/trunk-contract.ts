@@ -35,6 +35,7 @@
  *   authorized RA-1 rows, bounded by rows-per-part and by encoded bytes.
  */
 
+import { normalizeWireWorkspaceId } from "@sentropic/cluster-mesh/workstation/catalogue-privacy";
 import {
   CATALOGUE_DELTA_MAX_ENTRIES,
   CATALOGUE_PART_MAX_ROWS,
@@ -261,6 +262,10 @@ export function createStaticTrunkContractProvider(
     if (source["generation"] !== undefined) out["generation"] = source["generation"];
     if (source["incarnation"] !== undefined) out["incarnation"] = source["incarnation"];
     if (source["shareRevision"] !== undefined) out["shareRevision"] = source["shareRevision"];
+    const workspaceId = normalizeWireWorkspaceId(
+      typeof source["workspaceId"] === "string" ? source["workspaceId"] : undefined
+    );
+    if (workspaceId !== undefined) out["workspaceId"] = workspaceId;
     return out;
   }
 

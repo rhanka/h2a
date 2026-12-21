@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { TerminalReplayBuffer } from "./replay-buffer.js";
 import { renderTerminalScreen } from "./screen.js";
 import {
-  boundedTerminalPaint, composeScreenPaint, loadHeadlessTerminal, ScreenShadow, type ScreenFrame,
-} from "./screen-shadow.js";
+  boundedTerminalPaint, composeScreenPaint, ScreenShadow, type ScreenFrame,
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
 
 const cols = 12, rows = 4;
 

@@ -154,11 +154,13 @@ test("a handler call for the gated verbs is refused as unknown by construction",
 
 test("the skill prints the terminal commands for the gated verbs instead of running them", () => {
   const text = readSkill();
-  for (const verb of ["enrol", "up", "on", "revoke"]) {
+  assert.match(text, /h2a cluster enroll/, "skill must print the terminal command for cluster enroll");
+  assert.equal(/h2a remote enrol\b/.test(text), false, "skill must not print removed h2a remote enrol");
+  for (const verb of ["up", "on", "revoke"]) {
     assert.match(text, new RegExp(`h2a remote ${verb}`), `skill must print the terminal command for ${verb}`);
   }
   assert.match(text, /h2a remote on <session> --confirm on/, "skill must print the required <session> target for on");
-  for (const verb of ["enrol", "up", "on"]) {
+  for (const verb of ["up", "on"]) {
     assert.match(text, new RegExp(`--confirm ${verb}`), `skill must name the typed confirmation for ${verb}`);
   }
   assert.match(text, /[Ss]ite-side approval/, "skill must name the site-side approval as the human boundary");
