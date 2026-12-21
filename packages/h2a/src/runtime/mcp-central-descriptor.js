@@ -1581,7 +1581,8 @@ export const embeddedTools = [
         },
         "background": {
           "type": "boolean",
-          "const": true
+          "const": true,
+          "description": "Always true on MCP; may be omitted."
         },
         "gateway": {
           "type": "string",
@@ -1641,7 +1642,7 @@ export const embeddedTools = [
             "xhigh",
             "max"
           ],
-          "description": "AGY accepts low, medium or high, maps max to high (except gemini-4-carbon, which refuses max), and rejects xhigh with a typed error. Other profiles accept low|medium|high|xhigh. Codex also accepts max for models that support it. Muse accepts max and maps effort to its native --reasoning-effort."
+          "description": "AGY accepts low, medium or high, maps max to high (except gemini-4-carbon, which refuses max), and rejects xhigh with a typed error. Other profiles accept low|medium|high|xhigh. Claude and Codex also accept max for models that support it. Muse accepts max and maps effort to its native --reasoning-effort."
         },
         "role": {
           "type": "string",
@@ -1676,8 +1677,7 @@ export const embeddedTools = [
           "required": [
             "profile",
             "workspace",
-            "prompt",
-            "background"
+            "prompt"
           ]
         }
       ],

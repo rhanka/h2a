@@ -959,7 +959,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
           description:
             "Initial prompt. Never serialized into agent argv (stdin for Claude/Codex/AGY, 0600 run-state prompt file for Muse or Vibe headless)."
         },
-        background: { type: "boolean", const: true },
+        background: { type: "boolean", const: true, description: "Always true on MCP; may be omitted." },
         gateway: {
           type: "string",
           enum: ["auto", "required", "off"],
@@ -986,7 +986,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         effort: {
           type: "string",
           enum: ["low", "medium", "high", "xhigh", "max"],
-          description: "AGY accepts low, medium or high, maps max to high (except gemini-4-carbon, which refuses max), and rejects xhigh with a typed error. Other profiles accept low|medium|high|xhigh. Codex also accepts max for models that support it. Muse accepts max and maps effort to its native --reasoning-effort."
+          description: "AGY accepts low, medium or high, maps max to high (except gemini-4-carbon, which refuses max), and rejects xhigh with a typed error. Other profiles accept low|medium|high|xhigh. Claude and Codex also accept max for models that support it. Muse accepts max and maps effort to its native --reasoning-effort."
         },
         role: { type: "string", enum: ["review", "challenge", "build"], description: "AGY Claude credits: reviews and adversarial challenges first; build requires allowClaudeBuild:true. Headless Vibe accepts build (default headless) and review (with headless:true)." },
         allowClaudeBuild: { type: "boolean", description: "Explicit opt-in to spend the reserved AGY Claude pool on a build role." },
@@ -997,7 +997,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         }
       },
       required: ["name"],
-      anyOf: [{ maxProperties: 1 }, { required: ["profile", "workspace", "prompt", "background"] }],
+      anyOf: [{ maxProperties: 1 }, { required: ["profile", "workspace", "prompt"] }],
       additionalProperties: false
     }
   },
