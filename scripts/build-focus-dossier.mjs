@@ -74,9 +74,9 @@ if (process.argv.includes('--check')) {
       },
     });
     const kitCss = readdirSync(staging).filter(n => n.endsWith('.css')).map(n => readFileSync(join(staging, n), 'utf8')).join('\n');
-    // DS 0.25.0 exposes ./dossier-mount (JS) without a CSS subpath export; dist/dossier/renderer/dossier.css
-    // omits [data-st-theme=sent-tech] tokens and breaks card scaling, so inline focus-kit/renderer/dossier.css.
-    const dsMountCss = readFileSync(join(kit, 'node_modules/@sentropic/design-system-elements/dist/focus-kit/renderer/dossier.css'), 'utf8');
+    // DS-1 (feat/focus-mount-phone @ 67a9caa18) completes and exports ./dossier-mount.css
+    // (./dist/dossier/renderer/dossier.css) with Sent Tech theme tokens included.
+    const dsMountCss = readFileSync(join(kit, 'node_modules/@sentropic/design-system-elements/dist/dossier/renderer/dossier.css'), 'utf8');
     const css = `${dsMountCss}\n${kitCss}`;
     const js = readFileSync(join(staging, 'renderer.js'), 'utf8');
     const licenseText = noticesOf((Array.isArray(result) ? result : [result]).flatMap(bundle => bundle.output)

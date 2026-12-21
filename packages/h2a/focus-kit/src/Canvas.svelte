@@ -1,10 +1,11 @@
 <script>
-  // Mount every diagram through DS 0.25.0's public dossier-mount export (live folding, zoom,
-  // fit, view-all, fullscreen, relation arrows). h2a never re-layouts or stacks DS diagrams.
+  // Mount every diagram through DS's public dossier-mount export (DS-1 feat/focus-mount-phone @ 67a9caa18:
+  // live zone & card folding, zoom, fit, view-all, fullscreen, on-route labels, and built-in Portrait 9:16
+  // compactPortrait toggle). h2a never re-layouts or stacks DS diagrams.
   import { mountDossier } from '@sentropic/design-system-elements/dossier-mount';
   import { diagramDossier } from './diagram-dossier.js';
-  // DS-1 integration point: wire the DS phone layout command (DS branch feat/focus-mount-phone)
-  // here once published. Undefined until DS-1 exists (preserves tree-shaking of unused DS options).
+  // DS-1 enables Portrait 9:16 (auto-on at <= 480 px with toolbar toggle), foldableCards, and onRouteLabels
+  // inside dossier-mount directly; keep undefined so Rollup tree-shakes the unused review layer.
   const DS_PHONE_LAYOUT_OPTIONS = undefined;
   let { dossier, section, drawing, figures = [] } = $props();
   let mountHost = $state(null);
