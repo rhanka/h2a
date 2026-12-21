@@ -154,7 +154,7 @@
     {
       "group": "Set up — connect this host, its credentials, and diagnostics:",
       "term": "cluster",
-      "description": "Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools"
+      "description": "Manage clusters: list, use, status, login, logout, enroll, workspaces, bind, unbind, tools"
     },
     {
       "group": "Set up — connect this host, its credentials, and diagnostics:",

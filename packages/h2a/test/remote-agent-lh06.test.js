@@ -1411,8 +1411,10 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
     await clock.flushMicrotasks();
     const promSid = nativeCatalogueSid("h2a-promoted");
     const promRow = promMsgs[0].rows.find((r) => r.sessionId === promSid);
-    assert.equal(promRow.excluded, true, "p- exclusion must carry over when presence acquires n- target");
-    assert.equal(promRow.operable, false);
+    assert.equal(promRow, undefined, "V9 cluster-mesh catalogue-privacy suppresses excluded rows from the wire");
+    const promOpen = await promProj.resolveOpen(promSid);
+    assert.equal(promOpen.ok, false);
+    assert.equal(promOpen.reason, "excluded", "p- exclusion must carry over when presence acquires n- target");
     const clearedProm = clearSessionExcluded(promSid, { root: fx.root, configDir: fx.explicitConfigDir, env: fx.env });
     assert.equal(clearedProm.ok, true);
     const afterClear = readExclusions({ configDir: fx.explicitConfigDir, env: fx.env });
