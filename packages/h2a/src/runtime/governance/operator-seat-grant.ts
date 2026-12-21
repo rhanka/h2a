@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { H2ASession } from "../../session.js";
 import { signCanonical, verifyCanonical } from "../../signature.js";
 import { observeProcess } from "../handover/admission.js";
-import { withWriterMutation } from "../handover/mutation.js";
+import { GOVERNANCE_MUTATION_LOCK_WAIT_MS, withWriterMutation } from "../handover/mutation.js";
 import { appendDurable, syncDirectory, writeComplete } from "../identity/durable.js";
 import { appendOperatorAudit, operatorKeyId, ownerOperatorKeyId, privateOperatorFile } from "../identity/operator-grant.js";
 import { withLockSync } from "../local-files/locks.js";
@@ -547,7 +547,7 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
         grantorSessionClass: sessionClass, grantorMarkers: markers, authorizedBy
       });
       finalRevision = claimJournal(canonical).revision;
-    }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+    }, { timeoutMs: 0 })), { bothLocks: true, timeoutMs: GOVERNANCE_MUTATION_LOCK_WAIT_MS });
 
   return {
     granted: true as const,
@@ -633,7 +633,7 @@ export function revokeConductorSeat(input: RevokeConductorSeatInput) {
       revokedWorkspaceId = grant.workspaceId;
       revokedGitCommonDir = common;
       finalRevision = claimJournal(canonical).revision;
-    }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+    }, { timeoutMs: 0 })), { bothLocks: true, timeoutMs: GOVERNANCE_MUTATION_LOCK_WAIT_MS });
 
   return {
     revoked: true as const,
