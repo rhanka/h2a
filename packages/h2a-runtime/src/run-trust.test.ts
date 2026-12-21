@@ -38,24 +38,26 @@ afterEach(() => {
 
 describe("ensureRunWorkspaceTrustSync", () => {
   it("writes agy trustedWorkspaces idempotently and preserves other keys", () => {
-    const { home, ws, env } = makeSandbox();
+    const { home, ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath };
     const file = join(home, ".gemini", "antigravity-cli", "settings.json");
     mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
     writeFileSync(file, JSON.stringify({ model: "demo-model", nested: { theme: "dark" }, trustedWorkspaces: ["/fake/other"] }, null, 2));
 
-    const first = ensureRunWorkspaceTrustSync("agy", ws, env);
+    const first = ensureRunWorkspaceTrustSync("agy", ws, env, opts);
     expect(first).toEqual({ profile: "agy", path: ws, file, changed: true });
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     expect(parsed.model).toBe("demo-model");
     expect(parsed.nested).toEqual({ theme: "dark" });
     expect(parsed.trustedWorkspaces).toEqual(["/fake/other", ws]);
 
-    const second = ensureRunWorkspaceTrustSync("antigravity", ws, env);
+    const second = ensureRunWorkspaceTrustSync("antigravity", ws, env, opts);
     expect(second).toEqual({ profile: "agy", path: ws, file, changed: false });
   });
 
   it("writes muse trust.json idempotently and preserves other keys", () => {
-    const { xdgConfig, ws, env } = makeSandbox();
+    const { xdgConfig, ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath };
     const file = join(xdgConfig, "muse", "trust.json");
     mkdirSync(join(xdgConfig, "muse"), { recursive: true });
     writeFileSync(file, JSON.stringify({
@@ -64,7 +66,7 @@ describe("ensureRunWorkspaceTrustSync", () => {
       projects: { "/fake/other": { decision: "trusted", note: "keep" }, [ws]: { note: "preserve-me" } },
     }, null, 2));
 
-    const first = ensureRunWorkspaceTrustSync("muse", ws, env);
+    const first = ensureRunWorkspaceTrustSync("muse", ws, env, opts);
     expect(first).toEqual({ profile: "muse", path: ws, file, changed: true });
     const parsed = JSON.parse(readFileSync(file, "utf8")) as { extra_flag: boolean; schema_version: number; projects: Record<string, unknown> };
     expect(parsed.schema_version).toBe(1);
@@ -72,52 +74,54 @@ describe("ensureRunWorkspaceTrustSync", () => {
     expect(parsed.projects["/fake/other"]).toEqual({ decision: "trusted", note: "keep" });
     expect(parsed.projects[ws]).toEqual({ note: "preserve-me", decision: "trusted" });
 
-    expect(ensureRunWorkspaceTrustSync("muse-code", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("muse-code", ws, env, opts)?.changed).toBe(false);
   });
 
   it("writes codex, claude, and vibe trust files idempotently while preserving other entries", () => {
-    const { ws, env } = makeSandbox();
+    const { ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath };
     const codexFile = join(env.CODEX_HOME!, "config.toml");
     mkdirSync(env.CODEX_HOME!, { recursive: true });
     writeFileSync(codexFile, 'model = "gpt-demo"\n[projects."/fake/other"]\ntrust_level = "trusted"\n');
-    expect(ensureRunWorkspaceTrustSync("codex", ws, env)?.changed).toBe(true);
+    expect(ensureRunWorkspaceTrustSync("codex", ws, env, opts)?.changed).toBe(true);
     const codexText = readFileSync(codexFile, "utf8");
     expect(codexText).toContain('model = "gpt-demo"');
     expect(codexText).toContain(`[projects."${ws}"]\ntrust_level = "trusted"`);
-    expect(ensureRunWorkspaceTrustSync("codex", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("codex", ws, env, opts)?.changed).toBe(false);
 
     const claudeFile = join(env.CLAUDE_CONFIG_DIR!, ".claude.json");
     mkdirSync(env.CLAUDE_CONFIG_DIR!, { recursive: true });
     writeFileSync(claudeFile, JSON.stringify({ theme: "light", projects: { "/fake/other": { hasTrustDialogAccepted: true }, [ws]: { notes: "ok" } } }));
-    expect(ensureRunWorkspaceTrustSync("claude", ws, env)?.changed).toBe(true);
+    expect(ensureRunWorkspaceTrustSync("claude", ws, env, opts)?.changed).toBe(true);
     const claudeJson = JSON.parse(readFileSync(claudeFile, "utf8")) as { theme: string; projects: Record<string, unknown> };
     expect(claudeJson.theme).toBe("light");
     expect(claudeJson.projects[ws]).toEqual({ notes: "ok", hasTrustDialogAccepted: true });
-    expect(ensureRunWorkspaceTrustSync("claude-code", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("claude-code", ws, env, opts)?.changed).toBe(false);
 
     const vibeFile = join(env.VIBE_HOME!, "trusted_folders.toml");
     mkdirSync(env.VIBE_HOME!, { recursive: true });
     writeFileSync(vibeFile, 'trusted = ["/fake/other"]\nuntrusted = ["/fake/nope"]\n');
-    expect(ensureRunWorkspaceTrustSync("vibe", ws, env)?.changed).toBe(true);
+    expect(ensureRunWorkspaceTrustSync("vibe", ws, env, opts)?.changed).toBe(true);
     expect(readFileSync(vibeFile, "utf8")).toBe(`trusted = ["/fake/other",${JSON.stringify(ws)}]\nuntrusted = ["/fake/nope"]\n`);
-    expect(ensureRunWorkspaceTrustSync("mistral-vibe", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("mistral-vibe", ws, env, opts)?.changed).toBe(false);
   });
 
   it("respects sticky refusals, refuses protected roots and symlinks, and ignores unknown profiles", () => {
-    const { root, home, xdgConfig, ws, env } = makeSandbox();
-    expect(ensureRunWorkspaceTrustSync("agy", home, env)).toBeUndefined();
-    expect(ensureRunWorkspaceTrustSync("shell", ws, env)).toBeUndefined();
+    const { root, home, xdgConfig, ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath };
+    expect(ensureRunWorkspaceTrustSync("agy", home, env, opts)).toBeUndefined();
+    expect(ensureRunWorkspaceTrustSync("shell", ws, env, opts)).toBeUndefined();
 
     const approvalsFile = join(xdgConfig, "sentropic", "h2a", "trust-approvals.json");
     mkdirSync(join(xdgConfig, "sentropic", "h2a"), { recursive: true });
     writeFileSync(approvalsFile, JSON.stringify({ version: 1, agy: { subtrees: [], exact: [], refused: [ws] } }));
-    expect(ensureRunWorkspaceTrustSync("agy", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("agy", ws, env, opts)?.changed).toBe(false);
     expect(existsSync(join(home, ".gemini", "antigravity-cli", "settings.json"))).toBe(false);
 
     const museFile = join(xdgConfig, "muse", "trust.json");
     mkdirSync(join(xdgConfig, "muse"), { recursive: true });
     writeFileSync(museFile, JSON.stringify({ schema_version: 1, projects: { [ws]: { decision: "untrusted" } } }));
-    expect(ensureRunWorkspaceTrustSync("muse", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("muse", ws, env, opts)?.changed).toBe(false);
     expect(JSON.parse(readFileSync(museFile, "utf8")).projects[ws].decision).toBe("untrusted");
 
     const claudeDir = env.CLAUDE_CONFIG_DIR!;
@@ -125,32 +129,107 @@ describe("ensureRunWorkspaceTrustSync", () => {
     const realTarget = join(root, "decoy.json");
     writeFileSync(realTarget, "decoy");
     symlinkSync(realTarget, join(claudeDir, ".claude.json"));
-    expect(() => ensureRunWorkspaceTrustSync("claude", ws, env)).toThrow(/non-regular or symlinked/i);
+    expect(() => ensureRunWorkspaceTrustSync("claude", ws, env, opts)).toThrow(/symlink/i);
 
     const codexFile = join(env.CODEX_HOME!, "config.toml");
     mkdirSync(env.CODEX_HOME!, { recursive: true });
     writeFileSync(codexFile, `[projects."${ws}"]\ntrust_level = "untrusted"\n`);
-    expect(ensureRunWorkspaceTrustSync("codex", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("codex", ws, env, opts)?.changed).toBe(false);
 
     const vibeFile = join(env.VIBE_HOME!, "trusted_folders.toml");
     mkdirSync(env.VIBE_HOME!, { recursive: true });
     writeFileSync(vibeFile, `trusted = []\nuntrusted = [${JSON.stringify(ws)}]\n`);
-    expect(ensureRunWorkspaceTrustSync("vibe", ws, env)?.changed).toBe(false);
+    expect(ensureRunWorkspaceTrustSync("vibe", ws, env, opts)?.changed).toBe(false);
   });
 
   it("never leaks raw file contents on malformed JSON", () => {
-    const { home, ws, env } = makeSandbox();
+    const { home, ws, startLockPath, env } = makeSandbox();
     const dir = join(home, ".gemini", "antigravity-cli");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "settings.json"), "{ FICTITIOUS_SENTINEL_VALUE ");
     let message = "";
     try {
-      ensureRunWorkspaceTrustSync("agy", ws, env);
+      ensureRunWorkspaceTrustSync("agy", ws, env, { startLockPath });
     } catch (error) {
       message = (error as Error).message;
     }
     expect(message).toMatch(/invalid JSON/i);
     expect(message).not.toContain("FICTITIOUS_SENTINEL_VALUE");
+  });
+
+  it("writes under the established trust locks with a verified backup, from a missing file too (B1)", () => {
+    const { root, home, xdgConfig, xdgState, ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath, now: () => 1700000000000 };
+    const museFile = join(xdgConfig, "muse", "trust.json");
+    expect(ensureRunWorkspaceTrustSync("muse", ws, env, opts)?.changed).toBe(true);
+    expect(JSON.parse(readFileSync(museFile, "utf8")).projects[ws].decision).toBe("trusted");
+    expect(existsSync(join(xdgState, "h2a", "trust-write.lock"))).toBe(true);
+    expect(existsSync(join(xdgConfig, "muse", ".trust.json.lock"))).toBe(true);
+    expect(existsSync(`${museFile}.lock`)).toBe(false);
+    expect(existsSync(`${museFile}.bak-1700000000000`)).toBe(false);
+
+    const ws2Dir = join(root, "workspace-2");
+    mkdirSync(ws2Dir, { recursive: true });
+    const ws2 = realpathSync(ws2Dir);
+    const before = readFileSync(museFile, "utf8");
+    expect(ensureRunWorkspaceTrustSync("muse", ws2, env, opts)?.changed).toBe(true);
+    expect(readFileSync(`${museFile}.bak-1700000000000`, "utf8")).toBe(before);
+    expect(JSON.parse(readFileSync(museFile, "utf8")).projects[ws2].decision).toBe("trusted");
+
+    const codexFile = join(env.CODEX_HOME!, "config.toml");
+    expect(ensureRunWorkspaceTrustSync("codex", ws, env, opts)?.changed).toBe(true);
+    expect(existsSync(join(env.CODEX_HOME!, ".config.toml.lock"))).toBe(true);
+    expect(existsSync(`${codexFile}.lock`)).toBe(false);
+
+    const agyFile = join(home, ".gemini", "antigravity-cli", "settings.json");
+    expect(ensureRunWorkspaceTrustSync("agy", ws, env, opts)?.changed).toBe(true);
+    expect(existsSync(startLockPath)).toBe(true);
+    expect(existsSync(`${agyFile}.lock`)).toBe(false);
+  });
+
+  it("fails closed on ambiguous Codex sections with zero bytes written (N1)", () => {
+    const { ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath };
+    const codexFile = join(env.CODEX_HOME!, "config.toml");
+    mkdirSync(env.CODEX_HOME!, { recursive: true });
+    for (const content of [
+      `[projects."${ws}"]\nmodel = "gpt-demo"\n`,
+      `[projects."${ws}"]\ntrust_level = "trusted"\ntrust_level = "untrusted"\n`,
+      `[projects."${ws}"]\ntrust_level = "trusted"\n[projects."${ws}"]\ntrust_level = "trusted"\n`,
+    ]) {
+      writeFileSync(codexFile, content);
+      expect(() => ensureRunWorkspaceTrustSync("codex", ws, env, opts)).toThrow(/ambiguous/i);
+      expect(readFileSync(codexFile, "utf8")).toBe(content);
+    }
+  });
+
+  it("honours refused ancestors and fails closed on malformed approvals (N3)", () => {
+    const { home, xdgConfig, ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath };
+    const child = join(ws, "child-ws");
+    mkdirSync(child, { recursive: true });
+    const childReal = realpathSync(child);
+    const approvalsFile = join(xdgConfig, "sentropic", "h2a", "trust-approvals.json");
+    mkdirSync(join(xdgConfig, "sentropic", "h2a"), { recursive: true });
+    writeFileSync(approvalsFile, JSON.stringify({ version: 1, agy: { subtrees: [], exact: [], refused: [ws] } }));
+    expect(ensureRunWorkspaceTrustSync("agy", childReal, env, opts)?.changed).toBe(false);
+    expect(existsSync(join(home, ".gemini", "antigravity-cli", "settings.json"))).toBe(false);
+
+    writeFileSync(approvalsFile, "{ broken-json");
+    expect(() => ensureRunWorkspaceTrustSync("agy", ws, env, opts)).toThrow(/invalid/i);
+    expect(existsSync(join(home, ".gemini", "antigravity-cli", "settings.json"))).toBe(false);
+  });
+
+  it("refuses a trust file under a symlinked parent directory (B1 strict read)", () => {
+    const { root, ws, startLockPath, env } = makeSandbox();
+    const realClaudeHome = join(root, "real-claude-home");
+    mkdirSync(realClaudeHome, { recursive: true });
+    writeFileSync(join(realClaudeHome, ".claude.json"), JSON.stringify({ projects: {} }));
+    const linkedHome = join(root, "linked-claude-home");
+    symlinkSync(realClaudeHome, linkedHome);
+    const linkedEnv = { ...env, CLAUDE_CONFIG_DIR: linkedHome };
+    expect(() => ensureRunWorkspaceTrustSync("claude", ws, linkedEnv, { startLockPath })).toThrow(/symlink|unsafe.*parent/i);
+    expect(JSON.parse(readFileSync(join(realClaudeHome, ".claude.json"), "utf8")).projects[ws]).toBeUndefined();
   });
 });
 
