@@ -42,9 +42,9 @@ export type SwapLaunchPins = Readonly<{
 }>;
 
 export type IntoFlagOpts = Readonly<{
-  headless?: boolean; vibeHeadless?: boolean; promptStdin?: boolean;
-  count?: string; name?: string; background?: boolean; tmux?: boolean;
-  json?: boolean; launchBudgetMs?: string;
+  headless?: boolean | undefined; vibeHeadless?: boolean | undefined; promptStdin?: boolean | undefined;
+  count?: string | undefined; name?: string | undefined; background?: boolean | undefined; tmux?: boolean | undefined;
+  json?: boolean | undefined; launchBudgetMs?: string | undefined;
 }>;
 
 /** Refuse `--into` flag combinations a swap cannot honour (checked before any launch path). */
